@@ -1711,8 +1711,16 @@ async function checkWebPushUx(browser) {
     await bell.click()
     const popover = page.locator('[data-testid="push-popover"]')
     await popover.waitFor({ state: 'visible', timeout: 5000 })
-    if (!(await popover.innerText()).includes('Enable alerts')) {
-      fail(`web-push-desktop: expected "Enable alerts" before subscribing, got: ${await popover.innerText()}`)
+    const preSubscribedText = await popover.innerText()
+    if (!preSubscribedText.includes('Off on this device') || preSubscribedText.includes('Enable alerts')) {
+      fail(`web-push-desktop: expected muted "Off on this device" before subscribing, got: ${preSubscribedText}`)
+    }
+    // Unsubscribed is a quiet default: no amber badge, no amber bell dot.
+    if ((await popover.locator('.sb-badge--amber').count()) !== 0) {
+      fail('web-push-desktop: unsubscribed card must not render an amber badge')
+    }
+    if ((await bell.locator('[data-status="unsubscribed"]').count()) !== 0) {
+      fail('web-push-desktop: unsubscribed bell must not render an amber status dot')
     }
     await popover.getByRole('button', { name: 'Enable' }).click()
     await popover.getByRole('button', { name: 'Send test alert' }).waitFor({ state: 'visible', timeout: 5000 })
