@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import textwrap
+import warnings
 from pathlib import Path
 
 import pytest
@@ -1112,3 +1113,12 @@ def test_backgrounded_in_progress_tool_does_not_block_post_reply_idle(tmp_path: 
     asyncio.run(_run())
 
 
+
+
+def test_agy_acp_module_compiles_without_syntax_warnings() -> None:
+    """Startup must not emit SyntaxWarning/return-in-finally from the ACP manager."""
+    source_path = Path(__file__).resolve().parents[1] / "amaryl" / "agy_acp.py"
+    source = source_path.read_text(encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SyntaxWarning)
+        compile(source, str(source_path), "exec")

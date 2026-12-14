@@ -192,7 +192,7 @@ def test_demo_serves_http_200_out_of_the_box(tmp_path: Path, cli_args: list[str]
     assert f"http://127.0.0.1:{port}" in banner
 
 
-def test_demo_does_not_bypass_auth_when_board_token_or_allowlist_set(
+def test_demo_bypasses_auth_when_allowlist_set_but_not_with_board_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import uvicorn
@@ -205,15 +205,153 @@ def test_demo_does_not_bypass_auth_when_board_token_or_allowlist_set(
 
     monkeypatch.setattr(uvicorn.Server, "run", fake_run)
 
+    # `amaryl init`/`amaryl up` may have written an allowlist; demo still serves
+    # synthetic data on loopback without weakening the real board.
     cfg_allow = load_config(demo=True)
     cfg_allow.web_allowed_node_keys = ["nodekey:explicit"]
     run_web_server(cfg_allow, host="127.0.0.1", port=_free_port())
-    assert captured["unsafe_demo_auth"] is False
+    assert captured["unsafe_demo_auth"] is True
 
+    # A loaded real board token keeps demo fail-closed.
     cfg_tok = load_config(demo=True)
     cfg_tok.board_token = "explicit-board-token"
     run_web_server(cfg_tok, host="127.0.0.1", port=_free_port())
     assert captured["unsafe_demo_auth"] is False
+
+
+def test_demo_after_init_bypasses_auth_and_real_board_still_rejects_loopback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+    from amaryl.web.server import run_web_server
+
+    clean_home = tmp_path / "home"
+    clean_home.mkdir()
+    cfg_path = clean_home / ".config" / "amaryl" / "config.toml"
+    env = {**os.environ, "HOME": str(clean_home)}
+    for key in ("AMARYL_CONFIG", "AMARYL_WEB_ALLOWED_NODE_KEYS", "BDX_BOARD_TOKEN"):
+        env.pop(key, None)
+    amaryl_bin = Path(sys.executable).parent / "amaryl"
+    cmd = [str(amaryl_bin)] if amaryl_bin.is_file() else [sys.executable, "-m", "amaryl.cli"]
+
+    init = subprocess.run(
+        [*cmd, "init", "--local-only", "--force", "--output", str(cfg_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert init.returncode == 0, init.stderr or init.stdout
+    assert cfg_path.is_file()
+
+    port = _free_port()
+    captured: dict[str, object] = {}
+
+    def fake_run(self, **_kwargs):
+        captured["unsafe_demo_auth"] = self.config.app.state.tailscale_auth.unsafe_demo_auth
+
+    monkeypatch.setattr(uvicorn.Server, "run", fake_run)
+    rc = run_web_server(load_config(cfg_path, demo=True), host="127.0.0.1", port=port)
+    assert rc == 0
+    assert captured["unsafe_demo_auth"] is True
+
+    # The listening banner appears only after the bind succeeds.
+    out = capsys.readouterr().out
+    assert f"listening on http://127.0.0.1:{port}" in out
+
+    # A real (non-demo) board still rejects unauthenticated loopback callers and
+    # names the concrete local-only token command.
+    from fastapi.testclient import TestClient
+    from amaryl.web.server import create_app
+
+    real_cfg = load_config(cfg_path)
+    real_cfg.demo = False
+    real_cfg.agy_enabled = False
+    real_app = create_app(real_cfg, unsafe_demo_auth=False, start_poller=False)
+    with TestClient(real_app) as client:
+        rejected = client.get("/api/health", headers={"x-forwarded-for": "127.0.0.1"})
+    assert rejected.status_code == 403
+    assert "--local-only" in rejected.json()["detail"]
+
+
+def test_demo_after_init_returns_demo_data_over_http(tmp_path: Path) -> None:
+    """The actual `amaryl --demo` process serves demo data even with an init config present."""
+    clean_home = tmp_path / "home"
+    clean_home.mkdir()
+    cfg_path = clean_home / ".config" / "amaryl" / "config.toml"
+    env = {**os.environ, "HOME": str(clean_home)}
+    for key in ("AMARYL_CONFIG", "AMARYL_WEB_ALLOWED_NODE_KEYS", "BDX_BOARD_TOKEN"):
+        env.pop(key, None)
+    amaryl_bin = Path(sys.executable).parent / "amaryl"
+    cmd = [str(amaryl_bin)] if amaryl_bin.is_file() else [sys.executable, "-m", "amaryl.cli"]
+
+    init = subprocess.run(
+        [*cmd, "init", "--local-only", "--force", "--output", str(cfg_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert init.returncode == 0, init.stderr or init.stdout
+
+    port = _free_port()
+    log_path = tmp_path / "server.log"
+    with log_path.open("w", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(
+            [*cmd, "--config", str(cfg_path), "--demo", "--port", str(port)],
+            env=env,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            base = f"http://127.0.0.1:{port}"
+            deadline = time.monotonic() + 15.0
+            health = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    health = httpx.get(f"{base}/api/health", timeout=1.0)
+                    if health.status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    time.sleep(0.15)
+            assert health is not None and health.status_code == 200, log_path.read_text(encoding="utf-8")
+            assert health.json()["demo"] is True
+            board = httpx.get(f"{base}/api/board", timeout=5.0)
+            assert board.status_code == 200
+            assert isinstance(board.json(), dict)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def test_port_in_use_names_next_command_and_prints_no_listening_banner(
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    from amaryl.web.server import run_web_server
+
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    port = int(holder.getsockname()[1])
+    try:
+        rc = run_web_server(load_config(demo=True), host="127.0.0.1", port=port)
+    finally:
+        holder.close()
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "already in use" in captured.err
+    assert f"--port {port + 1}" in captured.err
+    assert "Amaryl Web (demo mode) listening on" not in captured.out
+    assert "Amaryl Web (demo mode) listening on" not in captured.err
 
 
 def test_amaryl_web_console_script_help() -> None:

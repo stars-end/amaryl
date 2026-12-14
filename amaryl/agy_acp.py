@@ -3179,15 +3179,15 @@ class AgyAcpManager:
                 self._turn_tasks_by_id.pop(turn_id, None)
                 self._turn_drain_nudge_ids.pop(turn_id, None)
                 rec._turn_seq_map.pop(turn_id, None)
-                return
-            self._finish_turn_state(
-                rec,
-                turn_id=turn_id,
-                cancelled=cancelled,
-                drain_nudge_ids=drain_nudge_ids,
-            )
-            if not cancelled:
-                self._schedule_save_persisted()
+            else:
+                self._finish_turn_state(
+                    rec,
+                    turn_id=turn_id,
+                    cancelled=cancelled,
+                    drain_nudge_ids=drain_nudge_ids,
+                )
+                if not cancelled:
+                    self._schedule_save_persisted()
 
     async def _run_demo_turn(
         self,

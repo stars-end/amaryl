@@ -206,7 +206,14 @@ class TailscaleAuthVerifier:
 
     def _verify_local_only(self, request: Request) -> CallerIdentity:
         if not self.local_token:
-            raise HTTPException(status_code=403, detail="Amaryl local-only auth fail-closed: local_token is empty.")
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Amaryl local-only auth fail-closed: local_token is empty. "
+                    "Next: run `amaryl init --local-only` (or `amaryl up --local-only`) "
+                    "to create a local bearer token."
+                ),
+            )
         client_host = request.client.host if request.client else ""
         # Local-only mode NEVER trusts X-Forwarded-For / X-Real-IP headers.
         if client_host != "testclient" and not is_strict_loopback_host(client_host):
@@ -230,7 +237,10 @@ class TailscaleAuthVerifier:
 
         raise HTTPException(
             status_code=403,
-            detail="Local-only mode requires a valid bearer token or session cookie.",
+            detail=(
+                "Local-only mode requires a valid bearer token or session cookie. "
+                "Next: open the URL printed by `amaryl up --local-only`, which includes the token."
+            ),
         )
 
     def verify_request(self, request: Request) -> CallerIdentity:
@@ -241,11 +251,25 @@ class TailscaleAuthVerifier:
             return self._verify_local_only(request)
 
         if not self.allowed_node_keys:
-            raise HTTPException(status_code=403, detail="Amaryl web auth fail-closed: allowed_node_keys is empty.")
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Amaryl web auth fail-closed: allowed_node_keys is empty. "
+                    "Next: run `amaryl init --local-only` to create a loopback bearer token, "
+                    "or set [web].allowed_node_keys for Tailscale."
+                ),
+            )
 
         peer_ip = self._extract_peer_ip(request)
         if not peer_ip or is_loopback_host(peer_ip):
-            raise HTTPException(status_code=403, detail="Loopback and direct localhost requests are rejected.")
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Loopback and direct localhost requests are rejected. "
+                    "Next: run `amaryl init --local-only` to create a local bearer token, "
+                    "then `amaryl up --local-only`; for a preview run `amaryl --demo`."
+                ),
+            )
 
         now = time.monotonic()
         cached = self._cache.get(peer_ip)

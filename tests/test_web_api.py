@@ -71,7 +71,11 @@ def test_layer2_tailscale_whois_allowlist(tmp_path: Path) -> None:
     app = create_app(cfg, unsafe_demo_auth=False, whois_fn=fake_whois, start_poller=False)
     client = TestClient(app)
 
-    # Loopback / missing peer rejected unconditionally
+    # Loopback / missing peer rejected unconditionally, with the next local command named
+    loopback = client.get("/api/health", headers={"x-forwarded-for": "127.0.0.1"})
+    assert loopback.status_code == 403
+    assert "Loopback and direct localhost requests are rejected" in loopback.json()["detail"]
+    assert "--local-only" in loopback.json()["detail"]
     assert client.get("/api/health").status_code == 403
     assert client.get("/api/pane-peek/session-a:agy").status_code == 403
     assert client.get("/api/health", headers={"x-forwarded-for": "127.0.0.1"}).status_code == 403

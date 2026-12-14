@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import re
 import secrets
 import socket
 import stat
+import sys
 import threading
 import time
 import webbrowser
@@ -2666,6 +2668,40 @@ def _schedule_browser_open(host: str, port: int, url: str) -> None:
     threading.Thread(target=_worker, name="amaryl-open-browser", daemon=True).start()
 
 
+def _bind_tcp_listener(host: str, port: int) -> socket.socket:
+    """Bind and listen on a TCP socket before any listening banner is printed."""
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in socket.getaddrinfo(
+        host, port, type=socket.SOCK_STREAM
+    ):
+        listener = socket.socket(family, socktype, proto)
+        try:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(sockaddr)
+            listener.listen(2048)
+            return listener
+        except OSError as exc:
+            last_error = exc
+            listener.close()
+    if last_error is None:
+        raise OSError(f"could not resolve bind address {host!r}")
+    raise last_error
+
+
+def _port_in_use_message(cfg: BoardConfig, host: str, port: int) -> str:
+    alt = port + 1 if port < 65535 else 8788
+    if cfg.demo:
+        command = f"amaryl --demo --port {alt}"
+    elif cfg.web_local_only:
+        command = f"amaryl --local-only --port {alt}"
+    else:
+        command = f"amaryl up --port {alt}"
+    return (
+        f"error: port {port} on {host} is already in use.\n"
+        f"Next: run `{command}` (or stop the process already listening on that port)."
+    )
+
+
 def run_web_server(
     cfg: BoardConfig,
     *,
@@ -2677,14 +2713,6 @@ def run_web_server(
     open_browser: bool = False,
 ) -> int:
     """Start Uvicorn serving the Amaryl Web PWA with strict Layer 1 bind enforcement."""
-    if cfg.demo and not unsafe_demo_auth and not cfg.board_token and not cfg.web_allowed_node_keys:
-        unsafe_demo_auth = True
-
-    if not cfg.demo and not unsafe_demo_auth:
-        load_board_token(cfg)
-        if cfg.web_local_only and not cfg.web_local_token:
-            ensure_local_token(cfg)
-
     use_socket: Path | None = None
     if socket_path:
         use_socket = Path(socket_path).expanduser()
@@ -2692,6 +2720,25 @@ def run_web_server(
         use_socket = cfg.resolved_web_socket
 
     effective_host = host or ("127.0.0.1" if (cfg.demo or cfg.web_local_only) and use_socket is None else "")
+
+    if cfg.demo and not unsafe_demo_auth:
+        # Demo serves synthetic data only. Bypass auth regardless of whether
+        # `amaryl init`/`amaryl up` wrote a Tailscale allowlist or local-only
+        # token; a loaded real board token still keeps the fail-closed path.
+        if not cfg.board_token:
+            unsafe_demo_auth = True
+        else:
+            print(
+                "Demo mode cannot bypass auth while a board token is loaded.\n"
+                "Next: run `amaryl --demo` without BDX_BOARD_TOKEN or a board credential file.",
+                file=sys.stderr,
+            )
+
+    if not cfg.demo and not unsafe_demo_auth:
+        load_board_token(cfg)
+        if cfg.web_local_only and not cfg.web_local_token:
+            ensure_local_token(cfg)
+
     validate_bind_config(cfg, unsafe_demo_auth=unsafe_demo_auth, host=effective_host, socket_path=use_socket)
 
     enroll_token: str | None = None
@@ -2746,24 +2793,32 @@ def run_web_server(
     bind_host = effective_host or "127.0.0.1"
     base_url = f"http://{bind_host}:{port}"
     launch_url = base_url
-    if cfg.demo:
-        print(f"Amaryl Web (demo mode) listening on {base_url}", flush=True)
-        print(f"Open in browser: {base_url}", flush=True)
-    elif cfg.web_local_only:
-        launch_url = f"{base_url}/?token={cfg.web_local_token}"
-        print(f"Amaryl Web (local-only mode) listening on {base_url}", flush=True)
-        print(f"Open in browser: {launch_url}", flush=True)
-        print(f"Bearer token file: {cfg.resolved_local_token_file}", flush=True)
-    else:
-        print(f"Amaryl Web listening on {base_url}", flush=True)
-    if open_browser:
-        _schedule_browser_open(bind_host, port, launch_url)
-    server = _make_uvicorn_server(
-        app,
-        host=bind_host,
-        port=port,
-        log_level="warning",
-        timeout_graceful_shutdown=5,
-    )
-    server.run()
+    try:
+        listener = _bind_tcp_listener(bind_host, port)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            print(_port_in_use_message(cfg, bind_host, port), file=sys.stderr)
+            return 1
+        raise
+    try:
+        if cfg.demo:
+            print(f"Amaryl Web (demo mode) listening on {base_url}", flush=True)
+            print(f"Open in browser: {base_url}", flush=True)
+        elif cfg.web_local_only:
+            launch_url = f"{base_url}/?token={cfg.web_local_token}"
+            print(f"Amaryl Web (local-only mode) listening on {base_url}", flush=True)
+            print(f"Open in browser: {launch_url}", flush=True)
+            print(f"Bearer token file: {cfg.resolved_local_token_file}", flush=True)
+        else:
+            print(f"Amaryl Web listening on {base_url}", flush=True)
+        if open_browser:
+            _schedule_browser_open(bind_host, port, launch_url)
+        server = _make_uvicorn_server(
+            app,
+            log_level="warning",
+            timeout_graceful_shutdown=5,
+        )
+        server.run(sockets=[listener])
+    finally:
+        listener.close()
     return 0
