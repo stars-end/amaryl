@@ -1,0 +1,731 @@
+"""Read one trusted OpenCode desktop-SSH session identity.
+
+The helper only uses the user-installed, versioned desktop-SSH CLI, never a
+generic HTTP client or an anonymous API. It returns a sanitized title and
+directory for the exact session ID supplied by the native inventory.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .opencode_client import (
+    TtlCache,
+    fetch_json,
+    normalize_loopback_origin,
+    probe_answers,
+    validate_password_file,
+)
+
+OPENCODE_ROOT = Path.home() / ".opencode" / "desktop-ssh"
+SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,100}$")
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+POOL_HOST_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+POOL_ELIGIBLE_STATES = frozenset({"ACTIVE", "DRAINING"})
+_WORKER_TITLE_BEAD_RE = re.compile(r"^worker\s+([A-Za-z0-9][A-Za-z0-9._-]{1,63})\b", re.IGNORECASE)
+CACHE_TTL_SECONDS = 10.0
+CACHE_MAX_ENTRIES = 8
+
+_CACHE: TtlCache[tuple[str, str], dict[str, str] | None] = TtlCache(
+    ttl_seconds=CACHE_TTL_SECONDS,
+    max_entries=CACHE_MAX_ENTRIES,
+)
+
+
+def _trusted_cli_path(raw: object) -> Path | None:
+    """Return only a strict, user-owned, versioned OpenCode executable."""
+    if not isinstance(raw, (str, Path)):
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute() or path.name != "opencode":
+        return None
+    version_dir = path.parent
+    if version_dir.parent != OPENCODE_ROOT or not SEMVER_RE.fullmatch(version_dir.name):
+        return None
+    try:
+        if version_dir.is_symlink():
+            return None
+        root = OPENCODE_ROOT.resolve(strict=True)
+        resolved_version_dir = version_dir.resolve(strict=True)
+        if resolved_version_dir != version_dir or resolved_version_dir.parent != root:
+            return None
+        stat_result = path.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    mode = stat_result.st_mode
+    if (
+        not stat.S_ISREG(mode)
+        or stat_result.st_uid != os.getuid()
+        or not mode & stat.S_IXUSR
+        or mode & 0o022
+    ):
+        return None
+    return path
+
+
+def _cache_result(cache_key: tuple[str, str], result: dict[str, str] | None, now: float) -> None:
+    _CACHE.set(
+        cache_key,
+        result,
+        ttl=CACHE_TTL_SECONDS,
+        max_entries=CACHE_MAX_ENTRIES,
+        now=now,
+    )
+
+
+def read_native_session(oc: dict[str, Any], expected_id: str) -> dict[str, str]:
+    """Return ``{"session_title", "directory"}`` for one exact native session.
+
+    Any invalid identity, CLI path, response, timeout, or native refusal returns
+    an empty mapping. No raw payload, error text, or filesystem path is exposed.
+    """
+    if not isinstance(oc, dict) or not isinstance(expected_id, str):
+        return {}
+    session_id = oc.get("session_id")
+    if (
+        not isinstance(session_id, str)
+        or not SESSION_ID_RE.fullmatch(session_id)
+        or session_id != expected_id
+        or oc.get("server") != "desktop-ssh"
+        or oc.get("is_desktop_ssh") is not True
+    ):
+        return {}
+    cli_path = _trusted_cli_path(oc.get("bin"))
+    if cli_path is None:
+        return {}
+
+    cache_key = (str(cli_path), session_id)
+    now = time.monotonic()
+    hit, cached_val = _CACHE.get(cache_key, now=now)
+    if hit:
+        return dict(cached_val) if cached_val is not None else {}
+
+    argv = [
+        str(cli_path),
+        "api",
+        "GET",
+        f"/api/session/{expected_id}",
+    ]
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        _cache_result(cache_key, None, now)
+        return {}
+    if proc.returncode != 0:
+        _cache_result(cache_key, None, now)
+        return {}
+    try:
+        payload = json.loads(proc.stdout)
+    except (UnicodeError, json.JSONDecodeError):
+        _cache_result(cache_key, None, now)
+        return {}
+
+    if not isinstance(payload, dict):
+        _cache_result(cache_key, None, now)
+        return {}
+    row = payload.get("data")
+    if not isinstance(row, dict):
+        _cache_result(cache_key, None, now)
+        return {}
+    if row.get("id") != expected_id:
+        _cache_result(cache_key, None, now)
+        return {}
+    location = row.get("location")
+    if not isinstance(location, dict):
+        _cache_result(cache_key, None, now)
+        return {}
+
+    title = row.get("title")
+    directory = location.get("directory")
+    if (
+        not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(directory, str)
+        or not directory.strip()
+    ):
+        _cache_result(cache_key, None, now)
+        return {}
+    result = {"session_title": title.strip(), "directory": directory.strip()}
+    _cache_result(cache_key, result, now)
+    return result
+
+
+def _epoch_to_iso(raw: Any) -> str:
+    """Convert OpenCode epoch ms (or s) to ISO-8601 UTC string, else empty string."""
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0:
+        return ""
+    seconds = val / 1000.0 if val >= 1_000_000_000_000 else float(val)
+    try:
+        return datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _extract_prompt_summary(item: dict[str, Any], fallback: str) -> str:
+    for key in ("title", "permission", "message", "header", "question", "prompt", "description", "tool"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            return " ".join(val.split())[:160]
+    questions = item.get("questions")
+    if isinstance(questions, list) and questions:
+        first = questions[0]
+        if isinstance(first, dict):
+            for key in ("header", "question", "title"):
+                val = first.get(key)
+                if isinstance(val, str) and val.strip():
+                    return " ".join(val.split())[:160]
+        elif isinstance(first, str) and first.strip():
+            return " ".join(first.split())[:160]
+    return fallback
+
+
+def _parse_pending_prompts(payload: Any, kind: str) -> dict[str, dict[str, str]]:
+    """Parse OpenCode `/api/permission` or `/api/question` responses by session_id."""
+    raw = payload.get("data") if isinstance(payload, dict) else payload
+    items: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        items = [x for x in raw if isinstance(x, dict)]
+    elif isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                entry = dict(v)
+                if not any(entry.get(fld) for fld in ("sessionID", "session_id", "sessionId")) and SESSION_ID_RE.fullmatch(str(k)):
+                    entry["sessionID"] = str(k)
+                items.append(entry)
+    out: dict[str, dict[str, str]] = {}
+    fallback = "Permission required" if kind == "permission" else "Question waiting"
+    for item in items:
+        sid = str(item.get("sessionID") or item.get("session_id") or item.get("sessionId") or "").strip()
+        if not SESSION_ID_RE.fullmatch(sid):
+            continue
+        if sid not in out:
+            out[sid] = {
+                "kind": kind,
+                "summary": _extract_prompt_summary(item, fallback),
+            }
+    return out
+
+
+def _parse_session_payload(payload: object, expected_id: str) -> dict[str, str] | None:
+    if not isinstance(payload, dict):
+        return None
+    row = payload.get("data")
+    if not isinstance(row, dict) or row.get("id") != expected_id:
+        return None
+    location = row.get("location")
+    if not isinstance(location, dict):
+        return None
+    title = row.get("title")
+    directory = location.get("directory")
+    if (
+        not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(directory, str)
+        or not directory.strip()
+    ):
+        return None
+    out = {"session_title": title.strip(), "directory": directory.strip()}
+    t = row.get("time")
+    if isinstance(t, dict):
+        iso = _epoch_to_iso(t.get("updated") or t.get("created") or 0)
+        if iso:
+            out["updated_at"] = iso
+    return out
+
+
+def read_loopback_session(
+    server_url: str,
+    expected_id: str,
+    password_file: Path | None = None,
+) -> dict[str, str]:
+    """Read one exact session identity from a configured loopback OpenCode HTTP server."""
+    if not isinstance(server_url, str) or not isinstance(expected_id, str):
+        return {}
+    if not SESSION_ID_RE.fullmatch(expected_id):
+        return {}
+    origin = normalize_loopback_origin(server_url, require_port=True, allow_ipv6=True)
+    if origin is None:
+        return {}
+    cache_key = (origin, expected_id)
+    now = time.monotonic()
+    hit, cached_val = _CACHE.get(cache_key, now=now)
+    if hit:
+        return dict(cached_val) if cached_val is not None else {}
+
+    try:
+        payload = fetch_json(
+            f"{origin}/api/session/{expected_id}",
+            password_file=password_file,
+            timeout=5,
+        )
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError, ValueError, UnicodeError, json.JSONDecodeError):
+        _cache_result(cache_key, None, now)
+        return {}
+
+    result = _parse_session_payload(payload, expected_id)
+    _cache_result(cache_key, result, now)
+    return dict(result) if result is not None else {}
+
+
+def opencode_answers(origin: str, timeout: float = 3.0) -> bool:
+    """True when the loopback OpenCode server answers at all (a 401 is an answer)."""
+    return probe_answers(origin, timeout=timeout)
+
+
+_LEAD_PIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_WORKERS_CACHE: TtlCache[
+    str,
+    tuple[set[str], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, str]]],
+] = TtlCache(ttl_seconds=5.0)
+_V1_PROMPT_UNSUPPORTED_CACHE: TtlCache[str, bool] = TtlCache(ttl_seconds=600.0)
+_POOL_HOSTS_LOCK = threading.Lock()
+_POOL_HOSTS_JSON_CACHE: dict[str, tuple[int, int, int, dict[str, Any]]] = {}
+
+
+def read_pinned_lead_sessions(pins_file: Path | None) -> list[tuple[str, str]]:
+    """Read `lead=ses_...` pin entries in file order, skipping comments and invalid lines."""
+    if pins_file is None:
+        return []
+    try:
+        raw = pins_file.expanduser().read_text(encoding="utf-8")
+    except OSError:
+        return []
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        body = line.split("#", 1)[0].strip()
+        if "=" not in body:
+            continue
+        lead, sid = (part.strip() for part in body.split("=", 1))
+        if not lead or lead in seen or not _LEAD_PIN_NAME_RE.fullmatch(lead):
+            continue
+        if not SESSION_ID_RE.fullmatch(sid):
+            continue
+        seen.add(lead)
+        out.append((lead, sid))
+    return out
+
+
+def _loopback_origin(server_url: str) -> str | None:
+    return normalize_loopback_origin(server_url, require_port=True, allow_ipv6=True)
+
+
+def _fetch_loopback_inventory(
+    server_url: str,
+    password_file: Path | None = None,
+    *,
+    timeout: float = 4.0,
+) -> tuple[set[str], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, str]]]:
+    """Fetch and cache active IDs, worker rows, sessions, and pending prompts from loopback OpenCode."""
+    origin = _loopback_origin(server_url)
+    if origin is None:
+        return set(), [], {}, {}
+    pw_key = str(password_file.expanduser()) if password_file is not None else ""
+    cache_key = f"{origin}|{pw_key}"
+    now = time.monotonic()
+    hit, cached = _WORKERS_CACHE.get(cache_key, now=now)
+    if hit and cached is not None:
+        return cached
+
+    req_timeout = max(0.5, float(timeout))
+    prompt_timeout = min(req_timeout, 2.0)
+
+    active_ids: set[str] = set()
+    try:
+        adata = fetch_json(
+            f"{origin}/api/session/active",
+            password_file=password_file,
+            timeout=req_timeout,
+        )
+        raw_act = adata.get("data") if isinstance(adata, dict) else adata
+        if isinstance(raw_act, dict):
+            active_ids = {str(k) for k in raw_act.keys()}
+        elif isinstance(raw_act, list):
+            active_ids = {str(x.get("id") if isinstance(x, dict) else x) for x in raw_act}
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError, ValueError, UnicodeError, json.JSONDecodeError):
+        active_ids = set()
+
+    attention_by_sid: dict[str, dict[str, str]] = {}
+    for endpoint, kind in (("/api/permission", "permission"), ("/api/question", "question")):
+        ep_key = f"{origin}|{endpoint}"
+        unsupported, _ = _V1_PROMPT_UNSUPPORTED_CACHE.get(ep_key, now=now)
+        if unsupported:
+            continue
+        try:
+            pdata = fetch_json(
+                f"{origin}{endpoint}",
+                password_file=password_file,
+                timeout=prompt_timeout,
+            )
+            for sid, att in _parse_pending_prompts(pdata, kind).items():
+                if sid not in attention_by_sid:
+                    attention_by_sid[sid] = att
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 405):
+                _V1_PROMPT_UNSUPPORTED_CACHE.set(ep_key, True, now=now)
+            continue
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError, UnicodeError, json.JSONDecodeError):
+            continue
+
+    worker_rows: list[dict[str, Any]] = []
+    sessions_by_id: dict[str, dict[str, Any]] = {}
+    try:
+        sdata = fetch_json(
+            f"{origin}/api/session",
+            password_file=password_file,
+            timeout=req_timeout,
+        )
+        raw_sessions = sdata.get("data") if isinstance(sdata, dict) else sdata
+        if isinstance(raw_sessions, list):
+            for s in raw_sessions:
+                if not isinstance(s, dict):
+                    continue
+                sid = str(s.get("id") or "")
+                if not SESSION_ID_RE.fullmatch(sid):
+                    continue
+                t = s.get("time") or {}
+                if t.get("archived"):
+                    continue
+                pid = str(s.get("parentID") or "").strip()
+                agent = str(s.get("agent") or "").strip().lower()
+                meta = s.get("metadata") if isinstance(s.get("metadata"), dict) else {}
+                bead = str(meta.get("bead") or "").strip()
+                title = str(s.get("title") or bead or sid).strip()
+                if not bead:
+                    m_title = _WORKER_TITLE_BEAD_RE.match(title)
+                    if m_title:
+                        bead = m_title.group(1)
+                repo = str(meta.get("repo") or "").strip()
+                owner_session = str(meta.get("owner_session") or "").strip()
+                if owner_session and not SESSION_ID_RE.fullmatch(owner_session):
+                    owner_session = ""
+                worktree = str(meta.get("worktree") or "").strip()
+                if not worktree:
+                    loc = s.get("location") if isinstance(s.get("location"), dict) else {}
+                    worktree = str(loc.get("directory") or "").strip()
+                updated = int(t.get("updated") or t.get("created") or 0)
+                updated_at = _epoch_to_iso(updated)
+                active = sid in active_ids
+                att = attention_by_sid.get(sid)
+                needs_attention = att["kind"] if att else ""
+                attention_summary = att["summary"] if att else ""
+                effective_parent = pid or owner_session
+                sessions_by_id[sid] = {
+                    "session_id": sid,
+                    "direct_parent_id": pid,
+                    "parent_id": effective_parent,
+                    "owner_session": owner_session,
+                    "repo": repo,
+                    "worktree": worktree,
+                    "agent": agent,
+                    "bead": bead,
+                    "title": title,
+                    "active": active,
+                    "updated": updated,
+                    "updated_at": updated_at,
+                    "needs_attention": needs_attention,
+                    "attention_summary": attention_summary,
+                }
+                if effective_parent:
+                    worker_rows.append({
+                        "session_id": sid,
+                        "parent_id": effective_parent,
+                        "owner_session": owner_session,
+                        "repo": repo,
+                        "worktree": worktree,
+                        "bead": bead,
+                        "title": title,
+                        "active": active,
+                        "updated": updated,
+                        "updated_at": updated_at,
+                        "needs_attention": needs_attention,
+                        "attention_summary": attention_summary,
+                    })
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError, ValueError, UnicodeError, json.JSONDecodeError):
+        worker_rows = []
+        sessions_by_id = {}
+
+    entry = (active_ids, worker_rows, sessions_by_id, attention_by_sid)
+    _WORKERS_CACHE.set(cache_key, entry, ttl=5.0, now=now)
+    return entry
+
+
+def list_loopback_sessions(
+    server_url: str,
+    session_ids: set[str],
+    password_file: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return live session metadata (title, active state, updated_at, needs_attention) for requested session IDs."""
+    if not isinstance(server_url, str) or not session_ids:
+        return {}
+    active_ids, _, sessions_by_id, attention_by_sid = _fetch_loopback_inventory(server_url, password_file)
+    out: dict[str, dict[str, Any]] = {}
+    for sid in session_ids:
+        if not SESSION_ID_RE.fullmatch(sid):
+            continue
+        if sid in sessions_by_id:
+            out[sid] = dict(sessions_by_id[sid])
+            continue
+        # Older pinned lead sessions may fall past /api/session's first page: verify directly.
+        verified = read_loopback_session(server_url, sid, password_file)
+        if verified:
+            att = attention_by_sid.get(sid)
+            out[sid] = {
+                "session_id": sid,
+                "title": verified.get("session_title") or sid,
+                "active": sid in active_ids,
+                "updated": 0,
+                "updated_at": verified.get("updated_at") or "",
+                "needs_attention": att["kind"] if att else "",
+                "attention_summary": att["summary"] if att else "",
+            }
+    return out
+
+
+def list_loopback_workers(
+    server_url: str,
+    parent_ids: set[str],
+    password_file: Path | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Return active/recent child worker sessions keyed by parent lead session ID."""
+    if not isinstance(server_url, str) or not parent_ids:
+        return {}
+    _, rows, _, _ = _fetch_loopback_inventory(server_url, password_file)
+
+    by_parent: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        pid = row["parent_id"]
+        if pid not in parent_ids or row["session_id"] in parent_ids:
+            continue
+        by_parent.setdefault(pid, []).append(row)
+    for pid, items in by_parent.items():
+        items.sort(key=lambda r: (not r["active"], -r["updated"]))
+        # Keep all active workers plus up to 3 most recent finished workers
+        active_items = [r for r in items if r["active"]]
+        recent_items = [r for r in items if not r["active"]][:3]
+        by_parent[pid] = [*active_items, *recent_items][:8]
+    return by_parent
+
+
+def _read_hosts_json_cached(state_file: Path) -> dict[str, Any] | None:
+    expanded = state_file.expanduser()
+    key = str(expanded)
+    try:
+        st = expanded.stat()
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        with _POOL_HOSTS_LOCK:
+            _POOL_HOSTS_JSON_CACHE.pop(key, None)
+        return None
+    with _POOL_HOSTS_LOCK:
+        cached = _POOL_HOSTS_JSON_CACHE.get(key)
+        if cached is not None and cached[:3] == sig:
+            return cached[3]
+    try:
+        raw = expanded.read_text(encoding="utf-8")
+        payload = json.loads(raw)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    with _POOL_HOSTS_LOCK:
+        _POOL_HOSTS_JSON_CACHE[key] = (sig[0], sig[1], sig[2], payload)
+    return payload
+
+
+def read_worker_pool_hosts(
+    state_file: Path | None,
+    *,
+    exclude_urls: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Read healthy ACTIVE/DRAINING loopback worker-pool hosts from hosts.json.
+
+    Gracefully returns an empty list when the file is missing, unreadable, or invalid.
+    Only validated loopback HTTP origins are ever accepted (SSRF boundary).
+    Optional per-host ``password_ref`` paths are validated safely (regular file,
+    no symlink escape, readable).
+    """
+    if state_file is None:
+        return []
+    payload = _read_hosts_json_cached(state_file)
+    if not isinstance(payload, dict):
+        return []
+    hosts_raw = payload.get("hosts")
+    if not isinstance(hosts_raw, dict):
+        return []
+
+    excluded = {
+        origin
+        for u in (exclude_urls or set())
+        if (origin := _loopback_origin(u)) is not None
+    }
+    seen_names: set[str] = set()
+    seen_urls: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for key, entry in hosts_raw.items():
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or key or "").strip()
+        if not name or name in seen_names or not POOL_HOST_NAME_RE.fullmatch(name):
+            continue
+        state = str(entry.get("state") or "").strip().upper()
+        if state not in POOL_ELIGIBLE_STATES:
+            continue
+        if "healthy" in entry and not entry.get("healthy"):
+            continue
+        raw_url = str(entry.get("url") or "").strip()
+        if not raw_url:
+            port_val = entry.get("local_port")
+            if isinstance(port_val, int) and 1024 <= port_val <= 65535:
+                raw_url = f"http://127.0.0.1:{port_val}"
+        origin = _loopback_origin(raw_url)
+        if origin is None or origin in excluded or origin in seen_urls:
+            continue
+        backend = str(entry.get("backend") or "remote").strip()[:32] or "remote"
+        slot_val = entry.get("slot")
+        slot = int(slot_val) if isinstance(slot_val, int) and not isinstance(slot_val, bool) else 999
+        raw_pw_ref = entry.get("password_ref")
+        has_pw_ref = raw_pw_ref is not None and str(raw_pw_ref).strip() != ""
+        pw_ref_path = validate_password_file(raw_pw_ref) if has_pw_ref else None
+        seen_names.add(name)
+        seen_urls.add(origin)
+        out.append({
+            "name": name,
+            "url": origin,
+            "backend": backend,
+            "state": state,
+            "slot": slot,
+            "password_ref": pw_ref_path,
+            "password_ref_invalid": bool(has_pw_ref and pw_ref_path is None),
+            "password_set": bool(entry.get("password_set", pw_ref_path is not None)),
+        })
+    out.sort(key=lambda h: (h["slot"], h["name"]))
+    return out
+
+
+def resolve_pool_host(
+    state_file: Path | None,
+    host_name: str,
+    *,
+    exclude_urls: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve one validated pool host name to its allowlisted host record, else None."""
+    clean = (host_name or "").strip()
+    if not clean or not POOL_HOST_NAME_RE.fullmatch(clean):
+        return None
+    for host in read_worker_pool_hosts(state_file, exclude_urls=exclude_urls):
+        if host["name"] == clean:
+            return host
+    return None
+
+
+def resolve_pool_host_url(
+    state_file: Path | None,
+    host_name: str,
+    *,
+    exclude_urls: set[str] | None = None,
+) -> str | None:
+    """Resolve one validated pool host name to its allowlisted loopback URL, else None."""
+    host = resolve_pool_host(state_file, host_name, exclude_urls=exclude_urls)
+    return str(host["url"]) if host is not None else None
+
+
+def resolve_pool_host_password_file(
+    host: dict[str, Any],
+    fallback: Path | None = None,
+) -> Path | None:
+    """Return validated per-host password_ref, or fallback when absent; fail closed if invalid."""
+    pw_ref = host.get("password_ref")
+    if isinstance(pw_ref, Path):
+        return pw_ref
+    if host.get("password_ref_invalid"):
+        return None
+    return fallback
+
+
+def _collect_host_workers(
+    host: dict[str, Any],
+    password_file: Path | None,
+) -> list[dict[str, Any]]:
+    effective_pw = resolve_pool_host_password_file(host, fallback=password_file)
+    _, _, sessions_by_id, _ = _fetch_loopback_inventory(host["url"], effective_pw, timeout=2.0)
+    if not sessions_by_id:
+        return []
+    host_sids = set(sessions_by_id.keys())
+    rows: list[dict[str, Any]] = []
+    for sid, s in sessions_by_id.items():
+        # Skip sub-agent children spawned by another session on the same remote host
+        # unless the sub-agent itself needs human attention.
+        direct_parent = str(s.get("direct_parent_id") or "")
+        if direct_parent and direct_parent in host_sids and not s.get("needs_attention"):
+            continue
+        rows.append({
+            "session_id": sid,
+            "parent_id": str(s.get("owner_session") or s.get("parent_id") or ""),
+            "owner_session": str(s.get("owner_session") or ""),
+            "repo": str(s.get("repo") or ""),
+            "worktree": str(s.get("worktree") or ""),
+            "bead": str(s.get("bead") or ""),
+            "title": str(s.get("title") or sid),
+            "active": bool(s.get("active")),
+            "updated": int(s.get("updated") or 0),
+            "updated_at": str(s.get("updated_at") or ""),
+            "needs_attention": str(s.get("needs_attention") or ""),
+            "attention_summary": str(s.get("attention_summary") or ""),
+            "remote": True,
+            "worker_host": str(host["name"]),
+            "worker_backend": str(host["backend"]),
+            "worker_state": str(host["state"]),
+            "worker_server": str(host["url"]),
+        })
+    return rows
+
+
+def list_remote_pool_workers(
+    state_file: Path | None,
+    password_file: Path | None = None,
+    *,
+    exclude_urls: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Discover healthy remote worker-pool hosts and collect their worker sessions.
+
+    Returns ``(hosts, worker_rows)`` sorted active-first then newest-updated.
+    """
+    hosts = read_worker_pool_hosts(state_file, exclude_urls=exclude_urls)
+    if not hosts:
+        return [], []
+    all_rows: list[dict[str, Any]] = []
+    if len(hosts) == 1:
+        all_rows.extend(_collect_host_workers(hosts[0], password_file))
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(hosts))) as pool:
+            futures = [pool.submit(_collect_host_workers, h, password_file) for h in hosts]
+            for fut in futures:
+                try:
+                    all_rows.extend(fut.result())
+                except Exception:
+                    continue
+    all_rows.sort(key=lambda r: (not r["active"], -r["updated"]))
+    return hosts, all_rows

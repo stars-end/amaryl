@@ -1,0 +1,917 @@
+"""Background Beads poller + SSE fan-out (docs/WEB_SPEC.md section 4).
+
+Beads has no push change feed. One background asyncio loop polls the existing
+Amaryl read functions (`rexapi.queue_items`, `list_unclaimed_intents`,
+`backend.load_state`), hashes normalized payloads, and fans out deltas over SSE
+to all connected browsers.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import asyncio
+import hashlib
+import json
+from typing import Any, Callable
+
+from .. import __version__, rexapi
+from ..backend import age_text, human_status, load_state, local_time, parse_time, stamp_now, utc_now
+from ..config import BoardConfig
+from ..demo_data import demo_now
+from ..intents import list_unclaimed_intents
+from .alerts import AlertStore, extract_closed_bead_ids, format_alert_push_payload
+from .push import (
+    NotificationPushTracker,
+    WebPushBridge,
+    format_needs_you_push_payload,
+    format_needs_you_push_payloads,
+    format_review_hold_push_payload,
+)
+
+STALE_DAYS = 30
+QUEUE_SOURCE_STATES = frozenset({"complete", "partial", "unavailable"})
+
+
+def _is_stale(ts: Any, now: datetime | None = None) -> bool:
+    dt = parse_time(ts)
+    return dt is not None and (now or utc_now()) - dt > timedelta(days=STALE_DAYS)
+
+
+def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any]:
+    """Serialize full `backend.load_state()` into the TUI-parity Web board snapshot."""
+    ref_now = demo_now() if cfg.demo else None
+    fts = st.get("focus_activity_ts") or {}
+    triage_reasons = st.get("triage_reasons") or {}
+    triage_stamps = st.get("triage_timestamps") or {}
+    peer_reviews_by_id = st.get("peer_reviews_by_id") or {}
+
+    def _latest_review(iid: str) -> dict[str, Any] | None:
+        rows = peer_reviews_by_id.get(iid) or []
+        return rows[0] if rows else None
+
+    focus_now = []
+    review_holds = []
+    seen_holds: set[str] = set()
+    for issue in st.get("focus_now") or []:
+        iid = str(issue.get("id") or "")
+        ts = fts.get(iid) or issue.get("updated_at")
+        latest_rev = _latest_review(iid)
+        focus_now.append({
+            "id": iid,
+            "title": str(issue.get("title") or ""),
+            "status": str(issue.get("status") or ""),
+            "human_status": human_status(issue.get("status")),
+            "priority": issue.get("priority"),
+            "assignee": str(issue.get("assignee") or ""),
+            "updated_at": ts,
+            "age": age_text(ts, ref_now),
+            "is_stale": _is_stale(ts, ref_now),
+            "triage_reason": triage_reasons.get(iid) or "",
+            "latest_review": latest_rev,
+        })
+        if (
+            latest_rev
+            and latest_rev.get("verdict") == "HOLD"
+            and not latest_rev.get("expired")
+            and str(issue.get("status") or "").lower() != "closed"
+            and iid not in seen_holds
+        ):
+            seen_holds.add(iid)
+            review_holds.append({
+                "id": iid,
+                "title": str(issue.get("title") or ""),
+                "assignee": str(issue.get("assignee") or ""),
+                "reviewer": str(latest_rev.get("reviewer") or ""),
+                "sha": str(latest_rev.get("sha") or ""),
+                "summary": str(latest_rev.get("summary") or ""),
+                "blocker_count": int(latest_rev.get("blocker_count") or 0),
+                "created_at": latest_rev.get("created_at"),
+            })
+
+    leads = []
+    seen_slugs: set[str] = set()
+    for idx, lead in enumerate(st.get("leads") or []):
+        r = lead.get("roster") or {}
+        cur = lead.get("current") or None
+        cur_id = str(cur.get("id") or "") if cur else ""
+        cur_ts = (cur or {}).get("heartbeat_at") or (cur or {}).get("updated_at")
+        cur_rev = _latest_review(cur_id) if cur_id else None
+        if (
+            cur
+            and cur_rev
+            and cur_rev.get("verdict") == "HOLD"
+            and not cur_rev.get("expired")
+            and str(cur.get("status") or "").lower() != "closed"
+            and cur_id not in seen_holds
+        ):
+            seen_holds.add(cur_id)
+            review_holds.append({
+                "id": cur_id,
+                "title": str(cur.get("title") or ""),
+                "assignee": str(r.get("lead") or r.get("slug") or ""),
+                "reviewer": str(cur_rev.get("reviewer") or ""),
+                "sha": str(cur_rev.get("sha") or ""),
+                "summary": str(cur_rev.get("summary") or ""),
+                "blocker_count": int(cur_rev.get("blocker_count") or 0),
+                "created_at": cur_rev.get("created_at"),
+            })
+        slug = str(r.get("slug") or "")
+        cfg_meta = cfg.web_leads.get(slug) if slug else None
+        if slug:
+            seen_slugs.add(slug)
+        raw_aliases = r.get("aliases") if isinstance(r.get("aliases"), list) else []
+        aliases = [str(a).strip() for a in raw_aliases if str(a).strip()]
+        if cfg_meta and cfg_meta.aliases:
+            for a in cfg_meta.aliases:
+                if a not in aliases:
+                    aliases.append(a)
+        order_val = cfg_meta.order if (cfg_meta and cfg_meta.order is not None) else (
+            int(r["order"]) if r.get("order") is not None else idx
+        )
+        lead_entry: dict[str, Any] = {
+            "lead": (cfg_meta.lead if cfg_meta and cfg_meta.lead else str(r.get("lead") or slug)),
+            "slug": slug,
+            "state": str(lead.get("state") or "idle"),
+            "receipt_age": str(lead.get("receipt_age") or ""),
+            "active_workers": lead.get("active_workers"),
+            "active_workers_estimate": bool(lead.get("active_workers_estimate")),
+            "stale_workers": int(lead.get("stale_workers") or 0),
+            "is_stale": lead.get("state") != "working" and _is_stale(cur_ts, ref_now),
+            "latest_review": cur_rev,
+            "current": (
+                {
+                    "id": cur_id,
+                    "title": str(cur.get("title") or ""),
+                    "status": str(cur.get("status") or ""),
+                    "updated_at": cur_ts,
+                }
+                if cur
+                else None
+            ),
+            "order": order_val,
+        }
+        role_val = (cfg_meta.role if cfg_meta and cfg_meta.role else str(r.get("role") or "")).strip()
+        repo_val = (cfg_meta.repo if cfg_meta and cfg_meta.repo else str(r.get("repo") or "")).strip()
+        glyph_val = (cfg_meta.glyph if cfg_meta and cfg_meta.glyph else str(r.get("glyph") or "")).strip()[:2]
+        tone_val = (cfg_meta.tone if cfg_meta and cfg_meta.tone else str(r.get("tone") or "")).strip().lower()
+        agy_alias_val = (
+            cfg_meta.agy_alias if cfg_meta and cfg_meta.agy_alias else str(r.get("agy_alias") or "")
+        ).strip()
+        default_val = bool(cfg_meta.default if cfg_meta else r.get("default", False))
+        if role_val:
+            lead_entry["role"] = role_val
+        if repo_val:
+            lead_entry["repo"] = repo_val
+        if glyph_val:
+            lead_entry["glyph"] = glyph_val
+        if tone_val:
+            lead_entry["tone"] = tone_val
+        if agy_alias_val:
+            lead_entry["agy_alias"] = agy_alias_val
+        if aliases:
+            lead_entry["aliases"] = aliases
+        if default_val:
+            lead_entry["default"] = True
+        leads.append(lead_entry)
+
+    # Include config-only lead metadata entries (e.g. dynamic role lenses or deployments without a roster JSON)
+    for cfg_slug, cfg_meta in cfg.web_leads.items():
+        if cfg_slug in seen_slugs:
+            continue
+        extra: dict[str, Any] = {
+            "lead": cfg_meta.lead or cfg_slug,
+            "slug": cfg_slug,
+            "state": "idle",
+            "receipt_age": "—",
+            "active_workers": 0,
+            "active_workers_estimate": False,
+            "stale_workers": 0,
+            "is_stale": False,
+            "latest_review": None,
+            "current": None,
+            "order": cfg_meta.order if cfg_meta.order is not None else len(leads),
+        }
+        if cfg_meta.role:
+            extra["role"] = cfg_meta.role
+        if cfg_meta.repo:
+            extra["repo"] = cfg_meta.repo
+        if cfg_meta.glyph:
+            extra["glyph"] = cfg_meta.glyph
+        if cfg_meta.tone:
+            extra["tone"] = cfg_meta.tone
+        if cfg_meta.agy_alias:
+            extra["agy_alias"] = cfg_meta.agy_alias
+        if cfg_meta.aliases:
+            extra["aliases"] = list(cfg_meta.aliases)
+        if cfg_meta.default:
+            extra["default"] = True
+        leads.append(extra)
+    leads.sort(key=lambda row: (int(row.get("order", 999)), str(row.get("slug") or row.get("lead") or "")))
+
+    def _ser_triage(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for issue in items:
+            iid = str(issue.get("id") or "")
+            ts = triage_stamps.get(iid) or issue.get("updated_at")
+            out.append({
+                "id": iid,
+                "title": str(issue.get("title") or ""),
+                "priority": issue.get("priority"),
+                "reason": triage_reasons.get(iid) or "triage",
+                "age": age_text(ts, ref_now),
+                "updated_at": ts,
+                "triage_kind": str(issue.get("triage_kind") or "unassigned"),
+                "repo": str(issue.get("repo") or ""),
+            })
+        return out
+
+    closed = []
+    for issue in st.get("closed") or []:
+        iid = str(issue.get("id") or "")
+        closed.append({
+            "id": iid,
+            "title": str(issue.get("title") or ""),
+            "priority": issue.get("priority"),
+            "closed_at": issue.get("closed_at"),
+            "age": age_text(issue.get("closed_at"), ref_now),
+        })
+
+    activity = []
+    for ev in st.get("activity") or []:
+        activity.append({
+            "id": str(ev.get("id") or ""),
+            "time": local_time(cfg, ev.get("created_at")),
+            "created_at": ev.get("created_at"),
+            "author_display": str(ev.get("author_display") or ""),
+            "author_lead": str(ev.get("author_lead") or ""),
+            "issue_lead": str(ev.get("issue_lead") or ""),
+            "issue_id": str(ev.get("issue_id") or ""),
+            "kind": str(ev.get("kind") or ""),
+            "detail": str(ev.get("detail") or ""),
+        })
+
+    all_issues = []
+    for issue in st.get("all_issues") or []:
+        all_issues.append({
+            "id": str(issue.get("id") or ""),
+            "title": str(issue.get("title") or ""),
+            "status": str(issue.get("status") or ""),
+            "human_status": human_status(issue.get("status")),
+            "priority": issue.get("priority"),
+            "assignee": str(issue.get("assignee") or ""),
+            "updated_at": issue.get("updated_at"),
+        })
+
+    return {
+        "focus_title": str(st.get("focus_title") or "IN PROGRESS"),
+        "focus_mode": str(st.get("focus_mode") or ""),
+        "leads_mode": str(st.get("leads_mode") or ""),
+        "focus_now": focus_now,
+        "leads": leads,
+        "review_holds": review_holds,
+        "specs": st.get("specs") or [],
+        "triage": _ser_triage(st.get("triage") or []),
+        "triage_old": _ser_triage(st.get("triage_old") or []),
+        "triage_cap": int(cfg.triage_cap),
+        "closed": closed,
+        "activity": activity,
+        "all_issues": all_issues,
+        "lanes": st.get("work_view") or [],
+        "internals": {
+            "version": __version__,
+            "demo": bool(cfg.demo),
+            "refresh_seconds": int(cfg.refresh_seconds),
+            "full_refresh_seconds": int(cfg.full_refresh_seconds),
+            "delivery_command": cfg.delivery_command or "",
+            "focus_mode": str(st.get("focus_mode") or ""),
+            "leads_mode": str(st.get("leads_mode") or ""),
+            "timezone": cfg.timezone,
+        },
+        "as_of": st.get("queried_at") or stamp_now(),
+    }
+
+
+def _snapshot_hash(payload: dict[str, Any]) -> str:
+    clean = {k: v for k, v in payload.items() if k != "as_of"}
+    raw = json.dumps(clean, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+class BoardPoller:
+    """Single shared poller + SSE fan-out for Amaryl Web."""
+
+    def __init__(
+        self,
+        cfg: BoardConfig,
+        *,
+        demo_overlay_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        demo_board_overlay_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        alert_store: AlertStore | None = None,
+        push_bridge: WebPushBridge | None = None,
+        notification_tracker: NotificationPushTracker | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self._demo_overlay_fn = demo_overlay_fn
+        self._demo_board_overlay_fn = demo_board_overlay_fn
+        self.alert_store = alert_store or AlertStore.from_config(cfg)
+        self.push_bridge = push_bridge
+        self.notification_tracker = notification_tracker or NotificationPushTracker(
+            None if cfg.demo else (cfg.state_dir / "pushed-notifications.json")
+        )
+        self._demo_seeded_needs = False
+        self._demo_seeded_holds = False
+        self._push_tasks: set[asyncio.Task[Any]] = set()
+        self.queue_snapshot: dict[str, Any] = {
+            "items": [],
+            "counts": {},
+            "intents": [],
+            "alerts": [],
+            "queue_source_state": "unavailable",
+            "as_of": None,
+        }
+        self.work_snapshot: dict[str, Any] = {"lanes": [], "as_of": None}
+        self.board_snapshot: dict[str, Any] = {
+            "focus_title": "IN PROGRESS",
+            "focus_mode": "",
+            "leads_mode": "",
+            "focus_now": [],
+            "leads": [],
+            "review_holds": [],
+            "specs": [],
+            "triage": [],
+            "triage_old": [],
+            "triage_cap": int(cfg.triage_cap),
+            "closed": [],
+            "activity": [],
+            "all_issues": [],
+            "lanes": [],
+            "internals": {"version": __version__, "demo": bool(cfg.demo)},
+            "as_of": None,
+        }
+        self.last_queue_at: str | None = None
+        self.last_work_at: str | None = None
+        self.last_error: str | None = None
+        self._queue_hash: str = ""
+        self._work_hash: str = ""
+        self._board_hash: str = ""
+        self._subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = set()
+        self._task: asyncio.Task[None] | None = None
+        self._loop_ref: asyncio.AbstractEventLoop | None = None
+        self._closing: bool = False
+        self._stop = asyncio.Event()
+        self._wake = asyncio.Event()
+        self._queue_lock = asyncio.Lock()
+        self._work_lock = asyncio.Lock()
+        self._bg_queue_task: asyncio.Task[None] | None = None
+        self._bg_queue_pending = False
+        self._bg_queue_force = False
+        self._bg_work_task: asyncio.Task[None] | None = None
+        self._bg_work_pending = False
+        self._bg_work_force = False
+        self._mutation_seq: int = 0
+
+    @property
+    def is_closing(self) -> bool:
+        return self._closing or self._stop.is_set()
+
+    @property
+    def has_subscribers(self) -> bool:
+        return len(self._subscribers) > 0
+
+    def publish_event(self, event_name: str, payload: dict[str, Any]) -> None:
+        """Broadcast an out-of-band SSE event (e.g. `session_event`) to all connected browsers."""
+        self._broadcast(event_name, payload)
+
+    def _enqueue_sentinel(self, q: asyncio.Queue[tuple[str, dict[str, Any]] | None]) -> None:
+        try:
+            if q.full():
+                q.get_nowait()
+            q.put_nowait(None)
+        except Exception:
+            pass
+
+    def notify_shutdown(self) -> None:
+        """Signal all SSE subscribers to exit immediately (safe from signal handlers)."""
+        self._closing = True
+        subs = list(self._subscribers)
+        if not subs:
+            return
+        loop = self._loop_ref
+        if loop is not None and loop.is_running():
+            for q in subs:
+                try:
+                    loop.call_soon_threadsafe(self._enqueue_sentinel, q)
+                except RuntimeError:
+                    pass
+        else:
+            for q in subs:
+                self._enqueue_sentinel(q)
+
+    def subscribe(self) -> asyncio.Queue[tuple[str, dict[str, Any]] | None]:
+        get_loop = getattr(asyncio, "get_running_loop", None)
+        if callable(get_loop):
+            try:
+                self._loop_ref = get_loop()
+            except RuntimeError:
+                pass
+        was_empty = len(self._subscribers) == 0
+        q: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue(maxsize=32)
+        self._subscribers.add(q)
+        if was_empty:
+            self._wake.set()
+        if self.is_closing:
+            self._enqueue_sentinel(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[tuple[str, dict[str, Any]] | None]) -> None:
+        self._subscribers.discard(q)
+
+    def _broadcast(self, event_name: str, payload: dict[str, Any]) -> None:
+        for q in list(self._subscribers):
+            try:
+                if q.full():
+                    q.get_nowait()
+                q.put_nowait((event_name, payload))
+            except Exception:
+                pass
+
+    def _current_alerts_sync(self) -> list[dict[str, Any]]:
+        closed_ids = extract_closed_bead_ids(self.board_snapshot) if self.last_work_at is not None else set()
+        return self.alert_store.list_active(closed_bead_ids=closed_ids)
+
+    def _schedule_push_payloads(self, payloads: list[dict[str, str]]) -> None:
+        if not payloads or self.is_closing or self.push_bridge is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _send_one(payload: dict[str, str]) -> None:
+            try:
+                assert self.push_bridge is not None
+                await self.push_bridge.send_notification(**payload)
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                return
+
+        for payload in payloads:
+            task = loop.create_task(_send_one(payload))
+            self._push_tasks.add(task)
+            task.add_done_callback(self._push_tasks.discard)
+
+    def _can_dispatch_pushes(self, *, enabled: bool) -> bool:
+        if (
+            self.is_closing
+            or not enabled
+            or not (self.cfg.push_edge_url or "").strip()
+            or self.push_bridge is None
+        ):
+            return False
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        return True
+
+    @staticmethod
+    def is_push_worthy_alert(alert: dict[str, Any]) -> bool:
+        """Return True only for critical/error operational blockers that warrant a phone push.
+
+        Routine amber `warn` notices and `worker-stall` (`stall:*`) alerts remain visible
+        in the in-app Blockers & Alerts feed but are owned by leads/daemons and must not
+        interrupt the founder's lock screen.
+        """
+        if not isinstance(alert, dict):
+            return False
+        severity = str(alert.get("severity") or "").strip().lower()
+        if severity not in ("critical", "error"):
+            return False
+        source = str(alert.get("source") or "").strip().lower()
+        key = str(alert.get("key") or "").strip().lower()
+        if source == "worker-stall" or key.startswith("stall:"):
+            return False
+        return True
+
+    def dispatch_alert_pushes(self, alerts: list[dict[str, Any]]) -> None:
+        """Schedule non-blocking Web Push sends for newly active critical/error blockers."""
+        pushable = [a for a in alerts if self.is_push_worthy_alert(a)]
+        self.alert_store.push_tracker.prune_inactive(
+            {str(a.get("key") or "") for a in pushable if a.get("key")}
+        )
+        if not self._can_dispatch_pushes(enabled=self.cfg.alerts_push_enabled):
+            return
+        unpushed = self.alert_store.push_tracker.claim_unpushed(pushable)
+        if not unpushed:
+            return
+        self._schedule_push_payloads([format_alert_push_payload(alert) for alert in unpushed])
+
+    def dispatch_needs_you_pushes(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        queue_source_state: str = "complete",
+    ) -> None:
+        """Schedule non-blocking Web Push sends for newly opened/updated `needs_you` items."""
+        is_complete = queue_source_state == "complete"
+        if self.cfg.demo and not self._demo_seeded_needs:
+            self._demo_seeded_needs = True
+            self.notification_tracker.seed_needs_you(items)
+            return
+        active_ids = {
+            str(it.get("id") or "").strip()
+            for it in items
+            if isinstance(it, dict) and it.get("needs_you") and str(it.get("id") or "").strip()
+        }
+        if not self._can_dispatch_pushes(enabled=self.cfg.needs_you_push_enabled):
+            if is_complete:
+                self.notification_tracker.prune_needs_you(active_ids)
+            return
+        unpushed = self.notification_tracker.claim_needs_you(items, prune=is_complete)
+        if not unpushed:
+            return
+        self._schedule_push_payloads(format_needs_you_push_payloads(unpushed))
+
+    def dispatch_review_hold_pushes(
+        self,
+        review_holds: list[dict[str, Any]],
+        *,
+        complete: bool = True,
+    ) -> None:
+        """Schedule Web Push for `[blocker]` HOLDs not already surfaced in needs_you or dx-alerts."""
+        if self.cfg.demo and not self._demo_seeded_holds:
+            self._demo_seeded_holds = True
+            self.notification_tracker.seed_review_holds(review_holds)
+            return
+        active_ids = {
+            str(h.get("id") or "").strip()
+            for h in review_holds
+            if isinstance(h, dict) and str(h.get("id") or "").strip() and int(h.get("blocker_count") or 0) > 0
+        }
+        if not self._can_dispatch_pushes(enabled=self.cfg.review_hold_push_enabled):
+            if complete:
+                self.notification_tracker.prune_review_holds(active_ids)
+            return
+        excluded_ids = {
+            str(it.get("id") or "").strip()
+            for it in (self.queue_snapshot.get("items") or [])
+            if isinstance(it, dict) and it.get("needs_you") and str(it.get("id") or "").strip()
+        }
+        excluded_ids.update(
+            str(a.get("bead") or "").strip()
+            for a in (self.queue_snapshot.get("alerts") or [])
+            if isinstance(a, dict) and str(a.get("bead") or "").strip()
+        )
+        unpushed = self.notification_tracker.claim_review_holds(
+            review_holds,
+            prune=complete,
+            excluded_ids=excluded_ids,
+        )
+        if not unpushed:
+            return
+        self._schedule_push_payloads([format_review_hold_push_payload(hold) for hold in unpushed])
+
+    def sync_alerts_and_broadcast(self, *, force_broadcast: bool = False) -> list[dict[str, Any]]:
+        """Re-read alerts into `queue_snapshot`, broadcast `queue_changed` on change, and fire push."""
+        alerts = self._current_alerts_sync()
+        data = {
+            **self.queue_snapshot,
+            "alerts": alerts,
+            "as_of": stamp_now(),
+        }
+        new_hash = _snapshot_hash(data)
+        self.queue_snapshot = data
+        if force_broadcast or new_hash != self._queue_hash:
+            self._queue_hash = new_hash
+            self._broadcast("queue_changed", data)
+        self.dispatch_alert_pushes(alerts)
+        return alerts
+
+    def _fetch_queue_sync(self) -> dict[str, Any]:
+        q = rexapi.queue_items(self.cfg)
+        intents = list_unclaimed_intents(self.cfg)
+        alerts = self._current_alerts_sync()
+        queue_source_state = str(q.get("queue_source_state") or "unavailable")
+        if queue_source_state not in QUEUE_SOURCE_STATES:
+            queue_source_state = "unavailable"
+        data = {
+            "items": q.get("items") or [],
+            "counts": q.get("counts") or {},
+            "intents": intents,
+            "alerts": alerts,
+            "queue_source_state": queue_source_state,
+            "as_of": stamp_now(),
+        }
+        if self._demo_overlay_fn is not None:
+            data = self._demo_overlay_fn(data)
+        return data
+
+    def _fetch_work_sync(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        st = load_state(self.cfg)
+        board = serialize_board_state(self.cfg, st)
+        if self._demo_board_overlay_fn is not None:
+            board = self._demo_board_overlay_fn(board)
+        work = {
+            "lanes": board["lanes"],
+            "as_of": board["as_of"],
+        }
+        return work, board
+
+    def _normalize_optimistic_delivery(
+        self,
+        issue_id: str,
+        now: str,
+        delivery: dict[str, Any] | None,
+        fallback: dict[str, Any] | None,
+    ) -> dict[str, str]:
+        if isinstance(delivery, dict):
+            if delivery.get("state"):
+                return {
+                    "state": str(delivery.get("state") or "sending"),
+                    "at": str(delivery.get("at") or now),
+                    "target": str(delivery.get("target") or issue_id),
+                    "lead": str(delivery.get("lead") or ""),
+                    "session": str(delivery.get("session") or ""),
+                    "detail": str(delivery.get("detail") or delivery.get("message") or ""),
+                }
+            # Translate Delivery.as_json() ({target, status, message}) into DeliveryState.
+            raw_status = str(delivery.get("status") or "").lower()
+            state = "sending" if raw_status in {"", "started", "sending"} else "failed"
+            return {
+                "state": state,
+                "at": now,
+                "target": str(delivery.get("target") or issue_id),
+                "lead": "",
+                "session": "",
+                "detail": str(delivery.get("message") or "Delivering answer…"),
+            }
+        if isinstance(fallback, dict) and fallback.get("state"):
+            return fallback
+        return {
+            "state": "sending",
+            "at": now,
+            "target": issue_id,
+            "lead": "",
+            "session": "",
+            "detail": "Delivering answer…",
+        }
+
+    def mark_answered_optimistic(
+        self,
+        issue_id: str,
+        body: str,
+        delivery: dict[str, Any] | None = None,
+    ) -> None:
+        """Immediately move an answered ask from NEEDS YOU to WAITING in memory and broadcast.
+
+        A real background `refresh_queue()` reconciles authoritative Beads state right after.
+        """
+        self._mutation_seq += 1
+        items = list(self.queue_snapshot.get("items") or [])
+        changed = False
+        now = stamp_now()
+        updated_items: list[dict[str, Any]] = []
+        for row in items:
+            if str(row.get("id") or "") == issue_id and row.get("needs_you"):
+                changed = True
+                patched = {
+                    **row,
+                    "needs_you": False,
+                    "section": "WAITING",
+                    "answer": body,
+                    "answered_at": now,
+                    "delivery": self._normalize_optimistic_delivery(issue_id, now, delivery, row.get("delivery")),
+                }
+                updated_items.append(patched)
+            else:
+                updated_items.append(row)
+        if not changed:
+            return
+        needs_count = sum(1 for row in updated_items if row.get("needs_you"))
+        waiting_count = sum(1 for row in updated_items if not row.get("needs_you") and row.get("section") == "WAITING")
+        counts = dict(self.queue_snapshot.get("counts") or {})
+        counts["NEEDS YOU"] = needs_count
+        counts["WAITING"] = waiting_count
+        data = {
+            **self.queue_snapshot,
+            "items": updated_items,
+            "counts": counts,
+            "as_of": now,
+        }
+        self.queue_snapshot = data
+        self._queue_hash = _snapshot_hash(data)
+        self._broadcast("queue_changed", data)
+
+    def schedule_queue_refresh(self, *, force_broadcast: bool = True) -> None:
+        """Trigger a coalesced background queue refresh without blocking write routes."""
+        if self.is_closing:
+            return
+        self._bg_queue_pending = True
+        if force_broadcast:
+            self._bg_queue_force = True
+        if self._bg_queue_task is not None and not self._bg_queue_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._bg_queue_task = loop.create_task(self._drain_bg_queue_refresh())
+
+    async def _drain_bg_queue_refresh(self) -> None:
+        try:
+            while self._bg_queue_pending and not self.is_closing:
+                self._bg_queue_pending = False
+                force = self._bg_queue_force
+                self._bg_queue_force = False
+                try:
+                    await self.refresh_queue(force_broadcast=force)
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._bg_queue_task is asyncio.current_task():
+                self._bg_queue_task = None
+
+    def schedule_work_refresh(self, *, force_broadcast: bool = True) -> None:
+        """Trigger a coalesced background work/board refresh without blocking write routes."""
+        if self.is_closing:
+            return
+        self._bg_work_pending = True
+        if force_broadcast:
+            self._bg_work_force = True
+        if self._bg_work_task is not None and not self._bg_work_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._bg_work_task = loop.create_task(self._drain_bg_work_refresh())
+
+    async def _drain_bg_work_refresh(self) -> None:
+        try:
+            while self._bg_work_pending and not self.is_closing:
+                self._bg_work_pending = False
+                force = self._bg_work_force
+                self._bg_work_force = False
+                try:
+                    await self.refresh_work(force_broadcast=force)
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._bg_work_task is asyncio.current_task():
+                self._bg_work_task = None
+
+    async def refresh_queue(
+        self,
+        *,
+        force_broadcast: bool = False,
+        if_empty: bool = False,
+    ) -> dict[str, Any]:
+        async with self._queue_lock:
+            if if_empty and self.last_queue_at is not None:
+                return self.queue_snapshot
+            seq_before = self._mutation_seq
+            try:
+                data = await asyncio.to_thread(self._fetch_queue_sync)
+                self.last_error = None
+            except Exception:
+                self.last_error = "queue refresh failed"
+                try:
+                    alerts = await asyncio.to_thread(self._current_alerts_sync)
+                except Exception:
+                    alerts = list(self.queue_snapshot.get("alerts") or [])
+                data = {
+                    **self.queue_snapshot,
+                    "alerts": alerts,
+                    "queue_source_state": "unavailable",
+                    "as_of": stamp_now(),
+                }
+                self.queue_snapshot = data
+                self.last_queue_at = data.get("as_of")
+                if force_broadcast or _snapshot_hash(data) != self._queue_hash:
+                    self._queue_hash = _snapshot_hash(data)
+                    self._broadcast("queue_changed", data)
+                self.dispatch_alert_pushes(alerts)
+                return data
+            # Discard stale pre-mutation poll results so optimistic answers are never resurrected.
+            if self._mutation_seq != seq_before:
+                return self.queue_snapshot
+            new_hash = _snapshot_hash(data)
+            self.queue_snapshot = data
+            self.last_queue_at = data.get("as_of")
+            if force_broadcast or new_hash != self._queue_hash:
+                self._queue_hash = new_hash
+                self._broadcast("queue_changed", data)
+            self.dispatch_alert_pushes(list(data.get("alerts") or []))
+            self.dispatch_needs_you_pushes(
+                list(data.get("items") or []),
+                queue_source_state=str(data.get("queue_source_state") or "unavailable"),
+            )
+            return data
+
+    async def refresh_work(
+        self,
+        *,
+        force_broadcast: bool = False,
+        if_empty: bool = False,
+    ) -> dict[str, Any]:
+        async with self._work_lock:
+            if if_empty and self.last_work_at is not None:
+                return self.work_snapshot
+            try:
+                work, board = await asyncio.to_thread(self._fetch_work_sync)
+                self.last_error = None
+            except Exception as exc:
+                self.last_error = str(exc)
+                return self.work_snapshot
+            new_work_hash = _snapshot_hash(work)
+            new_board_hash = _snapshot_hash(board)
+            self.work_snapshot = work
+            self.board_snapshot = board
+            self.last_work_at = work.get("as_of")
+            closed_ids = extract_closed_bead_ids(board)
+            if closed_ids:
+                resolved_keys = await asyncio.to_thread(self.alert_store.reconcile_closed_beads, closed_ids)
+                if resolved_keys:
+                    self.sync_alerts_and_broadcast()
+            if force_broadcast or new_work_hash != self._work_hash:
+                self._work_hash = new_work_hash
+                self._broadcast("work_changed", work)
+            if force_broadcast or new_board_hash != self._board_hash:
+                self._board_hash = new_board_hash
+                self._broadcast("board_changed", board)
+            self.dispatch_review_hold_pushes(list(board.get("review_holds") or []), complete=True)
+            return work
+
+    async def start(self) -> None:
+        self._closing = False
+        self._stop.clear()
+        get_loop = getattr(asyncio, "get_running_loop", None)
+        if callable(get_loop):
+            try:
+                self._loop_ref = get_loop()
+            except RuntimeError:
+                pass
+        self._task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        self.notify_shutdown()
+        self._stop.set()
+        for attr in ("_task", "_bg_queue_task", "_bg_work_task"):
+            task = getattr(self, attr, None)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                setattr(self, attr, None)
+        for ptask in list(self._push_tasks):
+            ptask.cancel()
+        if self._push_tasks:
+            await asyncio.gather(*list(self._push_tasks), return_exceptions=True)
+            self._push_tasks.clear()
+
+    def current_intervals(self) -> tuple[int, int]:
+        """Use normal cadence while browsers are connected; back off when idle."""
+        fast_iv = max(5, int(self.cfg.refresh_seconds))
+        full_iv = max(fast_iv, int(self.cfg.full_refresh_seconds))
+        if self._subscribers:
+            return fast_iv, full_iv
+        return max(fast_iv * 6, 90), max(full_iv * 5, 300)
+
+    async def _loop(self) -> None:
+        # Warm initial snapshots inside the background task so Uvicorn starts
+        # accepting requests immediately on restart instead of blocking lifespan.
+        if not self._stop.is_set():
+            await self.refresh_queue(force_broadcast=False, if_empty=True)
+        if not self._stop.is_set():
+            await self.refresh_work(force_broadcast=False, if_empty=True)
+        elapsed = 0
+        while not self._stop.is_set():
+            fast_iv, full_iv = self.current_intervals()
+            stop_task = asyncio.create_task(self._stop.wait())
+            wake_task = asyncio.create_task(self._wake.wait())
+            done, pending = await asyncio.wait(
+                {stop_task, wake_task},
+                timeout=fast_iv,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for t in pending:
+                t.cancel()
+            if self._stop.is_set():
+                break
+            woke = wake_task in done
+            if woke:
+                self._wake.clear()
+                elapsed = full_iv  # Refresh both queue and board immediately when a client connects
+            else:
+                elapsed += fast_iv
+            await self.refresh_queue()
+            if elapsed >= full_iv:
+                elapsed = 0
+                await self.refresh_work()

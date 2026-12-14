@@ -1,0 +1,45 @@
+{
+  "leads": [
+    {
+      "slug": "aria-cos",
+      "lead": "Aria CoS",
+      "role": "coordinator",
+      "labels": ["cos", "triage"],
+      "sessions": ["agent:aria-cos"],
+      "paused": false
+    },
+    {
+      "slug": "atlas-core",
+      "lead": "Atlas Core",
+      "role": "lead",
+      "labels": ["atlas", "core"],
+      "sessions": ["agent:atlas-lead"],
+      "paused": false
+    },
+    {
+      "slug": "helios-api",
+      "lead": "Helios API",
+      "role": "lead",
+      "labels": ["helios", "api"],
+      "sessions": ["agent:helios-lead"],
+      "paused": false
+    },
+    {
+      "slug": "vega-ui",
+      "lead": "Vega UI",
+      "role": "lead",
+      "labels": ["vega", "ui"],
+      "sessions": ["agent:vega-lead"],
+      "paused": false
+    },
+    {
+      "slug": "orion-infra",
+      "lead": "Orion Infra",
+      "role": "lead",
+      "labels": ["orion", "infra"],
+      "sessions": ["agent:orion-lead"],
+      "paused": true,
+      "paused_reason": "demo-200"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+// Example Cloudflare Worker configuration for Amaryl Edge (Web Push + mobile relay).
+// Copy to wrangler.jsonc (keep wrangler.jsonc private / gitignored) and fill in your
+// account_id and route/custom domain. Never put secrets here — use `wrangler secret put`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "amaryl-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // "account_id": "YOUR_CLOUDFLARE_ACCOUNT_ID",
+  // "routes": [{ "pattern": "board.example.com/*", "custom_domain": true }],
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "your-team.cloudflareaccess.com",
+    "ACCESS_ALLOWED_EMAILS": "owner@example.com",
+    "VAPID_SUBJECT": "mailto:ops@example.com"
+  },
+  // Durable Object class names MUST stay FounderBoardDO / FleetBrainDO for SQLite migration compatibility.
+  "durable_objects": {
+    "bindings": [
+      { "name": "FOUNDER_BOARD", "class_name": "FounderBoardDO" },
+      { "name": "FLEET_BRAIN", "class_name": "FleetBrainDO" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["FounderBoardDO", "FleetBrainDO"]
+    }
+  ]
+}

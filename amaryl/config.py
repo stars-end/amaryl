@@ -1,0 +1,1219 @@
+"""Optional configuration loader for amaryl (zero config works on stock bd 1.3.4).
+
+Unknown sections and keys are ignored, so a config written for an earlier
+release (for example one with a [cos] section or [rex] draft_prompt) still loads.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import string
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+
+BOARD_TOKEN_ENV = "BDX_BOARD_TOKEN"
+COMMENT_PLACEHOLDERS = frozenset({"actor", "id", "title", "lead", "body"})
+DEFAULT_ANSWER_TEMPLATE = "HUMAN_ANSWER actor={actor}\nIssue: {id}\n{body}"
+DEFAULT_NUDGE_TEMPLATE = "NUDGE to={lead} actor={actor}\nIssue: {id}\n{body}"
+PAIR_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PAIR_TAB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+PAIR_SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,100}$")
+CF_HARNESS_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
+CF_HARNESS_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+LEAD_TONES = frozenset({"slate", "indigo", "emerald", "amber", "sky", "teal", "rose", "violet"})
+AGY_MODES = frozenset({"auto", "daemon", "embedded"})
+AGY_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+AGY_APP_DATA_DIR_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+@dataclass(slots=True)
+class AgyAccountConfig:
+    id: str
+    label: str
+    app_data_dir: str = "antigravity-cli"
+
+
+@dataclass(slots=True)
+class CfHarnessTargetConfig:
+    key: str
+    url: str
+    label: str
+    bearer_token_file: Path | None = None
+    session_id: str = "cos-default"
+    read_only: bool = True
+
+
+@dataclass(slots=True)
+class PairTargetConfig:
+    key: str
+    label: str
+    opencode_session_id: str
+    title: str
+    repo: Path
+    tab: str
+
+
+@dataclass(slots=True)
+class LeadMetaConfig:
+    slug: str
+    lead: str = ""
+    role: str = ""
+    repo: str = ""
+    order: int | None = None
+    glyph: str = ""
+    tone: str = ""
+    agy_alias: str = ""
+    aliases: list[str] = field(default_factory=list)
+    default: bool = False
+
+
+def validate_comment_template(name: str, template: str) -> str:
+    """Reject unknown or positional placeholders when config loads, not at write time."""
+    try:
+        fields = [f for _, f, _, _ in string.Formatter().parse(template) if f is not None]
+    except ValueError as exc:
+        raise ValueError(f"comments.{name}: {exc}") from exc
+    for field_name in fields:
+        if field_name not in COMMENT_PLACEHOLDERS:
+            allowed = ", ".join("{" + p + "}" for p in sorted(COMMENT_PLACEHOLDERS))
+            raise ValueError(f"comments.{name}: unknown placeholder {{{field_name}}}; allowed: {allowed}")
+    if "{body}" not in template:
+        raise ValueError(f"comments.{name}: must contain {{body}}")
+    return template
+
+
+def render_comment(template: str, **values: str) -> str:
+    """Fill a validated template. Values are inserted as text, never re-formatted."""
+    return template.format_map({key: str(values.get(key, "")) for key in COMMENT_PLACEHOLDERS})
+
+
+@dataclass(slots=True)
+class BoardConfig:
+    title: str = "Amaryl"
+    owner_name: str = "Human"
+    owner_actors: list[str] = field(default_factory=list)
+    actor: str = "amaryl"
+    timezone: str = "UTC"
+    # The board re-reads its asks on this Textual timer; the other panels every full_refresh_seconds.
+    refresh_seconds: int = 30
+    full_refresh_seconds: int = 300
+    triage_cap: int = 5
+
+    bd_bin: str = "bd"
+    beads_dir: str = ""
+    beads_host: str = ""
+    beads_api_url: str = ""
+    beads_api_token_file: Path | None = None
+    # Empty = stock native `bd gate list` (human) + `bd human list` (`human` label) only
+    needs_label: str = ""
+    # Label added (and needs_label removed) when you answer a needs_label ask
+    answered_label: str = "answered"
+    # Empty = automatic stock fallback to `in_progress` sorted by priority
+    focus_label: str = ""
+    parked_labels: list[str] = field(default_factory=lambda: ["hold", "focus:parked"])
+    # `bd set-state` value written when you park a Bead (its label must be in parked_labels)
+    park_state: str = "focus=parked"
+    ask_meta_key: str = ""
+    rec_meta_key: str = ""
+    options_meta_key: str = ""
+    requested_by_key: str = ""
+    requested_by_value: str = ""
+    # Ask metadata on a human gate. Empty keys fall back to `evidence`, `red_zone`, `draft`.
+    evidence_meta_key: str = ""
+    red_zone_meta_key: str = ""
+    draft_meta_key: str = ""
+    # Actor recorded on `amaryl --draft` writes (a draft is not the owner's answer).
+    draft_actor: str = "amaryl-draft"
+    # An answered ask shows "Answered · waiting on <owner>" until the blocked Bead
+    # moves; the row turns red after answered_stale_hours. Older answers are not shown.
+    answered_stale_hours: int = 24
+    answered_window_days: int = 7
+
+    state_dir: Path = field(default_factory=lambda: Path.home() / ".local/state/amaryl")
+
+    roster_path: Path | None = None
+    lead_status_cmd: list[str] = field(default_factory=list)
+    spec_proof_cmd: list[str] = field(default_factory=list)
+    d2_bin: str = ""
+
+    # Comment templates for answers and lead nudges.
+    # Placeholders: {actor} {id} {title} {lead} {body}; use {{ }} for literal braces.
+    answer_template: str = DEFAULT_ANSWER_TEMPLATE
+    nudge_template: str = DEFAULT_NUDGE_TEMPLATE
+
+    # After an answer the board runs `<command> <bead-id>` detached and shows its one-line result.
+    delivery_command: str = "answer-deliver"
+    # Cross-session peer review dispatcher (`review-ping --list --json` / `--to <target> --bead <id>`).
+    review_command: str = "review-ping"
+    # The board passes this file's contents to bd in BDX_BOARD_TOKEN on its writes.
+    credential_file: Path = field(default_factory=lambda: Path.home() / ".config/amaryl/board-token")
+    # Loaded by the interactive board only (see load_board_token); never shown or logged.
+    board_token: str = field(default="", repr=False)
+
+    # Web PWA server settings ([web] in config.toml; see docs/WEB_SPEC.md).
+    web_socket_path: Path | None = None
+    web_allowed_node_keys: list[str] = field(default_factory=list)
+    web_local_only: bool = False
+    web_local_token_file: Path | None = None
+    web_local_token: str = field(default="", repr=False)
+    web_webauthn_file: Path | None = None
+    web_rp_id: str = ""
+    web_origin: str = ""
+    web_optional_link_template: str = ""
+    web_session_web_url: str = ""
+    web_session_server: str = ""
+    web_opencode_unit: str = ""
+    web_session_password_file: Path | None = None
+    web_session_pins_file: Path | None = None
+    web_worker_pool_state: Path | None = None
+    web_session_ttl_days: int = 90
+    web_default_lead: str = ""
+    web_pin_lead_command: str = ""
+    web_leads: dict[str, LeadMetaConfig] = field(default_factory=dict)
+    sidebar_primary_leads: list[str] = field(default_factory=list)
+    sidebar_agy_only_leads: list[str] = field(default_factory=list)
+    sidebar_collapse_secondary_sections: bool = True
+    pair_desktop_cli: str = ""
+    pair_launcher_cli: str = ""
+    pair_rex_session: str = "founder"
+    pair_targets: dict[str, PairTargetConfig] = field(default_factory=dict)
+
+    # Native Antigravity CLI ACP session manager ([agy] in config.toml).
+    agy_enabled: bool = True
+    agy_mode: str = "auto"  # auto | daemon | embedded
+    agy_bin: str = "agy"
+    agy_sandbox: bool = False
+    agy_settings_file: Path | None = None
+    agy_dangerously_skip_permissions: bool = True
+    agy_sessions_file: Path | None = None
+    agy_queue_db: Path | None = None
+    agy_control_socket: Path | None = None
+    agy_default_model: str = "gemini-4-neon"
+    agy_default_thought_level: str = "high"
+    agy_default_account: str = ""
+    agy_accounts: dict[str, AgyAccountConfig] = field(default_factory=dict)
+    agy_targets: dict[str, Path] = field(default_factory=dict)
+
+    # Sidebar usage summary & compute/quota telemetry ([usage] in config.toml).
+    usage_gateway_dir: Path | None = None
+    usage_gateway_enabled: bool = True
+    usage_gateway_label: str = "Gateway"
+    usage_primary_providers: list[str] = field(default_factory=list)
+    usage_agy_enabled: bool = True
+    usage_refresh_seconds: int = 300
+    usage_local_refresh_seconds: int = 20
+    usage_remote_refresh_seconds: int = 300
+    usage_stale_hours: int = 36
+    usage_host_label: str = ""
+    usage_disk_path: str = ""
+    usage_worker_pool_hosts_file: Path | None = None
+    usage_worker_pool_sessions_file: Path | None = None
+    usage_colab_cu_floor: float = 150.0
+    usage_colab_cu_per_hour: float = 2.0
+    usage_cloudflare_enabled: bool = True
+    usage_cloudflare_account_id: str = ""
+    usage_cloudflare_account_id_file: Path | None = None
+    usage_cloudflare_api_token_file: Path | None = None
+    usage_cloudflare_token_cmd: list[str] = field(default_factory=list)
+    usage_cloudflare_account_id_cmd: list[str] = field(default_factory=list)
+    usage_cloudflare_graphql_url: str = "https://api.cloudflare.com/client/v4/graphql"
+    usage_cloudflare_workers_monthly_quota: int = 10_000_000
+    usage_cloudflare_do_monthly_quota: int = 1_000_000
+    usage_cloudflare_workflows_monthly_quota: int = 0
+    usage_sailbox_enabled: bool = True
+    usage_sailbox_api_base: str = "https://api.sailbox.dev"
+    usage_sailbox_api_key_file: Path | None = None
+    usage_sailbox_api_key_cmd: list[str] = field(default_factory=list)
+    usage_sailbox_telemetry_file: Path | None = None
+    usage_sailbox_max_sandboxes: int = 10
+
+    # Optional experimental Cloudflare Native read-only harness ([cf_harness] in config.toml).
+    cf_harness_enabled: bool = False
+    cf_harness_targets: dict[str, CfHarnessTargetConfig] = field(default_factory=dict)
+
+    # Optional scheduled automation & timer inspection ([automations] in config.toml).
+    automations_runs_file: Path | None = None
+    automations_timers: list[str] = field(default_factory=list)
+    automations_cmd: list[str] = field(default_factory=list)
+
+    # Optional Web Push bridge ([push] in config.toml).
+    push_edge_url: str = ""
+    push_bearer_token_file: Path | None = None
+    push_bearer_token: str = field(default="", repr=False)
+    push_vapid_public_key: str = ""
+    needs_you_push_enabled: bool = True
+    review_hold_push_enabled: bool = False
+
+    # Soft amber operational blocker alerts ([alerts] in config.toml).
+    alerts_dir: Path | None = None
+    alerts_default_ttl_seconds: int = 86400
+    alerts_push_enabled: bool = True
+
+    # Optional Model Evals telemetry & ledger paths ([evals] in config.toml).
+    evals_magpie_routing_dir: Path | None = None
+    evals_ledger_path: Path | None = None
+    evals_cache_ttl_seconds: int = 120
+
+    # Live Product Scopes ([scopes] in config.toml).
+    scopes_dir: Path | None = None
+    scopes_cache_ttl_seconds: int = 30
+
+    # Pluggable worker adapters ([workers] in config.toml).
+    workers_adapter: str = "local"
+    workers_local_base_dir: Path | None = None
+    workers_local_max_parallel: int = 2
+    workers_local_runner_cmd: list[str] = field(default_factory=list)
+    workers_command_launch_cmd: list[str] = field(default_factory=list)
+    workers_command_status_cmd: list[str] = field(default_factory=list)
+    workers_command_stop_cmd: list[str] = field(default_factory=list)
+    workers_colab_endpoint_url: str = ""
+    workers_colab_token_file: Path | None = None
+    workers_colab_token_env: str = "AMARYL_COLAB_TOKEN"
+    workers_colab_max_parallel: int = 2
+
+    demo: bool = False
+    cwd: str | None = None
+
+    @property
+    def resolved_web_socket(self) -> Path:
+        return self.web_socket_path or (self.credential_file.parent / "web.sock")
+
+    @property
+    def resolved_webauthn_file(self) -> Path:
+        return self.web_webauthn_file or (self.credential_file.parent / "webauthn.json")
+
+    @property
+    def resolved_local_token_file(self) -> Path:
+        return self.web_local_token_file or (self.credential_file.parent / "local-token")
+
+    @property
+    def resolved_agy_sessions_file(self) -> Path:
+        return self.agy_sessions_file or (self.credential_file.parent / "agy-sessions.json")
+
+    @property
+    def resolved_agy_queue_db(self) -> Path:
+        return self.agy_queue_db or (self.resolved_agy_sessions_file.parent / "acp-queue.sqlite")
+
+    @property
+    def resolved_agy_control_socket(self) -> Path:
+        return self.agy_control_socket or (self.credential_file.parent / "agy-acp.sock")
+
+    @property
+    def resolved_usage_gateway_dir(self) -> Path | None:
+        return self.usage_gateway_dir
+
+    @property
+    def resolved_web_session_pins_file(self) -> Path | None:
+        if self.web_session_pins_file is not None:
+            return self.web_session_pins_file
+        if self.web_session_password_file is not None:
+            return self.web_session_password_file.parent / "tab-sessions"
+        return None
+
+    @property
+    def resolved_worker_pool_state(self) -> Path:
+        if self.web_worker_pool_state is not None:
+            return self.web_worker_pool_state
+        env_raw = (os.environ.get("AMARYL_WORKER_POOL_STATE") or os.environ.get("WORKER_POOL_STATE") or "").strip()
+        if env_raw:
+            return _expand(env_raw)
+        return Path.home() / ".local/state/worker-pool/hosts.json"
+
+    @property
+    def resolved_usage_pool_hosts_file(self) -> Path:
+        if self.usage_worker_pool_hosts_file is not None:
+            return self.usage_worker_pool_hosts_file
+        return self.resolved_worker_pool_state
+
+    @property
+    def resolved_usage_pool_sessions_file(self) -> Path:
+        if self.usage_worker_pool_sessions_file is not None:
+            return self.usage_worker_pool_sessions_file
+        return self.resolved_usage_pool_hosts_file.parent / "sessions.jsonl"
+
+    @property
+    def resolved_alerts_dir(self) -> Path:
+        if self.alerts_dir is not None:
+            return self.alerts_dir
+        env_dir = (os.environ.get("AMARYL_ALERTS_DIR") or os.environ.get("DX_ALERTS_DIR") or "").strip()
+        if env_dir:
+            return _expand(env_dir)
+        xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
+        base = _expand(xdg) if xdg else (Path.home() / ".local/state")
+        return base / "dx-alerts"
+
+    @property
+    def resolved_evals_magpie_routing_dir(self) -> Path:
+        if self.evals_magpie_routing_dir is not None:
+            return self.evals_magpie_routing_dir
+        env_dir = (os.environ.get("AMARYL_MAGPIE_ROUTING_DIR") or "").strip()
+        if env_dir:
+            return _expand(env_dir)
+        return Path.home() / ".config/magpie/routing"
+
+    @property
+    def resolved_evals_ledger_path(self) -> Path:
+        if self.evals_ledger_path is not None:
+            return self.evals_ledger_path
+        env_path = (os.environ.get("AMARYL_EVALS_LEDGER") or "").strip()
+        if env_path:
+            return _expand(env_path)
+        xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
+        base = _expand(xdg) if xdg else (Path.home() / ".local/state")
+        return base / "amaryl/evals-ledger.jsonl"
+
+    @property
+    def resolved_scopes_dir(self) -> Path:
+        if self.scopes_dir is not None:
+            return self.scopes_dir
+        env_dir = (os.environ.get("AMARYL_SCOPES_DIR") or "").strip()
+        if env_dir:
+            return _expand(env_dir)
+        return Path.home() / ".local/state/amaryl-scopes"
+
+    @property
+    def tz(self) -> ZoneInfo:
+        try:
+            return ZoneInfo(self.timezone)
+        except Exception:
+            return ZoneInfo("UTC")
+
+    @property
+    def selected_file(self) -> Path:
+        return self.state_dir / "selected.json"
+
+    @property
+    def agy_account_state_file(self) -> Path:
+        return self.state_dir / "agy-account.json"
+
+    @property
+    def agy_carryover_file(self) -> Path:
+        return self.state_dir / "agy-carryover.json"
+
+    @property
+    def graph_svg(self) -> Path:
+        return self.state_dir / "visuals" / "selected-graph.svg"
+
+    def sidebar_dict(self) -> dict[str, Any]:
+        return {
+            "primary_leads": list(self.sidebar_primary_leads),
+            "agy_only_leads": list(self.sidebar_agy_only_leads),
+            "collapse_secondary_sections": bool(self.sidebar_collapse_secondary_sections),
+        }
+
+    def bd_env(self, write: bool = False) -> dict[str, str]:
+        """Environment for one bd call. Only a board write carries the board token."""
+        env = os.environ.copy()
+        env.pop(BOARD_TOKEN_ENV, None)
+        if write and self.board_token:
+            env[BOARD_TOKEN_ENV] = self.board_token
+        if self.beads_dir:
+            env["BEADS_DIR"] = str(Path(self.beads_dir).expanduser())
+        if self.beads_host:
+            env["BEADS_DOLT_SERVER_HOST"] = self.beads_host
+        return env
+
+
+def _expand(raw: str) -> Path:
+    return Path(raw).expanduser()
+
+
+def _parse_list(val: Any) -> list[str]:
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    if isinstance(val, str):
+        return [part.strip() for part in val.split(",") if part.strip()]
+    return []
+
+
+def _parse_pair_target(key: str, raw: Any) -> PairTargetConfig:
+    if not isinstance(raw, dict):
+        raise ValueError(f"pair.targets.{key}: must be a table")
+    label = str(raw.get("label") or "").strip()
+    session_id = str(raw.get("opencode_session_id") or "").strip()
+    title = str(raw.get("title") or "").strip()
+    repo = _expand(str(raw.get("repo") or "").strip())
+    tab = str(raw.get("tab") or "").strip()
+    if not PAIR_KEY_RE.fullmatch(key):
+        raise ValueError(f"pair.targets.{key}: invalid target key")
+    if not label or len(label) > 80:
+        raise ValueError(f"pair.targets.{key}: label must be 1..80 characters")
+    if not PAIR_SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError(f"pair.targets.{key}: invalid opencode_session_id")
+    if not title or len(title) > 200:
+        raise ValueError(f"pair.targets.{key}: title must be 1..200 characters")
+    if not repo.is_absolute() or ".." in repo.parts or not repo.is_dir():
+        raise ValueError(f"pair.targets.{key}: repo must be an existing absolute directory")
+    if not PAIR_TAB_RE.fullmatch(tab):
+        raise ValueError(f"pair.targets.{key}: invalid tab")
+    return PairTargetConfig(key, label, session_id, title, repo, tab)
+
+
+def _parse_lead_meta(slug: str, raw: Any) -> LeadMetaConfig:
+    if not isinstance(raw, dict):
+        raise ValueError(f"web.leads.{slug}: must be a table")
+    clean_slug = slug.strip()
+    if not clean_slug:
+        raise ValueError("web.leads: slug cannot be empty")
+    tone = str(raw.get("tone") or "").strip().lower()
+    if tone and tone not in LEAD_TONES:
+        allowed = ", ".join(sorted(LEAD_TONES))
+        raise ValueError(f"web.leads.{clean_slug}: tone must be one of {allowed}")
+    order_raw = raw.get("order")
+    order = int(order_raw) if order_raw is not None and str(order_raw).strip() != "" else None
+    glyph = str(raw.get("glyph") or "").strip()[:2]
+    return LeadMetaConfig(
+        slug=clean_slug,
+        lead=str(raw.get("lead") or "").strip(),
+        role=str(raw.get("role") or "").strip(),
+        repo=str(raw.get("repo") or "").strip(),
+        order=order,
+        glyph=glyph,
+        tone=tone,
+        agy_alias=str(raw.get("agy_alias") or "").strip(),
+        aliases=_parse_list(raw.get("aliases")),
+        default=bool(raw.get("default", False)),
+    )
+
+
+def validate_agy_app_data_dir(raw: str, *, label: str = "app_data_dir") -> str:
+    """Validate an isolated directory name under ~/.gemini/ (no '/' or '..' traversal)."""
+    cleaned = str(raw or "").strip()
+    if (
+        not cleaned
+        or cleaned in {".", ".."}
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ".." in cleaned
+        or not AGY_APP_DATA_DIR_RE.fullmatch(cleaned)
+    ):
+        raise ValueError(
+            f"{label}: must be a safe directory name under ~/.gemini/ (matching ^[A-Za-z0-9._-]+$, no '/' or '..')"
+        )
+    return cleaned
+
+
+def _parse_agy_account(acct_id: str, raw: Any) -> AgyAccountConfig:
+    clean_id = str(acct_id or "").strip()
+    if not AGY_ACCOUNT_ID_RE.fullmatch(clean_id):
+        raise ValueError(f"agy.accounts.{acct_id}: invalid account id")
+    if not isinstance(raw, dict):
+        raise ValueError(f"agy.accounts.{clean_id}: must be a table")
+    label = str(raw.get("label") or clean_id).strip()[:80] or clean_id
+    if "app_data_dir" in raw:
+        app_data_dir = validate_agy_app_data_dir(
+            str(raw.get("app_data_dir") or ""),
+            label=f"agy.accounts.{clean_id}.app_data_dir",
+        )
+    else:
+        app_data_dir = "antigravity-cli"
+    return AgyAccountConfig(id=clean_id, label=label, app_data_dir=app_data_dir)
+
+
+def _parse_cf_harness_target(key: str, raw: Any) -> CfHarnessTargetConfig:
+    if not isinstance(raw, dict):
+        raise ValueError(f"cf_harness.targets.{key}: must be a table")
+    clean_key = key.strip()
+    if not CF_HARNESS_KEY_RE.fullmatch(clean_key):
+        raise ValueError(f"cf_harness.targets.{key}: invalid target key")
+    raw_url = str(raw.get("url") or "").strip().rstrip("/")
+    parsed = urlsplit(raw_url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"cf_harness.targets.{clean_key}: url must be a valid http(s) origin/base URL")
+    label = str(raw.get("label") or clean_key).strip()[:80] or clean_key
+    raw_token_file = str(raw.get("bearer_token_file") or "").strip()
+    token_file = _expand(raw_token_file) if raw_token_file else None
+    session_id = str(raw.get("session_id") or "cos-default").strip() or "cos-default"
+    if not CF_HARNESS_SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError(f"cf_harness.targets.{clean_key}: invalid session_id")
+    read_only = bool(raw.get("read_only", True))
+    return CfHarnessTargetConfig(
+        key=clean_key,
+        url=raw_url,
+        label=label,
+        bearer_token_file=token_file,
+        session_id=session_id,
+        read_only=read_only,
+    )
+
+
+def _parse_env_bool(raw: str) -> bool:
+    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def _validate_loopback_api_url(raw: str) -> str:
+    cleaned = raw.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    parsed = urlsplit(cleaned)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or parsed.username
+        or parsed.password
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("beads.api_url must be a loopback http:// origin (127.0.0.1, localhost, or ::1)")
+    return f"http://{parsed.netloc}"
+
+
+def _validate_http_origin_url(raw: str, label: str) -> str:
+    cleaned = raw.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    parsed = urlsplit(cleaned)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"{label} must be a valid http(s) origin/base URL")
+    return cleaned
+
+
+def load_config(config_path: str | Path | None = None, *, demo: bool = False, cwd: str | None = None) -> BoardConfig:
+    cfg = BoardConfig(demo=demo, cwd=cwd)
+    raw_path = config_path or os.environ.get("AMARYL_CONFIG")
+    if raw_path:
+        path = _expand(str(raw_path))
+    else:
+        default_path = Path.home() / ".config/amaryl/config.toml"
+        path = default_path if default_path.exists() else None
+
+    data: dict[str, Any] = {}
+    if path is not None and path.exists():
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+
+    board = data.get("board") or {}
+    beads = data.get("beads") or {}
+    rex = data.get("rex") or {}
+    plugins = data.get("plugins") or {}
+    comments = data.get("comments") or {}
+    delivery = data.get("delivery") or {}
+    web = data.get("web") or {}
+    sidebar = data.get("sidebar") or {}
+    pair = data.get("pair") or {}
+    agy = data.get("agy") or {}
+    usage = data.get("usage") or {}
+    cf_harness = data.get("cf_harness") or {}
+    automations = data.get("automations") or {}
+    push = data.get("push") or {}
+    alerts = data.get("alerts") or {}
+    evals = data.get("evals") or {}
+    scopes = data.get("scopes") or {}
+    workers = data.get("workers") or {}
+
+    for key in ("title", "owner_name", "actor", "timezone"):
+        if board.get(key):
+            setattr(cfg, key, str(board[key]))
+    if "owner_actors" in board:
+        cfg.owner_actors = _parse_list(board["owner_actors"])
+    if board.get("refresh_seconds"):
+        cfg.refresh_seconds = max(1, int(board["refresh_seconds"]))
+    if board.get("full_refresh_seconds"):
+        cfg.full_refresh_seconds = max(60, int(board["full_refresh_seconds"]))
+    if board.get("triage_cap"):
+        cfg.triage_cap = max(1, int(board["triage_cap"]))
+    if board.get("answered_stale_hours"):
+        cfg.answered_stale_hours = max(1, int(board["answered_stale_hours"]))
+    if board.get("answered_window_days"):
+        cfg.answered_window_days = max(1, int(board["answered_window_days"]))
+    if board.get("credential_file"):
+        cfg.credential_file = _expand(str(board["credential_file"]))
+
+    for key in (
+        "bd_bin", "beads_dir", "beads_host", "needs_label", "answered_label", "focus_label", "park_state",
+        "ask_meta_key", "rec_meta_key", "options_meta_key",
+        "evidence_meta_key", "red_zone_meta_key", "draft_meta_key", "draft_actor",
+        "requested_by_key", "requested_by_value",
+    ):
+        if beads.get(key):
+            setattr(cfg, key, str(beads[key]))
+    if beads.get("api_url"):
+        cfg.beads_api_url = _validate_loopback_api_url(str(beads["api_url"]))
+    if beads.get("api_token_file"):
+        cfg.beads_api_token_file = _expand(str(beads["api_token_file"]))
+    if "parked_labels" in beads:
+        cfg.parked_labels = _parse_list(beads["parked_labels"])
+
+    if rex.get("state_dir"):
+        cfg.state_dir = _expand(str(rex["state_dir"]))
+
+    if plugins.get("roster_path"):
+        cfg.roster_path = _expand(str(plugins["roster_path"]))
+    if plugins.get("lead_status_cmd"):
+        cfg.lead_status_cmd = _parse_list(plugins["lead_status_cmd"])
+    if plugins.get("spec_proof_cmd"):
+        cfg.spec_proof_cmd = _parse_list(plugins["spec_proof_cmd"])
+    if plugins.get("d2_bin"):
+        cfg.d2_bin = str(plugins["d2_bin"])
+
+    if "command" in delivery:
+        cfg.delivery_command = str(delivery["command"] or "").strip()
+    if "review_command" in delivery:
+        cfg.review_command = str(delivery["review_command"] or "").strip()
+
+    for key in ("answer_template", "nudge_template"):
+        if comments.get(key):
+            setattr(cfg, key, validate_comment_template(key, str(comments[key])))
+
+    if web.get("socket_path"):
+        cfg.web_socket_path = _expand(str(web["socket_path"]))
+    if "allowed_node_keys" in web:
+        cfg.web_allowed_node_keys = _parse_list(web["allowed_node_keys"])
+    if "local_only" in web:
+        cfg.web_local_only = bool(web["local_only"])
+    if web.get("local_token_file"):
+        cfg.web_local_token_file = _expand(str(web["local_token_file"]))
+    if web.get("webauthn_file"):
+        cfg.web_webauthn_file = _expand(str(web["webauthn_file"]))
+    if web.get("session_password_file"):
+        cfg.web_session_password_file = _expand(str(web["session_password_file"]))
+    if web.get("session_pins_file"):
+        cfg.web_session_pins_file = _expand(str(web["session_pins_file"]))
+    if web.get("worker_pool_state"):
+        cfg.web_worker_pool_state = _expand(str(web["worker_pool_state"]))
+    if "session_ttl_days" in web:
+        raw_ttl = int(web["session_ttl_days"])
+        if raw_ttl < 0 or raw_ttl > 365:
+            raise ValueError("web.session_ttl_days must be between 0 and 365")
+        cfg.web_session_ttl_days = raw_ttl
+    for wkey, attr in (
+        ("rp_id", "web_rp_id"),
+        ("origin", "web_origin"),
+        ("optional_link_template", "web_optional_link_template"),
+        ("session_web_url", "web_session_web_url"),
+        ("session_server", "web_session_server"),
+        ("opencode_unit", "web_opencode_unit"),
+        ("default_lead", "web_default_lead"),
+        ("pin_lead_command", "web_pin_lead_command"),
+    ):
+        if web.get(wkey):
+            setattr(cfg, attr, str(web[wkey]).strip())
+    raw_web_leads = web.get("leads") or {}
+    if raw_web_leads:
+        if not isinstance(raw_web_leads, dict):
+            raise ValueError("web.leads: must be a table")
+        parsed_leads: dict[str, LeadMetaConfig] = {}
+        for lslug, lraw in raw_web_leads.items():
+            meta = _parse_lead_meta(str(lslug), lraw)
+            parsed_leads[meta.slug] = meta
+        cfg.web_leads = parsed_leads
+
+    if "primary_leads" in sidebar:
+        cfg.sidebar_primary_leads = _parse_list(sidebar["primary_leads"])
+    elif "primary_leads" in web:
+        cfg.sidebar_primary_leads = _parse_list(web["primary_leads"])
+    if "agy_only_leads" in sidebar:
+        cfg.sidebar_agy_only_leads = _parse_list(sidebar["agy_only_leads"])
+    elif "agy_only_leads" in web:
+        cfg.sidebar_agy_only_leads = _parse_list(web["agy_only_leads"])
+    if "collapse_secondary_sections" in sidebar:
+        cfg.sidebar_collapse_secondary_sections = bool(sidebar["collapse_secondary_sections"])
+    elif "collapse_secondary_sections" in web:
+        cfg.sidebar_collapse_secondary_sections = bool(web["collapse_secondary_sections"])
+
+    if pair.get("server"):
+        raise ValueError("pair.server is not supported; use pair.desktop_cli")
+    if pair.get("desktop_cli"):
+        cfg.pair_desktop_cli = str(_expand(str(pair["desktop_cli"])))
+    if pair.get("launcher_cli"):
+        raw_launcher = str(pair["launcher_cli"]).strip()
+        cfg.pair_launcher_cli = str(_expand(raw_launcher)) if "/" in raw_launcher else raw_launcher
+    if pair.get("rex_session"):
+        cfg.pair_rex_session = str(pair["rex_session"]).strip()
+    raw_pair_targets = pair.get("targets") or {}
+    if not isinstance(raw_pair_targets, dict):
+        raise ValueError("pair.targets: must be a table")
+    parsed_pair_targets: dict[str, PairTargetConfig] = {}
+    for key, raw in raw_pair_targets.items():
+        parsed_pair_targets[str(key)] = _parse_pair_target(str(key), raw)
+    if parsed_pair_targets and not cfg.pair_desktop_cli:
+        raise ValueError("pair.desktop_cli: required when pair.targets is non-empty")
+    cfg.pair_targets = parsed_pair_targets
+
+    if "enabled" in agy:
+        cfg.agy_enabled = bool(agy["enabled"])
+    if agy.get("mode"):
+        mode_val = str(agy["mode"]).strip().lower()
+        if mode_val not in AGY_MODES:
+            raise ValueError(f"agy.mode must be one of: {', '.join(sorted(AGY_MODES))}")
+        cfg.agy_mode = mode_val
+    if "sandbox" in agy:
+        cfg.agy_sandbox = bool(agy["sandbox"])
+    if "dangerously_skip_permissions" in agy:
+        cfg.agy_dangerously_skip_permissions = bool(agy["dangerously_skip_permissions"])
+    if agy.get("settings_file"):
+        cfg.agy_settings_file = _expand(str(agy["settings_file"]))
+    if agy.get("bin"):
+        cfg.agy_bin = str(_expand(str(agy["bin"]))) if "/" in str(agy["bin"]) else str(agy["bin"]).strip()
+    if agy.get("sessions_file"):
+        cfg.agy_sessions_file = _expand(str(agy["sessions_file"]))
+    if agy.get("queue_db"):
+        cfg.agy_queue_db = _expand(str(agy["queue_db"]))
+    if agy.get("control_socket"):
+        cfg.agy_control_socket = _expand(str(agy["control_socket"]))
+    if agy.get("default_model"):
+        cfg.agy_default_model = str(agy["default_model"]).strip()
+    if agy.get("default_thought_level"):
+        cfg.agy_default_thought_level = str(agy["default_thought_level"]).strip()
+    if agy.get("default_account"):
+        cfg.agy_default_account = str(agy["default_account"]).strip()
+    raw_agy_accounts = agy.get("accounts") or {}
+    if raw_agy_accounts:
+        if not isinstance(raw_agy_accounts, dict):
+            raise ValueError("agy.accounts: must be a table")
+        parsed_accounts: dict[str, AgyAccountConfig] = {}
+        for aid, araw in raw_agy_accounts.items():
+            acct = _parse_agy_account(str(aid), araw)
+            parsed_accounts[acct.id] = acct
+        cfg.agy_accounts = parsed_accounts
+    raw_agy_targets = agy.get("targets") or {}
+    if isinstance(raw_agy_targets, dict):
+        parsed_agy_targets: dict[str, Path] = {}
+        for tname, traw in raw_agy_targets.items():
+            key = str(tname).strip()
+            p = _expand(str(traw).strip())
+            if key and p.is_absolute() and ".." not in p.parts:
+                parsed_agy_targets[key] = p
+        cfg.agy_targets = parsed_agy_targets
+
+    if "gateway_enabled" in usage:
+        cfg.usage_gateway_enabled = bool(usage["gateway_enabled"])
+    if usage.get("gateway_dir"):
+        cfg.usage_gateway_dir = _expand(str(usage["gateway_dir"]))
+    if usage.get("gateway_label"):
+        cfg.usage_gateway_label = str(usage["gateway_label"]).strip()[:32] or "Gateway"
+    if "primary_providers" in usage:
+        cfg.usage_primary_providers = [p.lower() for p in _parse_list(usage["primary_providers"])]
+    if "agy_enabled" in usage:
+        cfg.usage_agy_enabled = bool(usage["agy_enabled"])
+    if usage.get("refresh_seconds"):
+        cfg.usage_refresh_seconds = max(60, int(usage["refresh_seconds"]))
+        cfg.usage_remote_refresh_seconds = max(60, int(usage["refresh_seconds"]))
+    if usage.get("local_refresh_seconds"):
+        cfg.usage_local_refresh_seconds = max(5, min(120, int(usage["local_refresh_seconds"])))
+    if usage.get("remote_refresh_seconds"):
+        cfg.usage_remote_refresh_seconds = max(60, min(1800, int(usage["remote_refresh_seconds"])))
+    if usage.get("stale_hours"):
+        cfg.usage_stale_hours = max(1, int(usage["stale_hours"]))
+    if usage.get("host_label"):
+        cfg.usage_host_label = str(usage["host_label"]).strip()[:48]
+    if usage.get("disk_path"):
+        cfg.usage_disk_path = str(_expand(str(usage["disk_path"])))
+    if usage.get("worker_pool_hosts_file"):
+        cfg.usage_worker_pool_hosts_file = _expand(str(usage["worker_pool_hosts_file"]))
+    if usage.get("worker_pool_sessions_file"):
+        cfg.usage_worker_pool_sessions_file = _expand(str(usage["worker_pool_sessions_file"]))
+    if "colab_cu_floor" in usage:
+        cfg.usage_colab_cu_floor = max(0.0, float(usage["colab_cu_floor"]))
+    if "colab_cu_per_hour" in usage:
+        cfg.usage_colab_cu_per_hour = max(0.1, float(usage["colab_cu_per_hour"]))
+    if "cloudflare_enabled" in usage:
+        cfg.usage_cloudflare_enabled = bool(usage["cloudflare_enabled"])
+    if usage.get("cloudflare_account_id"):
+        cfg.usage_cloudflare_account_id = str(usage["cloudflare_account_id"]).strip()
+    if usage.get("cloudflare_account_id_file"):
+        cfg.usage_cloudflare_account_id_file = _expand(str(usage["cloudflare_account_id_file"]))
+    if usage.get("cloudflare_api_token_file"):
+        cfg.usage_cloudflare_api_token_file = _expand(str(usage["cloudflare_api_token_file"]))
+    if usage.get("cloudflare_token_cmd"):
+        cfg.usage_cloudflare_token_cmd = _parse_list(usage["cloudflare_token_cmd"])
+    if usage.get("cloudflare_account_id_cmd"):
+        cfg.usage_cloudflare_account_id_cmd = _parse_list(usage["cloudflare_account_id_cmd"])
+    if usage.get("cloudflare_graphql_url"):
+        cfg.usage_cloudflare_graphql_url = _validate_http_origin_url(
+            str(usage["cloudflare_graphql_url"]), "usage.cloudflare_graphql_url"
+        )
+    if "cloudflare_workers_monthly_quota" in usage:
+        cfg.usage_cloudflare_workers_monthly_quota = max(0, int(usage["cloudflare_workers_monthly_quota"]))
+    if "cloudflare_do_monthly_quota" in usage:
+        cfg.usage_cloudflare_do_monthly_quota = max(0, int(usage["cloudflare_do_monthly_quota"]))
+    if "cloudflare_workflows_monthly_quota" in usage:
+        cfg.usage_cloudflare_workflows_monthly_quota = max(0, int(usage["cloudflare_workflows_monthly_quota"]))
+    if "sailbox_enabled" in usage:
+        cfg.usage_sailbox_enabled = bool(usage["sailbox_enabled"])
+    if usage.get("sailbox_api_base"):
+        cfg.usage_sailbox_api_base = _validate_http_origin_url(
+            str(usage["sailbox_api_base"]), "usage.sailbox_api_base"
+        )
+    if usage.get("sailbox_api_key_file"):
+        cfg.usage_sailbox_api_key_file = _expand(str(usage["sailbox_api_key_file"]))
+    if usage.get("sailbox_api_key_cmd"):
+        cfg.usage_sailbox_api_key_cmd = _parse_list(usage["sailbox_api_key_cmd"])
+    if usage.get("sailbox_telemetry_file"):
+        cfg.usage_sailbox_telemetry_file = _expand(str(usage["sailbox_telemetry_file"]))
+    if "sailbox_max_sandboxes" in usage:
+        cfg.usage_sailbox_max_sandboxes = max(0, int(usage["sailbox_max_sandboxes"]))
+
+    if "enabled" in cf_harness:
+        cfg.cf_harness_enabled = bool(cf_harness["enabled"])
+    raw_cf_targets = cf_harness.get("targets") or {}
+    if raw_cf_targets:
+        if not isinstance(raw_cf_targets, dict):
+            raise ValueError("cf_harness.targets: must be a table")
+        parsed_cf_targets: dict[str, CfHarnessTargetConfig] = {}
+        for tkey, traw in raw_cf_targets.items():
+            parsed_t = _parse_cf_harness_target(str(tkey), traw)
+            parsed_cf_targets[parsed_t.key] = parsed_t
+        cfg.cf_harness_targets = parsed_cf_targets
+
+    if automations.get("runs_file"):
+        cfg.automations_runs_file = _expand(str(automations["runs_file"]))
+    if "timers" in automations:
+        cfg.automations_timers = _parse_list(automations["timers"])
+    if "command" in automations:
+        cfg.automations_cmd = _parse_list(automations["command"])
+
+    if push.get("edge_url"):
+        cfg.push_edge_url = _validate_http_origin_url(str(push["edge_url"]), "push.edge_url")
+    if push.get("bearer_token_file"):
+        cfg.push_bearer_token_file = _expand(str(push["bearer_token_file"]))
+    if push.get("vapid_public_key"):
+        cfg.push_vapid_public_key = str(push["vapid_public_key"]).strip()
+    if "needs_you_push_enabled" in push:
+        cfg.needs_you_push_enabled = bool(push["needs_you_push_enabled"])
+    elif "needs_you_enabled" in push:
+        cfg.needs_you_push_enabled = bool(push["needs_you_enabled"])
+    if "review_hold_push_enabled" in push:
+        cfg.review_hold_push_enabled = bool(push["review_hold_push_enabled"])
+
+    if alerts.get("dir"):
+        cfg.alerts_dir = _expand(str(alerts["dir"]))
+    if "default_ttl_seconds" in alerts:
+        cfg.alerts_default_ttl_seconds = max(1, int(alerts["default_ttl_seconds"]))
+    if "push_enabled" in alerts:
+        cfg.alerts_push_enabled = bool(alerts["push_enabled"])
+
+    if evals.get("magpie_routing_dir"):
+        cfg.evals_magpie_routing_dir = _expand(str(evals["magpie_routing_dir"]))
+    elif evals.get("routing_dir"):
+        cfg.evals_magpie_routing_dir = _expand(str(evals["routing_dir"]))
+    if evals.get("ledger_path"):
+        cfg.evals_ledger_path = _expand(str(evals["ledger_path"]))
+    if "cache_ttl_seconds" in evals:
+        cfg.evals_cache_ttl_seconds = max(5, min(900, int(evals["cache_ttl_seconds"])))
+
+    raw_scopes_dir = scopes.get("scopes_dir") or scopes.get("dir")
+    if raw_scopes_dir:
+        cfg.scopes_dir = _expand(str(raw_scopes_dir))
+    if "cache_ttl_seconds" in scopes:
+        cfg.scopes_cache_ttl_seconds = max(1, min(300, int(scopes["cache_ttl_seconds"])))
+
+    if isinstance(workers, dict):
+        if workers.get("adapter"):
+            cfg.workers_adapter = str(workers["adapter"]).strip().lower() or "local"
+        w_local = workers.get("local")
+        if isinstance(w_local, dict):
+            if w_local.get("base_dir"):
+                cfg.workers_local_base_dir = _expand(str(w_local["base_dir"]))
+            if "max_parallel" in w_local:
+                cfg.workers_local_max_parallel = max(1, min(64, int(w_local["max_parallel"])))
+            if isinstance(w_local.get("runner_cmd"), list):
+                cfg.workers_local_runner_cmd = [str(x) for x in w_local["runner_cmd"] if str(x).strip()]
+        w_cmd = workers.get("command")
+        if isinstance(w_cmd, dict):
+            if isinstance(w_cmd.get("launch_cmd"), list):
+                cfg.workers_command_launch_cmd = [str(x) for x in w_cmd["launch_cmd"] if str(x).strip()]
+            if isinstance(w_cmd.get("status_cmd"), list):
+                cfg.workers_command_status_cmd = [str(x) for x in w_cmd["status_cmd"] if str(x).strip()]
+            if isinstance(w_cmd.get("stop_cmd"), list):
+                cfg.workers_command_stop_cmd = [str(x) for x in w_cmd["stop_cmd"] if str(x).strip()]
+        w_colab = workers.get("colab")
+        if isinstance(w_colab, dict):
+            if w_colab.get("endpoint_url"):
+                cfg.workers_colab_endpoint_url = str(w_colab["endpoint_url"]).strip()
+            if w_colab.get("token_file"):
+                cfg.workers_colab_token_file = _expand(str(w_colab["token_file"]))
+            if w_colab.get("token_env"):
+                cfg.workers_colab_token_env = str(w_colab["token_env"]).strip() or "AMARYL_COLAB_TOKEN"
+            if "max_parallel" in w_colab:
+                cfg.workers_colab_max_parallel = max(1, min(16, int(w_colab["max_parallel"])))
+
+    env_map = {
+        "AMARYL_TITLE": "title",
+        "AMARYL_OWNER_NAME": "owner_name",
+        "AMARYL_ACTOR": "actor",
+        "AMARYL_TIMEZONE": "timezone",
+        "AMARYL_BD_BIN": "bd_bin",
+        "AMARYL_BEADS_DIR": "beads_dir",
+        "AMARYL_BEADS_HOST": "beads_host",
+        "AMARYL_NEEDS_LABEL": "needs_label",
+        "AMARYL_ANSWERED_LABEL": "answered_label",
+        "AMARYL_FOCUS_LABEL": "focus_label",
+        "AMARYL_PARK_STATE": "park_state",
+        "AMARYL_ASK_META_KEY": "ask_meta_key",
+        "AMARYL_REC_META_KEY": "rec_meta_key",
+        "AMARYL_OPTIONS_META_KEY": "options_meta_key",
+        "AMARYL_D2_BIN": "d2_bin",
+        "AMARYL_DELIVERY_COMMAND": "delivery_command",
+    }
+    for env_key, attr in env_map.items():
+        val = os.environ.get(env_key)
+        if val:
+            setattr(cfg, attr, val)
+    if os.environ.get("AMARYL_BEADS_API_URL"):
+        cfg.beads_api_url = _validate_loopback_api_url(os.environ["AMARYL_BEADS_API_URL"])
+    if os.environ.get("AMARYL_BEADS_API_TOKEN_FILE"):
+        cfg.beads_api_token_file = _expand(os.environ["AMARYL_BEADS_API_TOKEN_FILE"])
+    if os.environ.get("AMARYL_OWNER_ACTORS"):
+        cfg.owner_actors = _parse_list(os.environ["AMARYL_OWNER_ACTORS"])
+    if os.environ.get("AMARYL_ROSTER_PATH"):
+        cfg.roster_path = _expand(os.environ["AMARYL_ROSTER_PATH"])
+    if os.environ.get("AMARYL_STATE_DIR"):
+        cfg.state_dir = _expand(os.environ["AMARYL_STATE_DIR"])
+    if os.environ.get("AMARYL_CREDENTIAL_FILE"):
+        cfg.credential_file = _expand(os.environ["AMARYL_CREDENTIAL_FILE"])
+    if os.environ.get("AMARYL_WEB_SOCKET"):
+        cfg.web_socket_path = _expand(os.environ["AMARYL_WEB_SOCKET"])
+    if os.environ.get("AMARYL_WEB_ALLOWED_NODE_KEYS"):
+        cfg.web_allowed_node_keys = _parse_list(os.environ["AMARYL_WEB_ALLOWED_NODE_KEYS"])
+    if "AMARYL_WEB_LOCAL_ONLY" in os.environ:
+        cfg.web_local_only = _parse_env_bool(os.environ["AMARYL_WEB_LOCAL_ONLY"])
+    if os.environ.get("AMARYL_WEB_LOCAL_TOKEN_FILE"):
+        cfg.web_local_token_file = _expand(os.environ["AMARYL_WEB_LOCAL_TOKEN_FILE"])
+    if os.environ.get("AMARYL_WEB_WEBAUTHN_FILE"):
+        cfg.web_webauthn_file = _expand(os.environ["AMARYL_WEB_WEBAUTHN_FILE"])
+    if os.environ.get("AMARYL_WEB_RP_ID"):
+        cfg.web_rp_id = os.environ["AMARYL_WEB_RP_ID"].strip()
+    if os.environ.get("AMARYL_WEB_ORIGIN"):
+        cfg.web_origin = os.environ["AMARYL_WEB_ORIGIN"].strip()
+    if os.environ.get("AMARYL_WEB_DEFAULT_LEAD"):
+        cfg.web_default_lead = os.environ["AMARYL_WEB_DEFAULT_LEAD"].strip()
+    if os.environ.get("AMARYL_WEB_PIN_LEAD_COMMAND"):
+        cfg.web_pin_lead_command = os.environ["AMARYL_WEB_PIN_LEAD_COMMAND"].strip()
+    if "AMARYL_SIDEBAR_PRIMARY_LEADS" in os.environ:
+        cfg.sidebar_primary_leads = _parse_list(os.environ["AMARYL_SIDEBAR_PRIMARY_LEADS"])
+    if "AMARYL_SIDEBAR_AGY_ONLY_LEADS" in os.environ:
+        cfg.sidebar_agy_only_leads = _parse_list(os.environ["AMARYL_SIDEBAR_AGY_ONLY_LEADS"])
+    if "AMARYL_SIDEBAR_COLLAPSE_SECONDARY_SECTIONS" in os.environ:
+        cfg.sidebar_collapse_secondary_sections = _parse_env_bool(
+            os.environ["AMARYL_SIDEBAR_COLLAPSE_SECONDARY_SECTIONS"]
+        )
+    env_pool_state = (os.environ.get("AMARYL_WORKER_POOL_STATE") or os.environ.get("WORKER_POOL_STATE") or "").strip()
+    if env_pool_state:
+        cfg.web_worker_pool_state = _expand(env_pool_state)
+    if os.environ.get("AMARYL_PAIR_LAUNCHER_CLI"):
+        raw_launcher = os.environ["AMARYL_PAIR_LAUNCHER_CLI"].strip()
+        cfg.pair_launcher_cli = str(_expand(raw_launcher)) if "/" in raw_launcher else raw_launcher
+    if os.environ.get("AMARYL_AGY_BIN"):
+        cfg.agy_bin = os.environ["AMARYL_AGY_BIN"].strip()
+    if os.environ.get("AMARYL_AGY_MODE"):
+        mode_val = os.environ["AMARYL_AGY_MODE"].strip().lower()
+        if mode_val not in AGY_MODES:
+            raise ValueError(f"AMARYL_AGY_MODE must be one of: {', '.join(sorted(AGY_MODES))}")
+        cfg.agy_mode = mode_val
+    if os.environ.get("AMARYL_AGY_CONTROL_SOCKET"):
+        cfg.agy_control_socket = _expand(os.environ["AMARYL_AGY_CONTROL_SOCKET"])
+    if os.environ.get("AMARYL_AGY_QUEUE_DB"):
+        cfg.agy_queue_db = _expand(os.environ["AMARYL_AGY_QUEUE_DB"])
+    if os.environ.get("AMARYL_AGY_SETTINGS_FILE"):
+        cfg.agy_settings_file = _expand(os.environ["AMARYL_AGY_SETTINGS_FILE"])
+    if os.environ.get("AMARYL_AGY_SANDBOX"):
+        cfg.agy_sandbox = os.environ["AMARYL_AGY_SANDBOX"].strip().lower() not in {"0", "false", "no", "off"}
+    if os.environ.get("AMARYL_AGY_DANGEROUSLY_SKIP_PERMISSIONS"):
+        cfg.agy_dangerously_skip_permissions = (
+            os.environ["AMARYL_AGY_DANGEROUSLY_SKIP_PERMISSIONS"].strip().lower()
+            not in {"0", "false", "no", "off"}
+        )
+    if os.environ.get("AMARYL_AGY_ENABLED"):
+        cfg.agy_enabled = os.environ["AMARYL_AGY_ENABLED"].strip().lower() not in {"0", "false", "no", "off"}
+    if os.environ.get("AMARYL_AGY_DEFAULT_ACCOUNT"):
+        cfg.agy_default_account = os.environ["AMARYL_AGY_DEFAULT_ACCOUNT"].strip()
+    if cfg.agy_default_account and cfg.agy_accounts and cfg.agy_default_account not in cfg.agy_accounts:
+        raise ValueError(f"agy.default_account: unknown account {cfg.agy_default_account!r}")
+    if os.environ.get("AMARYL_USAGE_GATEWAY_DIR"):
+        cfg.usage_gateway_dir = _expand(os.environ["AMARYL_USAGE_GATEWAY_DIR"])
+    if os.environ.get("AMARYL_USAGE_GATEWAY_LABEL"):
+        cfg.usage_gateway_label = os.environ["AMARYL_USAGE_GATEWAY_LABEL"].strip()[:32] or "Gateway"
+    if os.environ.get("AMARYL_USAGE_HOST_LABEL"):
+        cfg.usage_host_label = os.environ["AMARYL_USAGE_HOST_LABEL"].strip()[:48]
+    if os.environ.get("AMARYL_USAGE_DISK_PATH"):
+        cfg.usage_disk_path = str(_expand(os.environ["AMARYL_USAGE_DISK_PATH"]))
+    if os.environ.get("AMARYL_USAGE_WORKER_POOL_HOSTS_FILE"):
+        cfg.usage_worker_pool_hosts_file = _expand(os.environ["AMARYL_USAGE_WORKER_POOL_HOSTS_FILE"])
+    if os.environ.get("AMARYL_USAGE_WORKER_POOL_SESSIONS_FILE"):
+        cfg.usage_worker_pool_sessions_file = _expand(os.environ["AMARYL_USAGE_WORKER_POOL_SESSIONS_FILE"])
+    if os.environ.get("AMARYL_USAGE_COLAB_CU_FLOOR"):
+        cfg.usage_colab_cu_floor = max(0.0, float(os.environ["AMARYL_USAGE_COLAB_CU_FLOOR"]))
+    if os.environ.get("AMARYL_USAGE_CLOUDFLARE_ENABLED"):
+        cfg.usage_cloudflare_enabled = _parse_env_bool(os.environ["AMARYL_USAGE_CLOUDFLARE_ENABLED"])
+    if os.environ.get("AMARYL_USAGE_CLOUDFLARE_ACCOUNT_ID"):
+        cfg.usage_cloudflare_account_id = os.environ["AMARYL_USAGE_CLOUDFLARE_ACCOUNT_ID"].strip()
+    if os.environ.get("AMARYL_USAGE_CLOUDFLARE_ACCOUNT_ID_FILE"):
+        cfg.usage_cloudflare_account_id_file = _expand(os.environ["AMARYL_USAGE_CLOUDFLARE_ACCOUNT_ID_FILE"])
+    if os.environ.get("AMARYL_USAGE_CLOUDFLARE_TOKEN_FILE"):
+        cfg.usage_cloudflare_api_token_file = _expand(os.environ["AMARYL_USAGE_CLOUDFLARE_TOKEN_FILE"])
+    if os.environ.get("AMARYL_USAGE_CF_WORKERS_QUOTA"):
+        cfg.usage_cloudflare_workers_monthly_quota = max(0, int(os.environ["AMARYL_USAGE_CF_WORKERS_QUOTA"]))
+    if os.environ.get("AMARYL_USAGE_CF_DO_QUOTA"):
+        cfg.usage_cloudflare_do_monthly_quota = max(0, int(os.environ["AMARYL_USAGE_CF_DO_QUOTA"]))
+    if os.environ.get("AMARYL_USAGE_SAILBOX_ENABLED"):
+        cfg.usage_sailbox_enabled = _parse_env_bool(os.environ["AMARYL_USAGE_SAILBOX_ENABLED"])
+    if os.environ.get("AMARYL_USAGE_SAILBOX_API_BASE"):
+        cfg.usage_sailbox_api_base = _validate_http_origin_url(
+            os.environ["AMARYL_USAGE_SAILBOX_API_BASE"], "AMARYL_USAGE_SAILBOX_API_BASE"
+        )
+    elif os.environ.get("SAILBOX_API_BASE") or os.environ.get("SAILBOX_API_URL"):
+        cfg.usage_sailbox_api_base = _validate_http_origin_url(
+            os.environ.get("SAILBOX_API_BASE") or os.environ.get("SAILBOX_API_URL") or "",
+            "SAILBOX_API_BASE",
+        )
+    if os.environ.get("AMARYL_USAGE_SAILBOX_API_KEY_FILE"):
+        cfg.usage_sailbox_api_key_file = _expand(os.environ["AMARYL_USAGE_SAILBOX_API_KEY_FILE"])
+    if os.environ.get("AMARYL_USAGE_SAILBOX_TELEMETRY_FILE"):
+        cfg.usage_sailbox_telemetry_file = _expand(os.environ["AMARYL_USAGE_SAILBOX_TELEMETRY_FILE"])
+    if os.environ.get("AMARYL_CF_HARNESS_ENABLED"):
+        cfg.cf_harness_enabled = _parse_env_bool(os.environ["AMARYL_CF_HARNESS_ENABLED"])
+    if os.environ.get("AMARYL_CF_HARNESS_TARGETS_JSON"):
+        try:
+            raw_json_targets = json.loads(os.environ["AMARYL_CF_HARNESS_TARGETS_JSON"])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"AMARYL_CF_HARNESS_TARGETS_JSON: invalid JSON: {exc}") from exc
+        if not isinstance(raw_json_targets, dict):
+            raise ValueError("AMARYL_CF_HARNESS_TARGETS_JSON: must be a JSON object")
+        merged_targets = dict(cfg.cf_harness_targets)
+        for tkey, traw in raw_json_targets.items():
+            parsed_t = _parse_cf_harness_target(str(tkey), traw)
+            merged_targets[parsed_t.key] = parsed_t
+        cfg.cf_harness_targets = merged_targets
+    env_cf_url = (os.environ.get("AMARYL_CF_HARNESS_URL") or "").strip()
+    env_cf_target = (os.environ.get("AMARYL_CF_HARNESS_TARGET") or "cos-cf").strip()
+    env_cf_label = (os.environ.get("AMARYL_CF_HARNESS_LABEL") or "").strip()
+    env_cf_token = (os.environ.get("AMARYL_CF_HARNESS_BEARER_TOKEN_FILE") or "").strip()
+    env_cf_session = (os.environ.get("AMARYL_CF_HARNESS_SESSION_ID") or "").strip()
+    env_cf_ro = os.environ.get("AMARYL_CF_HARNESS_READ_ONLY")
+    if env_cf_url:
+        existing = cfg.cf_harness_targets.get(env_cf_target)
+        raw_env_target: dict[str, Any] = {
+            "url": env_cf_url,
+            "label": env_cf_label or (existing.label if existing else env_cf_target),
+            "bearer_token_file": (
+                env_cf_token
+                or (str(existing.bearer_token_file) if existing and existing.bearer_token_file else "")
+            ),
+            "session_id": env_cf_session or (existing.session_id if existing else "cos-default"),
+            "read_only": _parse_env_bool(env_cf_ro) if env_cf_ro is not None else (existing.read_only if existing else True),
+        }
+        parsed_env_t = _parse_cf_harness_target(env_cf_target, raw_env_target)
+        cfg.cf_harness_targets[parsed_env_t.key] = parsed_env_t
+    elif env_cf_token and cfg.cf_harness_targets:
+        target_to_patch = cfg.cf_harness_targets.get(env_cf_target)
+        if target_to_patch is None and len(cfg.cf_harness_targets) == 1:
+            target_to_patch = next(iter(cfg.cf_harness_targets.values()))
+        if target_to_patch is not None:
+            target_to_patch.bearer_token_file = _expand(env_cf_token)
+    if os.environ.get("AMARYL_AUTOMATIONS_FILE"):
+        cfg.automations_runs_file = _expand(os.environ["AMARYL_AUTOMATIONS_FILE"])
+    if os.environ.get("AMARYL_AUTOMATIONS_TIMERS"):
+        cfg.automations_timers = _parse_list(os.environ["AMARYL_AUTOMATIONS_TIMERS"])
+    if os.environ.get("AMARYL_PUSH_EDGE_URL"):
+        cfg.push_edge_url = _validate_http_origin_url(os.environ["AMARYL_PUSH_EDGE_URL"], "AMARYL_PUSH_EDGE_URL")
+    if os.environ.get("AMARYL_PUSH_BEARER_TOKEN_FILE"):
+        cfg.push_bearer_token_file = _expand(os.environ["AMARYL_PUSH_BEARER_TOKEN_FILE"])
+    if os.environ.get("AMARYL_PUSH_BEARER_TOKEN"):
+        cfg.push_bearer_token = os.environ["AMARYL_PUSH_BEARER_TOKEN"].strip()
+    if os.environ.get("AMARYL_PUSH_VAPID_PUBLIC_KEY"):
+        cfg.push_vapid_public_key = os.environ["AMARYL_PUSH_VAPID_PUBLIC_KEY"].strip()
+    if os.environ.get("AMARYL_PUSH_NEEDS_YOU_ENABLED"):
+        cfg.needs_you_push_enabled = _parse_env_bool(os.environ["AMARYL_PUSH_NEEDS_YOU_ENABLED"])
+    if os.environ.get("AMARYL_PUSH_REVIEW_HOLD_ENABLED"):
+        cfg.review_hold_push_enabled = _parse_env_bool(os.environ["AMARYL_PUSH_REVIEW_HOLD_ENABLED"])
+    env_alerts_dir = (os.environ.get("AMARYL_ALERTS_DIR") or os.environ.get("DX_ALERTS_DIR") or "").strip()
+    if env_alerts_dir:
+        cfg.alerts_dir = _expand(env_alerts_dir)
+    if os.environ.get("AMARYL_ALERTS_DEFAULT_TTL_SECONDS"):
+        cfg.alerts_default_ttl_seconds = max(1, int(os.environ["AMARYL_ALERTS_DEFAULT_TTL_SECONDS"]))
+    if os.environ.get("AMARYL_ALERTS_PUSH_ENABLED"):
+        cfg.alerts_push_enabled = _parse_env_bool(os.environ["AMARYL_ALERTS_PUSH_ENABLED"])
+    if os.environ.get("AMARYL_MAGPIE_ROUTING_DIR"):
+        cfg.evals_magpie_routing_dir = _expand(os.environ["AMARYL_MAGPIE_ROUTING_DIR"])
+    if os.environ.get("AMARYL_EVALS_LEDGER"):
+        cfg.evals_ledger_path = _expand(os.environ["AMARYL_EVALS_LEDGER"])
+    if os.environ.get("AMARYL_EVALS_CACHE_TTL_SECONDS"):
+        cfg.evals_cache_ttl_seconds = max(5, min(900, int(os.environ["AMARYL_EVALS_CACHE_TTL_SECONDS"])))
+    if os.environ.get("AMARYL_SCOPES_DIR"):
+        cfg.scopes_dir = _expand(os.environ["AMARYL_SCOPES_DIR"])
+    if os.environ.get("AMARYL_SCOPES_CACHE_TTL_SECONDS"):
+        cfg.scopes_cache_ttl_seconds = max(1, min(300, int(os.environ["AMARYL_SCOPES_CACHE_TTL_SECONDS"])))
+    if os.environ.get("AMARYL_WORKERS_ADAPTER"):
+        cfg.workers_adapter = os.environ["AMARYL_WORKERS_ADAPTER"].strip().lower() or "local"
+    if os.environ.get("AMARYL_WORKERS_BASE_DIR"):
+        cfg.workers_local_base_dir = _expand(os.environ["AMARYL_WORKERS_BASE_DIR"])
+    if os.environ.get("AMARYL_WORKERS_MAX_PARALLEL"):
+        cfg.workers_local_max_parallel = max(1, min(64, int(os.environ["AMARYL_WORKERS_MAX_PARALLEL"])))
+    if os.environ.get("AMARYL_WORKERS_COLAB_ENDPOINT"):
+        cfg.workers_colab_endpoint_url = os.environ["AMARYL_WORKERS_COLAB_ENDPOINT"].strip()
+    if os.environ.get("AMARYL_WORKERS_COLAB_TOKEN_FILE"):
+        cfg.workers_colab_token_file = _expand(os.environ["AMARYL_WORKERS_COLAB_TOKEN_FILE"])
+    return cfg
+
+
+def load_board_token(cfg: BoardConfig) -> bool:
+    """Read the board credential into cfg.board_token. True when one was read.
+
+    Only the interactive board calls this, so a CLI action (`--answer`, `--draft`)
+    never carries the token and bd refuses it the founder-only writes.
+    """
+    try:
+        cfg.board_token = cfg.credential_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        cfg.board_token = ""
+    return bool(cfg.board_token)
+
+
+def load_local_token(cfg: BoardConfig) -> bool:
+    """Read the 0600 local-only bearer token into cfg.web_local_token."""
+    try:
+        cfg.web_local_token = cfg.resolved_local_token_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        cfg.web_local_token = ""
+    return bool(cfg.web_local_token)
+
+
+def ensure_local_token(cfg: BoardConfig) -> str:
+    """Load or atomically create a 0600 local-only bearer token for loopback web access."""
+    if load_local_token(cfg):
+        return cfg.web_local_token
+    target = cfg.resolved_local_token_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_urlsafe(32)
+    tmp = target.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, target)
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    cfg.web_local_token = token
+    return token

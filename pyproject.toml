@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amaryl"
+version = "0.9.0"
+description = "Calm founder board for stock Beads (bd >= 1.3.4): asks first, one answer writer."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "opentelemetry-api<1.46",
+    "uvicorn>=0.32.0",
+    "webauthn>=2.2.0",
+]
+
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "opentelemetry-api<1.46",
+    "uvicorn>=0.32.0",
+    "webauthn>=2.2.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+]
+
+[project.scripts]
+amaryl = "amaryl.cli:main"
+amaryl-web = "amaryl.cli:web_main"
+
+[project.urls]
+Homepage = "https://github.com/stars-end/amaryl"
+Repository = "https://github.com/stars-end/amaryl"
+Issues = "https://github.com/stars-end/amaryl/issues"
+
+[tool.setuptools.packages.find]
+include = ["amaryl*"]
+
+[tool.setuptools.package-data]
+"amaryl.fixtures" = ["*.json"]
+"amaryl.web_dist" = ["**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

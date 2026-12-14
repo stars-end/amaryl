@@ -1,0 +1,1457 @@
+"""One-JSON-object CLI actions (`--queue-json`, `--answer`, `--leads-json`, `--park`, `--defer`).
+
+Scripts and agents (for example one reading the queue) use these instead of
+calling `bd` with their own rules, so the label, template and gate rules live
+only here, in asks.py and in backend.py.
+"""
+
+from __future__ import annotations
+
+from html import escape as html_escape
+from html.parser import HTMLParser
+import json
+import base64
+import fcntl
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+from typing import Any
+
+SAFE_REX_TARGET_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+PAIR_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PAIR_REX_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+PAIR_SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,100}$")
+PAIR_TAB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+PAIR_LAUNCH_LOCK_PATH = Path.home() / ".local" / "state" / "amaryl" / "pair-launch.lock"
+
+from .asks import answer_once, ask_fields, load_ask_comments, load_waiting
+from .backend import (
+    _bd_json,
+    _repo_from_metadata_or_labels,
+    _run_bd,
+    age_text,
+    classify_ask_urgency,
+    clean,
+    clear_read_caches,
+    dedupe_by_id,
+    load_fast_queues,
+    load_state,
+    priority_sort_key,
+    validate_bead_id,
+)
+from .config import BoardConfig, PairTargetConfig, render_comment
+from .demo_data import demo_now
+from .session_identity import (
+    list_loopback_sessions,
+    list_loopback_workers,
+    list_remote_pool_workers,
+    opencode_answers,
+    read_loopback_session,
+    read_native_session,
+    read_pinned_lead_sessions,
+)
+from .delivery import delivery_status, start_delivery
+
+
+def _requested(cfg: BoardConfig) -> list[dict[str, Any]]:
+    if cfg.demo or not (cfg.requested_by_key and cfg.requested_by_value):
+        return []
+    field = f"{cfg.requested_by_key}={cfg.requested_by_value}"
+    rows = _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0",
+                          "--metadata-field", field, "--status", "open"], strict=False)
+    return sorted(dedupe_by_id(rows), key=lambda i: (priority_sort_key(i), str(i.get("id"))))
+
+
+def queue_items(cfg: BoardConfig) -> dict[str, Any]:
+    """NEEDS YOU first, then answered asks waiting on their owner, then FOCUS and
+    the requested-by lane, each Bead once."""
+    fast = load_fast_queues(cfg)
+    age_ref = demo_now() if cfg.demo else None
+    focus_section = cfg.focus_label.upper() if cfg.focus_label else "IN PROGRESS"
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    counts: dict[str, int] = {}
+
+    counts["NEEDS YOU"] = len(fast["needs"])
+    for issue in fast["needs"]:
+        iid = str(issue.get("id") or "")
+        if not iid or iid in seen:
+            continue
+        seen.add(iid)
+        fields = ask_fields(cfg, issue, load_ask_comments(cfg, issue))
+        blocked_work = issue.get("_blocked_work") or []
+        urgency = classify_ask_urgency(issue)
+        meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+        items.append({
+            "id": iid,
+            "title": iid,
+            "subtitle": f"NEEDS YOU · {clean(fields['ask_headline'], 90)}",
+            "detail": "Red Zone" if fields["red_zone"] else f"P{issue.get('priority', '?')}",
+            "age": age_text(issue.get("updated_at"), age_ref),
+            "updated_at": str(issue.get("updated_at") or ""),
+            "repo": _repo_from_metadata_or_labels(issue, limit=48),
+            "lead": clean(meta.get("lead") or issue.get("assignee") or "", 48),
+            "icon": "star",
+            "section": "NEEDS YOU",
+            "needs_you": True,
+            "urgency": urgency,
+            "blocked_work": blocked_work,
+            **{
+                k: fields[k]
+                for k in (
+                    "ask_source",
+                    "ask_comment",
+                    "ask_kind",
+                    "ask",
+                    "ask_headline",
+                    "ask_context",
+                    "rec_why",
+                    "rec",
+                    "rec_index",
+                    "options",
+                    "evidence",
+                    "red_zone",
+                    "draft",
+                )
+            },
+        })
+
+    waiting = load_waiting(cfg)
+    counts["WAITING"] = len(waiting)
+    for row in waiting:
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        items.append({
+            "id": row["id"],
+            "title": row.get("ask_title") or row.get("blocked_title") or row["id"],
+            "subtitle": f"Answered · waiting on {row.get('owner_label') or row['owner']} · {row['blocked_id']}",
+            "detail": age_text(row["answered_at"], age_ref) + (" · late" if row["stale"] else ""),
+            "icon": "clock",
+            "section": "WAITING",
+            "needs_you": False,
+            **row,
+            "delivery": delivery_status(cfg, [row.get("blocked_id") or "", row["id"]], row.get("answered_at") or ""),
+        })
+
+    for section, icon, rows in ((focus_section, "clock", fast["focus_now"]), ("REQUESTED", "branch", _requested(cfg))):
+        counts[section] = len(rows)
+        for issue in rows:
+            iid = str(issue.get("id") or "")
+            if not iid or iid in seen:
+                continue
+            seen.add(iid)
+            items.append({
+                "id": iid,
+                "title": iid,
+                "subtitle": f"{section} · {clean(issue.get('title'), 90)}",
+                "detail": f"{clean(issue.get('status') or 'open', 16)}/P{issue.get('priority', '?')}",
+                "icon": icon,
+                "section": section,
+                "needs_you": False,
+            })
+    return {"items": items, "counts": counts, "queue_source_state": fast.get("queue_source_state", "unavailable")}
+
+
+def answer(
+    cfg: BoardConfig,
+    issue_id: str,
+    body: str,
+    mode: str = "a",
+    lead: str = "",
+    *,
+    expected_updated_at: str = "",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Write one answer (a) or lead nudge (n); the first answer wins. A new answer
+    or nudge starts the delivery command detached; its result is not awaited here."""
+    result = answer_once(
+        cfg,
+        issue_id,
+        body,
+        mode,
+        lead,
+        expected_updated_at=expected_updated_at,
+        force=force,
+    )
+    if mode in {"a", "n"} and result.get("ok") and not result.get("duplicate"):
+        result["delivery"] = start_delivery(cfg, result.get("issue") or {"id": issue_id}).as_json()
+    result.pop("issue", None)
+    return result
+
+
+def redeliver(cfg: BoardConfig, issue_id: str) -> dict[str, Any]:
+    """Run the delivery command again for an answered ask. answer-deliver gives each
+    prompt a stable message id, so a repeat never makes a second turn."""
+    shown = _bd_json(cfg, ["--readonly", "show", issue_id, "--json"], strict=False)
+    return start_delivery(cfg, shown[0] if shown else {"id": issue_id}).as_json()
+
+
+def leads(cfg: BoardConfig) -> dict[str, Any]:
+    """The ACTIVITY filter list in the board's own order: index 0 is All."""
+    state = load_state(cfg)
+    names = [str(row["roster"].get("lead")) for row in state["leads"] if row["roster"].get("lead")]
+    filters = ["All", *names]
+    return {"items": [{"id": name, "title": name, "index": index} for index, name in enumerate(filters)]}
+
+
+def _each(cfg: BoardConfig, issue_ids: list[str], bd_args) -> tuple[list[str], list[dict[str, str]]]:
+    done: list[str] = []
+    failed: list[dict[str, str]] = []
+    for iid in issue_ids:
+        safe_id = validate_bead_id(iid)
+        clear_read_caches(safe_id)
+        if cfg.demo:
+            done.append(safe_id)
+            continue
+        proc = _run_bd(cfg, [*bd_args(safe_id), "--actor", cfg.actor], timeout=45, write=True)
+        if proc.returncode == 0:
+            done.append(safe_id)
+        else:
+            failed.append({"id": safe_id, "error": clean(proc.stderr or proc.stdout, 200)})
+    return done, failed
+
+
+def check_expected_updated_at(cfg: BoardConfig, issue_id: str, expected_updated_at: str) -> dict[str, Any] | None:
+    """Return a stale-revision conflict dict when `updated_at` changed since read, else None."""
+    expected_rev = (expected_updated_at or "").strip()
+    if not expected_rev or cfg.demo:
+        return None
+    safe_id = validate_bead_id(issue_id)
+    shown = _bd_json(cfg, ["--readonly", "show", safe_id, "--json"], strict=False)
+    if not shown:
+        return None
+    current_rev = str(shown[0].get("updated_at") or "").strip()
+    if current_rev and current_rev != expected_rev:
+        return {
+            "ok": False,
+            "id": safe_id,
+            "conflict": True,
+            "stale_revision": True,
+            "expected_updated_at": expected_rev,
+            "current_updated_at": current_rev,
+            "message": (
+                f"{safe_id} changed since you opened it "
+                f"(expected {expected_rev}, current {current_rev}). "
+                "Reload to review updates before writing."
+            ),
+        }
+    return None
+
+
+def park(
+    cfg: BoardConfig,
+    issue_ids: list[str],
+    reason: str,
+    *,
+    expected_updated_at: str = "",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Set the configured park state on each Bead with `bd set-state`."""
+    if not cfg.demo and expected_updated_at and not force:
+        for iid in issue_ids:
+            conflict = check_expected_updated_at(cfg, iid, expected_updated_at)
+            if conflict is not None:
+                return {**conflict, "parked": [], "failed": [], "state": cfg.park_state}
+    parked, failed = _each(cfg, issue_ids, lambda iid: ["set-state", iid, cfg.park_state, "--reason", reason])
+    return {"ok": not failed, "parked": parked, "failed": failed, "state": cfg.park_state}
+
+
+def defer(
+    cfg: BoardConfig,
+    issue_ids: list[str],
+    reason: str,
+    *,
+    expected_updated_at: str = "",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Defer each Bead with native `bd defer`."""
+    if not cfg.demo and expected_updated_at and not force:
+        for iid in issue_ids:
+            conflict = check_expected_updated_at(cfg, iid, expected_updated_at)
+            if conflict is not None:
+                return {**conflict, "deferred": [], "failed": []}
+    deferred, failed = _each(cfg, issue_ids, lambda iid: ["defer", iid, "--reason", reason])
+    return {"ok": not failed, "deferred": deferred, "failed": failed}
+
+
+SUPPORTED_BEAD_ACTIONS = frozenset({
+    "comment",
+    "close",
+    "reopen",
+    "unclaim",
+    "set_priority",
+    "park",
+    "defer",
+    "dispatch_to_lead",
+})
+
+
+def _validate_lead_target(raw: str) -> str:
+    lead = (raw or "").strip()
+    if not lead or len(lead) > 100 or lead.startswith("-") or any(ch in lead for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Invalid target lead.")
+    return lead
+
+
+def canonical_bead_action_payload(
+    action: str,
+    *,
+    body: str = "",
+    reason: str = "",
+    priority: Any = None,
+    lead: str = "",
+    expected_updated_at: str = "",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Validate action parameters and return the canonical dict hashed by WebAuthn."""
+    act = (action or "").strip()
+    if act not in SUPPORTED_BEAD_ACTIONS:
+        raise ValueError(f"Unsupported Bead action: {act or '<empty>'}")
+    expected_rev = (expected_updated_at or "").strip()
+    extra: dict[str, Any] = {}
+    if expected_rev:
+        extra["expected_updated_at"] = expected_rev
+    if force:
+        extra["force"] = True
+    if act == "comment":
+        body_clean = (body or "").strip()
+        if not body_clean:
+            raise ValueError("Comment body cannot be empty.")
+        return {"action": act, "body": body_clean, **extra}
+    if act == "set_priority":
+        if isinstance(priority, bool) or not isinstance(priority, int) or priority < 0 or priority > 3:
+            raise ValueError("Priority must be an integer between 0 and 3.")
+        return {"action": act, "priority": priority, **extra}
+    if act == "dispatch_to_lead":
+        lead_clean = _validate_lead_target(lead)
+        note_clean = (body or reason or "").strip()
+        return {"action": act, "lead": lead_clean, "body": note_clean, **extra}
+    reason_clean = (reason or "").strip()
+    return {"action": act, "reason": reason_clean, **extra}
+
+
+def bead_action(
+    cfg: BoardConfig,
+    issue_id: str,
+    action: str,
+    *,
+    body: str = "",
+    reason: str = "",
+    priority: Any = None,
+    lead: str = "",
+    expected_updated_at: str = "",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Execute one actionable Beads control operation via stock `bd` CLI."""
+    safe_id = validate_bead_id(issue_id)
+    canonical = canonical_bead_action_payload(
+        action,
+        body=body,
+        reason=reason,
+        priority=priority,
+        lead=lead,
+        expected_updated_at=expected_updated_at,
+        force=force,
+    )
+    act = str(canonical["action"])
+    clear_read_caches(safe_id)
+    expected_rev = str(canonical.get("expected_updated_at") or "")
+    if not cfg.demo and expected_rev and not force:
+        conflict = check_expected_updated_at(cfg, safe_id, expected_rev)
+        if conflict is not None:
+            return {**conflict, "action": act}
+
+    if act == "park":
+        eff_reason = str(canonical["reason"]) or "Parked via amaryl web"
+        res = park(cfg, [safe_id], eff_reason)
+        if not res.get("ok"):
+            err = (res.get("failed") or [{}])[0].get("error") or "Park failed."
+            return {"ok": False, "id": safe_id, "action": act, "message": err, **res}
+        return {"ok": True, "id": safe_id, "action": act, "message": f"Parked {safe_id}."}
+
+    if act == "defer":
+        eff_reason = str(canonical["reason"]) or "Deferred via amaryl web"
+        res = defer(cfg, [safe_id], eff_reason)
+        if not res.get("ok"):
+            err = (res.get("failed") or [{}])[0].get("error") or "Defer failed."
+            return {"ok": False, "id": safe_id, "action": act, "message": err, **res}
+        return {"ok": True, "id": safe_id, "action": act, "message": f"Deferred {safe_id}."}
+
+    if cfg.demo:
+        demo_messages = {
+            "comment": f"Comment added to {safe_id} (demo mode).",
+            "close": f"Closed {safe_id} (demo mode).",
+            "reopen": f"Reopened {safe_id} (demo mode).",
+            "unclaim": f"Unclaimed {safe_id} (demo mode).",
+            "set_priority": f"Set {safe_id} to P{canonical.get('priority')} (demo mode).",
+            "dispatch_to_lead": f"Dispatched {safe_id} to {canonical.get('lead')} (demo mode).",
+        }
+        return {
+            "ok": True,
+            "id": safe_id,
+            "action": act,
+            "message": demo_messages[act],
+        }
+
+    def _run_step(args: list[str]) -> tuple[bool, str]:
+        proc = _run_bd(cfg, [*args, "--actor", cfg.actor], timeout=45, write=True)
+        clear_read_caches(safe_id)
+        if proc.returncode != 0:
+            return False, clean(proc.stderr or proc.stdout, 240) or f"bd {args[0]} failed."
+        return True, ""
+
+    if act == "comment":
+        ok, err = _run_step(["comments", "add", safe_id, str(canonical["body"])])
+        if not ok:
+            return {"ok": False, "id": safe_id, "action": act, "message": err}
+        return {"ok": True, "id": safe_id, "action": act, "message": f"Added comment to {safe_id}."}
+
+    if act == "close":
+        argv = ["close", safe_id]
+        if canonical["reason"]:
+            argv.extend(["--reason", str(canonical["reason"])])
+        ok, err = _run_step(argv)
+        if not ok:
+            return {"ok": False, "id": safe_id, "action": act, "message": err}
+        return {"ok": True, "id": safe_id, "action": act, "message": f"Closed {safe_id}."}
+
+    if act == "reopen":
+        argv = ["reopen", safe_id]
+        if canonical["reason"]:
+            argv.extend(["--reason", str(canonical["reason"])])
+        ok, err = _run_step(argv)
+        if not ok:
+            return {"ok": False, "id": safe_id, "action": act, "message": err}
+        return {"ok": True, "id": safe_id, "action": act, "message": f"Reopened {safe_id}."}
+
+    if act == "unclaim":
+        argv = ["unclaim", safe_id, "--force"]
+        if canonical["reason"]:
+            argv.extend(["--reason", str(canonical["reason"])])
+        ok, err = _run_step(argv)
+        if not ok:
+            return {"ok": False, "id": safe_id, "action": act, "message": err}
+        return {"ok": True, "id": safe_id, "action": act, "message": f"Unclaimed {safe_id}."}
+
+    if act == "set_priority":
+        pri = int(canonical["priority"])
+        ok, err = _run_step(["update", safe_id, "--priority", str(pri)])
+        if not ok:
+            return {"ok": False, "id": safe_id, "action": act, "message": err}
+        return {"ok": True, "id": safe_id, "action": act, "priority": pri, "message": f"Set {safe_id} to P{pri}."}
+
+    # dispatch_to_lead
+    target_lead = str(canonical["lead"])
+    ok, err = _run_step([
+        "update",
+        safe_id,
+        "--assignee",
+        target_lead,
+        "--set-metadata",
+        f"lead={target_lead}",
+        "--force",
+    ])
+    if not ok:
+        return {"ok": False, "id": safe_id, "action": act, "message": err}
+    handoff_note = str(canonical["body"]) or f"Dispatched to {target_lead} via amaryl web."
+    rendered = render_comment(
+        cfg.nudge_template,
+        actor=cfg.actor,
+        id=safe_id,
+        title="",
+        lead=target_lead,
+        body=handoff_note,
+    )
+    ok_c, err_c = _run_step(["comments", "add", safe_id, rendered])
+    if not ok_c:
+        return {
+            "ok": False,
+            "id": safe_id,
+            "action": act,
+            "lead": target_lead,
+            "message": f"Assigned {safe_id} to {target_lead}, but comment failed: {err_c}",
+        }
+    return {
+        "ok": True,
+        "id": safe_id,
+        "action": act,
+        "lead": target_lead,
+        "message": f"Dispatched {safe_id} to {target_lead}.",
+    }
+
+
+def _resolve_review_cmd(cfg: BoardConfig) -> str | None:
+    raw = (cfg.review_command or "").strip()
+    if not raw:
+        return None
+    expanded = Path(raw).expanduser()
+    if expanded.is_file():
+        return str(expanded)
+    return shutil.which(raw)
+
+
+def _session_route(cfg: BoardConfig, target: dict[str, Any], server_down: bool = False) -> dict[str, str]:
+    """Bind a matching OpenCode server target to its native web origin, never to another server."""
+    oc = target.get("opencode") or {}
+    sid = target.get("session_id") or ""
+    if not isinstance(oc, dict) or not isinstance(sid, str) or not re.fullmatch(r"ses_[A-Za-z0-9_-]{1,100}", sid):
+        return {}
+    fields = {"session_id": sid}
+    if target.get("directory") and isinstance(target["directory"], str):
+        fields["directory"] = target["directory"]
+    configured_server = (cfg.web_session_server or "desktop-ssh").strip().rstrip("/")
+    target_server = str(oc.get("server") or "").strip().rstrip("/")
+    if configured_server == "desktop-ssh":
+        if oc.get("is_desktop_ssh") is not True or target_server != "desktop-ssh":
+            return fields
+    elif target_server != configured_server:
+        return fields
+    url = urlsplit(cfg.web_session_web_url)
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.path not in ("", "/"):
+        return fields
+    origin = f"{url.scheme}://{url.netloc}"
+    key = base64.urlsafe_b64encode(origin.encode()).decode("ascii").rstrip("=")
+    if configured_server == "desktop-ssh":
+        native = read_native_session(oc, sid)
+    elif server_down:
+        return fields
+    else:
+        native = read_loopback_session(configured_server, sid, cfg.web_session_password_file)
+    if not native:
+        return fields
+    return {**fields, **native, "session_url": f"{origin}/server/{key}/session/{sid}"}
+
+
+def _pair_identity(cfg: BoardConfig, target: PairTargetConfig) -> dict[str, str]:
+    return read_native_session(
+        {
+            "session_id": target.opencode_session_id,
+            "server": "desktop-ssh",
+            "is_desktop_ssh": True,
+            "bin": cfg.pair_desktop_cli,
+        },
+        target.opencode_session_id,
+    )
+
+
+def _pair_metadata_matches(target: PairTargetConfig, identity: dict[str, str]) -> bool:
+    title = identity.get("session_title")
+    directory = identity.get("directory")
+    return (
+        isinstance(title, str)
+        and title == target.title
+        and isinstance(directory, str)
+        and Path(directory).expanduser() == target.repo
+    )
+
+
+def _verified_pair_target(cfg: BoardConfig, target: PairTargetConfig) -> bool:
+    return _pair_metadata_matches(target, _pair_identity(cfg, target))
+
+
+def pair_candidates(cfg: BoardConfig) -> dict[str, Any]:
+    """List only explicit pair choices whose exact OpenCode session metadata matches."""
+    if cfg.demo:
+        return {"available": False, "targets": []}
+    targets = [
+        {"key": target.key, "label": target.label}
+        for target in cfg.pair_targets.values()
+        if _verified_pair_target(cfg, target)
+    ]
+    return {"available": bool(targets), "targets": targets}
+
+
+def _pair_conflict(cfg: BoardConfig, target: PairTargetConfig) -> bool:
+    inventory = review_targets(cfg)
+    if not inventory.get("available"):
+        raise RuntimeError("Native target inventory unavailable")
+    expected_tab_targets = {target.tab, f"{target.tab}:oc", f"{target.tab}:agy"}
+    for row in inventory.get("targets") or []:
+        if not isinstance(row, dict):
+            continue
+        if (
+            row.get("session_id") == target.opencode_session_id
+            or row.get("target_name") in expected_tab_targets
+            or row.get("window_label") == target.tab
+        ):
+            return True
+    return False
+
+
+@contextmanager
+def _pair_launch_lock() -> Iterator[str | None]:
+    fd: int | None = None
+    error = None
+    try:
+        try:
+            PAIR_LAUNCH_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(PAIR_LAUNCH_LOCK_PATH, flags, 0o600)
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            error = "Pair launch already in progress."
+        except OSError:
+            error = "Pair launch lock unavailable."
+        yield error
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def launch_pair(cfg: BoardConfig, key: str) -> dict[str, Any]:
+    """Launch one preconfigured native pair after exact identity checks."""
+    key_clean = key.strip()
+    if not PAIR_KEY_RE.fullmatch(key_clean):
+        return {"ok": False, "message": "Invalid pair target."}
+    target = cfg.pair_targets.get(key_clean)
+    if target is None:
+        return {"ok": False, "message": "Unknown pair target."}
+    if not (
+        PAIR_SESSION_ID_RE.fullmatch(target.opencode_session_id)
+        and PAIR_TAB_RE.fullmatch(target.tab)
+        and target.repo.is_dir()
+    ):
+        return {"ok": False, "message": "Pair target configuration is invalid."}
+    if not PAIR_REX_SESSION_RE.fullmatch(cfg.pair_rex_session):
+        return {"ok": False, "message": "Invalid native Rex session."}
+    if cfg.demo:
+        return {"ok": False, "message": "Native pair launch is unavailable in demo mode."}
+    if not cfg.pair_desktop_cli:
+        return {"ok": False, "message": "Pair target configuration is invalid."}
+    with _pair_launch_lock() as lock_error:
+        if lock_error:
+            return {"ok": False, "message": lock_error}
+        if not _verified_pair_target(cfg, target):
+            return {"ok": False, "message": "OpenCode session metadata does not match this pair target."}
+        try:
+            if _pair_conflict(cfg, target):
+                return {"ok": False, "message": "Native OpenCode target is already open; duplicate pair refused."}
+        except RuntimeError:
+            return {"ok": False, "message": "Native target inventory is unavailable; pair launch refused."}
+        raw_launcher = (cfg.pair_launcher_cli or "").strip()
+        if not raw_launcher:
+            return {"ok": False, "message": "pair.launcher_cli is not configured."}
+        if "/" in raw_launcher:
+            p = Path(raw_launcher).expanduser()
+            pair_launcher = str(p) if p.is_file() and os.access(p, os.X_OK) else None
+        else:
+            pair_launcher = shutil.which(raw_launcher)
+        if not pair_launcher:
+            return {"ok": False, "message": f"{raw_launcher} was not found in PATH."}
+        env = os.environ.copy()
+        env["REX_PAIR_SESSION"] = cfg.pair_rex_session
+        env["OC_DESKTOP_BIN"] = cfg.pair_desktop_cli
+        try:
+            proc = subprocess.run(
+                [pair_launcher, target.tab, target.opencode_session_id, str(target.repo)],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except subprocess.SubprocessError:
+            return {"ok": False, "message": "Pair launcher failed to complete within its local timeout."}
+        if proc.returncode != 0:
+            return {"ok": False, "message": "Pair launcher refused or failed to open the pair."}
+        return {"ok": True, "message": "Pair opened with the configured native target."}
+
+
+def _worker_web_origin(cfg: BoardConfig) -> tuple[str, str]:
+    """Return `(origin, base64url_key)` for OpenCode web links, falling back to `web_origin`."""
+    for raw, schemes in (
+        (cfg.web_session_web_url, ("https",)),
+        (cfg.web_origin, ("https", "http")),
+    ):
+        parsed = urlsplit((raw or "").strip())
+        if (
+            parsed.scheme in schemes
+            and parsed.hostname
+            and not parsed.username
+            and not parsed.password
+            and not parsed.query
+            and not parsed.fragment
+            and parsed.path in ("", "/")
+        ):
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            key = base64.urlsafe_b64encode(origin.encode("utf-8")).decode("ascii").rstrip("=")
+            return origin, key
+    return "", ""
+
+
+def _format_worker_entry(
+    w: dict[str, Any],
+    *,
+    origin: str,
+    key: str,
+) -> dict[str, Any]:
+    sid = str(w["session_id"])
+    host = str(w.get("worker_host") or "").strip()
+    if origin and key:
+        base_url = f"{origin}/server/{key}/session/{sid}"
+    else:
+        base_url = f"/server/local/session/{sid}"
+    session_url = f"{base_url}?pool_host={quote(host, safe='')}" if host else base_url
+    entry: dict[str, Any] = {
+        "session_id": sid,
+        "bead": str(w.get("bead") or ""),
+        "title": str(w.get("title") or sid),
+        "active": bool(w.get("active")),
+        "session_url": session_url,
+    }
+    if w.get("updated_at"):
+        entry["updated_at"] = str(w["updated_at"])
+    if w.get("needs_attention"):
+        entry["needs_attention"] = str(w["needs_attention"])
+        entry["attention_summary"] = str(w.get("attention_summary") or "")
+    if w.get("remote") or host:
+        entry["remote"] = True
+        if host:
+            entry["worker_host"] = host
+        if w.get("worker_backend"):
+            entry["worker_backend"] = str(w["worker_backend"])
+        if w.get("worker_state"):
+            entry["worker_state"] = str(w["worker_state"])
+        if w.get("repo"):
+            entry["repo"] = str(w["repo"])
+    return entry
+
+
+def _is_web_lead_target(t: dict[str, Any]) -> bool:
+    app = str(t.get("app") or "").lower()
+    mode = str(t.get("delivery_mode") or "").lower()
+    if mode in ("agy-acp", "cf-harness", "rex-send-idle") and app in ("antigravity", "agy", "agy-cli", "cf-harness"):
+        return False
+    if app in ("antigravity", "agy", "agy-cli", "cf-harness"):
+        return False
+    return app == "opencode" or mode == "opencode-http" or bool(t.get("session_url"))
+
+
+def _match_remote_worker_target(
+    worker: dict[str, Any],
+    targets: list[dict[str, Any]],
+    cfg: BoardConfig,
+) -> dict[str, Any] | None:
+    """Match a remote worker to its owning OpenCode lead via owner_session, repo, or worktree."""
+    lead_targets = [t for t in targets if _is_web_lead_target(t)]
+    if not lead_targets:
+        return None
+
+    owner_sid = str(worker.get("owner_session") or worker.get("parent_id") or "").strip()
+    if owner_sid:
+        for t in lead_targets:
+            if str(t.get("session_id") or "") == owner_sid:
+                return t
+
+    candidates: list[str] = []
+    repo = str(worker.get("repo") or "").strip()
+    if repo:
+        candidates.append(repo.lower())
+    wt = str(worker.get("worktree") or "").strip().rstrip("/")
+    if wt:
+        base = Path(wt).name.strip().lower()
+        if base and base not in ("wt", "worktrees") and base not in candidates:
+            candidates.append(base)
+    if not candidates:
+        return None
+
+    # Expand candidates using configured [web.leads.*] repo/slug/lead/aliases mappings.
+    expanded = set(candidates)
+    for meta in cfg.web_leads.values():
+        keys = {
+            k.strip().lower()
+            for k in (meta.slug, meta.lead, meta.repo, *meta.aliases)
+            if k and k.strip()
+        }
+        if expanded & keys:
+            expanded.update(keys)
+
+    for t in lead_targets:
+        tname = str(t.get("target_name") or "").strip().lower()
+        tbase = tname[:-3] if tname.endswith(":oc") else tname
+        wlabel = str(t.get("window_label") or "").strip().lower()
+        tdir = Path(str(t.get("directory") or "").strip()).name.lower() if t.get("directory") else ""
+        t_keys = {k for k in (tname, tbase, wlabel, tdir) if k}
+        if expanded & t_keys:
+            return t
+    return None
+
+
+def _merge_worker_lists(existing: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_sid: dict[str, dict[str, Any]] = {}
+    for w in existing:
+        sid = str(w.get("session_id") or "")
+        if sid:
+            by_sid[sid] = w
+    for w in extra:
+        sid = str(w.get("session_id") or "")
+        if sid and sid not in by_sid:
+            by_sid[sid] = w
+    rows = list(by_sid.values())
+    rows.sort(
+        key=lambda r: (
+            not bool(r.get("active")),
+            -(int(r.get("updated") or 0)),
+            "" if not r.get("updated_at") else str(r.get("updated_at")),
+        )
+    )
+    # Sort descending by updated_at when integer `updated` is absent
+    rows.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+    rows.sort(key=lambda r: not bool(r.get("active")))
+    active_items = [r for r in rows if r.get("active")]
+    recent_items = [r for r in rows if not r.get("active")][:3]
+    return [*active_items, *recent_items][:8]
+
+
+def _pool_state_for_cfg(cfg: BoardConfig) -> Path | None:
+    if cfg.demo:
+        return None
+    return cfg.resolved_worker_pool_state
+
+
+def review_targets(cfg: BoardConfig) -> dict[str, Any]:
+    """Return live Rex cross-session review targets and their native program status."""
+    restartable = bool(OPENCODE_UNIT_RE.fullmatch(cfg.web_opencode_unit or ""))
+    if cfg.demo:
+        demo_down = os.environ.get("AMARYL_DEMO_OPENCODE") == "down"
+        base = "" if demo_down else (cfg.web_session_web_url or "").rstrip("/")
+
+        def demo_url(sid: str) -> dict[str, str]:
+            return {"session_id": sid, "session_url": f"{base}/session/{sid}"} if base else {}
+
+        return {
+            "available": True,
+            "session": "demo",
+            "opencode": ("down" if demo_down else "ok") if cfg.web_session_web_url else "",
+            "opencode_restart": restartable,
+            "default_lead": cfg.web_default_lead,
+            "pin_command": cfg.web_pin_lead_command,
+            "sidebar": cfg.sidebar_dict(),
+            "targets": [
+                {
+                    "target_name": "session-a:oc", "window_label": "session-a", "block_id": "demo-oc", "app": "opencode", "state": "idle", "delivery_mode": "opencode-http",
+                    **demo_url("ses_demo_a"),
+                    **({"workers": [{"session_id": "ses_demo_w1", "bead": "demo-104", "title": "Atlas retry budget", "active": True, **demo_url("ses_demo_w1")}]} if base else {}),
+                },
+                *([{"target_name": "session-c:oc", "window_label": "session-c", "block_id": "demo-oc-b", "app": "opencode", "state": "working", "delivery_mode": "opencode-http", **demo_url("ses_demo_b")}] if base else []),
+                {"target_name": "session-a:agy", "window_label": "session-a", "block_id": "demo-agy", "app": "antigravity", "state": "idle", "delivery_mode": "rex-send-idle"},
+                {"target_name": "session-b:agy", "window_label": "session-b", "block_id": "demo-busy", "app": "antigravity", "state": "working", "delivery_mode": "rex-send-idle"},
+            ],
+        }
+    configured_server = (cfg.web_session_server or "").strip().rstrip("/")
+    loopback = configured_server.startswith(("http://127.0.0.1:", "http://localhost:"))
+    pins = read_pinned_lead_sessions(cfg.resolved_web_session_pins_file) if loopback else []
+
+    raw_targets: list[Any] = []
+    rex_session = ""
+    rex_error = ""
+    rex_available = False
+    cmd = _resolve_review_cmd(cfg)
+    if not cmd:
+        rex_error = f"{cfg.review_command or 'review-ping'} not found"
+    else:
+        try:
+            proc = subprocess.run([cmd, "--list", "--json"], capture_output=True, text=True, timeout=8, check=False)
+        except Exception as exc:
+            rex_error = clean(str(exc), 160)
+        else:
+            if proc.returncode != 0:
+                rex_error = clean(proc.stderr or proc.stdout, 160)
+            else:
+                try:
+                    data = json.loads(proc.stdout or "{}")
+                except json.JSONDecodeError:
+                    rex_error = "Invalid JSON from review command"
+                else:
+                    rex_available = True
+                    rex_session = str(data.get("session") or "") if isinstance(data, dict) else ""
+                    raw_targets = data.get("targets") if isinstance(data, dict) else []
+
+    pool_hosts, remote_workers = list_remote_pool_workers(
+        _pool_state_for_cfg(cfg),
+        cfg.web_session_password_file,
+        exclude_urls={configured_server} if configured_server else None,
+    )
+
+    if not rex_available and not pins and not remote_workers:
+        res: dict[str, Any] = {
+            "available": False,
+            "session": "",
+            "opencode": "",
+            "opencode_restart": restartable,
+            "default_lead": cfg.web_default_lead,
+            "pin_command": cfg.web_pin_lead_command,
+            "sidebar": cfg.sidebar_dict(),
+            "targets": [],
+            "error": rex_error,
+        }
+        if pool_hosts:
+            res["worker_pool"] = [
+                {"name": h["name"], "backend": h["backend"], "state": h["state"]}
+                for h in pool_hosts
+            ]
+        return res
+
+    # A hung server makes every per-session read wait out its timeout: probe once first.
+    opencode = ("ok" if opencode_answers(configured_server) else "down") if loopback else ""
+    targets = [
+        {
+            "target_name": str(t.get("target_name") or t.get("block_label") or t.get("block_id") or ""),
+            "window_label": str(t.get("window_label") or ""),
+            "window_id": str(t.get("window_id") or ""),
+            "block_id": str(t.get("block_id") or ""),
+            "app": str(t.get("app") or "unknown"),
+            "state": str(t.get("state") or "unknown"),
+            "delivery_mode": str(t.get("delivery_mode") or "rex-send-idle"),
+            "pin_state": str(t.get("pin_state") or ""),
+            **_session_route(cfg, t, server_down=opencode == "down"),
+        }
+        for t in (raw_targets or [])
+        if isinstance(t, dict)
+        and str(t.get("window_label") or "").strip() != "Board"
+        and not str(t.get("window_label") or "").strip().endswith("| Board")
+    ]
+    web_url = urlsplit(cfg.web_session_web_url)
+    can_route_web = bool(loopback and opencode == "ok" and web_url.scheme == "https" and web_url.hostname)
+    origin = f"{web_url.scheme}://{web_url.netloc}" if can_route_web else ""
+    key = base64.urlsafe_b64encode(origin.encode()).decode("ascii").rstrip("=") if can_route_web else ""
+
+    # Merge pinned leads directly from OpenCode so a closed Rex tab never hides a lead.
+    all_oc_sids: set[str] = {sid for _, sid in pins}
+    for t in targets:
+        sid = str(t.get("session_id") or "")
+        if sid:
+            all_oc_sids.add(sid)
+    pinned_meta = (
+        list_loopback_sessions(configured_server, all_oc_sids, cfg.web_session_password_file)
+        if opencode == "ok" and all_oc_sids
+        else {}
+    )
+    if opencode == "ok" and pinned_meta:
+        for t in targets:
+            sid = str(t.get("session_id") or "")
+            info = pinned_meta.get(sid)
+            if not info:
+                continue
+            if info.get("updated_at"):
+                t["updated_at"] = str(info["updated_at"])
+            if info.get("needs_attention"):
+                t["needs_attention"] = str(info["needs_attention"])
+                t["attention_summary"] = str(info.get("attention_summary") or "")
+            if info.get("active"):
+                t["state"] = "working"
+
+    if pins:
+        by_name = {t["target_name"]: t for t in targets if t.get("target_name")}
+        for lead_name, sid in pins:
+            info = pinned_meta.get(sid)
+            existing = by_name.get(lead_name)
+            if existing is not None:
+                if opencode == "ok" and info is not None:
+                    if not existing.get("session_url") and can_route_web:
+                        existing["session_id"] = sid
+                        existing["session_url"] = f"{origin}/server/{key}/session/{sid}"
+                        existing["session_title"] = info["title"]
+                        existing["delivery_mode"] = "opencode-http"
+                        existing["pin_state"] = ""
+                    if info.get("updated_at"):
+                        existing["updated_at"] = str(info["updated_at"])
+                    if info.get("needs_attention"):
+                        existing["needs_attention"] = str(info["needs_attention"])
+                        existing["attention_summary"] = str(info.get("attention_summary") or "")
+                    if info.get("active"):
+                        existing["state"] = "working"
+                continue
+            row: dict[str, Any] = {
+                "target_name": lead_name,
+                "window_label": lead_name,
+                "window_id": "",
+                "block_id": "",
+                "app": "opencode",
+                "state": "unknown",
+                "delivery_mode": "opencode-http",
+                "pin_state": "",
+            }
+            if opencode == "ok":
+                if info is not None:
+                    row["state"] = "working" if info.get("active") else "idle"
+                    row["session_id"] = sid
+                    row["session_title"] = info["title"]
+                    if info.get("updated_at"):
+                        row["updated_at"] = str(info["updated_at"])
+                    if info.get("needs_attention"):
+                        row["needs_attention"] = str(info["needs_attention"])
+                        row["attention_summary"] = str(info.get("attention_summary") or "")
+                    if can_route_web:
+                        row["session_url"] = f"{origin}/server/{key}/session/{sid}"
+                else:
+                    row["state"] = "idle"
+                    row["delivery_mode"] = "none"
+                    row["pin_state"] = "missing"
+            targets.append(row)
+            by_name[lead_name] = row
+
+    if can_route_web:
+        parent_ids = {str(t.get("session_id")) for t in targets if t.get("session_url") and t.get("session_id")}
+        workers_map = list_loopback_workers(configured_server, parent_ids, cfg.web_session_password_file)
+        for t in targets:
+            sid = str(t.get("session_id") or "")
+            if sid and sid in workers_map:
+                t["workers"] = [
+                    _format_worker_entry(w, origin=origin, key=key)
+                    for w in workers_map[sid]
+                ]
+
+    if remote_workers:
+        r_origin, r_key = (origin, key) if can_route_web else _worker_web_origin(cfg)
+        unmatched_remote: list[dict[str, Any]] = []
+        for rw in remote_workers:
+            formatted = _format_worker_entry(rw, origin=r_origin, key=r_key)
+            owner_target = _match_remote_worker_target(rw, targets, cfg)
+            if owner_target is not None:
+                existing_workers = list(owner_target.get("workers") or [])
+                owner_target["workers"] = _merge_worker_lists(existing_workers, [formatted])
+            else:
+                unmatched_remote.append(formatted)
+        if unmatched_remote:
+            merged_unmatched = _merge_worker_lists([], unmatched_remote)
+            targets.append({
+                "target_name": "remote-workers",
+                "window_label": "Remote workers",
+                "window_id": "",
+                "block_id": "",
+                "app": "opencode",
+                "state": "working" if any(w.get("active") for w in merged_unmatched) else "idle",
+                "delivery_mode": "opencode-pool",
+                "pin_state": "",
+                "workers": merged_unmatched,
+            })
+
+    out: dict[str, Any] = {
+        "available": True,
+        "session": rex_session,
+        "opencode": opencode,
+        "opencode_restart": restartable,
+        "default_lead": cfg.web_default_lead,
+        "pin_command": cfg.web_pin_lead_command,
+        "sidebar": cfg.sidebar_dict(),
+        "targets": targets,
+    }
+    if pool_hosts:
+        out["worker_pool"] = [
+            {"name": h["name"], "backend": h["backend"], "state": h["state"]}
+            for h in pool_hosts
+        ]
+    return out
+
+
+OPENCODE_UNIT_RE = re.compile(r"[A-Za-z0-9_.@-]{1,100}\.service")
+
+
+def restart_opencode(cfg: BoardConfig) -> dict[str, Any]:
+    """Restart the configured OpenCode user service; running turns stop, sessions stay."""
+    unit = (cfg.web_opencode_unit or "").strip()
+    if not OPENCODE_UNIT_RE.fullmatch(unit):
+        return {"ok": False, "message": "No OpenCode service is configured ([web] opencode_unit)."}
+    if cfg.demo:
+        return {"ok": True, "message": "Restarting OpenCode (demo)."}
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "--no-block", "restart", unit],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except Exception as exc:
+        return {"ok": False, "message": clean(str(exc), 160)}
+    if proc.returncode != 0:
+        return {"ok": False, "message": clean(proc.stderr or proc.stdout, 160) or "Restart failed."}
+    return {"ok": True, "message": "Restarting OpenCode. Sessions come back in about 20 seconds."}
+
+
+def pane_peek(
+    cfg: BoardConfig,
+    target: str,
+    *,
+    inventory: dict[str, Any] | None = None,
+) -> str | None:
+    """Read only the tail of an enumerated native agy pane; never run arbitrary Rex methods."""
+    resolved = _resolve_agy_target(cfg, target, inventory=inventory)
+    if not resolved:
+        return None
+    session, match = resolved
+    if cfg.demo:
+        return "Review complete. Waiting for the next request. (demo)"
+    block = match["block_id"]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}", s) for s in (block, session)):
+        return None
+    def call(method: str, args: dict[str, Any]) -> dict[str, Any]:
+        p = subprocess.run(["rex", "--autostart=false", "block", "call", method,
+                            json.dumps(args), "-s", session, "-b", block],
+                           timeout=3, capture_output=True, check=True)
+        return json.loads(p.stdout)
+    try:
+        view = call("format", {"format": "text", "trim": True, "max_bytes": 32768})
+        content = view["content"]
+        if "id" in view:
+            # Read the last bounded slice, not the first (which would show old work).
+            tail = call("blob_read", {"id": view["id"], "offset": max(0, view["total"] - 8192), "max_bytes": 65536})
+            content = tail["data"]
+        if not isinstance(content, str):
+            return None
+        content = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))", "", content)
+        return "\n".join("".join(c for c in line if c.isprintable() or c == "\t")[:500]
+                         for line in content.rstrip().splitlines()[-40:])
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+_SAFE_CSS_PROPS = frozenset({
+    "font-family",
+    "white-space",
+    "display",
+    "color",
+    "background-color",
+    "font-weight",
+    "font-style",
+    "text-decoration",
+})
+_SAFE_CSS_VALUE_RE = re.compile(r"^[A-Za-z0-9(),.\s#%_-]{1,80}$")
+_ALLOWED_REX_KEYS = frozenset({
+    "Enter",
+    "Escape",
+    "Tab",
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Backspace",
+    "C-c",
+    "C-d",
+    "C-l",
+    "C-u",
+    "Space",
+})
+
+
+class _TerminalHtmlSanitizer(HTMLParser):
+    """Strict allowlist sanitizer for `rex capture --format=html` output."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def _clean_style(self, raw: str) -> str:
+        kept: list[str] = []
+        for decl in raw.split(";"):
+            if ":" not in decl:
+                continue
+            prop, val = decl.split(":", 1)
+            prop = prop.strip().lower()
+            val = val.strip()
+            if prop in _SAFE_CSS_PROPS and _SAFE_CSS_VALUE_RE.fullmatch(val):
+                kept.append(f"{prop}: {val}")
+        return "; ".join(kept)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in ("div", "span", "br"):
+            return
+        if tag == "br":
+            self.parts.append("<br/>")
+            return
+        style = ""
+        for k, v in attrs:
+            if k.lower() == "style" and isinstance(v, str):
+                style = self._clean_style(v)
+        if style:
+            self.parts.append(f'<{tag} style="{html_escape(style, quote=True)}">')
+        else:
+            self.parts.append(f"<{tag}>")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("div", "span"):
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(html_escape(data))
+
+
+def sanitize_terminal_html(raw_html: str) -> str:
+    parser = _TerminalHtmlSanitizer()
+    parser.feed(raw_html)
+    parser.close()
+    return "".join(parser.parts)
+
+
+def _resolve_agy_target(
+    cfg: BoardConfig,
+    target: str,
+    *,
+    inventory: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}", target):
+        return None
+    inv = inventory if isinstance(inventory, dict) and inventory.get("available") else review_targets(cfg)
+    matches = [
+        t for t in (inv.get("targets") or [])
+        if t.get("target_name") == target and t.get("app") in ("antigravity", "agy", "agy-cli")
+    ]
+    if not inv.get("available") or len(matches) != 1:
+        return None
+    return str(inv.get("session") or ""), matches[0]
+
+
+def pane_screen(
+    cfg: BoardConfig,
+    target: str,
+    *,
+    inventory: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Read sanitized truecolor HTML screen of an enumerated live agy pane in Rex."""
+    resolved = _resolve_agy_target(cfg, target, inventory=inventory)
+    if not resolved:
+        return None
+    session, match = resolved
+    if cfg.demo:
+        demo_html = (
+            '<div style="font-family: monospace; white-space: pre;">'
+            '<div style="display: inline; color: rgb(122, 162, 247); font-weight: bold;">Antigravity CLI (demo)</div>\n'
+            'Review complete. Waiting for next request.\n'
+            '</div>'
+        )
+        return {
+            "target": target,
+            "block_id": match["block_id"],
+            "app": match["app"],
+            "state": match["state"],
+            "html": demo_html,
+        }
+    block = match["block_id"]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}", s) for s in (block, session)):
+        return None
+    try:
+        proc = subprocess.run(
+            ["rex", "--autostart=false", "capture", "-s", session, "-b", block, "--format=html", "--trim"],
+            timeout=4,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        raw = proc.stdout or ""
+        # Keep the newest bounded HTML window so huge scrollbacks stay crisp and fast
+        if len(raw) > 220_000:
+            lines = raw.splitlines()
+            raw = '<div style="font-family: monospace; white-space: pre;">\n' + "\n".join(lines[-240:]) + "\n</div>"
+        return {
+            "target": target,
+            "block_id": block,
+            "app": match["app"],
+            "state": match["state"],
+            "html": sanitize_terminal_html(raw),
+        }
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def pane_input(
+    cfg: BoardConfig,
+    target: str,
+    *,
+    text: str = "",
+    key: str = "",
+    press_enter: bool = True,
+    inventory: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Send text or a single allowlisted control key to an enumerated live agy pane in Rex."""
+    resolved = _resolve_agy_target(cfg, target, inventory=inventory)
+    if not resolved:
+        return {"ok": False, "detail": "Live agy pane not found."}
+    session, match = resolved
+    if cfg.demo:
+        return {"ok": True, "target": target, "detail": "Sent to demo pane."}
+    block = match["block_id"]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}", s) for s in (block, session)):
+        return {"ok": False, "detail": "Invalid Rex target identity."}
+    try:
+        if key:
+            clean_key = key.strip()
+            if clean_key not in _ALLOWED_REX_KEYS:
+                return {"ok": False, "detail": f"Key not allowed: {clean_key}"}
+            subprocess.run(
+                ["rex", "--autostart=false", "send-key", "-s", session, "-b", block, clean_key],
+                timeout=4,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return {"ok": True, "target": target, "key": clean_key}
+        clean_text = text[:4000]
+        if clean_text:
+            subprocess.run(
+                ["rex", "--autostart=false", "send", "-s", session, "-b", block, clean_text],
+                timeout=4,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        if press_enter:
+            if clean_text:
+                import time as _time
+                _time.sleep(0.15)
+            subprocess.run(
+                ["rex", "--autostart=false", "send-key", "-s", session, "-b", block, "Enter"],
+                timeout=4,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        return {"ok": True, "target": target}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "detail": f"Rex send failed: {exc}"}
+
+
+def request_review(
+    cfg: BoardConfig,
+    issue_id: str,
+    target: str,
+    prompt: str,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Post a REVIEW_REQUEST on Beads (when issue_id is given) and wake the target session via review-ping."""
+    issue_clean = issue_id.strip()
+    target_clean = target.strip()
+    prompt_clean = prompt.strip() or (
+        f"Please review {issue_clean} and post a compact PEER_REVIEW verdict."
+        if issue_clean
+        else "Status check / ready for review."
+    )
+    if not target_clean:
+        return {"ok": False, "status": "invalid", "message": "Review target is required."}
+    if cfg.demo:
+        if target_clean == "session-b:agy" and not force:
+            return {
+                "ok": False,
+                "status": "busy",
+                "target": target_clean,
+                "bead": issue_clean or None,
+                "message": f"Target {target_clean} is currently working (demo mode). Retry when idle or enable Force.",
+            }
+        return {
+            "ok": True,
+            "status": "queued",
+            "method": "demo",
+            "target": target_clean,
+            "bead": issue_clean or None,
+            "message": (
+                f"Requested review on {issue_clean} -> {target_clean} (demo mode)."
+                if issue_clean
+                else f"Sent prompt to {target_clean} (demo mode)."
+            ),
+        }
+
+    cmd = _resolve_review_cmd(cfg)
+    if not cmd:
+        return {"ok": False, "status": "unavailable", "message": f"{cfg.review_command or 'review-ping'} not found in PATH."}
+
+    argv = [cmd, "--to", target_clean, "--bd", cfg.bd_bin, "--json"]
+    if issue_clean:
+        argv.extend(["--bead", issue_clean])
+    else:
+        argv.append("--no-bead")
+    if force:
+        argv.append("--force")
+    argv.append(prompt_clean)
+    try:
+        proc = subprocess.run(
+            argv,
+            env=cfg.bd_env(write=True),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception as exc:
+        return {"ok": False, "status": "failed", "message": clean(str(exc), 200)}
+
+    parsed: dict[str, Any] = {}
+    try:
+        parsed = json.loads((proc.stdout or "").strip() or "{}")
+    except json.JSONDecodeError:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    ok = bool(parsed.get("ok")) if "ok" in parsed else (proc.returncode == 0)
+    status = str(parsed.get("status") or ("sent" if ok else ("busy" if proc.returncode == 3 else "failed")))
+    detail = str(parsed.get("detail") or clean(proc.stderr or proc.stdout, 200) or status)
+    msg = (
+        f"Review requested on {issue_id} -> {target_clean} ({parsed.get('method') or status})."
+        if ok
+        else detail
+    )
+    return {**parsed, "ok": ok, "status": status, "target": target_clean, "bead": issue_id, "message": msg}
+
+
+def focus_session(cfg: BoardConfig, target: str) -> dict[str, Any]:
+    """Focus a live Rex split pane or window (shared by TUI `g` and Web double-click)."""
+    target_clean = target.strip()
+    if not target_clean or not SAFE_REX_TARGET_RE.match(target_clean):
+        return {"ok": False, "target": target_clean, "message": "Invalid Rex target."}
+    if cfg.demo:
+        return {"ok": True, "target": target_clean, "method": "demo", "message": f"Focused {target_clean} in Rex (demo mode)."}
+    rex_bin = shutil.which("rex")
+    if not rex_bin:
+        return {"ok": False, "target": target_clean, "message": "rex CLI not found in PATH."}
+    session = os.environ.get("REX_FOUNDER_SESSION") or os.environ.get("REX_PAIR_SESSION") or "founder"
+    win_prefix = target_clean.split(":", 1)[0] if ":" in target_clean else target_clean
+    # Resolve exact Rex window_id / block_id from live targets when available so dynamic init.lua titles still focus.
+    matched_win_id = ""
+    matched_block_id = ""
+    inv = review_targets(cfg)
+    if inv.get("available"):
+        for row in inv.get("targets") or []:
+            if isinstance(row, dict) and row.get("target_name") == target_clean:
+                matched_win_id = str(row.get("window_id") or "")
+                matched_block_id = str(row.get("block_id") or "")
+                break
+    # Focus the containing window first (activates tab in connected Rex clients), then focus the exact split pane.
+    win_focused = False
+    win_candidates = [c for c in (matched_win_id, win_prefix, target_clean.lower().replace(" ", "-")) if c]
+    for w_candidate in dict.fromkeys(win_candidates):
+        wproc = subprocess.run(
+            [rex_bin, "window", "focus", "-s", session, w_candidate],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if wproc.returncode == 0:
+            win_focused = True
+            break
+    b_target = matched_block_id or target_clean
+    bproc = subprocess.run(
+        [rex_bin, "block", "focus", "-s", session, b_target],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if bproc.returncode == 0 or win_focused:
+        return {
+            "ok": True,
+            "target": target_clean,
+            "session": session,
+            "method": "rex-block" if bproc.returncode == 0 else "rex-window",
+            "message": f"Switched Rex tab to {target_clean} ({session}) — switch to Rex App to view.",
+        }
+    return {
+        "ok": False,
+        "target": target_clean,
+        "session": session,
+        "message": f"No Rex pane/tab matched {target_clean} in session {session}.",
+    }

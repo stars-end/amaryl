@@ -1,0 +1,1319 @@
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
+import {
+  AlertTriangle,
+  ArrowDown,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Maximize2,
+  MessageSquarePlus,
+  MessagesSquare,
+  Minimize2,
+  Quote,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  X,
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
+import {
+  abortOpenCodeTurn,
+  getOpenCodeMessages,
+  replyOpenCodePermission,
+  sendOpenCodePrompt,
+} from '../api'
+import type { OpenCodeMessage } from '../types'
+import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
+import { useOpenCodeSessionStream } from '../hooks/useOpenCodeSessionStream'
+import { evaluateOpenCodePermission, resolveSteppedPermissionIndex } from '../hooks/permissionGuard'
+import { useTranscriptSize } from '../hooks/transcriptSize'
+import {
+  DEFAULT_VISIBLE_MESSAGES,
+  LOAD_MORE_STEP,
+  TAIL_UNVIRTUALIZED_TURNS,
+  computeRolledVisibleCount,
+  evaluateScrollPosition,
+  isScrollIntentKey,
+  resolveSessionScrollAction,
+  shouldIgnoreFeedScroll,
+} from '../hooks/agyScrollState'
+import { AgyComposer, type AgyComposerHandle, type PendingImage, type QueuedPrompt } from './AgyComposer'
+import {
+  AGY_NOISE_LABELS,
+  formatDiffNotesPrompt,
+  loadNoiseMode,
+  saveNoiseMode,
+  type AgyNoiseMode,
+  type DiffAnnotation,
+} from './agyHandoff'
+import {
+  isToolRunningStatus,
+  normalizeToolDisplay,
+  reconcileMessageTools,
+} from './agyToolFormat'
+import {
+  SessionErrorBanner,
+  SessionMessageItem,
+  TranscriptSizeToggle,
+  formatCost,
+  formatTokens,
+  type DiffNoteHandlers,
+} from './sessionViewPrimitives'
+import './agy-pane.css'
+
+interface Props {
+  sessionId: string
+  server: string
+  label: string
+  targetName?: string
+  reloadKey?: number
+  active?: boolean
+  registerRefresher?: (fn: () => Promise<void>) => () => void
+}
+
+export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
+  sessionId,
+  server,
+  label,
+  targetName,
+  reloadKey = 0,
+  active = true,
+  registerRefresher,
+}: Props) {
+  const {
+    snap,
+    appendOptimistic,
+    removeOptimistic,
+    prependPage,
+    applyLocalDelta,
+    loading,
+    err,
+    setErr,
+    refresh,
+  } = useOpenCodeSessionStream({
+    sessionId,
+    server,
+    active,
+    reloadKey,
+  })
+
+  useEffect(() => {
+    if (!active || !registerRefresher) return
+    return registerRefresher(refresh)
+  }, [active, registerRefresher, refresh])
+
+  const [queued, setQueued] = useState<QueuedPrompt[]>([])
+  const [diffNotes, setDiffNotes] = useState<DiffAnnotation[]>([])
+  const [noiseMode, setNoiseMode] = useState<AgyNoiseMode>(loadNoiseMode)
+  const [transcriptSize, setTranscriptSize] = useTranscriptSize()
+  const [citePopup, setCitePopup] = useState<{ text: string; top: number; left: number } | null>(null)
+  const [sending, setSending] = useState(false)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [replyingPermId, setReplyingPermId] = useState('')
+  const [activePermId, setActivePermId] = useState('')
+  const [permCollapsed, setPermCollapsed] = useState(false)
+  const [copiedPermId, setCopiedPermId] = useState('')
+  const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_MESSAGES)
+  const [showJumpLatest, setShowJumpLatest] = useState(false)
+
+  const paneRef = useRef<HTMLDivElement>(null)
+  const feedRef = useRef<HTMLDivElement>(null)
+  const feedContentRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<AgyComposerHandle>(null)
+  const stickBottom = useRef(true)
+  const savedScrollTopRef = useRef(0)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const programmaticScrollRef = useRef(false)
+  const programmaticTimerRef = useRef<number | null>(null)
+  const scrollRafRef = useRef<number | null>(null)
+  const visibleCountRef = useRef(visibleCount)
+  visibleCountRef.current = visibleCount
+  const targetKey = `${sessionId}:${server}`
+  const prevScrollSignalsRef = useRef({
+    target: targetKey,
+    reloadKey,
+    sessionId,
+    loading: true,
+    active,
+  })
+  const prevMsgCountRef = useRef(0)
+  const sentHistoryRef = useRef<string[]>([])
+  const queuedRef = useRef<QueuedPrompt[]>(queued)
+  queuedRef.current = queued
+  const prevWorkingRef = useRef(false)
+  const sendingRef = useRef(false)
+  sendingRef.current = sending
+
+  const messages = snap?.messages || []
+  const hiddenCount = Math.max(0, messages.length - visibleCount)
+  const visibleMessages = useMemo(
+    () => (hiddenCount > 0 ? messages.slice(-visibleCount) : messages),
+    [messages, visibleCount, hiddenCount],
+  )
+  const visibleLenRef = useRef(visibleMessages.length)
+  visibleLenRef.current = visibleMessages.length
+
+  const virtualizer = useVirtualizer({
+    count: visibleMessages.length,
+    getScrollElement: () => feedRef.current,
+    getItemKey: (index) => visibleMessages[index]?.id ?? index,
+    estimateSize: () => 120,
+    overscan: 8,
+    rangeExtractor: (range) =>
+      range.count <= 32
+        ? Array.from({ length: range.count }, (_, i) => i)
+        : defaultRangeExtractor(range),
+  })
+  const virtualizerRef = useRef(virtualizer)
+  virtualizerRef.current = virtualizer
+  const lastMeasuredSizeRef = useRef(transcriptSize)
+
+  const clearPendingScrollSync = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current)
+      scrollRafRef.current = null
+    }
+    if (programmaticTimerRef.current !== null) {
+      window.clearTimeout(programmaticTimerRef.current)
+      programmaticTimerRef.current = null
+    }
+    programmaticScrollRef.current = false
+  }, [])
+
+  const performSnapToBottom = useCallback(() => {
+    const el = feedRef.current
+    if (!el || !activeRef.current) return
+    programmaticScrollRef.current = true
+    if (programmaticTimerRef.current !== null) {
+      window.clearTimeout(programmaticTimerRef.current)
+    }
+    const count = visibleLenRef.current
+    if (count > 0) {
+      virtualizerRef.current.scrollToIndex(count - 1, { align: 'end', behavior: 'auto' })
+    }
+    el.scrollTop = el.scrollHeight
+    programmaticTimerRef.current = window.setTimeout(() => {
+      programmaticScrollRef.current = false
+      programmaticTimerRef.current = null
+    }, 80)
+  }, [])
+
+  const scheduleSnapToBottom = useCallback(() => {
+    if (!activeRef.current) return
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      if (!activeRef.current || !stickBottom.current) return
+      performSnapToBottom()
+    })
+  }, [performSnapToBottom])
+
+  useEffect(() => {
+    if (!active) return
+    if (lastMeasuredSizeRef.current === transcriptSize) return
+    lastMeasuredSizeRef.current = transcriptSize
+    const v = virtualizerRef.current
+    v.measure()
+    const contentEl = feedContentRef.current
+    if (contentEl) {
+      for (const row of contentEl.querySelectorAll<HTMLElement>('[data-index]')) {
+        v.measureElement(row)
+      }
+    }
+    if (stickBottom.current) {
+      performSnapToBottom()
+      scheduleSnapToBottom()
+    }
+  }, [transcriptSize, active, performSnapToBottom, scheduleSnapToBottom])
+
+  useEffect(() => {
+    setDiffNotes([])
+    setQueued([])
+    setCitePopup(null)
+    setReplyingPermId('')
+    setActivePermId('')
+    setPermCollapsed(false)
+    setCopiedPermId('')
+    setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
+    savedScrollTopRef.current = 0
+    composerRef.current?.clearAttachmentsAndCitations()
+  }, [targetKey, reloadKey])
+
+  useLayoutEffect(() => {
+    if (!active) clearPendingScrollSync()
+  }, [active, clearPendingScrollSync])
+
+  useLayoutEffect(() => {
+    const prev = prevScrollSignalsRef.current
+    const action = resolveSessionScrollAction({
+      prevTarget: prev.target,
+      nextTarget: targetKey,
+      prevReloadKey: prev.reloadKey,
+      nextReloadKey: reloadKey,
+      prevSessionId: prev.sessionId,
+      nextSessionId: sessionId,
+      prevLoading: prev.loading,
+      nextLoading: loading,
+      prevActive: prev.active,
+      nextActive: active,
+      wasPinned: stickBottom.current,
+    })
+    const becameActive = !prev.active && active
+    prevScrollSignalsRef.current = {
+      target: targetKey,
+      reloadKey,
+      sessionId,
+      loading,
+      active,
+    }
+    if (action.resetVisibleCount) setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
+    if (action.resetPinned) {
+      stickBottom.current = true
+      setShowJumpLatest(false)
+    }
+    if (action.snapToBottom && active) {
+      virtualizerRef.current.measure()
+      performSnapToBottom()
+      scheduleSnapToBottom()
+    } else if (becameActive && !stickBottom.current && savedScrollTopRef.current > 0) {
+      const el = feedRef.current
+      const savedTop = savedScrollTopRef.current
+      if (el) {
+        programmaticScrollRef.current = true
+        el.scrollTop = savedTop
+        requestAnimationFrame(() => {
+          if (feedRef.current && activeRef.current && !stickBottom.current) {
+            feedRef.current.scrollTop = savedTop
+          }
+          programmaticScrollRef.current = false
+        })
+      }
+    }
+  }, [targetKey, reloadKey, sessionId, loading, active, performSnapToBottom, scheduleSnapToBottom])
+
+  useEffect(() => {
+    const msgs = snap?.messages || []
+    const hist: string[] = []
+    for (const m of msgs) {
+      if (m.role === 'user' && m.text && m.text.trim()) {
+        const t = m.text.trim()
+        if (hist[hist.length - 1] !== t) hist.push(t)
+      }
+    }
+    if (hist.length > 0) sentHistoryRef.current = hist
+  }, [snap?.messages])
+
+  useEffect(() => {
+    const count = snap?.messages?.length || 0
+    const prevCount = prevMsgCountRef.current
+    prevMsgCountRef.current = count
+    if (count > prevCount && stickBottom.current && visibleCountRef.current > DEFAULT_VISIBLE_MESSAGES) {
+      setVisibleCount((cur) => computeRolledVisibleCount(cur, 'new_message_while_pinned', count))
+    }
+  }, [snap?.messages?.length])
+
+  useLayoutEffect(() => {
+    if (!active || !stickBottom.current) return
+    performSnapToBottom()
+    scheduleSnapToBottom()
+  }, [active, snap?.messages, snap?.permissions, snap?.state, noiseMode, visibleCount, performSnapToBottom, scheduleSnapToBottom])
+
+  useEffect(() => {
+    if (!active) return
+    const contentEl = feedContentRef.current
+    if (!contentEl || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (activeRef.current && stickBottom.current) {
+        performSnapToBottom()
+        scheduleSnapToBottom()
+      }
+    })
+    ro.observe(contentEl)
+    return () => ro.disconnect()
+  }, [active, performSnapToBottom, scheduleSnapToBottom])
+
+  useLayoutEffect(() => {
+    const feed = feedRef.current
+    if (!feed) return
+    const cancelOnUserIntent = () => {
+      if (activeRef.current) clearPendingScrollSync()
+    }
+    const onFeedKeyDown = (e: KeyboardEvent) => {
+      if (!activeRef.current || e.metaKey || e.ctrlKey || e.altKey) return
+      const targetEl = e.target as HTMLElement | null
+      if (
+        targetEl &&
+        (targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.tagName === 'SELECT' ||
+          targetEl.isContentEditable)
+      ) {
+        return
+      }
+      if (isScrollIntentKey(e.key)) clearPendingScrollSync()
+    }
+    feed.addEventListener('wheel', cancelOnUserIntent, { passive: true, capture: true })
+    feed.addEventListener('pointerdown', cancelOnUserIntent, { passive: true, capture: true })
+    feed.addEventListener('touchstart', cancelOnUserIntent, { passive: true, capture: true })
+    feed.addEventListener('keydown', onFeedKeyDown, { capture: true })
+    return () => {
+      feed.removeEventListener('wheel', cancelOnUserIntent, { capture: true })
+      feed.removeEventListener('pointerdown', cancelOnUserIntent, { capture: true })
+      feed.removeEventListener('touchstart', cancelOnUserIntent, { capture: true })
+      feed.removeEventListener('keydown', onFeedKeyDown, { capture: true })
+    }
+  }, [clearPendingScrollSync])
+
+  useEffect(() => clearPendingScrollSync, [clearPendingScrollSync])
+
+  useEffect(() => {
+    if (!active) return
+    const feed = feedRef.current
+    if (!feed) return
+    let timer: number | null = null
+    const checkSelection = () => {
+      timer = null
+      const sel = window.getSelection()
+      const pane = paneRef.current
+      if (!sel || sel.isCollapsed || !pane) {
+        setCitePopup((cur) => (cur === null ? cur : null))
+        return
+      }
+      const txt = sel.toString().trim()
+      if (txt.length < 3 || txt.length > 800) {
+        setCitePopup((cur) => (cur === null ? cur : null))
+        return
+      }
+      const anchor = sel.anchorNode
+      const focus = sel.focusNode
+      if (!anchor || !focus || !feed.contains(anchor) || !feed.contains(focus)) {
+        setCitePopup((cur) => (cur === null ? cur : null))
+        return
+      }
+      const hostEl = anchor.nodeType === Node.ELEMENT_NODE ? (anchor as HTMLElement) : anchor.parentElement
+      if (!hostEl?.closest('.agy-msg__body')) {
+        setCitePopup((cur) => (cur === null ? cur : null))
+        return
+      }
+      const range = sel.getRangeAt(0)
+      const rect = range.getBoundingClientRect()
+      const paneRect = pane.getBoundingClientRect()
+      setCitePopup({
+        text: txt,
+        top: Math.max(44, rect.top - paneRect.top - 34),
+        left: Math.min(
+          Math.max(16, rect.left - paneRect.left + rect.width / 2 - 58),
+          Math.max(16, paneRect.width - 136),
+        ),
+      })
+    }
+    const onUp = () => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(checkSelection, 10)
+    }
+    feed.addEventListener('mouseup', onUp)
+    feed.addEventListener('keyup', onUp)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      feed.removeEventListener('mouseup', onUp)
+      feed.removeEventListener('keyup', onUp)
+    }
+  }, [active])
+
+  const onScroll = useCallback(() => {
+    const el = feedRef.current
+    if (!el) return
+    const metrics = {
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+    }
+    if (shouldIgnoreFeedScroll(activeRef.current, metrics)) return
+    const res = evaluateScrollPosition({
+      metrics,
+      wasPinned: stickBottom.current,
+      isProgrammatic: programmaticScrollRef.current,
+      active: activeRef.current,
+    })
+    stickBottom.current = res.pinned
+    if (!programmaticScrollRef.current) {
+      savedScrollTopRef.current = metrics.scrollTop
+    }
+    setShowJumpLatest((cur) => (cur === res.showJumpLatest ? cur : res.showJumpLatest))
+    if (res.shouldRollOffBuffer && visibleCountRef.current > DEFAULT_VISIBLE_MESSAGES) {
+      setVisibleCount((cur) =>
+        computeRolledVisibleCount(cur, 'return_to_bottom', snap?.messages?.length || 0),
+      )
+      scheduleSnapToBottom()
+    }
+    setCitePopup((cur) => (cur === null ? cur : null))
+  }, [snap?.messages?.length, scheduleSnapToBottom])
+
+  const onJumpToLatest = useCallback(() => {
+    stickBottom.current = true
+    setShowJumpLatest(false)
+    if (visibleCountRef.current > DEFAULT_VISIBLE_MESSAGES) {
+      setVisibleCount((cur) =>
+        computeRolledVisibleCount(cur, 'return_to_bottom', snap?.messages?.length || 0),
+      )
+    }
+    performSnapToBottom()
+    scheduleSnapToBottom()
+  }, [snap?.messages?.length, performSnapToBottom, scheduleSnapToBottom])
+
+  const dispatchNow = useCallback(
+    async (text: string, delivery: 'steer' | 'queue' = 'steer') => {
+      if (!text.trim() || sendingRef.current) return false
+      setSending(true)
+      setErr('')
+      stickBottom.current = true
+      setShowJumpLatest(false)
+      if (visibleCountRef.current > DEFAULT_VISIBLE_MESSAGES) {
+        setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
+      }
+      const optId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const optMsg: OpenCodeMessage = {
+        id: optId,
+        role: 'user',
+        text: text.trim(),
+        source: 'web',
+        at: new Date().toISOString(),
+        optimistic: true,
+      }
+      const prevStateBeforeSend = snap?.state || 'idle'
+      appendOptimistic(optMsg)
+      performSnapToBottom()
+      scheduleSnapToBottom()
+      if (sentHistoryRef.current[sentHistoryRef.current.length - 1] !== text.trim()) {
+        sentHistoryRef.current = [...sentHistoryRef.current.slice(-49), text.trim()]
+      }
+      try {
+        const res = await sendOpenCodePrompt(sessionId, text, { server, delivery })
+        if (res && typeof res === 'object' && res.message && typeof res.message === 'object') {
+          applyLocalDelta({
+            type: 'user_message',
+            payload: {
+              message: res.message as Record<string, unknown>,
+              ...(typeof res.state === 'string' ? { state: res.state } : {}),
+            },
+          })
+        }
+        return true
+      } catch (e) {
+        removeOptimistic(optId, prevStateBeforeSend)
+        setErr(e instanceof Error ? e.message : 'Failed to send OpenCode prompt')
+        return false
+      } finally {
+        setSending(false)
+      }
+    },
+    [sessionId, server, snap?.state, setErr, appendOptimistic, removeOptimistic, applyLocalDelta, performSnapToBottom, scheduleSnapToBottom],
+  )
+
+  const isWorking = snap?.state === 'working'
+
+  useEffect(() => {
+    const wasWorking = prevWorkingRef.current
+    prevWorkingRef.current = isWorking
+    if (wasWorking && !isWorking && queued.length > 0 && !sending) {
+      const [first, ...rest] = queued
+      setQueued(rest)
+      void dispatchNow(first.text, 'steer').then((ok) => {
+        if (!ok) setQueued((prev) => [first, ...prev])
+      })
+    }
+  }, [isWorking, queued, sending, dispatchNow])
+
+  const onDispatchPrompt = useCallback(
+    async (text: string, _imgs: PendingImage[], mode: 'auto' | 'steer' | 'queue') => {
+      const shouldQueue = mode === 'queue' || (mode === 'auto' && isWorking)
+      if (shouldQueue) {
+        const entry: QueuedPrompt = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          images: [],
+        }
+        setQueued((prev) => [...prev, entry])
+        return true
+      }
+      return dispatchNow(text, 'steer')
+    },
+    [isWorking, dispatchNow],
+  )
+
+  const onSteerQueued = useCallback(
+    async (id: string) => {
+      const item = queuedRef.current.find((q) => q.id === id)
+      if (!item || sendingRef.current) return
+      setQueued((prev) => prev.filter((q) => q.id !== id))
+      const ok = await dispatchNow(item.text, 'steer')
+      if (!ok) setQueued((prev) => [item, ...prev])
+    },
+    [dispatchNow],
+  )
+
+  const onRemoveQueued = useCallback((id: string) => {
+    setQueued((prev) => prev.filter((item) => item.id !== id))
+  }, [])
+
+  const onTakeQueuedForEdit = useCallback((id: string): QueuedPrompt | undefined => {
+    const item = queuedRef.current.find((q) => q.id === id)
+    if (!item) return undefined
+    setQueued((prev) => prev.filter((q) => q.id !== id))
+    return item
+  }, [])
+
+  const onCancel = useCallback(async () => {
+    try {
+      await abortOpenCodeTurn(sessionId, { server })
+      applyLocalDelta({ type: 'state_update', payload: { state: 'idle', error: '' } })
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Interrupt failed')
+    }
+  }, [sessionId, server, applyLocalDelta, setErr])
+
+  const onReplyPermission = useCallback(
+    async (permId: string, decision: 'once' | 'always' | 'reject') => {
+      if (replyingPermId) return
+      setReplyingPermId(permId)
+      setErr('')
+      try {
+        await replyOpenCodePermission(sessionId, permId, decision, { server })
+        applyLocalDelta({
+          type: 'permission_replied',
+          payload: { request_id: permId, reply: decision },
+        })
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : 'Failed to reply to permission request')
+      } finally {
+        setReplyingPermId('')
+      }
+    },
+    [replyingPermId, sessionId, server, applyLocalDelta, setErr],
+  )
+
+  const diffHandlers = useMemo<DiffNoteHandlers>(
+    () => ({
+      notes: diffNotes,
+      onAddNote: (note) => {
+        setDiffNotes((prev) => [
+          ...prev,
+          { ...note, id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, resolved: false },
+        ])
+      },
+      onToggleResolve: (id) => {
+        setDiffNotes((prev) => prev.map((n) => (n.id === id ? { ...n, resolved: !n.resolved } : n)))
+      },
+      onDeleteNote: (id) => {
+        setDiffNotes((prev) => prev.filter((n) => n.id !== id))
+      },
+    }),
+    [diffNotes],
+  )
+
+  const activeDiffNotes = useMemo(() => diffNotes.filter((n) => !n.resolved), [diffNotes])
+
+  const sendDiffNotes = useCallback(async () => {
+    const prompt = formatDiffNotesPrompt(diffNotes)
+    if (!prompt) return
+    if (isWorking) {
+      setQueued((prev) => [...prev, { id: `${Date.now()}-diff`, text: prompt, images: [] }])
+      setDiffNotes((prev) => prev.map((n) => ({ ...n, resolved: true })))
+      return
+    }
+    const ok = await dispatchNow(prompt, 'steer')
+    if (ok) {
+      setDiffNotes((prev) => prev.map((n) => ({ ...n, resolved: true })))
+    }
+  }, [diffNotes, isWorking, dispatchNow])
+
+  const onChangeNoise = useCallback((mode: AgyNoiseMode) => {
+    setNoiseMode(mode)
+    saveNoiseMode(mode)
+  }, [])
+
+  const onAddCitation = useCallback(() => {
+    if (!citePopup) return
+    const text = citePopup.text
+    setCitePopup(null)
+    window.getSelection()?.removeAllRanges()
+    composerRef.current?.addCitation(text)
+  }, [citePopup])
+
+  const onSelectDecision = useCallback((replyText: string) => {
+    composerRef.current?.prefillDraft(replyText)
+  }, [])
+
+  const chrome = useContext(PaneChromeContext)
+  const tokenText = formatTokens(snap?.tokens?.used, snap?.tokens?.size)
+  const fill = snap?.tokens?.used && snap?.tokens?.size ? Math.min(1, snap.tokens.used / snap.tokens.size) : 0
+  const costText = formatCost(snap?.cost)
+  useReportPaneMeta({ usage: tokenText, fill }, active)
+
+  const displayName = chrome?.name || label || snap?.title || sessionId
+  const permissions = snap?.permissions || []
+  const activePermIdx = resolveSteppedPermissionIndex(permissions, activePermId)
+  const activePerm = activePermIdx >= 0 ? permissions[activePermIdx] : null
+  const evalPerm = useMemo(
+    () =>
+      activePerm
+        ? evaluateOpenCodePermission(activePerm, { sessionCwd: snap?.cwd, snapLoading: loading })
+        : null,
+    [activePerm, snap?.cwd, loading],
+  )
+
+  useEffect(() => {
+    if (permissions.length === 0) {
+      setPermCollapsed(false)
+      setActivePermId('')
+    } else if (activePerm && activePerm.id !== activePermId) {
+      setActivePermId(activePerm.id)
+    }
+  }, [permissions.length, activePerm, activePermId])
+
+  const { lastAssistant, toolCount } = useMemo(() => {
+    let lastId: string | undefined
+    let count = 0
+    for (let i = 0; i < messages.length; i += 1) {
+      const m = messages[i]
+      if (m.role === 'assistant' && m.text) lastId = m.id
+      count += m.tool_calls?.length || m.tools?.length || 0
+    }
+    return { lastAssistant: lastId, toolCount: count }
+  }, [messages])
+
+  const footnote = [
+    snap?.model || '',
+    costText,
+    toolCount ? `${toolCount} tool call${toolCount > 1 ? 's' : ''}` : '',
+    isWorking ? 'working · Enter queues, ⌘↵ steers' : 'ready · ↑ recalls prompt',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined
+  const lastIsUser = lastMsg?.role === 'user'
+
+  const workingPhase = useMemo(() => {
+    if (!isWorking) return ''
+    if (!lastMsg || lastMsg.role === 'user') return 'Working'
+    const rawTools = lastMsg.tool_calls?.length ? lastMsg.tool_calls : lastMsg.tools
+    const reconciled = reconcileMessageTools(rawTools, {
+      isWorking: true,
+      isLastMessage: true,
+      sessionState: snap?.state,
+    })
+    const activeTool = [...reconciled].reverse().find((t) => isToolRunningStatus(t.status))
+    if (activeTool) {
+      const disp = normalizeToolDisplay(activeTool)
+      return `Running ${disp.title}`
+    }
+    if (lastMsg.text) return 'Writing'
+    if (lastMsg.reasoning || lastMsg.thoughts) return 'Thinking'
+    return 'Working'
+  }, [isWorking, lastMsg, snap?.state])
+
+  const hasServerEarlier = Boolean(snap?.has_more && snap?.cursor)
+
+  const onLoadEarlier = useCallback(async () => {
+    if (hiddenCount > 0) {
+      setVisibleCount((c) => computeRolledVisibleCount(c, 'expand_step', messages.length))
+      return
+    }
+    if (!snap?.cursor || loadingEarlier) return
+    const feedEl = feedRef.current
+    const prevScrollHeight = feedEl ? feedEl.scrollHeight : 0
+    const prevScrollTop = feedEl ? feedEl.scrollTop : 0
+    setLoadingEarlier(true)
+    try {
+      const page = await getOpenCodeMessages(sessionId, {
+        server,
+        cursor: snap.cursor,
+        limit: LOAD_MORE_STEP,
+      })
+      if (page.messages.length > 0) {
+        stickBottom.current = false
+        prependPage(page)
+        setVisibleCount((c) => Math.max(c, messages.length) + page.messages.length)
+        if (feedEl) {
+          requestAnimationFrame(() => {
+            const delta = feedEl.scrollHeight - prevScrollHeight
+            if (delta > 0) {
+              feedEl.scrollTop = prevScrollTop + delta
+              savedScrollTopRef.current = feedEl.scrollTop
+            }
+          })
+        }
+      } else {
+        prependPage(page)
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to load earlier OpenCode messages')
+    } finally {
+      setLoadingEarlier(false)
+    }
+  }, [hiddenCount, snap?.cursor, loadingEarlier, sessionId, server, messages.length, prependPage, setErr])
+
+  const serverBadge = server && server !== 'local' ? server : ''
+  const virtualItems = virtualizer.getVirtualItems()
+
+  return (
+    <TooltipProvider>
+      <div
+        className="agy-pane oc-native-pane relative flex h-full min-h-0 flex-col bg-background text-foreground"
+        ref={paneRef}
+        data-testid="opencode-native-pane"
+        data-session-id={sessionId}
+        data-server={server || 'local'}
+        data-focus-area="opencode"
+        data-transcript-size={transcriptSize}
+      >
+        {/* Pane Toolbar */}
+        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 max-md:px-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span
+              className="agy-bar__title inline-flex items-center gap-1.5 text-xs font-semibold text-foreground"
+              title={`${displayName} · OpenCode (${server || 'local'})`}
+            >
+              <span className={cn('sb-dot', isWorking ? 'sb-dot--live' : 'sb-dot--idle')} aria-hidden />
+              <span className="max-w-36 truncate">{displayName}</span>
+            </span>
+
+            {serverBadge && (
+              <Badge variant="outline" className="font-mono text-[10px]" title={`Remote pool worker host: ${serverBadge}`}>
+                {serverBadge}
+              </Badge>
+            )}
+
+            {snap?.model && (
+              <Badge variant="secondary" className="max-w-44 truncate font-mono text-[10px]" title={`Model: ${snap.model}`}>
+                {snap.model}
+              </Badge>
+            )}
+
+            <Select value={noiseMode} onValueChange={(v) => onChangeNoise(v as AgyNoiseMode)}>
+              <SelectTrigger
+                aria-label="Activity detail level"
+                className="h-6 w-auto gap-1 rounded-sm px-2 text-[11px]"
+              >
+                <span className="text-muted-foreground">View</span>
+                <SelectValue>{AGY_NOISE_LABELS[noiseMode]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="compact">Compact (grouped tools + diffs + replies)</SelectItem>
+                <SelectItem value="all">All (individual tools + thinking)</SelectItem>
+                <SelectItem value="errors">Clean (diffs, errors, replies)</SelectItem>
+                <SelectItem value="zen">Zen (errors + replies only)</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {(tokenText || costText) && (
+              <Badge
+                variant="outline"
+                className="gap-1.5 font-mono text-[10px]"
+                title="Context window used and session cost"
+              >
+                {tokenText && (
+                  <>
+                    <Progress
+                      value={Math.max(4, Math.round(fill * 100))}
+                      tone="accent"
+                      className="hidden h-1 w-7 sm:block"
+                    />
+                    <span>{tokenText}</span>
+                  </>
+                )}
+                {costText && <span>{tokenText ? `· ${costText}` : costText}</span>}
+              </Badge>
+            )}
+            {chrome && (
+              <span className="flex items-center gap-0.5 max-md:hidden">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-6"
+                      aria-label={`Reload ${displayName}`}
+                      onClick={chrome.onReload}
+                    >
+                      <RefreshCw size={12} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Reload</TooltipContent>
+                </Tooltip>
+                {chrome.showSplitControls && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6"
+                        aria-label={chrome.maximized ? 'Restore split' : 'Maximize pane'}
+                        onClick={chrome.onToggleMaximize}
+                      >
+                        {chrome.maximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{chrome.maximized ? 'Restore (Esc)' : 'Maximize (⌘⇧M)'}</TooltipContent>
+                  </Tooltip>
+                )}
+                {chrome.onClose && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6"
+                        aria-label="Close right pane"
+                        onClick={chrome.onClose}
+                      >
+                        <X size={12} />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>Close (⌘\)</TooltipContent>
+                  </Tooltip>
+                )}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Highlight-to-Cite floating pill */}
+        {citePopup && (
+          <Button
+            type="button"
+            size="sm"
+            className="absolute z-30 h-7 shadow-[var(--shadow-popover)]"
+            style={{ top: citePopup.top, left: citePopup.left }}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onAddCitation}
+          >
+            <Quote size={11} aria-hidden />
+            <span>Cite in composer</span>
+          </Button>
+        )}
+
+        <div className="agy-feed-wrap">
+          <div
+            className="agy-feed min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+            ref={feedRef}
+            onScroll={onScroll}
+          >
+            <div
+              className="agy-feed__inner mx-auto flex w-full max-w-[820px] flex-col gap-3 px-4 py-4 max-md:px-3 max-md:py-3"
+              ref={feedContentRef}
+            >
+              {loading && !snap ? (
+                <div className="agy-empty mx-auto flex max-w-xs flex-col items-center gap-1.5 py-12 text-center text-xs text-muted-foreground">
+                  <MessagesSquare size={18} className="text-[var(--color-accent-ink)]" />
+                  <strong className="text-sm text-foreground">Connecting to OpenCode…</strong>
+                  <span>Loading native conversation stream.</span>
+                </div>
+              ) : messages.length === 0 ? (
+                <div className="agy-empty mx-auto flex max-w-xs flex-col items-center gap-1.5 py-12 text-center text-xs text-muted-foreground">
+                  <MessagesSquare size={18} className="text-[var(--color-accent-ink)]" />
+                  <strong className="text-sm text-foreground">{displayName}</strong>
+                  <span>OpenCode session ready.</span>
+                  {snap?.cwd && <code className="font-mono text-[11px]">{snap.cwd}</code>}
+                </div>
+              ) : (
+                <>
+                  {(hiddenCount > 0 || hasServerEarlier) && (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={loadingEarlier}
+                        onClick={() => void onLoadEarlier()}
+                      >
+                        {loadingEarlier
+                          ? 'Loading earlier messages…'
+                          : hiddenCount > 0
+                            ? `Show ${Math.min(LOAD_MORE_STEP, hiddenCount)} earlier messages (${hiddenCount} hidden)`
+                            : 'Load earlier messages'}
+                      </Button>
+                      {hiddenCount > LOAD_MORE_STEP && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setVisibleCount((c) => computeRolledVisibleCount(c, 'expand_all', messages.length))
+                          }
+                        >
+                          Show all loaded
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    className="relative w-full"
+                    style={{ height: `${virtualizer.getTotalSize()}px` }}
+                  >
+                    {virtualItems.map((virtualItem) => {
+                      const idx = virtualItem.index
+                      const m = visibleMessages[idx]
+                      if (!m) return null
+                      const globalIdx = hiddenCount + idx
+                      const isLast = globalIdx === messages.length - 1
+                      const isRecent = globalIdx >= messages.length - 2
+                      const isTailRecent = globalIdx >= messages.length - TAIL_UNVIRTUALIZED_TURNS
+                      const rawTools = m.tool_calls?.length ? m.tool_calls : m.tools
+                      const msgHasDiffs = Boolean(rawTools?.some((t) => t.diffs && t.diffs.length > 0))
+                      const msgFoot = m.id === lastAssistant && !isWorking && !lastIsUser ? footnote : undefined
+                      return (
+                        <div
+                          key={virtualItem.key}
+                          data-index={virtualItem.index}
+                          ref={virtualizer.measureElement}
+                          className="absolute top-0 left-0 w-full pb-3"
+                          style={{ transform: `translateY(${virtualItem.start}px)` }}
+                        >
+                          <SessionMessageItem
+                            msg={m}
+                            label={displayName}
+                            avatar={<MessagesSquare size={12} />}
+                            noiseMode={noiseMode}
+                            isLastMessage={isLast}
+                            isActiveTurn={isLast && isWorking}
+                            isRecent={isRecent}
+                            isTailRecent={isTailRecent}
+                            fallbackAt={isLast ? snap?.updated_at : undefined}
+                            sessionState={isLast ? snap?.state : undefined}
+                            diffHandlers={msgHasDiffs ? diffHandlers : undefined}
+                            footnote={msgFoot}
+                            onSelectDecision={onSelectDecision}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
+
+              {active && isWorking && (
+                <div
+                  className="agy-working flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+                  role="status"
+                >
+                  <span className="sb-dot sb-dot--live" />
+                  <span>{workingPhase} · Enter queues follow-up, ⌘↵ steers now, or Stop</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {active && showJumpLatest && messages.length > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="agy-jump-latest absolute right-4 bottom-3 z-20 rounded-full border-input bg-popover shadow-[var(--shadow-popover)]"
+              onClick={onJumpToLatest}
+              aria-label="Jump to latest message"
+              title="Jump to latest message"
+            >
+              <ArrowDown size={12} aria-hidden />
+              <span>Jump to latest</span>
+            </Button>
+          )}
+        </div>
+
+        {/* Permission requests */}
+        {permissions.length > 0 && activePerm && evalPerm && (
+          <div
+            className={cn(
+              'shrink-0 space-y-2 border-t px-3 py-2.5',
+              evalPerm.elevated
+                ? 'border-[var(--risk-border)] bg-[var(--risk-bg)]'
+                : 'border-[var(--attn-border)] bg-[var(--attn-bg)]',
+            )}
+            role="region"
+            aria-label="Pending permission requests"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setPermCollapsed(true)
+              }
+            }}
+          >
+            {permCollapsed ? (
+              <div
+                className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs"
+                data-testid="oc-permission-collapsed"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                  <ShieldAlert size={13} className="shrink-0 text-[var(--color-attn)]" aria-hidden />
+                  <span>
+                    {permissions.length} pending {permissions.length === 1 ? 'permission' : 'permissions'} (not rejected)
+                  </span>
+                </span>
+                <Button type="button" size="sm" variant="secondary" onClick={() => setPermCollapsed(false)}>
+                  Review
+                </Button>
+              </div>
+            ) : (
+              (() => {
+                const perm = activePerm
+                const busy = replyingPermId === perm.id
+                const allowDisabled = Boolean(replyingPermId) || evalPerm.allowBlocked
+                const copied = copiedPermId === perm.id
+                const copyPermissionCommand = () => {
+                  if (!evalPerm.copyText) return
+                  navigator.clipboard?.writeText(evalPerm.copyText).catch(() => {})
+                  setCopiedPermId(perm.id)
+                  window.setTimeout(() => setCopiedPermId((cur) => (cur === perm.id ? '' : cur)), 1500)
+                }
+                return (
+                  <div
+                    key={perm.id}
+                    className={cn(
+                      'flex flex-col gap-1.5 rounded-md border bg-card px-3 py-2',
+                      evalPerm.elevated ? 'border-[var(--risk-border)]' : 'border-[var(--attn-border)]',
+                    )}
+                    data-testid="oc-permission-banner"
+                    data-perm-id={perm.id}
+                    data-elevated={evalPerm.elevated ? 'true' : 'false'}
+                    data-allow-blocked={evalPerm.allowBlocked ? 'true' : 'false'}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {evalPerm.elevated ? (
+                          <AlertTriangle size={13} className="shrink-0 text-destructive" aria-hidden />
+                        ) : (
+                          <ShieldAlert size={13} className="shrink-0 text-[var(--color-attn)]" aria-hidden />
+                        )}
+                        <strong className="font-semibold text-foreground">Permission required</strong>
+                        {perm.action && <Badge variant={evalPerm.elevated ? 'risk' : 'attn'}>{perm.action}</Badge>}
+                        {evalPerm.elevated && (
+                          <Badge variant="risk" data-testid="oc-perm-elevated-badge">
+                            Elevated / sandbox-breaking
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {permissions.length > 1 && (
+                          <div
+                            className="inline-flex items-center gap-0.5 rounded-md border border-border bg-muted/40 px-1 py-0.5"
+                            data-testid="oc-perm-stepper"
+                            aria-label="Step through queued permissions"
+                          >
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-5"
+                              disabled={activePermIdx <= 0}
+                              onClick={() => setActivePermId(permissions[activePermIdx - 1].id)}
+                              aria-label="Previous permission"
+                            >
+                              <ChevronLeft className="size-3" />
+                            </Button>
+                            <span className="px-1 font-mono text-[10px] text-muted-foreground tabular-nums">
+                              {activePermIdx + 1}/{permissions.length}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-5"
+                              disabled={activePermIdx >= permissions.length - 1}
+                              onClick={() => setActivePermId(permissions[activePermIdx + 1].id)}
+                              aria-label="Next permission"
+                            >
+                              <ChevronRight className="size-3" />
+                            </Button>
+                          </div>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-6"
+                          onClick={() => setPermCollapsed(true)}
+                          aria-label="Minimize permission panel (Esc, keeps pending)"
+                          title="Close panel (Esc — does not reject)"
+                        >
+                          <X className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {evalPerm.elevated && (
+                      <div
+                        className="rounded-sm border border-[var(--risk-border)] bg-[var(--risk-bg)] px-2 py-1 text-[11px] text-destructive"
+                        data-testid="oc-perm-elevated"
+                      >
+                        <strong>Elevated / sandbox-breaking:</strong> {evalPerm.elevatedReasons.join(' · ')}
+                      </div>
+                    )}
+
+                    {perm.message && <div className="text-xs text-foreground">{perm.message}</div>}
+
+                    {(evalPerm.command || evalPerm.toolTarget) && (
+                      <div className="space-y-1 rounded-sm border border-border bg-muted/60 p-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <pre
+                            className="min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-foreground"
+                            data-testid="oc-perm-command"
+                          >
+                            {evalPerm.command || evalPerm.toolTarget}
+                          </pre>
+                          {evalPerm.copyText && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              className="h-6 shrink-0 px-2 text-[11px]"
+                              data-testid="oc-perm-copy"
+                              onClick={copyPermissionCommand}
+                            >
+                              {copied ? <Check className="size-3 text-[var(--color-live)]" /> : <Copy className="size-3" />}
+                              <span>{copied ? 'Copied' : 'Copy'}</span>
+                            </Button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground" data-testid="oc-perm-cwd">
+                          <span>cwd:</span>
+                          <code className="font-mono text-foreground">{evalPerm.cwd || 'unknown'}</code>
+                        </div>
+                      </div>
+                    )}
+
+                    {!evalPerm.command && perm.resources && perm.resources.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {perm.resources.map((r, i) => (
+                          <code
+                            key={`${perm.id}-r-${i}`}
+                            className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                          >
+                            {r}
+                          </code>
+                        ))}
+                      </div>
+                    )}
+
+                    {evalPerm.allowBlocked && (
+                      <div
+                        className="rounded-sm border border-[var(--attn-border)] bg-muted px-2 py-1 text-[11px] text-foreground"
+                        data-testid="oc-perm-blocked-reason"
+                        role="status"
+                      >
+                        {evalPerm.blockReason}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-testid="oc-perm-once"
+                        disabled={allowDisabled}
+                        onClick={() => void onReplyPermission(perm.id, 'once')}
+                      >
+                        {busy ? 'Sending…' : 'Allow once'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid="oc-perm-always"
+                        disabled={allowDisabled}
+                        onClick={() => void onReplyPermission(perm.id, 'always')}
+                      >
+                        Always
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="oc-perm-reject"
+                        disabled={Boolean(replyingPermId)}
+                        onClick={() => void onReplyPermission(perm.id, 'reject')}
+                      >
+                        Reject
+                      </Button>
+                      <span className="ml-auto hidden text-[10px] text-muted-foreground sm:inline">
+                        Esc hides panel without rejecting
+                      </span>
+                    </div>
+                  </div>
+                )
+              })()
+            )}
+          </div>
+        )}
+
+        {activeDiffNotes.length > 0 && (
+          <div
+            className="flex items-center justify-between gap-2 border-t border-border bg-muted px-3 py-1.5 text-xs"
+            role="region"
+            aria-label="Pinned diff notes"
+          >
+            <span className="inline-flex items-center gap-1.5 text-foreground">
+              <MessageSquarePlus size={12} aria-hidden />
+              <span>
+                {activeDiffNotes.length} diff {activeDiffNotes.length === 1 ? 'note' : 'notes'} pinned
+              </span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setDiffNotes([])}>
+                Clear
+              </Button>
+              <Button type="button" size="sm" disabled={sending} onClick={() => void sendDiffNotes()}>
+                <Send size={11} aria-hidden />
+                <span>{isWorking ? 'Queue notes' : 'Send notes to agent'}</span>
+              </Button>
+            </span>
+          </div>
+        )}
+
+        <SessionErrorBanner message={err} onDismiss={() => setErr('')} />
+
+        <AgyComposer
+          ref={composerRef}
+          label={displayName}
+          targetName={targetName}
+          active={active}
+          composerKind="opencode"
+          showImageAttach={false}
+          isWorking={isWorking}
+          sending={sending}
+          queued={queued}
+          sentHistoryRef={sentHistoryRef}
+          onDispatchPrompt={onDispatchPrompt}
+          onSteerQueued={onSteerQueued}
+          onRemoveQueued={onRemoveQueued}
+          onTakeQueuedForEdit={onTakeQueuedForEdit}
+          onCancel={onCancel}
+        />
+      </div>
+    </TooltipProvider>
+  )
+})

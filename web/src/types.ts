@@ -1,0 +1,1429 @@
+/** What became of the delivery of a recorded answer to the agent that owns the work. */
+export interface DeliveryState {
+  state: 'sending' | 'delivered' | 'queued' | 'failed' | 'none'
+  at: string
+  target: string
+  /** Repo lead it went to, when the delivery command routed by repo. */
+  lead: string
+  session: string
+  detail: string
+  /** Readable name of where it went, resolved in the app from live sessions. */
+  where?: string
+}
+
+export interface BlockedWorkItem {
+  id: string
+  title: string
+  status: string
+  assignee: string
+  priority?: number | null
+}
+
+export interface AskComment {
+  id: string
+  author: string
+  author_label?: string
+  created_at?: string | null
+  text: string
+}
+
+export type AskFields = Pick<
+  QueueItem,
+  | 'ask_source'
+  | 'ask_comment'
+  | 'ask_kind'
+  | 'ask'
+  | 'ask_headline'
+  | 'ask_context'
+  | 'rec_why'
+  | 'rec'
+  | 'rec_index'
+  | 'options'
+  | 'evidence'
+  | 'red_zone'
+  | 'draft'
+>
+
+export interface QueueItem {
+  id: string
+  section: 'NEEDS YOU' | 'WAITING' | string
+  needs_you: boolean
+  title: string
+  subtitle: string
+  detail: string
+  age?: string
+  updated_at?: string
+  repo?: string
+  lead?: string
+  urgency?: 'blocking_active' | 'blocking_open' | 'stale'
+  blocked_work?: BlockedWorkItem[]
+  /** Where the question came from; `none` means the owner wrote no question. */
+  ask_source?: 'structured' | 'comment' | 'none'
+  ask_comment?: AskComment | null
+  ask_kind?: 'permission' | 'auth' | 'question'
+  ask?: string
+  ask_headline?: string
+  ask_context?: string
+  rec_why?: string
+  rec?: string
+  rec_index?: number | null
+  options?: string[]
+  red_zone?: string
+  evidence?: string[]
+  draft?: string
+  priority?: number | null
+  owner?: string
+  blocked_id?: string
+  answered_at?: string
+  owner_label?: string
+  ask_title?: string
+  blocked_title?: string
+  answer?: string
+  stale?: boolean
+  delivery?: DeliveryState | null
+}
+
+export interface IntentItem {
+  id: string
+  title: string
+  description: string
+  repo: string
+  created_at?: string | null
+  age: string
+}
+
+export interface SoftAlert {
+  version: number
+  key: string
+  severity: 'warn' | 'info' | 'error' | string
+  status: 'active' | 'resolved' | string
+  source: string
+  repo: string
+  bead: string
+  summary: string
+  action: string
+  created_at: string
+  updated_at: string
+  resolved_at: string | null
+  ttl_seconds: number
+  needs_founder?: boolean
+}
+
+export interface SidebarConfig {
+  primary_leads: string[]
+  agy_only_leads: string[]
+  collapse_secondary_sections: boolean
+}
+
+export interface HealthResponse {
+  ok: boolean
+  version?: string
+  build?: string
+  demo?: boolean
+  auth_mode?: 'demo' | 'webauthn'
+  sidebar?: SidebarConfig
+}
+
+export interface QueueResponse {
+  queue_source_state?: 'complete' | 'partial' | 'unavailable'
+  refresh_seconds?: number
+  items: QueueItem[]
+  counts: Record<string, number>
+  intents: IntentItem[]
+  alerts?: SoftAlert[]
+  as_of: string | null
+  title?: string
+  owner_name?: string
+  demo?: boolean
+  optional_link_template?: string
+  passkey_enrolled?: boolean
+  auth_mode?: 'demo' | 'webauthn'
+}
+
+export interface WorkEntry {
+  why?: string
+  at?: string | null
+  issue: {
+    id: string
+    title: string
+    status?: string
+    assignee?: string
+    priority?: number | null
+  }
+}
+
+export interface WorkLane {
+  lane: string
+  in_flight: WorkEntry[]
+  stuck: WorkEntry[]
+  shipped: WorkEntry[]
+}
+
+export interface WorkResponse {
+  lanes: WorkLane[]
+  as_of: string | null
+}
+
+export interface PeerReviewItem {
+  reviewer: string
+  verdict: 'SHIP' | 'HOLD' | string
+  sha: string
+  summary: string
+  blockers: string[]
+  notes: string[]
+  blocker_count: number
+  author?: string
+  created_at?: string | null
+}
+
+export interface ReviewHoldItem {
+  id: string
+  title: string
+  assignee: string
+  reviewer: string
+  sha: string
+  summary: string
+  blocker_count: number
+  created_at?: string | null
+}
+
+export interface FocusItem {
+  id: string
+  title: string
+  status: string
+  human_status: string
+  priority?: number | null
+  assignee: string
+  updated_at?: string | null
+  age: string
+  is_stale: boolean
+  triage_reason: string
+  latest_review?: PeerReviewItem | null
+}
+
+export interface LeadRow {
+  lead: string
+  slug: string
+  state: string
+  receipt_age: string
+  active_workers?: number | null
+  active_workers_estimate: boolean
+  stale_workers: number
+  is_stale: boolean
+  latest_review?: PeerReviewItem | null
+  role?: string
+  repo?: string
+  order?: number
+  glyph?: string
+  tone?: string
+  agy_alias?: string
+  aliases?: string[]
+  default?: boolean
+  current: {
+    id: string
+    title: string
+    status: string
+    updated_at?: string | null
+  } | null
+}
+
+export interface SpecProof {
+  repo?: string
+  counts?: Record<string, number>
+  failing_details?: Array<{ requirement?: string; path?: string }>
+}
+
+export type TriageKind = 'blocked' | 'stalled' | 'unassigned'
+
+export interface TriageItem {
+  id: string
+  title: string
+  priority?: number | null
+  reason: string
+  age: string
+  updated_at?: string | null
+  triage_kind?: TriageKind
+  repo?: string
+}
+
+export interface ClosedItem {
+  id: string
+  title: string
+  priority?: number | null
+  closed_at?: string | null
+  age: string
+}
+
+export interface ActivityEvent {
+  id: string
+  time: string
+  created_at?: string | null
+  author_display: string
+  author_lead: string
+  issue_lead: string
+  issue_id: string
+  kind: string
+  detail: string
+}
+
+export interface CompactIssue {
+  id: string
+  title: string
+  status: string
+  human_status: string
+  priority?: number | null
+  assignee: string
+  updated_at?: string | null
+}
+
+export interface InternalsInfo {
+  version: string
+  demo: boolean
+  refresh_seconds?: number
+  full_refresh_seconds?: number
+  delivery_command?: string
+  focus_mode?: string
+  leads_mode?: string
+  timezone?: string
+}
+
+export interface BoardResponse {
+  focus_title: string
+  focus_mode: string
+  leads_mode: string
+  focus_now: FocusItem[]
+  leads: LeadRow[]
+  review_holds?: ReviewHoldItem[]
+  specs: SpecProof[]
+  triage: TriageItem[]
+  triage_old: TriageItem[]
+  triage_cap: number
+  closed: ClosedItem[]
+  activity: ActivityEvent[]
+  all_issues: CompactIssue[]
+  lanes: WorkLane[]
+  internals: InternalsInfo
+  as_of: string | null
+}
+
+export interface DependencyLink {
+  id: string
+  title: string
+  status?: string
+  priority?: number | null
+  dependency_type?: string
+}
+
+export type BeadActionKind =
+  | 'comment'
+  | 'close'
+  | 'reopen'
+  | 'unclaim'
+  | 'set_priority'
+  | 'park'
+  | 'defer'
+  | 'dispatch_to_lead'
+
+export interface BeadActionParams {
+  action: BeadActionKind
+  body?: string
+  reason?: string
+  priority?: number
+  lead?: string
+  expected_updated_at?: string
+  force?: boolean
+}
+
+export interface PushVapidKeyResponse {
+  enabled?: boolean
+  configured: boolean
+  public_key: string | null
+  reason?: string
+}
+
+export interface PushSubscriptionPublic {
+  endpoint: string
+  user_agent: string | null
+  principal: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PushSubscriptionsResponse {
+  enabled?: boolean
+  subscriptions: PushSubscriptionPublic[]
+  reason?: string
+}
+
+export interface PushTestResponse {
+  ok: boolean
+  enabled?: boolean
+  configured?: boolean
+  attempted?: number
+  delivered?: number
+  expired_count?: number
+  reason?: string
+  detail?: string
+}
+
+export interface DetailResponse {
+  issue: Record<string, unknown>
+  comments: Array<{
+    id?: string
+    author?: string
+    author_label?: string
+    created_at?: string
+    text?: string
+  }>
+  peer_reviews?: PeerReviewItem[]
+  blocked_by?: DependencyLink[]
+  blocks?: DependencyLink[]
+  /** What was asked, also for an answered ask (the founder-ask comment before the answer). */
+  ask?: AskFields
+  /** The newest answer the board recorded on this Bead. */
+  answer?: { id: string; created_at?: string | null; text: string } | null
+}
+
+export interface WorkerSession {
+  session_id: string
+  bead?: string
+  title: string
+  active?: boolean
+  session_url: string
+  updated_at?: string
+  last_turn_id?: string
+  needs_attention?: '' | 'permission' | 'question' | string
+  attention_summary?: string
+  remote?: boolean
+  worker_host?: string
+  worker_backend?: string
+  worker_state?: string
+  repo?: string
+}
+
+export interface ReviewTarget {
+  session_title?: string
+  session_id?: string
+  session_url?: string
+  directory?: string
+  workers?: WorkerSession[]
+  target_name: string
+  window_label: string
+  block_id: string
+  app: string
+  state: string
+  delivery_mode: string
+  read_only?: boolean
+  runtime?: string
+  pin_state?: '' | 'pinned' | 'tab' | 'missing'
+  adhoc?: boolean
+  model?: string
+  thought_level?: string
+  updated_at?: string
+  last_preview?: string
+  last_turn_id?: string
+  needs_attention?: '' | 'permission' | 'question' | 'error' | string
+  attention_summary?: string
+  carry_over?: AgyCarryoverPreview | null
+}
+
+export interface SessionEventPayload {
+  source: 'agy' | 'opencode' | 'beads' | string
+  target_name: string
+  parent_target?: string
+  label?: string
+  session_id?: string
+  kind: 'turn_complete' | 'error' | 'permission' | 'needs_attention' | 'gate' | string
+  attention_kind?: 'permission' | 'question' | ''
+  prev_state?: string
+  state?: string
+  summary?: string
+  at?: string
+  turn_id?: string
+  issue_id?: string
+  worker_host?: string
+  worker_backend?: string
+}
+
+export interface AgyConfigChoice {
+  value: string
+  name: string
+  description?: string
+}
+
+export interface AgyConfigOption {
+  id: string
+  name: string
+  category?: string
+  type?: string
+  currentValue: string
+  options?: AgyConfigChoice[]
+}
+
+export interface AgyToolDiff {
+  path: string
+  oldText: string
+  newText: string
+}
+
+export interface AgyToolCall {
+  id: string
+  title: string
+  kind?: string
+  status?: string
+  input?: string
+  summary?: string
+  diffs?: AgyToolDiff[]
+}
+
+export interface AgyCarryoverPreviewMessage {
+  role: 'user' | 'assistant' | string
+  text: string
+  at?: string
+}
+
+export interface AgyCarryoverPreview {
+  from_account: string
+  from_label: string
+  to_account: string
+  to_label?: string
+  from_session_id?: string
+  from_title?: string
+  to_session_id?: string
+  consumed?: boolean
+  turn_count: number
+  captured_at?: string
+  preview_messages?: AgyCarryoverPreviewMessage[]
+}
+
+export interface AgyMessage {
+  id: string
+  role: 'user' | 'assistant' | string
+  text: string
+  thoughts?: string
+  tools?: AgyToolCall[]
+  images?: Array<{ mimeType: string }>
+  source?: string
+  at?: string
+  optimistic?: boolean
+  carried_over_from?: string
+  carried_over_turns?: number
+}
+
+export interface AgySessionSnapshot {
+  target_name: string
+  label: string
+  session_id: string
+  cwd: string
+  title: string
+  adhoc: boolean
+  state: 'idle' | 'working' | 'error' | string
+  loaded: boolean
+  loading?: boolean
+  error?: string
+  last_preview?: string
+  last_turn_id?: string
+  created_at?: string
+  updated_at?: string
+  messages: AgyMessage[]
+  total_messages?: number
+  window_offset?: number
+  has_more?: boolean
+  queue_depth?: number
+  config_options: AgyConfigOption[]
+  available_commands?: Array<{ name: string; description: string }>
+  usage?: { used?: number; size?: number }
+  carry_over?: AgyCarryoverPreview | null
+}
+
+// --- Native Zero-Iframe OpenCode V2 Pane ---
+
+export interface OpenCodeTokens {
+  used: number
+  input: number
+  output: number
+  reasoning: number
+  cache: { read: number; write: number }
+  size?: number
+}
+
+export interface OpenCodeToolCall extends AgyToolCall {
+  name?: string
+  output?: string
+  duration_ms?: number
+}
+
+export interface OpenCodeMessage {
+  id: string
+  role: 'user' | 'assistant' | 'system' | string
+  text: string
+  reasoning?: string
+  thoughts?: string
+  tool_calls?: OpenCodeToolCall[]
+  tools?: OpenCodeToolCall[]
+  source?: string
+  model?: string
+  cost?: number
+  tokens?: OpenCodeTokens
+  created_at?: string
+  at?: string
+  optimistic?: boolean
+}
+
+export interface OpenCodePermissionRequest {
+  id: string
+  session_id: string
+  action: string
+  resources: string[]
+  message: string
+  command?: string
+  cwd?: string
+  loading?: boolean
+  incomplete?: boolean
+  partial?: boolean
+  truncated?: boolean
+  elevated?: boolean
+  save?: string[]
+  metadata?: Record<string, unknown>
+}
+
+export interface OpenCodeSessionSnapshot {
+  session_id: string
+  server: string
+  title: string
+  cwd: string
+  agent?: string
+  state: 'idle' | 'working' | 'error' | string
+  error?: string
+  model?: string
+  cost?: number
+  tokens?: OpenCodeTokens
+  updated_at?: string
+  messages: OpenCodeMessage[]
+  permissions: OpenCodePermissionRequest[]
+  has_more?: boolean
+  cursor?: string | null
+}
+
+export interface AgyMessagesPage {
+  target_name: string
+  session_id: string
+  messages: AgyMessage[]
+  window_offset: number
+  end_offset: number
+  total_messages: number
+  has_more: boolean
+  carry_over?: AgyCarryoverPreview | null
+}
+
+export interface AgySavedConversation {
+  sessionId: string
+  cwd: string
+  title: string
+  updatedAt: string
+}
+
+export interface AgySessionsSummary {
+  available: boolean
+  sessions: ReviewTarget[]
+  workspaces: Array<{ cwd: string; name: string }>
+}
+
+export interface UsageWindow {
+  id: string
+  label: string
+  left_pct: number
+  used_pct: number
+  resets_at?: string
+  display?: string
+}
+
+export interface UsageProvider {
+  id: string
+  label: string
+  primary: boolean
+  updated_at?: string
+  windows: UsageWindow[]
+}
+
+export interface ComputeHostMemory {
+  available: boolean
+  used_gb?: number
+  free_gb: number
+  total_gb: number
+  used_pct: number
+}
+
+export interface ComputeHostCpu {
+  available: boolean
+  load_1m: number
+  load_5m: number
+  load_15m: number
+  cores: number
+  used_pct: number
+}
+
+export interface ComputeHostDisk {
+  available: boolean
+  path: string
+  used_gb: number
+  free_gb: number
+  total_gb: number
+  used_pct: number
+}
+
+export interface ComputeHostResources {
+  available: boolean
+  label: string
+  memory: ComputeHostMemory
+  cpu: ComputeHostCpu
+  disk: ComputeHostDisk
+  updated_at: string
+}
+
+export interface ComputeColabQuota {
+  available: boolean
+  configured: boolean
+  reason?: string
+  backend?: string
+  cu_balance: number | null
+  cu_floor: number | null
+  burn_24h: number | null
+  burn_method?: 'cu_delta' | 'active_hours' | 'none' | string
+  active_hours_24h?: number
+  active_vms: number
+  draining_vms: number
+  stopped_vms: number
+  booting_vms?: number
+  unreachable_vms?: number
+  max_vms: number
+  remote_active_workers: number
+  remote_capacity: number
+  max_capacity: number
+  updated_at?: string
+}
+
+export interface ComputeCloudflareUsage {
+  available: boolean
+  configured: boolean
+  reason?: string
+  period_start?: string
+  period_end?: string
+  workers_requests: number
+  workers_errors: number
+  workers_quota: number
+  pct_used: number
+  do_requests: number
+  do_quota?: number
+  workflows_runs: number
+  workflows_quota?: number
+  updated_at?: string
+  cached_at?: string
+  stale?: boolean
+  error?: string
+}
+
+export interface ComputeSailboxUsage {
+  available: boolean
+  configured: boolean
+  reason?: string
+  active_count: number
+  total_count: number
+  max_sandboxes: number
+  telemetry_available?: boolean
+  runs_24h?: number | null
+  total_runs?: number | null
+  cost_usd?: number | null
+  credits_left?: number | null
+  updated_at?: string
+  cached_at?: string
+  stale?: boolean
+  error?: string
+}
+
+export interface LoginStatusItem {
+  id: string
+  label: string
+  account: string
+  healthy: boolean
+  status: 'healthy' | 'drift' | 'offline' | 'expired' | 'missing' | string
+  detail?: string
+}
+
+export interface LoginsSummary {
+  healthy_count: number
+  total_count: number
+  degraded: LoginStatusItem[]
+  items: LoginStatusItem[]
+}
+
+export interface AgyAccountQuota {
+  id: string
+  label: string
+  app_data_dir: string
+  active: boolean
+  available: boolean
+  signed_in: boolean
+  updated_at?: string
+  stale?: boolean
+  error?: string
+  groups?: UsageProvider[]
+  gemini_5h_pct?: number | null
+  gemini_weekly_pct?: number | null
+  claude_5h_pct?: number | null
+  claude_weekly_pct?: number | null
+}
+
+export interface AgyAccountsResponse {
+  ok: boolean
+  active_account: string
+  accounts: AgyAccountQuota[]
+  switched?: boolean
+  carry_over?: boolean
+  carried_over_targets?: string[]
+}
+
+export interface UsageResponse {
+  as_of: string
+  unit: 'left' | string
+  gateway: {
+    available: boolean
+    label?: string
+    gateway_alive: boolean
+    version: string
+    providers: UsageProvider[]
+  }
+  agy: {
+    available: boolean
+    updated_at: string
+    stale: boolean
+    error: string
+    groups: UsageProvider[]
+    active_account?: string
+    accounts?: AgyAccountQuota[]
+  }
+  compute?: {
+    host: ComputeHostResources
+    colab: ComputeColabQuota
+    cloudflare: ComputeCloudflareUsage
+    sailbox: ComputeSailboxUsage
+  }
+  logins?: LoginsSummary
+}
+
+export interface HostStatusResponse {
+  as_of: string
+  hostname: string
+  memory: {
+    available: boolean
+    free_gb: number
+    total_gb: number
+    used_pct: number
+  }
+  agy: {
+    account: string
+    accounts: string[]
+    drift: boolean
+  }
+  opencode: {
+    reachable: boolean
+    version: string
+    accounts: { provider: string; account: string }[]
+  }
+}
+
+export interface ReviewTargetsResponse {
+  available: boolean
+  session: string
+  /** 'down' when the loopback OpenCode server stopped answering; '' when not probed. */
+  opencode?: '' | 'ok' | 'down'
+  opencode_restart?: boolean
+  default_lead?: string
+  pin_command?: string
+  sidebar?: SidebarConfig
+  targets: ReviewTarget[]
+  error?: string
+}
+
+// --- Cloudflare Native read-only harness (cf-harness://) ---
+
+export interface CfHarnessTargetSummary {
+  target_name: string
+  label: string
+  session_id: string
+  read_only: boolean
+  runtime: string
+  delivery_mode: 'cf-harness' | string
+  app: 'cf-harness' | string
+  state: 'idle' | 'working' | string
+  auth_configured: boolean
+}
+
+export interface CfHarnessTargetsResponse {
+  enabled: boolean
+  targets: CfHarnessTargetSummary[]
+}
+
+export interface CfHarnessMetrics {
+  turns: number
+  tool_calls: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  tokens: number
+  wall_ms: number
+  host_ram_delta: number
+  mode: 'llm-codemode' | 'snippet-zero-token' | 'direct-codemode' | string
+  isolate_sha256?: string
+  isolate_id?: string
+  cache_key_kind?: string
+}
+
+export type CfHarnessEventType =
+  | 'run_start'
+  | 'turn_start'
+  | 'tool_call'
+  | 'tool_result'
+  | 'assistant_message'
+  | 'snippet_saved'
+  | 'snippet_run'
+  | 'metrics'
+  | 'run_end'
+  | 'error'
+
+export interface CfHarnessEvent {
+  seq: number
+  run_id: string | null
+  type: CfHarnessEventType | string
+  payload: Record<string, unknown>
+  created_at: string
+}
+
+export interface CfHarnessSnippet {
+  name: string
+  description: string
+  code: string
+  code_sha256: string
+  created_at: string
+  updated_at: string
+  run_count: number
+  last_run_at: string | null
+}
+
+export interface CfHarnessRunRecord {
+  run_id: string
+  prompt: string
+  mode: string
+  status: 'running' | 'completed' | 'failed' | string
+  turns: number
+  tool_calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  wall_ms: number
+  host_ram_delta: number
+  final_answer: string | null
+  error: string | null
+  created_at: string
+  finished_at: string | null
+}
+
+export interface CfHarnessSnapshot {
+  target_name?: string
+  label?: string
+  session_id: string
+  read_only: boolean
+  runtime: string
+  storage_class: string
+  latest_seq: number
+  events: CfHarnessEvent[]
+  snippets: CfHarnessSnippet[]
+  recent_runs: CfHarnessRunRecord[]
+  active_streams: number
+}
+
+export interface CfHarnessPromptResponse {
+  run_id: string
+  status: 'completed' | 'failed' | string
+  answer: string | null
+  result?: unknown
+  error?: string
+  metrics: CfHarnessMetrics
+}
+
+export interface CfHarnessSnippetRunResponse {
+  run_id: string
+  snippet: CfHarnessSnippet
+  execution: {
+    ok: boolean
+    result?: unknown
+    logs?: string[]
+    error?: string
+    isolateId?: string
+    sha256?: string
+    wallMs?: number
+  }
+  metrics: CfHarnessMetrics
+}
+
+// --- Unified Fleet Activity & Automations (/api/fleet-activity) ---
+
+export interface FleetPoolHost {
+  name: string
+  slot: number
+  backend: string
+  state: 'ACTIVE' | 'DRAINING' | 'STOPPED' | string
+  healthy: boolean
+  active_workers: number
+  max_workers: number
+  born_at: string
+  drain_at: string
+  stopped_at: string
+  idle_since: string
+  last_checked_at: string
+  stop_reason: string
+  last_error: string
+}
+
+export interface FleetPoolEvent {
+  id: string
+  kind: string
+  host: string
+  backend: string
+  slot: number | null
+  reason: string
+  note: string
+  bead_id: string
+  worker_id: string
+  cu_balance: number | null
+  idle_min: number | null
+  uptime_min: number | null
+  summary: string
+  at: string
+}
+
+export interface FleetAcpTarget {
+  target_name: string
+  label: string
+  state: string
+  model: string
+  updated_at: string
+  queue_depth: number
+  last_preview: string
+}
+
+export interface FleetQueuedNudge {
+  id: number
+  target: string
+  source: string
+  bead_id: string
+  kind: string
+  status: string
+  enqueued_at: string
+  expires_at: string
+  preview: string
+}
+
+export interface FleetAcpDispatch {
+  id: string
+  target: string
+  source: string
+  bead_id: string
+  kind: string
+  status: string
+  at: string
+}
+
+export interface FleetAcpCooldown {
+  target: string
+  bead_id: string
+  kind: string
+  last_at: string
+  retry_after: number
+}
+
+export interface FleetAutomationJob {
+  id: string
+  name: string
+  schedule: string
+  state: string
+  last_run_at: string
+  next_run_at: string
+  last_status: string
+  tokens_used: number
+  summary: string
+}
+
+export interface FleetAutomationRun {
+  id: string
+  job: string
+  status: string
+  at: string
+  duration_ms: number
+  tokens: number
+  zero_token: boolean
+  triggered_prompt: boolean
+  summary: string
+}
+
+export type FleetTimelineCategory = 'worker_pool' | 'acp' | 'delivery' | 'automation'
+
+export interface FleetTimelineItem {
+  id: string
+  category: FleetTimelineCategory | string
+  kind: string
+  title: string
+  detail: string
+  actor: string
+  target: string
+  bead_id: string
+  tone: 'live' | 'warn' | 'risk' | 'accent' | 'muted' | string
+  at: string
+}
+
+export interface FleetActivityResponse {
+  as_of: string
+  demo: boolean
+  worker_pool: {
+    configured: boolean
+    available: boolean
+    backend: string
+    auto_boot: boolean
+    cu_balance: number | null
+    cu_floor: number | null
+    max_vms: number
+    max_workers_per_host: number
+    failover_order: string[]
+    updated_at: string
+    active_count: number
+    draining_count: number
+    stopped_count: number
+    total_active_workers: number
+    hosts: FleetPoolHost[]
+    events: FleetPoolEvent[]
+  }
+  acp: {
+    mode: string
+    available: boolean
+    targets: FleetAcpTarget[]
+    queue: {
+      pending: FleetQueuedNudge[]
+      recent_dispatches: FleetAcpDispatch[]
+      active_cooldowns: FleetAcpCooldown[]
+    }
+    session_events: SessionEventPayload[]
+  }
+  deliveries: DeliveryState[]
+  automations: {
+    configured: boolean
+    jobs: FleetAutomationJob[]
+    runs: FleetAutomationRun[]
+  }
+  timeline: FleetTimelineItem[]
+}
+
+// --- Model Evals (/api/evals) ---
+
+export type EvalsWindow = '24h' | '7d' | '14d' | '30d'
+export type EvalsRoleFilter = 'all' | 'worker' | 'lead'
+export type CanaryVerdict = 'PASS' | 'WARN' | 'FAIL' | 'NONE' | string
+
+export interface EvalsSeriesPoint {
+  bucket: string
+  calls: number
+  ttft_p50_ms: number | null
+  decode_tps_p50: number | null
+  error_rate: number
+}
+
+export interface EvalsTelemetryRow {
+  provider: string
+  model: string
+  role: 'all' | 'worker' | 'lead' | 'other' | string
+  roles?: string[]
+  calls: number
+  errors: number
+  error_rate: number
+  sessions: number
+  ttft_p50_ms: number | null
+  ttft_p90_ms: number | null
+  decode_tps_p50: number | null
+  decode_tps_mean: number | null
+  cache_hit_pct: number | null
+  input_tokens: number
+  output_tokens: number
+  cached_tokens: number
+  cost_usd: number
+  avg_tokens_per_turn?: number
+  series: EvalsSeriesPoint[]
+}
+
+export interface EvalsWorkerRepoRow {
+  repo: string
+  model: string
+  beads: number
+  clean_100_beads: number
+  dominant_85_beads: number
+  merged: number
+  merge_rate: number
+  first_pass_pct: number | null
+  substantial_beads: number
+  substantial_merged?: number
+  substantial_first_pass_pct: number | null
+  rework_tax_avg: number | null
+  ci_fail_rate: number
+  ci_red_runs_total?: number
+  regressions_7d: number
+  med_merge_s: number | null
+  ttft_p50_ms: number | null
+  decode_tps: number | null
+  cache_hit_pct: number | null
+  premature_stop_pct: number | null
+  canary_verdict: CanaryVerdict
+  graduation_ready: boolean
+}
+
+export interface EvalsWorkerScorecard extends Omit<EvalsWorkerRepoRow, 'repo'> {
+  by_repo?: EvalsWorkerRepoRow[]
+}
+
+export interface EvalsLeadScorecard extends EvalsTelemetryRow {
+  overseen_beads?: number
+  overseen_merged?: number
+  overseen_first_pass_pct?: number | null
+  overseen_rework_tax_avg?: number | null
+}
+
+export interface EvalsSummary {
+  active_models: number
+  worker_models: number
+  lead_models: number
+  total_calls: number
+  total_errors: number
+  error_rate: number
+  total_beads: number
+  merged_beads: number
+  worker_first_pass_pct: number | null
+  substantial_first_pass_pct: number | null
+  median_ttft_ms: number | null
+  median_decode_tps: number | null
+  canary_status: CanaryVerdict
+  total_cost_usd: number
+}
+
+export interface EvalsResponse {
+  window: EvalsWindow | string
+  generated_at: string
+  cached: boolean
+  demo?: boolean
+  sources: {
+    ledger: {
+      configured: boolean
+      path: string
+      row_count: number
+      total_rows?: number
+    }
+    routing: {
+      configured: boolean
+      path: string
+      files_scanned: number
+    }
+  }
+  summary: EvalsSummary
+  workers: EvalsWorkerScorecard[]
+  workers_by_repo?: EvalsWorkerRepoRow[]
+  leads: EvalsLeadScorecard[]
+  telemetry: {
+    overall: EvalsTelemetryRow[]
+    by_role: EvalsTelemetryRow[]
+  }
+}
+
+// --- Live Product Scopes (/api/scopes) ---
+
+export type ScopeTrackStatus =
+  | 'blocked'
+  | 'needs_decision'
+  | 'active'
+  | 'waiting'
+  | 'verifying_dev'
+  | 'shipped'
+  | 'queued'
+
+export interface ScopeWorker {
+  session_id: string
+  bead: string
+  title: string
+  active: boolean
+  remote: boolean
+  worker_host?: string
+  worker_backend?: string
+  session_url?: string
+  updated_at?: string
+  repo?: string
+  parent_target?: string
+  track_id?: string
+  track_name?: string
+  assignee?: string
+}
+
+export interface ScopePr {
+  number?: number | null
+  title: string
+  url?: string
+  state: 'open' | 'merged' | 'closed' | string
+  merged_at?: string
+  repo?: string
+}
+
+export interface ScopeChildIssue {
+  id: string
+  title: string
+  status: string
+  blocker_tier?: 'red' | 'muted' | null
+  priority?: number | null
+  issue_type?: string
+  assignee?: string
+  updated_at?: string
+  closed_at?: string
+  pr_number?: number | null
+  pr_url?: string
+  workers?: ScopeWorker[]
+}
+
+export interface ScopeEpicRef {
+  id: string
+  title: string
+  status: string
+  priority?: number | null
+}
+
+export interface ScopeTrackNeedRef {
+  id: string
+  title: string
+  rec?: string
+  red_zone?: boolean
+}
+
+export interface ScopeTrackAlertRef {
+  key: string
+  bead: string
+  severity: string
+  summary: string
+  action?: string
+}
+
+export interface ScopeTrack {
+  id: string
+  name: string
+  repo: string
+  summary: string
+  epic_ids: string[]
+  epics: ScopeEpicRef[]
+  children: ScopeChildIssue[]
+  done: number
+  total: number
+  in_progress: number
+  blocked: number
+  red_blocked_count?: number
+  muted_blocked_count?: number
+  stale_blocked_hidden_count?: number
+  waiting?: number
+  waiting_reason?: string
+  open: number
+  closed_24h: number
+  verifying_dev: boolean
+  status: ScopeTrackStatus
+  shipped_at: string
+  latest_proof: string
+  next_milestone: string
+  active_workers: ScopeWorker[]
+  recent_prs: ScopePr[]
+  needs?: ScopeTrackNeedRef[]
+  alerts?: ScopeTrackAlertRef[]
+}
+
+export interface ScopeShipped24hItem {
+  id: string
+  title: string
+  closed_at: string
+  track_id?: string
+  pr_number?: number | null
+}
+
+export interface ProductScope {
+  repo: string
+  product_name: string
+  is_platform: boolean
+  home_rank?: number | null
+  headline: string
+  updated_at: string
+  updated_by: string
+  summary_age_seconds: number | null
+  summary_stale: boolean
+  deltas_since_summary: number
+  dev_sha: string
+  lead_target: string
+  agy_target: string
+  active_workers_count: number
+  live_worker_count?: number
+  active_workers: ScopeWorker[]
+  needs_you_count?: number
+  red_blocked_count?: number
+  muted_blocked_count?: number
+  stale_blocked_hidden_count?: number
+  merged_24h: number
+  closed_24h: number
+  shipped_24h_items: ScopeShipped24hItem[]
+  last_ship_at: string
+  quiet_hours: number | null
+  is_quiet: boolean
+  unmapped_active: ScopeChildIssue[]
+  tracks: ScopeTrack[]
+  recently_completed_tracks: ScopeTrack[]
+  source?: string
+}
+
+export interface ScopesPulse {
+  active_workers: number
+  local_workers: number
+  remote_workers: number
+  stale_workers: number
+  workers: ScopeWorker[]
+  merged_24h: number
+  closed_24h: number
+  last_ship_at: string
+  last_ship_seconds: number | null
+  is_quiet: boolean
+  needs_count: number
+  alerts_count: number
+  blocked_tracks_count: number
+  red_blocked_count?: number
+  muted_blocked_count?: number
+  stale_blocked_hidden_count?: number
+  blockers_count: number
+}
+
+export interface ScopesResponse {
+  as_of: string
+  source_state: string
+  scopes_dir: string
+  pulse: ScopesPulse
+  products: ProductScope[]
+}
+
+export type ComposerContextKind = 'track' | 'epic' | 'decision' | 'blocker'
+
+export interface ComposerContextItem {
+  key: string
+  kind: ComposerContextKind
+  repo: string
+  title: string
+  subtitle?: string
+  status?: string
+  beadIds?: string[]
+  latestProof?: string
+  nextMilestone?: string
+  recommendation?: string
+  severity?: string
+  source?: string
+}

@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and public-tree audit (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    env:
+      BD_VERSION: "1.3.4"
+      # sha256 of beads_1.3.4_linux_amd64.tar.gz from the release's checksums.txt
+      BD_SHA256: "175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the audit scans full git history
+          # On a pull request, test and audit the PR's own head commit. The default
+          # refs/pull/N/merge is a synthetic commit authored by GitHub on behalf of
+          # an account, which the email audit would (correctly) flag.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install stock bd ${{ env.BD_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="beads_${BD_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/steveyegge/beads/releases/download/v${BD_VERSION}/${archive}"
+          echo "${BD_SHA256}  ${archive}" | sha256sum --check
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$archive" -C "$HOME/.local/bin" bd
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Configure git for scratch bd stores
+        run: |
+          git config --global user.name "amaryl CI"
+          git config --global user.email "ci@example.com"
+      - name: Install amaryl
+        run: python -m pip install -e ".[dev]"
+      - name: Run tests (bd is installed, so the stock bd integration tests run)
+        run: |
+          bd version
+          python -m pytest -q -rs
+      - name: Public-tree audit (working tree and full history)
+        env:
+          AUDIT_BLOCKLIST: ${{ secrets.AUDIT_BLOCKLIST }}
+        run: python scripts/audit_public_tree.py
+
+  web:
+    name: Web build and smoke (every screen, desktop and phone)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install amaryl
+        run: python -m pip install -e ".[web]"
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Type-check and build
+        working-directory: web
+        run: npm run build
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Smoke every screen in demo mode
+        working-directory: web
+        run: npm run smoke

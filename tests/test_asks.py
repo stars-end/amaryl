@@ -1,0 +1,396 @@
+"""Founder asks v2: native gates, first answer wins, waiting on owner and drafts."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from amaryl.config import load_config
+from test_rexapi import store  # noqa: F401  (fixture)
+
+
+def _gate(bd, blocks: str, **meta: str) -> str:
+    out = json.loads(bd("gate", "create", "--blocks", blocks, "--reason", "Decision needed", "--json"))
+    gid = out["id"] if isinstance(out, dict) else out[0]["id"]
+    if meta:
+        args = []
+        for key, value in meta.items():
+            args += ["--set-metadata", f"{key}={value}"]
+        bd("update", gid, *args)
+    return gid
+
+
+def _work(bd, title: str, owner: str = "alice") -> str:
+    iid = bd("q", title, "-p", "1")
+    bd("update", iid, "--assignee", owner)
+    return iid
+
+
+def test_gate_ask_fields_reach_the_rex_queue(store) -> None:
+    run, bd, _, _ = store
+    work = _work(bd, "Ship the cache change")
+    gate = _gate(bd, work, ask="Raise the cache ceiling to 2 GB?", rec="Yes, 2 GB",
+                 options="Yes, 2 GB|No, keep 1 GB|Ask again after load test",
+                 evidence="https://github.com/o/r/pull/1 https://ci/run/2", red_zone="PROD setting")
+    code, queue = run("--queue-json")
+    assert code == 0
+    item = next(i for i in queue["items"] if i["id"] == gate)
+    assert item["needs_you"] and item["ask"].startswith("Raise the cache")
+    assert item["options"] == ["Yes, 2 GB", "No, keep 1 GB", "Ask again after load test"]
+    assert item["rec_index"] == 0, "cos sees the same recommended option as the board"
+    assert item["evidence"] == ["https://github.com/o/r/pull/1", "https://ci/run/2"]
+    assert item["red_zone"] == "PROD setting" and item["detail"] == "Red Zone"
+
+
+def test_first_answer_wins_on_a_gate(store) -> None:
+    run, bd, show, _ = store
+    work = _work(bd, "Pick the rollout day")
+    gate = _gate(bd, work, ask="Which day?", options="Tuesday|Thursday")
+
+    code, first = run("--answer", gate, "--body", "Tuesday")
+    assert code == 0 and first["ok"], first
+    code, second = run("--answer", gate, "--body", "Thursday")
+    assert code == 1 and second["already_answered"] and not second["ok"], second
+    closed = show(gate)
+    assert closed["status"] == "closed" and closed["close_reason"] == "Tuesday", closed
+
+
+def test_first_answer_wins_when_two_devices_answer_at_once(store, tmp_path: Path) -> None:
+    """Rex prompts every connected app; two answers that start together write once."""
+    _, bd, show, _ = store
+    work = _work(bd, "Approve the migration")
+    gate = _gate(bd, work, ask="Run it now?", options="Yes|No")
+    config = tmp_path / "board.toml"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("BEADS_", "BD_"))}
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    procs = [
+        subprocess.Popen([sys.executable, "-m", "amaryl.cli", "--config", str(config), "--answer", gate, "--body", body],
+                         stdout=subprocess.PIPE, text=True, env=env, cwd=os.getcwd())
+        for body in ("Yes (Mac)", "No (phone)")
+    ]
+    results = [json.loads(p.communicate(timeout=120)[0]) for p in procs]
+    assert sorted(bool(r["ok"]) for r in results) == [False, True], results
+    winner = next(r for r in results if r["ok"])
+    loser = next(r for r in results if not r["ok"])
+    assert loser["already_answered"], loser
+    expected = "Yes (Mac)" if winner is results[0] else "No (phone)"
+    assert show(gate)["close_reason"] == expected
+
+
+def test_answered_gate_waits_on_the_owner_until_the_blocked_bead_moves(store) -> None:
+    run, bd, _, _ = store
+    work = _work(bd, "Deploy the fix", owner="atlas")
+    gate = _gate(bd, work, ask="Deploy today?", options="Yes|No")
+    assert run("--answer", gate, "--body", "Yes")[0] == 0
+
+    _, queue = run("--queue-json")
+    waiting = [i for i in queue["items"] if i["section"] == "WAITING"]
+    assert [(w["id"], w["blocked_id"], w["owner"]) for w in waiting] == [(gate, work, "atlas")], waiting
+    assert waiting[0]["subtitle"] == f"Answered · waiting on atlas · {work}"
+    assert not waiting[0]["needs_you"] and not waiting[0]["stale"]
+
+    # The board's own label write on `work` (inside LABEL_MOVE_SLACK) did not clear the row;
+    # the timing itself is covered by test_waiting_clears_only_on_a_change_after_the_slack.
+    bd("close", work, "--reason", "Deployed", "--actor", "atlas")
+    _, queue = run("--queue-json")
+    assert not [i for i in queue["items"] if i["section"] == "WAITING"], "the row clears once the owner acts"
+
+
+def test_answered_label_ask_waits_until_it_changes(store) -> None:
+    run, bd, _, _ = store
+    ask = bd("q", "Pick a name", "-p", "1", "-l", "needs-me")
+    bd("update", ask, "--assignee", "lyra")
+    assert run("--answer", ask, "--body", "amaryl")[0] == 0
+    _, queue = run("--queue-json")
+    assert [(i["id"], i["owner"]) for i in queue["items"] if i["section"] == "WAITING"] == [(ask, "lyra")]
+
+    bd("close", ask, "--reason", "Named it", "--actor", "lyra")
+    _, queue = run("--queue-json")
+    assert not [i for i in queue["items"] if i["section"] == "WAITING"]
+
+
+def test_waiting_clears_only_on_a_change_after_the_slack(monkeypatch) -> None:
+    """The board's own write lands inside LABEL_MOVE_SLACK after the answer; only a
+    later change is the owner acting. Timestamps are fixed, so no test waits on the clock."""
+    from datetime import datetime, timedelta, timezone
+
+    import amaryl.asks as asks
+
+    answered = datetime(2026, 11, 25, 10, 0, 0, tzinfo=timezone.utc)
+    stamp = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    inside, after = answered + asks.LABEL_MOVE_SLACK - timedelta(seconds=1), answered + asks.LABEL_MOVE_SLACK + timedelta(seconds=1)
+    blocked = {"id": "w-1", "status": "open", "assignee": "atlas", "dependency_type": "blocks", "updated_at": stamp(inside)}
+    label_ask = {"id": "l-1", "status": "open", "assignee": "lyra", "updated_at": stamp(inside),
+                 "metadata": {asks.ANSWERED_AT_KEY: stamp(answered)}}
+
+    def fake_bd_json(cfg, args, strict=True):
+        if args[1:3] == ["gate", "list"]:
+            return [{"id": "g-1", "status": "closed", "await_type": "human", "closed_at": stamp(answered), "close_reason": "Yes"}]
+        if args[1:3] == ["dep", "list"]:
+            return [dict(blocked)]
+        if args[1] == "list":
+            return [dict(label_ask)]
+        if args[1] == "comments":
+            return [{"author": cfg.actor, "created_at": stamp(answered), "text": "HUMAN_ANSWER\nAnswer: Yes"}]
+        raise AssertionError(args)
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    cfg = load_config(demo=True)
+    cfg.demo, cfg.needs_label, cfg.answered_label = False, "needs-me", "answered"
+    now = answered + timedelta(minutes=1)
+    rows = asks.load_waiting(cfg, now)
+    assert [r["id"] for r in rows] == ["g-1", "l-1"], "a write inside the slack is the board's own"
+    assert rows[1]["answer"] == "Yes", "a label ask shows the answer the board recorded"
+    blocked["updated_at"] = label_ask["updated_at"] = stamp(after)
+    assert asks.load_waiting(cfg, now) == [], "a change after the slack is the owner acting"
+
+
+def test_waiting_clears_on_post_answer_comment_and_ignores_automated_comments(monkeypatch) -> None:
+    """`bd comments add` does not bump `updated_at`; non-automated post-answer comments
+    clear WAITING, while automated/board/nudge comments keep unhandled asks in WAITING."""
+    from datetime import datetime, timedelta, timezone
+
+    import amaryl.asks as asks
+
+    asks._DONE_CLOSED_GATES.clear()
+    answered = datetime(2026, 12, 4, 18, 0, 0, tzinfo=timezone.utc)
+    stamp = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    before = answered - timedelta(hours=1)
+    inside = answered + timedelta(seconds=2)
+    after = answered + asks.LABEL_MOVE_SLACK + timedelta(seconds=15)
+
+    blocked = {
+        "id": "issue-1",
+        "title": "Blocked work",
+        "status": "open",
+        "assignee": "lead-owner",
+        "dependency_type": "blocks",
+        "updated_at": stamp(before),
+    }
+    label_ask = {
+        "id": "ask-1",
+        "title": "Label ask",
+        "status": "open",
+        "assignee": "lead-owner",
+        "updated_at": stamp(inside),
+        "metadata": {asks.ANSWERED_AT_KEY: stamp(answered)},
+    }
+    comments_by_id: dict[str, list[dict[str, str]]] = {
+        "issue-1": [
+            {"author": "lead-owner", "created_at": stamp(before), "text": "Waiting on decision."},
+            {"author": "watcher", "created_at": stamp(after), "text": "HANDOFF from=watcher to=lead-owner\nStill WAITING."},
+            {"author": "helper", "created_at": stamp(after), "text": "OWNER_NUDGE\nIssue: issue-1\nPlease check."},
+            {"author": "answer-deliver", "created_at": stamp(after), "text": "Delivered answer."},
+            {"author": "amaryl", "created_at": stamp(after), "text": "HUMAN_ANSWER actor=amaryl\nIssue: issue-1\nDone"},
+        ],
+        "ask-1": [
+            {"author": "amaryl", "created_at": stamp(answered), "text": "OWNER_ANSWER_V2\nAnswer: Yes"},
+            {"author": "watcher", "created_at": stamp(after), "text": "HANDOFF from=watcher to=lead-owner\nStill WAITING."},
+        ],
+    }
+    dep_calls = 0
+
+    def fake_bd_json(cfg, args, strict=True):
+        nonlocal dep_calls
+        if args[1:3] == ["gate", "list"]:
+            return [
+                {"id": "gate-1", "status": "closed", "await_type": "human", "closed_at": stamp(answered), "close_reason": "Done"},
+                {"id": "gate-no-deps", "status": "closed", "await_type": "human", "closed_at": stamp(answered), "close_reason": "Done"},
+            ]
+        if args[1:3] == ["dep", "list"]:
+            dep_calls += 1
+            return [dict(blocked)] if args[3] == "gate-1" else []
+        if args[1] == "list":
+            return [dict(label_ask)]
+        if args[1] == "comments":
+            return list(comments_by_id.get(args[2], []))
+        raise AssertionError(args)
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    cfg = load_config(demo=True)
+    cfg.demo, cfg.needs_label, cfg.answered_label = False, "needs-me", "answered"
+    now = answered + timedelta(minutes=10)
+
+    # Automated comments alone do not clear WAITING; gate with 0 open deps clears.
+    rows = asks.load_waiting(cfg, now)
+    assert [r["id"] for r in rows] == ["gate-1", "ask-1"]
+    assert dep_calls == 2
+
+    # Post-answer non-automated lead comments clear both without bumping `updated_at`.
+    comments_by_id["issue-1"].append({
+        "author": "opencode:ses_lead:host",
+        "created_at": stamp(after),
+        "text": "Lead readback after founder answer Done: verified and continuing.",
+    })
+    comments_by_id["ask-1"].append({
+        "author": "opencode:ses_lead:host",
+        "created_at": stamp(after),
+        "text": "Lead acknowledged answer; work queued.",
+    })
+    assert asks.load_waiting(cfg, now) == []
+    assert dep_calls == 3  # gate-no-deps was already cached; gate-1 checked once and now cached
+
+    # Subsequent poll skips dep_list for already-cleared closed gates.
+    assert asks.load_waiting(cfg, now) == []
+    assert dep_calls == 3
+
+
+def test_waiting_clears_when_lead_records_decision_comment_without_updated_at_bump(monkeypatch) -> None:
+    """A lead comment starting with HUMAN_DECISION (authored by the lead, not the board)
+    counts as owner action, and clears WAITING across /api/queue as well."""
+    from datetime import datetime, timedelta, timezone
+
+    import amaryl.asks as asks
+    from amaryl.rexapi import queue_items
+
+    asks._DONE_CLOSED_GATES.clear()
+    answered = datetime(2026, 12, 8, 22, 39, 54, tzinfo=timezone.utc)
+    stamp = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    before = answered - timedelta(days=5)
+    after = answered + timedelta(seconds=22)
+
+    blocked = {
+        "id": "issue-2",
+        "title": "Tracked feature",
+        "status": "open",
+        "assignee": "lead-owner",
+        "dependency_type": "blocks",
+        "updated_at": stamp(before),
+    }
+
+    def fake_bd_json(cfg, args, strict=True):
+        if args[1:3] == ["gate", "list"]:
+            if "--all" in args:
+                return [{"id": "gate-2", "status": "closed", "await_type": "human", "closed_at": stamp(answered), "close_reason": "Option B"}]
+            return []
+        if args[1:3] == ["dep", "list"]:
+            return [dict(blocked)]
+        if args[1] == "comments" and args[2] == "issue-2":
+            return [{
+                "author": "opencode:ses_lead:host",
+                "created_at": stamp(after),
+                "text": "HUMAN_DECISION requested_by=founder (answered on board): Option B\n\nNext steps committed.",
+            }]
+        return []
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    import amaryl.backend as backend
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json_result", lambda cfg, args: backend._BdJsonResult(fake_bd_json(cfg, args), True))
+
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    assert asks.load_waiting(cfg, answered + timedelta(minutes=5)) == []
+    q = queue_items(cfg)
+    assert not any(i.get("id") == "gate-2" for i in q["items"])
+
+
+def test_api_queue_excludes_commented_closed_gate_and_keeps_unhandled_waiting_gate(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """GET /api/queue excludes a closed gate whose blocked Bead has a post-answer lead
+    comment from all sections, while keeping a newly answered unhandled gate in WAITING."""
+    from datetime import datetime, timedelta, timezone
+
+    from fastapi.testclient import TestClient
+
+    import amaryl.asks as asks
+    import amaryl.backend as backend
+    from amaryl.web.server import create_app
+
+    asks._DONE_CLOSED_GATES.clear()
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+    answered_old = now - timedelta(days=4)
+    answered_new = now - timedelta(minutes=10)
+    stamp = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+
+    gates = [
+        {"id": "gate-old", "status": "closed", "await_type": "human", "closed_at": stamp(answered_old), "close_reason": "Done"},
+        {"id": "gate-new", "status": "closed", "await_type": "human", "closed_at": stamp(answered_new), "close_reason": "Proceed"},
+    ]
+    deps = {
+        "gate-old": [{"id": "issue-old", "title": "Old work", "status": "open", "assignee": "lead-a", "dependency_type": "blocks", "updated_at": stamp(answered_old - timedelta(hours=2))}],
+        "gate-new": [{"id": "issue-new", "title": "New work", "status": "open", "assignee": "lead-b", "dependency_type": "blocks", "updated_at": stamp(answered_new)}],
+    }
+    comments = {
+        "issue-old": [{"author": "opencode:ses_1:host", "created_at": stamp(answered_old + timedelta(minutes=2)), "text": "Lead readback: done."}],
+        "issue-new": [],
+    }
+
+    def fake_bd_json(_cfg, args, strict=True):
+        if args[1:3] == ["gate", "list"]:
+            return list(gates) if "--all" in args else []
+        if args[1:3] == ["dep", "list"]:
+            return list(deps.get(args[3], []))
+        if args[1] == "comments":
+            return list(comments.get(args[2], []))
+        return []
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json_result", lambda c, args: backend._BdJsonResult(fake_bd_json(c, args), True))
+    monkeypatch.setattr(asks, "utc_now", lambda: now)
+
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    cfg.web_webauthn_file = tmp_path / "webauthn.json"
+    cfg.web_allowed_node_keys = ["nodekey:test-device"]
+    cfg.agy_enabled = False
+
+    app = create_app(
+        cfg,
+        unsafe_demo_auth=False,
+        whois_fn=lambda _ip: {"Node": {"Key": "nodekey:test-device"}, "UserProfile": {"LoginName": "user"}},
+        start_poller=False,
+    )
+    with TestClient(app) as client:
+        resp = client.get("/api/queue", headers={"x-forwarded-for": "198.51.100.10"})
+        assert resp.status_code == 200
+        items = resp.json()["items"]
+        assert not any(i.get("id") == "gate-old" for i in items)
+        waiting = [i for i in items if i.get("section") == "WAITING"]
+        assert [w["id"] for w in waiting] == ["gate-new"]
+        assert waiting[0]["blocked_id"] == "issue-new"
+
+
+def test_queue_json_clears_answered_gate_after_lead_comment_on_blocked_bead(store, monkeypatch) -> None:
+    from datetime import timedelta
+
+    import amaryl.asks as asks
+
+    run, bd, _, _ = store
+    work = _work(bd, "Finish integration check", owner="atlas")
+    gate = _gate(bd, work, ask="Environment created?", options="Done|Skip")
+    assert run("--answer", gate, "--body", "Done")[0] == 0
+
+    _, q1 = run("--queue-json")
+    assert [i["id"] for i in q1["items"] if i["section"] == "WAITING"] == [gate]
+
+    # Automated HANDOFF comment does not clear WAITING, even with zero slack.
+    monkeypatch.setattr(asks, "LABEL_MOVE_SLACK", timedelta(0))
+    bd("comments", "add", work, "HANDOFF from=watcher to=atlas\nStill waiting.", "--actor", "watcher")
+    _, q_handoff = run("--queue-json")
+    assert [i["id"] for i in q_handoff["items"] if i["section"] == "WAITING"] == [gate]
+
+    # A post-answer lead comment clears WAITING without bumping updated_at.
+    bd("comments", "add", work, "Lead readback: verified and proceeding.", "--actor", "lead-agent")
+    _, q2 = run("--queue-json")
+    assert not any(i["id"] == gate for i in q2["items"]), f"closed gate should clear from queue after comment: {q2['items']}"
+
+
+def test_draft_is_stored_for_the_board_and_refused_after_an_answer(store) -> None:
+    run, bd, show, _ = store
+    work = _work(bd, "Choose the budget")
+    gate = _gate(bd, work, ask="Budget?", options="$50|$100")
+    code, data = run("--draft", gate, "--body", "$50 for now,\n raise later")
+    assert code == 0 and data["ok"], data
+    assert show(gate)["metadata"]["draft"] == "$50 for now, raise later"
+    _, queue = run("--queue-json")
+    assert next(i for i in queue["items"] if i["id"] == gate)["draft"] == "$50 for now, raise later"
+    run("--answer", gate, "--body", "$50")
+    code, data = run("--draft", gate, "--body", "too late")
+    assert code == 1 and "already answered" in data["message"], data

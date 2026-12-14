@@ -1,0 +1,1027 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  ExternalLink,
+  FileText,
+  Fingerprint,
+  HelpCircle,
+  Link2,
+  MessageSquareText,
+  PauseCircle,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Separator } from '@/components/ui/separator'
+import { Textarea } from '@/components/ui/textarea'
+import { cn } from '@/lib/utils'
+import type { AskFields, DetailResponse, QueueItem } from '../types'
+import { detectStaleRevision } from '../hooks/staleRevisionGuard'
+import { RefreshButton } from '../shell/RefreshButton'
+import { DeliveryLine } from './Delivery'
+import { computeStepNeighbors } from './issueDetailModel'
+
+export interface AskFeedback {
+  kind: 'ok' | 'conflict' | 'error'
+  conflictKind?: 'stale_revision' | 'already_answered'
+  currentUpdatedAt?: string
+  text: string
+  delivery?: string
+}
+
+interface AskViewProps {
+  item: QueueItem | null
+  detail: DetailResponse | null
+  askListIds?: string[]
+  authMode: 'demo' | 'webauthn'
+  optionalLinkTemplate?: string
+  discussRepoLabel?: string
+  onDiscussAgy?: (item: QueueItem) => void
+  submitting: boolean
+  feedback: AskFeedback | null
+  onSubmitAnswer: (
+    issueId: string,
+    body: string,
+    opts?: { expectedUpdatedAt?: string; force?: boolean },
+  ) => Promise<void | boolean>
+  onOpenPark: (item: QueueItem) => void
+  onOpenDefer: (item: QueueItem) => void
+  onDismissAsk?: (item: QueueItem) => void
+  onOpenDetail: (issueId: string) => void
+  onSelectAsk?: (issueId: string) => void
+  onReloadAsk?: (issueId: string) => Promise<{ updatedAt?: string; needsYou?: boolean } | void>
+  onBackToBoard: () => void
+  onCopyId: (issueId: string) => void
+  /** Run the delivery to the owning agent again. */
+  onSendAgain?: (id: string) => Promise<void>
+  selectedOptionIndex: number | null
+  onSelectOption: (idx: number | null) => void
+  refreshing?: boolean
+  onRefresh?: (shiftKey: boolean) => void
+}
+
+type ChoiceKind = 'option' | 'approve' | 'decline' | 'info' | 'other'
+
+interface Choice {
+  key: string
+  kind: ChoiceKind
+  label: string
+  hint?: string
+  recommended?: boolean
+}
+
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+const SUBMIT_HINT = isMac ? '⌘↵' : 'Ctrl+↵'
+
+function formatEvidenceUrl(raw: string): string {
+  const ghBlob = raw.match(/^https?:\/\/github\.com\/[^/]+\/([^/]+)\/blob\/[0-9a-f]{7,40}\/(.+)$/i)
+  if (ghBlob) return `${ghBlob[1]}/${ghBlob[2]}`
+  const ghPath = raw.match(/^https?:\/\/github\.com\/[^/]+\/([^/]+\/(?:pull|issues|commit)\/[^?#]+)$/i)
+  if (ghPath) return ghPath[1]
+  return raw.replace(/^https?:\/\//i, '')
+}
+
+function renderEvidenceItem(raw: string, linkTemplate?: string) {
+  if (/^https?:\/\//i.test(raw)) {
+    return (
+      <a
+        key={raw}
+        href={raw}
+        target="_blank"
+        rel="noreferrer"
+        title={raw}
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs text-foreground transition-colors hover:border-input hover:bg-accent"
+      >
+        <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="max-w-[380px] truncate font-mono text-[11px]">{formatEvidenceUrl(raw)}</span>
+      </a>
+    )
+  }
+  if (linkTemplate && /^[a-z0-9]+-[a-z0-9.]+$/i.test(raw)) {
+    return (
+      <a
+        key={raw}
+        href={linkTemplate.replace('{id}', encodeURIComponent(raw))}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:border-input hover:bg-accent"
+      >
+        <Link2 className="size-3.5 shrink-0 text-muted-foreground" />
+        <span>{raw}</span>
+      </a>
+    )
+  }
+  return (
+    <span
+      key={raw}
+      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground"
+    >
+      <Link2 className="size-3.5 shrink-0 text-muted-foreground" />
+      <span>{raw}</span>
+    </span>
+  )
+}
+
+function shortAuthor(c: { author?: string; author_label?: string }): string {
+  return c.author_label || c.author || 'Owner'
+}
+
+function ago(iso?: string | null): string {
+  if (!iso) return ''
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return ''
+  const s = Math.max(0, (Date.now() - t) / 1000)
+  if (s < 90) return 'just now'
+  if (s < 3600) return `${Math.round(s / 60)}m ago`
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`
+  return `${Math.round(s / 86400)}d ago`
+}
+
+function buildChoices(ask: AskFields): Choice[] {
+  const options = ask.options || []
+  if (options.length > 0) {
+    return [
+      ...options.map((label, i) => ({
+        key: `opt:${i}`,
+        kind: 'option' as const,
+        label,
+        recommended: ask.rec_index === i,
+      })),
+      { key: 'info', kind: 'info', label: 'Need more information', hint: 'Ask the owner a question' },
+      { key: 'other', kind: 'other', label: 'Something else', hint: 'Write your own answer' },
+    ]
+  }
+  if (ask.ask_source === 'none') {
+    return [
+      { key: 'info', kind: 'info', label: 'Ask the owner what they need', hint: 'No question was written' },
+      { key: 'other', kind: 'other', label: 'Write an answer', hint: 'Only if you know what this is about' },
+    ]
+  }
+  return [
+    { key: 'approve', kind: 'approve', label: 'Approve', hint: 'As written above' },
+    { key: 'decline', kind: 'decline', label: 'Decline' },
+    { key: 'info', kind: 'info', label: 'Need more information', hint: 'Ask the owner a question' },
+    { key: 'other', kind: 'other', label: 'Something else', hint: 'Write your own answer' },
+  ]
+}
+
+/** The exact text written to Beads. It names the decision and, for a prose ask, the comment it answers. */
+function composeAnswer(choice: Choice, note: string, ask: AskFields): string {
+  const text = note.trim()
+  let head: string
+  switch (choice.kind) {
+    case 'option':
+      head = choice.label
+      break
+    case 'approve':
+      head = 'Approve'
+      break
+    case 'decline':
+      head = 'Decline'
+      break
+    case 'info':
+      head = 'Need more information'
+      break
+    default:
+      head = ''
+  }
+  const parts = [head && text ? `${head}: ${text}` : head || text]
+  if (ask.ask_source === 'comment' && ask.ask_comment?.id) {
+    parts.push(`(Answers founder ask comment ${ask.ask_comment.id.slice(0, 8)}.)`)
+  }
+  return parts.filter(Boolean).join('\n')
+}
+
+function needsNote(choice: Choice | null): boolean {
+  return choice?.kind === 'other' || choice?.kind === 'info'
+}
+
+export function AskView({
+  item,
+  detail,
+  askListIds = [],
+  authMode,
+  optionalLinkTemplate,
+  discussRepoLabel,
+  onDiscussAgy,
+  submitting,
+  feedback,
+  onSubmitAnswer,
+  onOpenPark,
+  onOpenDefer,
+  onDismissAsk,
+  onOpenDetail,
+  onSelectAsk,
+  onReloadAsk,
+  onBackToBoard,
+  onCopyId,
+  onSendAgain,
+  selectedOptionIndex,
+  onSelectOption,
+  refreshing = false,
+  onRefresh,
+}: AskViewProps) {
+  const [choiceKey, setChoiceKey] = useState<string | null>(null)
+  const [note, setNote] = useState('')
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [staleGuardOpen, setStaleGuardOpen] = useState(false)
+  const [reloadingLatest, setReloadingLatest] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [capturedRev, setCapturedRev] = useState<{
+    issueId: string
+    updatedAt: string
+    needsYou: boolean
+  } | null>(null)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const noteId = useId()
+  const groupLabelId = useId()
+
+  const detailMatches = Boolean(detail && item && String(detail.issue?.id || '') === item.id)
+  const detailUpdatedAt = detailMatches && typeof detail?.issue?.updated_at === 'string'
+    ? detail.issue.updated_at.trim()
+    : ''
+  const itemUpdatedAt = typeof item?.updated_at === 'string' ? item.updated_at.trim() : ''
+
+  const ask: AskFields = useMemo(() => {
+    if (!item) return {}
+    if (item.needs_you) return item
+    return (detailMatches && detail?.ask) || item
+  }, [item, detail, detailMatches])
+  const choices = useMemo(() => buildChoices(ask), [ask])
+  const choice = choices.find((c) => c.key === choiceKey) || null
+
+  const step = useMemo(
+    () => computeStepNeighbors(askListIds, item?.id ?? null),
+    [askListIds, item?.id],
+  )
+
+  useEffect(() => {
+    setConfirmOpen(false)
+    setStaleGuardOpen(false)
+    if (item?.id) {
+      setCapturedRev({
+        issueId: item.id,
+        updatedAt: itemUpdatedAt || detailUpdatedAt,
+        needsYou: Boolean(item.needs_you),
+      })
+    } else {
+      setCapturedRev(null)
+    }
+    if (item?.draft) {
+      setChoiceKey('other')
+      setNote(item.draft)
+    } else {
+      setChoiceKey(null)
+      setNote('')
+    }
+    onSelectOption(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item?.id])
+
+  // Backfill captured updated_at once detail loads if queue item didn't carry it yet.
+  useEffect(() => {
+    if (!item?.id || !detailMatches || !detailUpdatedAt) return
+    setCapturedRev((prev) => {
+      if (!prev || prev.issueId !== item.id || prev.updatedAt) return prev
+      return { ...prev, updatedAt: detailUpdatedAt }
+    })
+  }, [item?.id, detailMatches, detailUpdatedAt])
+
+  // Surface explicit conflict guard whenever backend rejects a stale write (HTTP 409 stale_revision).
+  useEffect(() => {
+    if (feedback?.kind === 'conflict' && feedback.conflictKind === 'stale_revision') {
+      setStaleGuardOpen(true)
+    }
+  }, [feedback])
+
+  useEffect(() => {
+    if (selectedOptionIndex == null) return
+    const picked = choices[selectedOptionIndex]
+    if (picked) setChoiceKey(picked.key)
+    onSelectOption(null)
+  }, [selectedOptionIndex, choices, onSelectOption])
+
+  useEffect(() => {
+    if (needsNote(choice)) noteRef.current?.focus()
+  }, [choice])
+
+  const requestSendRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.isComposing) return
+      if (document.querySelector('dialog[open]') || confirmOpen) return
+      e.preventDefault()
+      requestSendRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [confirmOpen])
+
+  if (!item) {
+    return (
+      <div className="flex h-full flex-col bg-background text-foreground">
+        {onRefresh && (
+          <header className="flex h-11 shrink-0 items-center justify-end gap-2 border-b border-border bg-card px-4">
+            <RefreshButton variant="ghost" refreshing={refreshing} onRefresh={onRefresh} />
+          </header>
+        )}
+        <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+          <div className="flex size-11 items-center justify-center rounded-full border border-[var(--color-live)]/30 bg-[var(--live-bg)] text-[var(--color-live)]">
+            <Check className="size-5" />
+          </div>
+          <h2 className="mt-4 text-base font-semibold tracking-tight text-foreground">All clear</h2>
+          <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
+            Nothing is waiting for your decision.{' '}
+            <button
+              type="button"
+              onClick={onBackToBoard}
+              className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
+            >
+              Go home
+            </button>
+          </p>
+        </div>
+      </div>
+    )
+  }
+
+  const issueObj = (detailMatches ? detail?.issue : {}) as Record<string, unknown>
+  const beadTitle = String(issueObj.title || '')
+  const evidence = ask.evidence || []
+  const isWaiting = !item.needs_you && item.section === 'WAITING'
+  const isConsequential = Boolean(ask.red_zone) || ask.ask_kind === 'permission'
+  const recordedAnswer = item.answer || (detailMatches ? detail?.answer?.text : '') || ''
+  const description = typeof issueObj.description === 'string' ? issueObj.description.trim() : ''
+  const showDescription = description && !/^ad-hoc gate blocking\b/i.test(description)
+  const recentComments = detailMatches ? [...(detail?.comments || [])].reverse().slice(0, 3) : []
+
+  const headline =
+    ask.ask_source === 'comment' || ask.ask_source === 'none'
+      ? beadTitle || ask.ask_headline || item.id
+      : ask.ask_headline || ask.ask || item.subtitle
+
+  const body = choice ? composeAnswer(choice, note, ask) : ''
+  const canSend =
+    Boolean(choice) && !submitting && !isWaiting && (!needsNote(choice) || note.trim().length > 0)
+  const needsConfirm = isConsequential && choice?.kind !== 'info'
+
+  const liveUpdatedAt = itemUpdatedAt || detailUpdatedAt
+  const staleCheck =
+    capturedRev && capturedRev.issueId === item.id
+      ? detectStaleRevision({
+          capturedUpdatedAt: capturedRev.updatedAt,
+          liveUpdatedAt,
+          capturedNeedsYou: capturedRev.needsYou,
+          liveNeedsYou: item.needs_you,
+        })
+      : { stale: false, reason: '', capturedUpdatedAt: '', liveUpdatedAt: '' }
+
+  const isServerStale = feedback?.kind === 'conflict' && feedback.conflictKind === 'stale_revision'
+  const isStale = staleCheck.stale || isServerStale
+  const staleReason =
+    staleCheck.reason ||
+    (isServerStale ? feedback?.text || 'This ask changed on the server since you opened it.' : '')
+  const currentRevLabel = feedback?.currentUpdatedAt || staleCheck.liveUpdatedAt || liveUpdatedAt
+
+  const handleReloadLatest = async () => {
+    if (reloadingLatest) return
+    setReloadingLatest(true)
+    try {
+      const refreshed = onReloadAsk ? await onReloadAsk(item.id) : undefined
+      const nextUpdatedAt =
+        (refreshed && typeof refreshed.updatedAt === 'string' ? refreshed.updatedAt.trim() : '') ||
+        liveUpdatedAt
+      const nextNeedsYou =
+        refreshed && typeof refreshed.needsYou === 'boolean' ? refreshed.needsYou : Boolean(item.needs_you)
+      setCapturedRev({
+        issueId: item.id,
+        updatedAt: nextUpdatedAt,
+        needsYou: nextNeedsYou,
+      })
+      setStaleGuardOpen(false)
+    } finally {
+      setReloadingLatest(false)
+    }
+  }
+
+  const send = async (force = false) => {
+    if (!canSend || !body) return
+    if (isStale && !force) {
+      setConfirmOpen(false)
+      setStaleGuardOpen(true)
+      return
+    }
+    setConfirmOpen(false)
+    setStaleGuardOpen(false)
+    await onSubmitAnswer(item.id, body, {
+      expectedUpdatedAt: capturedRev?.issueId === item.id ? capturedRev.updatedAt || undefined : undefined,
+      force,
+    })
+  }
+
+  const requestSend = () => {
+    if (!canSend) return
+    if (isStale) {
+      setStaleGuardOpen(true)
+      return
+    }
+    if (needsConfirm) setConfirmOpen(true)
+    else void send(false)
+  }
+  requestSendRef.current = requestSend
+
+  const statusChip = isWaiting ? (
+    <Badge variant={item.stale ? 'risk' : 'live'} className="gap-1.5">
+      <span
+        className={cn(
+          'size-1.5 rounded-full',
+          item.stale ? 'bg-destructive' : 'bg-[var(--color-live)]',
+        )}
+      />
+      {item.stale ? 'Answered · owner late' : 'Answered · waiting on owner'}
+    </Badge>
+  ) : isConsequential ? (
+    <Badge variant="attn" className="gap-1">
+      <ShieldAlert className="size-3" />
+      {ask.red_zone ? 'Red Zone approval' : 'Approval'}
+    </Badge>
+  ) : (
+    <Badge variant="secondary" className="gap-1.5">
+      <span className="size-1.5 rounded-full bg-[var(--color-attn)]" />
+      Question
+    </Badge>
+  )
+
+  return (
+    <div className="@container flex h-full flex-col overflow-y-auto bg-background text-foreground sm:overflow-hidden">
+      <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 max-sm:min-h-11">
+        <div className="flex min-w-0 items-center gap-2">
+          <Button type="button" variant="ghost" size="sm" onClick={onBackToBoard} className="px-1.5">
+            <ArrowLeft className="size-3.5" />
+            <span className="hidden @2xl:inline">Back</span>
+          </Button>
+          <span className="text-muted-foreground/60">/</span>
+          <span className="truncate whitespace-nowrap font-mono text-xs text-muted-foreground">
+            {item.id}
+          </span>
+          {statusChip}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {step.total > 1 && step.index >= 0 && onSelectAsk && (
+            <div
+              className="mr-0.5 inline-flex items-center gap-0.5 rounded-md border border-border bg-muted/40 px-1 py-0.5"
+              data-testid="ask-stepper"
+              aria-label="Step through queued asks"
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                disabled={!step.prevId}
+                onClick={() => step.prevId && onSelectAsk(step.prevId)}
+                aria-label="Previous ask (k)"
+                title="Previous ask (k)"
+              >
+                <ChevronUp className="size-3.5" />
+              </Button>
+              <span className="px-1 font-mono text-[10px] text-muted-foreground tabular-nums">
+                {step.index + 1}/{step.total}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                disabled={!step.nextId}
+                onClick={() => step.nextId && onSelectAsk(step.nextId)}
+                aria-label="Next ask (j)"
+                title="Next ask (j)"
+              >
+                <ChevronDown className="size-3.5" />
+              </Button>
+            </div>
+          )}
+          {onDiscussAgy && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onDiscussAgy(item)}
+              title={`Discuss with ${discussRepoLabel || 'cos'} · agy`}
+              className="border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
+            >
+              <Sparkles className="size-3 shrink-0" />
+              <span className="hidden sm:inline">Discuss with {discussRepoLabel || 'cos'} · agy</span>
+              <span className="sm:hidden">agy</span>
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              onCopyId(item.id)
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            }}
+            title="Copy ID (c)"
+          >
+            {copied ? (
+              <Check className="size-3.5 text-[var(--color-live)]" />
+            ) : (
+              <Copy className="size-3.5" />
+            )}
+            <span className="hidden @2xl:inline">{copied ? 'Copied' : 'Copy ID'}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onOpenDetail(item.id)}
+            title="Full Bead with all comments"
+          >
+            <FileText className="size-3.5" />
+            <span className="hidden @2xl:inline">
+              Full Bead{detail?.comments?.length && detailMatches ? ` · ${detail.comments.length}` : ''}
+            </span>
+          </Button>
+          {!isWaiting && (
+            <>
+              <Button type="button" variant="ghost" size="sm" onClick={() => onOpenPark(item)} title="Park (p)">
+                <PauseCircle className="size-3.5" />
+                <span className="hidden @2xl:inline">Park</span>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => onOpenDefer(item)} title="Defer (z)">
+                <Clock className="size-3.5" />
+                <span className="hidden @2xl:inline">Defer</span>
+              </Button>
+              {onDismissAsk && item.urgency === 'stale' && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onDismissAsk(item)}
+                  className="text-destructive hover:bg-[var(--risk-bg)] hover:text-destructive"
+                >
+                  <XCircle className="size-3.5" />
+                  <span className="hidden @2xl:inline">Dismiss</span>
+                </Button>
+              )}
+            </>
+          )}
+          {onRefresh && <RefreshButton variant="ghost" refreshing={refreshing} onRefresh={onRefresh} />}
+        </div>
+      </header>
+
+      <div className="px-5 py-6 sm:flex-1 sm:overflow-y-auto sm:px-8 sm:py-8">
+        <div className="@container mx-auto max-w-[680px] space-y-5">
+          {isStale && (
+            <div
+              role="alert"
+              data-testid="ask-stale-banner"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--attn-border)] bg-[var(--attn-bg)] px-4 py-3 text-[13px] text-foreground"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[var(--color-attn)]" />
+                <div className="min-w-0">
+                  <p className="font-medium">Updated in the background since you opened this ask</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{staleReason}</p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={reloadingLatest}
+                onClick={() => void handleReloadLatest()}
+              >
+                <RefreshCw className={cn('size-3.5', reloadingLatest && 'animate-spin')} />
+                <span>{reloadingLatest ? 'Reloading…' : 'Reload latest'}</span>
+              </Button>
+            </div>
+          )}
+          {feedback && (
+            <div
+              role="status"
+              className={cn(
+                'rounded-lg border px-4 py-3 text-[13px]',
+                feedback.kind === 'ok'
+                  ? 'border-[var(--color-live)]/30 bg-[var(--live-bg)] text-[var(--color-live)]'
+                  : feedback.kind === 'conflict'
+                    ? 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-[var(--color-attn)]'
+                    : 'border-[var(--risk-border)] bg-[var(--risk-bg)] text-destructive',
+              )}
+            >
+              <p className="font-medium">{feedback.text}</p>
+              {feedback.delivery && <p className="mt-1 text-xs opacity-85">{feedback.delivery}</p>}
+            </div>
+          )}
+
+          <section aria-label="The ask" className="space-y-3">
+            <h1 className="text-lg font-semibold leading-snug tracking-tight text-foreground">
+              {headline}
+            </h1>
+
+            {ask.ask_source !== 'comment' && ask.ask_source !== 'none' && ask.ask_context && (
+              <p className="text-sm leading-relaxed text-foreground">{ask.ask_context}</p>
+            )}
+
+            {ask.ask_source === 'comment' && ask.ask_comment && (
+              <Card className="overflow-hidden bg-muted/40">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-border px-4 py-2.5 text-xs text-muted-foreground">
+                  <MessageSquareText className="size-3.5 text-[var(--color-attn)]" />
+                  <span className="whitespace-nowrap font-medium text-foreground">What you are asked</span>
+                  <span className="whitespace-nowrap">
+                    · {shortAuthor(ask.ask_comment)}
+                    {ask.ask_comment.created_at && ` · ${ago(ask.ask_comment.created_at)}`}
+                  </span>
+                  <span className="ml-auto hidden whitespace-nowrap font-mono text-[11px] text-muted-foreground @[620px]:inline">
+                    {ask.ask_comment.id.slice(0, 8)}
+                  </span>
+                </div>
+                <blockquote className="whitespace-pre-wrap break-words px-4 py-3.5 text-sm leading-relaxed text-foreground">
+                  {ask.ask_comment.text}
+                </blockquote>
+              </Card>
+            )}
+
+            {ask.ask_source === 'none' && (
+              <div className="rounded-lg border border-[var(--attn-border)] bg-[var(--attn-bg)] px-4 py-3.5">
+                <div className="flex items-start gap-2.5">
+                  <HelpCircle className="mt-0.5 size-4 shrink-0 text-[var(--color-attn)]" />
+                  <div className="text-[13px] leading-relaxed">
+                    <p className="font-medium text-foreground">The owner did not write a question.</p>
+                    <p className="mt-1 text-muted-foreground">
+                      This Bead is flagged for you, but neither its ask fields nor its comments say what to decide. You
+                      cannot approve it from here. Ask the owner what they need, or read the full Bead first.
+                    </p>
+                  </div>
+                </div>
+                {recentComments.length > 0 && (
+                  <details className="mt-3 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer select-none text-foreground">
+                      {recentComments.length === 1
+                        ? 'Latest comment'
+                        : `Latest ${recentComments.length} comments`}
+                    </summary>
+                    <ol className="mt-2 space-y-2">
+                      {recentComments.map((c, i) => (
+                        <li
+                          key={c.id || i}
+                          className="rounded-md border border-border bg-card px-3 py-2"
+                        >
+                          <div className="mb-1 text-[11px] text-muted-foreground">
+                            {shortAuthor(c)} · {ago(c.created_at)}
+                          </div>
+                          <p className="line-clamp-6 whitespace-pre-wrap break-words text-foreground">
+                            {c.text}
+                          </p>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                )}
+              </div>
+            )}
+
+            {showDescription && (
+              <details className="group text-[13px] text-muted-foreground">
+                <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
+                  Bead description
+                </summary>
+                <p className="mt-2 whitespace-pre-wrap leading-relaxed text-foreground">{description}</p>
+              </details>
+            )}
+          </section>
+
+          {ask.red_zone && (
+            <div className="flex items-start gap-2.5 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3 py-2.5 text-[13px] leading-relaxed">
+              <ShieldAlert className="mt-0.5 size-4 shrink-0 text-[var(--color-attn)]" />
+              <div>
+                <span className="font-medium text-foreground">Why only you can decide. </span>
+                <span className="text-muted-foreground">{ask.red_zone}</span>
+              </div>
+            </div>
+          )}
+
+          {item.blocked_work && item.blocked_work.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-muted-foreground">
+                Blocks{' '}
+                {item.urgency === 'blocking_active'
+                  ? '· an active lead is waiting'
+                  : item.urgency === 'blocking_open'
+                    ? '· unclaimed work'
+                    : '· closed work'}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {item.blocked_work.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => onOpenDetail(b.id)}
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-left text-xs text-foreground transition-colors hover:border-input hover:bg-accent"
+                  >
+                    <span className="shrink-0 font-mono text-[11px] text-foreground">{b.id}</span>
+                    {b.title && <span className="truncate">{b.title}</span>}
+                    <span className="shrink-0 text-muted-foreground">· {b.assignee || 'unclaimed'}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!isWaiting && ask.rec && (
+            <div className="flex items-start gap-2.5 rounded-md border border-[var(--color-live)]/25 bg-[var(--live-bg)] px-3 py-2.5 text-[13px] leading-relaxed">
+              <Sparkles className="mt-0.5 size-4 shrink-0 text-[var(--color-live)]" />
+              <div>
+                <span className="font-medium text-foreground">Owner recommends: </span>
+                <span className="text-foreground">{ask.rec}</span>
+                {ask.rec_why && <p className="mt-1 text-xs text-muted-foreground">{ask.rec_why}</p>}
+              </div>
+            </div>
+          )}
+
+          {evidence.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-muted-foreground">Evidence</div>
+              <div className="flex flex-wrap gap-1.5">
+                {evidence.map((ev) => renderEvidenceItem(ev, optionalLinkTemplate))}
+              </div>
+            </div>
+          )}
+
+          {isWaiting && (
+            <Card className="bg-card px-4 py-3.5">
+              <div className="text-xs font-medium text-muted-foreground">You answered</div>
+              <p className="mt-1 whitespace-pre-wrap text-sm font-medium text-foreground">
+                {recordedAnswer || 'Answer text not found on the Bead.'}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                {(() => {
+                  const owner = item.owner_label || item.owner || ''
+                  return !owner || owner === 'No owner' || owner === 'unassigned' ? (
+                    <span>No agent has picked it up yet</span>
+                  ) : (
+                    <span>
+                      Waiting on <span className="text-foreground">{owner}</span>
+                    </span>
+                  )
+                })()}
+                {item.blocked_id && item.blocked_id !== item.id && (
+                  <button
+                    type="button"
+                    className="cursor-pointer hover:text-foreground"
+                    onClick={() => onOpenDetail(item.blocked_id!)}
+                  >
+                    Unblocks{' '}
+                    <span className="font-mono text-foreground underline underline-offset-2">
+                      {item.blocked_id}
+                    </span>
+                  </button>
+                )}
+              </div>
+              {item.delivery && (
+                <DeliveryLine
+                  delivery={item.delivery}
+                  onSendAgain={onSendAgain && (() => onSendAgain(item.id))}
+                />
+              )}
+            </Card>
+          )}
+
+          {!isWaiting && (
+            <>
+              <Separator />
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  requestSend()
+                }}
+              >
+                <div role="radiogroup" aria-labelledby={groupLabelId} className="space-y-2">
+                  <div id={groupLabelId} className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span className="font-medium">Your decision</span>
+                    <span className="hidden @2xl:inline">Keys 1–{Math.min(choices.length, 4)}</span>
+                  </div>
+                  <div className="grid gap-1.5 @[620px]:grid-cols-2">
+                    {choices.map((c, idx) => {
+                      const selected = c.key === choiceKey
+                      return (
+                        <button
+                          key={c.key}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => setChoiceKey(c.key)}
+                          className={cn(
+                            'flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 text-left text-[13px] transition-colors max-sm:min-h-11',
+                            selected
+                              ? 'border-[var(--color-accent-border)] bg-accent text-foreground'
+                              : 'border-border bg-card text-foreground hover:border-input hover:bg-accent/50',
+                          )}
+                        >
+                          <span
+                            aria-hidden
+                            className={cn(
+                              'flex size-4 shrink-0 items-center justify-center rounded-full border',
+                              selected
+                                ? 'border-primary bg-primary'
+                                : 'border-input bg-transparent',
+                            )}
+                          >
+                            {selected && <span className="size-1.5 rounded-full bg-primary-foreground" />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block font-medium leading-snug">{c.label}</span>
+                            {c.hint && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
+                          </span>
+                          {c.recommended && <Badge variant="accent">Recommended</Badge>}
+                          {idx < 4 && (
+                            <kbd className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">
+                              {idx + 1}
+                            </kbd>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor={noteId} className="sr-only">
+                    {needsNote(choice) ? 'Your answer' : 'Note (optional)'}
+                  </label>
+                  <Textarea
+                    id={noteId}
+                    ref={noteRef}
+                    rows={2}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder={
+                      choice?.kind === 'info'
+                        ? 'What do you need to know? (required)'
+                        : choice?.kind === 'other'
+                          ? 'Your answer (required)'
+                          : 'Add a note (optional)'
+                    }
+                    className="max-h-40 min-h-[56px] w-full resize-y text-[13px] leading-relaxed"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <p className="min-w-0 text-xs leading-snug text-muted-foreground">
+                    {!choice
+                      ? 'Choose a decision to continue.'
+                      : needsNote(choice) && !note.trim()
+                        ? 'Write your answer to continue.'
+                        : needsConfirm
+                          ? 'You will review this before it is sent.'
+                          : `Sends to ${item.owner || 'the owner'} and records it on ${item.id}.`}
+                  </p>
+                  <Button type="submit" size="lg" disabled={!canSend}>
+                    <span>
+                      {submitting ? 'Sending…' : needsConfirm ? 'Review decision' : 'Send decision'}
+                    </span>
+                    <kbd className="hidden font-mono text-[11px] opacity-75 sm:inline">{SUBMIT_HINT}</kbd>
+                  </Button>
+                </div>
+              </form>
+            </>
+          )}
+        </div>
+      </div>
+
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {ask.red_zone ? 'Confirm Red Zone decision' : 'Confirm approval decision'}
+            </DialogTitle>
+            <DialogDescription>
+              {item.id}
+              {beadTitle ? ` · ${beadTitle}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3.5 text-[13px]">
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">You are answering</div>
+              <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-foreground">
+                {ask.ask_source === 'comment' && ask.ask_comment
+                  ? ask.ask_comment.text
+                  : ask.ask || headline}
+              </p>
+            </div>
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">
+                Your answer, exactly as it will be recorded
+              </div>
+              <pre className="mt-1 whitespace-pre-wrap rounded-md border border-border bg-muted px-3 py-2 font-sans text-sm text-foreground">
+                {body}
+              </pre>
+            </div>
+            {ask.red_zone && (
+              <p className="flex items-start gap-2 text-xs text-muted-foreground">
+                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-[var(--color-attn)]" />
+                <span>{ask.red_zone}</span>
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              The first answer wins. The owner acts on it as soon as it is delivered.
+            </p>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setConfirmOpen(false)}>
+              Go back
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void send(false)}
+              disabled={submitting}
+              className="border-[var(--attn-border)] bg-[var(--color-attn)] text-background hover:bg-[var(--color-attn)]/90"
+            >
+              {authMode === 'webauthn' && <Fingerprint className="size-3.5" />}
+              <span>{authMode === 'webauthn' ? 'Confirm with passkey' : 'Confirm'}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={staleGuardOpen} onOpenChange={setStaleGuardOpen}>
+        <DialogContent data-testid="ask-stale-guard">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="size-4 text-[var(--color-attn)]" />
+              <span>Ask updated in the background</span>
+            </DialogTitle>
+            <DialogDescription>
+              {item.id}
+              {beadTitle ? ` · ${beadTitle}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-2.5 text-[13px]">
+            <p className="text-foreground">
+              {staleReason || 'This ask changed after you opened it. Reload to review concurrent updates before answering.'}
+            </p>
+            {(capturedRev?.updatedAt || currentRevLabel) && (
+              <div className="rounded-md border border-border bg-muted px-3 py-2 font-mono text-[11px] text-muted-foreground">
+                <div>Opened revision: {capturedRev?.updatedAt || 'unknown'}</div>
+                <div>Latest revision: {currentRevLabel || 'unknown'}</div>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setStaleGuardOpen(false)}>
+              Go back
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={reloadingLatest}
+              onClick={() => void handleReloadLatest()}
+            >
+              <RefreshCw className={cn('size-3.5', reloadingLatest && 'animate-spin')} />
+              <span>{reloadingLatest ? 'Reloading…' : 'Reload latest'}</span>
+            </Button>
+            {item.needs_you && canSend && body && (
+              <Button
+                type="button"
+                onClick={() => void send(true)}
+                disabled={submitting}
+                className="border-[var(--attn-border)] bg-[var(--color-attn)] text-background hover:bg-[var(--color-attn)]/90"
+              >
+                {authMode === 'webauthn' && <Fingerprint className="size-3.5" />}
+                <span>Send anyway</span>
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

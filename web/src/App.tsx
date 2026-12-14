@@ -1,0 +1,2506 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, Home, Inbox, Layers, MessagesSquare, Plus, RefreshCw, RotateCcw, Sparkles, SquarePen, Terminal, Users } from 'lucide-react'
+import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { useRoute, parseHash, type Route } from './app/route'
+import { AskView, type AskFeedback } from './components/AskView'
+import { AGY_ACP_PREFIX } from './components/ConversationDeck'
+import { IssueDetailModal, type DraftComposerRequest } from './components/IssueDetailModal'
+import { NewAgyTaskDialog } from './components/NewAgyTaskDialog'
+import { PairLauncher } from './components/PairLauncher'
+import { PanePeek, useSessions } from './components/SessionRuntime'
+import { deliveryWhere } from './components/Delivery'
+import {
+  DismissDialog,
+  EnrollDialog,
+  HelpDialog,
+  IntentDialog,
+  NudgeDialog,
+  ParkDeferDialog,
+  RestartOpencodeDialog,
+  ReviewDialog,
+  type ReviewTargetRef,
+} from './dialogs/ActionDialogs'
+import { isAgy, isLive, targetLabel, useSessionModel, visibleWorkers, workerKey, type PaneSide } from './sessions/model'
+import { ComposerContext, type ComposerContextBridge, type HandoffDraft, type QueuedAutoSubmit, type QueuedDraft } from './sessions/paneMeta'
+import { SessionCanvas } from './sessions/SessionCanvas'
+import { usePanes } from './sessions/usePanes'
+import { Palette, type PaletteItem } from './shell/Palette'
+import { Emblem } from './shell/Emblem'
+import { FeedDrawer, type QuotaAlert } from './shell/FeedDrawer'
+import { PushNotificationBell } from './shell/PushNotificationControl'
+import { RefreshButton } from './shell/RefreshButton'
+import { buildSignalFeed } from './shell/feedModel'
+import { Sidebar } from './shell/Sidebar'
+import { buildSidebarRailModel, normalizeSidebarConfig } from './shell/sidebarRailModel'
+import { TabBar } from './shell/TabBar'
+import './shell/shell.css'
+import { FleetView } from './views/FleetView'
+import { HomeView } from './views/HomeView'
+import { IssuesView } from './views/IssuesView'
+import { NeedsView } from './views/NeedsView'
+import {
+  blockerToContextChip,
+  decisionToContextChip,
+  dedupeContextChips,
+  resolveRepoShortNameForItem,
+  resolveScopeChatTarget,
+} from './views/homeScopesModel'
+import { formatBeadActionToast } from './hooks/beadActionModel'
+import { extractBoardIssueRevision, extractQueueItemRevision } from './hooks/staleRevisionGuard'
+import {
+  applyOptimisticResolve,
+  reconcileOptimisticResolved,
+  rollbackOptimisticResolve,
+  visibleSoftAlerts,
+} from './hooks/softAlertModel'
+import { performFullReload, resolveBootBuildId, shouldReloadOnRefresh } from './hooks/refreshModel'
+import { useSessionNotifications } from './hooks/useSessionNotifications'
+import {
+  loadTurnSeenMap,
+  recordTurnSeen,
+  resolveSessionId,
+  resolveTargetTurnId,
+  saveTurnSeenMap,
+  type TargetTurnRef,
+  type TurnSeenMap,
+} from './hooks/sessionNotificationModel'
+import { useWebPush } from './hooks/useWebPush'
+import { formatPT } from './utils/time'
+import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, UsageResponse, WorkResponse } from './types'
+
+type Feedback = AskFeedback
+type ToastAction = { label: string; onClick: () => void }
+type ToastState = { text: string; undo?: () => void; action?: ToastAction }
+const SIDEBAR_KEY = 'amaryl.sidebar.collapsed'
+const AGY_SETTLED_KEY = 'amaryl.agy.settled.v1'
+const AGY_SNOOZED_KEY = 'amaryl.agy.snoozed.v1'
+const MUTED_LEADS_KEY = 'amaryl.leads.muted.v1'
+const DISMISSED_FEED_KEY = 'amaryl.feed.dismissed.v1'
+
+function loadStringSet(key: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(key)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? new Set(parsed.filter((x): x is string => typeof x === 'string')) : new Set()
+  } catch {
+    return new Set()
+  }
+}
+
+function saveStringSet(key: string, set: Set<string>, cap = 200): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(Array.from(set).slice(-cap)))
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadNumberMap(key: string): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(key)
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function useMedia(query: string) {
+  const [match, setMatch] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const sync = () => setMatch(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [query])
+  return match
+}
+
+export function App() {
+  const [route, navigate] = useRoute()
+  const isPhone = useMedia('(max-width: 767px)')
+  const isNarrow = useMedia('(max-width: 1023px)')
+
+  const [queue, setQueue] = useState<QueueResponse | null>(null)
+  const [work, setWork] = useState<WorkResponse | null>(null)
+  const [board, setBoard] = useState<BoardResponse | null>(null)
+  const [scopes, setScopes] = useState<ScopesResponse | null>(null)
+  const [scopesLoading, setScopesLoading] = useState(false)
+  const [scopesRefreshingRepos, setScopesRefreshingRepos] = useState<Set<string>>(() => new Set())
+  const [scopesRefreshErrors, setScopesRefreshErrors] = useState<Record<string, string>>({})
+  const [scopesJustRefreshed, setScopesJustRefreshed] = useState<Record<string, number>>({})
+  const [scopesRefreshingAll, setScopesRefreshingAll] = useState<{ current: number; total: number } | null>(null)
+  const scopesRefreshingRef = useRef<Set<string>>(new Set())
+  const scopesAllInFlightRef = useRef(false)
+  const hasScopesRef = useRef(false)
+  const scopesInFlightRef = useRef(false)
+  const [composerItemsByTarget, setComposerItemsByTarget] = useState<Record<string, ComposerContextItem[]>>({})
+  const [pendingAutoSubmitByTarget, setPendingAutoSubmitByTarget] = useState<Record<string, QueuedAutoSubmit>>({})
+  const [pendingDraftByTarget, setPendingDraftByTarget] = useState<Record<string, QueuedDraft>>({})
+  const [composerFocusTick, setComposerFocusTick] = useState(0)
+  const [composerFocusTarget, setComposerFocusTarget] = useState<string | null>(null)
+  const [sessionReturnOrigin, setSessionReturnOrigin] = useState<{ route: Route; scrollY: number; label: string } | null>(null)
+  const gChordTimerRef = useRef<number | null>(null)
+  const gChordActiveRef = useRef(false)
+  const routeRef = useRef(route)
+  routeRef.current = route
+  const [fleet, setFleet] = useState<FleetActivityResponse | null>(null)
+  const [fleetLoading, setFleetLoading] = useState(false)
+  const [fleetRefreshing, setFleetRefreshing] = useState(false)
+  const [fleetError, setFleetError] = useState<string | null>(null)
+  const hasFleetRef = useRef(false)
+  const [usage, setUsage] = useState<UsageResponse | null>(null)
+  const [usageLoading, setUsageLoading] = useState(false)
+  const [usageRefreshing, setUsageRefreshing] = useState(false)
+  const [usageError, setUsageError] = useState<string | null>(null)
+  const hasUsageRef = useRef(false)
+  const [evalsWindow, setEvalsWindow] = useState<EvalsWindow>('7d')
+  const evalsWindowRef = useRef<EvalsWindow>('7d')
+  evalsWindowRef.current = evalsWindow
+  const [evals, setEvals] = useState<EvalsResponse | null>(null)
+  const [evalsLoading, setEvalsLoading] = useState(false)
+  const [evalsRefreshing, setEvalsRefreshing] = useState(false)
+  const [evalsError, setEvalsError] = useState<string | null>(null)
+  const evalsCacheRef = useRef<Partial<Record<EvalsWindow, EvalsResponse>>>({})
+  const hasEvalsRef = useRef(false)
+  const evalsReqSeqRef = useRef(0)
+  const [agyAccounts, setAgyAccounts] = useState<AgyAccountsResponse | null>(null)
+  const [switchingAgyAccount, setSwitchingAgyAccount] = useState<string | null>(null)
+  const [agySwitchError, setAgySwitchError] = useState<string | null>(null)
+  const routeNameRef = useRef(route.name)
+  routeNameRef.current = route.name
+  const routeTabRef = useRef(route.name === 'fleet' ? route.tab || 'activity' : 'activity')
+  routeTabRef.current = route.name === 'fleet' ? route.tab || 'activity' : 'activity'
+  const [detail, setDetail] = useState<DetailResponse | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [staleBuild, setStaleBuild] = useState(false)
+  const bootBuildRef = useRef<string>(resolveBootBuildId(getClientBuildId()))
+  const [globalRefreshing, setGlobalRefreshing] = useState(false)
+  const refreshingInFlightRef = useRef(false)
+  const activeRefreshersRef = useRef<Set<() => Promise<void>>>(new Set())
+  const registerPaneRefresher = useCallback((fn: () => Promise<void>) => {
+    activeRefreshersRef.current.add(fn)
+    return () => {
+      activeRefreshersRef.current.delete(fn)
+    }
+  }, [])
+  const [live, setLive] = useState(false)
+  const [clockNow, setClockNow] = useState(Date.now)
+  const [syncing, setSyncing] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [pendingAnswered, setPendingAnswered] = useState<Record<string, { body: string; at: string }>>({})
+  const [optimisticResolvedAlerts, setOptimisticResolvedAlerts] = useState<Set<string>>(() => new Set())
+  const inFlightAlertResolvesRef = useRef<Set<string>>(new Set())
+  const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const [selectedOption, setSelectedOption] = useState<number | null>(null)
+  const [toast, setToast] = useState<ToastState | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+  const [fullFocusTick, setFullFocusTick] = useState(0)
+
+  const [collapsed, setCollapsed] = useState(() => window.localStorage.getItem(SIDEBAR_KEY) === '1')
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [intentOpen, setIntentOpen] = useState(false)
+  const [pairOpen, setPairOpen] = useState(false)
+  const [enroll, setEnroll] = useState<{ open: boolean; token: string }>({ open: false, token: '' })
+  const [nudgeLead, setNudgeLead] = useState<LeadRow | null>(null)
+  const [reviewTarget, setReviewTarget] = useState<ReviewTargetRef | null>(null)
+  const [parkDefer, setParkDefer] = useState<{ kind: 'park' | 'defer'; item: QueueItem } | null>(null)
+  const [dismissItem, setDismissItem] = useState<QueueItem | null>(null)
+  const [peek, setPeek] = useState<string | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [detailListIds, setDetailListIds] = useState<string[]>([])
+  const openDetail = useCallback((id: string, listIds?: string[]) => {
+    setDetailId(id)
+    if (Array.isArray(listIds)) setDetailListIds(listIds)
+  }, [])
+  const [handoffDraft, setHandoffDraft] = useState<HandoffDraft | null>(null)
+  const prevWaitingRef = useRef<Set<string> | null>(null)
+  const lastAreaFocusRef = useRef<Map<string, HTMLElement>>(new Map())
+  const sessionEventHandlerRef = useRef<(ev: SessionEventPayload) => void>(() => {})
+  const refreshSessionsRef = useRef<() => void>(() => {})
+  const [isTabHidden, setIsTabHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? Boolean(document.hidden) : false,
+  )
+
+  const [settledAgy, setSettledAgy] = useState<Set<string>>(() => loadStringSet(AGY_SETTLED_KEY))
+  const [snoozedAgy, setSnoozedAgy] = useState<Record<string, number>>(() => loadNumberMap(AGY_SNOOZED_KEY))
+  const [mutedLeads, setMutedLeads] = useState<Set<string>>(() => loadStringSet(MUTED_LEADS_KEY))
+  const [dismissedFeed, setDismissedFeed] = useState<Set<string>>(() => loadStringSet(DISMISSED_FEED_KEY))
+  const [healthSidebar, setHealthSidebar] = useState<SidebarConfig | null>(null)
+
+  const passkey = (queue?.auth_mode || 'webauthn') === 'webauthn'
+
+  const showToast = useCallback(
+    (text: string, undoOrOpts?: (() => void) | { undo?: () => void; action?: ToastAction }) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
+      const undo = typeof undoOrOpts === 'function' ? undoOrOpts : undoOrOpts?.undo
+      const action = typeof undoOrOpts === 'function' ? undefined : undoOrOpts?.action
+      const entry: ToastState = { text, undo, action }
+      setToast(entry)
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast((cur) => (cur === entry ? null : cur))
+      }, undo || action ? 5500 : 3200)
+    },
+    [],
+  )
+
+  useEffect(() => {
+    setToast(null)
+    setSheetOpen(false)
+  }, [route.name])
+
+  useEffect(() => {
+    window.localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0')
+  }, [collapsed])
+
+  useEffect(() => {
+    const onVis = () => setIsTabHidden(Boolean(document.hidden))
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+
+  useEffect(() => {
+    const onStale = () => setStaleBuild(true)
+    window.addEventListener(BUILD_STALE_EVENT, onStale)
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
+    const hadController = Boolean(sw?.controller)
+    const onControllerChange = () => {
+      if (hadController) setStaleBuild(true)
+    }
+    const onSwMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; url?: string } | undefined
+      if (data?.type === 'amaryl:navigate' && typeof data.url === 'string') {
+        try {
+          const parsed = new URL(data.url, window.location.origin)
+          if (parsed.origin === window.location.origin) {
+            navigate(parseHash(parsed.hash))
+          }
+        } catch {
+          /* ignore invalid message url */
+        }
+      }
+    }
+    sw?.addEventListener?.('controllerchange', onControllerChange)
+    sw?.addEventListener?.('message', onSwMessage)
+    return () => {
+      window.removeEventListener(BUILD_STALE_EVENT, onStale)
+      sw?.removeEventListener?.('controllerchange', onControllerChange)
+      sw?.removeEventListener?.('message', onSwMessage)
+    }
+  }, [navigate])
+
+  const refreshScopes = useCallback(async (force = false) => {
+    if (scopesInFlightRef.current && !force) return
+    scopesInFlightRef.current = true
+    if (!hasScopesRef.current) setScopesLoading(true)
+    try {
+      const next = await getScopes(force)
+      hasScopesRef.current = true
+      setScopes(next)
+    } catch {
+      /* keep previous scopes on transient poll error */
+    } finally {
+      scopesInFlightRef.current = false
+      setScopesLoading(false)
+    }
+  }, [])
+
+  // ---- data ----
+  const loadAll = useCallback(async (opts?: { prefetchedHealth?: HealthResponse | null }) => {
+    try {
+      const [q, b, h, sc] = await Promise.all([
+        getQueue(),
+        getBoard(),
+        opts && 'prefetchedHealth' in opts ? Promise.resolve(opts.prefetchedHealth ?? null) : getHealth().catch(() => null),
+        getScopes().catch(() => null),
+      ])
+      setQueue(q)
+      setBoard(b)
+      setWork({ lanes: b.lanes || [], as_of: b.as_of })
+      if (sc) {
+        hasScopesRef.current = true
+        setScopes(sc)
+        setScopesLoading(false)
+      }
+      if (h?.build && !bootBuildRef.current) {
+        bootBuildRef.current = resolveBootBuildId(getClientBuildId(), h.build)
+      }
+      if (h?.sidebar) setHealthSidebar(normalizeSidebarConfig(h.sidebar))
+      setLoadError(null)
+    } catch (err) {
+      if (err instanceof Error && err.message === UNREACHABLE) {
+        setLoadError(UNREACHABLE)
+        return
+      }
+      try {
+        const [q, w] = await Promise.all([getQueue(), getWork()])
+        setQueue(q)
+        setWork(w)
+        setLoadError(null)
+      } catch {
+        setLoadError(err instanceof Error ? err.message : String(err))
+      }
+    }
+  }, [])
+
+  const refreshFleet = useCallback(async (background = false) => {
+    if (background || hasFleetRef.current) setFleetRefreshing(true)
+    else setFleetLoading(true)
+    try {
+      const next = await getFleetActivity()
+      hasFleetRef.current = true
+      setFleet(next)
+      setFleetError(null)
+    } catch (err) {
+      setFleetError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setFleetLoading(false)
+      setFleetRefreshing(false)
+    }
+  }, [])
+
+  const refreshUsage = useCallback(async (force = false) => {
+    if (force || hasUsageRef.current) setUsageRefreshing(true)
+    else setUsageLoading(true)
+    try {
+      const next = await getUsage(force)
+      hasUsageRef.current = true
+      setUsage(next)
+      setUsageError(null)
+      if (next.agy?.accounts && next.agy.accounts.length > 0) {
+        setAgyAccounts({
+          ok: true,
+          active_account: next.agy.active_account || next.agy.accounts.find((a) => a.active)?.id || '',
+          accounts: next.agy.accounts,
+        })
+      }
+    } catch (err) {
+      setUsageError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setUsageLoading(false)
+      setUsageRefreshing(false)
+    }
+  }, [])
+
+  const refreshEvals = useCallback(async (win: EvalsWindow, force = false) => {
+    const seq = ++evalsReqSeqRef.current
+    const cached = evalsCacheRef.current[win]
+    if (!force && cached) {
+      setEvals(cached)
+    }
+    if (force || cached || hasEvalsRef.current) setEvalsRefreshing(true)
+    else setEvalsLoading(true)
+    try {
+      const next = await getEvals(win, force)
+      evalsCacheRef.current[win] = next
+      hasEvalsRef.current = true
+      if (seq === evalsReqSeqRef.current) {
+        setEvals(next)
+        setEvalsError(null)
+      }
+    } catch (err) {
+      if (seq === evalsReqSeqRef.current) {
+        setEvalsError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      if (seq === evalsReqSeqRef.current) {
+        setEvalsLoading(false)
+        setEvalsRefreshing(false)
+      }
+    }
+  }, [])
+
+  const handleChangeEvalsWindow = useCallback(
+    (nextWin: EvalsWindow) => {
+      setEvalsWindow(nextWin)
+      evalsWindowRef.current = nextWin
+      const cached = evalsCacheRef.current[nextWin]
+      if (cached) setEvals(cached)
+      void refreshEvals(nextWin, false)
+    },
+    [refreshEvals],
+  )
+
+  useEffect(() => {
+    void refreshUsage(false)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshUsage(false)
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [refreshUsage])
+
+  // Seamless default auto-updates for Live Product Scopes (silent 30s poll + focus/visibility)
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshScopes(false)
+    }, 30_000)
+    const onWake = () => {
+      if (document.visibilityState === 'visible') void refreshScopes(false)
+    }
+    document.addEventListener('visibilitychange', onWake)
+    window.addEventListener('focus', onWake)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onWake)
+      window.removeEventListener('focus', onWake)
+    }
+  }, [refreshScopes])
+
+  useEffect(() => {
+    if (route.name !== 'fleet') return
+    if (route.tab === 'usage') {
+      void refreshUsage(false)
+      return
+    }
+    if (route.tab === 'evals') {
+      void refreshEvals(evalsWindowRef.current, false)
+      return
+    }
+    void refreshFleet(hasFleetRef.current)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshFleet(true)
+    }, 15000)
+    return () => window.clearInterval(timer)
+  }, [route.name, route.name === 'fleet' ? route.tab : undefined, refreshFleet, refreshUsage, refreshEvals])
+
+  // After a failed load, keep trying in the background; the banner clears itself when Amaryl answers again.
+  useEffect(() => {
+    if (!loadError) return
+    const t = window.setInterval(() => {
+      if (!document.hidden) void loadAll()
+    }, 5000)
+    return () => window.clearInterval(t)
+  }, [loadError, loadAll])
+
+  useEffect(() => {
+    void loadAll()
+    const token = new URLSearchParams(window.location.search).get('enroll')
+    if (token) setEnroll({ open: true, token })
+  }, [loadAll])
+
+  useEffect(() => {
+    const es = new EventSource('/api/events')
+    let active = true
+    let checking = false
+    let sseOpen = false
+    // Keep relative age clocks fresh; only poll /api/queue as fallback when SSE is not connected.
+    const tick = window.setInterval(() => {
+      setClockNow(Date.now())
+      if (document.hidden || checking || sseOpen) return
+      checking = true
+      void getQueue()
+        .then((q) => active && setQueue(q))
+        .catch((err) => {
+          if (!active) return
+          // Amaryl itself not answering is not Beads being down: say which one it is.
+          if (err instanceof Error && err.message === UNREACHABLE) setLoadError(UNREACHABLE)
+          else setQueue((q) => (q ? { ...q, queue_source_state: 'unavailable' } : q))
+        })
+        .finally(() => {
+          checking = false
+        })
+    }, 30000)
+    es.onopen = () => {
+      sseOpen = true
+      setLive(true)
+    }
+    es.onerror = () => {
+      sseOpen = false
+      setLive(false)
+    }
+    es.addEventListener('queue_changed', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as QueueResponse
+        setQueue((prev) => ({ ...(prev || {}), ...parsed }))
+        sseOpen = true
+        setLive(true)
+        void refreshScopes(false)
+      } catch {
+        /* malformed event */
+      }
+    })
+    es.addEventListener('work_changed', (ev) => {
+      try {
+        setWork(JSON.parse((ev as MessageEvent).data) as WorkResponse)
+        void refreshScopes(false)
+      } catch {
+        /* malformed event */
+      }
+    })
+    es.addEventListener('board_changed', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as BoardResponse
+        setBoard(parsed)
+        setWork({ lanes: parsed.lanes || [], as_of: parsed.as_of })
+        void refreshScopes(false)
+      } catch {
+        /* malformed event */
+      }
+    })
+    es.addEventListener('session_event', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as SessionEventPayload
+        if (parsed && typeof parsed === 'object') {
+          sessionEventHandlerRef.current(parsed)
+          if (parsed.source === 'agy' && (parsed.kind === 'turn_complete' || parsed.kind === 'error')) {
+            refreshSessionsRef.current()
+          }
+          if (routeNameRef.current === 'fleet') void refreshFleet(true)
+        }
+      } catch {
+        /* malformed event */
+      }
+    })
+    es.addEventListener('agy_account_changed', () => {
+      void refreshUsage(true)
+      void getAgyAccounts(false)
+        .then((a) => setAgyAccounts(a))
+        .catch(() => {})
+      void getAgySessions().catch(() => {})
+      refreshSessions()
+    })
+    return () => {
+      active = false
+      window.clearInterval(tick)
+      es.close()
+    }
+  }, [])
+
+  const queueHealth = !queue
+    ? 'loading'
+    : queue.queue_source_state !== 'complete'
+      ? (queue.queue_source_state ?? 'unavailable')
+      : !queue.as_of || Date.parse(queue.as_of) + Math.max(90, 3 * (queue.refresh_seconds || 30)) * 1000 < clockNow
+        ? 'stale'
+        : 'complete'
+
+  const queueStaleMs =
+    queueHealth === 'stale' && queue?.as_of ? Math.max(0, clockNow - Date.parse(queue.as_of)) : 0
+  const queueBrieflyReconnecting = queueHealth === 'stale' && queueStaleMs < 5 * 60 * 1000
+
+  const { targets, available, opencode, restartable, defaultLead, pinCommand, sidebar: sessionSidebar, refresh: refreshSessions } = useSessions()
+  refreshSessionsRef.current = refreshSessions
+
+  const handleSwitchAgyAccount = useCallback(
+    async (accountId: string) => {
+      if (switchingAgyAccount) return
+      setSwitchingAgyAccount(accountId)
+      setAgySwitchError(null)
+      try {
+        const res = await switchAgyAccount(accountId)
+        setAgyAccounts(res)
+        await Promise.all([
+          refreshUsage(true),
+          refreshScopes(true),
+          getAgyAccounts(false)
+            .then((a) => setAgyAccounts(a))
+            .catch(() => {}),
+          getAgySessions().catch(() => {}),
+        ])
+        refreshSessions()
+        const targetAcct = res.accounts.find((a) => a.id === accountId)
+        const carriedCount = Array.isArray(res.carried_over_targets) ? res.carried_over_targets.length : 0
+        showToast(
+          carriedCount > 0
+            ? `Switched Antigravity account to ${targetAcct?.label || accountId} · context carried over.`
+            : `Switched Antigravity account to ${targetAcct?.label || accountId}.`,
+        )
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to switch Antigravity account'
+        setAgySwitchError(msg)
+        showToast(msg)
+      } finally {
+        setSwitchingAgyAccount(null)
+      }
+    },
+    [switchingAgyAccount, refreshUsage, refreshSessions, showToast],
+  )
+
+  // Clear optimistic pendingAnswered entries once the authoritative queue snapshot reflects them
+  useEffect(() => {
+    const rawItems = queue?.items || []
+    setPendingAnswered((prev) => {
+      const keys = Object.keys(prev)
+      if (keys.length === 0) return prev
+      let changed = false
+      const next = { ...prev }
+      for (const id of keys) {
+        const row = rawItems.find((i) => i.id === id)
+        if (!row || !row.needs_you) {
+          delete next[id]
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [queue])
+
+  useEffect(() => {
+    setOptimisticResolvedAlerts((prev) =>
+      reconcileOptimisticResolved(prev, queue?.alerts, inFlightAlertResolvesRef.current),
+    )
+  }, [queue?.alerts])
+
+  const alerts = useMemo(
+    () => visibleSoftAlerts(queue?.alerts, optimisticResolvedAlerts),
+    [queue?.alerts, optimisticResolvedAlerts],
+  )
+
+  const needs = useMemo(
+    () => (queue?.items || []).filter((i) => i.needs_you && !pendingAnswered[i.id]),
+    [queue, pendingAnswered],
+  )
+  const waiting = useMemo(() => {
+    const rawItems = queue?.items || []
+    const base = rawItems
+      .filter((i) => !i.needs_you && i.section === 'WAITING')
+      .map((i) => (i.delivery ? { ...i, delivery: { ...i.delivery, where: deliveryWhere(i.delivery, targets) } } : i))
+    const seenIds = new Set(base.map((i) => i.id))
+    const optimistic: QueueItem[] = []
+    for (const [id, info] of Object.entries(pendingAnswered)) {
+      if (seenIds.has(id)) continue
+      const src = rawItems.find((i) => i.id === id)
+      if (!src) continue
+      optimistic.push({
+        ...src,
+        needs_you: false,
+        section: 'WAITING',
+        answer: info.body,
+        answered_at: info.at,
+        delivery: {
+          state: 'sending',
+          at: info.at,
+          target: id,
+          lead: '',
+          session: '',
+          detail: 'Saving decision…',
+        },
+      })
+    }
+    return [...optimistic, ...base]
+  }, [queue, targets, pendingAnswered])
+
+  const sendAgain = useCallback(
+    async (id: string) => {
+      try {
+        showToast(await deliverAgain(id))
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : String(e))
+      }
+      getQueue().then(setQueue).catch(() => {})
+    },
+    [showToast],
+  )
+  const askList = useMemo(() => [...needs, ...waiting], [needs, waiting])
+  const routeAskId = route.name === 'needs' ? route.id : undefined
+  const selectedItem = useMemo(
+    () => askList.find((i) => i.id === routeAskId) || (routeAskId ? null : needs[0] || waiting[0] || null),
+    [askList, needs, waiting, routeAskId],
+  )
+
+  useEffect(() => {
+    const ids = new Set(waiting.map((i) => i.id))
+    if (queueHealth === 'complete' && queue?.queue_source_state === 'complete') {
+      if (prevWaitingRef.current) {
+        for (const id of prevWaitingRef.current) {
+          if (!ids.has(id)) showToast(`${id}: the owner picked up your answer.`)
+        }
+      }
+      prevWaitingRef.current = ids
+    }
+  }, [waiting, queueHealth, queue?.queue_source_state, showToast])
+
+  useEffect(() => {
+    if (!selectedItem) {
+      setDetail(null)
+      return
+    }
+    let cancelled = false
+    getDetail(selectedItem.id)
+      .then((d) => !cancelled && setDetail(d))
+      .catch(() => !cancelled && setDetail(null))
+    return () => {
+      cancelled = true
+    }
+  }, [selectedItem?.id])
+
+  const asOf = useMemo(() => formatPT(queue?.as_of), [queue?.as_of])
+
+  // ---- sessions ----
+  const [restartOpen, setRestartOpen] = useState(false)
+  const [agyTaskOpen, setAgyTaskOpen] = useState(false)
+  const opencodeDown = opencode === 'down'
+  const onRestartOpencode = restartable ? () => setRestartOpen(true) : undefined
+  const issueTitles = useMemo(() => new Map((board?.all_issues || []).map((i) => [i.id, i.title])), [board?.all_issues])
+  const sidebarConfig = healthSidebar ?? sessionSidebar
+  const model = useSessionModel(targets, board?.leads ?? [], issueTitles, { defaultLead, pinCommand, sidebar: sidebarConfig })
+  const panes = usePanes(model, available)
+
+  const [feedOpen, setFeedOpen] = useState(false)
+  const [feedPinned, setFeedPinned] = useState(false)
+  const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([])
+  const [turnSeen, setTurnSeen] = useState<TurnSeenMap>(() => loadTurnSeenMap())
+
+  const activeVisibleTargets = useMemo(() => {
+    const set = new Set<string>()
+    if (route.name !== 'session') return set
+    if (isPhone) {
+      const name = panes.panes[panes.activePane].targetName
+      if (name) set.add(name)
+      return set
+    }
+    if (panes.maximized) {
+      const name = panes.panes[panes.maximized].targetName
+      if (name) set.add(name)
+      return set
+    }
+    if (panes.panes.left.targetName) set.add(panes.panes.left.targetName)
+    if (panes.paneCount === 2 && panes.panes.right.targetName) set.add(panes.panes.right.targetName)
+    return set
+  }, [route.name, isPhone, panes.activePane, panes.maximized, panes.paneCount, panes.panes.left.targetName, panes.panes.right.targetName])
+
+  const selectedTargets = useMemo(() => {
+    const set = new Set<string>()
+    if (route.name === 'session') {
+      if (panes.panes.left.targetName) set.add(panes.panes.left.targetName)
+      if (panes.paneCount === 2 && panes.panes.right.targetName) set.add(panes.panes.right.targetName)
+    }
+    return set
+  }, [route.name, panes.panes.left.targetName, panes.panes.right.targetName, panes.paneCount])
+
+  const openSession = useCallback(
+    (
+      name: string,
+      side: PaneSide = 'left',
+      label?: string,
+      url?: string | null,
+      opts?: { preferWeb?: boolean; forceAgy?: boolean; preserveReturnOrigin?: boolean },
+    ) => {
+      let resolvedLabel = label
+      let resolvedUrl = url
+      if (name.startsWith('worker:') && !resolvedUrl) {
+        const found = model.findWorker(name)
+        if (found?.worker) {
+          resolvedLabel = resolvedLabel || model.workerLabel(found.worker)
+          resolvedUrl = found.worker.session_url
+        }
+      }
+      if (!opts?.preserveReturnOrigin) {
+        setSessionReturnOrigin(null)
+      }
+      panes.openWorkspace(name, {
+        side,
+        isPhone,
+        label: resolvedLabel,
+        url: resolvedUrl,
+        preferWeb: opts?.preferWeb,
+        forceAgy: opts?.forceAgy,
+      })
+      navigate({ name: 'session' })
+      setSheetOpen(false)
+    },
+    [panes, navigate, isPhone, model],
+  )
+
+  const captureReturnOrigin = useCallback(() => {
+    const cur = routeRef.current
+    if (cur.name === 'session') return null
+    const cleanRoute: Route = cur.name === 'home' ? { name: 'home' } : cur
+    const scrollHost =
+      cur.name === 'home'
+        ? document.querySelector<HTMLElement>('.am-home-scroll')
+        : document.querySelector<HTMLElement>('.am-needs__list') || document.querySelector<HTMLElement>('.am-view')
+    const scrollY = scrollHost?.scrollTop ?? 0
+    const label = cur.name === 'home' ? 'Home' : cur.name === 'needs' ? 'Needs you' : cur.name === 'issues' ? 'Issues' : 'Back'
+    return { route: cleanRoute, scrollY, label }
+  }, [])
+
+  const returnFromSession = useCallback(() => {
+    const origin = sessionReturnOrigin
+    setSessionReturnOrigin(null)
+    if (!origin) {
+      navigate({ name: 'home' })
+      return
+    }
+    navigate(origin.route)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const scrollHost =
+          origin.route.name === 'home'
+            ? document.querySelector<HTMLElement>('.am-home-scroll')
+            : document.querySelector<HTMLElement>('.am-needs__list') || document.querySelector<HTMLElement>('.am-view')
+        if (scrollHost) scrollHost.scrollTop = origin.scrollY
+      })
+    })
+  }, [sessionReturnOrigin, navigate])
+
+  const openDiscussion = useCallback(
+    (opts: {
+      role: 'agy' | 'lead'
+      repo: string
+      leadName?: string
+      chips: ComposerContextItem[]
+      addOnly?: boolean
+      initialPrompt?: string
+    }) => {
+      const resolved = resolveScopeChatTarget({
+        role: opts.role,
+        repo: opts.repo,
+        leadName: opts.leadName,
+        products: scopes?.products,
+        targets,
+        leads: board?.leads,
+      })
+      if (!resolved) {
+        showToast(`No ${opts.role} session available for ${opts.repo || 'workspace'}.`)
+        return
+      }
+      const trimmedPrompt = opts.initialPrompt?.trim() || ''
+      if (trimmedPrompt) {
+        const autoId = `auto-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+        setPendingAutoSubmitByTarget((prev) => ({
+          ...prev,
+          [resolved.targetName]: {
+            id: autoId,
+            text: trimmedPrompt,
+            chips: dedupeContextChips(opts.chips),
+          },
+        }))
+      } else if (opts.chips.length > 0) {
+        setComposerItemsByTarget((prev) => ({
+          ...prev,
+          [resolved.targetName]: dedupeContextChips([...(prev[resolved.targetName] || []), ...opts.chips]),
+        }))
+      }
+      if (opts.addOnly) {
+        showToast(`Added to ${resolved.displayLabel}`, {
+          action: {
+            label: 'Open Sessions →',
+            onClick: () => {
+              const origin = captureReturnOrigin()
+              if (origin) setSessionReturnOrigin(origin)
+              setComposerFocusTarget(resolved.targetName)
+              setComposerFocusTick((n) => n + 1)
+              openSession(resolved.targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
+            },
+          },
+        })
+        return
+      }
+      const origin = captureReturnOrigin()
+      if (origin) setSessionReturnOrigin(origin)
+      setComposerFocusTarget(resolved.targetName)
+      setComposerFocusTick((n) => n + 1)
+      openSession(resolved.targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
+    },
+    [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession],
+  )
+
+  const draftInComposer = useCallback(
+    (req: DraftComposerRequest) => {
+      const resolved = resolveScopeChatTarget({
+        role: req.role,
+        repo: req.repo,
+        leadName: req.leadName,
+        products: scopes?.products,
+        targets,
+        leads: board?.leads,
+      })
+      if (!resolved) {
+        navigator.clipboard?.writeText(req.text).catch(() => {})
+        showToast(`No ${req.role} session available for ${req.repo || 'workspace'} — copied draft to clipboard.`)
+        return
+      }
+      const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      setPendingDraftByTarget((prev) => ({
+        ...prev,
+        [resolved.targetName]: {
+          id: draftId,
+          text: req.text,
+          label: req.label,
+        },
+      }))
+      const origin = captureReturnOrigin()
+      if (origin) setSessionReturnOrigin(origin)
+      setComposerFocusTarget(resolved.targetName)
+      setComposerFocusTick((n) => n + 1)
+      openSession(resolved.targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
+    },
+    [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession],
+  )
+
+  const discussDecisionAgy = useCallback(
+    (item: QueueItem) => {
+      const repo = resolveRepoShortNameForItem({
+        repo: item.repo,
+        lead: item.lead || item.owner,
+        beadId: item.blocked_work?.[0]?.id || item.id,
+        products: scopes?.products,
+        leads: board?.leads,
+      })
+      openDiscussion({
+        role: 'agy',
+        repo,
+        leadName: item.lead || item.owner,
+        chips: [decisionToContextChip(item, repo)],
+      })
+    },
+    [scopes?.products, board?.leads, openDiscussion],
+  )
+
+  const discussBlockerAgy = useCallback(
+    (al: SoftAlert) => {
+      const repo = resolveRepoShortNameForItem({
+        repo: al.repo,
+        beadId: al.bead,
+        products: scopes?.products,
+        leads: board?.leads,
+      })
+      openDiscussion({
+        role: 'agy',
+        repo,
+        chips: [blockerToContextChip(al, repo)],
+      })
+    },
+    [scopes?.products, board?.leads, openDiscussion],
+  )
+
+  const handleRefreshProductScope = useCallback(
+    async (repo: string, opts?: { silentToast?: boolean }): Promise<{ ok: boolean; error?: string }> => {
+      if (scopesRefreshingRef.current.has(repo)) return { ok: false, error: 'Already refreshing' }
+      scopesRefreshingRef.current.add(repo)
+      setScopesRefreshingRepos(new Set(scopesRefreshingRef.current))
+      setScopesRefreshErrors((prev) => {
+        if (!(repo in prev)) return prev
+        const next = { ...prev }
+        delete next[repo]
+        return next
+      })
+      try {
+        const res = await refreshProductScope(repo)
+        if (!res || res.ok === false) {
+          const errMsg =
+            (typeof res?.reason === 'string' && res.reason) ||
+            "Couldn't refresh"
+          setScopesRefreshErrors((prev) => ({ ...prev, [repo]: errMsg }))
+          return { ok: false, error: errMsg }
+        }
+        await refreshScopes(true)
+        setScopesJustRefreshed((prev) => ({ ...prev, [repo]: Date.now() }))
+        if (!opts?.silentToast) showToast(`Refreshed ${repo} brief`)
+        return { ok: true }
+      } catch (err) {
+        const errMsg = err instanceof Error && err.message ? err.message : "Couldn't refresh"
+        setScopesRefreshErrors((prev) => ({ ...prev, [repo]: errMsg }))
+        return { ok: false, error: errMsg }
+      } finally {
+        scopesRefreshingRef.current.delete(repo)
+        setScopesRefreshingRepos(new Set(scopesRefreshingRef.current))
+      }
+    },
+    [refreshScopes, showToast],
+  )
+
+  const handleRefreshAllBriefs = useCallback(async () => {
+    const list = scopes?.products ?? []
+    if (scopesAllInFlightRef.current || list.length === 0) return
+    scopesAllInFlightRef.current = true
+    let okCount = 0
+    try {
+      for (let i = 0; i < list.length; i++) {
+        setScopesRefreshingAll({ current: i + 1, total: list.length })
+        const res = await handleRefreshProductScope(list[i].repo, { silentToast: true })
+        if (res.ok) okCount++
+      }
+      if (okCount === list.length) {
+        showToast(`Refreshed ${okCount} ${okCount === 1 ? 'brief' : 'briefs'}`)
+      } else if (okCount > 0) {
+        showToast(`Refreshed ${okCount}/${list.length} briefs`)
+      } else {
+        showToast("Couldn't refresh briefs")
+      }
+    } finally {
+      scopesAllInFlightRef.current = false
+      setScopesRefreshingAll(null)
+    }
+  }, [scopes?.products, handleRefreshProductScope, showToast])
+
+  const composerBridge = useMemo<ComposerContextBridge>(
+    () => ({
+      itemsByTarget: composerItemsByTarget,
+      pendingAutoSubmitByTarget,
+      pendingDraftByTarget,
+      focusTick: composerFocusTick,
+      focusTarget: composerFocusTarget,
+      onRemoveItem: (targetName, key) => {
+        setComposerItemsByTarget((prev) => {
+          const nextList = (prev[targetName] || []).filter((item) => item.key !== key)
+          if (nextList.length === 0) {
+            const copy = { ...prev }
+            delete copy[targetName]
+            return copy
+          }
+          return { ...prev, [targetName]: nextList }
+        })
+      },
+      onConsumeItems: (targetName, keys) => {
+        const dropSet = new Set(keys)
+        setComposerItemsByTarget((prev) => {
+          const nextList = (prev[targetName] || []).filter((item) => !dropSet.has(item.key))
+          if (nextList.length === 0) {
+            const copy = { ...prev }
+            delete copy[targetName]
+            return copy
+          }
+          return { ...prev, [targetName]: nextList }
+        })
+      },
+      onRestoreItems: (targetName, items) => {
+        if (items.length === 0) return
+        setComposerItemsByTarget((prev) => ({
+          ...prev,
+          [targetName]: dedupeContextChips([...items, ...(prev[targetName] || [])]),
+        }))
+      },
+      onClaimAutoSubmit: (targetName, id) => {
+        setPendingAutoSubmitByTarget((prev) => {
+          if (prev[targetName]?.id !== id) return prev
+          const copy = { ...prev }
+          delete copy[targetName]
+          return copy
+        })
+      },
+      onClaimDraft: (targetName, id) => {
+        setPendingDraftByTarget((prev) => {
+          if (prev[targetName]?.id !== id) return prev
+          const copy = { ...prev }
+          delete copy[targetName]
+          return copy
+        })
+      },
+    }),
+    [composerItemsByTarget, pendingAutoSubmitByTarget, pendingDraftByTarget, composerFocusTick, composerFocusTarget],
+  )
+
+  const openAsk = useCallback(
+    (id: string, option?: number) => {
+      navigate({ name: 'needs', id })
+      setFeedback(null)
+      if (typeof option === 'number') window.setTimeout(() => setSelectedOption(option), 0)
+    },
+    [navigate],
+  )
+
+  const resolveOwnerLead = useCallback(
+    (targetName: string): string | undefined => {
+      if (targetName.startsWith('worker:')) return model.workerLead(targetName)?.target_name
+      return model.webPeer(targetName)?.target_name
+    },
+    [model],
+  )
+
+  const notifications = useSessionNotifications({
+    needs,
+    queueReady: queueHealth === 'complete' && queue?.queue_source_state === 'complete',
+    targets,
+    activeVisibleTargets,
+    isHidden: isTabHidden,
+    mutedLeads,
+    snoozedAgy,
+    settledAgy,
+    turnSeen,
+    resolveOwnerLead,
+    onOpenSession: (t) => openSession(t),
+    onOpenAsk: openAsk,
+    onToast: (text, toastOpts) => showToast(text, toastOpts),
+  })
+  const webPush = useWebPush(showToast)
+  sessionEventHandlerRef.current = notifications.handleSessionEvent
+
+  const markTurnSeen = useCallback(
+    (refOrTarget: TargetTurnRef | string) => {
+      const ref =
+        typeof refOrTarget === 'string'
+          ? notifications.unseenTurnRefs.get(refOrTarget) ||
+            (() => {
+              const t = model.byName.get(refOrTarget)
+              if (t) {
+                const lastTurnId = resolveTargetTurnId(t)
+                const sessionId = resolveSessionId({ targetName: t.target_name, sessionId: t.session_id })
+                return lastTurnId ? { targetName: t.target_name, sessionId, lastTurnId } : undefined
+              }
+              const found = refOrTarget.startsWith('worker:') ? model.findWorker(refOrTarget) : undefined
+              if (found?.worker) {
+                const lastTurnId = resolveTargetTurnId(found.worker)
+                const sessionId = resolveSessionId({ targetName: refOrTarget, sessionId: found.worker.session_id })
+                return lastTurnId ? { targetName: refOrTarget, sessionId, lastTurnId } : undefined
+              }
+              return undefined
+            })()
+          : refOrTarget
+      if (!ref) {
+        if (typeof refOrTarget === 'string') notifications.acknowledgeTarget(refOrTarget)
+        return
+      }
+      setTurnSeen((prev) => {
+        const next = recordTurnSeen(prev, ref)
+        if (next !== prev) saveTurnSeenMap(next)
+        return next
+      })
+      notifications.acknowledgeTarget(ref.targetName)
+    },
+    [notifications.unseenTurnRefs, notifications.acknowledgeTarget, model],
+  )
+
+  const rail = useMemo(
+    () =>
+      buildSidebarRailModel({
+        web: model.web,
+        loneAgy: model.loneAgy,
+        cfHarness: model.cfHarness,
+        remotePoolGroups: model.remotePoolGroups,
+        agyPeer: model.agyPeer,
+        leadRow: model.leadRow,
+        config: model.sidebar,
+        unreadAgy: notifications.unreadAgy,
+        unreadTargets: notifications.unreadTargets,
+        unseenTargets: notifications.unseenTargets,
+        settledAgy,
+        snoozedAgy,
+        selectedTargets,
+      }),
+    [
+      model,
+      notifications.unreadAgy,
+      notifications.unreadTargets,
+      notifications.unseenTargets,
+      settledAgy,
+      snoozedAgy,
+      selectedTargets,
+    ],
+  )
+
+  const totalAttentionCount = needs.length + notifications.unacknowledgedCount
+  const hasUnreadFeed = notifications.unreadUnmutedAgy.size > 0 || notifications.unacknowledgedCount > 0
+
+  useEffect(() => {
+    document.title = totalAttentionCount > 0 ? `(${totalAttentionCount}) Amaryl` : 'Amaryl'
+  }, [totalAttentionCount])
+
+  const recentFeed = useMemo(
+    () =>
+      buildSignalFeed(board, targets, notifications.unreadAgy, notifications.sessionAlerts).filter(
+        (item) => !dismissedFeed.has(item.id),
+      ),
+    [board, targets, notifications.unreadAgy, notifications.sessionAlerts, dismissedFeed],
+  )
+
+  const settleAgy = useCallback(
+    (targetName: string) => {
+      const prevSettled = new Set(settledAgy)
+      const next = new Set(settledAgy)
+      next.add(targetName)
+      setSettledAgy(next)
+      saveStringSet(AGY_SETTLED_KEY, next)
+      markTurnSeen(targetName)
+      showToast(`Settled ${targetLabel(targetName)}`, () => {
+        setSettledAgy(prevSettled)
+        saveStringSet(AGY_SETTLED_KEY, prevSettled)
+      })
+    },
+    [settledAgy, markTurnSeen, showToast],
+  )
+
+  const unsettleAgy = useCallback((targetName: string) => {
+    setSettledAgy((prev) => {
+      const next = new Set(prev)
+      next.delete(targetName)
+      saveStringSet(AGY_SETTLED_KEY, next)
+      return next
+    })
+    setSnoozedAgy((prev) => {
+      if (!(targetName in prev)) return prev
+      const next = { ...prev }
+      delete next[targetName]
+      try {
+        window.localStorage.setItem(AGY_SNOOZED_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }, [])
+
+  const snoozeAgy = useCallback(
+    (targetName: string, minutes: number) => {
+      const prevMap = { ...snoozedAgy }
+      const until = Date.now() + minutes * 60_000
+      const next = { ...snoozedAgy, [targetName]: until }
+      setSnoozedAgy(next)
+      try {
+        window.localStorage.setItem(AGY_SNOOZED_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+      markTurnSeen(targetName)
+      showToast(`Snoozed ${targetLabel(targetName)} for ${minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`}`, () => {
+        setSnoozedAgy(prevMap)
+        try {
+          window.localStorage.setItem(AGY_SNOOZED_KEY, JSON.stringify(prevMap))
+        } catch {
+          /* ignore */
+        }
+      })
+    },
+    [snoozedAgy, markTurnSeen, showToast],
+  )
+
+  const toggleMuteLead = useCallback(
+    (targetName: string) => {
+      setMutedLeads((prev) => {
+        const next = new Set(prev)
+        const willMute = !next.has(targetName)
+        if (willMute) next.add(targetName)
+        else next.delete(targetName)
+        saveStringSet(MUTED_LEADS_KEY, next)
+        showToast(willMute ? `Muted alerts for ${targetLabel(targetName)}` : `Unmuted ${targetLabel(targetName)}`)
+        return next
+      })
+    },
+    [showToast],
+  )
+
+  const dismissFeedItems = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return
+      const prev = new Set(dismissedFeed)
+      const next = new Set(dismissedFeed)
+      for (const id of ids) next.add(id)
+      setDismissedFeed(next)
+      saveStringSet(DISMISSED_FEED_KEY, next)
+      showToast(`Dismissed ${ids.length} feed ${ids.length === 1 ? 'item' : 'items'}`, () => {
+        setDismissedFeed(prev)
+        saveStringSet(DISMISSED_FEED_KEY, prev)
+      })
+    },
+    [dismissedFeed, showToast],
+  )
+
+  // Native macOS/iOS PWA Dock badge for pending founder decisions + session attention
+  useEffect(() => {
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>
+      clearAppBadge?: () => Promise<void>
+    }
+    if (!nav.setAppBadge || !nav.clearAppBadge) return
+    const count = totalAttentionCount
+    if (count > 0) void nav.setAppBadge(count).catch(() => {})
+    else void nav.clearAppBadge().catch(() => {})
+  }, [totalAttentionCount])
+
+  // Derive conditional low-quota alerts when the Feedbar opens
+  useEffect(() => {
+    if (!feedOpen) return
+    if (!usage) {
+      void refreshUsage(false)
+      return
+    }
+    const alerts: QuotaAlert[] = []
+    for (const p of usage.gateway.providers) {
+      for (const w of p.windows) {
+        if (w.left_pct <= 10) alerts.push({ label: `${p.label} ${w.label}`, leftPct: w.left_pct })
+      }
+    }
+    for (const g of usage.agy.groups) {
+      for (const w of g.windows) {
+        if (w.left_pct <= 10) alerts.push({ label: `${g.label} ${w.label}`, leftPct: w.left_pct })
+      }
+    }
+    setQuotaAlerts(alerts.slice(0, 3))
+  }, [feedOpen, usage, refreshUsage])
+
+  const toggleAgy = useCallback(() => {
+    const right = panes.panes.right
+    const rightIsAgy = isAgy(model.byName.get(right.targetName))
+    if (panes.paneCount === 2 && rightIsAgy) {
+      panes.closeRight()
+    } else {
+      const leftName = panes.panes.left.targetName
+      const leftTarget = model.byName.get(leftName)
+      if (leftTarget && isAgy(leftTarget)) {
+        const web = model.webPeer(leftName)
+        if (web) {
+          panes.openWorkspace(web.target_name, { isPhone, forceAgy: true })
+          navigate({ name: 'session' })
+          return
+        }
+      }
+      const owner = leftName.startsWith('worker:') ? model.workerLead(leftName)?.target_name || leftName : leftName
+      const peer = model.agyPeer(owner) || model.agy[0]
+      if (peer) panes.openWorkspace(peer.target_name, { isPhone, forceAgy: true })
+      else showToast('No agy pane is paired with this lead.')
+    }
+    navigate({ name: 'session' })
+  }, [panes, model, isPhone, navigate, showToast])
+
+  // ---- actions ----
+  const copyId = useCallback(
+    (id: string) => {
+      navigator.clipboard?.writeText(id).catch(() => {})
+      showToast(`Copied ${id}`)
+    },
+    [showToast],
+  )
+
+  const copyReviewPrompt = useCallback(
+    (id: string, title?: string) => {
+      const prompt = `Review ${id}${title ? ` (${title})` : ''}: run \`bdx show ${id} && bdx comments ${id}\`, inspect the worktree/diff, and post a compact PEER_REVIEW verdict.`
+      navigator.clipboard?.writeText(prompt).catch(() => {})
+      showToast(`Copied a review prompt for ${id}`)
+    },
+    [showToast],
+  )
+
+  const sync = useCallback(async () => {
+    if (syncing) return
+    setSyncing(true)
+    try {
+      await triggerRefresh()
+      await loadAll()
+      if (routeNameRef.current === 'fleet') {
+        if (routeTabRef.current === 'usage') await refreshUsage(true)
+        else if (routeTabRef.current === 'evals') await refreshEvals(evalsWindowRef.current, true)
+        else await refreshFleet(true)
+      }
+      showToast('Synced')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Sync failed')
+    } finally {
+      setSyncing(false)
+    }
+  }, [syncing, loadAll, refreshFleet, refreshUsage, refreshEvals, showToast])
+
+  const handleGlobalRefresh = useCallback(
+    async (shiftKey = false) => {
+      if (refreshingInFlightRef.current) return
+      refreshingInFlightRef.current = true
+      setGlobalRefreshing(true)
+      try {
+        if (shiftKey) {
+          await performFullReload()
+          return
+        }
+
+        const health = await getHealth().catch(() => null)
+        if (health?.sidebar) setHealthSidebar(normalizeSidebarConfig(health.sidebar))
+        if (health?.build && !bootBuildRef.current) {
+          bootBuildRef.current = resolveBootBuildId(getClientBuildId(), health.build)
+        }
+
+        if (
+          shouldReloadOnRefresh({
+            shiftKey,
+            bootBuildId: bootBuildRef.current,
+            healthBuild: health?.build,
+            staleBuild,
+          })
+        ) {
+          await performFullReload()
+          return
+        }
+
+        const tasks: Array<Promise<unknown>> = [
+          triggerRefresh()
+            .catch(() => {})
+            .then(async () => {
+              const [, alertsRes] = await Promise.allSettled([
+                loadAll({ prefetchedHealth: health }),
+                fetchAlerts(),
+              ])
+              if (alertsRes.status === 'fulfilled') {
+                setQueue((prev) => (prev ? { ...prev, alerts: alertsRes.value } : prev))
+              }
+            }),
+          refreshUsage(true),
+          refreshScopes(true),
+          getAgyAccounts(false)
+            .then((a) => setAgyAccounts(a))
+            .catch(() => {}),
+          getAgySessions().catch(() => {}),
+          refreshSessions(),
+        ]
+
+        if (selectedItem?.id && routeNameRef.current === 'needs') {
+          tasks.push(
+            getDetail(selectedItem.id)
+              .then((d) => setDetail(d))
+              .catch(() => {}),
+          )
+        }
+
+        if (routeNameRef.current === 'fleet') {
+          if (routeTabRef.current === 'evals') tasks.push(refreshEvals(evalsWindowRef.current, true))
+          else if (routeTabRef.current !== 'usage') tasks.push(refreshFleet(true))
+        }
+
+        if (routeNameRef.current === 'session') {
+          for (const refreshPane of activeRefreshersRef.current) {
+            tasks.push(refreshPane().catch(() => {}))
+          }
+        }
+
+        await Promise.allSettled(tasks)
+      } finally {
+        refreshingInFlightRef.current = false
+        setGlobalRefreshing(false)
+      }
+    },
+    [
+      staleBuild,
+      loadAll,
+      refreshUsage,
+      refreshScopes,
+      refreshSessions,
+      refreshFleet,
+      refreshEvals,
+      selectedItem?.id,
+    ],
+  )
+
+  const focusRex = useCallback(
+    (target: string) => {
+      void focusSession(target)
+        .then(({ data, status }) => showToast(String(data.message || (status < 400 ? 'Opened in Rex.' : 'Could not open Rex.'))))
+        .catch(() => showToast('Rex is unavailable. Try again.'))
+    },
+    [showToast],
+  )
+
+  const review = useCallback(
+    (target: string) => {
+      const lead = model.leadRow(target)
+      setReviewTarget({ target, label: targetLabel(target), state: model.byName.get(target)?.state || 'unknown', bead: lead?.current?.id ?? '' })
+    },
+    [model],
+  )
+
+  const answer = useCallback(
+    async (
+      id: string,
+      body: string,
+      opts?: { expectedUpdatedAt?: string; force?: boolean },
+    ): Promise<boolean> => {
+      const cleanBody = body.trim()
+      if (!cleanBody) return false
+      const wasOnAskRoute = route.name === 'needs' && route.id === id
+      setSubmitting(true)
+      setFeedback(null)
+      // Optimistically remove from Needs you immediately for snappy feedback; rollback on error.
+      const remaining = needs.filter((i) => i.id !== id)
+      setPendingAnswered((prev) => ({ ...prev, [id]: { body: cleanBody, at: new Date().toISOString() } }))
+      if (wasOnAskRoute) {
+        if (remaining.length > 0) navigate({ name: 'needs', id: remaining[0].id })
+        else navigate({ name: 'needs' })
+      }
+      showToast('Saving decision…')
+      try {
+        const { status, data } = await submitAnswer(id, cleanBody, 'a', '', opts)
+        if (status === 409) {
+          if (data.stale_revision) {
+            setPendingAnswered((prev) => {
+              const next = { ...prev }
+              delete next[id]
+              return next
+            })
+            if (wasOnAskRoute) {
+              navigate({ name: 'needs', id })
+            }
+            const msg = String(data.message || 'This ask changed since you opened it.')
+            setFeedback({
+              kind: 'conflict',
+              conflictKind: 'stale_revision',
+              currentUpdatedAt: typeof data.current_updated_at === 'string' ? data.current_updated_at : undefined,
+              text: msg,
+            })
+            showToast(msg)
+            return false
+          }
+          setFeedback({
+            kind: 'conflict',
+            conflictKind: 'already_answered',
+            text: String(data.message || 'Already answered (first answer wins).'),
+          })
+          showToast(String(data.message || 'Already answered.'))
+          return false
+        } else if (status >= 400 || data.ok === false) {
+          setPendingAnswered((prev) => {
+            const next = { ...prev }
+            delete next[id]
+            return next
+          })
+          const msg = String(data.detail || data.message || `Write failed (${status})`)
+          setFeedback({ kind: 'error', text: msg })
+          showToast(msg)
+          return false
+        } else {
+          const delivery = (data.delivery as { message?: string } | undefined)?.message
+          setFeedback({ kind: 'ok', text: String(data.message || `Answered ${id}.`), delivery })
+          showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
+          // SSE queue_changed already delivers the updated queue; refresh board quietly in background.
+          void getBoard().then((b) => {
+            setBoard(b)
+            setWork({ lanes: b.lanes || [], as_of: b.as_of })
+          }).catch(() => {})
+          void refreshScopes(true)
+          return true
+        }
+      } catch (err) {
+        setPendingAnswered((prev) => {
+          const next = { ...prev }
+          delete next[id]
+          return next
+        })
+        const msg = err instanceof Error ? err.message : String(err)
+        setFeedback({ kind: 'error', text: msg })
+        showToast(msg)
+        return false
+      } finally {
+        setSubmitting(false)
+      }
+    },
+    [needs, route, navigate, showToast, refreshScopes],
+  )
+
+  const handleResolveAlert = useCallback(
+    async (key: string): Promise<boolean> => {
+      const cleanKey = key.trim()
+      if (!cleanKey) return false
+      inFlightAlertResolvesRef.current.add(cleanKey)
+      setOptimisticResolvedAlerts((prev) => applyOptimisticResolve(prev, cleanKey))
+      try {
+        const res = await resolveAlert(cleanKey)
+        if (res.alerts) {
+          setQueue((prev) => (prev ? { ...prev, alerts: res.alerts } : prev))
+        }
+        showToast('Resolved blocker alert')
+        void refreshScopes(true)
+        return true
+      } catch (err) {
+        setOptimisticResolvedAlerts((prev) => rollbackOptimisticResolve(prev, cleanKey))
+        showToast(err instanceof Error ? err.message : 'Failed to resolve alert')
+        return false
+      } finally {
+        inFlightAlertResolvesRef.current.delete(cleanKey)
+      }
+    },
+    [showToast, refreshScopes],
+  )
+
+  const runBeadAction = useCallback(
+    async (issueId: string, params: BeadActionParams): Promise<boolean> => {
+      try {
+        const { status, data } = await submitBeadAction(issueId, params)
+        const ok = status < 400 && data.ok !== false
+        const msg = String(
+          data.message ||
+            data.detail ||
+            (ok
+              ? formatBeadActionToast(params.action, issueId, {
+                  priority: params.priority,
+                  lead: params.lead,
+                })
+              : `Action failed (${status})`),
+        )
+        showToast(msg)
+        if (ok) {
+          void loadAll()
+        }
+        return ok
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err))
+        return false
+      }
+    },
+    [showToast, loadAll],
+  )
+
+  const openSearch = useCallback(() => setPaletteOpen(true), [])
+  const openIntent = useCallback(() => setIntentOpen(true), [])
+
+  // Track last focused element per workspace area for Cmd+F6 / Shift+F6 cycling
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null
+      if (!target) return
+      if (target.matches('[data-composer]')) {
+        const kind = target.getAttribute('data-composer') || 'agy'
+        lastAreaFocusRef.current.set(`composer:${kind}`, target)
+        return
+      }
+      const areaEl = target.closest<HTMLElement>('[data-focus-area]')
+      const area = areaEl?.dataset.focusArea
+      if (area) lastAreaFocusRef.current.set(area, target)
+    }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [])
+
+  const cycleFocusArea = useCallback((dir: 1 | -1) => {
+    const candidates: Array<{ id: string; getEl: () => HTMLElement | null }> = []
+    const isVisible = (el: HTMLElement | null): el is HTMLElement =>
+      Boolean(el && !el.closest('[hidden]') && el.offsetParent !== null)
+    const firstFocusable = (root: HTMLElement) =>
+      root.querySelector<HTMLElement>('button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')
+
+    const sb = document.querySelector<HTMLElement>('[data-focus-area="sidebar"]')
+    if (isVisible(sb)) candidates.push({ id: 'sidebar', getEl: () => sb })
+    const left = document.querySelector<HTMLElement>('[data-focus-area="left"]')
+    if (isVisible(left)) candidates.push({ id: 'left', getEl: () => left })
+    const right = document.querySelector<HTMLElement>('[data-focus-area="right"]')
+    if (isVisible(right)) candidates.push({ id: 'right', getEl: () => right })
+    const visibleComposers = Array.from(document.querySelectorAll<HTMLElement>('[data-composer]')).filter(isVisible)
+    for (const c of visibleComposers) {
+      const kind = c.getAttribute('data-composer') || 'agy'
+      candidates.push({ id: `composer:${kind}`, getEl: () => c })
+    }
+    if (candidates.length === 0) return
+
+    const active = document.activeElement as HTMLElement | null
+    const curId = active?.matches('[data-composer]')
+      ? `composer:${active.getAttribute('data-composer') || 'agy'}`
+      : active?.closest<HTMLElement>('[data-focus-area]')?.dataset.focusArea || ''
+    const curIdx = candidates.findIndex((c) => c.id === curId)
+    const nextIdx = curIdx < 0 ? 0 : (curIdx + dir + candidates.length) % candidates.length
+    const pick = candidates[nextIdx]
+    const root = pick.getEl()
+    if (!root) return
+    if (pick.id.startsWith('composer:')) {
+      root.focus()
+      return
+    }
+    const remembered = lastAreaFocusRef.current.get(pick.id)
+    const target = remembered && root.contains(remembered) && isVisible(remembered) ? remembered : firstFocusable(root)
+    target?.focus()
+  }, [])
+
+  // ---- keyboard ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey
+      const key = e.key.toLowerCase()
+      if (mod && (key === 'k' || key === 'p') && !e.shiftKey) {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+        return
+      }
+      if (document.querySelector('dialog[open]')) return
+      if ((mod && e.key === 'F6') || (e.shiftKey && e.key === 'F6')) {
+        e.preventDefault()
+        cycleFocusArea(e.shiftKey ? -1 : 1)
+        return
+      }
+      if (mod && key === 'z' && !e.shiftKey && toast?.undo) {
+        const el = e.target as HTMLElement | null
+        const tag = el?.tagName?.toLowerCase()
+        if (tag !== 'input' && tag !== 'textarea' && !el?.isContentEditable) {
+          e.preventDefault()
+          const fn = toast.undo
+          setToast(null)
+          fn()
+          return
+        }
+      }
+      if (mod && key === 'b' && !e.shiftKey) {
+        e.preventDefault()
+        setCollapsed((v) => !v)
+        return
+      }
+      if (mod && key === 'i' && !e.shiftKey) {
+        e.preventDefault()
+        setFeedOpen((v) => !v)
+        return
+      }
+      if (mod && e.key === '\\') {
+        e.preventDefault()
+        panes.toggleSplit()
+        navigate({ name: 'session' })
+        return
+      }
+      if (mod && e.key === '.') {
+        e.preventDefault()
+        toggleAgy()
+        return
+      }
+      if (mod && e.shiftKey && key === 'm' && route.name === 'session') {
+        e.preventDefault()
+        panes.setMaximized(panes.maximized ? null : panes.activePane)
+        return
+      }
+      if (e.key === 'Escape' && panes.maximized) {
+        panes.setMaximized(null)
+        return
+      }
+      if (e.altKey && !mod && /^Digit[1-5]$/.test(e.code)) {
+        const pick = rail.primaryLeads[Number(e.code.slice(5)) - 1]
+        if (pick) {
+          e.preventDefault()
+          openSession(pick.defaultOpenTarget, 'left', pick.label)
+        }
+        return
+      }
+      const el = e.target as HTMLElement | null
+      const tag = el?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable || mod || e.altKey) return
+
+      const go = (r: Route) => {
+        e.preventDefault()
+        navigate(r)
+      }
+      if (gChordActiveRef.current) {
+        gChordActiveRef.current = false
+        if (gChordTimerRef.current) window.clearTimeout(gChordTimerRef.current)
+        if (key === 'h') {
+          go({ name: 'home' })
+          return
+        }
+        if (key === 's') {
+          go({ name: 'session' })
+          return
+        }
+        if (key === 'f') {
+          go({ name: 'fleet' })
+          return
+        }
+        if (key === 'i') {
+          go({ name: 'issues', filter: 'active' })
+          return
+        }
+      }
+      if (e.key === 'g') {
+        e.preventDefault()
+        gChordActiveRef.current = true
+        if (gChordTimerRef.current) window.clearTimeout(gChordTimerRef.current)
+        gChordTimerRef.current = window.setTimeout(() => {
+          gChordActiveRef.current = false
+        }, 900)
+        return
+      }
+      if (e.key === 'h' || e.key === 'b') go({ name: 'home' })
+      else if (e.key === 'n') go(selectedItem ? { name: 'needs', id: selectedItem.id } : { name: 'needs' })
+      else if (e.key === 'w') go({ name: 'issues', filter: 'active' })
+      else if (e.key === 't') go({ name: 'issues', filter: 'triage' })
+      else if (e.key === 'f') go({ name: 'fleet' })
+      else if (e.key === 'a') go({ name: 'issues', filter: 'all' })
+      else if (e.key === 's') go({ name: 'session' })
+      else if (e.key === 'd') {
+        e.preventDefault()
+        setFeedOpen((v) => !v)
+      } else if (e.key === '/') {
+        go({ name: 'issues', filter: 'all' })
+        setFullFocusTick((n) => n + 1)
+      } else if (e.key === 'i') {
+        e.preventDefault()
+        setIntentOpen(true)
+      } else if (e.key === 'r') {
+        e.preventDefault()
+        void sync()
+      } else if (e.key === '?') {
+        e.preventDefault()
+        setHelpOpen((v) => !v)
+      } else if (route.name !== 'needs' && ['1', '2', '3', '4', '5'].includes(e.key)) {
+        const pick = rail.primaryLeads[Number(e.key) - 1]
+        if (pick) {
+          e.preventDefault()
+          openSession(pick.defaultOpenTarget, 'left', pick.label)
+        }
+      } else if (route.name === 'needs' && selectedItem) {
+        const idx = askList.findIndex((i) => i.id === selectedItem.id)
+        if (e.key === 'j' || e.key === 'ArrowDown') go({ name: 'needs', id: askList[(idx + 1) % askList.length].id })
+        else if (e.key === 'k' || e.key === 'ArrowUp') go({ name: 'needs', id: askList[(idx - 1 + askList.length) % askList.length].id })
+        else if (e.key === 'c') {
+          e.preventDefault()
+          copyId(selectedItem.id)
+        } else if (['1', '2', '3', '4'].includes(e.key) && selectedItem.needs_you) {
+          e.preventDefault()
+          setSelectedOption(Number(e.key) - 1)
+        } else if ((e.key === 'p' || e.key === 'z') && selectedItem.needs_you) {
+          e.preventDefault()
+          setParkDefer({ kind: e.key === 'p' ? 'park' : 'defer', item: selectedItem })
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast])
+
+  // ---- palette ----
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    const items: PaletteItem[] = needs.map((i) => ({
+      id: `ask:${i.id}`,
+      group: 'Needs you',
+      label: i.ask_headline || i.ask || i.title,
+      sub: i.owner_label || i.id,
+      keywords: i.id,
+      icon: <span className="size-1.5 shrink-0 rounded-full bg-[var(--color-attn)]" />,
+      run: () => openAsk(i.id),
+    }))
+    const viewRoutes: Array<{ id: string; label: string; shortcut?: string; icon: React.ReactNode; route: Route }> = [
+      { id: 'view:home', label: 'Home', shortcut: 'G H', icon: <Home size={14} />, route: { name: 'home' } },
+      { id: 'view:session', label: 'Sessions', shortcut: 'G S', icon: <MessagesSquare size={14} />, route: { name: 'session' } },
+      { id: 'view:fleet', label: 'Fleet', shortcut: 'G F', icon: <Activity size={14} />, route: { name: 'fleet' } },
+      { id: 'view:issues', label: 'Issues', shortcut: 'G I', icon: <Layers size={14} />, route: { name: 'issues', filter: 'active' } },
+      { id: 'view:issues-focus', label: 'Issues · Focus', icon: <Sparkles size={14} />, route: { name: 'issues', filter: 'focus' } },
+      { id: 'view:issues-triage', label: 'Issues · Triage', shortcut: 't', icon: <Layers size={14} />, route: { name: 'issues', filter: 'triage' } },
+      { id: 'view:issues-all', label: 'Issues · All', shortcut: 'a', icon: <Layers size={14} />, route: { name: 'issues', filter: 'all' } },
+      { id: 'view:needs', label: 'Needs you', shortcut: 'n', icon: <Inbox size={14} />, route: { name: 'needs' } },
+    ]
+    for (const v of viewRoutes) {
+      items.push({ id: v.id, group: 'Go to', label: v.label, shortcut: v.shortcut, icon: v.icon, run: () => navigate(v.route) })
+    }
+    items.push({
+      id: 'view:fleet-usage',
+      group: 'Go to',
+      label: 'Fleet · Usage & Quotas',
+      keywords: 'quotas colab cloudflare sailbox logins ram',
+      icon: <Activity size={14} />,
+      run: () => navigate({ name: 'fleet', tab: 'usage' }),
+    })
+    items.push({
+      id: 'view:fleet-evals',
+      group: 'Go to',
+      label: 'Fleet · Model Evals',
+      keywords: 'evals models tps ttft quality canary worker lead',
+      icon: <Activity size={14} />,
+      run: () => navigate({ name: 'fleet', tab: 'evals' }),
+    })
+    // Attention-rank Sessions: unread agy -> working leads/agy -> idle leads -> workers
+    const sessionRows: Array<{ rank: number; item: PaletteItem }> = []
+    model.web.forEach((t, idx) => {
+      const vis = model.visual(t.target_name)
+      const peer = model.agyPeer(t.target_name)
+      const peerUnread = Boolean(peer && notifications.unreadAgy.has(peer.target_name))
+      const working = isLive(t.state) || Boolean(peer && isLive(peer.state))
+      sessionRows.push({
+        rank: peerUnread ? 0 : working ? 1 : 3,
+        item: {
+          id: `s:${t.target_name}`,
+          group: 'Sessions',
+          label: targetLabel(t.target_name),
+          sub: [t.session_title, peerUnread ? 'new agy reply' : isLive(t.state) ? t.state : ''].filter(Boolean).join(' · '),
+          shortcut: idx < 5 ? String(idx + 1) : undefined,
+          icon: (
+            <span className="oc-glyph" data-tone={vis.tone}>
+              {vis.glyph}
+            </span>
+          ),
+          splittable: true,
+          run: (side) => openSession(t.target_name, side),
+        },
+      })
+      for (const w of visibleWorkers(t)) {
+        sessionRows.push({
+          rank: w.active ? 2 : 5,
+          item: {
+            id: `s:${workerKey(w)}`,
+            group: 'Sessions',
+            label: model.workerLabel(w),
+            sub: `${targetLabel(t.target_name)} worker${w.active ? ' · running' : ''}`,
+            keywords: w.bead,
+            icon: <span className={`oc-dot ${w.active ? 'oc-dot--live' : 'oc-dot--muted'}`} />,
+            splittable: true,
+            run: (side) => openSession(workerKey(w), side, model.workerLabel(w), w.session_url),
+          },
+        })
+      }
+    })
+    for (const t of model.agy) {
+      const unread = notifications.unreadAgy.has(t.target_name)
+      const working = t.state === 'working'
+      sessionRows.push({
+        rank: unread ? 0 : working ? 1 : 4,
+        item: {
+          id: `s:${t.target_name}`,
+          group: 'Sessions',
+          label: targetLabel(t.target_name),
+          sub: unread ? 'new reply' : t.state,
+          keywords: 'antigravity neon terminal',
+          icon: <Terminal size={14} />,
+          splittable: true,
+          run: (side) => openSession(t.target_name, side),
+        },
+      })
+    }
+    sessionRows.sort((a, b) => a.rank - b.rank)
+    for (const r of sessionRows) items.push(r.item)
+    items.push(
+      { id: 'act:feed', group: 'Actions', label: 'Toggle Feedbar', sub: 'Decisions & recently done', shortcut: '⌘I', keywords: 'feed notifications inbox activity', icon: <Inbox size={14} />, run: () => setFeedOpen((v) => !v) },
+      { id: 'act:agy-task', group: 'Actions', label: 'New Neon sub-task', sub: 'Native Antigravity ACP', keywords: 'agy antigravity neon subtask', icon: <Sparkles size={14} />, run: () => setAgyTaskOpen(true) },
+      { id: 'act:intent', group: 'Actions', label: 'New intent', shortcut: 'i', icon: <SquarePen size={14} />, run: () => setIntentOpen(true) },
+      { id: 'act:sync', group: 'Actions', label: 'Sync now', shortcut: 'r', icon: <RefreshCw size={14} />, run: () => void sync() },
+      { id: 'act:pair', group: 'Actions', label: 'Start a workbench pair', icon: <Users size={14} />, run: () => setPairOpen(true) },
+      { id: 'act:help', group: 'Actions', label: 'Keyboard shortcuts', shortcut: '?', icon: <Plus size={14} className="rotate-45" />, run: () => setHelpOpen(true) },
+    )
+    if (restartable)
+      items.push({ id: 'act:restart-opencode', group: 'Actions', label: 'Restart OpenCode', sub: opencodeDown ? 'Not answering' : 'Stops running turns', keywords: 'reboot server', icon: <RotateCcw size={14} />, run: () => setRestartOpen(true) })
+    return items
+  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown])
+
+  // ---- render ----
+  const loading = !board && !loadError
+  const sidebarProps = {
+    route,
+    onNavigate: (r: Route) => {
+      setSessionReturnOrigin(null)
+      navigate(r)
+    },
+    needsCount: needs.length,
+    triageCount: (board?.triage || []).filter((t) => t.triage_kind === 'blocked' || t.triage_kind === 'stalled').length,
+    model,
+    rail,
+    panes,
+    available,
+    opencodeDown,
+    onRestartOpencode,
+    live,
+    asOf,
+    syncing,
+    version: board?.internals?.version,
+    unreadAgy: notifications.unreadAgy,
+    unreadTargets: notifications.unreadTargets,
+    unseenTurnRefs: notifications.unseenTurnRefs,
+    onMarkTurnSeen: markTurnSeen,
+    settledAgy,
+    snoozedAgy,
+    mutedLeads,
+    usage,
+    usageRefreshing,
+    onRefreshUsage: refreshUsage,
+    agyAccounts,
+    switchingAgyAccount,
+    agySwitchError,
+    onSwitchAgyAccount: handleSwitchAgyAccount,
+    onSettleAgy: settleAgy,
+    onUnsettleAgy: unsettleAgy,
+    onSnoozeAgy: snoozeAgy,
+    onToggleMuteLead: toggleMuteLead,
+    onOpenSession: openSession,
+    onSearch: openSearch,
+    onIntent: openIntent,
+    onSync: () => void sync(),
+    onHelp: () => setHelpOpen(true),
+    onEnroll: () => setEnroll((s) => ({ ...s, open: true })),
+    onDetail: setDetailId,
+    onNudge: setNudgeLead,
+    onReview: review,
+    onPeek: setPeek,
+    onNewAgyTask: () => {
+      setSheetOpen(false)
+      setHandoffDraft(null)
+      setAgyTaskOpen(true)
+    },
+    onDeleteAgySession: (target: string) => {
+      void deleteAgySession(target)
+        .then(() => {
+          showToast(`Removed ${targetLabel(target)}.`)
+          refreshSessions()
+        })
+        .catch((e) => showToast(e instanceof Error ? e.message : 'Could not remove session'))
+    },
+  }
+
+  const askDiscussRepoLabel = selectedItem
+    ? resolveRepoShortNameForItem({
+        repo: selectedItem.repo,
+        lead: selectedItem.lead || selectedItem.owner,
+        beadId: selectedItem.blocked_work?.[0]?.id || selectedItem.id,
+        products: scopes?.products,
+        leads: board?.leads,
+      })
+    : undefined
+
+  const reloadAsk = useCallback(async (issueId: string) => {
+    const [detRes, qRes] = await Promise.allSettled([getDetail(issueId), getQueue()])
+    let updatedAt = ''
+    let needsYou: boolean | undefined
+    if (detRes.status === 'fulfilled') {
+      setDetail(detRes.value)
+      updatedAt =
+        typeof detRes.value.issue?.updated_at === 'string'
+          ? detRes.value.issue.updated_at.trim()
+          : ''
+    }
+    if (qRes.status === 'fulfilled') {
+      setQueue(qRes.value)
+      const row = (qRes.value.items || []).find((i) => i.id === issueId)
+      if (row) {
+        if (!updatedAt && row.updated_at) updatedAt = row.updated_at.trim()
+        needsYou = Boolean(row.needs_you)
+      }
+    }
+    setFeedback(null)
+    return { updatedAt, needsYou }
+  }, [])
+
+  const reloadQueueItem = useCallback(async (issueId: string): Promise<QueueItem | null> => {
+    try {
+      const q = await getQueue()
+      setQueue(q)
+      return (q.items || []).find((i) => i.id === issueId) || null
+    } catch {
+      return null
+    }
+  }, [])
+
+  const askListIds = useMemo(() => askList.map((i) => i.id), [askList])
+
+  const detailLiveRevision = useMemo(
+    () =>
+      detailId
+        ? extractBoardIssueRevision(board, detailId) ||
+          extractQueueItemRevision(queue?.items, detailId)
+        : null,
+    [detailId, board, queue?.items],
+  )
+
+  const askView = (
+    <AskView
+      item={selectedItem}
+      detail={detail}
+      askListIds={askListIds}
+      authMode={queue?.auth_mode || 'webauthn'}
+      optionalLinkTemplate={queue?.optional_link_template}
+      discussRepoLabel={askDiscussRepoLabel}
+      onDiscussAgy={discussDecisionAgy}
+      submitting={submitting}
+      feedback={feedback}
+      onSubmitAnswer={answer}
+      onOpenPark={(item) => setParkDefer({ kind: 'park', item })}
+      onOpenDefer={(item) => setParkDefer({ kind: 'defer', item })}
+      onDismissAsk={setDismissItem}
+      onOpenDetail={setDetailId}
+      onSelectAsk={(id) => openAsk(id)}
+      onReloadAsk={reloadAsk}
+      onBackToBoard={() => navigate(isNarrow ? { name: 'needs' } : { name: 'home' })}
+      onCopyId={copyId}
+      onSendAgain={sendAgain}
+      selectedOptionIndex={selectedOption}
+      onSelectOption={setSelectedOption}
+      refreshing={globalRefreshing}
+      onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+    />
+  )
+
+  let view: React.ReactNode = null
+  if (route.name === 'home')
+    view = (
+      <HomeView
+        scopes={scopes}
+        scopesLoading={scopesLoading}
+        scopesRefreshingRepos={scopesRefreshingRepos}
+        scopesRefreshErrors={scopesRefreshErrors}
+        scopesJustRefreshed={scopesJustRefreshed}
+        scopesRefreshingAll={scopesRefreshingAll}
+        activeTrackParam={route.track}
+        needs={needs}
+        alerts={alerts}
+        waiting={waiting}
+        board={board}
+        model={model}
+        loading={loading}
+        recentFeed={recentFeed}
+        unreadFeed={hasUnreadFeed}
+        onToggleFeed={() => setFeedOpen((v) => !v)}
+        onResolveAlert={handleResolveAlert}
+        onApproveRecommendation={answer}
+        onDiscussDecisionAgy={discussDecisionAgy}
+        onDiscussBlockerAgy={discussBlockerAgy}
+        onDiscussWithTarget={({ role, repo, chips, initialPrompt }) =>
+          openDiscussion({ role, repo, chips, initialPrompt })
+        }
+        onAddToDiscussion={({ repo, chips }) => openDiscussion({ role: 'agy', repo, chips, addOnly: true })}
+        onRefreshProductScope={(repo) => void handleRefreshProductScope(repo)}
+        onRefreshAllBriefs={() => void handleRefreshAllBriefs()}
+        reconnecting={queueBrieflyReconnecting}
+        onNavigate={navigate}
+        onOpenAsk={openAsk}
+        onOpenSession={(t, label, url) => openSession(t, 'left', label, url)}
+        onDetail={setDetailId}
+        onNudge={setNudgeLead}
+        onReview={review}
+        refreshing={globalRefreshing}
+        onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+        onToast={showToast}
+        webPush={webPush}
+      />
+    )
+  else if (route.name === 'needs')
+    view = (
+      <NeedsView
+        needs={needs}
+        waiting={waiting}
+        products={scopes?.products}
+        leads={board?.leads}
+        selectedId={selectedItem?.id ?? null}
+        showList={!isNarrow || !routeAskId}
+        showAsk={!isNarrow || Boolean(routeAskId)}
+        onSelect={(id) => openAsk(id)}
+        onDiscussAgy={discussDecisionAgy}
+        ask={askView}
+        refreshing={globalRefreshing}
+        onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+      />
+    )
+  else if (route.name === 'issues')
+    view = (
+      <IssuesView
+        filter={route.filter || 'active'}
+        onSelectFilter={(filter) => navigate({ name: 'issues', filter })}
+        board={board}
+        work={work}
+        intents={queue?.intents || []}
+        optionalLinkTemplate={queue?.optional_link_template}
+        autoFocusSearch={fullFocusTick > 0}
+        loading={loading}
+        alertsCount={alerts.length}
+        unreadFeed={hasUnreadFeed}
+        onToggleFeed={() => setFeedOpen((v) => !v)}
+        onOpenDetail={openDetail}
+        onBeadAction={runBeadAction}
+        refreshing={globalRefreshing}
+        onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+        webPush={webPush}
+      />
+    )
+  else if (route.name === 'fleet')
+    view = (
+      <FleetView
+        tab={route.tab || 'activity'}
+        onSelectTab={(tab) => navigate({ name: 'fleet', tab })}
+        data={fleet}
+        loading={fleetLoading}
+        refreshing={fleetRefreshing}
+        error={fleetError}
+        usage={usage}
+        usageLoading={usageLoading}
+        usageRefreshing={usageRefreshing}
+        usageError={usageError}
+        evals={evals}
+        evalsWindow={evalsWindow}
+        evalsLoading={evalsLoading}
+        evalsRefreshing={evalsRefreshing}
+        evalsError={evalsError}
+        onChangeEvalsWindow={handleChangeEvalsWindow}
+        onRefreshEvals={(force) => void refreshEvals(evalsWindowRef.current, Boolean(force))}
+        agyAccounts={agyAccounts}
+        switchingAgyAccount={switchingAgyAccount}
+        agySwitchError={agySwitchError}
+        onSwitchAgyAccount={handleSwitchAgyAccount}
+        alertsCount={alerts.length}
+        unreadFeed={hasUnreadFeed}
+        onToggleFeed={() => setFeedOpen((v) => !v)}
+        onRefresh={() => void refreshFleet(true)}
+        onRefreshUsage={() => void refreshUsage(true)}
+        globalRefreshing={globalRefreshing}
+        onGlobalRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+        onOpenDetail={setDetailId}
+        onOpenSession={(t) => openSession(t)}
+      />
+    )
+
+  const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
+
+  return (
+    <div className="oc-shell am-app flex h-full w-full min-h-0 min-w-0 overflow-hidden bg-background text-foreground" data-route={route.name}>
+      {!isPhone && <Sidebar variant="side" collapsed={collapsed} onToggleCollapsed={() => setCollapsed((v) => !v)} {...sidebarProps} />}
+
+      <main className="am-main relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        {phoneTopBar && (
+          <header className="am-phonebar flex min-h-[calc(40px+env(safe-area-inset-top,0px))] shrink-0 items-center gap-2 border-b border-border bg-card pt-[env(safe-area-inset-top,0px)] pr-1.5 pb-0.5 pl-2 md:hidden">
+            <button
+              type="button"
+              className="sb-brand__home mr-auto inline-flex cursor-pointer items-center gap-2 border-0 bg-transparent pl-1.5 text-foreground"
+              onClick={() => navigate({ name: 'home' })}
+            >
+              <Emblem className="size-[18px] shrink-0 text-[var(--color-accent-ink)]" />
+              <span className="text-sm font-bold tracking-tight text-foreground">Amaryl</span>
+            </button>
+            <span className="oc-dot" data-live={live} aria-label={live ? 'Live' : 'Reconnecting'} />
+            <button
+              type="button"
+              className="inline-flex size-9 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-foreground transition-colors hover:bg-accent"
+              aria-label="New intent"
+              onClick={openIntent}
+            >
+              <Plus size={18} />
+            </button>
+            <PushNotificationBell webPush={webPush} variant="phone" />
+            <RefreshButton variant="phone" refreshing={globalRefreshing} onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)} />
+          </header>
+        )}
+        {staleBuild && (
+          <div className="flex shrink-0 items-center gap-3 border-b border-[var(--risk-border)] bg-[var(--risk-bg)] px-4 py-2 text-[11px] text-foreground" role="status">
+            A newer Amaryl build is live. Reload to pick up the latest UI.
+            <button
+              type="button"
+              className="cursor-pointer rounded-sm border-0 bg-transparent px-1 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={() => window.location.reload()}
+            >
+              Reload now
+            </button>
+          </div>
+        )}
+        {loadError && (
+          <div className="flex shrink-0 items-center gap-3 border-b border-[var(--risk-border)] bg-[var(--risk-bg)] px-4 py-2 text-[11px] text-foreground" role="alert">
+            {loadError === UNREACHABLE ? "Amaryl isn't answering. Retrying every few seconds…" : `Could not load: ${loadError}`}
+            <button
+              type="button"
+              className="cursor-pointer rounded-sm border-0 bg-transparent px-1 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={() => void loadAll()}
+            >
+              Retry now
+            </button>
+          </div>
+        )}
+        {queueHealth === 'unavailable' || (queueHealth === 'stale' && !queueBrieflyReconnecting) ? (
+          <div className="flex shrink-0 items-center gap-3 border-b border-border bg-card px-4 py-2 text-[11px] text-muted-foreground" role="status">
+            {queueHealth === 'stale' ? `Asks last checked at ${asOf}. Reconnecting…` : 'Beads is unreachable. Showing the last snapshot.'}
+          </div>
+        ) : null}
+
+        <div className="am-view" hidden={route.name === 'session'}>
+          {view}
+        </div>
+        <div className="am-canvas" hidden={route.name !== 'session'}>
+          <ComposerContext.Provider value={composerBridge}>
+            <SessionCanvas
+              model={model}
+              panes={panes}
+              available={available}
+              opencodeDown={opencodeDown}
+              onRestartOpencode={onRestartOpencode}
+              visible={route.name === 'session'}
+              isPhone={isPhone}
+              onHome={() => navigate({ name: 'home' })}
+              returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
+              onReturnBack={returnFromSession}
+              onOpenSessions={() => setSheetOpen(true)}
+              needsCount={needs.length}
+              alertsCount={alerts.length}
+              unreadFeed={hasUnreadFeed}
+              unreadTargets={notifications.unreadTargets}
+              onToggleFeed={() => setFeedOpen((v) => !v)}
+              onNeeds={() => navigate({ name: 'needs' })}
+              notificationsEnabled={notifications.browserEnabled}
+              chimeEnabled={notifications.chimeEnabled}
+              webPush={webPush}
+              onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
+              onToggleChime={notifications.toggleChime}
+              refreshing={globalRefreshing}
+              onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+              registerRefresher={registerPaneRefresher}
+              onHandoff={(draft) => {
+                setHandoffDraft(draft)
+                setAgyTaskOpen(true)
+              }}
+            />
+          </ComposerContext.Provider>
+        </div>
+
+        {isPhone && route.name !== 'session' && (
+          <TabBar
+            route={route}
+            needsCount={needs.length}
+            triageCount={sidebarProps.triageCount}
+            unreadSessionsCount={notifications.unreadSessionsCount}
+            onNavigate={navigate}
+            onSessions={() => {
+              if (panes.panes.left.targetName) navigate({ name: 'session' })
+              else setSheetOpen(true)
+            }}
+          />
+        )}
+      </main>
+
+      {isPhone && sheetOpen && (
+        <div
+          className="am-sheet fixed inset-0 z-60 flex bg-sidebar pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] md:hidden"
+          role="dialog"
+          aria-label="Sessions"
+        >
+          <Sidebar variant="sheet" onClose={() => setSheetOpen(false)} {...sidebarProps} />
+        </div>
+      )}
+
+      <Palette
+        open={paletteOpen}
+        items={paletteItems}
+        issues={board?.all_issues || []}
+        currentTarget={route.name === 'session' ? panes.panes[panes.activePane].targetName : undefined}
+        onOpenIssue={setDetailId}
+        onClose={() => setPaletteOpen(false)}
+      />
+      <IntentDialog
+        open={intentOpen}
+        passkey={passkey}
+        onClose={() => setIntentOpen(false)}
+        onDone={(msg) => {
+          setIntentOpen(false)
+          showToast(msg)
+          void getQueue().then(setQueue)
+        }}
+      />
+      <RestartOpencodeDialog
+        open={restartOpen}
+        down={opencodeDown}
+        working={model.web.filter((t) => isLive(t.state)).map((t) => targetLabel(t.target_name))}
+        passkey={passkey}
+        onClose={() => setRestartOpen(false)}
+        onDone={(msg) => {
+          showToast(msg)
+          window.setTimeout(refreshSessions, 4000)
+        }}
+      />
+      <NudgeDialog lead={nudgeLead} onClose={() => setNudgeLead(null)} onDone={showToast} />
+      <ReviewDialog
+        target={reviewTarget}
+        passkey={passkey}
+        onClose={() => setReviewTarget(null)}
+        onDone={(msg) => {
+          showToast(msg)
+          void loadAll()
+        }}
+      />
+      <ParkDeferDialog
+        target={parkDefer}
+        liveItem={parkDefer ? (queue?.items || []).find((i) => i.id === parkDefer.item.id) || null : null}
+        onReloadItem={reloadQueueItem}
+        passkey={passkey}
+        onClose={() => setParkDefer(null)}
+        onDone={(msg, ok) => {
+          setFeedback({ kind: ok ? 'ok' : 'error', text: msg })
+          if (ok) {
+            showToast(msg)
+            void loadAll()
+          }
+        }}
+      />
+      <DismissDialog
+        item={dismissItem}
+        liveItem={dismissItem ? (queue?.items || []).find((i) => i.id === dismissItem.id) || null : null}
+        onReloadItem={reloadQueueItem}
+        passkey={passkey}
+        onClose={() => setDismissItem(null)}
+        onDone={(msg) => {
+          showToast(msg)
+          void loadAll()
+        }}
+      />
+      <EnrollDialog open={enroll.open} initialToken={enroll.token} onClose={() => setEnroll({ open: false, token: '' })} onEnrolled={() => void getQueue().then(setQueue)} />
+      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} internals={board?.internals} demo={!!queue?.demo} authMode={queue?.auth_mode || 'webauthn'} />
+      <PanePeek target={peek} onClose={() => setPeek(null)} onRex={focusRex} />
+      <NewAgyTaskDialog
+        open={agyTaskOpen}
+        initial={handoffDraft}
+        onClose={() => {
+          setAgyTaskOpen(false)
+          setHandoffDraft(null)
+        }}
+        onCreated={(snap) => {
+          setAgyTaskOpen(false)
+          setHandoffDraft(null)
+          refreshSessions()
+          const acpUrl = `${AGY_ACP_PREFIX}${encodeURIComponent(snap.target_name)}`
+          openSession(snap.target_name, 'left', snap.label, acpUrl)
+          showToast(`Started ${snap.label}.`)
+        }}
+      />
+      <FeedDrawer
+        open={feedOpen}
+        pinned={feedPinned}
+        passkey={passkey}
+        needs={needs}
+        alerts={alerts}
+        waiting={waiting}
+        holds={board?.review_holds ?? []}
+        recent={recentFeed}
+        quotaAlerts={quotaAlerts}
+        products={scopes?.products}
+        leads={board?.leads}
+        notificationsEnabled={notifications.browserEnabled}
+        chimeEnabled={notifications.chimeEnabled}
+        webPush={webPush}
+        onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
+        onToggleChime={notifications.toggleChime}
+        onClose={() => setFeedOpen(false)}
+        onTogglePin={() => setFeedPinned((v) => !v)}
+        onSubmitAnswer={answer}
+        onResolveAlert={handleResolveAlert}
+        onDiscussDecisionAgy={discussDecisionAgy}
+        onDiscussAlertAgy={discussBlockerAgy}
+        onDismissFeedItems={dismissFeedItems}
+        onOpenAsk={openAsk}
+        onOpenSession={(t) => openSession(t)}
+        onOpenDetail={setDetailId}
+      />
+      {pairOpen && <PairLauncher onClose={() => setPairOpen(false)} onStarted={showToast} />}
+      <IssueDetailModal
+        issueId={detailId}
+        issueListIds={detailListIds}
+        isOpenAsk={!!(detailId && needs.some((i) => i.id === detailId))}
+        leads={board?.leads || []}
+        liveRevision={detailLiveRevision}
+        onClose={() => {
+          setDetailId(null)
+          setDetailListIds([])
+        }}
+        onOpenAsk={openAsk}
+        onOpenIssue={setDetailId}
+        onDraftInComposer={draftInComposer}
+        onActionComplete={() => {
+          void loadAll()
+          void refreshScopes(true)
+        }}
+        onCopyId={copyId}
+        onCopyReviewPrompt={copyReviewPrompt}
+      />
+
+      {toast && (
+        <div
+          className="am-toast fixed bottom-4 left-4 z-70 inline-flex max-w-[min(440px,calc(100vw-32px))] items-center gap-2.5 rounded-lg border border-input bg-[var(--color-reply)] px-3 py-2 text-xs text-foreground shadow-[var(--shadow-popover)] max-md:bottom-[calc(68px+env(safe-area-inset-bottom,0px))]"
+          role="status"
+        >
+          <span>{toast.text}</span>
+          {toast.action && (
+            <button
+              type="button"
+              className="cursor-pointer rounded-sm border border-[var(--color-accent-border)] bg-[var(--accent-ink-bg)] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-foreground"
+              onClick={() => {
+                const fn = toast.action?.onClick
+                setToast(null)
+                fn?.()
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
+          {toast.undo && (
+            <button
+              type="button"
+              className="cursor-pointer rounded-sm border border-[var(--color-accent-border)] bg-[var(--accent-ink-bg)] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-foreground"
+              onClick={() => {
+                const fn = toast.undo
+                setToast(null)
+                fn?.()
+              }}
+            >
+              Undo ⌘Z
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

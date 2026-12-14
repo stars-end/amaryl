@@ -1,0 +1,320 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./tokens.css";
+
+:root {
+  color-scheme: dark;
+  --surface-app: var(--color-bg-1);
+  --surface-rail: var(--color-bg-2);
+  --surface-canvas: var(--color-bg-1);
+  --surface-card: var(--color-bg-3);
+  --surface-card-header: var(--color-bg-3);
+  --surface-elevated: var(--color-bg-4);
+  --surface-hover: var(--color-bg-5);
+
+  /* Crisp Stripe hairline borders & inner specular highlight */
+  --hairline: var(--color-line-1);
+  --hairline-strong: var(--color-line-2);
+  --specular: inset 0 1px 0 var(--color-line-1);
+
+  /* Neutral accent: selection and focus use ink, never a brand hue */
+  --accent: var(--color-bg-5);
+  --accent-hover: var(--color-bg-5);
+  --accent-soft: color-mix(in srgb, var(--color-bg-5) 14%, transparent);
+  --accent-ring: var(--color-line-3);
+
+  /* Text hierarchy (high contrast >= 4.5:1) */
+  --text-primary: var(--color-ink-1);
+  --text-secondary: var(--color-ink-2);
+  --text-muted: var(--color-ink-3);
+
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: var(--color-line-2);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  accent-color: var(--color-accent);
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 35%, transparent);
+  color: var(--foreground);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--color-bg-0);
+  color: var(--color-ink-2);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-chip {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stripe-grade tactile surface & button primitives */
+.stripe-panel {
+  background: var(--color-bg-3);
+  border: 1px solid var(--color-line-card);
+  border-radius: var(--radius-lg);
+}
+
+.stripe-panel-amber {
+  background: var(--color-bg-3);
+  border: 1px solid var(--attn-border);
+  border-radius: var(--radius-lg);
+}
+
+.stripe-btn-primary {
+  background: var(--color-accent);
+  color: var(--color-ink-1);
+  border: 1px solid var(--color-accent-border);
+  transition: background-color var(--duration-fast) var(--ease-out), transform 60ms var(--ease-out);
+}
+
+.stripe-btn-primary:hover:not(:disabled) {
+  background: var(--color-accent-deep);
+}
+
+.stripe-btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.stripe-btn-secondary {
+  background: var(--color-bg-3);
+  color: var(--color-ink-3);
+  border: 1px solid var(--color-line-3);
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.stripe-btn-secondary:hover:not(:disabled) {
+  background: var(--color-chip);
+  color: var(--color-ink-1);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+/* Crisp Stripe focus rings (accessible keyboard navigation) */
+button:focus-visible,
+a:focus-visible,
+input:not([cmdk-input]):focus-visible,
+textarea:not([data-composer]):focus-visible,
+select:focus-visible,
+[role='radio']:focus-visible {
+  outline: 1px solid var(--color-accent-border);
+  outline-offset: 1px;
+}
+
+[cmdk-input]:focus,
+[cmdk-input]:focus-visible,
+[data-composer]:focus,
+[data-composer]:focus-visible {
+  outline: none;
+}
+
+.stripe-search-box:focus-within {
+  border-color: rgb(152 57 232 / 0.65) !important;
+}
+
+.stripe-search-box input:focus-visible {
+  outline: none;
+}
+
+/* iOS standalone PWA safe-area helpers */
+.safe-mobile-header {
+  padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
+  padding-bottom: 0.5rem;
+  padding-left: calc(0.875rem + env(safe-area-inset-left, 0px));
+  padding-right: calc(0.875rem + env(safe-area-inset-right, 0px));
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+#root {
+  position: fixed;
+  inset: 0;
+}
+
+@media (max-width: 767px) {
+  main[data-mode='workspace'].safe-bottom {
+    padding-bottom: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Native modal <dialog> scroll containment (modern-web-guidance: dialog) */
+dialog.amaryl-modal {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--color-line-2);
+  border-radius: var(--radius-lg);
+  background: var(--color-sidebar);
+  color: var(--color-ink-2);
+  width: min(540px, calc(100dvw - 32px));
+  max-height: calc(100dvh - 48px);
+}
+
+dialog.amaryl-modal.amaryl-modal-lg {
+  width: min(780px, calc(100dvw - 32px));
+}
+
+dialog.amaryl-modal.amaryl-drawer {
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: 100dvh;
+  width: min(640px, 100dvw);
+  border-radius: 0;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 1px solid var(--color-line-2);
+}
+
+dialog.amaryl-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.amaryl-modal::backdrop {
+  background: rgb(9 8 11 / 0.72);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Native mobile swipe navigation drawer (modern-web-guidance: navigation-drawer) */
+dialog.Drawer {
+  --drawer-width: min(304px, 84dvw, calc(100dvw - 24px));
+  --drawer-backdrop: 0;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  overflow: visible;
+}
+
+dialog.Drawer:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.Drawer::backdrop {
+  background: var(--color-bg-0);
+  opacity: calc(var(--drawer-backdrop) * 0.72);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.Drawer-scroller {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--drawer-width) 100%;
+  overflow-x: scroll;
+  overscroll-behavior: none;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .Drawer-scroller {
+    scroll-behavior: smooth;
+  }
+}
+
+.Drawer-scroller::after {
+  content: "";
+  scroll-snap-align: end;
+  scroll-initial-target: nearest;
+}
+
+.Drawer-sheet {
+  display: flex;
+  flex-direction: column;
+  height: 100svh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  background: var(--surface-rail);
+  color: var(--text-primary);
+  border-right: 1px solid var(--hairline);
+  overflow-y: auto;
+  scroll-snap-align: start;
+  scrollbar-width: none;
+}
+
+@supports (animation-timeline: scroll()) {
+  @property --drawer-backdrop {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+  }
+
+  dialog.Drawer {
+    timeline-scope: --drawer-fade;
+    animation: fade-drawer-backdrop linear both;
+    animation-timeline: --drawer-fade;
+  }
+
+  .Drawer-scroller {
+    scroll-timeline: --drawer-fade x;
+  }
+
+  @keyframes fade-drawer-backdrop {
+    0% {
+      --drawer-backdrop: 1;
+    }
+    100% {
+      --drawer-backdrop: 0;
+    }
+  }
+}
+
+/* Resize handle hairline */
+[data-panel-resize-handle-id] {
+  width: 1px;
+  background: var(--color-line-pane);
+  transition: background-color 140ms ease;
+}
+
+[data-panel-resize-handle-id]:hover,
+[data-panel-resize-handle-id][data-resize-handle-active] {
+  background: var(--color-line-3);
+}

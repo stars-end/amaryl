@@ -1,0 +1,18 @@
+[Unit]
+Description=Amaryl Antigravity ACP Daemon (persistent session & schedule owner)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/amaryl/venv/bin/amaryl acp serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+UMask=0077
+# Optional overrides:
+# Environment=AMARYL_CONFIG=%h/.config/amaryl/config.toml
+# Environment=AMARYL_AGY_CONTROL_SOCKET=%h/.config/amaryl/agy-acp.sock
+
+[Install]
+WantedBy=default.target

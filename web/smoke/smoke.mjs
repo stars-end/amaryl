@@ -1,0 +1,2754 @@
+// Smoke test: open every screen of the demo app at desktop and phone width.
+// Fails on a page error, a console error, a blank screen, or any mounted iframe.
+// Usage: node smoke/smoke.mjs   (env: AMARYL_BIN, SMOKE_PORT, SHOTS_DIR)
+import { chromium } from 'playwright'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const PORT = Number(process.env.SMOKE_PORT || 8793)
+const BASE = `http://127.0.0.1:${PORT}`
+const STUB = 'http://127.0.0.1:4096'
+const SHOTS = process.env.SHOTS_DIR || ''
+const BIN = process.env.AMARYL_BIN || 'amaryl'
+
+const dir = mkdtempSync(path.join(tmpdir(), 'amaryl-smoke-'))
+const cfg = path.join(dir, 'demo.toml')
+writeFileSync(cfg, `[web]\nsession_web_url = "${STUB}"\n`)
+const server = spawn(BIN, ['web', '--config', cfg, '--demo', '--unsafe-demo-auth', '--host', '127.0.0.1', '--port', String(PORT)], {
+  stdio: ['ignore', 'inherit', 'inherit'],
+})
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+
+async function waitForServer() {
+  for (let i = 0; i < 100; i++) {
+    try {
+      if ((await fetch(BASE)).ok) return
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error('server did not start')
+}
+
+const hash = (h) => async (p) => {
+  await p.keyboard.press('Escape')
+  await p.evaluate((v) => { window.location.hash = v }, h)
+}
+const screens = [
+  ['home', hash('#/')],
+  ['needs', hash('#/needs')],
+  ['ask-comment', hash('#/needs/demo-111')],
+  ['ask-gate', hash('#/needs/demo-g1')],
+  ['palette', async (p) => {
+    await hash('#/')(p)
+    await p.keyboard.press('Control+k')
+  }],
+  ['intent', async (p) => {
+    await hash('#/')(p)
+    await p.keyboard.press('i')
+  }],
+  ['issues', hash('#/issues')],
+  ['issues-focus', hash('#/issues?filter=focus')],
+  ['work', hash('#/work')],
+  ['triage', hash('#/triage')],
+  ['fleet', hash('#/fleet')],
+  ['fleet-usage', hash('#/fleet?tab=usage')],
+  ['fleet-evals', hash('#/fleet?tab=evals')],
+  ['all', hash('#/all')],
+  ['sessions', hash('#/s')],
+  ['split', async (p) => {
+    await hash('#/s')(p)
+    await p.keyboard.press('Control+.')
+  }],
+]
+
+async function run(browser, width, height) {
+  const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  const loads = new Map()
+  await ctx.route(`${STUB}/**`, (route) => {
+    const url = route.request().url()
+    if (route.request().resourceType() === 'document') { loads.set(url, (loads.get(url) || 0) + 1); if (process.env.SMOKE_DEBUG) console.log('load', current, url) }
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa;font:13px sans-serif">OpenCode stub</body>' })
+  })
+  let current = 'load'
+  page.on('pageerror', (e) => fail(`${width}px ${current}: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`${width}px ${current}: console error ${m.text()}`)
+  })
+  await page.goto(BASE)
+  await page.waitForLoadState('networkidle')
+  for (const [name, go] of screens) {
+    current = name
+    try {
+      await go(page)
+      await page.waitForTimeout(400)
+      const text = (await page.locator('body').innerText()).trim()
+      const frames = await page.locator('iframe').count()
+      if (frames !== 0) fail(`${width}px ${name}: expected 0 iframes, found ${frames}`)
+      if (text.length < 40) fail(`${width}px ${name}: blank screen`)
+      if (width >= 1200 && !(await page.locator('.am-sidebar').isVisible())) fail(`${width}px ${name}: sidebar missing`)
+      if (!['palette', 'intent'].includes(name)) {
+        const visibleRefresh = page.locator('button[aria-label="Refresh"]:visible')
+        const refreshCount = await visibleRefresh.count()
+        if (refreshCount !== 1) {
+          fail(`${width}px ${name}: expected 1 visible top-right Refresh button, got ${refreshCount}`)
+        } else {
+          const box = await visibleRefresh.first().boundingBox()
+          if (!box || box.y < 0 || box.y > 90 || box.x + box.width < width * 0.65) {
+            fail(`${width}px ${name}: Refresh button not in top-right: ${JSON.stringify(box)}`)
+          }
+          const overlap = await visibleRefresh.first().evaluate((btn) => {
+            const r = btn.getBoundingClientRect()
+            const header = btn.closest('header') || btn.parentElement
+            if (!header) return null
+            for (const el of header.querySelectorAll('button, a, input')) {
+              if (el === btn) continue
+              const s = getComputedStyle(el)
+              if (s.display === 'none' || s.visibility === 'hidden') continue
+              const pr = el.getBoundingClientRect()
+              if (pr.width === 0 || pr.height === 0) continue
+              if (r.left < pr.right && r.right > pr.left && r.top < pr.bottom && r.bottom > pr.top) {
+                return el.getAttribute('aria-label') || el.textContent?.trim() || el.tagName
+              }
+            }
+            return null
+          })
+          if (overlap) fail(`${width}px ${name}: Refresh button overlaps ${overlap}`)
+        }
+      }
+    } catch (e) {
+      fail(`${width}px ${name}: ${e.message.split('\n')[0]}`)
+    }
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}-${width}.png`) })
+  }
+  // After Split showed agy, leaving Sessions must stop terminal polling.
+  await hash('#/')(page)
+  await page.waitForTimeout(500)
+  let polls = 0
+  const countPoll = (r) => { if (r.url().includes('/api/pane-screen/')) polls++ }
+  page.on('request', countPoll)
+  await page.waitForTimeout(3000)
+  page.off('request', countPoll)
+  if (polls > 0) fail(`${width}px: hidden agy pane polled ${polls}x`)
+  if (width >= 1200) await checkNativeOpenCodeKept(page, loads)
+  // An empty pane must not boot a bare OpenCode app.
+  if (loads.has(`${STUB}/`)) fail(`${width}px: OpenCode root loaded ${loads.get(`${STUB}/`)}x without a session`)
+  await ctx.close()
+}
+
+// Verify compact 3-tier sidebar rail, worker expand chip, and More toggle on desktop & phone.
+async function checkCompactSidebarRail(browser) {
+  // 1. Desktop compact rail (demo default) + persistence of More fold
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`compact-rail-desktop: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`compact-rail-desktop: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-lead-chair]').first().waitFor({ state: 'visible', timeout: 10000 })
+
+    // No duplicate ↳ agy child rows or expanded worker rows on boot
+    const initialChildCount = await page.locator('.sb-child').count()
+    if (initialChildCount !== 0) {
+      fail(`compact-rail-desktop: expected 0 expanded child rows by default, got ${initialChildCount}`)
+    }
+    const leadCount = await page.locator('[data-lead-chair]').count()
+    if (leadCount !== 2) {
+      fail(`compact-rail-desktop: expected 2 demo lead chairs, got ${leadCount}`)
+    }
+
+    // Inline agy pill present on session-a
+    const agyPill = page.locator('[data-lead-chair="session-a"] [data-testid="lead-agy-pill"]')
+    await agyPill.waitFor({ state: 'visible', timeout: 5000 })
+
+    // Worker expand chip collapsed by default, toggles inline workers
+    const workerChip = page.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]')
+    await workerChip.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await workerChip.getAttribute('aria-expanded')) !== 'false') {
+      fail('compact-rail-desktop: worker expand chip should start collapsed')
+    }
+    if ((await workerChip.innerText()).trim() !== '1') {
+      fail(`compact-rail-desktop: expected worker chip count "1", got ${(await workerChip.innerText()).trim()}`)
+    }
+    await workerChip.click()
+    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
+    if ((await workerChip.getAttribute('aria-expanded')) !== 'true') {
+      fail('compact-rail-desktop: worker expand chip should have aria-expanded=true after click')
+    }
+    await workerChip.click()
+    await page.locator('[data-testid="workers-list-session-a"]').waitFor({ state: 'detached', timeout: 5000 })
+
+    // More toggle starts collapsed with (1) and working green dot, expands to show session-b · agy, and persists
+    const moreToggle = page.locator('[data-testid="sidebar-more-toggle"]')
+    await moreToggle.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await moreToggle.getAttribute('aria-expanded')) !== 'false') {
+      fail('compact-rail-desktop: More toggle should start collapsed')
+    }
+    if ((await moreToggle.locator('.sb-dot--live').count()) !== 1) {
+      fail('compact-rail-desktop: More toggle should show live dot for hidden working session-b:agy')
+    }
+    await moreToggle.click()
+    await page.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'visible', timeout: 5000 })
+    const moreText = await page.locator('[data-testid="sidebar-more-list"]').innerText()
+    if (!moreText.includes('session-b')) {
+      fail(`compact-rail-desktop: expected session-b in More list, got ${moreText}`)
+    }
+
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('[data-testid="sidebar-more-toggle"]').click()
+    await page.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'detached', timeout: 5000 })
+    await ctx.close()
+  }
+
+  // 2. Desktop configured 3-chair + agy_only_leads routing check
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`compact-rail-3chair: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`compact-rail-3chair: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+    const sidebarCfg = {
+      primary_leads: ['cos', 'alpha-app', 'beta-app'],
+      agy_only_leads: ['cos'],
+      collapse_secondary_sections: true,
+    }
+    await ctx.route('**/api/health', async (route) => {
+      const res = await route.fetch()
+      const data = await res.json()
+      await route.fulfill({
+        status: res.status(),
+        contentType: 'application/json',
+        body: JSON.stringify({ ...data, sidebar: sidebarCfg }),
+      })
+    })
+    const customTargets = [
+      { target_name: 'gamma-platform:oc', window_label: 'gamma-platform', block_id: 'oc-g', app: 'opencode', state: 'working', delivery_mode: 'opencode-http', session_id: 'ses_g', session_url: `${STUB}/session/ses_g` },
+      { target_name: 'beta-app:oc', window_label: 'beta-app', block_id: 'oc-b', app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: 'ses_b', session_url: `${STUB}/session/ses_b` },
+      { target_name: 'alpha-app:oc', window_label: 'alpha-app', block_id: 'oc-a', app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: 'ses_a', session_url: `${STUB}/session/ses_a`, workers: [{ session_id: 'ses_aw1', bead: 'bd-11', title: 'worker bd-11', active: true, session_url: `${STUB}/session/ses_aw1` }] },
+      { target_name: 'alpha-app:agy', window_label: 'alpha-app', block_id: 'acp-a', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
+      { target_name: 'cos:oc', window_label: 'cos', block_id: 'oc-cos', app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: 'ses_cos', session_url: `${STUB}/session/ses_cos` },
+      { target_name: 'cos:agy', window_label: 'cos', block_id: 'acp-cos', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
+      { target_name: 'cos-cf', window_label: 'cos-cf', block_id: 'cf-cos', app: 'cf-harness', state: 'idle', delivery_mode: 'cf-harness', session_title: 'cos · CF' },
+    ]
+    const patch3Chair = async (route) => {
+      const res = await route.fetch()
+      const data = await res.json()
+      await route.fulfill({
+        status: res.status(),
+        contentType: 'application/json',
+        body: JSON.stringify({ ...data, sidebar: sidebarCfg, targets: customTargets }),
+      })
+    }
+    await ctx.route('**/api/sessions', patch3Chair)
+    await ctx.route('**/api/review-targets', patch3Chair)
+    await ctx.route('**/api/agy/sessions/**', (route) => {
+      const url = new URL(route.request().url())
+      const snap = buildLongAgySnapshot('cos:agy', 'sid-cos', 'cos · agy')
+      if (url.pathname.endsWith('/events')) {
+        return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n` })
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(snap) })
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-lead-chair="cos"]').waitFor({ state: 'visible', timeout: 10000 })
+
+    const topChairNames = await page.locator('.sb-section--leads > .sb-tree > .sb-node[data-lead-chair]').evaluateAll(
+      (els) => els.map((el) => el.getAttribute('data-lead-chair')),
+    )
+    if (JSON.stringify(topChairNames) !== JSON.stringify(['cos', 'alpha-app', 'beta-app'])) {
+      fail(`compact-rail-3chair: expected ordered 3 chairs [cos, alpha-app, beta-app], got ${JSON.stringify(topChairNames)}`)
+    }
+
+    // Clicking agy_only_leads 'cos' opens single-pane agy full-width (data-pane-count=1, no OpenCode+agy split)
+    await page.locator('[data-lead-chair="cos"] .am-row__open').click()
+    await page.waitForTimeout(200)
+    const paneCount = await page.locator('.oc-session').getAttribute('data-pane-count')
+    if (paneCount !== '1') {
+      fail(`compact-rail-3chair: expected single-pane agy (data-pane-count="1") for cos, got ${paneCount}`)
+    }
+    await page.locator('.oc-panel--left .agy-feed').waitFor({ state: 'visible', timeout: 5000 })
+
+    // Expanding More reveals gamma-platform, cos · OpenCode fallback, and cos · CF
+    await page.locator('[data-testid="sidebar-more-toggle"]').click()
+    const moreBody = await page.locator('[data-testid="sidebar-more-list"]').innerText()
+    if (!moreBody.includes('gamma-platform') || !moreBody.includes('cos · OpenCode') || !moreBody.includes('cos · CF')) {
+      fail(`compact-rail-3chair: unexpected More drawer contents: ${moreBody}`)
+    }
+    await ctx.close()
+  }
+
+  // 3. Phone sheet compact rail check (390x844)
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`compact-rail-phone: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`compact-rail-phone: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('.oc-phone-bar__title').click()
+    const sheet = page.locator('.am-sheet')
+    await sheet.waitFor({ state: 'visible', timeout: 5000 })
+    await sheet.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]').click()
+    await sheet.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
+    await sheet.locator('[data-testid="sidebar-more-toggle"]').click()
+    await sheet.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'visible', timeout: 5000 })
+    const moreText = await sheet.locator('[data-testid="sidebar-more-list"]').innerText()
+    if (!moreText.includes('session-b')) {
+      fail(`compact-rail-phone: expected session-b in phone sheet More list, got ${moreText}`)
+    }
+    await ctx.close()
+  }
+}
+
+// Switch between two OpenCode sessions and back natively: zero iframes mounted and 0 stub loads.
+async function checkNativeOpenCodeKept(page, loads) {
+  const rows = page.locator('[data-session-row]')
+  const count = await rows.count()
+  if (count < 2) {
+    fail(`sessions: expected at least 2 session rows, found ${count}`)
+    return
+  }
+  const before = new Map(loads)
+  for (const i of [0, 1, 0, 1]) {
+    await rows.nth(i).click()
+    await page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]').waitFor({
+      state: 'visible',
+      timeout: 5000,
+    })
+  }
+  const iframeCount = await page.locator('.oc-panel--left .deck-panel iframe').count()
+  if (iframeCount !== 0) {
+    fail(`sessions: expected 0 iframes in default native OpenCode mode, found ${iframeCount}`)
+  }
+  const sessionDocLoads = [...loads.entries()].filter(([u, n]) => u.includes('/session/') && n > (before.get(u) || 0))
+  if (sessionDocLoads.length > 0) {
+    fail(`sessions: unexpected OpenCode iframe loads in default native mode: ${JSON.stringify(sessionDocLoads)}`)
+  }
+}
+
+function buildLongAgySnapshot(targetName, sessionId, label) {
+  const messages = []
+  const now = '2026-12-08T18:00:00Z'
+  // 28 turns spanning TAIL_UNVIRTUALIZED_TURNS = 5 content-visibility boundary:
+  // earlier turns have long markdown/lists/tables (>96px intrinsic height), last 5 are shorter.
+  for (let i = 0; i < 28; i++) {
+    const isUser = i % 2 === 0
+    if (isUser) {
+      messages.push({
+        id: `${sessionId}-m-${i}`,
+        role: 'user',
+        text: i < 23
+          ? `Review turn ${i}: verify layout stability, list rendering, and scroll retention across tab switches for ${label}.`
+          : `Recent check ${i}`,
+        at: now,
+      })
+    } else if (i < 23) {
+      messages.push({
+        id: `${sessionId}-m-${i}`,
+        role: 'assistant',
+        text: [
+          `### Analysis step ${i} for ${label}`,
+          '',
+          `- Checked container flex sizing and \`content-visibility: auto\` preservation.`,
+          `- Verified \`useLayoutEffect\` pre-paint snap for active pane transitions.`,
+          `- Confirmed \`example.com\` synthetic fixture isolation with zero leaks.`,
+          '',
+          '| Metric | Before | After | Status |',
+          '| --- | --- | --- | --- |',
+          `| Turn ${i} offset | 0px | preserved | ok |`,
+          `| Distance to bottom | >400px | 0px | ok |`,
+          '',
+          'Additional diagnostic details: keeping `<MessageItem>` mounted inside hidden `.deck-panel` prevents Blink from discarding cached turn measurements while inactive.',
+        ].join('\n'),
+        at: now,
+      })
+    } else {
+      messages.push({
+        id: `${sessionId}-m-${i}`,
+        role: 'assistant',
+        text: `Recent reply ${i} for ${label}.`,
+        at: now,
+      })
+    }
+  }
+  return {
+    target_name: targetName,
+    label,
+    session_id: sessionId,
+    cwd: '/tmp',
+    title: `${label} long history`,
+    adhoc: false,
+    state: 'idle',
+    loaded: true,
+    loading: false,
+    messages,
+    config_options: [
+      {
+        id: 'model',
+        name: 'Model',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Neon' }],
+      },
+    ],
+    usage: { used: 18400, size: 1048576 },
+  }
+}
+
+// Regression test: switching target A -> target B -> target A in Both split mode preserves
+// bottom-pinned scroll and manual reading scrollTop across content-visibility: auto turns.
+async function checkAgyScrollSwitch(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => fail(`agy-scroll-switch: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`agy-scroll-switch: console error ${m.text()}`)
+  })
+
+  const snaps = new Map([
+    ['session-a:agy', buildLongAgySnapshot('session-a:agy', 'sid-a-long', 'session-a · agy')],
+    ['session-c:agy', buildLongAgySnapshot('session-c:agy', 'sid-c-long', 'session-c · agy')],
+  ])
+
+  await ctx.route(`${STUB}/**`, (route) => {
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa;font:13px sans-serif">OpenCode stub</body>',
+    })
+  })
+
+  const patchTargets = async (route) => {
+    const res = await route.fetch()
+    const data = await res.json()
+    const targets = Array.isArray(data.targets) ? [...data.targets] : []
+    if (!targets.some((t) => t.target_name === 'session-c:agy')) {
+      targets.push({
+        target_name: 'session-c:agy',
+        window_label: 'session-c',
+        block_id: 'demo-agy-c',
+        app: 'antigravity',
+        state: 'idle',
+        delivery_mode: 'agy-acp',
+      })
+    }
+    await route.fulfill({
+      status: res.status(),
+      contentType: 'application/json',
+      body: JSON.stringify({ ...data, targets }),
+    })
+  }
+  await ctx.route('**/api/sessions', patchTargets)
+  await ctx.route('**/api/review-targets', patchTargets)
+
+  await ctx.route('**/api/agy/sessions/**', (route) => {
+    const url = new URL(route.request().url())
+    const parts = url.pathname.split('/')
+    const idx = parts.indexOf('sessions')
+    const rawTarget = idx >= 0 ? decodeURIComponent(parts[idx + 1] || '') : ''
+    const snap = snaps.get(rawTarget)
+    if (!snap) return route.continue()
+    if (url.pathname.endsWith('/events')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        headers: { 'Cache-Control': 'no-cache' },
+        body: `retry: 60000\nevent: snapshot\ndata: ${JSON.stringify(snap)}\n\n`,
+      })
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(snap),
+    })
+  })
+
+  await page.goto(`${BASE}/#/s`)
+  await page.waitForLoadState('networkidle')
+  const rows = page.locator('[data-session-row]')
+  await rows.nth(1).waitFor({ state: 'visible', timeout: 10000 })
+
+  const ensureBothMode = async () => {
+    const bothBtn = page.getByRole('radio', { name: 'Both' })
+    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
+      await bothBtn.click()
+    }
+  }
+
+  const activeFeed = () => page.locator('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
+  const activeJumpLatest = () => page.locator('.oc-panel--right .deck-panel:not([hidden]) .agy-jump-latest')
+  const activeTitle = () => page.locator('.oc-panel--right .deck-panel:not([hidden]) .agy-bar__title')
+
+  const waitTargetTurns = async (labelPrefix) => {
+    await page.waitForFunction(
+      (prefix) => {
+        const panel = document.querySelector('.oc-panel--right .deck-panel:not([hidden])')
+        if (!panel) return false
+        const title = panel.querySelector('.agy-bar__title')?.textContent || ''
+        const turns = panel.querySelectorAll('.agy-turn').length
+        return title.includes(prefix) && turns >= 28
+      },
+      labelPrefix,
+      { timeout: 10000 },
+    )
+  }
+
+  const measureFeed = async () =>
+    activeFeed().evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      dist: Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight),
+    }))
+
+  // 1. Open target A in Both split mode and verify pinned at bottom
+  await rows.nth(0).click()
+  await ensureBothMode()
+  await waitTargetTurns('session-a')
+  await page.waitForTimeout(250)
+
+  const initialA = await measureFeed()
+  if (initialA.scrollHeight <= initialA.clientHeight + 200) {
+    fail(`agy-scroll-switch: expected overflowing feed, got sh=${initialA.scrollHeight} ch=${initialA.clientHeight}`)
+  }
+  if (initialA.dist >= 8) {
+    fail(`agy-scroll-switch: initial target A not at bottom (dist=${initialA.dist})`)
+  }
+  if ((await activeJumpLatest().count()) > 0) {
+    fail('agy-scroll-switch: unexpected ↓ Latest visible on initial target A')
+  }
+
+  // 2. Switch target A -> target B -> target A while pinned at bottom
+  await rows.nth(1).click()
+  await ensureBothMode()
+  await waitTargetTurns('session-c')
+  await page.waitForTimeout(250)
+
+  const atB = await measureFeed()
+  if (atB.dist >= 8) {
+    fail(`agy-scroll-switch: target B not at bottom (dist=${atB.dist})`)
+  }
+
+  await rows.nth(0).click()
+  await ensureBothMode()
+  await waitTargetTurns('session-a')
+  await page.waitForTimeout(350)
+
+  const returnedPinnedA = await measureFeed()
+  const returnedTitle = (await activeTitle().innerText()).trim()
+  if (!returnedTitle.includes('session-a')) {
+    fail(`agy-scroll-switch: expected session-a active, got ${returnedTitle}`)
+  }
+  if (returnedPinnedA.dist >= 8) {
+    fail(`agy-scroll-switch: target A drifted mid-history after A->B->A (dist=${returnedPinnedA.dist}, st=${returnedPinnedA.scrollTop}, sh=${returnedPinnedA.scrollHeight}, ch=${returnedPinnedA.clientHeight})`)
+  }
+  if ((await activeJumpLatest().count()) > 0 && (await activeJumpLatest().isVisible())) {
+    fail('agy-scroll-switch: ↓ Latest unexpectedly visible after pinned A->B->A switch')
+  }
+
+  // 3. Scroll up manually (scrollTop = 400, ↓ Latest visible), switch A -> B -> A,
+  //    verify scrollTop remains near 400 and ↓ Latest stays visible.
+  await activeFeed().hover()
+  await page.mouse.wheel(0, -300)
+  await page.waitForTimeout(150)
+  await activeFeed().evaluate((el) => {
+    el.scrollTop = 400
+  })
+  await activeJumpLatest().waitFor({ state: 'visible', timeout: 5000 })
+  await page.waitForTimeout(100)
+  const scrolledUpA = await measureFeed()
+  if (Math.abs(scrolledUpA.scrollTop - 400) > 15) {
+    fail(`agy-scroll-switch: expected manual scrollTop near 400, got ${scrolledUpA.scrollTop}`)
+  }
+
+  await rows.nth(1).click()
+  await ensureBothMode()
+  await waitTargetTurns('session-c')
+  await page.waitForTimeout(250)
+
+  await rows.nth(0).click()
+  await ensureBothMode()
+  await waitTargetTurns('session-a')
+  await page.waitForTimeout(350)
+
+  const returnedUnpinnedA = await measureFeed()
+  if (Math.abs(returnedUnpinnedA.scrollTop - 400) > 25) {
+    fail(`agy-scroll-switch: manual reading position lost after A->B->A (scrollTop=${returnedUnpinnedA.scrollTop}, expected ~400)`)
+  }
+  if (!(await activeJumpLatest().isVisible())) {
+    fail('agy-scroll-switch: ↓ Latest disappeared after unpinned A->B->A switch')
+  }
+
+  // 4. Clicking ↓ Latest snaps back to bottom and hides the pill; immediate wheel-up is not fought
+  await activeJumpLatest().click()
+  await page.waitForTimeout(150)
+  const snappedBack = await measureFeed()
+  if (snappedBack.dist >= 8) {
+    fail(`agy-scroll-switch: ↓ Latest click failed to snap to bottom (dist=${snappedBack.dist})`)
+  }
+  if ((await activeJumpLatest().count()) > 0 && (await activeJumpLatest().isVisible())) {
+    fail('agy-scroll-switch: ↓ Latest remained visible after clicking it')
+  }
+
+  await activeFeed().hover()
+  await page.mouse.wheel(0, -900)
+  await page.waitForTimeout(200)
+  const afterWheel = await measureFeed()
+  if (afterWheel.dist < 64) {
+    fail(`agy-scroll-switch: wheel scroll-up was fought by programmatic lock (dist=${afterWheel.dist})`)
+  }
+
+  await ctx.close()
+}
+
+async function checkSoftAlertsFlow(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => fail(`soft-alerts: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`soft-alerts: console error ${m.text()}`)
+  })
+
+  await page.goto(`${BASE}/#/`)
+  await page.waitForLoadState('networkidle')
+
+  // Routine ops alerts stay out of the founder Home banner; top bar shows calm Ops pill + quiet <15m strip
+  if ((await page.locator('[data-testid="home-alerts-strip"]').count()) !== 0) {
+    fail('soft-alerts: ops-only demo alerts should not render the founder escalation banner on Home')
+  }
+  const opsBtn = page.locator('[data-testid="pulse-ops-btn"]')
+  await opsBtn.waitFor({ state: 'visible', timeout: 8000 })
+  if (!(await opsBtn.innerText()).includes('2')) {
+    fail(`soft-alerts: expected Ops pill count 2, got ${await opsBtn.innerText()}`)
+  }
+  const opsStrip = page.locator('[data-testid="home-ops-strip"]')
+  await opsStrip.waitFor({ state: 'visible', timeout: 5000 })
+  if (!(await opsStrip.innerText()).includes('memory pressure')) {
+    fail(`soft-alerts: missing fresh ops alert in quiet Home ops strip: ${await opsStrip.innerText()}`)
+  }
+
+  const badge = page.locator('[data-testid="feed-alerts-badge"]').first()
+  await badge.waitFor({ state: 'visible', timeout: 5000 })
+  if ((await badge.innerText()).trim() !== '2') {
+    fail(`soft-alerts: expected amber badge count 2, got ${(await badge.innerText()).trim()}`)
+  }
+
+  // Open FeedDrawer via Ops pill and verify Blockers & Alerts section, Bead chip, and Resolve flow
+  await opsBtn.click()
+  const drawerSec = page.locator('[data-testid="feed-blockers-section"]')
+  await drawerSec.waitFor({ state: 'visible', timeout: 5000 })
+  const drawerText = await drawerSec.innerText()
+  if (!drawerText.includes('Worker stalled 18m') || !drawerText.includes('memory pressure')) {
+    fail(`soft-alerts: missing demo alerts in FeedDrawer: ${drawerText}`)
+  }
+
+  // Clicking the Bead chip opens IssueDetailModal for demo-105
+  await drawerSec.getByRole('button', { name: 'demo-105' }).click()
+  const modal = page.locator('dialog[open]')
+  await modal.waitFor({ state: 'visible', timeout: 5000 })
+  if (!(await modal.innerText()).includes('demo-105')) {
+    fail('soft-alerts: IssueDetailModal did not open for demo-105')
+  }
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(150)
+
+  // Reopen FeedDrawer if clicking the Bead chip closed it, then verify Resolve flow
+  if (!(await drawerSec.isVisible())) {
+    await page.locator('.oc-feed-btn').first().click()
+    await drawerSec.waitFor({ state: 'visible', timeout: 5000 })
+  }
+  const heliosCard = drawerSec.locator('[data-alert-key="pool:helios-builder-1"]')
+  await heliosCard.waitFor({ state: 'visible', timeout: 5000 })
+  await heliosCard.getByRole('button', { name: 'Resolve' }).click()
+
+  await heliosCard.waitFor({ state: 'detached', timeout: 5000 })
+  await page.waitForTimeout(250)
+  if ((await badge.innerText()).trim() !== '1') {
+    fail(`soft-alerts: expected amber badge count 1 after resolve, got ${(await badge.innerText()).trim()}`)
+  }
+
+  // Reload and confirm resolved alert remains cleared in demo state
+  await page.reload({ waitUntil: 'networkidle' })
+  await opsBtn.waitFor({ state: 'visible', timeout: 5000 })
+  if ((await opsBtn.innerText()).includes('2')) {
+    fail('soft-alerts: resolved demo alert reappeared in Ops pill after reload')
+  }
+  if ((await badge.innerText()).trim() !== '1') {
+    fail(`soft-alerts: expected amber badge count 1 after reload, got ${(await badge.innerText()).trim()}`)
+  }
+
+  await ctx.close()
+}
+
+// Verify zero-iframe native OpenCode tab caching:
+// - Opening 6 desktop OpenCode sessions mounts 0 iframes and keeps all native ConversationDeck panels hot
+// - Switching A -> B -> D -> A preserves exact native DOM node + unsent composer draft in 0ms
+// - No legacy "Iframe" / "Open" fallback toggles exist anywhere
+// - Visiting exited ProblemPane or transient pin_state='missing' preserves hot native pane A cleanly
+async function checkOpenCodeInstantTabSwitch(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => fail(`opencode-tab-switch: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`opencode-tab-switch: console error ${m.text()}`)
+  })
+
+  const loads = new Map()
+  await ctx.route(`${STUB}/**`, (route) => {
+    const url = route.request().url()
+    if (route.request().resourceType() === 'document') {
+      loads.set(url, (loads.get(url) || 0) + 1)
+    }
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><body style="background:#0b0c0e;color:#a0a3aa;font:13px sans-serif">OpenCode stub ${url}</body>`,
+    })
+  })
+
+  const extraLeads = [
+    { target_name: 'session-d:oc', window_label: 'session-d', block_id: 'demo-oc-d', session_id: 'ses_demo_d' },
+    { target_name: 'session-e:oc', window_label: 'session-e', block_id: 'demo-oc-e', session_id: 'ses_demo_e' },
+    { target_name: 'session-f:oc', window_label: 'session-f', block_id: 'demo-oc-f', session_id: 'ses_demo_f' },
+    { target_name: 'session-g:oc', window_label: 'session-g', block_id: 'demo-oc-g', session_id: 'ses_demo_g' },
+  ]
+  let transientProblem = false
+
+  const patchTargets = async (route) => {
+    const res = await route.fetch()
+    const data = await res.json()
+    const baseTargets = Array.isArray(data.targets) ? [...data.targets] : []
+    const targets = baseTargets.map((t) =>
+      transientProblem && t.target_name === 'session-a:oc'
+        ? { ...t, pin_state: 'missing' }
+        : t,
+    )
+    for (const extra of extraLeads) {
+      if (!targets.some((t) => t.target_name === extra.target_name)) {
+        targets.push({
+          target_name: extra.target_name,
+          window_label: extra.window_label,
+          block_id: extra.block_id,
+          app: 'opencode',
+          state: 'idle',
+          delivery_mode: 'opencode-http',
+          session_id: extra.session_id,
+          session_url: `${STUB}/session/${extra.session_id}`,
+        })
+      }
+    }
+    if (!targets.some((t) => t.target_name === 'session-z:agy')) {
+      targets.push({
+        target_name: 'session-z:agy',
+        window_label: 'session-z',
+        block_id: 'demo-z-exited',
+        app: 'antigravity',
+        state: 'exited',
+        delivery_mode: 'rex-send-idle',
+      })
+    }
+    await route.fulfill({
+      status: res.status(),
+      contentType: 'application/json',
+      body: JSON.stringify({ ...data, targets }),
+    })
+  }
+  await ctx.route('**/api/sessions', patchTargets)
+  await ctx.route('**/api/review-targets', patchTargets)
+
+  const activeNativePane = () =>
+    page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
+
+  const waitVisibleNative = async (sessionId) => {
+    await page.waitForFunction(
+      (sid) => {
+        const pane = document.querySelector('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
+        return Boolean(pane && pane.getAttribute('data-session-id') === sid)
+      },
+      sessionId,
+      { timeout: 10000 },
+    )
+  }
+
+  const stampNative = async (token) => {
+    await activeNativePane().evaluate((el, tok) => {
+      el.setAttribute('data-smoke-id', tok)
+      el.__amarylSmokeToken = tok
+    }, token)
+  }
+
+  const readStamp = async () =>
+    activeNativePane().evaluate((el) => ({
+      attr: el.getAttribute('data-smoke-id'),
+      prop: el.__amarylSmokeToken || null,
+      sid: el.getAttribute('data-session-id') || '',
+    }))
+
+  await page.goto(`${BASE}/#/s`)
+  await page.waitForLoadState('networkidle')
+  const rows = page.locator('[data-session-row]')
+  await rows.nth(5).waitFor({ state: 'visible', timeout: 10000 })
+
+  // 1. Open A -> renders native pane with 0 iframes and preserves composer draft
+  await rows.nth(0).click()
+  await waitVisibleNative('ses_demo_a')
+  await activeNativePane().locator('textarea[data-composer="opencode"]').fill('Draft stays safe on switch')
+  await stampNative('tab-a-initial')
+
+  const initialIframeCount = await page.locator('.oc-panel--left .deck-panel iframe').count()
+  if (initialIframeCount !== 0) {
+    fail(`opencode-tab-switch: expected 0 iframes in default native mode, got ${initialIframeCount}`)
+  }
+
+  // 2. Open B through G (all 6 stay hot simultaneously without hitting iframe cap!)
+  const expectedIds = ['ses_demo_a', 'ses_demo_b', 'ses_demo_d', 'ses_demo_e', 'ses_demo_f', 'ses_demo_g']
+  for (let i = 1; i < expectedIds.length; i++) {
+    await rows.nth(i).click()
+    await waitVisibleNative(expectedIds[i])
+    if (i === 1) await stampNative('tab-b')
+    if (i === 2) await stampNative('tab-c')
+  }
+
+  if ((await page.locator('.oc-panel--left .deck-panel iframe').count()) !== 0) {
+    fail('opencode-tab-switch: unexpected iframe mounted across 6 native OpenCode tabs')
+  }
+  const mountedNativeCount = await page.locator('.oc-panel--left .deck-panel [data-testid="opencode-native-pane"]').count()
+  if (mountedNativeCount !== 6) {
+    fail(`opencode-tab-switch: expected 6 mounted native OpenCode panes, got ${mountedNativeCount}`)
+  }
+
+  // 3. Switch A -> B -> D -> A: verify exact DOM node preservation & draft preservation
+  for (const [idx, sid, expectedStamp] of [
+    [0, 'ses_demo_a', 'tab-a-initial'],
+    [1, 'ses_demo_b', 'tab-b'],
+    [2, 'ses_demo_d', 'tab-c'],
+    [0, 'ses_demo_a', 'tab-a-initial'],
+  ]) {
+    await rows.nth(idx).click()
+    await waitVisibleNative(sid)
+    const stamp = await readStamp()
+    if (stamp.attr !== expectedStamp || stamp.prop !== expectedStamp) {
+      fail(`opencode-tab-switch: DOM node replaced on switch to ${sid}: got attr=${stamp.attr} prop=${stamp.prop}`)
+    }
+  }
+  const keptDraft = await activeNativePane().locator('textarea[data-composer="opencode"]').inputValue()
+  if (keptDraft !== 'Draft stays safe on switch') {
+    fail(`opencode-tab-switch: lost unsent draft on tab A switch back: ${keptDraft}`)
+  }
+
+  // 4. Visit exited target (ProblemPane) inside More fold and return to A: deck stays mounted & native pane A is preserved
+  const moreToggle = page.locator('[data-testid="sidebar-more-toggle"]')
+  if ((await moreToggle.getAttribute('aria-expanded')) !== 'true') {
+    await moreToggle.click()
+  }
+  const exitedRow = page.locator('[data-testid="sidebar-more-list"] .am-row', { hasText: 'session-z' })
+  await exitedRow.waitFor({ state: 'visible', timeout: 5000 })
+  await exitedRow.click()
+  await page.locator('.oc-panel--left .am-problem').waitFor({ state: 'visible', timeout: 5000 })
+  if (await page.locator('.oc-panel--left .oc-pane__deck').isVisible()) {
+    fail('opencode-tab-switch: expected .oc-pane__deck hidden while ProblemPane is shown')
+  }
+  await rows.nth(0).click()
+  await waitVisibleNative('ses_demo_a')
+  const afterExited = await readStamp()
+  if (afterExited.attr !== 'tab-a-initial' || afterExited.prop !== 'tab-a-initial') {
+    fail(`opencode-tab-switch: native pane A lost after ProblemPane: attr=${afterExited.attr} prop=${afterExited.prop}`)
+  }
+
+  // 5. Transient problem on active lead A -> recovery: deck stays mounted & pane A preserved
+  transientProblem = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.locator('.oc-panel--left .am-problem').waitFor({ state: 'visible', timeout: 5000 })
+  transientProblem = false
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.locator('.oc-panel--left .am-problem').waitFor({ state: 'detached', timeout: 5000 })
+  await waitVisibleNative('ses_demo_a')
+  const afterTransient = await readStamp()
+  if (afterTransient.attr !== 'tab-a-initial' || afterTransient.prop !== 'tab-a-initial') {
+    fail(`opencode-tab-switch: native pane A lost after transient recovery: attr=${afterTransient.attr}`)
+  }
+
+  // 6. Verify legacy Iframe fallback toggles and Open links are retired with 0 iframes anywhere
+  if ((await page.locator('iframe').count()) !== 0) {
+    fail('opencode-tab-switch: expected 0 iframes anywhere in retired-proxy build')
+  }
+  if ((await page.locator('[data-testid="oc-toggle-iframe"], [data-testid="oc-toggle-native"]').count()) !== 0) {
+    fail('opencode-tab-switch: legacy iframe fallback toggle still present')
+  }
+  if ((await activeNativePane().locator('a[title="Open in OpenCode"]').count()) !== 0) {
+    fail('opencode-tab-switch: legacy Open in OpenCode fallback link still present')
+  }
+
+  await ctx.close()
+}
+
+// Verify OpenCode Native Pane interactions: grouped tools + diff, prompt + SSE reply,
+// permission approval banner on worker ses_demo_w1, turn abort on ses_demo_b, and phone layout.
+async function checkOpenCodeNativePane(browser) {
+  // 1. Desktop (1440px): native tools/diff, prompt -> SSE response, worker permission reply, abort
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`opencode-native-desktop: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`opencode-native-desktop: console error ${m.text()}`)
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-session-row]').first().click()
+
+    const pane = page.locator('.oc-panel--left [data-testid="opencode-native-pane"]')
+    await pane.waitFor({ state: 'visible', timeout: 8000 })
+    if ((await page.locator('iframe').count()) !== 0) {
+      fail('opencode-native-desktop: expected 0 iframes mounted on desktop OpenCode session')
+    }
+    const initialText = await pane.innerText()
+    if (!initialText.includes('Verified the retry loop') || !initialText.includes('$0.08')) {
+      fail(`opencode-native-desktop: missing demo OpenCode turn or cost in native pane: ${initialText.slice(0, 300)}`)
+    }
+
+    // Send prompt natively via composer -> SSE streams reply
+    const ocComposer = pane.locator('textarea[data-composer="opencode"]')
+    await ocComposer.fill('Check native SSE stream')
+    await ocComposer.press('Enter')
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('.oc-panel--left [data-testid="opencode-native-pane"]')
+        return Boolean(el && el.textContent && el.textContent.includes('Native OpenCode reply to Check native SSE stream'))
+      },
+      null,
+      { timeout: 8000 },
+    )
+
+    // Expand workers under session-a and approve pending permission on ses_demo_w1
+    const workerChip = page.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]')
+    await workerChip.click()
+    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().click()
+
+    const workerPane = page.locator('.oc-panel--left [data-testid="opencode-native-pane"][data-session-id="ses_demo_w1"]')
+    await workerPane.waitFor({ state: 'visible', timeout: 8000 })
+    const permBanner = workerPane.locator('[data-testid="oc-permission-banner"]')
+    await permBanner.waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await permBanner.innerText()).includes('git status --short && pytest -q')) {
+      fail('opencode-native-desktop: permission banner missing command details')
+    }
+    await permBanner.locator('[data-testid="oc-perm-once"]').click()
+    await permBanner.waitFor({ state: 'detached', timeout: 5000 })
+
+    // Switch to working lead session-c (ses_demo_b) and interrupt with Stop button
+    const leadC = page.locator('[data-lead-chair="session-c"] [data-session-row]').first()
+    await leadC.waitFor({ state: 'visible', timeout: 5000 })
+    await leadC.click()
+
+    const workingPane = page.locator('.oc-panel--left [data-testid="opencode-native-pane"][data-session-id="ses_demo_b"]')
+    await workingPane.waitFor({ state: 'visible', timeout: 8000 })
+    const stopBtn = workingPane.locator('.agy-stop')
+    await stopBtn.waitFor({ state: 'visible', timeout: 5000 })
+    await stopBtn.click()
+    await stopBtn.waitFor({ state: 'detached', timeout: 5000 })
+
+    await ctx.close()
+  }
+
+  // 2. Phone (390x844): native OpenCode pane renders cleanly without horizontal overflow or iframes
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`opencode-native-mobile: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`opencode-native-mobile: console error ${m.text()}`)
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('.oc-phone-bar__title').click()
+    const sheet = page.locator('.am-sheet')
+    await sheet.waitFor({ state: 'visible', timeout: 5000 })
+    await sheet.locator('[data-lead-chair="session-a"] [data-session-row]').first().click()
+    const phonePane = page.locator('[data-testid="opencode-native-pane"]')
+    await phonePane.waitFor({ state: 'visible', timeout: 8000 })
+    if ((await page.locator('iframe').count()) !== 0) {
+      fail('opencode-native-mobile: expected 0 iframes on mobile OpenCode view')
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (overflow) fail('opencode-native-mobile: unexpected horizontal overflow at 390px')
+    await ctx.close()
+  }
+}
+
+// Verify 1-click Antigravity account switcher is hidden when unconfigured and switches cleanly when configured.
+async function checkAgyAccountSwitcher(browser) {
+  // 1. Default unconfigured demo mode renders zero account switcher clutter
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`agy-account-unconfigured: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`agy-account-unconfigured: console error ${m.text()}`)
+    })
+    await page.goto(`${BASE}/#/fleet?tab=usage`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-card="llm-logins"]').waitFor({ state: 'visible', timeout: 10000 })
+    if ((await page.locator('[data-testid="agy-account-switcher"]').count()) !== 0) {
+      fail('agy-account-unconfigured: switcher should be hidden when <= 1 account configured')
+    }
+    await page.locator('.sb-live--btn').click()
+    await page.locator('.sb-host-pop').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('.sb-host-pop [data-testid="agy-account-switcher"]').count()) !== 0) {
+      fail('agy-account-unconfigured: popover switcher should be hidden when <= 1 account configured')
+    }
+    await ctx.close()
+  }
+
+  // 2. Multi-account configured flow: switches via WebAuthn challenge + POST /api/agy/account & refreshes usage/accounts/sessions
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`agy-account-switch: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`agy-account-switch: console error ${m.text()}`)
+    })
+
+    let activeId = 'primary'
+    let switchCalls = 0
+    let agySessionsCalls = 0
+
+    const buildAccountsPayload = () => ({
+      ok: true,
+      active_account: activeId,
+      accounts: [
+        {
+          id: 'primary',
+          label: 'Primary',
+          app_data_dir: 'antigravity-cli',
+          active: activeId === 'primary',
+          available: true,
+          signed_in: true,
+          gemini_5h_pct: 69,
+          gemini_weekly_pct: 8,
+          claude_5h_pct: 100,
+          claude_weekly_pct: 100,
+          groups: [
+            {
+              id: 'gemini',
+              label: 'Gemini',
+              primary: true,
+              windows: [
+                { id: '5h', label: '5h', left_pct: 69, used_pct: 31, resets_at: '' },
+                { id: '7d', label: '7d', left_pct: 8, used_pct: 92, resets_at: '' },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'secondary',
+          label: 'Secondary',
+          app_data_dir: 'antigravity-secondary',
+          active: activeId === 'secondary',
+          available: true,
+          signed_in: true,
+          gemini_5h_pct: 94,
+          gemini_weekly_pct: 86,
+          claude_5h_pct: 100,
+          claude_weekly_pct: 92,
+          groups: [
+            {
+              id: 'gemini',
+              label: 'Gemini',
+              primary: true,
+              windows: [
+                { id: '5h', label: '5h', left_pct: 94, used_pct: 6, resets_at: '' },
+                { id: '7d', label: '7d', left_pct: 86, used_pct: 14, resets_at: '' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+
+    await ctx.route('**/api/usage**', async (route) => {
+      const res = await route.fetch()
+      const base = await res.json()
+      const acctData = buildAccountsPayload()
+      const activeRow = acctData.accounts.find((a) => a.active) || acctData.accounts[0]
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ...base,
+          agy: {
+            ...base.agy,
+            available: true,
+            active_account: activeId,
+            groups: activeRow.groups,
+            accounts: acctData.accounts,
+          },
+        }),
+      })
+    })
+    await ctx.route('**/api/agy/accounts**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(buildAccountsPayload()),
+      })
+    })
+    await ctx.route('**/api/agy/sessions', async (route) => {
+      if (route.request().method() === 'GET') agySessionsCalls += 1
+      await route.continue()
+    })
+    await ctx.route('**/api/agy/account', async (route) => {
+      switchCalls += 1
+      const body = route.request().postDataJSON() || {}
+      if (!body.challenge_id || body.account_id !== 'secondary') {
+        fail(`agy-account-switch: unexpected POST /api/agy/account payload: ${JSON.stringify(body)}`)
+      }
+      activeId = body.account_id || 'secondary'
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ...buildAccountsPayload(), switched: true }),
+      })
+    })
+
+    await page.goto(`${BASE}/#/fleet?tab=usage`)
+    await page.waitForLoadState('networkidle')
+    const cardSwitcher = page.locator('[data-card="llm-logins"] [data-testid="agy-account-switcher"]')
+    await cardSwitcher.waitFor({ state: 'visible', timeout: 10000 })
+
+    // Verify popover also renders the switcher
+    await page.locator('.sb-live--btn').click()
+    await page.locator('.sb-host-pop [data-testid="agy-account-switcher"]').waitFor({ state: 'visible', timeout: 5000 })
+
+    const switchBtn = cardSwitcher.locator('[data-account-id="secondary"] button')
+    await switchBtn.click()
+    await cardSwitcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
+
+    if (switchCalls !== 1) fail(`agy-account-switch: expected 1 POST /api/agy/account call, got ${switchCalls}`)
+    if (agySessionsCalls < 1) fail(`agy-account-switch: expected /api/agy/sessions refresh after switch`)
+    const cardText = await page.locator('[data-card="llm-logins"]').innerText()
+    if (!cardText.includes('86%')) {
+      fail(`agy-account-switch: expected updated 86% weekly quota after switch, got ${cardText}`)
+    }
+    await ctx.close()
+  }
+}
+
+// Verify default account-switch carry-over end-to-end against real demo server with [agy.accounts] configured:
+// switch primary -> secondary -> preview history + divider + pill -> first prompt injects cleanly -> second prompt does not -> switch back -> Clear button works.
+async function checkAgyAccountCarryover(browser) {
+  const coPort = PORT + 1
+  const coBase = `http://127.0.0.1:${coPort}`
+  const coDir = mkdtempSync(path.join(tmpdir(), 'amaryl-smoke-co-'))
+  const coCfg = path.join(coDir, 'demo-accounts.toml')
+  writeFileSync(
+    coCfg,
+    [
+      '[web]',
+      `session_web_url = "${STUB}"`,
+      '',
+      '[agy]',
+      'default_account = "primary"',
+      '',
+      '[agy.accounts.primary]',
+      'label = "Primary"',
+      'app_data_dir = "antigravity-cli"',
+      '',
+      '[agy.accounts.secondary]',
+      'label = "Secondary"',
+      'app_data_dir = "antigravity-secondary"',
+      '',
+    ].join('\n'),
+  )
+  const coServer = spawn(
+    BIN,
+    ['web', '--config', coCfg, '--demo', '--unsafe-demo-auth', '--host', '127.0.0.1', '--port', String(coPort)],
+    { stdio: ['ignore', 'inherit', 'inherit'] },
+  )
+
+  try {
+    for (let i = 0; i < 100; i++) {
+      try {
+        if ((await fetch(coBase)).ok) break
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150))
+    }
+
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`agy-carryover: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`agy-carryover: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+
+    // 1. Open session-a in Both mode so agy pane renders on Primary with 2 demo messages
+    await page.goto(`${coBase}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-session-row]').first().click()
+    const bothBtn = page.getByRole('radio', { name: 'Both' })
+    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
+      await bothBtn.click()
+    }
+    const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
+    await rightPanel.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 2. Switch primary -> secondary from the 1-click HostStatusPopover switcher
+    await page.locator('.sb-live--btn').click()
+    const popSwitcher = page.locator('.sb-host-pop [data-testid="agy-account-switcher"]')
+    await popSwitcher.waitFor({ state: 'visible', timeout: 5000 })
+    await popSwitcher.locator('[data-account-id="secondary"] button').click()
+    await popSwitcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.keyboard.press('Escape')
+
+    // 3. AgySessionPane immediately renders carried-over history, divider, status pill, and Clear button
+    const coHistory = rightPanel.locator('[data-testid="agy-carryover-history"]')
+    await coHistory.waitFor({ state: 'visible', timeout: 5000 })
+    const histText = await coHistory.innerText()
+    if (!histText.includes('Carried over from Primary') || !histText.includes('retry budget')) {
+      fail(`agy-carryover: expected carried-over history from Primary, got: ${histText}`)
+    }
+    const coDivider = await rightPanel.locator('[data-testid="agy-carryover-divider"]').innerText()
+    if (!coDivider.includes('Continuing on Secondary')) {
+      fail(`agy-carryover: expected divider "Continuing on Secondary", got: ${coDivider}`)
+    }
+    const coBanner = await rightPanel.locator('[data-testid="agy-carryover-banner"]').innerText()
+    if (!coBanner.includes('Context from Primary (2 turns) will auto-attach')) {
+      fail(`agy-carryover: expected carryover banner text, got: ${coBanner}`)
+    }
+
+    // 4. Send first prompt -> clean user bubble with carryover badge, pending banner disappears,
+    //    AND carried-over prior-account history + divider STAY visible above Turn 1!
+    const composer = rightPanel.locator('textarea.agy-composer__input')
+    await composer.fill('First turn on secondary')
+    await composer.press('Enter')
+    await rightPanel.locator('[data-testid="agy-user-carryover-badge"]').waitFor({ state: 'visible', timeout: 5000 })
+    const badgeText = await rightPanel.locator('[data-testid="agy-user-carryover-badge"]').innerText()
+    if (!badgeText.includes('Carried over 2 turns from Primary')) {
+      fail(`agy-carryover: unexpected user badge text: ${badgeText}`)
+    }
+    const firstUserText = await rightPanel.locator('.agy-user .agy-text').first().innerText()
+    if (firstUserText.trim() !== 'First turn on secondary') {
+      fail(`agy-carryover: expected clean user bubble text, got: ${firstUserText}`)
+    }
+    try {
+      await rightPanel.locator('[data-testid="agy-carryover-banner"]').waitFor({ state: 'detached', timeout: 5000 })
+    } catch {
+      fail('agy-carryover: carryover banner should disappear after first prompt')
+    }
+    if ((await rightPanel.locator('[data-testid="agy-carryover-history"]').count()) !== 1) {
+      fail('agy-carryover: carried-over prior history vanished after Turn 1!')
+    }
+    if ((await rightPanel.locator('[data-testid="agy-carryover-divider"]').count()) !== 1) {
+      fail('agy-carryover: carried-over divider vanished after Turn 1!')
+    }
+    // Wait for demo assistant reply to finish
+    await page.waitForFunction(
+      () => {
+        const panel = document.querySelector('.oc-panel--right .deck-panel:not([hidden])')
+        if (!panel) return false
+        return panel.querySelectorAll('.agy-msg').length >= 1 && !panel.querySelector('.agy-working')
+      },
+      null,
+      { timeout: 8000 },
+    )
+
+    // 5. Second prompt has NO carryover badge, and prior history STILL remains visible & collapsible above turns
+    await composer.fill('Second turn without carryover')
+    await composer.press('Enter')
+    await page.waitForFunction(
+      () => {
+        const panel = document.querySelector('.oc-panel--right .deck-panel:not([hidden])')
+        if (!panel) return false
+        return panel.querySelectorAll('.agy-user').length >= 2 && !panel.querySelector('.agy-working')
+      },
+      null,
+      { timeout: 8000 },
+    )
+    const badgeCount = await rightPanel.locator('[data-testid="agy-user-carryover-badge"]').count()
+    if (badgeCount !== 1) {
+      fail(`agy-carryover: expected carryover badge only on first turn, got count=${badgeCount}`)
+    }
+    if ((await rightPanel.locator('[data-testid="agy-carryover-history"]').count()) !== 1) {
+      fail('agy-carryover: carried-over prior history should remain visible after Turn 2')
+    }
+    await rightPanel.locator('[data-testid="agy-carryover-toggle"]').click()
+    await rightPanel.locator('.agy-carryover__list').waitFor({ state: 'detached', timeout: 3000 })
+    await rightPanel.locator('[data-testid="agy-carryover-toggle"]').click()
+    await rightPanel.locator('.agy-carryover__list').waitFor({ state: 'visible', timeout: 3000 })
+
+    // 6. Switch secondary -> primary, then click Clear button -> clears carryover preview & shows blank slate
+    await page.locator('.sb-live--btn').click()
+    await popSwitcher.waitFor({ state: 'visible', timeout: 5000 })
+    await popSwitcher.locator('[data-account-id="primary"] button').click()
+    await popSwitcher.locator('[data-account-id="primary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.keyboard.press('Escape')
+
+    await rightPanel.locator('[data-testid="agy-carryover-clear"]').waitFor({ state: 'visible', timeout: 5000 })
+    await rightPanel.locator('[data-testid="agy-carryover-clear"]').click()
+    await rightPanel.locator('[data-testid="agy-carryover-history"]').waitFor({ state: 'detached', timeout: 5000 })
+    await rightPanel.locator('.agy-empty').waitFor({ state: 'visible', timeout: 5000 })
+
+    await ctx.close()
+  } finally {
+    coServer.kill()
+  }
+}
+
+// Verify top-right Refresh button on desktop & mobile: in-place refresh, draft preservation,
+// active OpenCode per-URL reload, build-change reload (with SW update), and Shift+click reload.
+async function checkTopRightRefreshFlow(browser) {
+  // 1. Desktop: in-place refresh + Agy draft preservation + OpenCode active-pane reload + build-change & Shift+click reload
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`top-refresh-desktop: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`top-refresh-desktop: console error ${m.text()}`)
+    })
+
+    const iframeLoads = new Map()
+    await ctx.route(`${STUB}/**`, (route) => {
+      const url = route.request().url()
+      if (route.request().resourceType() === 'document') {
+        iframeLoads.set(url, (iframeLoads.get(url) || 0) + 1)
+      }
+      route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub ${url}</body>`,
+      })
+    })
+
+    let overrideBuild = ''
+    await ctx.route('**/api/health', async (route) => {
+      const res = await route.fetch()
+      const data = await res.json()
+      await route.fulfill({
+        status: res.status(),
+        contentType: 'application/json',
+        body: JSON.stringify(overrideBuild ? { ...data, build: overrideBuild } : data),
+      })
+    })
+
+    const counts = {
+      health: 0,
+      refresh: 0,
+      queue: 0,
+      board: 0,
+      alerts: 0,
+      usage: 0,
+      agyAccounts: 0,
+      agySessions: 0,
+      agyTargetGet: 0,
+      ocMsgsA: 0,
+      ocMsgsB: 0,
+    }
+    page.on('request', (req) => {
+      const p = new URL(req.url()).pathname
+      if (p === '/api/health') counts.health += 1
+      else if (p === '/api/refresh' && req.method() === 'POST') counts.refresh += 1
+      else if (p === '/api/queue') counts.queue += 1
+      else if (p === '/api/board') counts.board += 1
+      else if (p === '/api/alerts') counts.alerts += 1
+      else if (p === '/api/usage') counts.usage += 1
+      else if (p === '/api/agy/accounts') counts.agyAccounts += 1
+      else if (p === '/api/agy/sessions') counts.agySessions += 1
+      else if (p === '/api/agy/sessions/session-a%3Aagy' && req.method() === 'GET') counts.agyTargetGet += 1
+      else if (p === '/api/opencode/sessions/ses_demo_a/messages' && req.method() === 'GET') counts.ocMsgsA += 1
+      else if (p === '/api/opencode/sessions/ses_demo_b/messages' && req.method() === 'GET') counts.ocMsgsB += 1
+    })
+
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    await page.evaluate(() => {
+      window.__amarylStayAlive = 'still-here'
+    })
+    for (const k of Object.keys(counts)) counts[k] = 0
+
+    const refreshBtn = page.locator('button[aria-label="Refresh"]:visible')
+    await refreshBtn.waitFor({ state: 'visible', timeout: 5000 })
+    const titleAttr = await refreshBtn.getAttribute('title')
+    if (titleAttr !== 'Refresh (Shift+click for full reload)') {
+      fail(`top-refresh-desktop: unexpected title "${titleAttr}"`)
+    }
+    await refreshBtn.click()
+    await page.waitForFunction(
+      () => {
+        const btn = document.querySelector('button[aria-label="Refresh"]')
+        return Boolean(btn && !btn.hasAttribute('disabled'))
+      },
+      null,
+      { timeout: 8000 },
+    )
+    await page.waitForTimeout(200)
+
+    for (const key of ['health', 'refresh', 'queue', 'board', 'alerts', 'usage', 'agyAccounts', 'agySessions']) {
+      if (counts[key] < 1) {
+        fail(`top-refresh-desktop: expected ${key} refresh request >= 1, got ${counts[key]}`)
+      }
+    }
+    const stillAlive = await page.evaluate(() => window.__amarylStayAlive)
+    if (stillAlive !== 'still-here') {
+      fail('top-refresh-desktop: same-build refresh unexpectedly reloaded the page')
+    }
+
+    // Open Sessions in Both mode with cached second OpenCode tab + Agy draft preservation
+    await page.evaluate(() => {
+      window.location.hash = '#/s'
+    })
+    const rows = page.locator('[data-session-row]')
+    await rows.nth(1).waitFor({ state: 'visible', timeout: 8000 })
+    await rows.nth(1).click()
+    await page.waitForTimeout(150)
+    await rows.nth(0).click()
+    const bothBtn = page.getByRole('radio', { name: 'Both' })
+    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
+      await bothBtn.click()
+    }
+    const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
+    const composer = rightPanel.locator('textarea.agy-composer__input')
+    await composer.waitFor({ state: 'visible', timeout: 8000 })
+    await composer.fill('Unsent draft stays safe')
+
+    // Click Refresh while focused on Right Agy pane: refreshes Agy target messages, keeps draft, keeps zero iframes
+    counts.agyTargetGet = 0
+    const loadsBeforeAgyRefresh = new Map(iframeLoads)
+    await page.locator('button[aria-label="Refresh"]:visible').click()
+    await page.waitForTimeout(350)
+    if (counts.agyTargetGet < 1) {
+      fail(`top-refresh-desktop: expected active Agy target GET refresh >= 1, got ${counts.agyTargetGet}`)
+    }
+    if ((await composer.inputValue()) !== 'Unsent draft stays safe') {
+      fail('top-refresh-desktop: unsent Agy composer draft was lost on refresh')
+    }
+    for (const [u, beforeN] of loadsBeforeAgyRefresh) {
+      if ((iframeLoads.get(u) || 0) !== beforeN) {
+        fail(`top-refresh-desktop: OpenCode iframe ${u} reloaded while Agy pane was active`)
+      }
+    }
+
+    // Focus Left native OpenCode pane, preserve unsent draft on top-right Refresh,
+    // and verify active OpenCode API refreshes in-place with 0 iframes
+    const ocLeftPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
+    await ocLeftPane.waitFor({ state: 'visible', timeout: 5000 })
+    const ocComposer = ocLeftPane.locator('textarea[data-composer="opencode"]')
+    await ocComposer.fill('Unsent OC draft stays safe')
+    counts.ocMsgsA = 0
+    counts.ocMsgsB = 0
+    await page.locator('button[aria-label="Refresh"]:visible').click()
+    await page.waitForTimeout(350)
+    if (counts.ocMsgsA < 1) {
+      fail(`top-refresh-desktop: expected active OpenCode /messages refresh >= 1, got ${counts.ocMsgsA}`)
+    }
+    if (counts.ocMsgsB !== 0) {
+      fail(`top-refresh-desktop: cached inactive OpenCode ses_demo_b unexpectedly fetched ${counts.ocMsgsB}x`)
+    }
+    if ((await ocComposer.inputValue()) !== 'Unsent OC draft stays safe') {
+      fail('top-refresh-desktop: unsent OpenCode composer draft was lost on refresh')
+    }
+    if ((await composer.inputValue()) !== 'Unsent draft stays safe') {
+      fail('top-refresh-desktop: unsent Agy composer draft was lost during OpenCode pane refresh')
+    }
+    if ((await page.locator('iframe').count()) !== 0) {
+      fail('top-refresh-desktop: expected 0 iframes on Sessions refresh')
+    }
+
+    // New build detection -> calls serviceWorker.getRegistration().update() + window.location.reload()
+    await page.evaluate(async () => {
+      window.__amarylPreReloadMarker = 'alive'
+      sessionStorage.removeItem('__amarylSwGetRegCalled')
+      sessionStorage.removeItem('__amarylSwUpdateCalled')
+      if (navigator.serviceWorker) {
+        const origGetReg = navigator.serviceWorker.getRegistration.bind(navigator.serviceWorker)
+        navigator.serviceWorker.getRegistration = async () => {
+          sessionStorage.setItem('__amarylSwGetRegCalled', '1')
+          const reg = await origGetReg()
+          if (reg) {
+            const origUpdate = reg.update.bind(reg)
+            reg.update = () => {
+              sessionStorage.setItem('__amarylSwUpdateCalled', '1')
+              return origUpdate().catch(() => {})
+            }
+          }
+          return reg
+        }
+      }
+    })
+    overrideBuild = 'deadbeef99'
+    await Promise.all([
+      page.waitForEvent('load', { timeout: 10000 }),
+      page.locator('button[aria-label="Refresh"]:visible').click(),
+    ])
+    await page.waitForLoadState('networkidle')
+    const afterNewBuild = await page.evaluate(() => ({
+      marker: window.__amarylPreReloadMarker ?? null,
+      getReg: sessionStorage.getItem('__amarylSwGetRegCalled'),
+    }))
+    if (afterNewBuild.marker !== null) {
+      fail('top-refresh-desktop: new build did not trigger full page reload')
+    }
+    if (afterNewBuild.getReg !== '1') {
+      fail('top-refresh-desktop: new build reload did not query serviceWorker registration')
+    }
+
+    // Shift+click forces full reload even when health.build matches boot build
+    overrideBuild = ''
+    await page.evaluate(() => {
+      window.__amarylShiftReloadMarker = 'alive'
+    })
+    await Promise.all([
+      page.waitForEvent('load', { timeout: 10000 }),
+      page.locator('button[aria-label="Refresh"]:visible').click({ modifiers: ['Shift'] }),
+    ])
+    await page.waitForLoadState('networkidle')
+    const afterShift = await page.evaluate(() => window.__amarylShiftReloadMarker ?? null)
+    if (afterShift !== null) {
+      fail('top-refresh-desktop: Shift+click did not trigger full page reload')
+    }
+
+    await ctx.close()
+  }
+
+  // 2. Mobile (390x844): top-right Refresh visible & works in-place on Home and Sessions + build-change reload
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`top-refresh-mobile: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`top-refresh-mobile: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+
+    let mobileBuild = ''
+    await ctx.route('**/api/health', async (route) => {
+      const res = await route.fetch()
+      const data = await res.json()
+      await route.fulfill({
+        status: res.status(),
+        contentType: 'application/json',
+        body: JSON.stringify(mobileBuild ? { ...data, build: mobileBuild } : data),
+      })
+    })
+
+    let mobileQueueCalls = 0
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === '/api/queue') mobileQueueCalls += 1
+    })
+
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    mobileQueueCalls = 0
+    const homeRefresh = page.locator('button[aria-label="Refresh"]:visible')
+    if ((await homeRefresh.count()) !== 1) {
+      fail(`top-refresh-mobile: expected 1 visible Refresh button on Home, got ${await homeRefresh.count()}`)
+    }
+    await homeRefresh.click()
+    await page.waitForTimeout(300)
+    if (mobileQueueCalls < 1) {
+      fail('top-refresh-mobile: Home tap did not trigger /api/queue refresh')
+    }
+
+    // Sessions screen on phone: 1 visible Refresh button in .oc-phone-bar, reloads cleanly on build change
+    await page.evaluate(() => {
+      window.location.hash = '#/s'
+      window.__amarylMobileMarker = 'alive'
+    })
+    await page.waitForTimeout(300)
+    const sessionRefresh = page.locator('button[aria-label="Refresh"]:visible')
+    if ((await sessionRefresh.count()) !== 1) {
+      fail(`top-refresh-mobile: expected 1 visible Refresh button on Sessions, got ${await sessionRefresh.count()}`)
+    }
+    mobileBuild = 'mobilebuild77'
+    await Promise.all([
+      page.waitForEvent('load', { timeout: 10000 }),
+      sessionRefresh.click(),
+    ])
+    await page.waitForLoadState('networkidle')
+    const afterMobileReload = await page.evaluate(() => window.__amarylMobileMarker ?? null)
+    if (afterMobileReload !== null) {
+      fail('top-refresh-mobile: build change on phone Sessions did not trigger full reload')
+    }
+
+    await ctx.close()
+  }
+}
+
+async function checkWebPushUx(browser) {
+  // Valid 65-byte uncompressed P-256 public key (0x04 + 64 bytes of 0x11) in base64url.
+  const demoVapidKey = 'B' + 'EREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREQ'
+
+  // 1. Desktop (1440x900): Bell popover -> Enable -> Send test alert -> Disable + Sessions bell
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`web-push-desktop: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`web-push-desktop: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+
+    await page.addInitScript(() => {
+      let currentSub = null
+      let permission = 'default'
+      Object.defineProperty(window, 'Notification', {
+        configurable: true,
+        value: {
+          get permission() {
+            return permission
+          },
+          requestPermission: async () => {
+            permission = 'granted'
+            return 'granted'
+          },
+        },
+      })
+      const fakeReg = {
+        pushManager: {
+          getSubscription: async () => currentSub,
+          subscribe: async () => {
+            currentSub = {
+              endpoint: 'https://web.push.apple.com/QSmokePushSubscription1',
+              getKey: (name) => new Uint8Array(name === 'p256dh' ? 65 : 16).fill(7).buffer,
+              unsubscribe: async () => {
+                currentSub = null
+                return true
+              },
+            }
+            return currentSub
+          },
+        },
+      }
+      if (!('PushManager' in window)) {
+        Object.defineProperty(window, 'PushManager', { configurable: true, value: function PushManager() {} })
+      }
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: {
+          getRegistration: async () => fakeReg,
+          register: async () => fakeReg,
+          ready: Promise.resolve(fakeReg),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+      })
+    })
+
+    let subscribeCalls = 0
+    let testCalls = 0
+    let unsubscribeCalls = 0
+    await ctx.route('**/api/push/vapid-key', (route) => {
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ enabled: true, configured: true, public_key: demoVapidKey, mode: 'edge' }),
+      })
+    })
+    await ctx.route('**/api/push/subscribe', (route) => {
+      const method = route.request().method()
+      if (method === 'POST') {
+        subscribeCalls += 1
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, mode: 'edge' }) })
+        return
+      }
+      if (method === 'DELETE') {
+        unsubscribeCalls += 1
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, deleted: true }) })
+        return
+      }
+      route.continue()
+    })
+    await ctx.route('**/api/push/test', (route) => {
+      testCalls += 1
+      const body = route.request().postDataJSON()
+      if (!body?.challenge_id) {
+        fail('web-push-desktop: /api/push/test missing challenge_id')
+      }
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, enabled: true, configured: true, attempted: 1, delivered: 1, expired_count: 0 }),
+      })
+    })
+
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    const bell = page.locator('[data-testid="push-bell-btn"]:visible').first()
+    await bell.waitFor({ state: 'visible', timeout: 5000 })
+    await bell.click()
+    const popover = page.locator('[data-testid="push-popover"]')
+    await popover.waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await popover.innerText()).includes('Enable alerts')) {
+      fail(`web-push-desktop: expected "Enable alerts" before subscribing, got: ${await popover.innerText()}`)
+    }
+    await popover.getByRole('button', { name: 'Enable' }).click()
+    await popover.getByRole('button', { name: 'Send test alert' }).waitFor({ state: 'visible', timeout: 5000 })
+    if (subscribeCalls !== 1) {
+      fail(`web-push-desktop: expected 1 subscribe call, got ${subscribeCalls}`)
+    }
+    await popover.getByRole('button', { name: 'Send test alert' }).click()
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="push-popover"]')?.textContent?.includes('Test alert sent'),
+      null,
+      { timeout: 5000 },
+    )
+    if (testCalls !== 1) {
+      fail(`web-push-desktop: expected 1 /api/push/test call, got ${testCalls}`)
+    }
+    await popover.getByRole('button', { name: 'Disable' }).click()
+    await popover.getByRole('button', { name: 'Enable' }).waitFor({ state: 'visible', timeout: 5000 })
+    if (unsubscribeCalls !== 1) {
+      fail(`web-push-desktop: expected 1 unsubscribe call, got ${unsubscribeCalls}`)
+    }
+
+    await page.evaluate(() => { window.location.hash = '#/s' })
+    await page.locator('.oc-topbar__right [data-testid="push-bell-btn"]').waitFor({ state: 'visible', timeout: 5000 })
+    await ctx.close()
+  }
+
+  // 2. iPhone Safari tab (390x844, non-standalone, PushManager/Notification hidden): shows 1-line A2HS guidance
+  {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+    })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`web-push-ios-tab: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`web-push-ios-tab: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+    await page.addInitScript(() => {
+      try {
+        delete window.Notification
+      } catch {
+        Object.defineProperty(window, 'Notification', { configurable: true, value: undefined })
+      }
+      try {
+        delete window.PushManager
+      } catch {
+        Object.defineProperty(window, 'PushManager', { configurable: true, value: undefined })
+      }
+    })
+
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    const phoneBell = page.locator('.am-phonebar [data-testid="push-bell-btn"]:visible')
+    await phoneBell.waitFor({ state: 'visible', timeout: 5000 })
+    await phoneBell.click()
+    const popover = page.locator('[data-testid="push-popover"]')
+    await popover.waitFor({ state: 'visible', timeout: 5000 })
+    const txt = await popover.innerText()
+    if (!txt.includes('Add to Home Screen') || !txt.includes('tap Share → Add to Home Screen')) {
+      fail(`web-push-ios-tab: missing iPhone A2HS guidance, got: ${txt}`)
+    }
+    if ((await popover.getByRole('button', { name: 'Enable' }).count()) !== 0) {
+      fail('web-push-ios-tab: Enable button should not show in non-standalone Safari tab')
+    }
+    await page.keyboard.press('Escape')
+
+    await page.evaluate(() => { window.location.hash = '#/s' })
+    await page.locator('.oc-phone-bar [data-testid="push-bell-btn"]').waitFor({ state: 'visible', timeout: 5000 })
+    await ctx.close()
+  }
+}
+
+// Verify shared transcript typography scale (S/M/L), multi-colored h1-h4 headers,
+// synced toggle persistence, mobile 15.5px/16px composer sizing, and zero horizontal overflow
+// across BOTH OpenCodeSessionPane and AgySessionPane.
+async function checkTranscriptReadability(browser) {
+  const sampleMarkdown = [
+    '# H1 Architecture Verdict',
+    '',
+    'Lead summary with **Green `16/16` PR ready: `#3446`** and *italic `inline`* plus `web/src/tokens.css` and [docs](https://example.com).',
+    '',
+    '## H2 Key Findings',
+    '',
+    '> Blockquote callout with readable contrast on dark surface.',
+    '',
+    '### H3 Component Details',
+    '',
+    '- Bullet item referencing `OpenCodeSessionPane.tsx`',
+    '- Bullet item referencing `AgySessionPane.tsx`',
+    '',
+    '#### H4 Verification Matrix',
+    '',
+    '1. First ordered step',
+    '2. Second ordered step',
+    '',
+    '| Surface | DesktopSize | MobileSize | ContrastRatio | HeaderColor | OverflowPolicy |',
+    '| --- | --- | --- | --- | --- | --- |',
+    '| OpenCodeSessionPane | 15px | 15.5px | 16.4:1 | multi-colored-palette | horizontal-scroll-inside-table-wrap |',
+    '| AgySessionPane | 15px | 15.5px | 16.5:1 | multi-colored-palette | zero-page-horizontal-overflow |',
+    '',
+    '```ts',
+    'export const superLongIdentifierThatMustScrollInsideCodeBlockNotBlowOutMobileViewportWidth = "ok"',
+    '```',
+  ].join('\n')
+
+  const ocPayload = {
+    session_id: 'ses_demo_a',
+    server: 'local',
+    title: 'session-a · OpenCode',
+    cwd: '/tmp/amaryl-demo',
+    state: 'idle',
+    model: 'anthropic/claude-opus-4-6',
+    cost: 0.08,
+    tokens: { used: 12000, input: 10000, output: 1500, reasoning: 500, cache: { read: 0, write: 0 }, size: 200000 },
+    updated_at: '2026-12-09T20:00:00Z',
+    messages: [
+      { id: 'oc-u1', role: 'user', text: 'Inspect readability across `OpenCode` and `Agy` panes.', at: '2026-12-09T19:59:00Z' },
+      { id: 'oc-a1', role: 'assistant', text: sampleMarkdown, reasoning: 'Checked typography scale.', at: '2026-12-09T20:00:00Z' },
+    ],
+    permissions: [],
+    has_more: false,
+    cursor: null,
+  }
+
+  const agyPayload = {
+    target_name: 'session-a:agy',
+    label: 'session-a · agy',
+    session_id: 'sid-readability-a',
+    cwd: '/tmp/amaryl-demo',
+    title: 'Readability review',
+    adhoc: false,
+    state: 'idle',
+    loaded: true,
+    loading: false,
+    messages: [
+      { id: 'agy-u1', role: 'user', text: 'Verify multi-colored headers and font scale on Agy.', at: '2026-12-09T19:59:00Z' },
+      { id: 'agy-a1', role: 'assistant', text: sampleMarkdown, thoughts: 'Checked contrast ratios.', at: '2026-12-09T20:00:00Z' },
+    ],
+    config_options: [{ id: 'model', name: 'Model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Neon' }] }],
+    usage: { used: 14000, size: 1048576 },
+  }
+
+  const attachMocks = async (ctx) => {
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+    await ctx.route('**/api/opencode/sessions/**', (route) => {
+      const url = new URL(route.request().url())
+      const parts = url.pathname.split('/')
+      const idx = parts.indexOf('sessions')
+      const sid = idx >= 0 ? decodeURIComponent(parts[idx + 1] || '') : ''
+      if (!sid) return route.continue()
+      if (url.pathname.endsWith('/events')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'text/event-stream',
+          headers: { 'Cache-Control': 'no-cache' },
+          body: `retry: 60000\nevent: snapshot\ndata: ${JSON.stringify(ocPayload)}\n\n`,
+        })
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ocPayload) })
+    })
+    await ctx.route('**/api/agy/sessions/**', (route) => {
+      const url = new URL(route.request().url())
+      const parts = url.pathname.split('/')
+      const idx = parts.indexOf('sessions')
+      const rawTarget = idx >= 0 ? decodeURIComponent(parts[idx + 1] || '') : ''
+      if (!rawTarget) return route.continue()
+      if (url.pathname.endsWith('/events')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'text/event-stream',
+          headers: { 'Cache-Control': 'no-cache' },
+          body: `retry: 60000\nevent: snapshot\ndata: ${JSON.stringify(agyPayload)}\n\n`,
+        })
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(agyPayload) })
+    })
+  }
+
+  const inspectPaneMetrics = async (paneLocator) =>
+    paneLocator.evaluate((root) => {
+      const md = root.querySelector('.agy-md')
+      const p = root.querySelector('.agy-md p')
+      const h1 = root.querySelector('.agy-md h1')
+      const h2 = root.querySelector('.agy-md h2')
+      const h3 = root.querySelector('.agy-md h3')
+      const h4 = root.querySelector('.agy-md h4')
+      const composer = root.querySelector('textarea.agy-composer__input')
+      const tableWrap = root.querySelector('.agy-table-wrap')
+      const cs = (el) => (el ? getComputedStyle(el) : null)
+      return {
+        bodyPx: p ? parseFloat(cs(p).fontSize) : 0,
+        lineHeightPx: p ? parseFloat(cs(p).lineHeight) : 0,
+        bodyColor: p ? cs(p).color : '',
+        h1Px: h1 ? parseFloat(cs(h1).fontSize) : 0,
+        h2Px: h2 ? parseFloat(cs(h2).fontSize) : 0,
+        h3Px: h3 ? parseFloat(cs(h3).fontSize) : 0,
+        h4Px: h4 ? parseFloat(cs(h4).fontSize) : 0,
+        h1Color: h1 ? cs(h1).color : '',
+        h2Color: h2 ? cs(h2).color : '',
+        h3Color: h3 ? cs(h3).color : '',
+        h4Color: h4 ? cs(h4).color : '',
+        composerPx: composer ? parseFloat(cs(composer).fontSize) : 0,
+        mdPresent: Boolean(md),
+        strongCodeText: root.querySelector('.agy-md strong code')?.textContent || '',
+        emCodeText: root.querySelector('.agy-md em code')?.textContent || '',
+        tableOverflowContained: tableWrap ? tableWrap.getBoundingClientRect().width <= root.getBoundingClientRect().width + 1 : false,
+      }
+    })
+
+  const assertMetrics = (tag, m, expectedBodyPx, expectedComposerPx) => {
+    if (!m.mdPresent) {
+      fail(`${tag}: missing .agy-md markdown container`)
+      return
+    }
+    if (m.strongCodeText !== '16/16') {
+      fail(`${tag}: expected inline <code> inside <strong> to parse cleanly, got "${m.strongCodeText}"`)
+    }
+    if (m.emCodeText !== 'inline') {
+      fail(`${tag}: expected inline <code> inside <em> to parse cleanly, got "${m.emCodeText}"`)
+    }
+    if (Math.abs(m.bodyPx - expectedBodyPx) > 0.2) {
+      fail(`${tag}: expected bodyPx=${expectedBodyPx}, got ${m.bodyPx}`)
+    }
+    if (m.lineHeightPx < expectedBodyPx * 1.55) {
+      fail(`${tag}: expected comfortable line-height >= 1.55x (${expectedBodyPx * 1.55}), got ${m.lineHeightPx}`)
+    }
+    if (Math.abs(m.composerPx - expectedComposerPx) > 0.2) {
+      fail(`${tag}: expected composerPx=${expectedComposerPx}, got ${m.composerPx}`)
+    }
+    if (!(m.h1Px > m.h2Px && m.h2Px > m.h3Px && m.h3Px > m.h4Px && m.h4Px >= m.bodyPx - 0.1)) {
+      fail(`${tag}: expected strict h1 > h2 > h3 > h4 >= body hierarchy, got h1=${m.h1Px} h2=${m.h2Px} h3=${m.h3Px} h4=${m.h4Px} body=${m.bodyPx}`)
+    }
+    const colors = new Set([m.h1Color, m.h2Color, m.h3Color, m.h4Color, m.bodyColor])
+    if (colors.size !== 5) {
+      fail(`${tag}: expected 5 distinct colors for h1-h4 + body, got ${JSON.stringify([m.h1Color, m.h2Color, m.h3Color, m.h4Color, m.bodyColor])}`)
+    }
+    if (!m.tableOverflowContained) {
+      fail(`${tag}: wide markdown table escaped pane bounds`)
+    }
+  }
+
+  // 1. Desktop (1440x900) Both mode: verify OpenCode + Agy parity, S/M/L sync & persistence, and zero overflow
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`readability-desktop: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`readability-desktop: console error ${m.text()}`)
+    })
+    await attachMocks(ctx)
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-session-row]').first().click()
+    const bothBtn = page.getByRole('radio', { name: 'Both' })
+    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+
+    const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
+    const agyPane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
+    await ocPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
+    await agyPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
+
+    assertMetrics('readability-desktop-oc-m', await inspectPaneMetrics(ocPane), 15, 15)
+    assertMetrics('readability-desktop-agy-m', await inspectPaneMetrics(agyPane), 15, 15)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'readability-both-1440.png') })
+
+    const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (desktopOverflow) fail('readability-desktop: horizontal overflow detected at 1440px')
+
+    // Click L in OpenCode -> BOTH OpenCode and Agy update immediately to 17px and persist
+    await ocPane.locator('[data-testid="transcript-size-l"]').click()
+    if ((await agyPane.locator('[data-testid="transcript-size-l"]').getAttribute('aria-pressed')) !== 'true') {
+      fail('readability-desktop: Agy toggle did not sync to L when clicked in OpenCode')
+    }
+    const storedL = await page.evaluate(() => window.localStorage.getItem('amaryl:transcript-size'))
+    if (storedL !== 'l') fail(`readability-desktop: expected localStorage 'l', got ${storedL}`)
+    assertMetrics('readability-desktop-oc-l', await inspectPaneMetrics(ocPane), 17, 17)
+    assertMetrics('readability-desktop-agy-l', await inspectPaneMetrics(agyPane), 17, 17)
+
+    // Click S in Agy -> reloads as S -> reset to M
+    await agyPane.locator('[data-testid="transcript-size-s"]').click()
+    await page.reload({ waitUntil: 'networkidle' })
+    await ocPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
+    if ((await ocPane.locator('[data-testid="transcript-size-s"]').getAttribute('aria-pressed')) !== 'true') {
+      fail('readability-desktop: persisted S size did not survive reload')
+    }
+    assertMetrics('readability-desktop-oc-s', await inspectPaneMetrics(ocPane), 13.5, 13.5)
+
+    await ocPane.locator('[data-testid="transcript-size-m"]').click()
+    await ctx.close()
+  }
+
+  // 2. Mobile (390x844): verify 15.5px body, 16px composer, multi-colored h1-h4, and zero overflow
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`readability-mobile: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`readability-mobile: console error ${m.text()}`)
+    })
+    await attachMocks(ctx)
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
+    await ocPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
+    assertMetrics('readability-mobile-oc-m', await inspectPaneMetrics(ocPane), 15.5, 16)
+    const ocMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (ocMobileOverflow) fail('readability-mobile: OpenCode horizontal overflow at 390px')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'readability-oc-390.png') })
+
+    // Switch to Agy on phone (showLeadView('agy') mounts inside .oc-panel--left) and verify parity + zero overflow
+    const agySwitch = page.locator('.oc-phone-bar [role="radio"]', { hasText: 'agy' })
+    await agySwitch.click()
+    const agyPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
+    await agyPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
+    assertMetrics('readability-mobile-agy-m', await inspectPaneMetrics(agyPane), 15.5, 16)
+    const agyMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (agyMobileOverflow) fail('readability-mobile: Agy horizontal overflow at 390px')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'readability-agy-390.png') })
+
+    // Verify S/M/L sync on mobile between Agy and OpenCode (composer remains 16px on mobile to prevent iOS zoom)
+    await agyPane.locator('[data-testid="transcript-size-l"]').click()
+    assertMetrics('readability-mobile-agy-l', await inspectPaneMetrics(agyPane), 17, 16)
+    await page.locator('.oc-phone-bar [role="radio"]', { hasText: 'OpenCode' }).click()
+    await ocPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
+    if ((await ocPane.locator('[data-testid="transcript-size-l"]').getAttribute('aria-pressed')) !== 'true') {
+      fail('readability-mobile: OpenCode toggle did not sync to L after switching in Agy')
+    }
+    assertMetrics('readability-mobile-oc-l', await inspectPaneMetrics(ocPane), 17, 16)
+    await ocPane.locator('[data-testid="transcript-size-m"]').click()
+
+    await ctx.close()
+  }
+}
+
+// Verify live Unicode WebAuthn challenge digest parity in Chromium and verify
+// that failed sends pin .agy-error outside .agy-feed right above .agy-composer
+// with a working Dismiss button in both OpenCodeSessionPane and AgySessionPane.
+async function checkUnicodeChallengeAndPinnedErrorBanner(browser) {
+  // 1. Live Chromium -> FastAPI WebAuthn challenge roundtrip with Unicode payload
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`unicode-roundtrip: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`unicode-roundtrip: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>stub</body>' })
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-session-row]').first().click()
+    const ocPane = page.locator('.oc-panel--left [data-testid="opencode-native-pane"]')
+    await ocPane.waitFor({ state: 'visible', timeout: 8000 })
+
+    const unicodePrompt = 'fyi→ # Prime — ‘test’ 🚀'
+    const ocComposer = ocPane.locator('textarea[data-composer="opencode"]')
+    await ocComposer.fill(unicodePrompt)
+    await ocComposer.press('Enter')
+    await page.waitForFunction(
+      (expected) => {
+        const el = document.querySelector('.oc-panel--left [data-testid="opencode-native-pane"]')
+        return Boolean(el && el.textContent && el.textContent.includes(expected))
+      },
+      `Native OpenCode reply to ${unicodePrompt}`,
+      { timeout: 8000 },
+    )
+    if ((await ocPane.locator('[data-testid="session-error-banner"]').count()) !== 0) {
+      fail('unicode-roundtrip: unexpected error banner on valid Unicode prompt')
+    }
+    await ctx.close()
+  }
+
+  // 2. Pinned error banner outside .agy-feed right above AgyComposer in both panes
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`pinned-error-banner: page error ${e.message}`))
+    page.on('console', (m) => {
+      const txt = m.text()
+      if (m.type() === 'error' && !txt.includes('status of 400')) {
+        fail(`pinned-error-banner: console error ${txt}`)
+      }
+    })
+
+    const longOcMessages = Array.from({ length: 24 }, (_, idx) => ({
+      id: `err-oc-${idx}`,
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      text: `OpenCode message ${idx + 1}: ${'long scroll content '.repeat(8)}`,
+      at: '2026-12-09T20:00:00Z',
+    }))
+    const longAgyMessages = Array.from({ length: 24 }, (_, idx) => ({
+      id: `err-agy-${idx}`,
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      text: `Agy message ${idx + 1}: ${'long scroll content '.repeat(8)}`,
+      at: '2026-12-09T20:00:00Z',
+    }))
+    const ocSnap = {
+      session_id: 'ses_demo_a',
+      server: 'local',
+      title: 'session-a · OpenCode',
+      cwd: '/tmp/amaryl-demo',
+      state: 'idle',
+      model: 'anthropic/claude-opus-4-6',
+      updated_at: '2026-12-09T20:00:00Z',
+      messages: longOcMessages,
+      permissions: [],
+      has_more: false,
+      cursor: null,
+    }
+    const agySnap = {
+      target_name: 'session-a:agy',
+      label: 'session-a · agy',
+      session_id: 'sid-err-agy',
+      cwd: '/tmp/amaryl-demo',
+      title: 'Error banner smoke',
+      adhoc: false,
+      state: 'idle',
+      loaded: true,
+      loading: false,
+      messages: longAgyMessages,
+      config_options: [],
+      usage: { used: 1000, size: 100000 },
+    }
+
+    await ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>stub</body>' })
+    })
+    await ctx.route('**/api/opencode/sessions/**', (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (req.method() === 'POST' && url.pathname.endsWith('/prompt')) {
+        return route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Simulated OpenCode send error' }),
+        })
+      }
+      if (url.pathname.endsWith('/events')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'text/event-stream',
+          headers: { 'Cache-Control': 'no-cache' },
+          body: `retry: 60000\nevent: snapshot\ndata: ${JSON.stringify(ocSnap)}\n\n`,
+        })
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ocSnap) })
+    })
+    await ctx.route('**/api/agy/sessions/**', (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (req.method() === 'POST' && url.pathname.endsWith('/prompt')) {
+        return route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Simulated Agy send error' }),
+        })
+      }
+      if (url.pathname.endsWith('/events')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'text/event-stream',
+          headers: { 'Cache-Control': 'no-cache' },
+          body: `retry: 60000\nevent: snapshot\ndata: ${JSON.stringify(agySnap)}\n\n`,
+        })
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(agySnap) })
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-session-row]').first().click()
+    const bothBtn = page.getByRole('radio', { name: 'Both' })
+    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+
+    const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
+    const agyPane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
+    await ocPane.locator('.agy-feed__inner').waitFor({ state: 'visible', timeout: 8000 })
+    await agyPane.locator('.agy-feed__inner').waitFor({ state: 'visible', timeout: 8000 })
+
+    const verifyPaneError = async (pane, tag, expectedText) => {
+      // Ensure feed actually overflows and is scrolled to bottom
+      const overflow = await pane.locator('.agy-feed').evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+        return el.scrollHeight - el.clientHeight
+      })
+      if (overflow < 80) {
+        fail(`${tag}: expected scrollable feed overflow >= 80px, got ${overflow}`)
+      }
+      const input = pane.locator('textarea.agy-composer__input')
+      await input.fill('Draft that fails to send → 🚀')
+      await input.press('Enter')
+
+      const banner = pane.locator('[data-testid="session-error-banner"]')
+      await banner.waitFor({ state: 'visible', timeout: 5000 })
+      const layout = await banner.evaluate((el) => {
+        const paneEl = el.closest('.agy-pane')
+        const composerEl = paneEl?.querySelector('.agy-composer')
+        const er = el.getBoundingClientRect()
+        const cr = composerEl ? composerEl.getBoundingClientRect() : null
+        return {
+          text: el.textContent || '',
+          insideFeed: Boolean(el.closest('.agy-feed')),
+          inViewport: er.top >= 0 && er.bottom <= window.innerHeight && er.height > 0,
+          aboveComposer: cr ? er.bottom <= cr.top + 1 : false,
+        }
+      })
+      if (!layout.text.includes(expectedText)) {
+        fail(`${tag}: expected banner text "${expectedText}", got "${layout.text}"`)
+      }
+      if (layout.insideFeed) {
+        fail(`${tag}: error banner was rendered inside scrollable .agy-feed`)
+      }
+      if (!layout.inViewport) {
+        fail(`${tag}: error banner is not visible inside viewport`)
+      }
+      if (!layout.aboveComposer) {
+        fail(`${tag}: error banner is not positioned right above .agy-composer`)
+      }
+      // Draft was preserved in composer on failure
+      if ((await input.inputValue()) !== 'Draft that fails to send → 🚀') {
+        fail(`${tag}: expected failed draft preserved in composer`)
+      }
+      // Dismiss button clears the error banner
+      await banner.getByRole('button', { name: 'Dismiss error' }).click()
+      await banner.waitFor({ state: 'detached', timeout: 3000 })
+    }
+
+    await verifyPaneError(ocPane, 'pinned-err-oc', 'Simulated OpenCode send error')
+    await verifyPaneError(agyPane, 'pinned-err-agy', 'Simulated Agy send error')
+    await ctx.close()
+  }
+}
+
+async function checkLiveScopesFlow(browser) {
+  // 1. Desktop (1440x900): Pulse strip, 2-col product scopes grid, track accordion, Slide-Over Drawer + quick-ask,
+  //    context menu, multi-select -> composer context chips + Home breadcrumb, 1-click Discuss with agy, 4-view nav.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`live-scopes-desktop: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`live-scopes-desktop: console error ${m.text()}`)
+    })
+
+    const quickAskBodies = []
+    const captureQuickAsk = async (route) => {
+      try {
+        quickAskBodies.push({
+          url: route.request().url(),
+          body: route.request().postDataJSON(),
+        })
+      } catch {
+        /* ignore parse error */
+      }
+      await route.continue()
+    }
+    await page.route('**/api/pane-input/**', captureQuickAsk)
+    await page.route('**/api/agy/sessions/**/prompt', captureQuickAsk)
+
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+
+    // 4-view primary nav check in Sidebar
+    const navLabels = await page.locator('.sb-nav .sb-item').evaluateAll((els) =>
+      els.map((el) => el.getAttribute('aria-label') || el.textContent?.trim() || ''),
+    )
+    if (navLabels.length !== 4 || !navLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues'][idx]))) {
+      fail(`live-scopes-desktop: expected 4 nav items [Home, Sessions, Fleet, Issues], got ${JSON.stringify(navLabels)}`)
+    }
+
+    // Pulse strip + active workers popover
+    const workersBtn = page.locator('[data-testid="pulse-workers-btn"]')
+    await workersBtn.waitFor({ state: 'visible', timeout: 8000 })
+    if (!(await workersBtn.innerText()).includes('3 workers')) {
+      fail(`live-scopes-desktop: expected 3 workers in pulse, got ${(await workersBtn.innerText())}`)
+    }
+    await workersBtn.click()
+    const workersPop = page.getByRole('dialog', { name: 'Active workers' })
+    await workersPop.waitFor({ state: 'visible', timeout: 5000 })
+    const popText = await workersPop.innerText()
+    if (!popText.includes('alpha-e1.2') || !popText.includes('worker-1')) {
+      fail(`live-scopes-desktop: active workers popover missing remote demo worker alpha-e1.2 / worker-1: ${popText}`)
+    }
+    await page.keyboard.press('Escape')
+    await workersPop.waitFor({ state: 'detached', timeout: 5000 })
+
+    // 2-col product grid layout + Platform collapsed full-width below + visible Refresh brief controls
+    const refreshAllBtn = page.locator('[data-testid="refresh-all-briefs-btn"]')
+    await refreshAllBtn.waitFor({ state: 'visible', timeout: 5000 })
+    const alphaSec = page.locator('.am-scopes-desktop section[data-repo="acme-app"]')
+    const betaSec = page.locator('.am-scopes-desktop section[data-repo="acme-data"]')
+    const infraSec = page.locator('.am-scopes-desktop section[data-repo="acme-infra"]')
+    await alphaSec.waitFor({ state: 'visible', timeout: 8000 })
+    await alphaSec.locator('[data-testid="refresh-brief-acme-app"]').waitFor({ state: 'visible', timeout: 5000 })
+    const [boxA, boxB, boxI] = await Promise.all([
+      alphaSec.boundingBox(),
+      betaSec.boundingBox(),
+      infraSec.boundingBox(),
+    ])
+    if (!boxA || !boxB || !boxI) {
+      fail('live-scopes-desktop: missing product cards on desktop grid')
+    } else {
+      if (Math.abs(boxA.y - boxB.y) > 8 || boxB.x <= boxA.x + 100) {
+        fail(`live-scopes-desktop: expected Product Alpha & Beta side-by-side, got boxA=${JSON.stringify(boxA)} boxB=${JSON.stringify(boxB)}`)
+      }
+      if (boxI.y <= boxA.y + 40) {
+        fail(`live-scopes-desktop: expected Platform below primary grid, got boxI.y=${boxI.y} boxA.y=${boxA.y}`)
+      }
+    }
+
+    // Track card collapsed -> ZERO raw ticket IDs; single-click -> 180ms accordion reveals alpha-e1 + PR #412
+    const streamTrack = page.locator('.am-scopes-desktop [data-track-id="acme-app:streaming-telemetry"]')
+    await streamTrack.waitFor({ state: 'visible', timeout: 5000 })
+    const collapsedText = await streamTrack.innerText()
+    if (collapsedText.includes('alpha-e1')) {
+      fail('live-scopes-desktop: raw ticket ID alpha-e1 leaked on collapsed Track card')
+    }
+    await streamTrack.click()
+    await streamTrack.locator('.am-track-accordion').waitFor({ state: 'visible', timeout: 5000 })
+    const expandedText = await streamTrack.innerText()
+    if (!expandedText.includes('alpha-e1') || !expandedText.includes('#412')) {
+      fail(`live-scopes-desktop: expanded Track accordion missing alpha-e1 or PR #412: ${expandedText}`)
+    }
+
+    // Double-click -> Slide-Over Drawer, URL sync, J/K stepping, and inline Quick Ask auto-submit
+    await streamTrack.locator('.am-track-name').dblclick()
+    const drawer = page.locator('[data-testid="track-detail-drawer"]')
+    await drawer.waitFor({ state: 'visible', timeout: 5000 })
+    const drawerBox = await drawer.boundingBox()
+    if (!drawerBox || drawerBox.width > 1440 * 0.43 || drawerBox.width < 400) {
+      fail(`live-scopes-desktop: unexpected desktop drawer box width ${JSON.stringify(drawerBox)}`)
+    }
+    if (!page.url().includes('track=acme-app%3Astreaming-telemetry')) {
+      fail(`live-scopes-desktop: URL did not sync deep-link track param: ${page.url()}`)
+    }
+    await page.keyboard.press('j')
+    await page.waitForFunction(() => window.location.hash.includes('webhook-replay'), null, { timeout: 5000 })
+    await page.keyboard.press('k')
+    await page.waitForFunction(() => window.location.hash.includes('streaming-telemetry'), null, { timeout: 5000 })
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'detached', timeout: 5000 })
+
+    // Reopen drawer -> type in Inline Quick Ask -> auto-submits straight into real agy session + returns via breadcrumb
+    await streamTrack.locator('.am-track-name').dblclick()
+    await drawer.waitFor({ state: 'visible', timeout: 5000 })
+    const quickAskInput = page.locator('[data-testid="drawer-quick-ask-input"]')
+    await quickAskInput.fill('wtf is telemetry budget')
+    await quickAskInput.press('Enter')
+
+    await page.waitForURL((u) => u.hash.startsWith('#/s'), { timeout: 5000 })
+    for (let i = 0; i < 40 && quickAskBodies.length === 0; i++) {
+      await page.waitForTimeout(50)
+    }
+    if (quickAskBodies.length === 0) {
+      fail('live-scopes-desktop: drawer quick-ask did not trigger auto-submit prompt')
+    } else {
+      const lastText = String(quickAskBodies[quickAskBodies.length - 1]?.body?.text || '')
+      if (!lastText.includes('[Context: track (acme-app) — Streaming Telemetry') || !lastText.includes('wtf is telemetry budget')) {
+        fail(`live-scopes-desktop: quick-ask prompt missing context header or text: ${lastText}`)
+      }
+    }
+    const backCrumb = page.locator('[data-testid="session-back-breadcrumb"]')
+    await backCrumb.waitFor({ state: 'visible', timeout: 5000 })
+    await backCrumb.click()
+    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
+
+    // Right-click / more button context menu -> dismiss with Escape
+    await streamTrack.locator('button[aria-label="Actions for Streaming Telemetry & Compaction"]').click()
+    const menu = page.locator('.am-context-menu[role="menu"]')
+    await menu.waitFor({ state: 'visible', timeout: 5000 })
+    const menuText = await menu.innerText()
+    for (const label of ['Inspect details', 'Discuss with agy', 'Discuss with lead', 'Add to discussion', 'Copy link']) {
+      if (!menuText.includes(label)) fail(`live-scopes-desktop: context menu missing "${label}"`)
+    }
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'detached', timeout: 5000 })
+
+    // Multi-select checkboxes -> floating action pill -> Discuss with agy -> Context Chips above composer + focus
+    await streamTrack.hover()
+    await streamTrack.locator('button[aria-label="Select Streaming Telemetry & Compaction"]').click({ force: true })
+    const quotaTrack = page.locator('.am-scopes-desktop [data-track-id="acme-app:burst-quotas"]')
+    await quotaTrack.hover()
+    await quotaTrack.locator('button[aria-label="Select Public API Burst Quotas"]').click({ force: true })
+    const multiPill = page.locator('.am-multiselect-pill')
+    await multiPill.waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await multiPill.innerText()).includes('2 selected')) {
+      fail(`live-scopes-desktop: expected "2 selected" in pill, got ${await multiPill.innerText()}`)
+    }
+    await multiPill.getByRole('button', { name: /Discuss with agy/i }).click()
+    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 5000 })
+    const chipCount = await page.locator('.agy-context-chip:visible').count()
+    if (chipCount !== 2) {
+      fail(`live-scopes-desktop: expected 2 visible Context Chips above composer, got ${chipCount}`)
+    }
+    await page.waitForFunction(
+      () => Boolean(document.activeElement && document.activeElement.matches('[data-composer]')),
+      null,
+      { timeout: 5000 },
+    )
+    // Remove 1 chip, then return Home via breadcrumb
+    await page.locator('.agy-context-chip:visible button').first().click()
+    if ((await page.locator('.agy-context-chip:visible').count()) !== 1) {
+      fail('live-scopes-desktop: expected 1 remaining context chip after close click')
+    }
+    await page.locator('[data-testid="session-back-breadcrumb"]').click()
+    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
+
+    // 1-click "Discuss with <repo> · agy" from Needs You decision card, Blocker Alert card, AND FeedDrawer
+    await page.locator('[data-testid="discuss-agy-decision"]').first().click()
+    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 5000 })
+    const decChip = page.locator('.agy-context-chip:visible').first()
+    await decChip.waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await decChip.innerText()).trim()) fail('live-scopes-desktop: missing decision context chip in Sessions')
+    await page.locator('[data-testid="session-back-breadcrumb"]').click()
+    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
+
+    // Ops alerts route through the quiet Ops pill -> FeedDrawer 1-click "Discuss with <repo> · agy"
+    await page.locator('[data-testid="pulse-ops-btn"]').click()
+    await page.locator('[data-testid="feed-discuss-agy-alert"]').first().click()
+    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('.agy-context-chip:visible').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('[data-testid="session-back-breadcrumb"]').click()
+    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
+
+    // Issues view consolidated filters + legacy route aliases
+    await page.evaluate(() => { window.location.hash = '#/issues' })
+    const issuesTabs = page.getByRole('tablist', { name: 'Issues filter' })
+    await issuesTabs.waitFor({ state: 'visible', timeout: 5000 })
+    for (const label of ['Focus', 'Triage', 'All', 'Active']) {
+      await issuesTabs.getByRole('tab', { name: new RegExp(label, 'i') }).click()
+      await page.waitForTimeout(120)
+    }
+
+    const deskOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (deskOverflow) fail('live-scopes-desktop: horizontal overflow detected at 1440px')
+    await ctx.close()
+  }
+
+  // 2. Phone (390x844): segmented product switcher, sticky pulse bar, bottom-sheet drawer (92vh), 4-tab mobile nav
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`live-scopes-mobile: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`live-scopes-mobile: console error ${m.text()}`)
+    })
+
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+
+    const tabLabels = await page.locator('.am-tabbar .am-tab').evaluateAll((els) =>
+      els.map((el) => el.textContent?.replace(/\d+$/, '').trim() || ''),
+    )
+    if (tabLabels.length !== 4 || !tabLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues'][idx]))) {
+      fail(`live-scopes-mobile: expected 4 bottom tabs [Home, Sessions, Fleet, Issues], got ${JSON.stringify(tabLabels)}`)
+    }
+
+    const switcher = page.getByRole('tablist', { name: 'Products' })
+    await switcher.waitFor({ state: 'visible', timeout: 8000 })
+    await switcher.getByRole('tab', { name: 'Product Beta' }).click()
+    await page.locator('.am-scopes-phone section[data-repo="acme-data"]').waitFor({ state: 'visible', timeout: 5000 })
+
+    // Open Track menu -> Inspect details -> Drawer renders as mobile bottom sheet
+    await switcher.getByRole('tab', { name: 'Product Alpha' }).click()
+    const phoneTrack = page.locator('.am-scopes-phone [data-track-id="acme-app:streaming-telemetry"]')
+    await phoneTrack.waitFor({ state: 'visible', timeout: 5000 })
+    await phoneTrack.locator('button[aria-label="Actions for Streaming Telemetry & Compaction"]').click()
+    await page.locator('.am-context-menu').getByRole('menuitem', { name: /Inspect details/i }).click()
+    const mobileDrawer = page.locator('[data-testid="track-detail-drawer"]')
+    await mobileDrawer.waitFor({ state: 'visible', timeout: 5000 })
+    const mBox = await mobileDrawer.boundingBox()
+    if (!mBox || mBox.height < 700 || mBox.width < 380) {
+      fail(`live-scopes-mobile: expected ~92vh full-width bottom sheet, got ${JSON.stringify(mBox)}`)
+    }
+    await page.locator('[data-testid="drawer-quick-ask-input"]').waitFor({ state: 'visible', timeout: 3000 })
+    await mobileDrawer.getByRole('button', { name: 'Close drawer' }).click()
+    await mobileDrawer.waitFor({ state: 'detached', timeout: 5000 })
+
+    const mobOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (mobOverflow) fail('live-scopes-mobile: horizontal overflow detected at 390px')
+    await ctx.close()
+  }
+}
+
+async function checkModelEvalsFlow(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => fail(`model-evals: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`model-evals: console error ${m.text()}`)
+  })
+
+  await page.goto(`${BASE}/#/fleet?tab=evals`)
+  await page.waitForLoadState('networkidle')
+  await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).waitFor({ state: 'visible', timeout: 8000 })
+  await page.getByRole('heading', { name: 'Lead Model Evaluation' }).waitFor({ state: 'visible', timeout: 8000 })
+
+  // Switch time window to 30d and verify KPI updates without losing content
+  await page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '30d' }).click()
+  await page.waitForTimeout(250)
+
+  // Toggle Workers only -> hides Lead card, then Leads only -> hides Worker card, then All
+  const roleGroup = page.getByRole('radiogroup', { name: 'Role filter' })
+  await roleGroup.getByRole('radio', { name: 'Workers' }).click()
+  if ((await page.getByRole('heading', { name: 'Lead Model Evaluation' }).count()) !== 0) {
+    fail('model-evals: Lead card remained visible under Workers filter')
+  }
+  await roleGroup.getByRole('radio', { name: 'Leads' }).click()
+  if ((await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).count()) !== 0) {
+    fail('model-evals: Worker card remained visible under Leads filter')
+  }
+  await roleGroup.getByRole('radio', { name: 'All' }).click()
+  await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).waitFor({ state: 'visible', timeout: 5000 })
+  await ctx.close()
+}
+
+async function checkRichChatBlocksFlow(browser) {
+  const pngA =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const pngB =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+  const msg1 = [
+    '## Eval Metrics & Cold Start',
+    '```amaryl-ui',
+    JSON.stringify({
+      type: 'kpi',
+      title: 'Eval Budget & Latency',
+      items: [
+        { label: 'Spend', value: '$1.42', target: '$5.00', pct: 28, tone: 'good' },
+        { label: 'Warm p95', value: '310', unit: 'ms', delta: '-42ms', tone: 'good' },
+        { label: 'Pass rate', value: '94%', pct: 94, tone: 'primary' },
+      ],
+    }),
+    '```',
+    '```amaryl-ui',
+    JSON.stringify({
+      type: 'waterfall',
+      title: 'Cold Start Phases',
+      unit: 'ms',
+      budget: 1500,
+      steps: [
+        { label: 'Hook 1', duration: 240, tone: 'primary' },
+        { label: 'Query', duration: 610, tone: 'warn' },
+        { label: 'Model', duration: 480, offset: 500, detail: 'overlap', tone: 'good' },
+      ],
+    }),
+    '```',
+    '```amaryl-ui',
+    JSON.stringify({ type: 'kpi', items: [{ label: 'Third Capped', value: '99' }] }),
+    '```',
+  ].join('\n')
+
+  const msg2 = [
+    '## Scorecard & Screenshot Pair',
+    '```amaryl-ui',
+    JSON.stringify({
+      type: 'scorecard',
+      title: 'Benchmark Diff',
+      columns: [{ key: 'lat', label: 'Latency', align: 'right' }],
+      rows: [
+        { name: 'Case Alpha', status: 'flipped_pass', score: '0.96', delta: '+0.12', metrics: { lat: '410ms' } },
+        { name: 'Case Beta', status: 'fail', score: '0.41', note: 'Timeout', metrics: { lat: '820ms' } },
+      ],
+    }),
+    '```',
+    '```amaryl-ui',
+    JSON.stringify({
+      type: 'image-compare',
+      title: 'Header Contrast',
+      viewport: '390px',
+      before: { src: pngA, label: 'Before' },
+      after: { src: pngB, label: 'After', caption: 'Improved contrast' },
+    }),
+    '```',
+  ].join('\n')
+
+  const msg3 = [
+    '## Approval & Architecture',
+    '```amaryl-ui',
+    JSON.stringify({
+      type: 'decision',
+      title: 'Run full benchmark sweep?',
+      ask: 'Runs 40 fixtures against the candidate model.',
+      cost: '$1.85',
+      recommendation: 'approve',
+      options: [
+        { id: 'approve', label: 'Approve full sweep', description: '~4 min total', reply: 'Approved: run full benchmark sweep' },
+        { id: 'sample', label: 'Run 10-case sample', cost: '$0.45', reply: 'Run 10-case sample only' },
+      ],
+    }),
+    '```',
+    '```mermaid',
+    'flowchart LR',
+    '  A[Request] --> B[Eval Runner]',
+    '```',
+    '```amaryl-ui',
+    '{ broken json fallback',
+    '```',
+  ].join('\n')
+
+  const agyPayload = {
+    target_name: 'session-a:agy',
+    label: 'session-a · agy',
+    session_id: 'sid-rich-blocks',
+    cwd: '/tmp/amaryl-demo',
+    title: 'Rich Chat Blocks Demo',
+    adhoc: false,
+    state: 'idle',
+    loaded: true,
+    loading: false,
+    messages: [
+      { id: 'rb-u1', role: 'user', text: 'Show rich declarative blocks.', at: '2026-12-11T19:00:00Z' },
+      { id: 'rb-a1', role: 'assistant', text: msg1, at: '2026-12-11T19:01:00Z' },
+      { id: 'rb-a2', role: 'assistant', text: msg2, at: '2026-12-11T19:02:00Z' },
+      { id: 'rb-a3', role: 'assistant', text: msg3, at: '2026-12-11T19:03:00Z' },
+    ],
+    config_options: [{ id: 'model', name: 'Model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Neon' }] }],
+    usage: { used: 12000, size: 1048576 },
+  }
+
+  for (const [label, width, height] of [
+    ['desktop', 1440, 900],
+    ['mobile', 390, 844],
+  ]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`rich-chat-blocks-${label}: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`rich-chat-blocks-${label}: console error ${m.text()}`)
+    })
+    await ctx.route('**/api/agy/sessions/**', (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/events')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'text/event-stream',
+          headers: { 'Cache-Control': 'no-cache' },
+          body: `retry: 60000\nevent: snapshot\ndata: ${JSON.stringify(agyPayload)}\n\n`,
+        })
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(agyPayload) })
+    })
+
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    let pane
+    if (width >= 1200) {
+      await page.locator('[data-session-row]').first().click()
+      const bothBtn = page.getByRole('radio', { name: 'Both' })
+      await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
+      if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+      pane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
+    } else {
+      await page.locator('.oc-phone-bar [role="radio"]', { hasText: 'agy' }).click()
+      pane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
+    }
+    await pane.locator('[data-amaryl-ui="decision"]').waitFor({ state: 'visible', timeout: 8000 })
+
+    // Verify all 5 primitives + mermaid rendered
+    for (const kind of ['kpi', 'waterfall', 'scorecard', 'image-compare', 'decision', 'mermaid']) {
+      const count = await pane.locator(`[data-amaryl-ui="${kind}"]`).count()
+      if (count !== 1) fail(`rich-chat-blocks-${label}: expected 1 ${kind} block, got ${count}`)
+    }
+
+    // Mermaid renders inline SVG cleanly
+    await pane.locator('[data-amaryl-mermaid-svg] svg').waitFor({ state: 'visible', timeout: 8000 })
+
+    // 3rd rich block in msg1 (capped) and broken JSON in msg3 stay code fallbacks
+    const codeText = await pane.locator('.agy-code').allInnerTexts()
+    if (!codeText.some((t) => t.includes('Third Capped'))) {
+      fail(`rich-chat-blocks-${label}: expected 3rd block in msg1 to degrade to CodeBlock`)
+    }
+    if (!codeText.some((t) => t.includes('broken json fallback'))) {
+      fail(`rich-chat-blocks-${label}: expected invalid JSON to degrade to CodeBlock`)
+    }
+
+    // Toggle image-compare to Slider mode
+    await pane.locator('[data-amaryl-ui="image-compare"]').getByRole('button', { name: 'Slider' }).click()
+    await pane.locator('input[aria-label="Before and after comparison split"]').waitFor({ state: 'visible', timeout: 3000 })
+
+    // Click recommended decision option -> prefills composer textarea
+    await pane.locator('[data-amaryl-ui="decision"]').getByRole('button', { name: /Approve full sweep/i }).click()
+    const draftVal = await pane.locator('textarea.agy-composer__input').inputValue()
+    if (draftVal !== 'Approved: run full benchmark sweep') {
+      fail(`rich-chat-blocks-${label}: decision click expected composer prefill, got ${JSON.stringify(draftVal)}`)
+    }
+
+    // Zero horizontal overflow on mobile and desktop
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (overflow) fail(`rich-chat-blocks-${label}: horizontal overflow at ${width}px`)
+    await ctx.close()
+  }
+}
+
+let code = 0
+try {
+  if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+  await waitForServer()
+  const browser = await chromium.launch()
+  await run(browser, 1440, 900)
+  await run(browser, 390, 844)
+  await checkAgyScrollSwitch(browser)
+  await checkOpenCodeInstantTabSwitch(browser)
+  await checkOpenCodeNativePane(browser)
+  await checkCompactSidebarRail(browser)
+  await checkLiveScopesFlow(browser)
+  await checkSoftAlertsFlow(browser)
+  await checkAgyAccountSwitcher(browser)
+  await checkAgyAccountCarryover(browser)
+  await checkTopRightRefreshFlow(browser)
+  await checkWebPushUx(browser)
+  await checkTranscriptReadability(browser)
+  await checkUnicodeChallengeAndPinnedErrorBanner(browser)
+  await checkModelEvalsFlow(browser)
+  await checkRichChatBlocksFlow(browser)
+  await browser.close()
+  console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')
+  code = failures.length ? 1 : 0
+} catch (e) {
+  console.error(e)
+  code = 1
+} finally {
+  server.kill()
+}
+process.exit(code)

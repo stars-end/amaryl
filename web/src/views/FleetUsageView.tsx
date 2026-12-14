@@ -1,0 +1,683 @@
+import { Box, Cloud, Cpu, Gauge, KeyRound, Server } from 'lucide-react'
+import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
+import { ListSkeleton } from '../components/issues/EmptyState'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Progress, type ProgressTone } from '@/components/ui/progress'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
+import type { AgyAccountsResponse, UsageProvider, UsageResponse } from '../types'
+import { formatPT, formatPTTooltip } from '../utils/time'
+import {
+  cloudflareTone,
+  colabBarPct,
+  colabTone,
+  formatCacheAge,
+  formatCompactCount,
+  formatResetCountdown,
+  hostResourceTone,
+  llmQuotaTone,
+  resolveAgyAccounts,
+  sailboxTone,
+  summarizeLogins,
+  type QuotaTone,
+} from './fleetUsageModel'
+
+interface FleetUsageViewProps {
+  data: UsageResponse | null
+  loading: boolean
+  error: string | null
+  onRetry: () => void
+  agyAccounts?: AgyAccountsResponse | null
+  switchingAgyAccount?: string | null
+  agySwitchError?: string | null
+  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
+}
+
+function toneLabel(tone: QuotaTone, normalText = 'Healthy'): string {
+  if (tone === 'risk') return 'Critical'
+  if (tone === 'attn') return 'Warn'
+  if (tone === 'muted') return 'Unavailable'
+  return normalText
+}
+
+function toneToBadgeVariant(tone: QuotaTone): 'live' | 'attn' | 'risk' | 'secondary' {
+  if (tone === 'live') return 'live'
+  if (tone === 'attn') return 'attn'
+  if (tone === 'risk') return 'risk'
+  return 'secondary'
+}
+
+function toneToProgressTone(tone: QuotaTone): ProgressTone {
+  if (tone === 'live') return 'live'
+  if (tone === 'attn') return 'attn'
+  if (tone === 'risk') return 'risk'
+  return 'default'
+}
+
+function toneTextClass(tone?: QuotaTone): string {
+  if (tone === 'live') return 'text-foreground'
+  if (tone === 'attn') return 'text-[var(--color-attn)]'
+  if (tone === 'risk') return 'text-destructive'
+  return 'text-muted-foreground'
+}
+
+function renderQuotaProviderRow(provider: UsageProvider, sourceTag: string) {
+  return (
+    <div
+      key={`${sourceTag}:${provider.id}`}
+      className="flex flex-col gap-2 rounded-md border border-border bg-muted/50 p-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-foreground">{provider.label}</span>
+        <Badge variant="outline" className="font-mono text-[10px]">
+          {sourceTag}
+        </Badge>
+      </div>
+      <div className="flex flex-col gap-2">
+        {provider.windows.map((w) => {
+          const tone = llmQuotaTone(w.left_pct)
+          const rst = formatResetCountdown(w.resets_at)
+          return (
+            <div key={w.id} className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">{w.label} window</span>
+                <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(tone))}>
+                  {w.left_pct}% left{rst ? ` · resets ${rst}` : ''}
+                </span>
+              </div>
+              <Progress
+                value={Math.max(2, w.left_pct)}
+                tone={toneToProgressTone(tone)}
+                aria-label={`${provider.label} ${w.label} ${w.left_pct}% left`}
+              />
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+export function FleetUsageView({
+  data,
+  loading,
+  error,
+  onRetry,
+  agyAccounts = null,
+  switchingAgyAccount = null,
+  agySwitchError = null,
+  onSwitchAgyAccount,
+}: FleetUsageViewProps) {
+  if (loading && !data) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <ListSkeleton />
+      </div>
+    )
+  }
+
+  if (error && !data) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div
+          className="flex items-center justify-between gap-2 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3 py-2 text-xs text-[var(--color-attn)]"
+          role="alert"
+        >
+          <span>Could not load usage &amp; quotas: {error}</span>
+          <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
+            Retry
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  const host = data?.compute?.host
+  const colab = data?.compute?.colab
+  const cf = data?.compute?.cloudflare
+  const sb = data?.compute?.sailbox
+  const showColabCard = Boolean(colab?.configured || colab?.available)
+  const showCloudflareCard = Boolean(
+    cf?.configured ||
+      cf?.available ||
+      (cf?.reason && cf.reason !== 'credentials_not_configured' && cf.reason !== 'disabled'),
+  )
+  const showSailboxCard = Boolean(
+    sb?.configured ||
+      sb?.available ||
+      sb?.telemetry_available ||
+      (sb?.reason && sb.reason !== 'key_not_configured' && sb.reason !== 'disabled'),
+  )
+  const loginsSummary = summarizeLogins(data?.logins)
+
+  const memTone = hostResourceTone(host?.memory?.used_pct ?? 0, Boolean(host?.memory?.available))
+  const cpuTone = hostResourceTone(host?.cpu?.used_pct ?? 0, Boolean(host?.cpu?.available))
+  const diskTone = hostResourceTone(host?.disk?.used_pct ?? 0, Boolean(host?.disk?.available))
+  const hostOverallTone: QuotaTone = !host?.available
+    ? 'muted'
+    : memTone === 'risk' || cpuTone === 'risk' || diskTone === 'risk'
+      ? 'risk'
+      : memTone === 'attn' || cpuTone === 'attn' || diskTone === 'attn'
+        ? 'attn'
+        : 'live'
+
+  const cbTone = colabTone(colab?.cu_balance, colab?.cu_floor, Boolean(colab?.available))
+  const cbPct = colabBarPct(colab?.cu_balance, colab?.cu_floor)
+  const slotCap = colab?.remote_capacity || colab?.max_capacity || 0
+  const slotPct =
+    colab?.available && slotCap > 0
+      ? Math.min(100, Math.round(((colab.remote_active_workers || 0) / slotCap) * 100))
+      : 0
+
+  const cfTone = cloudflareTone(cf?.pct_used ?? 0, Boolean(cf?.available), Boolean(cf?.stale))
+  const cfCacheAge = formatCacheAge(cf?.cached_at)
+
+  const sbMax = sb?.max_sandboxes || 10
+  const sbTone = sailboxTone(
+    sb?.active_count ?? 0,
+    sbMax,
+    Boolean(sb?.available),
+    Boolean(sb?.stale),
+    Boolean(sb?.error),
+  )
+  const sbCacheAge = formatCacheAge(sb?.cached_at)
+  const sbPct =
+    sb?.available && sbMax > 0
+      ? Math.min(100, Math.round(((sb.active_count || 0) / sbMax) * 100))
+      : sb?.available && (sb.active_count || 0) > 0
+        ? 30
+        : 0
+
+  const gwLabel = data?.gateway.label || 'Gateway'
+  const gwProviders = data?.gateway.providers ?? []
+  const agyGroups = data?.agy.groups ?? []
+  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
+  const activeAgyAccount = configuredAgyAccounts.length > 1 ? configuredAgyAccounts.find((a) => a.active) : undefined
+  const agySourceTag = activeAgyAccount ? `agy · ${activeAgyAccount.label}` : 'agy'
+
+  const burnTooltip =
+    colab?.burn_method === 'active_hours'
+      ? `Estimated from ${colab.active_hours_24h ?? 0}h active VM time`
+      : colab?.burn_method === 'cu_delta'
+        ? 'Observed CU deltas over the last 24h'
+        : 'No CU burn observed in last 24h'
+
+  return (
+    <TooltipProvider>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 max-sm:p-3">
+        <div className="mx-auto flex max-w-[1440px] flex-col gap-3">
+          {error && (
+            <div
+              className="flex items-center justify-between gap-2 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3 py-2 text-xs text-[var(--color-attn)]"
+              role="alert"
+            >
+              <span>Refresh warning: {error}</span>
+              <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {/* 1. Host Resources */}
+            <Card data-card="host" aria-labelledby="usage-host-title">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border py-2.5">
+                <div className="flex items-center gap-2">
+                  <Server size={13} className="text-muted-foreground" />
+                  <CardTitle id="usage-host-title">Host Resources</CardTitle>
+                  <Badge variant="outline">{host?.label || 'Host'}</Badge>
+                </div>
+                <Badge variant={toneToBadgeVariant(hostOverallTone)}>
+                  {toneLabel(hostOverallTone)}
+                </Badge>
+              </CardHeader>
+
+              <CardContent className="flex flex-col gap-3 pt-3">
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">RAM</span>
+                    <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(memTone))}>
+                      {host?.memory?.available
+                        ? `${(host.memory.used_gb ?? Math.max(0, host.memory.total_gb - host.memory.free_gb)).toFixed(1)} / ${host.memory.total_gb.toFixed(1)} GB (${host.memory.used_pct}%)`
+                        : 'Unavailable'}
+                    </span>
+                  </div>
+                  <Progress
+                    value={host?.memory?.available ? Math.max(2, host.memory.used_pct) : 0}
+                    tone={toneToProgressTone(memTone)}
+                    aria-label="Host RAM usage"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">CPU Load</span>
+                    <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(cpuTone))}>
+                      {host?.cpu?.available
+                        ? `1m ${host.cpu.load_1m.toFixed(2)} · 5m ${host.cpu.load_5m.toFixed(2)} · ${host.cpu.cores}c (${host.cpu.used_pct}%)`
+                        : 'Unavailable'}
+                    </span>
+                  </div>
+                  <Progress
+                    value={host?.cpu?.available ? Math.max(2, host.cpu.used_pct) : 0}
+                    tone={toneToProgressTone(cpuTone)}
+                    aria-label="Host CPU load"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">
+                      Disk {host?.disk?.path ? `(${host.disk.path})` : ''}
+                    </span>
+                    <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(diskTone))}>
+                      {host?.disk?.available
+                        ? `${host.disk.used_gb.toFixed(1)} / ${host.disk.total_gb.toFixed(1)} GB (${host.disk.used_pct}%)`
+                        : 'Unavailable'}
+                    </span>
+                  </div>
+                  <Progress
+                    value={host?.disk?.available ? Math.max(2, host.disk.used_pct) : 0}
+                    tone={toneToProgressTone(diskTone)}
+                    aria-label="Host disk usage"
+                  />
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* 2. Colab CU & Worker Pool (opt-in: shown only when configured/available) */}
+            {showColabCard && (
+            <Card data-card="colab" aria-labelledby="usage-colab-title">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border py-2.5">
+                <div className="flex items-center gap-2">
+                  <Cpu size={13} className="text-muted-foreground" />
+                  <CardTitle id="usage-colab-title">Colab CU &amp; Worker Pool</CardTitle>
+                </div>
+                <Badge variant={toneToBadgeVariant(cbTone)}>
+                  {!colab?.available
+                    ? 'Not set'
+                    : cbTone === 'risk'
+                      ? 'Below floor'
+                      : cbTone === 'attn'
+                        ? 'Near floor'
+                        : 'Healthy'}
+                </Badge>
+              </CardHeader>
+
+              <CardContent className="flex flex-col gap-3 pt-3">
+                {!colab?.available ? (
+                  <p className="text-xs text-muted-foreground">
+                    Worker-pool state (`hosts.json` / `sessions.jsonl`) not found. Colab CU and remote VM slot telemetry will populate automatically when active.
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                        <span className="text-[11px] text-muted-foreground">CU Balance</span>
+                        <span
+                          className={cn(
+                            'font-mono text-xs font-semibold tabular-nums',
+                            cbTone === 'muted' ? 'text-foreground' : toneTextClass(cbTone),
+                          )}
+                        >
+                          {colab.cu_balance !== null ? `${colab.cu_balance.toFixed(1)} CU` : '—'}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                        <span className="text-[11px] text-muted-foreground">CU Floor</span>
+                        <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                          {colab.cu_floor !== null ? `${Math.round(colab.cu_floor)} CU` : '—'}
+                        </span>
+                      </div>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <div className="flex cursor-default flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                            <span className="text-[11px] text-muted-foreground">24h Burn</span>
+                            <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                              {colab.burn_24h !== null ? `${colab.burn_24h.toFixed(1)} CU` : '—'}
+                            </span>
+                          </div>
+                        </TooltipTrigger>
+                        <TooltipContent>{burnTooltip}</TooltipContent>
+                      </Tooltip>
+                    </div>
+
+                    <div className="flex flex-col gap-2.5">
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="text-muted-foreground">CU Runway</span>
+                          <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(cbTone))}>
+                            {colab.cu_balance !== null && colab.cu_floor !== null
+                              ? `${Math.max(0, colab.cu_balance - colab.cu_floor).toFixed(1)} CU above floor`
+                              : 'No balance'}
+                          </span>
+                        </div>
+                        <Progress
+                          value={cbPct}
+                          tone={toneToProgressTone(cbTone)}
+                          aria-label="Colab CU balance vs floor"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="text-muted-foreground">Worker Slots</span>
+                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                            {colab.remote_active_workers}/{slotCap} active
+                            {colab.max_capacity > slotCap ? ` · max ${colab.max_capacity}` : ''}
+                          </span>
+                        </div>
+                        <Progress
+                          value={slotPct}
+                          tone={colab.remote_active_workers > 0 ? 'live' : 'default'}
+                          aria-label="Remote worker pool slot utilization"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={colab.active_vms > 0 ? 'live' : 'secondary'}>
+                        {colab.active_vms} active VM{colab.active_vms === 1 ? '' : 's'}
+                      </Badge>
+                      <Badge variant={colab.draining_vms > 0 ? 'attn' : 'secondary'}>
+                        {colab.draining_vms} draining
+                      </Badge>
+                      <Badge variant="secondary">{colab.stopped_vms} stopped</Badge>
+                      {(colab.unreachable_vms ?? 0) > 0 && (
+                        <Badge variant="risk">{colab.unreachable_vms} unreachable</Badge>
+                      )}
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+            )}
+
+            {/* 3. Cloudflare Platform (opt-in: shown only when configured/available) */}
+            {showCloudflareCard && (
+            <Card data-card="cloudflare" aria-labelledby="usage-cf-title">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border py-2.5">
+                <div className="flex items-center gap-2">
+                  <Cloud size={13} className="text-muted-foreground" />
+                  <CardTitle id="usage-cf-title">Cloudflare Platform</CardTitle>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {cfCacheAge && <Badge variant="outline">cached {cfCacheAge}</Badge>}
+                  {cf?.stale && <Badge variant="attn">stale</Badge>}
+                  <Badge variant={toneToBadgeVariant(cfTone)}>
+                    {cf?.available
+                      ? `${cf.pct_used.toFixed(1)}% quota`
+                      : cf?.reason === 'credentials_not_configured'
+                        ? 'Not configured'
+                        : 'Unavailable'}
+                  </Badge>
+                </div>
+              </CardHeader>
+
+              <CardContent className="flex flex-col gap-3 pt-3">
+                {!cf?.available ? (
+                  <p className="text-xs text-muted-foreground">
+                    {cf?.reason === 'credentials_not_configured'
+                      ? 'Set CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID (or [usage] config) to monitor Workers, Durable Objects, and Workflows usage.'
+                      : cf?.error || `Cloudflare analytics unavailable (${cf?.reason || 'unknown'}).`}
+                  </p>
+                ) : (
+                  <>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-muted-foreground">Workers Monthly Requests</span>
+                        <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(cfTone))}>
+                          {formatCompactCount(cf.workers_requests)} / {formatCompactCount(cf.workers_quota)} (
+                          {cf.pct_used.toFixed(1)}%)
+                        </span>
+                      </div>
+                      <Progress
+                        value={Math.max(2, Math.min(100, cf.pct_used))}
+                        tone={toneToProgressTone(cfTone)}
+                        aria-label="Cloudflare Workers monthly quota usage"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                        <span className="text-[11px] text-muted-foreground">Workers Errors</span>
+                        <span
+                          className={cn(
+                            'font-mono text-xs font-semibold tabular-nums',
+                            cf.workers_errors > 0 ? 'text-[var(--color-attn)]' : 'text-foreground',
+                          )}
+                        >
+                          {cf.workers_errors.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                        <span className="text-[11px] text-muted-foreground">Durable Objects</span>
+                        <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                          {formatCompactCount(cf.do_requests)}
+                          {cf.do_quota ? ` / ${formatCompactCount(cf.do_quota)}` : ''}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                        <span className="text-[11px] text-muted-foreground">Workflows Runs</span>
+                        <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                          {cf.workflows_runs.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    {cf.period_start && (
+                      <div
+                        className="font-mono text-[11px] text-muted-foreground"
+                        title={formatPTTooltip(cf.period_start) || undefined}
+                      >
+                        Month-to-date since {formatPT(cf.period_start) || cf.period_start.slice(0, 10)}
+                      </div>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
+            )}
+
+            {/* 4. Sailbox (opt-in: shown only when configured/available) */}
+            {showSailboxCard && (
+            <Card data-card="sailbox" aria-labelledby="usage-sailbox-title">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border py-2.5">
+                <div className="flex items-center gap-2">
+                  <Box size={13} className="text-muted-foreground" />
+                  <CardTitle id="usage-sailbox-title">Sailbox</CardTitle>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {sbCacheAge && <Badge variant="outline">cached {sbCacheAge}</Badge>}
+                  {sb?.stale && <Badge variant="attn">stale</Badge>}
+                  <Badge variant={toneToBadgeVariant(sbTone)}>
+                    {sb?.available
+                      ? `${sb.active_count} active`
+                      : sb?.reason === 'key_not_configured'
+                        ? 'Not configured'
+                        : 'Unavailable'}
+                  </Badge>
+                </div>
+              </CardHeader>
+
+              <CardContent className="flex flex-col gap-3 pt-3">
+                {!sb?.available ? (
+                  <div className="flex flex-col gap-2.5">
+                    <p className="text-xs text-muted-foreground">
+                      {sb?.reason === 'key_not_configured'
+                        ? 'Set SAILBOX_API_KEY (or [usage].sailbox_api_key_file) to query live Sailbox sandboxes.'
+                        : sb?.error || `Sailbox API unavailable (${sb?.reason || 'unknown'}).`}
+                    </p>
+                    {sb?.telemetry_available && (
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                          <span className="text-[11px] text-muted-foreground">24h Runs</span>
+                          <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                            {sb.runs_24h ?? '—'}
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                          <span className="text-[11px] text-muted-foreground">Total Runs</span>
+                          <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                            {sb.total_runs ?? '—'}
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                          <span className="text-[11px] text-muted-foreground">Cost</span>
+                          <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                            {typeof sb.cost_usd === 'number' ? `$${sb.cost_usd.toFixed(2)}` : '—'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-muted-foreground">Active Sandboxes</span>
+                        <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(sbTone))}>
+                          {sb.active_count} active · {sb.total_count} total
+                          {sb.max_sandboxes > 0 ? ` (cap ${sb.max_sandboxes})` : ''}
+                        </span>
+                      </div>
+                      <Progress
+                        value={sbPct}
+                        tone={toneToProgressTone(sbTone)}
+                        aria-label="Active Sailbox sandboxes"
+                      />
+                    </div>
+
+                    {sb.telemetry_available ? (
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                          <span className="text-[11px] text-muted-foreground">24h Runs</span>
+                          <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                            {sb.runs_24h ?? '—'}
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                          <span className="text-[11px] text-muted-foreground">Total Runs</span>
+                          <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                            {sb.total_runs ?? '—'}
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                          <span className="text-[11px] text-muted-foreground">Spend / Credits</span>
+                          <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                            {typeof sb.cost_usd === 'number' ? `$${sb.cost_usd.toFixed(2)}` : '—'}
+                            {typeof sb.credits_left === 'number' ? ` · $${sb.credits_left.toFixed(2)} left` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-muted-foreground">
+                        No local Sailbox run/cost telemetry file configured.
+                      </div>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
+            )}
+
+            {/* 5. LLM Quotas (5h / 7d) & Full Logins */}
+            <Card className="lg:col-span-2" data-card="llm-logins" aria-labelledby="usage-llm-title">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
+                <div className="flex items-center gap-2">
+                  <Gauge size={13} className="text-muted-foreground" />
+                  <CardTitle id="usage-llm-title">LLM Quotas (5h / 7d) &amp; Logins</CardTitle>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={data?.gateway.gateway_alive ? 'live' : 'secondary'}>
+                    {gwLabel}{' '}
+                    {data?.gateway.gateway_alive
+                      ? `online${data.gateway.version ? ` v${data.gateway.version}` : ''}`
+                      : 'offline'}
+                  </Badge>
+                  <Badge variant={toneToBadgeVariant(loginsSummary.tone)}>
+                    {loginsSummary.text}
+                  </Badge>
+                </div>
+              </CardHeader>
+
+              <CardContent className="grid grid-cols-1 gap-4 pt-3 lg:grid-cols-2">
+                <div className="flex flex-col gap-2.5">
+                  <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Provider Quotas (% left)
+                  </div>
+                  {onSwitchAgyAccount && (
+                    <AgyAccountSwitcher
+                      accounts={configuredAgyAccounts}
+                      variant="card"
+                      switchingAccountId={switchingAgyAccount}
+                      error={agySwitchError}
+                      onSwitch={onSwitchAgyAccount}
+                    />
+                  )}
+                  {gwProviders.length === 0 && agyGroups.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No LLM quota providers detected.</p>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {gwProviders.map((p) => renderQuotaProviderRow(p, gwLabel))}
+                      {agyGroups.map((g) => renderQuotaProviderRow(g, agySourceTag))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    <KeyRound size={11} aria-hidden />
+                    <span>Logins &amp; Session Health</span>
+                  </div>
+                  {loginsSummary.items.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No active provider logins detected.</p>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {loginsSummary.items.map((item) => {
+                        const chipTone: QuotaTone = item.healthy
+                          ? 'live'
+                          : item.status === 'expired' || item.status === 'offline'
+                            ? 'risk'
+                            : 'attn'
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex flex-col gap-1 rounded-md border border-border bg-muted/50 px-2.5 py-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    'size-1.5 rounded-full',
+                                    chipTone === 'live'
+                                      ? 'bg-[var(--color-live)]'
+                                      : chipTone === 'risk'
+                                        ? 'bg-destructive'
+                                        : 'bg-[var(--color-attn)]',
+                                  )}
+                                />
+                                <span className="text-xs font-medium text-foreground">{item.label}</span>
+                              </span>
+                              <Badge variant={toneToBadgeVariant(chipTone)}>{item.status}</Badge>
+                            </div>
+                            <div className="truncate text-xs text-muted-foreground">
+                              <span className="font-mono text-[11px]">{item.account}</span>
+                              {item.detail ? ` — ${item.detail}` : ''}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      </div>
+    </TooltipProvider>
+  )
+}

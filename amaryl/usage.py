@@ -1,0 +1,1994 @@
+"""Normalized quota/usage & compute telemetry reader for Amaryl.
+
+Covers:
+1. Local quota-gateway provider quotas (PII/emails stripped, % left normalized)
+2. Antigravity CLI (`agy usage --json`) quota buckets
+3. Local host resources (RAM, CPU load, Disk)
+4. Colab Compute Units & worker-pool slot utilization + 24h burn
+5. Cloudflare Workers / Durable Objects / Workflows monthly usage (GraphQL Analytics API)
+6. Sailbox active sandboxes + optional local run/cost telemetry
+7. Compact logins health summary (agy, OpenCode, gateway providers)
+
+Thread safety: `_lock` only guards in-memory cache metadata and is NEVER held
+across network, subprocess, or disk I/O. Remote APIs use 5-minute SWR caching;
+local host/pool telemetry uses 20-second caching.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+from .agy_accounts import read_active_account_id, resolve_active_account, resolve_agy_bin
+from .backend import parse_time, stamp_now
+from .config import AgyAccountConfig, BoardConfig, validate_agy_app_data_dir
+
+_PROVIDER_META: dict[str, tuple[str, int, bool]] = {
+    # provider_id -> (short_label, sort_rank, default_primary_in_compact_view)
+    "claude": ("Claude", 10, True),
+    "openai": ("OpenAI", 20, True),
+    "gemini": ("Gemini", 30, True),
+    "codex": ("Codex", 40, False),
+}
+
+_WINDOW_LABEL_MAP: dict[str, tuple[str, str]] = {
+    "5 hours": ("5h", "5h"),
+    "5h": ("5h", "5h"),
+    "7 days": ("7d", "7d"),
+    "weekly": ("7d", "7d"),
+    "month": ("mo", "Mo"),
+    "credits": ("cr", "Cr"),
+}
+
+_POOL_TAIL_BYTES = 1_048_576
+_SAILBOX_ACTIVE_STATES = frozenset({"active", "running", "ready", "booting", "starting"})
+
+
+def _parse_iso(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.startswith("1970-01-01"):
+        return None
+    try:
+        # Handle fractional seconds >6 digits (Go nanosecond timestamps)
+        if "." in text:
+            head, tail = text.split(".", 1)
+            tz_pos = max(tail.find("Z"), tail.find("+"), tail.find("-"))
+            if tz_pos > 6:
+                text = f"{head}.{tail[:6]}{tail[tz_pos:]}"
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _parse_any_ts(raw: Any) -> datetime | None:
+    """Parse epoch seconds/milliseconds or ISO-8601 strings to UTC datetime."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val <= 0:
+            return None
+        if val >= 1_000_000_000_000:
+            val /= 1000.0
+        try:
+            return datetime.fromtimestamp(val, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        num = float(text)
+    except ValueError:
+        num = None
+    if num is not None and num > 1_000_000_000:
+        return _parse_any_ts(num)
+    dt = _parse_iso(text)
+    if dt is not None:
+        return dt
+    return parse_time(text)
+
+
+def _clean_reset(raw: Any) -> str:
+    dt = _parse_iso(raw)
+    if dt is None:
+        return ""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clamp_pct(val: float) -> int:
+    return max(0, min(100, int(round(val))))
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _resolve_agy_bin(cfg: BoardConfig) -> str | None:
+    return resolve_agy_bin(cfg)
+
+
+def _resolve_secret(
+    *,
+    env_names: tuple[str, ...] = (),
+    direct_value: str = "",
+    file_path: Path | None = None,
+    cmd: list[str] | None = None,
+) -> str:
+    """Resolve an optional secret from env, literal config, 0600 file, or command stdout."""
+    for name in env_names:
+        val = (os.environ.get(name) or "").strip()
+        if val:
+            return val
+    if (direct_value or "").strip():
+        return direct_value.strip()
+    if file_path is not None:
+        try:
+            p = file_path.expanduser()
+            if p.is_file():
+                text = p.read_text(encoding="utf-8").strip()
+                if text:
+                    return text
+        except OSError:
+            pass
+    if cmd:
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0:
+                text = (proc.stdout or "").strip()
+                if text:
+                    return text.splitlines()[0].strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ""
+
+
+def _sanitize_error(exc_or_msg: Any, limit: int = 120) -> str:
+    text = str(exc_or_msg or "").replace("\n", " ").strip()
+    return text[:limit]
+
+
+def read_gateway_usage(
+    gateway_dir: Path,
+    *,
+    label: str = "Gateway",
+    primary_providers: list[str] | None = None,
+    stale_hours: int = 36,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read active local quota-gateway provider quotas from disk (PII/emails stripped, % left normalized)."""
+    clean_label = (label or "Gateway").strip() or "Gateway"
+    if not gateway_dir.is_dir():
+        return {"available": False, "label": clean_label, "gateway_alive": False, "version": "", "providers": []}
+
+    gateway_alive = False
+    version = ""
+    gw_path = gateway_dir / "gateway.json"
+    if gw_path.is_file():
+        try:
+            gw = json.loads(gw_path.read_text(encoding="utf-8"))
+            if isinstance(gw, dict):
+                gateway_alive = _pid_alive(gw.get("pid"))
+                version = str(gw.get("version") or "").strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    quotas_path = gateway_dir / "quotas.json"
+    if not quotas_path.is_file():
+        return {
+            "available": gateway_alive,
+            "label": clean_label,
+            "gateway_alive": gateway_alive,
+            "version": version,
+            "providers": [],
+        }
+
+    try:
+        raw = json.loads(quotas_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {
+            "available": False,
+            "label": clean_label,
+            "gateway_alive": gateway_alive,
+            "version": version,
+            "providers": [],
+        }
+    if not isinstance(raw, dict):
+        return {
+            "available": False,
+            "label": clean_label,
+            "gateway_alive": gateway_alive,
+            "version": version,
+            "providers": [],
+        }
+
+    ref_now = now or datetime.now(timezone.utc)
+    cutoff = ref_now - timedelta(hours=max(1, stale_hours))
+    primary_set = {p.strip().lower() for p in (primary_providers or []) if p.strip()}
+
+    # Pick the freshest active entry per provider (never expose raw email/account identifiers).
+    best_by_provider: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        provider_id = key.split("/", 1)[0].strip().lower()
+        if not provider_id or provider_id == "antigravity":
+            continue
+        at_dt = _parse_iso(entry.get("at"))
+        if at_dt is None or at_dt < cutoff:
+            continue
+        quota = entry.get("quota")
+        if not isinstance(quota, dict):
+            continue
+        raw_windows = quota.get("windows")
+        if not isinstance(raw_windows, list) or not raw_windows:
+            continue
+
+        windows: list[dict[str, Any]] = []
+        for w in raw_windows:
+            if not isinstance(w, dict):
+                continue
+            if w.get("text") or w.get("aside"):
+                continue
+            wname = str(w.get("name") or "").strip()
+            if not wname:
+                continue
+            lower = wname.lower()
+            if "·" in wname and lower not in _WINDOW_LABEL_MAP:
+                continue
+            if "used" not in w or not isinstance(w.get("used"), (int, float)):
+                continue
+            wid, wlabel = _WINDOW_LABEL_MAP.get(lower, (lower[:12], wname[:12]))
+            used_pct = _clamp_pct(float(w["used"]))
+            left_pct = 100 - used_pct
+            win_out: dict[str, Any] = {
+                "id": wid,
+                "label": wlabel,
+                "left_pct": left_pct,
+                "used_pct": used_pct,
+                "resets_at": _clean_reset(w.get("resetsAt")),
+            }
+            if w.get("display") and isinstance(w.get("display"), str):
+                win_out["display"] = w["display"][:60]
+            windows.append(win_out)
+
+        if not windows:
+            continue
+
+        prev = best_by_provider.get(provider_id)
+        if prev is None or at_dt > prev[0]:
+            meta = _PROVIDER_META.get(provider_id)
+            provider_label = meta[0] if meta else (str(quota.get("name") or provider_id).strip()[:20])
+            if primary_set:
+                primary = provider_id in primary_set
+            else:
+                primary = meta[2] if meta else False
+            best_by_provider[provider_id] = (
+                at_dt,
+                {
+                    "id": provider_id,
+                    "label": provider_label,
+                    "primary": primary,
+                    "updated_at": at_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "windows": windows[:3],
+                },
+            )
+
+    order_map = {pid: idx for idx, pid in enumerate(primary_providers or [])}
+    providers = [
+        item[1]
+        for _, item in sorted(
+            best_by_provider.items(),
+            key=lambda kv: (
+                order_map.get(kv[0], 100 + _PROVIDER_META.get(kv[0], ("", 999, False))[1]),
+                kv[0],
+            ),
+        )
+    ]
+    return {
+        "available": bool(providers or gateway_alive),
+        "label": clean_label,
+        "gateway_alive": gateway_alive,
+        "version": version,
+        "providers": providers,
+    }
+
+
+def parse_agy_usage_json(stdout: str) -> dict[str, Any]:
+    """Parse `agy usage --json` output into normalized % left groups."""
+    data = json.loads(stdout)
+    cmd = data.get("command") if isinstance(data, dict) else None
+    payload = cmd.get("data") if isinstance(cmd, dict) else None
+    raw_groups = payload.get("groups") if isinstance(payload, dict) else None
+    if not isinstance(raw_groups, list):
+        raise ValueError("Unexpected agy usage --json structure")
+
+    groups: list[dict[str, Any]] = []
+    for grp in raw_groups:
+        if not isinstance(grp, dict):
+            continue
+        raw_name = str(grp.get("name") or "").strip()
+        if not raw_name:
+            continue
+        lower = raw_name.lower()
+        if "gemini" in lower:
+            gid, label, primary = "gemini", "Gemini", True
+        elif "claude" in lower or "gpt" in lower:
+            gid, label, primary = "3p", "Claude & GPT", False
+        else:
+            gid, label, primary = lower[:16], raw_name[:20], False
+
+        buckets = grp.get("buckets") if isinstance(grp.get("buckets"), list) else []
+        windows: list[dict[str, Any]] = []
+        # Prefer 5h before weekly so short-horizon runway reads first
+        order = {"5h": 0, "weekly": 1}
+        sorted_buckets = sorted(
+            [b for b in buckets if isinstance(b, dict)],
+            key=lambda b: order.get(str(b.get("window") or "").lower(), 9),
+        )
+        for b in sorted_buckets:
+            raw_win = str(b.get("window") or "").strip().lower()
+            frac = b.get("remaining_fraction")
+            if not isinstance(frac, (int, float)):
+                continue
+            wid, wlabel = _WINDOW_LABEL_MAP.get(raw_win, (raw_win[:12] or "lim", raw_win[:12] or "lim"))
+            left_pct = _clamp_pct(float(frac) * 100.0)
+            windows.append({
+                "id": wid,
+                "label": wlabel,
+                "left_pct": left_pct,
+                "used_pct": 100 - left_pct,
+                "resets_at": _clean_reset(b.get("reset_time")),
+            })
+        if windows:
+            groups.append({
+                "id": gid,
+                "label": label,
+                "primary": primary,
+                "windows": windows,
+            })
+
+    return {
+        "available": bool(groups),
+        "updated_at": stamp_now(),
+        "stale": False,
+        "error": "",
+        "groups": groups,
+    }
+
+
+def _extract_agy_account_pcts(groups: list[dict[str, Any]]) -> dict[str, int | None]:
+    gemini_5h: int | None = None
+    gemini_weekly: int | None = None
+    claude_5h: int | None = None
+    claude_weekly: int | None = None
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        gid = str(grp.get("id") or "").lower()
+        windows = grp.get("windows") if isinstance(grp.get("windows"), list) else []
+        win_map: dict[str, int] = {}
+        for w in windows:
+            if isinstance(w, dict) and isinstance(w.get("left_pct"), (int, float)):
+                win_map[str(w.get("id") or "").lower()] = int(w["left_pct"])
+        if gid == "gemini":
+            gemini_5h = win_map.get("5h")
+            gemini_weekly = win_map.get("7d")
+        elif gid == "3p":
+            claude_5h = win_map.get("5h")
+            claude_weekly = win_map.get("7d")
+    return {
+        "gemini_5h_pct": gemini_5h,
+        "gemini_weekly_pct": gemini_weekly,
+        "claude_5h_pct": claude_5h,
+        "claude_weekly_pct": claude_weekly,
+    }
+
+
+def _is_agy_auth_error(err: str) -> bool:
+    low = (err or "").lower()
+    return any(
+        tok in low
+        for tok in ("sign in", "not signed", "login", "auth", "token", "expired", "401")
+    )
+
+
+def poll_agy_usage_for_dir(
+    agy_bin: str,
+    *,
+    app_data_dir: str = "",
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Run unmodified `agy usage --json` for a specific ~/.gemini/<app_data_dir> profile.
+
+    Never reads or opens token files directly; for non-default profiles creates an
+    ephemeral 0700 temp HOME with symlinks to ~/.gemini/<app_data_dir> and ~/.config.
+    """
+    clean_dir = (app_data_dir or "").strip()
+    if not clean_dir or clean_dir == "antigravity-cli":
+        proc = subprocess.run(
+            [agy_bin, "usage", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if proc.returncode != 0 or not (proc.stdout or "").strip():
+            raise RuntimeError((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:160])
+        return parse_agy_usage_json(proc.stdout)
+
+    safe_dir = validate_agy_app_data_dir(clean_dir)
+    real_home = Path.home()
+    source_dir = real_home / ".gemini" / safe_dir
+    if not source_dir.is_dir():
+        raise RuntimeError("Not signed in (profile directory does not exist)")
+
+    tmp_root = Path(tempfile.mkdtemp(prefix="amaryl-agy-usage-"))
+    try:
+        os.chmod(tmp_root, 0o700)
+        tmp_gemini = tmp_root / ".gemini"
+        tmp_gemini.mkdir(mode=0o700)
+        os.symlink(source_dir, tmp_gemini / "antigravity-cli")
+        real_cfg = real_home / ".config"
+        if real_cfg.exists():
+            os.symlink(real_cfg, tmp_root / ".config")
+        env = dict(os.environ)
+        env["HOME"] = str(tmp_root)
+        proc = subprocess.run(
+            [agy_bin, "usage", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            check=False,
+        )
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        raise RuntimeError((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:160])
+    return parse_agy_usage_json(proc.stdout)
+
+
+def read_host_resources(
+    *,
+    label: str = "",
+    disk_path: str = "",
+    meminfo_path: Path | None = None,
+    loadavg_fn: Callable[[], tuple[float, float, float]] | None = None,
+    cpu_count_fn: Callable[[], int | None] | None = None,
+    disk_usage_fn: Callable[[str | Path], Any] | None = None,
+) -> dict[str, Any]:
+    """Read local host RAM, CPU load, and disk metrics safely."""
+    from . import host_status
+
+    clean_label = (label or "").strip()
+    if not clean_label:
+        try:
+            clean_label = socket.gethostname().split(".", 1)[0].strip()
+        except OSError:
+            clean_label = ""
+    if not clean_label:
+        clean_label = "Host"
+
+    mem = host_status.read_memory_info(meminfo_path)
+    if mem.get("available") and "used_gb" not in mem:
+        mem = {
+            **mem,
+            "used_gb": round(max(0.0, float(mem.get("total_gb", 0.0)) - float(mem.get("free_gb", 0.0))), 1),
+        }
+
+    cores = 1
+    try:
+        raw_cores = (cpu_count_fn or os.cpu_count)()
+        if isinstance(raw_cores, int) and raw_cores > 0:
+            cores = raw_cores
+    except OSError:
+        cores = 1
+
+    cpu: dict[str, Any] = {
+        "available": False,
+        "load_1m": 0.0,
+        "load_5m": 0.0,
+        "load_15m": 0.0,
+        "cores": cores,
+        "used_pct": 0,
+    }
+    try:
+        l1, l5, l15 = (loadavg_fn or os.getloadavg)()
+        cpu = {
+            "available": True,
+            "load_1m": round(float(l1), 2),
+            "load_5m": round(float(l5), 2),
+            "load_15m": round(float(l15), 2),
+            "cores": cores,
+            "used_pct": _clamp_pct((float(l1) / max(1, cores)) * 100.0),
+        }
+    except (OSError, AttributeError, ValueError, TypeError):
+        pass
+
+    target_disk = (disk_path or "").strip() or (str(Path.home()) if Path.home().exists() else "/")
+    disk: dict[str, Any] = {
+        "available": False,
+        "path": target_disk,
+        "used_gb": 0.0,
+        "free_gb": 0.0,
+        "total_gb": 0.0,
+        "used_pct": 0,
+    }
+    try:
+        du = (disk_usage_fn or shutil.disk_usage)(target_disk)
+        total_b = int(getattr(du, "total", 0))
+        used_b = int(getattr(du, "used", 0))
+        free_b = int(getattr(du, "free", 0))
+        if total_b > 0:
+            disk = {
+                "available": True,
+                "path": target_disk,
+                "used_gb": round(used_b / (1024**3), 1),
+                "free_gb": round(free_b / (1024**3), 1),
+                "total_gb": round(total_b / (1024**3), 1),
+                "used_pct": _clamp_pct((used_b / total_b) * 100.0),
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+
+    return {
+        "available": bool(mem.get("available") or cpu["available"] or disk["available"]),
+        "label": clean_label[:48],
+        "memory": mem,
+        "cpu": cpu,
+        "disk": disk,
+        "updated_at": stamp_now(),
+    }
+
+
+def _read_jsonl_tail_rows(path: Path, *, max_bytes: int = _POOL_TAIL_BYTES) -> list[dict[str, Any]]:
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > max_bytes:
+                handle.seek(-max_bytes, os.SEEK_END)
+                handle.readline()
+            raw = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    rows: deque[dict[str, Any]] = deque(maxlen=4000)
+    for line in raw.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return list(rows)
+
+
+def _overlap_hours(start: datetime, end: datetime, win_start: datetime, win_end: datetime) -> float:
+    lo = max(start, win_start)
+    hi = min(end, win_end)
+    if hi <= lo:
+        return 0.0
+    return (hi - lo).total_seconds() / 3600.0
+
+
+def read_colab_usage(
+    hosts_path: Path,
+    sessions_path: Path | None = None,
+    *,
+    default_cu_floor: float = 150.0,
+    cu_per_hour: float = 2.0,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read worker-pool `hosts.json` and `sessions.jsonl` for Colab CU, burn_24h, and VM/worker slots."""
+    ref_now = now or datetime.now(timezone.utc)
+    cutoff = ref_now - timedelta(hours=24)
+
+    hosts_file = hosts_path.expanduser()
+    sess_file = (sessions_path or (hosts_file.parent / "sessions.jsonl")).expanduser()
+    has_hosts = hosts_file.is_file()
+    has_sessions = sess_file.is_file()
+
+    out: dict[str, Any] = {
+        "available": False,
+        "configured": has_hosts or has_sessions,
+        "reason": "" if (has_hosts or has_sessions) else "state_not_found",
+        "backend": "",
+        "cu_balance": None,
+        "cu_floor": round(float(default_cu_floor), 2),
+        "burn_24h": None,
+        "burn_method": "none",
+        "active_hours_24h": 0.0,
+        "active_vms": 0,
+        "draining_vms": 0,
+        "stopped_vms": 0,
+        "booting_vms": 0,
+        "unreachable_vms": 0,
+        "max_vms": 0,
+        "remote_active_workers": 0,
+        "remote_capacity": 0,
+        "max_capacity": 0,
+        "updated_at": "",
+    }
+    if not has_hosts and not has_sessions:
+        return out
+
+    payload: dict[str, Any] = {}
+    if has_hosts:
+        try:
+            loaded = json.loads(hosts_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                payload = loaded
+                out["available"] = True
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            payload = {}
+
+    active_hours_24h = 0.0
+    hosts_updated_dt: datetime | None = None
+
+    if payload:
+        out["backend"] = str(payload.get("backend") or "").strip()[:32]
+        cu = payload.get("last_cu_balance")
+        if isinstance(cu, (int, float)) and not isinstance(cu, bool):
+            out["cu_balance"] = round(float(cu), 2)
+        floor = payload.get("cu_floor")
+        if isinstance(floor, (int, float)) and not isinstance(floor, bool):
+            out["cu_floor"] = round(float(floor), 2)
+        max_vms = payload.get("max_vms")
+        if isinstance(max_vms, int) and not isinstance(max_vms, bool):
+            out["max_vms"] = max(0, max_vms)
+        max_w_host = payload.get("max_workers_per_host")
+        default_cap = max(0, int(max_w_host)) if isinstance(max_w_host, int) and not isinstance(max_w_host, bool) else 0
+        hosts_updated_dt = _parse_any_ts(payload.get("updated_at"))
+        out["updated_at"] = hosts_updated_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if hosts_updated_dt else ""
+
+        hosts_raw = payload.get("hosts")
+        sum_host_caps = 0
+        if isinstance(hosts_raw, dict):
+            for entry in hosts_raw.values():
+                if not isinstance(entry, dict):
+                    continue
+                state = str(entry.get("state") or "").strip().upper()
+                active_w = entry.get("active_workers")
+                active_cnt = max(0, int(active_w)) if isinstance(active_w, int) and not isinstance(active_w, bool) else 0
+                host_max = entry.get("max_workers")
+                cap = max(0, int(host_max)) if isinstance(host_max, int) and not isinstance(host_max, bool) else default_cap
+                sum_host_caps += cap
+
+                if state == "ACTIVE":
+                    out["active_vms"] += 1
+                    out["remote_active_workers"] += active_cnt
+                    out["remote_capacity"] += cap
+                elif state == "DRAINING":
+                    out["draining_vms"] += 1
+                    out["remote_active_workers"] += active_cnt
+                    out["remote_capacity"] += cap
+                elif state == "STOPPED":
+                    out["stopped_vms"] += 1
+                elif state == "BOOTING":
+                    out["booting_vms"] += 1
+                elif state == "UNREACHABLE":
+                    out["unreachable_vms"] += 1
+
+                if state in {"ACTIVE", "DRAINING"}:
+                    born_dt = _parse_any_ts(entry.get("born_at"))
+                    if born_dt is not None and born_dt <= ref_now:
+                        active_hours_24h += _overlap_hours(born_dt, ref_now, cutoff, ref_now)
+
+        if out["max_vms"] > 0 and default_cap > 0:
+            out["max_capacity"] = out["max_vms"] * default_cap
+        else:
+            out["max_capacity"] = sum_host_caps
+
+    rows = _read_jsonl_tail_rows(sess_file) if has_sessions else []
+    if rows:
+        out["available"] = True
+
+    cu_samples: list[tuple[datetime, float]] = []
+    for row in rows:
+        ev_dt = _parse_any_ts(row.get("ts") or row.get("at") or row.get("timestamp"))
+        if ev_dt is None or ev_dt < cutoff or ev_dt > ref_now:
+            continue
+        cu_raw = row.get("cu_balance")
+        if isinstance(cu_raw, (int, float)) and not isinstance(cu_raw, bool):
+            cu_samples.append((ev_dt, float(cu_raw)))
+        kind = str(row.get("kind") or row.get("event") or "").strip().lower()
+        uptime_raw = row.get("uptime_min")
+        if kind == "vm_stop" and isinstance(uptime_raw, (int, float)) and not isinstance(uptime_raw, bool) and uptime_raw > 0:
+            start_dt = ev_dt - timedelta(minutes=float(uptime_raw))
+            active_hours_24h += _overlap_hours(start_dt, ev_dt, cutoff, ref_now)
+
+    if out["cu_balance"] is not None and hosts_updated_dt is not None and cutoff <= hosts_updated_dt <= ref_now:
+        if not cu_samples or hosts_updated_dt > max(t for t, _ in cu_samples):
+            cu_samples.append((hosts_updated_dt, float(out["cu_balance"])))
+
+    cu_delta_24h = 0.0
+    prev_cu: float | None = None
+    for _, val in sorted(cu_samples, key=lambda item: item[0]):
+        if prev_cu is not None and val < prev_cu:
+            cu_delta_24h += prev_cu - val
+        prev_cu = val
+
+    out["active_hours_24h"] = round(active_hours_24h, 2)
+    if cu_delta_24h > 0:
+        out["burn_24h"] = round(cu_delta_24h, 2)
+        out["burn_method"] = "cu_delta"
+    elif active_hours_24h > 0:
+        out["burn_24h"] = round(active_hours_24h * max(0.1, float(cu_per_hour)), 2)
+        out["burn_method"] = "active_hours"
+    elif out["available"]:
+        out["burn_24h"] = 0.0
+        out["burn_method"] = "none"
+
+    if out["available"]:
+        out["reason"] = ""
+    return out
+
+
+def _empty_cloudflare_usage(
+    cfg: BoardConfig,
+    *,
+    configured: bool,
+    reason: str,
+    period_start: str = "",
+    period_end: str = "",
+    error: str = "",
+) -> dict[str, Any]:
+    return {
+        "available": False,
+        "configured": configured,
+        "reason": reason,
+        "period_start": period_start,
+        "period_end": period_end,
+        "workers_requests": 0,
+        "workers_errors": 0,
+        "workers_quota": cfg.usage_cloudflare_workers_monthly_quota,
+        "pct_used": 0.0,
+        "do_requests": 0,
+        "do_quota": cfg.usage_cloudflare_do_monthly_quota,
+        "workflows_runs": 0,
+        "workflows_quota": cfg.usage_cloudflare_workflows_monthly_quota,
+        "updated_at": stamp_now(),
+        "cached_at": stamp_now(),
+        "stale": False,
+        "error": error,
+    }
+
+
+def _sum_int_field(rows: Any, *keys: str) -> int:
+    if not isinstance(rows, list):
+        return 0
+    total = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        cur: Any = row
+        for key in keys:
+            cur = cur.get(key) if isinstance(cur, dict) else None
+        if isinstance(cur, (int, float)) and not isinstance(cur, bool):
+            total += int(round(float(cur)))
+    return max(0, total)
+
+
+def parse_cloudflare_graphql_response(
+    payload: dict[str, Any],
+    *,
+    workers_quota: int = 10_000_000,
+    do_quota: int = 1_000_000,
+    workflows_quota: int = 0,
+    period_start: str = "",
+    period_end: str = "",
+) -> dict[str, Any]:
+    """Parse Cloudflare GraphQL Analytics response for Workers, Durable Objects, and Workflows."""
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid Cloudflare GraphQL payload")
+    data = payload.get("data")
+    viewer = data.get("viewer") if isinstance(data, dict) else None
+    accounts = viewer.get("accounts") if isinstance(viewer, dict) else None
+    errors = payload.get("errors")
+
+    if not isinstance(accounts, list) or not accounts:
+        if isinstance(errors, list) and errors:
+            first = errors[0] if isinstance(errors[0], dict) else {"message": str(errors[0])}
+            raise RuntimeError(_sanitize_error(first.get("message") or "graphql_error"))
+        raise RuntimeError("No account data returned")
+
+    acct = accounts[0] if isinstance(accounts[0], dict) else {}
+    workers_rows = acct.get("workersInvocationsAdaptive")
+    do_rows = acct.get("durableObjectsInvocationsAdaptiveGroups")
+    wf_rows = acct.get("workflowsAdaptiveGroups")
+
+    workers_requests = _sum_int_field(workers_rows, "sum", "requests")
+    workers_errors = _sum_int_field(workers_rows, "sum", "errors")
+    do_requests = _sum_int_field(do_rows, "sum", "requests")
+    workflows_runs = _sum_int_field(wf_rows, "count")
+
+    pct_used = round((workers_requests / workers_quota) * 100.0, 2) if workers_quota > 0 else 0.0
+    now_iso = stamp_now()
+    return {
+        "available": True,
+        "configured": True,
+        "reason": "",
+        "period_start": period_start,
+        "period_end": period_end,
+        "workers_requests": workers_requests,
+        "workers_errors": workers_errors,
+        "workers_quota": workers_quota,
+        "pct_used": pct_used,
+        "do_requests": do_requests,
+        "do_quota": do_quota,
+        "workflows_runs": workflows_runs,
+        "workflows_quota": workflows_quota,
+        "updated_at": now_iso,
+        "cached_at": now_iso,
+        "stale": False,
+        "error": "",
+    }
+
+
+def _cf_graphql_query(*, start: str, end: str, include_platform: bool) -> str:
+    extra = ""
+    if include_platform:
+        extra = f"""
+      durableObjectsInvocationsAdaptiveGroups(limit: 10000, filter: {{ datetime_geq: "{start}", datetime_leq: "{end}" }}) {{
+        sum {{
+          requests
+        }}
+      }}
+      workflowsAdaptiveGroups(limit: 10000, filter: {{ datetimeHour_geq: "{start}", datetimeHour_leq: "{end}", eventType: "WORKFLOW_START" }}) {{
+        count
+      }}"""
+    return f"""
+query AmarylCloudflareUsage($accountTag: String!) {{
+  viewer {{
+    accounts(filter: {{ accountTag: $accountTag }}) {{
+      workersInvocationsAdaptive(limit: 10000, filter: {{ datetime_geq: "{start}", datetime_leq: "{end}" }}) {{
+        sum {{
+          requests
+          errors
+        }}
+      }}{extra}
+    }}
+  }}
+}}
+""".strip()
+
+
+def fetch_cloudflare_usage(
+    cfg: BoardConfig,
+    *,
+    client: httpx.Client | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Fetch current-month Cloudflare Workers/DO/Workflows usage via GraphQL Analytics API."""
+    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    month_start = ref_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    period_start = month_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    period_end = ref_now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if not cfg.usage_cloudflare_enabled:
+        return _empty_cloudflare_usage(
+            cfg, configured=False, reason="disabled", period_start=period_start, period_end=period_end
+        )
+
+    token = _resolve_secret(
+        env_names=("CLOUDFLARE_API_TOKEN", "AMARYL_CLOUDFLARE_API_TOKEN"),
+        file_path=cfg.usage_cloudflare_api_token_file,
+        cmd=cfg.usage_cloudflare_token_cmd,
+    )
+    account_id = _resolve_secret(
+        env_names=("CLOUDFLARE_ACCOUNT_ID", "AMARYL_USAGE_CLOUDFLARE_ACCOUNT_ID"),
+        direct_value=cfg.usage_cloudflare_account_id,
+        file_path=cfg.usage_cloudflare_account_id_file,
+        cmd=cfg.usage_cloudflare_account_id_cmd,
+    )
+    if not token or not account_id:
+        return _empty_cloudflare_usage(
+            cfg,
+            configured=False,
+            reason="credentials_not_configured",
+            period_start=period_start,
+            period_end=period_end,
+        )
+
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    url = (cfg.usage_cloudflare_graphql_url or "https://api.cloudflare.com/client/v4/graphql").strip()
+
+    def _run_post(http_client: httpx.Client, include_platform: bool) -> httpx.Response:
+        return http_client.post(
+            url,
+            headers=headers,
+            json={
+                "query": _cf_graphql_query(start=period_start, end=period_end, include_platform=include_platform),
+                "variables": {"accountTag": account_id},
+            },
+            timeout=10.0,
+        )
+
+    own_client = client is None
+    http_client = client or httpx.Client(timeout=10.0, follow_redirects=False)
+    try:
+        resp = _run_post(http_client, True)
+        if resp.status_code >= 400:
+            return _empty_cloudflare_usage(
+                cfg,
+                configured=True,
+                reason=f"http_{resp.status_code}",
+                period_start=period_start,
+                period_end=period_end,
+                error=f"Cloudflare API HTTP {resp.status_code}",
+            )
+        payload = resp.json()
+        try:
+            return parse_cloudflare_graphql_response(
+                payload,
+                workers_quota=cfg.usage_cloudflare_workers_monthly_quota,
+                do_quota=cfg.usage_cloudflare_do_monthly_quota,
+                workflows_quota=cfg.usage_cloudflare_workflows_monthly_quota,
+                period_start=period_start,
+                period_end=period_end,
+            )
+        except RuntimeError:
+            # Retry Workers-only dataset in case DO/Workflows datasets are unavailable on the account.
+            resp_min = _run_post(http_client, False)
+            if resp_min.status_code >= 400:
+                return _empty_cloudflare_usage(
+                    cfg,
+                    configured=True,
+                    reason=f"http_{resp_min.status_code}",
+                    period_start=period_start,
+                    period_end=period_end,
+                    error=f"Cloudflare API HTTP {resp_min.status_code}",
+                )
+            return parse_cloudflare_graphql_response(
+                resp_min.json(),
+                workers_quota=cfg.usage_cloudflare_workers_monthly_quota,
+                do_quota=cfg.usage_cloudflare_do_monthly_quota,
+                workflows_quota=cfg.usage_cloudflare_workflows_monthly_quota,
+                period_start=period_start,
+                period_end=period_end,
+            )
+    except Exception as exc:
+        return _empty_cloudflare_usage(
+            cfg,
+            configured=True,
+            reason="request_failed",
+            period_start=period_start,
+            period_end=period_end,
+            error=_sanitize_error(exc),
+        )
+    finally:
+        if own_client:
+            http_client.close()
+
+
+def read_sailbox_telemetry_file(
+    path: Path | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read optional local Sailbox run/cost telemetry JSON or JSONL file."""
+    base: dict[str, Any] = {
+        "telemetry_available": False,
+        "runs_24h": None,
+        "total_runs": None,
+        "cost_usd": None,
+        "credits_left": None,
+    }
+    if path is None:
+        return base
+    p = path.expanduser()
+    if not p.is_file():
+        return base
+
+    ref_now = now or datetime.now(timezone.utc)
+    cutoff = ref_now - timedelta(hours=24)
+
+    if p.suffix.lower() == ".jsonl":
+        rows = _read_jsonl_tail_rows(p)
+        runs_24h = 0
+        total_runs = 0
+        cost_sum = 0.0
+        has_cost = False
+        for row in rows:
+            total_runs += 1
+            ev_dt = _parse_any_ts(row.get("ts") or row.get("at") or row.get("created_at"))
+            if ev_dt is not None and cutoff <= ev_dt <= ref_now:
+                runs_24h += 1
+            raw_cost = row.get("cost_usd") if "cost_usd" in row else row.get("cost")
+            if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
+                cost_sum += float(raw_cost)
+                has_cost = True
+        return {
+            "telemetry_available": True,
+            "runs_24h": runs_24h,
+            "total_runs": total_runs,
+            "cost_usd": round(cost_sum, 4) if has_cost else None,
+            "credits_left": None,
+        }
+
+    try:
+        loaded = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return base
+    if not isinstance(loaded, dict):
+        return base
+
+    def _opt_int(key: str) -> int | None:
+        v = loaded.get(key)
+        return max(0, int(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    def _opt_float(key: str) -> float | None:
+        v = loaded.get(key)
+        return round(float(v), 4) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    return {
+        "telemetry_available": True,
+        "runs_24h": _opt_int("runs_24h"),
+        "total_runs": _opt_int("total_runs"),
+        "cost_usd": _opt_float("cost_usd") if "cost_usd" in loaded else _opt_float("spend_usd"),
+        "credits_left": _opt_float("credits_left") if "credits_left" in loaded else _opt_float("balance_usd"),
+    }
+
+
+def parse_sailboxes_response(payload: Any) -> dict[str, Any]:
+    """Parse GET /v1/sailboxes JSON into active/total sandbox counts."""
+    items: list[Any]
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        raw_list = payload.get("sailboxes") or payload.get("data") or payload.get("items")
+        items = raw_list if isinstance(raw_list, list) else []
+    else:
+        raise ValueError("Unexpected Sailbox response payload")
+
+    active_count = 0
+    total_count = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        total_count += 1
+        raw_state = str(item.get("status") or item.get("state") or "").strip().lower()
+        if not raw_state or raw_state in _SAILBOX_ACTIVE_STATES:
+            active_count += 1
+    return {"active_count": active_count, "total_count": total_count}
+
+
+def fetch_sailbox_usage(
+    cfg: BoardConfig,
+    *,
+    client: httpx.Client | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Fetch active Sailbox sandboxes (`GET <base>/v1/sailboxes`) and merge local telemetry."""
+    telemetry = read_sailbox_telemetry_file(cfg.usage_sailbox_telemetry_file, now=now)
+    now_iso = stamp_now()
+
+    if not cfg.usage_sailbox_enabled:
+        return {
+            "available": False,
+            "configured": False,
+            "reason": "disabled",
+            "active_count": 0,
+            "total_count": 0,
+            "max_sandboxes": cfg.usage_sailbox_max_sandboxes,
+            **telemetry,
+            "updated_at": now_iso,
+            "cached_at": now_iso,
+            "stale": False,
+            "error": "",
+        }
+
+    api_key = _resolve_secret(
+        env_names=("SAILBOX_API_KEY", "AMARYL_SAILBOX_API_KEY"),
+        file_path=cfg.usage_sailbox_api_key_file,
+        cmd=cfg.usage_sailbox_api_key_cmd,
+    )
+    if not api_key:
+        return {
+            "available": False,
+            "configured": False,
+            "reason": "key_not_configured",
+            "active_count": 0,
+            "total_count": 0,
+            "max_sandboxes": cfg.usage_sailbox_max_sandboxes,
+            **telemetry,
+            "updated_at": now_iso,
+            "cached_at": now_iso,
+            "stale": False,
+            "error": "",
+        }
+
+    base = (
+        os.environ.get("SAILBOX_API_BASE")
+        or os.environ.get("SAILBOX_API_URL")
+        or cfg.usage_sailbox_api_base
+        or "https://api.sailbox.dev"
+    ).strip().rstrip("/")
+    url = f"{base}/v1/sailboxes"
+    own_client = client is None
+    http_client = client or httpx.Client(timeout=8.0, follow_redirects=False)
+    try:
+        resp = http_client.get(
+            url,
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            timeout=8.0,
+        )
+        if resp.status_code >= 400:
+            return {
+                "available": False,
+                "configured": True,
+                "reason": f"http_{resp.status_code}",
+                "active_count": 0,
+                "total_count": 0,
+                "max_sandboxes": cfg.usage_sailbox_max_sandboxes,
+                **telemetry,
+                "updated_at": now_iso,
+                "cached_at": now_iso,
+                "stale": False,
+                "error": f"Sailbox API HTTP {resp.status_code}",
+            }
+        counts = parse_sailboxes_response(resp.json())
+        return {
+            "available": True,
+            "configured": True,
+            "reason": "",
+            "active_count": counts["active_count"],
+            "total_count": counts["total_count"],
+            "max_sandboxes": cfg.usage_sailbox_max_sandboxes,
+            **telemetry,
+            "updated_at": now_iso,
+            "cached_at": now_iso,
+            "stale": False,
+            "error": "",
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "configured": True,
+            "reason": "request_failed",
+            "active_count": 0,
+            "total_count": 0,
+            "max_sandboxes": cfg.usage_sailbox_max_sandboxes,
+            **telemetry,
+            "updated_at": now_iso,
+            "cached_at": now_iso,
+            "stale": False,
+            "error": _sanitize_error(exc),
+        }
+    finally:
+        if own_client:
+            http_client.close()
+
+
+def build_logins_summary(
+    cfg: BoardConfig,
+    *,
+    gateway_data: dict[str, Any],
+    agy_quota: dict[str, Any],
+    agy_login: dict[str, Any],
+    opencode_info: dict[str, Any],
+    gateway_provider_states: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute normalized login health summary (`healthy_count`, `total_count`, `degraded`, `items`)."""
+    items: list[dict[str, Any]] = []
+
+    if cfg.agy_enabled or cfg.usage_agy_enabled or agy_login.get("account"):
+        acct = str(agy_login.get("account") or "").strip()
+        accounts = [str(x).strip() for x in (agy_login.get("accounts") or []) if str(x).strip()]
+        drift = bool(agy_login.get("drift"))
+        agy_err = str(agy_quota.get("error") or "").strip()
+        auth_err = bool(agy_quota.get("stale") and any(w in agy_err.lower() for w in ("auth", "login", "token", "expired", "401")))
+        if drift:
+            items.append({
+                "id": "agy",
+                "label": "agy",
+                "account": acct or ", ".join(accounts[:2]),
+                "healthy": False,
+                "status": "drift",
+                "detail": f"Multiple agy accounts: {', '.join(accounts[:3])}",
+            })
+        elif auth_err:
+            items.append({
+                "id": "agy",
+                "label": "agy",
+                "account": acct or "auth error",
+                "healthy": False,
+                "status": "expired",
+                "detail": agy_err[:100],
+            })
+        elif not acct:
+            items.append({
+                "id": "agy",
+                "label": "agy",
+                "account": "not detected",
+                "healthy": False,
+                "status": "missing",
+                "detail": "No active agy login detected",
+            })
+        else:
+            items.append({
+                "id": "agy",
+                "label": "agy",
+                "account": acct,
+                "healthy": True,
+                "status": "healthy",
+                "detail": "",
+            })
+
+    oc_configured = bool((cfg.web_session_server or cfg.web_session_web_url or "").strip())
+    if oc_configured or opencode_info.get("reachable"):
+        reachable = bool(opencode_info.get("reachable"))
+        ver = str(opencode_info.get("version") or "").strip()
+        items.append({
+            "id": "opencode",
+            "label": "OpenCode",
+            "account": f"v{ver}" if reachable and ver else ("online" if reachable else "offline"),
+            "healthy": reachable,
+            "status": "healthy" if reachable else "offline",
+            "detail": "" if reachable else "OpenCode server unreachable",
+        })
+
+    gw_dir = cfg.resolved_usage_gateway_dir
+    gw_pid_dead = bool(gw_dir is not None and (gw_dir / "gateway.json").is_file() and not gateway_data.get("gateway_alive"))
+    seen_providers: set[str] = set()
+    for row in gateway_provider_states:
+        pname = str(row.get("provider") or "").strip()
+        if not pname or pname.lower() in seen_providers:
+            continue
+        seen_providers.add(pname.lower())
+        fresh = bool(row.get("fresh"))
+        acct = str(row.get("account") or "active").strip()
+        if gw_pid_dead:
+            items.append({
+                "id": f"gw:{pname.lower()}",
+                "label": pname,
+                "account": acct,
+                "healthy": False,
+                "status": "offline",
+                "detail": f"{gateway_data.get('label') or 'Gateway'} offline",
+            })
+        elif not fresh:
+            items.append({
+                "id": f"gw:{pname.lower()}",
+                "label": pname,
+                "account": acct,
+                "healthy": False,
+                "status": "expired",
+                "detail": "Gateway quota snapshot stale",
+            })
+        else:
+            items.append({
+                "id": f"gw:{pname.lower()}",
+                "label": pname,
+                "account": acct,
+                "healthy": True,
+                "status": "healthy",
+                "detail": "",
+            })
+
+    healthy_count = sum(1 for item in items if item["healthy"])
+    degraded = [dict(item) for item in items if not item["healthy"]]
+    return {
+        "healthy_count": healthy_count,
+        "total_count": len(items),
+        "degraded": degraded,
+        "items": items,
+    }
+
+
+def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    r5h = (now_dt + timedelta(hours=3, minutes=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    r7d = (now_dt + timedelta(days=4, hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    month_start = now_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cached_iso = (now_dt - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "as_of": now_iso,
+        "unit": "left",
+        "gateway": {
+            "available": True,
+            "label": gateway_label or "Gateway",
+            "gateway_alive": True,
+            "version": "0.1.demo",
+            "providers": [
+                {
+                    "id": "claude",
+                    "label": "Claude",
+                    "primary": True,
+                    "updated_at": now_iso,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": 73, "used_pct": 27, "resets_at": r5h},
+                        {"id": "7d", "label": "7d", "left_pct": 79, "used_pct": 21, "resets_at": r7d},
+                    ],
+                },
+                {
+                    "id": "openai",
+                    "label": "OpenAI",
+                    "primary": True,
+                    "updated_at": now_iso,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": 96, "used_pct": 4, "resets_at": r5h},
+                        {"id": "7d", "label": "7d", "left_pct": 22, "used_pct": 78, "resets_at": r7d},
+                    ],
+                },
+                {
+                    "id": "gemini",
+                    "label": "Gemini",
+                    "primary": True,
+                    "updated_at": now_iso,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": 79, "used_pct": 21, "resets_at": r5h},
+                    ],
+                },
+                {
+                    "id": "codex",
+                    "label": "Codex",
+                    "primary": False,
+                    "updated_at": now_iso,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": 100, "used_pct": 0, "resets_at": r5h},
+                        {"id": "7d", "label": "7d", "left_pct": 98, "used_pct": 2, "resets_at": r7d},
+                    ],
+                },
+            ],
+        },
+        "agy": {
+            "available": True,
+            "updated_at": now_iso,
+            "stale": False,
+            "error": "",
+            "groups": [
+                {
+                    "id": "gemini",
+                    "label": "Gemini",
+                    "primary": True,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": 69, "used_pct": 31, "resets_at": r5h},
+                        {"id": "7d", "label": "7d", "left_pct": 8, "used_pct": 92, "resets_at": r7d},
+                    ],
+                },
+                {
+                    "id": "3p",
+                    "label": "Claude & GPT",
+                    "primary": False,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": 100, "used_pct": 0, "resets_at": ""},
+                        {"id": "7d", "label": "7d", "left_pct": 100, "used_pct": 0, "resets_at": ""},
+                    ],
+                },
+            ],
+        },
+        "compute": {
+            "host": {
+                "available": True,
+                "label": "demo-host",
+                "memory": {
+                    "available": True,
+                    "used_gb": 10.6,
+                    "free_gb": 21.4,
+                    "total_gb": 32.0,
+                    "used_pct": 33,
+                },
+                "cpu": {
+                    "available": True,
+                    "load_1m": 1.84,
+                    "load_5m": 1.62,
+                    "load_15m": 1.41,
+                    "cores": 12,
+                    "used_pct": 15,
+                },
+                "disk": {
+                    "available": True,
+                    "path": "/",
+                    "used_gb": 182.4,
+                    "free_gb": 297.6,
+                    "total_gb": 480.0,
+                    "used_pct": 38,
+                },
+                "updated_at": now_iso,
+            },
+            "colab": {
+                "available": True,
+                "configured": True,
+                "reason": "",
+                "backend": "colab",
+                "cu_balance": 1599.58,
+                "cu_floor": 100.0,
+                "burn_24h": 18.4,
+                "burn_method": "cu_delta",
+                "active_hours_24h": 4.2,
+                "active_vms": 1,
+                "draining_vms": 0,
+                "stopped_vms": 1,
+                "booting_vms": 0,
+                "unreachable_vms": 0,
+                "max_vms": 3,
+                "remote_active_workers": 2,
+                "remote_capacity": 4,
+                "max_capacity": 12,
+                "updated_at": now_iso,
+            },
+            "cloudflare": {
+                "available": True,
+                "configured": True,
+                "reason": "",
+                "period_start": month_start,
+                "period_end": now_iso,
+                "workers_requests": 1_420_000,
+                "workers_errors": 124,
+                "workers_quota": 10_000_000,
+                "pct_used": 14.2,
+                "do_requests": 84_500,
+                "do_quota": 1_000_000,
+                "workflows_runs": 312,
+                "workflows_quota": 0,
+                "updated_at": cached_iso,
+                "cached_at": cached_iso,
+                "stale": False,
+                "error": "",
+            },
+            "sailbox": {
+                "available": True,
+                "configured": True,
+                "reason": "",
+                "active_count": 2,
+                "total_count": 4,
+                "max_sandboxes": 10,
+                "telemetry_available": True,
+                "runs_24h": 9,
+                "total_runs": 142,
+                "cost_usd": 3.42,
+                "credits_left": 46.58,
+                "updated_at": cached_iso,
+                "cached_at": cached_iso,
+                "stale": False,
+                "error": "",
+            },
+        },
+        "logins": {
+            "healthy_count": 4,
+            "total_count": 4,
+            "degraded": [],
+            "items": [
+                {"id": "agy", "label": "agy", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
+                {"id": "opencode", "label": "OpenCode", "account": "v2.4.0", "healthy": True, "status": "healthy", "detail": ""},
+                {"id": "gw:claude", "label": "Claude", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
+                {"id": "gw:openai", "label": "OpenAI", "account": "active", "healthy": True, "status": "healthy", "detail": ""},
+            ],
+        },
+    }
+
+
+@dataclass(slots=True)
+class _SwrSlot:
+    data: dict[str, Any]
+    at: float = float("-inf")
+    refreshing: bool = False
+    done_event: threading.Event | None = None
+
+
+class UsageTracker:
+    """Thread-safe SWR cached collector for LLM quotas, host resources, Colab CU, Cloudflare, Sailbox, and logins."""
+
+    def __init__(
+        self,
+        cfg: BoardConfig,
+        *,
+        http_client: httpx.Client | None = None,
+        active_account_getter: Callable[[], str] | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self._http_client = http_client
+        self._active_account_getter = active_account_getter
+        self._lock = threading.Lock()
+        self._gateway_mtime: tuple[float, float] = (-1.0, -1.0)
+        self._gateway_cache: dict[str, Any] = {
+            "available": False,
+            "label": cfg.usage_gateway_label,
+            "gateway_alive": False,
+            "version": "",
+            "providers": [],
+        }
+        self._agy_slot = _SwrSlot(
+            data={
+                "available": False,
+                "updated_at": "",
+                "stale": False,
+                "error": "",
+                "groups": [],
+                "active_account": "",
+                "accounts": [],
+            },
+        )
+        self._local_slot = _SwrSlot(data={})
+        self._cf_slot = _SwrSlot(
+            data=_empty_cloudflare_usage(cfg, configured=False, reason="not_fetched"),
+        )
+        self._sailbox_slot = _SwrSlot(
+            data={
+                "available": False,
+                "configured": False,
+                "reason": "not_fetched",
+                "active_count": 0,
+                "total_count": 0,
+                "max_sandboxes": cfg.usage_sailbox_max_sandboxes,
+                "telemetry_available": False,
+                "runs_24h": None,
+                "total_runs": None,
+                "cost_usd": None,
+                "credits_left": None,
+                "updated_at": "",
+                "cached_at": "",
+                "stale": False,
+                "error": "",
+            },
+        )
+
+    def _get_gateway(self, *, force: bool = False) -> dict[str, Any]:
+        gdir = self.cfg.resolved_usage_gateway_dir
+        if not self.cfg.usage_gateway_enabled or gdir is None:
+            return {
+                "available": False,
+                "label": self.cfg.usage_gateway_label,
+                "gateway_alive": False,
+                "version": "",
+                "providers": [],
+            }
+        q_mtime = 0.0
+        g_mtime = 0.0
+        try:
+            q_mtime = (gdir / "quotas.json").stat().st_mtime
+        except OSError:
+            pass
+        try:
+            g_mtime = (gdir / "gateway.json").stat().st_mtime
+        except OSError:
+            pass
+        sig = (q_mtime, g_mtime)
+        with self._lock:
+            if not force and sig == self._gateway_mtime and self._gateway_mtime != (-1.0, -1.0):
+                return dict(self._gateway_cache)
+        data = read_gateway_usage(
+            gdir,
+            label=self.cfg.usage_gateway_label,
+            primary_providers=self.cfg.usage_primary_providers,
+            stale_hours=self.cfg.usage_stale_hours,
+        )
+        with self._lock:
+            self._gateway_mtime = sig
+            self._gateway_cache = data
+            return dict(data)
+
+    def _get_swr(
+        self,
+        slot: _SwrSlot,
+        ttl_seconds: float,
+        fetch_fn: Callable[[dict[str, Any]], dict[str, Any]],
+        *,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Execute stale-while-revalidate caching without EVER holding `_lock` across I/O."""
+        now_m = time.monotonic()
+        wait_event: threading.Event | None = None
+        with self._lock:
+            has_cached = slot.at != float("-inf")
+            fresh = has_cached and (now_m - slot.at) < ttl_seconds
+            if not force and fresh:
+                return dict(slot.data)
+            if slot.refreshing:
+                if has_cached:
+                    return dict(slot.data)
+                wait_event = slot.done_event
+            else:
+                slot.refreshing = True
+                slot.done_event = threading.Event()
+                prior_copy = dict(slot.data)
+                use_background = has_cached and not force
+
+        if wait_event is not None:
+            wait_event.wait(timeout=15.0)
+            with self._lock:
+                return dict(slot.data)
+
+        def _execute() -> dict[str, Any]:
+            try:
+                fresh_data = fetch_fn(prior_copy)
+                with self._lock:
+                    slot.data = fresh_data
+                    slot.at = time.monotonic()
+                    return dict(slot.data)
+            except Exception as exc:
+                with self._lock:
+                    slot.at = time.monotonic()
+                    if slot.data.get("available"):
+                        slot.data = {**slot.data, "stale": True, "error": _sanitize_error(exc)}
+                    else:
+                        slot.data = {**prior_copy, "stale": True, "error": _sanitize_error(exc)}
+                    return dict(slot.data)
+            finally:
+                with self._lock:
+                    slot.refreshing = False
+                    ev = slot.done_event
+                    slot.done_event = None
+                    if ev is not None:
+                        ev.set()
+
+        if use_background:
+            threading.Thread(target=_execute, daemon=True).start()
+            return prior_copy
+        return _execute()
+
+    def _active_account_id(self) -> str:
+        if self._active_account_getter is not None:
+            raw = str(self._active_account_getter() or "").strip()
+            if raw and raw in self.cfg.agy_accounts:
+                return raw
+        return read_active_account_id(self.cfg)
+
+    def invalidate_agy(self) -> None:
+        """Clear cached Antigravity quota and login status after an account switch."""
+        active_id = self._active_account_id()
+        with self._lock:
+            self._agy_slot.at = float("-inf")
+            self._local_slot.at = float("-inf")
+            raw_accounts = self._agy_slot.data.get("accounts")
+            if self.cfg.agy_accounts and isinstance(raw_accounts, list) and raw_accounts:
+                updated_accounts = [
+                    {**row, "active": row.get("id") == active_id}
+                    for row in raw_accounts
+                    if isinstance(row, dict)
+                ]
+                active_row = next((r for r in updated_accounts if r.get("id") == active_id), None)
+                if active_row is not None:
+                    self._agy_slot.data = {
+                        **self._agy_slot.data,
+                        "available": bool(active_row.get("available")),
+                        "updated_at": str(active_row.get("updated_at") or ""),
+                        "stale": bool(active_row.get("stale")),
+                        "error": str(active_row.get("error") or ""),
+                        "groups": list(active_row.get("groups") or []),
+                        "active_account": active_id,
+                        "accounts": updated_accounts,
+                    }
+
+    def _empty_agy_account_row(
+        self,
+        acct: AgyAccountConfig,
+        *,
+        active_id: str,
+        error: str = "",
+        signed_in: bool = False,
+        stale: bool = False,
+    ) -> dict[str, Any]:
+        return {
+            "id": acct.id,
+            "label": acct.label,
+            "app_data_dir": acct.app_data_dir,
+            "active": acct.id == active_id,
+            "available": False,
+            "signed_in": signed_in,
+            "updated_at": stamp_now() if error else "",
+            "stale": stale,
+            "error": error,
+            "groups": [],
+            "gemini_5h_pct": None,
+            "gemini_weekly_pct": None,
+            "claude_5h_pct": None,
+            "claude_weekly_pct": None,
+        }
+
+    def _fetch_agy(self, agy_bin: str, prev: dict[str, Any]) -> dict[str, Any]:
+        if not self.cfg.agy_accounts:
+            try:
+                parsed = poll_agy_usage_for_dir(agy_bin, timeout=12.0)
+                return {**parsed, "active_account": "", "accounts": []}
+            except Exception as exc:
+                if prev.get("available"):
+                    return {**prev, "stale": True, "error": _sanitize_error(exc, 160), "active_account": "", "accounts": []}
+                return {
+                    "available": False,
+                    "updated_at": stamp_now(),
+                    "stale": True,
+                    "error": _sanitize_error(exc, 160),
+                    "groups": [],
+                    "active_account": "",
+                    "accounts": [],
+                }
+
+        active_id = self._active_account_id()
+        prev_by_id = {
+            str(a.get("id") or ""): a
+            for a in (prev.get("accounts") or [])
+            if isinstance(a, dict)
+        }
+        account_rows: list[dict[str, Any]] = []
+        for acct in self.cfg.agy_accounts.values():
+            is_active = acct.id == active_id
+            try:
+                parsed = poll_agy_usage_for_dir(
+                    agy_bin,
+                    app_data_dir=acct.app_data_dir,
+                    timeout=8.0,
+                )
+                groups = list(parsed.get("groups") or [])
+                pcts = _extract_agy_account_pcts(groups)
+                account_rows.append({
+                    "id": acct.id,
+                    "label": acct.label,
+                    "app_data_dir": acct.app_data_dir,
+                    "active": is_active,
+                    "available": bool(parsed.get("available")),
+                    "signed_in": bool(parsed.get("available")),
+                    "updated_at": str(parsed.get("updated_at") or stamp_now()),
+                    "stale": False,
+                    "error": "",
+                    "groups": groups,
+                    **pcts,
+                })
+            except Exception as exc:
+                err_msg = _sanitize_error(exc, 160)
+                auth_err = _is_agy_auth_error(err_msg)
+                prev_row = prev_by_id.get(acct.id)
+                if not auth_err and prev_row and prev_row.get("available"):
+                    account_rows.append({
+                        **prev_row,
+                        "active": is_active,
+                        "stale": True,
+                        "error": err_msg,
+                    })
+                else:
+                    account_rows.append(
+                        self._empty_agy_account_row(
+                            acct,
+                            active_id=active_id,
+                            error=err_msg,
+                            signed_in=False,
+                            stale=not auth_err,
+                        )
+                    )
+
+        active_row = next((r for r in account_rows if r["id"] == active_id), account_rows[0])
+        return {
+            "available": bool(active_row["available"]),
+            "updated_at": str(active_row["updated_at"]),
+            "stale": bool(active_row["stale"]),
+            "error": str(active_row["error"]),
+            "groups": list(active_row["groups"]),
+            "active_account": active_id,
+            "accounts": account_rows,
+        }
+
+    def _get_agy(self, *, force: bool = False) -> dict[str, Any]:
+        if not self.cfg.usage_agy_enabled:
+            active_id = self._active_account_id()
+            return {
+                "available": False,
+                "updated_at": "",
+                "stale": False,
+                "error": "",
+                "groups": [],
+                "active_account": active_id,
+                "accounts": [
+                    self._empty_agy_account_row(acct, active_id=active_id)
+                    for acct in self.cfg.agy_accounts.values()
+                ],
+            }
+        agy_bin = _resolve_agy_bin(self.cfg)
+        if not agy_bin:
+            active_id = self._active_account_id()
+            return {
+                "available": False,
+                "updated_at": "",
+                "stale": False,
+                "error": "",
+                "groups": [],
+                "active_account": active_id,
+                "accounts": [
+                    self._empty_agy_account_row(acct, active_id=active_id, error="agy CLI not found")
+                    for acct in self.cfg.agy_accounts.values()
+                ],
+            }
+        ttl = max(60, self.cfg.usage_refresh_seconds)
+        return self._get_swr(self._agy_slot, ttl, lambda prev: self._fetch_agy(agy_bin, prev), force=force)
+
+    def _demo_agy_accounts_overlay(self, base_agy: dict[str, Any]) -> dict[str, Any]:
+        if not self.cfg.agy_accounts:
+            return {**base_agy, "active_account": "", "accounts": []}
+        active_id = self._active_account_id()
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        r5h = (now_dt + timedelta(hours=3, minutes=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        r7d = (now_dt + timedelta(days=4, hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        presets = [
+            (69, 8, 100, 100),
+            (94, 86, 100, 92),
+            (52, 40, 80, 75),
+        ]
+        account_rows: list[dict[str, Any]] = []
+        for idx, acct in enumerate(self.cfg.agy_accounts.values()):
+            g5h, g7d, c5h, c7d = presets[idx % len(presets)]
+            groups = [
+                {
+                    "id": "gemini",
+                    "label": "Gemini",
+                    "primary": True,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": g5h, "used_pct": 100 - g5h, "resets_at": r5h},
+                        {"id": "7d", "label": "7d", "left_pct": g7d, "used_pct": 100 - g7d, "resets_at": r7d},
+                    ],
+                },
+                {
+                    "id": "3p",
+                    "label": "Claude & GPT",
+                    "primary": False,
+                    "windows": [
+                        {"id": "5h", "label": "5h", "left_pct": c5h, "used_pct": 100 - c5h, "resets_at": ""},
+                        {"id": "7d", "label": "7d", "left_pct": c7d, "used_pct": 100 - c7d, "resets_at": ""},
+                    ],
+                },
+            ]
+            account_rows.append({
+                "id": acct.id,
+                "label": acct.label,
+                "app_data_dir": acct.app_data_dir,
+                "active": acct.id == active_id,
+                "available": True,
+                "signed_in": True,
+                "updated_at": now_iso,
+                "stale": False,
+                "error": "",
+                "groups": groups,
+                **_extract_agy_account_pcts(groups),
+            })
+        active_row = next((r for r in account_rows if r["id"] == active_id), account_rows[0])
+        return {
+            "available": True,
+            "updated_at": now_iso,
+            "stale": False,
+            "error": "",
+            "groups": list(active_row["groups"]),
+            "active_account": active_id,
+            "accounts": account_rows,
+        }
+
+    def agy_accounts_snapshot(self, *, force: bool = False) -> dict[str, Any]:
+        """Return configured Antigravity accounts and cached quota summaries."""
+        if self.cfg.demo:
+            demo_snap = _demo_usage_snapshot(self.cfg.usage_gateway_label)
+            agy_data = self._demo_agy_accounts_overlay(demo_snap["agy"])
+            return {
+                "ok": True,
+                "active_account": agy_data["active_account"],
+                "accounts": agy_data["accounts"],
+            }
+        if not self.cfg.agy_accounts:
+            return {"ok": True, "active_account": "", "accounts": []}
+        agy_data = self._get_agy(force=force)
+        return {
+            "ok": True,
+            "active_account": str(agy_data.get("active_account") or self._active_account_id()),
+            "accounts": list(agy_data.get("accounts") or []),
+        }
+
+    def _fetch_local_compute(self, _prev: dict[str, Any]) -> dict[str, Any]:
+        from . import host_status
+
+        host = read_host_resources(label=self.cfg.usage_host_label, disk_path=self.cfg.usage_disk_path)
+        colab = read_colab_usage(
+            self.cfg.resolved_usage_pool_hosts_file,
+            self.cfg.resolved_usage_pool_sessions_file,
+            default_cu_floor=self.cfg.usage_colab_cu_floor,
+            cu_per_hour=self.cfg.usage_colab_cu_per_hour,
+        )
+        active_acct = resolve_active_account(self.cfg, active_account_override=self._active_account_id())
+        agy_home = (Path.home() / ".gemini" / active_acct.app_data_dir) if active_acct is not None else None
+        agy_login = host_status.read_agy_login(agy_home=agy_home)
+        oc_info = host_status.probe_opencode_info(self.cfg)
+        gw_states: list[dict[str, Any]] = []
+        gdir = self.cfg.resolved_usage_gateway_dir
+        if self.cfg.usage_gateway_enabled and gdir is not None:
+            gw_states = host_status.read_gateway_provider_states(gdir, stale_hours=self.cfg.usage_stale_hours)
+        return {
+            "host": host,
+            "colab": colab,
+            "agy_login": agy_login,
+            "opencode_info": oc_info,
+            "gateway_provider_states": gw_states,
+        }
+
+    def _get_local(self, *, force: bool = False) -> dict[str, Any]:
+        ttl = max(5, min(60, self.cfg.usage_local_refresh_seconds))
+        return self._get_swr(self._local_slot, ttl, self._fetch_local_compute, force=force)
+
+    def _fetch_cloudflare(self, prev: dict[str, Any]) -> dict[str, Any]:
+        res = fetch_cloudflare_usage(self.cfg, client=self._http_client)
+        if not res.get("available") and res.get("configured") and prev.get("available"):
+            return {**prev, "stale": True, "error": res.get("error") or res.get("reason") or "refresh_failed"}
+        return res
+
+    def _get_cloudflare(self, *, force: bool = False) -> dict[str, Any]:
+        ttl = max(60, min(600, self.cfg.usage_remote_refresh_seconds))
+        return self._get_swr(self._cf_slot, ttl, self._fetch_cloudflare, force=force)
+
+    def _fetch_sailbox(self, prev: dict[str, Any]) -> dict[str, Any]:
+        res = fetch_sailbox_usage(self.cfg, client=self._http_client)
+        if not res.get("available") and res.get("configured") and prev.get("available"):
+            return {**prev, "stale": True, "error": res.get("error") or res.get("reason") or "refresh_failed"}
+        return res
+
+    def _get_sailbox(self, *, force: bool = False) -> dict[str, Any]:
+        ttl = max(60, min(600, self.cfg.usage_remote_refresh_seconds))
+        return self._get_swr(self._sailbox_slot, ttl, self._fetch_sailbox, force=force)
+
+    def snapshot(self, *, force: bool = False) -> dict[str, Any]:
+        if self.cfg.demo:
+            snap = _demo_usage_snapshot(self.cfg.usage_gateway_label)
+            if self.cfg.agy_accounts:
+                snap["agy"] = self._demo_agy_accounts_overlay(snap["agy"])
+            else:
+                snap["agy"] = {**snap["agy"], "active_account": "", "accounts": []}
+            return snap
+        gateway = self._get_gateway(force=force)
+        agy = self._get_agy(force=force)
+        local = self._get_local(force=force)
+        cloudflare = self._get_cloudflare(force=force)
+        sailbox = self._get_sailbox(force=force)
+        logins = build_logins_summary(
+            self.cfg,
+            gateway_data=gateway,
+            agy_quota=agy,
+            agy_login=local.get("agy_login") or {},
+            opencode_info=local.get("opencode_info") or {},
+            gateway_provider_states=local.get("gateway_provider_states") or [],
+        )
+        return {
+            "as_of": stamp_now(),
+            "unit": "left",
+            "gateway": gateway,
+            "agy": agy,
+            "compute": {
+                "host": local["host"],
+                "colab": local["colab"],
+                "cloudflare": cloudflare,
+                "sailbox": sailbox,
+            },
+            "logins": logins,
+        }

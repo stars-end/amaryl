@@ -1,0 +1,229 @@
+/* The one color, type and motion system: the Juice direction (docs/design/juice-direction).
+   Use these utilities and variables; no raw hex in components. */
+@import "@fontsource-variable/inter";
+
+@theme static {
+  /* Grounds: warm obsidian-plum, darkest (page) to lightest (chip). */
+  --color-bg-0: #09080b; /* page */
+  --color-bg-1: #0e0b0f; /* window */
+  --color-bg-2: #111015; /* top bar */
+  --color-bg-3: #141116; /* card */
+  --color-bg-4: #222026; /* active row */
+  --color-bg-5: #29232d; /* chip */
+
+  --color-sidebar: #161318;
+  --color-tree: #141317;
+  --color-pane-left: #121015;
+  --color-pane-right: #141015;
+  --color-code: #0c090e;
+  --color-reply: #242026;
+  --color-composer: #252028;
+  --color-chip: #29232d;
+  --color-chip-hover: #322b38;
+  --color-status: #252027;
+  --color-diff-del: #e89a9d;
+  --color-diff-add: #a9e5b2;
+  --color-send: #302935;
+
+  /* Hairlines (1px, solid). */
+  --color-line-1: #28242c; /* rule */
+  --color-line-2: #29252d; /* window */
+  --color-line-3: #39333e; /* card hover */
+  --color-line-sidebar: #252127;
+  --color-line-pane: #2b262e;
+  --color-line-card: #29242b;
+
+  /* Ink: primary, body, muted, dim. */
+  --color-ink-1: #f4f2f4;
+  --color-ink-2: #aaaaaa;
+  --color-ink-3: #96909b;
+  --color-ink-4: #68626d;
+
+  /* Amethyst: agy, Neon, primary send. */
+  --color-accent: #8835df;
+  --color-accent-border: #9839e8;
+  --color-accent-deep: #8832df;
+  --color-accent-ink: #a571e4;
+  --color-accent-tag: #9b77b4;
+  --color-accent-code: #9264c5;
+
+  /* Semantic color only for real state. */
+  --color-attn: #f3bd60; /* founder attention */
+  --color-live: #28c840; /* running, shipped, added */
+  --color-risk: #f26064; /* blocked, failed, removed */
+  --color-info: #a571e4; /* focus, links: the amethyst eyebrow, no blue */
+
+  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 14px;
+  --text-base--line-height: 20px;
+  --text-lg: 16px;
+  --text-lg--line-height: 24px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+
+  /* Chips and inputs 4, buttons 6, cards 8. */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 8px;
+
+  --ease-out: ease;
+  --duration-fast: 140ms;
+  --duration-base: 150ms;
+}
+
+@theme inline {
+  /* Semantic Tailwind v4 utility tokens backed by Obsidian-plum CSS variables. */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+}
+
+:root {
+  /* Preserve legacy Juice variables alongside @theme inline semantic mappings. */
+  --color-accent: #8835df;
+  --color-sidebar: #161318;
+
+  /* Obsidian-plum shadcn/ui semantic token map */
+  --background: #0e0b0f;
+  --foreground: #f4f2f4;
+  --card: #111015;
+  --card-foreground: #f4f2f4;
+  --popover: #141116;
+  --popover-foreground: #f4f2f4;
+  --primary: #8835df;
+  --primary-foreground: #f4f2f4;
+  --secondary: #222026;
+  --secondary-foreground: #f4f2f4;
+  --muted: #141116;
+  --muted-foreground: #96909b;
+  --accent: #29232d;
+  --accent-foreground: #f4f2f4;
+  --destructive: #f26064;
+  --destructive-foreground: #f4f2f4;
+  --border: #28242c;
+  --input: #39333e;
+  --ring: #9839e8;
+  --chart-1: #a571e4;
+  --chart-2: #28c840;
+  --chart-3: #f3bd60;
+  --chart-4: #96909b;
+  --chart-5: #68626d;
+  --radius: 8px;
+  --sidebar: #09080b;
+  --sidebar-foreground: #f4f2f4;
+  --sidebar-border: #252127;
+  --sidebar-accent: #29232d;
+  --sidebar-accent-foreground: #f4f2f4;
+  --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.45);
+
+  --attn-bg: rgb(243 189 96 / 0.14);
+  --attn-border: rgb(243 189 96 / 0.28);
+  --live-bg: rgb(40 200 64 / 0.11);
+  --risk-bg: rgb(242 96 100 / 0.11);
+  --risk-border: rgb(242 96 100 / 0.3);
+  --accent-bg: rgb(136 50 223 / 0.14);
+  --accent-line: rgb(152 57 232 / 0.34);
+  --accent-ink-bg: rgb(165 113 228 / 0.14);
+  --accent-ink-line: rgb(165 113 228 / 0.25);
+  --accent-tag-bg: rgb(155 119 180 / 0.1);
+  --hover-bg: rgb(255 255 255 / 0.035);
+
+  /* Shared transcript reading typography & high-contrast markdown palette (OpenCode + Agy) */
+  --transcript-font-size: 15px;
+  --transcript-line-height: 1.65;
+  --transcript-ink: #eef0f6;
+  --transcript-strong: #ffffff;
+  --transcript-muted: #c2bcc7;
+  --transcript-user-bg: color-mix(in srgb, var(--color-accent) 11%, var(--color-reply));
+  --transcript-user-border: color-mix(in srgb, var(--color-accent-border) 38%, var(--color-line-3));
+
+  /* Multi-colored hierarchical markdown headers (WCAG AA+/AAA on dark surfaces) */
+  --md-h1: #f6c177;
+  --md-h1-border: rgb(246 193 119 / 0.24);
+  --md-h2: #7dd3fc;
+  --md-h2-accent: rgb(125 211 252 / 0.55);
+  --md-h3: #c4b5fd;
+  --md-h4: #6ee7b7;
+  --md-h5: #fda4af;
+  --md-h6: #cbd5e1;
+
+  /* Markdown inline code, links, blockquotes, and tables */
+  --md-code-ink: #a5f3fc;
+  --md-code-bg: rgb(125 211 252 / 0.11);
+  --md-code-border: rgb(125 211 252 / 0.24);
+  --md-link: #7dd3fc;
+  --md-link-hover: #bae6fd;
+  --md-link-underline: rgb(125 211 252 / 0.42);
+  --md-quote-border: #7dd3fc;
+  --md-quote-bg: rgb(125 211 252 / 0.06);
+  --md-quote-ink: #d9d6e0;
+  --md-table-head-bg: #1b1720;
+  --md-table-zebra: rgb(255 255 255 / 0.025);
+}
+
+:root[data-transcript-size='s'],
+[data-transcript-size='s'] {
+  --transcript-font-size: 13.5px;
+}
+
+:root[data-transcript-size='m'],
+[data-transcript-size='m'] {
+  --transcript-font-size: 15px;
+}
+
+:root[data-transcript-size='l'],
+[data-transcript-size='l'] {
+  --transcript-font-size: 17px;
+}
+
+@media (max-width: 768px) {
+  :root:not([data-transcript-size]),
+  :root[data-transcript-size='m'],
+  [data-transcript-size='m'] {
+    --transcript-font-size: 15.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}

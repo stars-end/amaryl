@@ -1,0 +1,112 @@
+/* Minimal structural shell & split-pane layout CSS (<=120 LOC).
+   All component styling lives in Tailwind semantic tokens + shadcn/ui primitives. */
+
+.am-view,
+.am-canvas,
+.oc-pane__deck {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.am-view,
+.am-canvas { overflow: hidden; }
+.oc-pane__deck { background: inherit; }
+
+.am-view > *,
+.am-canvas > .oc-session {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.am-view[hidden],
+.am-canvas[hidden],
+.oc-pane__deck[hidden] { display: none !important; }
+
+/* react-resizable-panels split-pane structural overrides */
+.oc-shell[data-pane-count='1'] .oc-divider,
+.oc-shell[data-maximized='left'] .oc-panel--right,
+.oc-shell[data-maximized='right'] .oc-panel--left,
+.oc-shell[data-maximized='left'] .oc-divider,
+.oc-shell[data-maximized='right'] .oc-divider,
+.oc-shell[data-overlay='true'] .oc-divider { display: none; }
+
+.oc-shell[data-maximized='left'] .oc-panel--left,
+.oc-shell[data-maximized='right'] .oc-panel--right { flex: 1 1 auto !important; }
+.oc-shell[data-overlay='true'] .oc-panel-group { position: relative; }
+.oc-shell[data-overlay='true'] .oc-panel--left { flex: 1 1 100% !important; }
+.oc-shell[data-overlay='true'] .oc-panel--right {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 4;
+  width: min(420px, 62%);
+  flex: none !important;
+  border-left: 1px solid var(--color-line-pane);
+}
+
+/* Compact status dots & lead glyph tokens shared across panes */
+.sb-dot,
+.oc-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--color-ink-4);
+}
+.sb-dot--live,
+.oc-dot--live,
+.oc-dot[data-live='true'] {
+  background: var(--color-live);
+  box-shadow: 0 0 6px rgb(40 200 64 / 0.45);
+}
+.sb-dot--attn,
+.oc-dot[data-live='false'] { background: var(--color-attn); }
+.sb-dot--risk { background: var(--color-risk); }
+.sb-dot--idle,
+.oc-dot--muted { background: var(--color-ink-4); }
+
+.oc-glyph {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid var(--color-line-card);
+  background: var(--color-chip);
+  color: var(--foreground);
+}
+.oc-glyph[data-tone='indigo'],
+.oc-glyph[data-tone='sky'],
+.oc-glyph[data-tone='teal'] { color: var(--color-accent-ink); }
+.oc-glyph[data-tone='emerald'] { color: var(--color-live); }
+.oc-glyph[data-tone='amber'] { color: var(--color-attn); }
+
+@media (max-width: 767px) {
+  .am-desktop-only,
+  .oc-divider,
+  .oc-shell[data-active-pane='left'] .oc-panel--right,
+  .oc-shell[data-active-pane='right'] .oc-panel--left { display: none; }
+
+  .oc-shell[data-active-pane='left'] .oc-panel--left,
+  .oc-shell[data-active-pane='right'] .oc-panel--right {
+    display: block;
+    flex: 1 1 100% !important;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .am-refresh-btn[data-refreshing='true'] .am-refresh-btn__icon {
+    animation: am-refresh-spin 0.85s linear infinite;
+  }
+}
+
+@keyframes am-refresh-spin {
+  to { transform: rotate(360deg); }
+}

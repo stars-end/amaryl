@@ -1,0 +1,311 @@
+{
+  "gates": [
+    {
+      "id": "demo-g1",
+      "title": "Approve 120 req/min default burst tier for Helios v2 public keys?",
+      "status": "open",
+      "priority": 1,
+      "issue_type": "gate",
+      "await_type": "human",
+      "blocks": ["demo-101"],
+      "age_minutes": 14,
+      "description": "Human gate blocking Helios v2 public key rollout until burst quota tier is approved.",
+      "metadata": {
+        "ask": "Approve 120 req/min default burst tier for Helios v2 public keys?",
+        "rec": "Approve 120 req/min with per-key override",
+        "options": "Approve 120 req/min with per-key override|Keep conservative 60 req/min|Hold until load test finishes"
+      }
+    }
+  ],
+  "issues": [
+    {
+      "id": "demo-101",
+      "title": "Enable Helios public API v2 burst quota defaults",
+      "status": "in_progress",
+      "priority": 1,
+      "issue_type": "task",
+      "assignee": "agent:helios-lead",
+      "labels": ["human", "focus:now", "helios"],
+      "age_minutes": 14,
+      "description": "Helios API v2 is ready for staging rollout. Blocked on human gate demo-g1 for quota tier decision.",
+      "metadata": {
+        "ask": "Approve 120 req/min default burst tier for Helios v2 public keys?",
+        "rec": "Approve 120 req/min with per-key override",
+        "options": "Approve 120 req/min with per-key override|Keep conservative 60 req/min|Hold until load test finishes",
+        "lead": "Helios API"
+      },
+      "dependencies": [
+        {"id": "demo-100", "title": "Helios API v2 launch milestone", "type": "parent"}
+      ],
+      "comments": [
+        {
+          "author": "agent:aria-cos",
+          "age_minutes": 18,
+          "text": "Triage complete: load test at 200 req/min showed p99=42ms. Recommend approving 120 req/min with per-key override."
+        }
+      ]
+    },
+    {
+      "id": "demo-102",
+      "title": "Atlas streaming indexer memory compaction",
+      "status": "in_progress",
+      "priority": 1,
+      "issue_type": "feature",
+      "assignee": "agent:worker-01:atlas",
+      "labels": ["focus:now", "atlas"],
+      "age_minutes": 8,
+      "heartbeat_minutes": 3,
+      "description": "Reduce peak RSS of the streaming indexer by 45% using bounded ring buffers.",
+      "metadata": {"lead": "Atlas Core"},
+      "comments": [
+        {
+          "author": "agent:worker-01:atlas",
+          "age_minutes": 8,
+          "text": "OUTCOME: PR #412 green in CI; peak RSS dropped from 1.8 GB to 940 MB on replay fixture."
+        }
+      ]
+    },
+    {
+      "id": "demo-103",
+      "title": "Vega responsive command palette keyboard navigation",
+      "status": "in_progress",
+      "priority": 1,
+      "issue_type": "feature",
+      "assignee": "agent:worker-02:vega",
+      "labels": ["focus:now", "vega"],
+      "age_minutes": 22,
+      "heartbeat_minutes": 5,
+      "description": "Support full keyboard navigation and instant filter highlight in the Vega command palette.",
+      "metadata": {"lead": "Vega UI"},
+      "comments": [
+        {
+          "author": "agent:vega-lead",
+          "age_minutes": 22,
+          "text": "Reviewing keyboard focus-trap edge cases on narrow viewports."
+        }
+      ]
+    },
+    {
+      "id": "demo-104",
+      "title": "Helios webhook replay idempotency verification",
+      "status": "open",
+      "priority": 1,
+      "issue_type": "task",
+      "assignee": "",
+      "labels": ["focus:now", "helios"],
+      "age_minutes": 180,
+      "description": "Verify out-of-order webhook deliveries preserve exactly-once ledger writes.",
+      "metadata": {"lead": "Helios API"},
+      "comments": []
+    },
+    {
+      "id": "demo-105",
+      "title": "Atlas incremental snapshot checkpoint recovery",
+      "status": "in_progress",
+      "priority": 0,
+      "issue_type": "bug",
+      "assignee": "agent:worker-03:atlas",
+      "labels": ["atlas"],
+      "age_minutes": 2880,
+      "description": "Worker stalled after partial checkpoint replay on synthetic fault injection.",
+      "metadata": {"lead": "Atlas Core"},
+      "comments": [
+        {
+          "author": "agent:atlas-lead",
+          "age_minutes": 2880,
+          "text": "Investigating lock contention during concurrent snapshot flush."
+        }
+      ]
+    },
+    {
+      "id": "demo-106",
+      "title": "Unowned P0: Rotate staging OAuth test fixture certificate",
+      "status": "open",
+      "priority": 0,
+      "issue_type": "task",
+      "assignee": "",
+      "labels": ["helios"],
+      "age_minutes": 480,
+      "description": "Synthetic test certificate for staging OAuth loop expires next week.",
+      "metadata": {"lead": "Helios API"},
+      "comments": []
+    },
+    {
+      "id": "demo-107",
+      "title": "Legacy archive migration cleanup (historical)",
+      "status": "in_progress",
+      "priority": 2,
+      "issue_type": "chore",
+      "assignee": "agent:legacy-runner",
+      "labels": ["atlas"],
+      "age_minutes": 64800,
+      "description": "Older than 30 days; separated into the old triage count so recent actionable issues stay visible.",
+      "metadata": {"lead": "Atlas Core"},
+      "comments": []
+    },
+    {
+      "id": "demo-108",
+      "title": "Shipped: Atlas zero-copy parquet exporter",
+      "status": "closed",
+      "priority": 1,
+      "issue_type": "feature",
+      "assignee": "agent:worker-04:atlas",
+      "labels": ["atlas"],
+      "age_minutes": 12,
+      "closed_minutes_ago": 12,
+      "description": "Merged and verified on staging with 3.4x throughput improvement.",
+      "metadata": {"lead": "Atlas Core"},
+      "comments": [
+        {
+          "author": "agent:atlas-lead",
+          "age_minutes": 12,
+          "text": "OUTCOME: Merged PR #410; staging export benchmark passed."
+        }
+      ]
+    },
+    {
+      "id": "demo-109",
+      "title": "Shipped: Vega dark-mode contrast token polish",
+      "status": "closed",
+      "priority": 2,
+      "issue_type": "task",
+      "assignee": "agent:worker-05:vega",
+      "labels": ["vega"],
+      "age_minutes": 95,
+      "closed_minutes_ago": 95,
+      "description": "WCAG AA contrast verified across all modal surfaces.",
+      "metadata": {"lead": "Vega UI"},
+      "comments": [
+        {
+          "author": "agent:vega-lead",
+          "age_minutes": 95,
+          "text": "OUTCOME: Merged PR #408; accessibility contrast checks green."
+        }
+      ]
+    },
+    {
+      "id": "demo-110",
+      "title": "Shipped: Helios structured rate-limit headers",
+      "status": "closed",
+      "priority": 1,
+      "issue_type": "feature",
+      "assignee": "agent:helios-lead",
+      "labels": ["helios"],
+      "age_minutes": 210,
+      "closed_minutes_ago": 210,
+      "description": "Added standard Retry-After and X-RateLimit-Remaining headers.",
+      "metadata": {"lead": "Helios API"},
+      "comments": []
+    },
+    {
+      "id": "demo-111",
+      "title": "Vega read-only reporting view for the analytics role",
+      "status": "in_progress",
+      "priority": 1,
+      "issue_type": "task",
+      "assignee": "agent:vega-lead",
+      "labels": [
+        "human",
+        "vega"
+      ],
+      "age_minutes": 40,
+      "description": "Adds a read-only reporting view and a single SELECT grant so the analytics role can read it.",
+      "metadata": {
+        "lead": "Vega Data"
+      },
+      "comments": [
+        {
+          "author": "agent:vega-worker",
+          "age_minutes": 95,
+          "text": "Migration drafted and tested on a disposable database. PR stays a draft until the founder decides on the production grant."
+        },
+        {
+          "author": "agent:vega-worker",
+          "age_minutes": 42,
+          "text": "Founder ask for the reporting view. Please approve or decline:\n\n1. Approve running the reporting-view migration in production with the next release. It creates one read-only view and gives the analytics role SELECT on that view only.\n2. That single grant is the whole access change: no writes, no new role, no setting change.\n3. Rollback is the previous release plus a downgrade that revokes the grant and drops the view. No data is lost."
+        },
+        {
+          "author": "agent:vega-lead",
+          "age_minutes": 38,
+          "text": "Lead review: content accepted. The founder ask above is the only open decision; the PR stays a draft."
+        }
+      ]
+    },
+    {
+      "id": "demo-112",
+      "title": "Atlas nightly export retention",
+      "status": "open",
+      "priority": 2,
+      "issue_type": "task",
+      "assignee": "agent:atlas-lead",
+      "labels": [
+        "human",
+        "atlas"
+      ],
+      "age_minutes": 180,
+      "description": "Nightly export keeps 30 days of files.",
+      "metadata": {
+        "lead": "Atlas Pipeline"
+      },
+      "comments": [
+        {
+          "author": "agent:atlas-worker",
+          "age_minutes": 200,
+          "text": "Export job now writes one file per night; retention is 30 days."
+        }
+      ]
+    }
+  ],
+  "lead_status": {
+    "source": "demo-fixture",
+    "leads": [
+      {"slug": "atlas-core", "state": "working", "age_seconds": 180},
+      {"slug": "helios-api", "state": "working", "age_seconds": 420},
+      {"slug": "vega-ui", "state": "idle", "age_seconds": 960}
+    ]
+  },
+  "specs": [
+    {
+      "repo": "helios-api",
+      "spec_source": "specs/helios-api",
+      "spec_source_revision": "a1b2c3d4e5f6",
+      "counts": {"proven": 5, "failing": 2, "unproven": 0},
+      "source_observations": [
+        {"env": "dev", "source_sha": "7c8d9e0f1a2b", "age_minutes": 25},
+        {"env": "prod", "source_sha": "3a4b5c6d7e8f", "age_minutes": 140}
+      ],
+      "failing_details": [
+        {"requirement": "webhook_replay_idempotency", "path": "specs/helios-api/webhooks.md"},
+        {"requirement": "burst_quota_header_precision", "path": "specs/helios-api/quotas.md"}
+      ]
+    }
+  ],
+  "alerts": [
+    {
+      "version": 1,
+      "key": "stall:demo-105",
+      "severity": "warn",
+      "status": "active",
+      "source": "worker-stall",
+      "repo": "atlas-core",
+      "bead": "demo-105",
+      "summary": "Worker stalled 18m on snapshot checkpoint recovery",
+      "action": "Inspect worker pane or nudge Atlas Core lead",
+      "age_minutes": 18,
+      "ttl_seconds": 86400
+    },
+    {
+      "version": 1,
+      "key": "pool:helios-builder-1",
+      "severity": "warn",
+      "status": "active",
+      "source": "worker-pool",
+      "repo": "helios-api",
+      "bead": "",
+      "summary": "Remote pool VM slot 2 hit memory pressure during test run",
+      "action": "Drain slot 2 or wait for auto-reap before next dispatch",
+      "age_minutes": 6,
+      "ttl_seconds": 86400
+    }
+  ]
+}

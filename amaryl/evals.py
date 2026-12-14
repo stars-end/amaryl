@@ -1,0 +1,2472 @@
+"""Read-only Model Evals aggregator for Magpie routing logs and objective code-quality ledgers."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+import threading
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from .config import BoardConfig
+
+VALID_WINDOWS: tuple[str, ...] = ("24h", "7d", "14d", "30d")
+DEFAULT_WINDOW = "7d"
+WINDOW_DELTAS: dict[str, timedelta] = {
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+    "14d": timedelta(days=14),
+    "30d": timedelta(days=30),
+}
+DEFAULT_CACHE_TTL_SECONDS = 120
+SUMMARY_SCHEMA_VERSION = 1
+DEFAULT_CANARY_PREMATURE_FAIL_RATE = 0.10
+DEFAULT_CANARY_PREMATURE_WARN_RATE = 0.05
+DEFAULT_CANARY_PREMATURE_FAIL_COMPARISON = "gte"
+DEFAULT_CANARY_PREMATURE_WARN_COMPARISON = "gt"
+
+_CANARY_SEVERITY: dict[str, int] = {"PASS": 1, "WARN": 2, "FAIL": 3}
+
+_ROUTING_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl(?:\.gz)?$")
+_FRAC_SEC_RE = re.compile(r"(\.\d{6})\d+")
+
+
+def validate_window(window: str | None) -> str:
+    """Validate and normalize an evals time window (`24h`, `7d`, `14d`, `30d`)."""
+    raw = (window or DEFAULT_WINDOW).strip().lower()
+    if raw not in WINDOW_DELTAS:
+        raise ValueError(f"window must be one of: {', '.join(VALID_WINDOWS)}")
+    return raw
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    """Parse ISO-8601 (including >6 fractional digits) or epoch seconds/ms into UTC datetime."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if num <= 0:
+            return None
+        if num > 1e11:
+            num /= 1000.0
+        try:
+            return datetime.fromtimestamp(num, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        try:
+            num = float(text)
+        except ValueError:
+            return None
+        if num <= 0:
+            return None
+        if num > 1e11:
+            num /= 1000.0
+        try:
+            return datetime.fromtimestamp(num, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    text = _FRAC_SEC_RE.sub(r"\1", text)
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _to_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num == num else None
+
+
+def _to_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _percentile(sorted_vals: Sequence[float], q: float) -> float | None:
+    """Linearly interpolated percentile over a pre-sorted sequence."""
+    n = len(sorted_vals)
+    if n == 0:
+        return None
+    if n == 1:
+        return round(float(sorted_vals[0]), 1)
+    pos = max(0.0, min(float(n - 1), q * (n - 1)))
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    frac = pos - lo
+    val = float(sorted_vals[lo]) + frac * (float(sorted_vals[hi]) - float(sorted_vals[lo]))
+    return round(val, 1)
+
+
+def _classify_role(row: Mapping[str, Any]) -> str:
+    """Classify a routing call as `lead`, `worker`, or `other` from generic group identifiers."""
+    parts: list[str] = []
+    group = row.get("group")
+    if isinstance(group, Mapping):
+        for key in ("id", "ref", "name"):
+            val = group.get(key)
+            if val:
+                parts.append(str(val))
+    elif isinstance(group, str) and group.strip():
+        parts.append(group.strip())
+
+    if not parts:
+        for key in ("requested", "req_model", "model"):
+            val = str(row.get(key) or "").strip()
+            if val.lower().startswith("group/"):
+                parts.append(val)
+
+    joined = " ".join(parts).lower()
+    if "lead" in joined:
+        return "lead"
+    if "worker" in joined:
+        return "worker"
+    return "other"
+
+
+def _winning_try(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    tries = row.get("tries")
+    if not isinstance(tries, list) or not tries:
+        return {}
+    dict_tries = [t for t in tries if isinstance(t, Mapping)]
+    if not dict_tries:
+        return {}
+    for item in reversed(dict_tries):
+        st = _to_int(item.get("status"), 0)
+        if 200 <= st < 300:
+            return item
+    return dict_tries[-1]
+
+
+def _extract_provider_model(row: Mapping[str, Any]) -> tuple[str, str]:
+    """Resolve the actual serving `(provider, model)` cleanly across schema variants."""
+    u_provider = ""
+    u_model = ""
+    usage = row.get("usage")
+    if isinstance(usage, list):
+        for item in reversed(usage):
+            if not isinstance(item, Mapping):
+                continue
+            if not u_provider and item.get("provider"):
+                u_provider = str(item["provider"]).strip()
+            if not u_model and item.get("model"):
+                u_model = str(item["model"]).strip()
+            if u_provider and u_model:
+                break
+    elif isinstance(usage, Mapping):
+        u_provider = str(usage.get("provider") or "").strip()
+        u_model = str(usage.get("model") or "").strip()
+
+    win_try = _winning_try(row)
+    t_provider = str(win_try.get("provider") or win_try.get("id") or "").strip()
+    t_model = str(win_try.get("served") or win_try.get("model") or "").strip()
+
+    served_raw = str(row.get("served") or "").strip()
+    req_raw = str(row.get("requested") or row.get("req_model") or row.get("model") or "").strip()
+    top_provider = str(row.get("provider") or "").strip()
+
+    provider = u_provider or t_provider or top_provider
+    model = served_raw or u_model or t_model
+    if not model:
+        if req_raw and not req_raw.lower().startswith("group/"):
+            model = req_raw
+        else:
+            model = req_raw or "unknown"
+
+    if not provider and "/" in model and not model.lower().startswith("group/"):
+        maybe_prov, maybe_rest = model.split("/", 1)
+        if maybe_prov and maybe_rest:
+            provider = maybe_prov.strip()
+            model = maybe_rest.strip()
+
+    if provider and model.startswith(provider + "/"):
+        stripped = model[len(provider) + 1 :].strip()
+        if stripped:
+            model = stripped
+
+    return (provider or "unknown", model or "unknown")
+
+
+def _extract_tokens_and_cost(row: Mapping[str, Any]) -> tuple[int, int, int, int, int, float]:
+    """Return `(in_tok, out_tok, cached_tok, cache_write_tok, turn_tokens, cost_usd)`."""
+    in_tok = 0
+    out_tok = 0
+    cached_tok = 0
+    cache_write_tok = 0
+    cost_usd = 0.0
+    saw_usage_cost = False
+
+    def _add_dict(d: Mapping[str, Any]) -> None:
+        nonlocal in_tok, out_tok, cached_tok, cache_write_tok, cost_usd, saw_usage_cost
+        in_tok += _to_int(
+            d.get("in")
+            if d.get("in") is not None
+            else (
+                d.get("input")
+                if d.get("input") is not None
+                else (d.get("input_tokens") if d.get("input_tokens") is not None else d.get("prompt_tokens"))
+            ),
+            0,
+        )
+        out_tok += _to_int(
+            d.get("out")
+            if d.get("out") is not None
+            else (
+                d.get("output")
+                if d.get("output") is not None
+                else (d.get("output_tokens") if d.get("output_tokens") is not None else d.get("completion_tokens"))
+            ),
+            0,
+        )
+        cached_tok += _to_int(
+            d.get("cache_read")
+            if d.get("cache_read") is not None
+            else (
+                d.get("cached")
+                if d.get("cached") is not None
+                else (
+                    d.get("cached_tokens")
+                    if d.get("cached_tokens") is not None
+                    else d.get("cache_read_input_tokens")
+                )
+            ),
+            0,
+        )
+        cache_write_tok += _to_int(
+            d.get("cache_write")
+            if d.get("cache_write") is not None
+            else d.get("cache_creation_input_tokens"),
+            0,
+        )
+        cval = _to_float(d.get("cost_usd") if d.get("cost_usd") is not None else d.get("cost"))
+        if cval is not None:
+            cost_usd += cval
+            saw_usage_cost = True
+
+    usage = row.get("usage")
+    tokens_val = row.get("tokens")
+    if isinstance(usage, list):
+        for item in usage:
+            if isinstance(item, Mapping):
+                _add_dict(item)
+    elif isinstance(usage, Mapping):
+        _add_dict(usage)
+    elif isinstance(tokens_val, Mapping):
+        _add_dict(tokens_val)
+
+    if isinstance(usage, (list, Mapping)) and isinstance(tokens_val, Mapping) and in_tok == 0 and out_tok == 0 and cached_tok == 0:
+        _add_dict(tokens_val)
+
+    top_out = _to_int(row.get("out"), 0)
+    if out_tok == 0 and top_out > 0:
+        out_tok = top_out
+
+    top_in = _to_int(row.get("in") if row.get("in") is not None else row.get("input"), 0)
+    if in_tok == 0 and top_in > 0:
+        in_tok = top_in
+
+    top_cached = _to_int(row.get("cache_read") if row.get("cache_read") is not None else row.get("cached"), 0)
+    if cached_tok == 0 and top_cached > 0:
+        cached_tok = top_cached
+
+    if in_tok == 0 and cached_tok == 0 and isinstance(tokens_val, (int, float)) and not isinstance(tokens_val, bool):
+        total_int = int(tokens_val)
+        if total_int > out_tok:
+            in_tok = total_int - out_tok
+
+    top_cost = _to_float(row.get("cost_usd") if row.get("cost_usd") is not None else row.get("cost"))
+    if top_cost is not None and (not saw_usage_cost or cost_usd == 0.0):
+        cost_usd = top_cost
+
+    turn_tokens = in_tok + out_tok + cached_tok + cache_write_tok
+    if isinstance(tokens_val, (int, float)) and not isinstance(tokens_val, bool):
+        turn_tokens = max(turn_tokens, int(tokens_val))
+
+    return in_tok, out_tok, cached_tok, cache_write_tok, turn_tokens, max(0.0, cost_usd)
+
+
+def _bucket_key_for_ts(ts_utc: datetime, window: str) -> str:
+    if window == "24h":
+        aligned = ts_utc.replace(hour=(ts_utc.hour // 4) * 4, minute=0, second=0, microsecond=0)
+        return aligned.strftime("%Y-%m-%dT%H:00Z")
+    return ts_utc.strftime("%Y-%m-%d")
+
+
+def _build_bucket_grid(cutoff_utc: datetime, now_utc: datetime, window: str) -> list[str]:
+    keys: list[str] = []
+    if window == "24h":
+        cur = cutoff_utc.replace(hour=(cutoff_utc.hour // 4) * 4, minute=0, second=0, microsecond=0)
+        end = now_utc.replace(hour=(now_utc.hour // 4) * 4, minute=0, second=0, microsecond=0)
+        while cur <= end:
+            keys.append(cur.strftime("%Y-%m-%dT%H:00Z"))
+            cur += timedelta(hours=4)
+        return keys
+    cur_date = cutoff_utc.date()
+    end_date = now_utc.date()
+    while cur_date <= end_date:
+        keys.append(cur_date.strftime("%Y-%m-%d"))
+        cur_date += timedelta(days=1)
+    return keys
+
+
+@dataclass
+class _BucketAccum:
+    calls: int = 0
+    errors: int = 0
+    ttfts: list[float] = field(default_factory=list)
+    stream_tps: list[float] = field(default_factory=list)
+    all_tps: list[float] = field(default_factory=list)
+
+
+@dataclass
+class _TelemetryAccum:
+    provider: str
+    model: str
+    role: str
+    roles_seen: set[str] = field(default_factory=set)
+    calls: int = 0
+    errors: int = 0
+    sessions: set[str] = field(default_factory=set)
+    ttfts: list[float] = field(default_factory=list)
+    explicit_tps: list[float] = field(default_factory=list)
+    stream_tps: list[float] = field(default_factory=list)
+    all_tps: list[float] = field(default_factory=list)
+    dec_out_sum: int = 0
+    dec_ms_sum: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    turn_tokens_sum: int = 0
+    cost_usd: float = 0.0
+    buckets: dict[str, _BucketAccum] = field(default_factory=lambda: defaultdict(_BucketAccum))
+
+    def add_call(
+        self,
+        *,
+        role: str,
+        bucket_key: str,
+        is_ok: bool,
+        is_error: bool,
+        session_id: str,
+        ttft_ms: float | None,
+        explicit_tps_val: float | None,
+        out_tok: int,
+        dec_ms: float,
+        in_tok: int,
+        cached_tok: int,
+        turn_tokens: int,
+        cost_usd: float,
+    ) -> None:
+        self.roles_seen.add(role)
+        self.calls += 1
+        if is_error:
+            self.errors += 1
+        if session_id:
+            self.sessions.add(session_id)
+        self.input_tokens += in_tok
+        self.output_tokens += out_tok
+        self.cached_tokens += cached_tok
+        self.turn_tokens_sum += turn_tokens
+        self.cost_usd += cost_usd
+
+        b = self.buckets[bucket_key]
+        b.calls += 1
+        if is_error:
+            b.errors += 1
+
+        if is_ok and ttft_ms is not None and ttft_ms > 0:
+            self.ttfts.append(ttft_ms)
+            b.ttfts.append(ttft_ms)
+
+        if is_ok:
+            if explicit_tps_val is not None and explicit_tps_val > 0:
+                self.explicit_tps.append(explicit_tps_val)
+                b.stream_tps.append(explicit_tps_val)
+                b.all_tps.append(explicit_tps_val)
+            elif out_tok > 0 and dec_ms > 0:
+                tps = out_tok / (dec_ms / 1000.0)
+                self.dec_out_sum += out_tok
+                self.dec_ms_sum += dec_ms
+                self.all_tps.append(tps)
+                b.all_tps.append(tps)
+                if dec_ms >= 50.0:
+                    self.stream_tps.append(tps)
+                    b.stream_tps.append(tps)
+
+    def to_dict(self, bucket_grid: Sequence[str]) -> dict[str, Any]:
+        ttfts_sorted = sorted(self.ttfts)
+        tps_samples = sorted(self.explicit_tps + (self.stream_tps or self.all_tps))
+        if self.dec_ms_sum > 0 and self.dec_out_sum > 0:
+            tps_mean = round(self.dec_out_sum / (self.dec_ms_sum / 1000.0), 1)
+        elif self.explicit_tps:
+            tps_mean = round(sum(self.explicit_tps) / len(self.explicit_tps), 1)
+        else:
+            tps_mean = None
+
+        cache_denom = self.input_tokens + self.cached_tokens
+        cache_hit_pct = round((self.cached_tokens / cache_denom) * 100.0, 1) if cache_denom > 0 else None
+
+        series: list[dict[str, Any]] = []
+        for bkey in bucket_grid:
+            b = self.buckets.get(bkey)
+            if b is None or b.calls == 0:
+                series.append({
+                    "bucket": bkey,
+                    "calls": 0,
+                    "ttft_p50_ms": None,
+                    "decode_tps_p50": None,
+                    "error_rate": 0.0,
+                })
+            else:
+                b_tps = sorted(b.stream_tps or b.all_tps)
+                series.append({
+                    "bucket": bkey,
+                    "calls": b.calls,
+                    "ttft_p50_ms": _percentile(sorted(b.ttfts), 0.5),
+                    "decode_tps_p50": _percentile(b_tps, 0.5),
+                    "error_rate": round(b.errors / b.calls, 4),
+                })
+
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "role": self.role,
+            "roles": sorted(self.roles_seen),
+            "calls": self.calls,
+            "errors": self.errors,
+            "error_rate": round(self.errors / self.calls, 4) if self.calls > 0 else 0.0,
+            "sessions": len(self.sessions),
+            "ttft_p50_ms": _percentile(ttfts_sorted, 0.5),
+            "ttft_p90_ms": _percentile(ttfts_sorted, 0.9),
+            "decode_tps_p50": _percentile(tps_samples, 0.5),
+            "decode_tps_mean": tps_mean,
+            "cache_hit_pct": cache_hit_pct,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cached_tokens": self.cached_tokens,
+            "cost_usd": round(self.cost_usd, 6),
+            "avg_tokens_per_turn": round(self.turn_tokens_sum / self.calls, 1) if self.calls > 0 else 0.0,
+            "series": series,
+        }
+
+
+def _routing_files_for_window(routing_dir: Path, cutoff_utc: datetime, now_utc: datetime) -> list[Path]:
+    """Return only `YYYY-MM-DD.jsonl(.gz)` files overlapping `[cutoff_utc, now_utc]`."""
+    if not routing_dir.is_dir():
+        return []
+    min_date = min(cutoff_utc.date(), cutoff_utc.astimezone().date())
+    max_date = max(now_utc.date(), now_utc.astimezone().date())
+    matched: list[tuple[str, int, Path]] = []
+    try:
+        entries = list(routing_dir.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        m = _ROUTING_FILE_RE.match(entry.name)
+        if not m:
+            continue
+        try:
+            file_date = datetime.strptime(m.group(1), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if min_date <= file_date <= max_date:
+            is_gz = 1 if entry.name.endswith(".gz") else 0
+            matched.append((m.group(1), is_gz, entry))
+    matched.sort(key=lambda item: (item[0], item[1], item[2].name))
+    return [item[2] for item in matched]
+
+
+def _iter_jsonl_lines(path: Path):
+    opener = gzip.open if path.name.endswith(".gz") else open
+    try:
+        with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, Mapping):
+                    yield obj
+    except OSError:
+        return
+
+
+def _collect_routing_telemetry(
+    routing_dir: Path,
+    *,
+    window: str,
+    cutoff_utc: datetime,
+    now_utc: datetime,
+) -> dict[str, Any]:
+    configured = routing_dir.is_dir()
+    files = _routing_files_for_window(routing_dir, cutoff_utc, now_utc) if configured else []
+    bucket_grid = _build_bucket_grid(cutoff_utc, now_utc, window)
+
+    by_role_acc: dict[tuple[str, str, str], _TelemetryAccum] = {}
+    overall_acc: dict[tuple[str, str], _TelemetryAccum] = {}
+
+    global_ttfts: list[float] = []
+    global_stream_tps: list[float] = []
+    global_all_tps: list[float] = []
+    global_dec_out = 0
+    global_dec_ms = 0.0
+    total_calls = 0
+    total_errors = 0
+    total_cost_usd = 0.0
+
+    for fpath in files:
+        for row in _iter_jsonl_lines(fpath):
+            ts_val = (
+                row.get("time")
+                if row.get("time") is not None
+                else (
+                    row.get("ts")
+                    if row.get("ts") is not None
+                    else (
+                        row.get("at")
+                        if row.get("at") is not None
+                        else (row.get("timestamp") if row.get("timestamp") is not None else row.get("created_at"))
+                    )
+                )
+            )
+            ts_dt = _parse_timestamp(ts_val)
+            if ts_dt is None or ts_dt < cutoff_utc or ts_dt > now_utc + timedelta(minutes=5):
+                continue
+
+            role = _classify_role(row)
+            provider, model = _extract_provider_model(row)
+            in_tok, out_tok, cached_tok, _, turn_tokens, cost_usd = _extract_tokens_and_cost(row)
+
+            status = _to_int(row.get("status"), 0)
+            has_err_msg = bool(str(row.get("error") or row.get("err") or "").strip())
+            is_error = status >= 400 or (status == 0 and has_err_msg)
+            is_ok = (200 <= status < 300) or (status == 0 and not is_error)
+
+            win_try = _winning_try(row)
+            ttft_ms = _to_float(
+                row.get("ttft_ms")
+                if row.get("ttft_ms") is not None
+                else (
+                    row.get("ttft")
+                    if row.get("ttft") is not None
+                    else (win_try.get("ttft_ms") if win_try.get("ttft_ms") is not None else win_try.get("ttft"))
+                )
+            )
+            explicit_tps = _to_float(
+                row.get("decode_tps") if row.get("decode_tps") is not None else row.get("tps")
+            )
+            flow_ms = _to_float(
+                row.get("flow_ms")
+                if row.get("flow_ms") is not None
+                else (
+                    row.get("flow")
+                    if row.get("flow") is not None
+                    else (win_try.get("flow_ms") if win_try.get("flow_ms") is not None else win_try.get("flow"))
+                )
+            )
+            tries_list = row.get("tries")
+            if isinstance(tries_list, list) and len(tries_list) > 1 and win_try.get("ms") is not None:
+                total_ms = _to_float(win_try.get("ms"))
+            else:
+                total_ms = _to_float(row.get("ms") if row.get("ms") is not None else win_try.get("ms"))
+
+            if flow_ms is not None and flow_ms > 0:
+                dec_ms = flow_ms
+            elif total_ms is not None and ttft_ms is not None and total_ms > ttft_ms:
+                dec_ms = total_ms - ttft_ms
+            elif total_ms is not None and total_ms > 0 and ttft_ms is None:
+                dec_ms = total_ms
+            else:
+                dec_ms = 0.0
+
+            session_id = str(row.get("session") or row.get("session_id") or "").strip()
+            bkey = _bucket_key_for_ts(ts_dt, window)
+
+            r_key = (role, provider, model)
+            if r_key not in by_role_acc:
+                by_role_acc[r_key] = _TelemetryAccum(provider=provider, model=model, role=role)
+            by_role_acc[r_key].add_call(
+                role=role,
+                bucket_key=bkey,
+                is_ok=is_ok,
+                is_error=is_error,
+                session_id=session_id,
+                ttft_ms=ttft_ms,
+                explicit_tps_val=explicit_tps,
+                out_tok=out_tok,
+                dec_ms=dec_ms,
+                in_tok=in_tok,
+                cached_tok=cached_tok,
+                turn_tokens=turn_tokens,
+                cost_usd=cost_usd,
+            )
+
+            o_key = (provider, model)
+            if o_key not in overall_acc:
+                overall_acc[o_key] = _TelemetryAccum(provider=provider, model=model, role="all")
+            overall_acc[o_key].add_call(
+                role=role,
+                bucket_key=bkey,
+                is_ok=is_ok,
+                is_error=is_error,
+                session_id=session_id,
+                ttft_ms=ttft_ms,
+                explicit_tps_val=explicit_tps,
+                out_tok=out_tok,
+                dec_ms=dec_ms,
+                in_tok=in_tok,
+                cached_tok=cached_tok,
+                turn_tokens=turn_tokens,
+                cost_usd=cost_usd,
+            )
+
+            total_calls += 1
+            if is_error:
+                total_errors += 1
+            total_cost_usd += cost_usd
+            if is_ok and ttft_ms is not None and ttft_ms > 0:
+                global_ttfts.append(ttft_ms)
+            if is_ok:
+                if explicit_tps is not None and explicit_tps > 0:
+                    global_stream_tps.append(explicit_tps)
+                    global_all_tps.append(explicit_tps)
+                elif out_tok > 0 and dec_ms > 0:
+                    tps = out_tok / (dec_ms / 1000.0)
+                    global_dec_out += out_tok
+                    global_dec_ms += dec_ms
+                    global_all_tps.append(tps)
+                    if dec_ms >= 50.0:
+                        global_stream_tps.append(tps)
+
+    overall_rows = [acc.to_dict(bucket_grid) for acc in overall_acc.values()]
+    overall_rows.sort(key=lambda x: (-x["calls"], x["provider"], x["model"]))
+
+    by_role_rows = [acc.to_dict(bucket_grid) for acc in by_role_acc.values()]
+    by_role_rows.sort(key=lambda x: (-x["calls"], x["role"], x["provider"], x["model"]))
+
+    global_tps_samples = sorted(global_stream_tps or global_all_tps)
+    median_tps = _percentile(global_tps_samples, 0.5)
+    if median_tps is None and global_dec_ms > 0 and global_dec_out > 0:
+        median_tps = round(global_dec_out / (global_dec_ms / 1000.0), 1)
+
+    return {
+        "configured": configured,
+        "files_scanned": len(files),
+        "total_calls": total_calls,
+        "total_errors": total_errors,
+        "total_cost_usd": round(total_cost_usd, 6),
+        "median_ttft_ms": _percentile(sorted(global_ttfts), 0.5),
+        "median_decode_tps": median_tps,
+        "overall": overall_rows,
+        "by_role": by_role_rows,
+    }
+
+
+def _normalize_ledger_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Normalize v1/v2 `beads.jsonl` fields into a uniform worker outcome dict."""
+    bucket = str(row.get("bucket") or "").strip().lower()
+    if bucket in {"in_progress", "unattributed", "mixed_failover"}:
+        return None
+
+    bead_id = str(row.get("bead_id") or row.get("bead") or "").strip()
+    served_model = str(
+        row.get("served_model")
+        or row.get("dominant_model")
+        or row.get("attributed_model")
+        or row.get("model")
+        or ""
+    ).strip()
+    if not served_model:
+        served_list = row.get("served_models")
+        if isinstance(served_list, list) and served_list:
+            served_model = str(served_list[0] or "").strip()
+
+    ts_dt = _parse_timestamp(
+        row.get("closed_at")
+        or row.get("merged_at")
+        or row.get("pr_merged_at")
+        or row.get("updated_at")
+        or row.get("launch_ts")
+        or row.get("timestamp")
+        or row.get("ts")
+        or row.get("at")
+    )
+
+    attr_mode = str(row.get("attribution_mode") or "").strip().lower()
+    if attr_mode == "clean":
+        attr_mode = "clean_100"
+    elif attr_mode == "dominant":
+        attr_mode = "dominant_85"
+    model_share_pct = _to_float(row.get("model_share_pct"))
+    if not attr_mode:
+        if model_share_pct is not None and model_share_pct < 100.0:
+            attr_mode = "dominant_85"
+        else:
+            attr_mode = "clean_100"
+
+    if "merged" in row:
+        merged = bool(row.get("merged"))
+    elif "pr_merged" in row:
+        merged = bool(row.get("pr_merged"))
+    else:
+        merged = False
+
+    loc = _to_int(row.get("loc"), -1)
+    if loc < 0:
+        loc = _to_int(row.get("diff_loc"), -1)
+    if loc < 0 and (row.get("additions") is not None or row.get("deletions") is not None):
+        loc = _to_int(row.get("additions"), 0) + _to_int(row.get("deletions"), 0)
+    loc_val: int | None = loc if loc >= 0 else None
+
+    changed_files_raw = row.get("changed_files")
+    changed_files = _to_int(changed_files_raw, -1)
+    changed_files_val: int | None = changed_files if changed_files >= 0 else None
+
+    if "is_substantial" in row and row.get("is_substantial") is not None:
+        is_substantial = bool(row.get("is_substantial"))
+    else:
+        is_substantial = bool(
+            (loc_val is not None and loc_val >= 100)
+            or (changed_files_val is not None and changed_files_val >= 3)
+        )
+
+    lead_review_rounds = _to_int(row.get("lead_review_rounds"), 0)
+    rework_commits = _to_int(row.get("rework_commits"), 0)
+    resumes = _to_int(row.get("resumes"), 0)
+    ci_red_runs = _to_int(
+        row.get("ci_red_runs")
+        if row.get("ci_red_runs") is not None
+        else (
+            row.get("ci_failures")
+            if row.get("ci_failures") is not None
+            else row.get("ci_failed_runs")
+        ),
+        0,
+    )
+
+    if row.get("first_pass_clean") is not None:
+        first_pass_clean = bool(row.get("first_pass_clean"))
+    else:
+        first_pass_clean = bool(
+            merged and lead_review_rounds == 0 and rework_commits == 0 and ci_red_runs == 0
+        )
+
+    rework_tax = _to_float(row.get("rework_tax"))
+    if rework_tax is None:
+        rework_tax = float(resumes + lead_review_rounds + rework_commits)
+
+    regressions_7d = _to_int(row.get("regressions_7d"), 0)
+    merge_s = _to_float(
+        row.get("wall_clock_to_merge_s")
+        if row.get("wall_clock_to_merge_s") is not None
+        else (
+            row.get("merge_seconds")
+            if row.get("merge_seconds") is not None
+            else row.get("time_to_merge_s")
+        )
+    )
+    ttft_p50_ms = _to_float(row.get("ttft_p50_ms"))
+    decode_tps = _to_float(
+        row.get("decode_tps") if row.get("decode_tps") is not None else row.get("decode_tok_s")
+    )
+    decode_out_tokens = _to_int(row.get("decode_out_tokens"), 0)
+    decode_ms = _to_float(row.get("decode_ms")) or 0.0
+
+    cache_hit_pct = _to_float(row.get("cache_hit_pct"))
+    if cache_hit_pct is None:
+        ratio = _to_float(row.get("cache_hit_ratio"))
+        if ratio is not None:
+            cache_hit_pct = round(ratio * 100.0, 1)
+
+    tl_health = row.get("tool_loop_health") if isinstance(row.get("tool_loop_health"), Mapping) else {}
+    premature_stops = _to_int(
+        row.get("premature_stops")
+        if row.get("premature_stops") is not None
+        else tl_health.get("premature_stops"),
+        0,
+    )
+    has_premature_stop = bool(premature_stops > 0 or tl_health.get("has_premature_stop"))
+    has_delimiter_leak = bool(tl_health.get("has_delimiter_leak") or _to_int(tl_health.get("leaked_delimiters"), 0) > 0)
+    has_first5_break = bool(tl_health.get("has_first5_break") or _to_int(tl_health.get("first5_premature_stops"), 0) > 0 or _to_int(tl_health.get("first5_leaked_delimiters"), 0) > 0)
+    # Only treat explicit top-level canary_verdict as a pre-aggregated override;
+    # per-bead tool_loop_health.canary_status is aggregated at cohort rate below.
+    raw_canary = str(row.get("canary_verdict") or "").strip().upper()
+    if raw_canary not in {"PASS", "WARN", "FAIL"}:
+        raw_canary = ""
+
+    lead_model = str(row.get("lead_model") or row.get("owner_lead") or "").strip()
+
+    return {
+        "bead_id": bead_id,
+        "repo": str(row.get("repo") or "unknown").strip() or "unknown",
+        "ts_dt": ts_dt,
+        "served_model": served_model,
+        "attribution_mode": attr_mode,
+        "model_share_pct": model_share_pct if model_share_pct is not None else (100.0 if attr_mode == "clean_100" else 85.0),
+        "merged": merged,
+        "loc": loc_val,
+        "changed_files": changed_files_val,
+        "difficulty": str(row.get("difficulty") or "").strip().upper(),
+        "is_substantial": is_substantial,
+        "first_pass_clean": first_pass_clean,
+        "rework_tax": rework_tax,
+        "ci_red_runs": ci_red_runs,
+        "regressions_7d": regressions_7d,
+        "merge_s": merge_s,
+        "ttft_p50_ms": ttft_p50_ms,
+        "decode_tps": decode_tps,
+        "decode_out_tokens": decode_out_tokens,
+        "decode_ms": decode_ms,
+        "cache_hit_pct": cache_hit_pct,
+        "premature_stops": premature_stops,
+        "has_premature_stop": has_premature_stop,
+        "has_delimiter_leak": has_delimiter_leak,
+        "has_first5_break": has_first5_break,
+        "canary_verdict": raw_canary,
+        "lead_model": lead_model,
+    }
+
+
+def _normalize_thresholds(raw: Any) -> dict[str, Any]:
+    """Normalize producer canary thresholds to the unified >=10% FAIL / >5% WARN defaults."""
+    src = raw if isinstance(raw, Mapping) else {}
+    fail_rate = _to_float(src.get("premature_stop_fail_rate"))
+    warn_rate = _to_float(src.get("premature_stop_warn_rate"))
+    fail_cmp = str(
+        src.get("premature_stop_fail_comparison") or DEFAULT_CANARY_PREMATURE_FAIL_COMPARISON
+    ).strip().lower()
+    warn_cmp = str(
+        src.get("premature_stop_warn_comparison") or DEFAULT_CANARY_PREMATURE_WARN_COMPARISON
+    ).strip().lower()
+    if fail_cmp not in {"gte", "gt"}:
+        fail_cmp = DEFAULT_CANARY_PREMATURE_FAIL_COMPARISON
+    if warn_cmp not in {"gte", "gt"}:
+        warn_cmp = DEFAULT_CANARY_PREMATURE_WARN_COMPARISON
+    return {
+        "premature_stop_fail_rate": (
+            fail_rate if fail_rate is not None else DEFAULT_CANARY_PREMATURE_FAIL_RATE
+        ),
+        "premature_stop_fail_comparison": fail_cmp,
+        "premature_stop_warn_rate": (
+            warn_rate if warn_rate is not None else DEFAULT_CANARY_PREMATURE_WARN_RATE
+        ),
+        "premature_stop_warn_comparison": warn_cmp,
+    }
+
+
+def _cmp_threshold(rate: float, threshold: float, comparison: str) -> bool:
+    if comparison == "gt":
+        return rate > threshold
+    return rate >= threshold
+
+
+def _classify_premature_stop_rate(
+    prem_rate: float | None,
+    *,
+    thresholds: Mapping[str, Any] | None = None,
+) -> str:
+    if prem_rate is None:
+        return ""
+    th = _normalize_thresholds(thresholds)
+    if _cmp_threshold(
+        prem_rate,
+        float(th["premature_stop_fail_rate"]),
+        str(th["premature_stop_fail_comparison"]),
+    ):
+        return "FAIL"
+    if _cmp_threshold(
+        prem_rate,
+        float(th["premature_stop_warn_rate"]),
+        str(th["premature_stop_warn_comparison"]),
+    ):
+        return "WARN"
+    return "PASS"
+
+
+def _max_canary_verdict(*verdicts: Any) -> str:
+    best = ""
+    best_rank = 0
+    for verdict in verdicts:
+        norm = str(verdict or "").strip().upper()
+        rank = _CANARY_SEVERITY.get(norm, 0)
+        if rank > best_rank:
+            best = norm
+            best_rank = rank
+    return best
+
+
+def _resolve_summary_canary_verdict(
+    *,
+    raw_verdict: Any,
+    prem_rate: float | None,
+    evaluated_sessions: int | None,
+    leaked_delimiter_sessions: int,
+    first5_break_sessions: int,
+    incomplete_sessions: int,
+    thresholds: Mapping[str, Any],
+) -> str:
+    raw_norm = str(raw_verdict or "").strip().upper()
+    if raw_norm not in _CANARY_SEVERITY:
+        raw_norm = ""
+
+    th = _normalize_thresholds(thresholds)
+    fail_rate = float(th["premature_stop_fail_rate"])
+    fail_cmp = str(th["premature_stop_fail_comparison"])
+    inc_rate = (
+        incomplete_sessions / evaluated_sessions
+        if evaluated_sessions is not None and evaluated_sessions > 0
+        else 0.0
+    )
+    rate_verdict = _classify_premature_stop_rate(prem_rate, thresholds=th)
+
+    if (
+        leaked_delimiter_sessions > 0
+        or first5_break_sessions > 0
+        or rate_verdict == "FAIL"
+        or (
+            evaluated_sessions is not None
+            and evaluated_sessions > 0
+            and _cmp_threshold(inc_rate, fail_rate, fail_cmp)
+        )
+    ):
+        derived = "FAIL"
+    elif evaluated_sessions == 0:
+        derived = "WARN"
+    elif rate_verdict == "WARN" or incomplete_sessions > 0:
+        derived = "WARN"
+    elif rate_verdict == "PASS" or (evaluated_sessions is not None and evaluated_sessions > 0):
+        derived = "PASS"
+    else:
+        derived = ""
+
+    return _max_canary_verdict(raw_norm, derived) or "WARN"
+
+
+def _aggregate_worker_cohort(model: str, rows: Sequence[Mapping[str, Any]], *, repo: str = "") -> dict[str, Any]:
+    beads = len(rows)
+    clean_100 = sum(1 for r in rows if r["attribution_mode"] == "clean_100")
+    dominant_85 = sum(1 for r in rows if r["attribution_mode"] == "dominant_85")
+    merged_rows = [r for r in rows if r["merged"]]
+    merged = len(merged_rows)
+    fpc_n = sum(1 for r in merged_rows if r["first_pass_clean"])
+
+    sub_rows = [r for r in rows if r["is_substantial"]]
+    sub_merged = [r for r in merged_rows if r["is_substantial"]]
+    sub_fpc_n = sum(1 for r in sub_merged if r["first_pass_clean"])
+
+    tax_source = merged_rows if merged_rows else list(rows)
+    rework_tax_avg = (
+        round(sum(float(r["rework_tax"]) for r in tax_source) / len(tax_source), 2)
+        if tax_source
+        else None
+    )
+    ci_fail_beads = sum(1 for r in rows if r["ci_red_runs"] > 0)
+    ci_red_runs_total = sum(int(r["ci_red_runs"]) for r in rows)
+    regressions_7d = sum(int(r["regressions_7d"]) for r in rows)
+
+    merge_times = sorted(float(r["merge_s"]) for r in rows if r["merge_s"] is not None and r["merge_s"] >= 0)
+    ttfts = sorted(float(r["ttft_p50_ms"]) for r in rows if r["ttft_p50_ms"] is not None and r["ttft_p50_ms"] > 0)
+
+    dec_out_sum = sum(int(r["decode_out_tokens"]) for r in rows if r["decode_out_tokens"] > 0 and r["decode_ms"] > 0)
+    dec_ms_sum = sum(float(r["decode_ms"]) for r in rows if r["decode_out_tokens"] > 0 and r["decode_ms"] > 0)
+    if dec_out_sum > 0 and dec_ms_sum > 0:
+        decode_tps = round(dec_out_sum / (dec_ms_sum / 1000.0), 1)
+    else:
+        tps_vals = sorted(float(r["decode_tps"]) for r in rows if r["decode_tps"] is not None and r["decode_tps"] > 0)
+        decode_tps = _percentile(tps_vals, 0.5)
+
+    cache_vals = [float(r["cache_hit_pct"]) for r in rows if r["cache_hit_pct"] is not None]
+    cache_hit_pct = round(sum(cache_vals) / len(cache_vals), 1) if cache_vals else None
+
+    prem_stop_beads = sum(1 for r in rows if r["has_premature_stop"])
+    prem_rate = round(prem_stop_beads / beads, 4) if beads > 0 else 0.0
+    premature_stop_pct = round((prem_stop_beads / beads) * 100.0, 1) if beads > 0 else 0.0
+
+    verdicts = [r["canary_verdict"] for r in rows if r["canary_verdict"]]
+    any_leak = any(r["has_delimiter_leak"] for r in rows)
+    any_first5 = any(r.get("has_first5_break") for r in rows)
+    rate_verdict = _classify_premature_stop_rate(prem_rate) if beads > 0 else ""
+    if "FAIL" in verdicts or any_leak or any_first5 or rate_verdict == "FAIL":
+        canary_verdict = "FAIL"
+    elif "WARN" in verdicts or rate_verdict == "WARN":
+        canary_verdict = "WARN"
+    elif "PASS" in verdicts or beads > 0:
+        canary_verdict = "PASS"
+    else:
+        canary_verdict = "WARN"
+
+    out: dict[str, Any] = {
+        "model": model,
+        "beads": beads,
+        "clean_100_beads": clean_100,
+        "dominant_85_beads": dominant_85,
+        "merged": merged,
+        "merge_rate": round(merged / beads, 4) if beads > 0 else 0.0,
+        "first_pass_pct": round((fpc_n / merged) * 100.0, 1) if merged > 0 else None,
+        "substantial_beads": len(sub_rows),
+        "substantial_merged": len(sub_merged),
+        "substantial_first_pass_pct": round((sub_fpc_n / len(sub_merged)) * 100.0, 1) if sub_merged else None,
+        "rework_tax_avg": rework_tax_avg,
+        "ci_fail_rate": round(ci_fail_beads / beads, 4) if beads > 0 else 0.0,
+        "ci_red_runs_total": ci_red_runs_total,
+        "regressions_7d": regressions_7d,
+        "med_merge_s": _percentile(merge_times, 0.5),
+        "ttft_p50_ms": _percentile(ttfts, 0.5),
+        "decode_tps": decode_tps,
+        "cache_hit_pct": cache_hit_pct,
+        "premature_stop_pct": premature_stop_pct,
+        "canary_verdict": canary_verdict,
+        "graduation_ready": bool(beads >= 15 and len(sub_rows) >= 5),
+    }
+    if repo:
+        out["repo"] = repo
+    return out
+
+
+def _weighted_avg(pairs: Sequence[tuple[float, float]], *, digits: int = 1) -> float | None:
+    if not pairs:
+        return None
+    if len(pairs) == 1:
+        return round(pairs[0][0], digits)
+    total_w = sum(w for _, w in pairs)
+    if total_w <= 0:
+        return round(sum(v for v, _ in pairs) / len(pairs), digits)
+    return round(sum(v * w for v, w in pairs) / total_w, digits)
+
+
+def _map_summary_worker_row(
+    raw: Mapping[str, Any],
+    *,
+    thresholds: Mapping[str, Any],
+    repo: str = "",
+) -> dict[str, Any]:
+    """Map one producer `summary.json` worker scorecard entry into the Amaryl worker schema."""
+    model = str(raw.get("served_model") or raw.get("model") or "").strip()
+    repo_name = str(repo or raw.get("repo") or "").strip()
+
+    beads = _to_int(raw.get("beads"), 0)
+    clean_100 = _to_int(
+        raw.get("clean_beads") if raw.get("clean_beads") is not None else raw.get("clean_100_beads"),
+        0,
+    )
+    dominant_85 = _to_int(
+        raw.get("dominant_beads") if raw.get("dominant_beads") is not None else raw.get("dominant_85_beads"),
+        0,
+    )
+    merged = _to_int(
+        raw.get("pr_merged_count") if raw.get("pr_merged_count") is not None else raw.get("merged"),
+        0,
+    )
+    merge_rate_raw = _to_float(raw.get("merge_rate"))
+    merge_rate = (
+        round(merge_rate_raw, 4)
+        if merge_rate_raw is not None
+        else (round(merged / beads, 4) if beads > 0 else 0.0)
+    )
+
+    fpc_count = _to_int(raw.get("first_pass_clean_count"), -1)
+    fpc_rate = _to_float(raw.get("first_pass_clean_rate"))
+    fpc_pct_raw = _to_float(raw.get("first_pass_pct"))
+    if merged > 0 and fpc_count >= 0:
+        first_pass_pct: float | None = round((fpc_count / merged) * 100.0, 1)
+    elif fpc_rate is not None:
+        first_pass_pct = round(fpc_rate * 100.0, 1)
+    elif fpc_pct_raw is not None:
+        first_pass_pct = round(fpc_pct_raw, 1)
+    else:
+        first_pass_pct = None
+
+    sub_merged = _to_int(
+        raw.get("substantial_merged_count")
+        if raw.get("substantial_merged_count") is not None
+        else raw.get("substantial_merged"),
+        0,
+    )
+    sub_beads = _to_int(raw.get("substantial_beads"), sub_merged)
+    sub_fpc_count = _to_int(raw.get("substantial_first_pass_clean_count"), -1)
+    sub_fpc_rate = _to_float(raw.get("substantial_first_pass_clean_rate"))
+    sub_fpc_pct_raw = _to_float(raw.get("substantial_first_pass_pct"))
+    if sub_merged > 0 and sub_fpc_count >= 0:
+        substantial_first_pass_pct: float | None = round((sub_fpc_count / sub_merged) * 100.0, 1)
+    elif sub_fpc_rate is not None:
+        substantial_first_pass_pct = round(sub_fpc_rate * 100.0, 1)
+    elif sub_fpc_pct_raw is not None:
+        substantial_first_pass_pct = round(sub_fpc_pct_raw, 1)
+    else:
+        substantial_first_pass_pct = None
+
+    avg_rework = _to_float(
+        raw.get("avg_rework_tax") if raw.get("avg_rework_tax") is not None else raw.get("rework_tax_avg")
+    )
+    rework_total = _to_float(raw.get("rework_tax_total"))
+    if avg_rework is not None:
+        rework_tax_avg: float | None = round(avg_rework, 2)
+    elif rework_total is not None and beads > 0:
+        rework_tax_avg = round(rework_total / beads, 2)
+    else:
+        rework_tax_avg = None
+
+    ci_red_runs_total = _to_int(
+        raw.get("ci_red_runs_total")
+        if raw.get("ci_red_runs_total") is not None
+        else raw.get("ci_failed_runs_total"),
+        0,
+    )
+    ci_fail_raw = _to_float(raw.get("ci_fail_rate"))
+    ci_fail_rate = (
+        round(ci_fail_raw, 4)
+        if ci_fail_raw is not None
+        else (round(min(1.0, ci_red_runs_total / beads), 4) if beads > 0 else 0.0)
+    )
+    regressions_7d = _to_int(
+        raw.get("regressions_7d_total")
+        if raw.get("regressions_7d_total") is not None
+        else raw.get("regressions_7d"),
+        0,
+    )
+
+    med_merge_raw = _to_float(
+        raw.get("median_time_to_merge_s")
+        if raw.get("median_time_to_merge_s") is not None
+        else raw.get("med_merge_s")
+    )
+    med_merge_s = round(med_merge_raw, 1) if med_merge_raw is not None else None
+
+    ttft_raw = _to_float(raw.get("ttft_p50_ms"))
+    ttft_p50_ms = round(ttft_raw, 1) if ttft_raw is not None else None
+
+    decode_raw = _to_float(
+        raw.get("decode_tok_s") if raw.get("decode_tok_s") is not None else raw.get("decode_tps")
+    )
+    decode_tps = round(decode_raw, 1) if decode_raw is not None else None
+
+    cache_pct_raw = _to_float(raw.get("cache_hit_pct"))
+    cache_ratio_raw = _to_float(raw.get("cache_hit_ratio"))
+    in_tok = _to_int(raw.get("in_tokens"), 0)
+    cr_tok = _to_int(raw.get("cache_read_tokens"), 0)
+    if cache_pct_raw is not None:
+        cache_hit_pct: float | None = round(cache_pct_raw, 1)
+    elif cache_ratio_raw is not None:
+        cache_hit_pct = round(cache_ratio_raw * 100.0, 1)
+    elif in_tok + cr_tok > 0:
+        cache_hit_pct = round((cr_tok / (in_tok + cr_tok)) * 100.0, 1)
+    else:
+        cache_hit_pct = None
+
+    eval_sess_raw = (
+        raw.get("tool_loop_evaluated_sessions")
+        if raw.get("tool_loop_evaluated_sessions") is not None
+        else raw.get("evaluated_sessions")
+    )
+    eval_sess = _to_int(eval_sess_raw, -1)
+    eval_sess_opt: int | None = eval_sess if eval_sess >= 0 else None
+    prem_sess = _to_int(raw.get("premature_stop_sessions"), 0)
+    prem_rate = _to_float(raw.get("premature_stop_rate"))
+    if prem_rate is None and eval_sess_opt is not None and eval_sess_opt > 0:
+        prem_rate = round(prem_sess / eval_sess_opt, 4)
+    premature_stop_pct = round(prem_rate * 100.0, 1) if prem_rate is not None else None
+
+    canary_verdict = _resolve_summary_canary_verdict(
+        raw_verdict=raw.get("tool_loop_canary") or raw.get("canary_verdict"),
+        prem_rate=prem_rate,
+        evaluated_sessions=eval_sess_opt,
+        leaked_delimiter_sessions=_to_int(raw.get("leaked_delimiter_sessions"), 0),
+        first5_break_sessions=_to_int(raw.get("first5_break_sessions"), 0),
+        incomplete_sessions=_to_int(raw.get("incomplete_sessions"), 0),
+        thresholds=thresholds,
+    )
+
+    out: dict[str, Any] = {
+        "model": model,
+        "beads": beads,
+        "clean_100_beads": clean_100,
+        "dominant_85_beads": dominant_85,
+        "merged": merged,
+        "merge_rate": merge_rate,
+        "first_pass_pct": first_pass_pct,
+        "substantial_beads": sub_beads,
+        "substantial_merged": sub_merged,
+        "substantial_first_pass_pct": substantial_first_pass_pct,
+        "rework_tax_avg": rework_tax_avg,
+        "ci_fail_rate": ci_fail_rate,
+        "ci_red_runs_total": ci_red_runs_total,
+        "regressions_7d": regressions_7d,
+        "med_merge_s": med_merge_s,
+        "ttft_p50_ms": ttft_p50_ms,
+        "decode_tps": decode_tps,
+        "cache_hit_pct": cache_hit_pct,
+        "premature_stop_pct": premature_stop_pct,
+        "canary_verdict": canary_verdict,
+        "graduation_ready": bool(beads >= 15 and sub_beads >= 5),
+    }
+    if repo_name:
+        out["repo"] = repo_name
+    return out
+
+
+def _rollup_summary_worker_model(
+    model: str,
+    raw_rows: Sequence[Mapping[str, Any]],
+    *,
+    canary_arm: Mapping[str, Any] | None,
+    thresholds: Mapping[str, Any],
+    by_repo: list[dict[str, Any]],
+) -> tuple[dict[str, Any], int, int, int]:
+    """Roll up per-repo `summary.json` worker rows for one `served_model` across repos.
+
+    Returns `(worker_dict, fpc_count, sub_merged_count, sub_fpc_count)`.
+    """
+    beads = 0
+    clean_100 = 0
+    dominant_85 = 0
+    merged = 0
+    fpc_count = 0
+    saw_fpc_count = False
+    fpc_rate_pairs: list[tuple[float, float]] = []
+
+    sub_beads = 0
+    sub_merged = 0
+    sub_fpc_count = 0
+    saw_sub_fpc_count = False
+    sub_fpc_rate_pairs: list[tuple[float, float]] = []
+
+    rework_merged_sum = 0.0
+    rework_merged_n = 0
+    rework_total_sum = 0.0
+    saw_rework_total = False
+
+    ci_red_runs_total = 0
+    ci_fail_rate_pairs: list[tuple[float, float]] = []
+    saw_ci_fail_rate = False
+    regressions_7d = 0
+
+    merge_time_pairs: list[tuple[float, float]] = []
+    ttft_pairs: list[tuple[float, float]] = []
+    decode_out_tokens = 0
+    decode_est_seconds = 0.0
+    decode_fallback_pairs: list[tuple[float, float]] = []
+
+    in_tokens_sum = 0
+    cache_read_sum = 0
+    cache_pct_fallback_pairs: list[tuple[float, float]] = []
+
+    eval_sess_sum = 0
+    saw_eval_sess = False
+    prem_sess_sum = 0
+    leak_sess_sum = 0
+    first5_sess_sum = 0
+    inc_sess_sum = 0
+    prem_rate_fallback_pairs: list[tuple[float, float]] = []
+
+    for raw in raw_rows:
+        r_beads = _to_int(raw.get("beads"), 0)
+        r_clean = _to_int(
+            raw.get("clean_beads") if raw.get("clean_beads") is not None else raw.get("clean_100_beads"),
+            0,
+        )
+        r_dom = _to_int(
+            raw.get("dominant_beads") if raw.get("dominant_beads") is not None else raw.get("dominant_85_beads"),
+            0,
+        )
+        r_merged = _to_int(
+            raw.get("pr_merged_count") if raw.get("pr_merged_count") is not None else raw.get("merged"),
+            0,
+        )
+        r_calls = _to_int(raw.get("calls"), 0)
+
+        beads += r_beads
+        clean_100 += r_clean
+        dominant_85 += r_dom
+        merged += r_merged
+
+        r_fpc = _to_int(raw.get("first_pass_clean_count"), -1)
+        if r_fpc >= 0:
+            fpc_count += r_fpc
+            saw_fpc_count = True
+        else:
+            r_fpc_rate = _to_float(raw.get("first_pass_clean_rate"))
+            if r_fpc_rate is not None and r_merged > 0:
+                fpc_rate_pairs.append((r_fpc_rate * 100.0, float(r_merged)))
+
+        r_sub_merged = _to_int(
+            raw.get("substantial_merged_count")
+            if raw.get("substantial_merged_count") is not None
+            else raw.get("substantial_merged"),
+            0,
+        )
+        r_sub_beads = _to_int(raw.get("substantial_beads"), r_sub_merged)
+        sub_beads += r_sub_beads
+        sub_merged += r_sub_merged
+
+        r_sub_fpc = _to_int(raw.get("substantial_first_pass_clean_count"), -1)
+        if r_sub_fpc >= 0:
+            sub_fpc_count += r_sub_fpc
+            saw_sub_fpc_count = True
+        else:
+            r_sub_fpc_rate = _to_float(raw.get("substantial_first_pass_clean_rate"))
+            if r_sub_fpc_rate is not None and r_sub_merged > 0:
+                sub_fpc_rate_pairs.append((r_sub_fpc_rate * 100.0, float(r_sub_merged)))
+
+        r_avg_rw = _to_float(
+            raw.get("avg_rework_tax") if raw.get("avg_rework_tax") is not None else raw.get("rework_tax_avg")
+        )
+        if r_avg_rw is not None and r_merged > 0:
+            rework_merged_sum += r_avg_rw * r_merged
+            rework_merged_n += r_merged
+        r_rw_total = _to_float(raw.get("rework_tax_total"))
+        if r_rw_total is not None:
+            rework_total_sum += r_rw_total
+            saw_rework_total = True
+
+        ci_red_runs_total += _to_int(
+            raw.get("ci_red_runs_total")
+            if raw.get("ci_red_runs_total") is not None
+            else raw.get("ci_failed_runs_total"),
+            0,
+        )
+        r_ci_fail = _to_float(raw.get("ci_fail_rate"))
+        if r_ci_fail is not None and r_beads > 0:
+            ci_fail_rate_pairs.append((r_ci_fail, float(r_beads)))
+            saw_ci_fail_rate = True
+
+        regressions_7d += _to_int(
+            raw.get("regressions_7d_total")
+            if raw.get("regressions_7d_total") is not None
+            else raw.get("regressions_7d"),
+            0,
+        )
+
+        r_med_merge = _to_float(
+            raw.get("median_time_to_merge_s")
+            if raw.get("median_time_to_merge_s") is not None
+            else raw.get("med_merge_s")
+        )
+        if r_med_merge is not None:
+            merge_time_pairs.append((r_med_merge, float(max(1, r_merged or r_beads))))
+
+        r_ttft = _to_float(raw.get("ttft_p50_ms"))
+        if r_ttft is not None and r_ttft > 0:
+            ttft_pairs.append((r_ttft, float(max(1, r_calls or r_beads))))
+
+        r_decode = _to_float(
+            raw.get("decode_tok_s") if raw.get("decode_tok_s") is not None else raw.get("decode_tps")
+        )
+        r_out = _to_int(raw.get("out_tokens"), 0)
+        if r_decode is not None and r_decode > 0:
+            decode_fallback_pairs.append((r_decode, float(max(1, r_calls or r_beads))))
+            if r_out > 0:
+                decode_out_tokens += r_out
+                decode_est_seconds += r_out / r_decode
+
+        in_tokens_sum += _to_int(raw.get("in_tokens"), 0)
+        cache_read_sum += _to_int(raw.get("cache_read_tokens"), 0)
+        r_cache_pct = _to_float(raw.get("cache_hit_pct"))
+        if r_cache_pct is None:
+            r_cache_ratio = _to_float(raw.get("cache_hit_ratio"))
+            if r_cache_ratio is not None:
+                r_cache_pct = r_cache_ratio * 100.0
+        if r_cache_pct is not None:
+            cache_pct_fallback_pairs.append((r_cache_pct, float(max(1, r_beads))))
+
+        r_eval_raw = (
+            raw.get("tool_loop_evaluated_sessions")
+            if raw.get("tool_loop_evaluated_sessions") is not None
+            else raw.get("evaluated_sessions")
+        )
+        r_eval = _to_int(r_eval_raw, -1)
+        if r_eval >= 0:
+            eval_sess_sum += r_eval
+            saw_eval_sess = True
+        prem_sess_sum += _to_int(raw.get("premature_stop_sessions"), 0)
+        leak_sess_sum += _to_int(raw.get("leaked_delimiter_sessions"), 0)
+        first5_sess_sum += _to_int(raw.get("first5_break_sessions"), 0)
+        inc_sess_sum += _to_int(raw.get("incomplete_sessions"), 0)
+        r_prem_rate = _to_float(raw.get("premature_stop_rate"))
+        if r_prem_rate is not None:
+            prem_rate_fallback_pairs.append((r_prem_rate, float(max(1, r_eval if r_eval > 0 else r_beads))))
+
+    if merged > 0 and saw_fpc_count:
+        first_pass_pct: float | None = round((fpc_count / merged) * 100.0, 1)
+    else:
+        first_pass_pct = _weighted_avg(fpc_rate_pairs, digits=1)
+
+    if sub_merged > 0 and saw_sub_fpc_count:
+        substantial_first_pass_pct: float | None = round((sub_fpc_count / sub_merged) * 100.0, 1)
+    else:
+        substantial_first_pass_pct = _weighted_avg(sub_fpc_rate_pairs, digits=1)
+
+    if rework_merged_n > 0:
+        rework_tax_avg: float | None = round(rework_merged_sum / rework_merged_n, 2)
+    elif saw_rework_total and beads > 0:
+        rework_tax_avg = round(rework_total_sum / beads, 2)
+    else:
+        rework_tax_avg = None
+
+    if saw_ci_fail_rate:
+        ci_fail_rate = _weighted_avg(ci_fail_rate_pairs, digits=4) or 0.0
+    else:
+        ci_fail_rate = round(min(1.0, ci_red_runs_total / beads), 4) if beads > 0 else 0.0
+
+    if decode_out_tokens > 0 and decode_est_seconds > 0:
+        decode_tps: float | None = round(decode_out_tokens / decode_est_seconds, 1)
+    else:
+        decode_tps = _weighted_avg(decode_fallback_pairs, digits=1)
+
+    cache_denom = in_tokens_sum + cache_read_sum
+    if cache_denom > 0:
+        cache_hit_pct: float | None = round((cache_read_sum / cache_denom) * 100.0, 1)
+    else:
+        cache_hit_pct = _weighted_avg(cache_pct_fallback_pairs, digits=1)
+
+    if isinstance(canary_arm, Mapping):
+        arm_eval_raw = canary_arm.get("evaluated_sessions")
+        arm_eval = _to_int(arm_eval_raw, -1)
+        arm_eval_opt: int | None = arm_eval if arm_eval >= 0 else None
+        arm_prem_sess = _to_int(canary_arm.get("premature_stop_sessions"), 0)
+        arm_prem_rate = _to_float(canary_arm.get("premature_stop_rate"))
+        if arm_prem_rate is None and arm_eval_opt is not None and arm_eval_opt > 0:
+            arm_prem_rate = round(arm_prem_sess / arm_eval_opt, 4)
+        premature_stop_pct = round(arm_prem_rate * 100.0, 1) if arm_prem_rate is not None else None
+        canary_verdict = _resolve_summary_canary_verdict(
+            raw_verdict=canary_arm.get("tool_loop_canary"),
+            prem_rate=arm_prem_rate,
+            evaluated_sessions=arm_eval_opt,
+            leaked_delimiter_sessions=_to_int(canary_arm.get("leaked_delimiter_sessions"), 0),
+            first5_break_sessions=_to_int(canary_arm.get("first5_break_sessions"), 0),
+            incomplete_sessions=_to_int(canary_arm.get("incomplete_sessions"), 0),
+            thresholds=thresholds,
+        )
+    else:
+        eval_opt: int | None = eval_sess_sum if saw_eval_sess else None
+        if eval_opt is not None and eval_opt > 0:
+            agg_prem_rate: float | None = round(prem_sess_sum / eval_opt, 4)
+        else:
+            agg_prem_rate = _weighted_avg(prem_rate_fallback_pairs, digits=4)
+        premature_stop_pct = round(agg_prem_rate * 100.0, 1) if agg_prem_rate is not None else None
+        raw_v = (
+            (raw_rows[0].get("tool_loop_canary") or raw_rows[0].get("canary_verdict"))
+            if len(raw_rows) == 1
+            else ""
+        )
+        canary_verdict = _resolve_summary_canary_verdict(
+            raw_verdict=raw_v,
+            prem_rate=agg_prem_rate,
+            evaluated_sessions=eval_opt,
+            leaked_delimiter_sessions=leak_sess_sum,
+            first5_break_sessions=first5_sess_sum,
+            incomplete_sessions=inc_sess_sum,
+            thresholds=thresholds,
+        )
+
+    worker = {
+        "model": model,
+        "beads": beads,
+        "clean_100_beads": clean_100,
+        "dominant_85_beads": dominant_85,
+        "merged": merged,
+        "merge_rate": round(merged / beads, 4) if beads > 0 else 0.0,
+        "first_pass_pct": first_pass_pct,
+        "substantial_beads": sub_beads,
+        "substantial_merged": sub_merged,
+        "substantial_first_pass_pct": substantial_first_pass_pct,
+        "rework_tax_avg": rework_tax_avg,
+        "ci_fail_rate": ci_fail_rate,
+        "ci_red_runs_total": ci_red_runs_total,
+        "regressions_7d": regressions_7d,
+        "med_merge_s": _weighted_avg(merge_time_pairs, digits=1),
+        "ttft_p50_ms": _weighted_avg(ttft_pairs, digits=1),
+        "decode_tps": decode_tps,
+        "cache_hit_pct": cache_hit_pct,
+        "premature_stop_pct": premature_stop_pct,
+        "canary_verdict": canary_verdict,
+        "graduation_ready": bool(beads >= 15 and sub_beads >= 5),
+        "by_repo": by_repo,
+    }
+    return worker, fpc_count, sub_merged, sub_fpc_count
+
+
+def _load_summary_for_window(
+    ledger_path: Path,
+    *,
+    window: str,
+) -> dict[str, Any]:
+    """Load producer `summary.json` (schema v1) beside `ledger_path` when fresh and valid."""
+    summary_path = ledger_path.parent / "summary.json"
+    meta: dict[str, Any] = {
+        "configured": False,
+        "used": False,
+        "path": str(summary_path),
+        "schema_version": None,
+        "generated_at": None,
+        "thresholds": None,
+        "fallback_reason": "missing",
+    }
+
+    if not summary_path.is_file():
+        return {"used": False, "meta": meta}
+
+    meta["configured"] = True
+    try:
+        summary_mtime = summary_path.stat().st_mtime
+    except OSError:
+        meta["fallback_reason"] = "unreadable"
+        return {"used": False, "meta": meta}
+
+    if ledger_path.is_file():
+        try:
+            ledger_mtime = ledger_path.stat().st_mtime
+        except OSError:
+            ledger_mtime = None
+        if ledger_mtime is not None and summary_mtime < ledger_mtime:
+            meta["fallback_reason"] = "stale"
+            return {"used": False, "meta": meta}
+
+    try:
+        payload = json.loads(summary_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        meta["fallback_reason"] = "corrupt"
+        return {"used": False, "meta": meta}
+
+    if not isinstance(payload, Mapping):
+        meta["fallback_reason"] = "corrupt"
+        return {"used": False, "meta": meta}
+
+    sv = payload.get("schema_version")
+    meta["schema_version"] = sv
+    meta["generated_at"] = payload.get("generated_at")
+    if isinstance(sv, bool) or sv != SUMMARY_SCHEMA_VERSION:
+        meta["fallback_reason"] = "unsupported_schema"
+        return {"used": False, "meta": meta}
+
+    windows = payload.get("windows")
+    if not isinstance(windows, Mapping) or window not in windows or not isinstance(windows[window], Mapping):
+        meta["fallback_reason"] = "missing_window"
+        return {"used": False, "meta": meta}
+
+    win_data = windows[window]
+    raw_workers = win_data.get("workers")
+    raw_workers_by_repo = win_data.get("workers_by_repo")
+    raw_leads = win_data.get("leads")
+    if raw_workers is not None and not isinstance(raw_workers, list):
+        meta["fallback_reason"] = "corrupt"
+        return {"used": False, "meta": meta}
+    if raw_workers_by_repo is not None and not isinstance(raw_workers_by_repo, Mapping):
+        meta["fallback_reason"] = "corrupt"
+        return {"used": False, "meta": meta}
+    if raw_leads is not None and not isinstance(raw_leads, list):
+        meta["fallback_reason"] = "corrupt"
+        return {"used": False, "meta": meta}
+
+    thresholds = _normalize_thresholds(payload.get("thresholds"))
+    meta["thresholds"] = thresholds
+
+    canary_block = win_data.get("canary") if isinstance(win_data.get("canary"), Mapping) else {}
+    canary_arms_by_model: dict[str, Mapping[str, Any]] = {}
+    for arm in canary_block.get("arms") or ():
+        if isinstance(arm, Mapping):
+            arm_model = str(arm.get("served_model") or arm.get("model") or "").strip()
+            if arm_model:
+                canary_arms_by_model[arm_model] = arm
+
+    worker_dicts = [r for r in (raw_workers or []) if isinstance(r, Mapping)]
+    repo_worker_dicts: list[tuple[str, Mapping[str, Any]]] = []
+    if isinstance(raw_workers_by_repo, Mapping):
+        for repo_key, r_list in raw_workers_by_repo.items():
+            if not isinstance(r_list, list):
+                continue
+            for item in r_list:
+                if isinstance(item, Mapping):
+                    repo_name = str(item.get("repo") or repo_key or "unknown").strip() or "unknown"
+                    repo_worker_dicts.append((repo_name, item))
+
+    workers_have_repo = any(str(r.get("repo") or "").strip() for r in worker_dicts)
+    if not repo_worker_dicts and workers_have_repo:
+        for item in worker_dicts:
+            repo_name = str(item.get("repo") or "unknown").strip() or "unknown"
+            repo_worker_dicts.append((repo_name, item))
+
+    workers_by_repo: list[dict[str, Any]] = []
+    by_model_repo_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for repo_name, raw_item in repo_worker_dicts:
+        mapped = _map_summary_worker_row(raw_item, thresholds=thresholds, repo=repo_name)
+        if not mapped["model"]:
+            continue
+        workers_by_repo.append(mapped)
+        by_model_repo_rows[mapped["model"]].append(mapped)
+    workers_by_repo.sort(key=lambda r: (r["repo"], -r["beads"], r["model"]))
+
+    grouped_raw: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    if worker_dicts:
+        for item in worker_dicts:
+            m = str(item.get("served_model") or item.get("model") or "").strip()
+            if m:
+                grouped_raw[m].append(item)
+    else:
+        for _, item in repo_worker_dicts:
+            m = str(item.get("served_model") or item.get("model") or "").strip()
+            if m:
+                grouped_raw[m].append(item)
+
+    workers: list[dict[str, Any]] = []
+    sum_fpc = 0
+    sum_sub_merged = 0
+    sum_sub_fpc = 0
+    for model, raw_items in grouped_raw.items():
+        repo_rows = sorted(by_model_repo_rows.get(model, []), key=lambda r: (-r["beads"], r["repo"]))
+        worker_row, m_fpc, m_sub_merged, m_sub_fpc = _rollup_summary_worker_model(
+            model,
+            raw_items,
+            canary_arm=canary_arms_by_model.get(model),
+            thresholds=thresholds,
+            by_repo=repo_rows,
+        )
+        workers.append(worker_row)
+        sum_fpc += m_fpc
+        sum_sub_merged += m_sub_merged
+        sum_sub_fpc += m_sub_fpc
+    workers.sort(key=lambda r: (-r["beads"], -(r["first_pass_pct"] or 0.0), r["model"]))
+
+    window_beads = _to_int(win_data.get("beads"), sum(w["beads"] for w in workers))
+    window_merged = _to_int(win_data.get("merged"), sum(w["merged"] for w in workers))
+    window_fpc = _to_int(win_data.get("first_pass_clean"), sum_fpc)
+    total_rows = _to_int(payload.get("ledger_rows"), window_beads)
+
+    meta["used"] = True
+    meta["fallback_reason"] = None
+    return {
+        "used": True,
+        "meta": meta,
+        "configured": True,
+        "row_count": window_beads,
+        "total_rows": total_rows,
+        "window_beads": window_beads,
+        "window_merged": window_merged,
+        "window_fpc": window_fpc,
+        "substantial_merged": sum_sub_merged,
+        "substantial_fpc": sum_sub_fpc,
+        "workers": workers,
+        "workers_by_repo": workers_by_repo,
+        "summary_leads": [r for r in (raw_leads or []) if isinstance(r, Mapping)],
+    }
+
+
+def _collect_ledger(
+    ledger_path: Path,
+    *,
+    cutoff_utc: datetime,
+    now_utc: datetime,
+) -> dict[str, Any]:
+    configured = ledger_path.is_file()
+    if not configured:
+        return {
+            "configured": False,
+            "row_count": 0,
+            "total_rows": 0,
+            "rows": [],
+            "workers": [],
+            "workers_by_repo": [],
+        }
+
+    deduped: dict[str, dict[str, Any]] = {}
+    anon_idx = 0
+    total_rows = 0
+    for raw in _iter_jsonl_lines(ledger_path):
+        total_rows += 1
+        norm = _normalize_ledger_row(raw)
+        if norm is None:
+            continue
+        key = norm["bead_id"] or f"__row_{anon_idx}"
+        anon_idx += 1
+        deduped[key] = norm
+
+    in_window: list[dict[str, Any]] = []
+    for norm in deduped.values():
+        ts_dt = norm["ts_dt"]
+        if ts_dt is None:
+            continue
+        if ts_dt < cutoff_utc or ts_dt > now_utc + timedelta(minutes=5):
+            continue
+        in_window.append(norm)
+
+    by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_repo_model: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for item in in_window:
+        model = item["served_model"]
+        if not model:
+            continue
+        by_model[model].append(item)
+        by_repo_model[(item["repo"], model)].append(item)
+
+    workers: list[dict[str, Any]] = []
+    for model, items in by_model.items():
+        row = _aggregate_worker_cohort(model, items)
+        repo_rows = [
+            _aggregate_worker_cohort(model, r_items, repo=repo)
+            for (repo, m), r_items in sorted(by_repo_model.items())
+            if m == model
+        ]
+        repo_rows.sort(key=lambda r: (-r["beads"], r["repo"]))
+        row["by_repo"] = repo_rows
+        workers.append(row)
+
+    workers.sort(key=lambda r: (-r["beads"], -(r["first_pass_pct"] or 0.0), r["model"]))
+
+    workers_by_repo = [
+        _aggregate_worker_cohort(model, items, repo=repo)
+        for (repo, model), items in by_repo_model.items()
+    ]
+    workers_by_repo.sort(key=lambda r: (r["repo"], -r["beads"], r["model"]))
+
+    return {
+        "configured": True,
+        "row_count": len(in_window),
+        "total_rows": total_rows,
+        "rows": in_window,
+        "workers": workers,
+        "workers_by_repo": workers_by_repo,
+    }
+
+
+def _match_lead_ledger_rows(
+    provider: str,
+    model: str,
+    lead_rows_by_key: Mapping[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    candidates = [
+        f"{provider}/{model}".lower(),
+        model.lower(),
+    ]
+    matched: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    for key in candidates:
+        for item in lead_rows_by_key.get(key, ()):
+            if id(item) not in seen_ids:
+                seen_ids.add(id(item))
+                matched.append(item)
+    return matched
+
+
+def _build_leads_scorecard(
+    telemetry_by_role: Sequence[Mapping[str, Any]],
+    ledger_rows: Sequence[Mapping[str, Any]],
+    bucket_grid: Sequence[str],
+) -> list[dict[str, Any]]:
+    lead_tel = [dict(row) for row in telemetry_by_role if row.get("role") == "lead"]
+
+    lead_ledger_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in ledger_rows:
+        lm = str(item.get("lead_model") or "").strip()
+        if lm:
+            lead_ledger_map[lm.lower()].append(dict(item))
+
+    matched_ledger_keys: set[str] = set()
+    leads: list[dict[str, Any]] = []
+    for row in lead_tel:
+        provider = str(row["provider"])
+        model = str(row["model"])
+        matched_rows = _match_lead_ledger_rows(provider, model, lead_ledger_map)
+        if matched_rows:
+            matched_ledger_keys.add(f"{provider}/{model}".lower())
+            matched_ledger_keys.add(model.lower())
+        overseen_beads = len(matched_rows)
+        overseen_merged = [r for r in matched_rows if r.get("merged")]
+        fpc_n = sum(1 for r in overseen_merged if r.get("first_pass_clean"))
+        tax_src = overseen_merged if overseen_merged else matched_rows
+        overseen_tax = (
+            round(sum(float(r.get("rework_tax") or 0.0) for r in tax_src) / len(tax_src), 2)
+            if tax_src
+            else None
+        )
+        leads.append({
+            **row,
+            "overseen_beads": overseen_beads,
+            "overseen_merged": len(overseen_merged),
+            "overseen_first_pass_pct": (
+                round((fpc_n / len(overseen_merged)) * 100.0, 1) if overseen_merged else None
+            ),
+            "overseen_rework_tax_avg": overseen_tax,
+        })
+
+    # Include any lead_model rows present in the ledger that had zero routing telemetry.
+    empty_series = [
+        {"bucket": b, "calls": 0, "ttft_p50_ms": None, "decode_tps_p50": None, "error_rate": 0.0}
+        for b in bucket_grid
+    ]
+    for lm_key, items in sorted(lead_ledger_map.items()):
+        if lm_key in matched_ledger_keys:
+            continue
+        raw_name = str(items[0].get("lead_model") or lm_key)
+        if "/" in raw_name:
+            prov, mod = raw_name.split("/", 1)
+        else:
+            prov, mod = "ledger", raw_name
+        overseen_merged = [r for r in items if r.get("merged")]
+        fpc_n = sum(1 for r in overseen_merged if r.get("first_pass_clean"))
+        tax_src = overseen_merged if overseen_merged else items
+        leads.append({
+            "provider": prov,
+            "model": mod,
+            "role": "lead",
+            "roles": ["lead"],
+            "calls": 0,
+            "errors": 0,
+            "error_rate": 0.0,
+            "sessions": 0,
+            "ttft_p50_ms": None,
+            "ttft_p90_ms": None,
+            "decode_tps_p50": None,
+            "decode_tps_mean": None,
+            "cache_hit_pct": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "cost_usd": 0.0,
+            "avg_tokens_per_turn": 0.0,
+            "series": empty_series,
+            "overseen_beads": len(items),
+            "overseen_merged": len(overseen_merged),
+            "overseen_first_pass_pct": (
+                round((fpc_n / len(overseen_merged)) * 100.0, 1) if overseen_merged else None
+            ),
+            "overseen_rework_tax_avg": (
+                round(sum(float(r.get("rework_tax") or 0.0) for r in tax_src) / len(tax_src), 2)
+                if tax_src
+                else None
+            ),
+        })
+
+    leads.sort(key=lambda x: (-x["calls"], -x["overseen_beads"], x["provider"], x["model"]))
+    return leads
+
+
+def _merge_summary_lead_records(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Combine one or more producer `summary.json` lead dicts for a single lead model."""
+    if not records:
+        return {
+            "overseen_beads": 0,
+            "overseen_merged": 0,
+            "overseen_first_pass_pct": None,
+            "overseen_rework_tax_avg": None,
+        }
+
+    if len(records) == 1:
+        rec = records[0]
+        overseen_beads = _to_int(rec.get("overseen_beads"), 0)
+        overseen_merged = _to_int(rec.get("overseen_merged"), 0)
+        fpc_pct = _to_float(rec.get("overseen_first_pass_pct"))
+        if fpc_pct is None and overseen_merged > 0 and rec.get("overseen_first_pass_count") is not None:
+            fpc_pct = round((_to_int(rec.get("overseen_first_pass_count"), 0) / overseen_merged) * 100.0, 1)
+        out: dict[str, Any] = {
+            "overseen_beads": overseen_beads,
+            "overseen_merged": overseen_merged,
+            "overseen_first_pass_pct": fpc_pct,
+            "overseen_rework_tax_avg": _to_float(rec.get("overseen_rework_tax_avg")),
+        }
+        for extra_key in (
+            "founder_gate_count",
+            "founder_gate_rate",
+            "stall_alert_count",
+            "stall_alert_rate",
+            "unnecessary_gate_or_override_count",
+            "unnecessary_gate_or_override_rate",
+        ):
+            if extra_key in rec:
+                out[extra_key] = rec[extra_key]
+        return out
+
+    overseen_beads = sum(_to_int(r.get("overseen_beads"), 0) for r in records)
+    overseen_merged = sum(_to_int(r.get("overseen_merged"), 0) for r in records)
+    fpc_count = sum(_to_int(r.get("overseen_first_pass_count"), 0) for r in records)
+    saw_fpc_count = any(r.get("overseen_first_pass_count") is not None for r in records)
+    if overseen_merged > 0 and saw_fpc_count:
+        fpc_pct = round((fpc_count / overseen_merged) * 100.0, 2)
+    else:
+        fpc_pairs = [
+            (float(r["overseen_first_pass_pct"]), float(max(1, _to_int(r.get("overseen_merged"), 0))))
+            for r in records
+            if _to_float(r.get("overseen_first_pass_pct")) is not None
+        ]
+        fpc_pct = _weighted_avg(fpc_pairs, digits=2)
+
+    rw_pairs = [
+        (float(r["overseen_rework_tax_avg"]), float(max(1, _to_int(r.get("overseen_merged"), 0))))
+        for r in records
+        if _to_float(r.get("overseen_rework_tax_avg")) is not None
+    ]
+    out = {
+        "overseen_beads": overseen_beads,
+        "overseen_merged": overseen_merged,
+        "overseen_first_pass_pct": fpc_pct,
+        "overseen_rework_tax_avg": _weighted_avg(rw_pairs, digits=2),
+    }
+    if overseen_beads > 0:
+        for count_key, rate_key in (
+            ("founder_gate_count", "founder_gate_rate"),
+            ("stall_alert_count", "stall_alert_rate"),
+            ("unnecessary_gate_or_override_count", "unnecessary_gate_or_override_rate"),
+        ):
+            if any(count_key in r for r in records):
+                total_c = sum(_to_int(r.get(count_key), 0) for r in records)
+                out[count_key] = total_c
+                out[rate_key] = round(total_c / overseen_beads, 4)
+    return out
+
+
+def _build_leads_scorecard_from_summary(
+    telemetry_by_role: Sequence[Mapping[str, Any]],
+    summary_leads: Sequence[Mapping[str, Any]],
+    bucket_grid: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Join producer `summary.json` lead scorecards onto live Magpie `role=lead` telemetry."""
+    lead_tel = [dict(row) for row in telemetry_by_role if row.get("role") == "lead"]
+
+    lead_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in summary_leads:
+        lm = str(item.get("lead_model") or "").strip()
+        if lm:
+            lead_map[lm.lower()].append(dict(item))
+
+    matched_keys: set[str] = set()
+    leads: list[dict[str, Any]] = []
+    for row in lead_tel:
+        provider = str(row["provider"])
+        model = str(row["model"])
+        matched = _match_lead_ledger_rows(provider, model, lead_map)
+        if matched:
+            matched_keys.add(f"{provider}/{model}".lower())
+            matched_keys.add(model.lower())
+        merged_metrics = _merge_summary_lead_records(matched)
+        leads.append({**row, **merged_metrics})
+
+    empty_series = [
+        {"bucket": b, "calls": 0, "ttft_p50_ms": None, "decode_tps_p50": None, "error_rate": 0.0}
+        for b in bucket_grid
+    ]
+    for lm_key, items in sorted(lead_map.items()):
+        if lm_key in matched_keys:
+            continue
+        raw_name = str(items[0].get("lead_model") or lm_key)
+        if "/" in raw_name:
+            prov, mod = raw_name.split("/", 1)
+        else:
+            prov, mod = "ledger", raw_name
+        merged_metrics = _merge_summary_lead_records(items)
+        leads.append({
+            "provider": prov,
+            "model": mod,
+            "role": "lead",
+            "roles": ["lead"],
+            "calls": 0,
+            "errors": 0,
+            "error_rate": 0.0,
+            "sessions": 0,
+            "ttft_p50_ms": None,
+            "ttft_p90_ms": None,
+            "decode_tps_p50": None,
+            "decode_tps_mean": None,
+            "cache_hit_pct": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "cost_usd": 0.0,
+            "avg_tokens_per_turn": 0.0,
+            "series": empty_series,
+            **merged_metrics,
+        })
+
+    leads.sort(key=lambda x: (-x["calls"], -x["overseen_beads"], x["provider"], x["model"]))
+    return leads
+
+
+def _compute_summary(
+    *,
+    workers: Sequence[Mapping[str, Any]],
+    leads: Sequence[Mapping[str, Any]],
+    routing_data: Mapping[str, Any],
+    ledger_rows: Sequence[Mapping[str, Any]] | None = None,
+    summary_counts: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
+    overall = routing_data["overall"]
+    by_role = routing_data["by_role"]
+
+    active_models = len(overall) if overall else len({w["model"] for w in workers} | {l["model"] for l in leads})
+    worker_models = len({(r["provider"], r["model"]) for r in by_role if r["role"] == "worker"}) or len(workers)
+    lead_models = len(leads)
+
+    if summary_counts is not None:
+        total_beads = int(summary_counts["total_beads"])
+        merged_beads = int(summary_counts["merged_beads"])
+        fpc_n = int(summary_counts["fpc_n"])
+        sub_merged_n = int(summary_counts["sub_merged_n"])
+        sub_fpc_n = int(summary_counts["sub_fpc_n"])
+    else:
+        rows = list(ledger_rows or ())
+        merged_rows = [r for r in rows if r["merged"]]
+        total_beads = len(rows)
+        merged_beads = len(merged_rows)
+        fpc_n = sum(1 for r in merged_rows if r["first_pass_clean"])
+        sub_merged = [r for r in merged_rows if r["is_substantial"]]
+        sub_merged_n = len(sub_merged)
+        sub_fpc_n = sum(1 for r in sub_merged if r["first_pass_clean"])
+
+    verdicts = [w["canary_verdict"] for w in workers]
+    if "FAIL" in verdicts:
+        canary_status = "FAIL"
+    elif "WARN" in verdicts:
+        canary_status = "WARN"
+    elif "PASS" in verdicts:
+        canary_status = "PASS"
+    else:
+        canary_status = "NONE"
+
+    med_ttft = routing_data["median_ttft_ms"]
+    if med_ttft is None:
+        w_ttfts = sorted(float(w["ttft_p50_ms"]) for w in workers if w.get("ttft_p50_ms") is not None)
+        med_ttft = _percentile(w_ttfts, 0.5)
+
+    med_tps = routing_data["median_decode_tps"]
+    if med_tps is None:
+        w_tps = sorted(float(w["decode_tps"]) for w in workers if w.get("decode_tps") is not None)
+        med_tps = _percentile(w_tps, 0.5)
+
+    total_calls = int(routing_data["total_calls"])
+    total_errors = int(routing_data["total_errors"])
+    return {
+        "active_models": active_models,
+        "worker_models": worker_models,
+        "lead_models": lead_models,
+        "total_calls": total_calls,
+        "total_errors": total_errors,
+        "error_rate": round(total_errors / total_calls, 4) if total_calls > 0 else 0.0,
+        "total_beads": total_beads,
+        "merged_beads": merged_beads,
+        "worker_first_pass_pct": round((fpc_n / merged_beads) * 100.0, 1) if merged_beads > 0 else None,
+        "substantial_first_pass_pct": round((sub_fpc_n / sub_merged_n) * 100.0, 1) if sub_merged_n > 0 else None,
+        "median_ttft_ms": med_ttft,
+        "median_decode_tps": med_tps,
+        "canary_status": canary_status,
+        "total_cost_usd": routing_data["total_cost_usd"],
+    }
+
+
+def build_evals_snapshot(
+    cfg: BoardConfig,
+    *,
+    window: str = DEFAULT_WINDOW,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Build a complete Model Evals snapshot from Magpie routing logs and the code-quality ledger."""
+    win = validate_window(window)
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+
+    # In `--demo` mode with no explicit paths overridden, return deterministic synthetic demo data.
+    if (
+        cfg.demo
+        and cfg.evals_magpie_routing_dir is None
+        and cfg.evals_ledger_path is None
+    ):
+        return _demo_evals_snapshot(window=win, now=now_utc)
+
+    cutoff_utc = now_utc - WINDOW_DELTAS[win]
+    routing_dir = cfg.resolved_evals_magpie_routing_dir
+    ledger_path = cfg.resolved_evals_ledger_path
+
+    routing_data = _collect_routing_telemetry(
+        routing_dir,
+        window=win,
+        cutoff_utc=cutoff_utc,
+        now_utc=now_utc,
+    )
+    bucket_grid = _build_bucket_grid(cutoff_utc, now_utc, win)
+
+    summary_data = _load_summary_for_window(ledger_path, window=win)
+    if summary_data["used"]:
+        workers = summary_data["workers"]
+        workers_by_repo = summary_data["workers_by_repo"]
+        leads = _build_leads_scorecard_from_summary(
+            routing_data["by_role"],
+            summary_data["summary_leads"],
+            bucket_grid,
+        )
+        summary = _compute_summary(
+            workers=workers,
+            leads=leads,
+            routing_data=routing_data,
+            summary_counts={
+                "total_beads": summary_data["window_beads"],
+                "merged_beads": summary_data["window_merged"],
+                "fpc_n": summary_data["window_fpc"],
+                "sub_merged_n": summary_data["substantial_merged"],
+                "sub_fpc_n": summary_data["substantial_fpc"],
+            },
+        )
+        ledger_source = {
+            "configured": True,
+            "path": str(ledger_path),
+            "row_count": summary_data["row_count"],
+            "total_rows": summary_data["total_rows"],
+        }
+    else:
+        ledger_data = _collect_ledger(
+            ledger_path,
+            cutoff_utc=cutoff_utc,
+            now_utc=now_utc,
+        )
+        workers = ledger_data["workers"]
+        workers_by_repo = ledger_data["workers_by_repo"]
+        leads = _build_leads_scorecard(
+            routing_data["by_role"],
+            ledger_data["rows"],
+            bucket_grid,
+        )
+        summary = _compute_summary(
+            workers=workers,
+            leads=leads,
+            routing_data=routing_data,
+            ledger_rows=ledger_data["rows"],
+        )
+        ledger_source = {
+            "configured": ledger_data["configured"],
+            "path": str(ledger_path),
+            "row_count": ledger_data["row_count"],
+            "total_rows": ledger_data["total_rows"],
+        }
+
+    return {
+        "window": win,
+        "generated_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "cached": False,
+        "sources": {
+            "ledger": ledger_source,
+            "summary": summary_data["meta"],
+            "routing": {
+                "configured": routing_data["configured"],
+                "path": str(routing_dir),
+                "files_scanned": routing_data["files_scanned"],
+            },
+        },
+        "summary": summary,
+        "workers": workers,
+        "workers_by_repo": workers_by_repo,
+        "leads": leads,
+        "telemetry": {
+            "overall": routing_data["overall"],
+            "by_role": routing_data["by_role"],
+        },
+    }
+
+
+def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None = None) -> dict[str, Any]:
+    """Return synthetic zero-config `--demo` evals data for previews and UI smoke checks."""
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    cutoff_utc = now_utc - WINDOW_DELTAS[window]
+    bucket_grid = _build_bucket_grid(cutoff_utc, now_utc, window)
+    scale = {"24h": 1, "7d": 4, "14d": 8, "30d": 15}[window]
+
+    def _series(base_calls: int, base_ttft: float, base_tps: float, err: float) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for idx, bkey in enumerate(bucket_grid):
+            wave = ((idx % 4) - 1.5) * 0.06
+            out.append({
+                "bucket": bkey,
+                "calls": max(1, int(round(base_calls * (1.0 + wave)))),
+                "ttft_p50_ms": round(base_ttft * (1.0 + wave * 0.5), 1),
+                "decode_tps_p50": round(base_tps * (1.0 - wave * 0.4), 1),
+                "error_rate": round(max(0.0, err + (0.002 if idx % 5 == 0 else 0.0)), 4),
+            })
+        return out
+
+    workers = [
+        {
+            "model": "provider-a/coder-flash-4",
+            "beads": 16 * (1 if scale == 1 else 2),
+            "clean_100_beads": 13 * (1 if scale == 1 else 2),
+            "dominant_85_beads": 3 * (1 if scale == 1 else 2),
+            "merged": 15 * (1 if scale == 1 else 2),
+            "merge_rate": 0.9375,
+            "first_pass_pct": 86.7,
+            "substantial_beads": 7 * (1 if scale == 1 else 2),
+            "substantial_merged": 7 * (1 if scale == 1 else 2),
+            "substantial_first_pass_pct": 85.7,
+            "rework_tax_avg": 0.2,
+            "ci_fail_rate": 0.0625,
+            "ci_red_runs_total": 1,
+            "regressions_7d": 0,
+            "med_merge_s": 840.0,
+            "ttft_p50_ms": 1420.0,
+            "decode_tps": 168.4,
+            "cache_hit_pct": 92.6,
+            "premature_stop_pct": 0.0,
+            "canary_verdict": "PASS",
+            "graduation_ready": True,
+            "by_repo": [
+                {
+                    "repo": "alpha-app",
+                    "model": "provider-a/coder-flash-4",
+                    "beads": 10 * (1 if scale == 1 else 2),
+                    "clean_100_beads": 8 * (1 if scale == 1 else 2),
+                    "dominant_85_beads": 2 * (1 if scale == 1 else 2),
+                    "merged": 10 * (1 if scale == 1 else 2),
+                    "merge_rate": 1.0,
+                    "first_pass_pct": 90.0,
+                    "substantial_beads": 5 * (1 if scale == 1 else 2),
+                    "substantial_merged": 5 * (1 if scale == 1 else 2),
+                    "substantial_first_pass_pct": 80.0,
+                    "rework_tax_avg": 0.1,
+                    "ci_fail_rate": 0.0,
+                    "ci_red_runs_total": 0,
+                    "regressions_7d": 0,
+                    "med_merge_s": 780.0,
+                    "ttft_p50_ms": 1390.0,
+                    "decode_tps": 171.2,
+                    "cache_hit_pct": 93.1,
+                    "premature_stop_pct": 0.0,
+                    "canary_verdict": "PASS",
+                    "graduation_ready": scale > 1,
+                },
+                {
+                    "repo": "beta-api",
+                    "model": "provider-a/coder-flash-4",
+                    "beads": 6 * (1 if scale == 1 else 2),
+                    "clean_100_beads": 5 * (1 if scale == 1 else 2),
+                    "dominant_85_beads": 1 * (1 if scale == 1 else 2),
+                    "merged": 5 * (1 if scale == 1 else 2),
+                    "merge_rate": 0.8333,
+                    "first_pass_pct": 80.0,
+                    "substantial_beads": 2 * (1 if scale == 1 else 2),
+                    "substantial_merged": 2 * (1 if scale == 1 else 2),
+                    "substantial_first_pass_pct": 100.0,
+                    "rework_tax_avg": 0.4,
+                    "ci_fail_rate": 0.1667,
+                    "ci_red_runs_total": 1,
+                    "regressions_7d": 0,
+                    "med_merge_s": 960.0,
+                    "ttft_p50_ms": 1460.0,
+                    "decode_tps": 164.5,
+                    "cache_hit_pct": 91.8,
+                    "premature_stop_pct": 0.0,
+                    "canary_verdict": "PASS",
+                    "graduation_ready": False,
+                },
+            ],
+        },
+        {
+            "model": "provider-b/glm-coder-5",
+            "beads": 9 * (1 if scale == 1 else 2),
+            "clean_100_beads": 7 * (1 if scale == 1 else 2),
+            "dominant_85_beads": 2 * (1 if scale == 1 else 2),
+            "merged": 8 * (1 if scale == 1 else 2),
+            "merge_rate": 0.8889,
+            "first_pass_pct": 75.0,
+            "substantial_beads": 4 * (1 if scale == 1 else 2),
+            "substantial_merged": 4 * (1 if scale == 1 else 2),
+            "substantial_first_pass_pct": 75.0,
+            "rework_tax_avg": 0.5,
+            "ci_fail_rate": 0.1111,
+            "ci_red_runs_total": 1,
+            "regressions_7d": 1,
+            "med_merge_s": 1140.0,
+            "ttft_p50_ms": 2180.0,
+            "decode_tps": 118.6,
+            "cache_hit_pct": 89.4,
+            "premature_stop_pct": 5.6,
+            "canary_verdict": "PASS",
+            "graduation_ready": scale > 1,
+            "by_repo": [],
+        },
+    ]
+
+    leads = [
+        {
+            "provider": "anthropic",
+            "model": "claude-opus-4-5",
+            "role": "lead",
+            "roles": ["lead"],
+            "calls": 180 * scale,
+            "errors": 1 * scale,
+            "error_rate": 0.0056,
+            "sessions": 12 * scale,
+            "ttft_p50_ms": 2640.0,
+            "ttft_p90_ms": 4910.0,
+            "decode_tps_p50": 196.4,
+            "decode_tps_mean": 188.2,
+            "cache_hit_pct": 98.4,
+            "input_tokens": 140_000 * scale,
+            "output_tokens": 92_000 * scale,
+            "cached_tokens": 8_610_000 * scale,
+            "cost_usd": round(1.84 * scale, 2),
+            "avg_tokens_per_turn": 49122.0,
+            "series": _series(28 * scale, 2640.0, 196.4, 0.005),
+            "overseen_beads": 14 * (1 if scale == 1 else 2),
+            "overseen_merged": 13 * (1 if scale == 1 else 2),
+            "overseen_first_pass_pct": 84.6,
+            "overseen_rework_tax_avg": 0.23,
+        },
+    ]
+
+    tel_worker_a = {
+        "provider": "provider-a",
+        "model": "coder-flash-4",
+        "role": "worker",
+        "roles": ["worker"],
+        "calls": 420 * scale,
+        "errors": 2 * scale,
+        "error_rate": 0.0048,
+        "sessions": 18 * scale,
+        "ttft_p50_ms": 1420.0,
+        "ttft_p90_ms": 3840.0,
+        "decode_tps_p50": 168.4,
+        "decode_tps_mean": 162.1,
+        "cache_hit_pct": 92.6,
+        "input_tokens": 1_850_000 * scale,
+        "output_tokens": 390_000 * scale,
+        "cached_tokens": 23_100_000 * scale,
+        "cost_usd": 0.0,
+        "avg_tokens_per_turn": 60333.0,
+        "series": _series(65 * scale, 1420.0, 168.4, 0.004),
+    }
+    tel_worker_b = {
+        "provider": "provider-b",
+        "model": "glm-coder-5",
+        "role": "worker",
+        "roles": ["worker"],
+        "calls": 310 * scale,
+        "errors": 4 * scale,
+        "error_rate": 0.0129,
+        "sessions": 11 * scale,
+        "ttft_p50_ms": 2180.0,
+        "ttft_p90_ms": 6120.0,
+        "decode_tps_p50": 118.6,
+        "decode_tps_mean": 114.9,
+        "cache_hit_pct": 89.4,
+        "input_tokens": 1_420_000 * scale,
+        "output_tokens": 265_000 * scale,
+        "cached_tokens": 11_980_000 * scale,
+        "cost_usd": 0.0,
+        "avg_tokens_per_turn": 44080.0,
+        "series": _series(48 * scale, 2180.0, 118.6, 0.012),
+    }
+    tel_lead = {k: v for k, v in leads[0].items() if not k.startswith("overseen_")}
+
+    overall = [
+        {**tel_worker_a, "role": "all"},
+        {**tel_worker_b, "role": "all"},
+        {**tel_lead, "role": "all"},
+    ]
+    by_role = [tel_worker_a, tel_worker_b, tel_lead]
+
+    total_calls = sum(r["calls"] for r in overall)
+    total_errors = sum(r["errors"] for r in overall)
+    return {
+        "window": window,
+        "generated_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "cached": False,
+        "demo": True,
+        "sources": {
+            "ledger": {
+                "configured": True,
+                "path": "~/.local/state/amaryl/evals-ledger.jsonl",
+                "row_count": sum(w["beads"] for w in workers),
+                "total_rows": sum(w["beads"] for w in workers),
+            },
+            "routing": {
+                "configured": True,
+                "path": "~/.config/magpie/routing",
+                "files_scanned": len(bucket_grid),
+            },
+        },
+        "summary": {
+            "active_models": len(overall),
+            "worker_models": 2,
+            "lead_models": 1,
+            "total_calls": total_calls,
+            "total_errors": total_errors,
+            "error_rate": round(total_errors / total_calls, 4) if total_calls > 0 else 0.0,
+            "total_beads": sum(w["beads"] for w in workers),
+            "merged_beads": sum(w["merged"] for w in workers),
+            "worker_first_pass_pct": 82.6,
+            "substantial_first_pass_pct": 81.8,
+            "median_ttft_ms": 1840.0,
+            "median_decode_tps": 154.2,
+            "canary_status": "PASS",
+            "total_cost_usd": round(1.84 * scale, 2),
+        },
+        "workers": workers,
+        "workers_by_repo": [r for w in workers for r in w["by_repo"]],
+        "leads": leads,
+        "telemetry": {
+            "overall": overall,
+            "by_role": by_role,
+        },
+    }
+
+
+@dataclass
+class _CacheEntry:
+    at: float
+    payload: dict[str, Any]
+
+
+class EvalsTracker:
+    """Thread-safe 120s TTL cache over read-only Magpie routing telemetry & code-quality ledger."""
+
+    def __init__(
+        self,
+        cfg: BoardConfig,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self._clock = clock
+        self._now_fn = now_fn
+        self._lock = threading.Lock()
+        self._cache: dict[str, _CacheEntry] = {}
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._cache.clear()
+
+    def snapshot(self, *, window: str = DEFAULT_WINDOW, force: bool = False) -> dict[str, Any]:
+        win = validate_window(window)
+        ttl = max(5, int(self.cfg.evals_cache_ttl_seconds or DEFAULT_CACHE_TTL_SECONDS))
+        now_m = self._clock()
+        if not force:
+            with self._lock:
+                entry = self._cache.get(win)
+                if entry is not None and (now_m - entry.at) < ttl:
+                    return {**entry.payload, "cached": True}
+
+        now_dt = self._now_fn() if self._now_fn is not None else None
+        fresh = build_evals_snapshot(self.cfg, window=win, now=now_dt)
+        fresh["cached"] = False
+        with self._lock:
+            self._cache[win] = _CacheEntry(at=self._clock(), payload=fresh)
+        return dict(fresh)

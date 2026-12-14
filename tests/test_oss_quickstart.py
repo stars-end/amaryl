@@ -1,0 +1,346 @@
+"""Clean-environment 5-minute stock-`bd` quickstart smoke test & stock-`bd` purity guard.
+
+Verifies the OSS promise in CI (ADR-AMARYL-OSS-ADAPTER-ARCHITECTURE):
+1. `amaryl init` produces a valid standalone config defaulting to stock `bd`, OpenCode + `agy`,
+   local git-worktree workers, and zero proxy dependency (`gateway_enabled = false`).
+2. Against a fresh `bd init` repository (isolated `HOME`, zero `bdx`, zero Magpie),
+   `amaryl --config ... --queue-json` reads native human gates cleanly (`queue_source_state == "complete"`),
+   and the built-in `local` worker adapter passes the shared contract conformance suite.
+3. Public backend/worker modules contain zero hardcoded `bdx` binaries or `bdx`-only flags outside
+   the configurable `bd_bin` indirection.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from amaryl.cli import main
+from amaryl.config import load_config
+from amaryl.init_wizard import detect_local_tools, detect_tailscale_info, write_init_config
+from amaryl.qr import encode_qr_matrix, render_qr_ascii
+from amaryl.worker_conformance import run_worker_adapter_conformance
+from amaryl.workers import LocalWorktreeWorkerAdapter, resolve_worker_adapter
+
+
+def test_stock_bd_purity_no_hardcoded_bdx_verbs_or_binaries() -> None:
+    """Guard against leaking private `bdx` CLI dependencies into stock Amaryl runtime modules."""
+    repo_root = Path(__file__).resolve().parents[1]
+    for rel in ("amaryl/backend.py", "amaryl/workers.py", "amaryl/init_wizard.py"):
+        src = (repo_root / rel).read_text(encoding="utf-8")
+        # Allow only the generic BDX_BOARD_TOKEN credential env var name; disallow invoking `bdx` directly.
+        scrubbed = src.replace("BDX_BOARD_TOKEN", "")
+        hits = re.findall(r"\bbdx\b", scrubbed, flags=re.IGNORECASE)
+        assert hits == [], f"found hardcoded bdx reference in {rel}: {hits}"
+
+
+@pytest.mark.skipif(shutil.which("bd") is None, reason="stock bd CLI not installed on PATH")
+def test_clean_five_minute_quickstart_stock_bd_and_local_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end OSS quickstart: clean HOME + `amaryl init` + stock `bd init` + local worker adapter."""
+    clean_home = tmp_path / "home"
+    clean_home.mkdir()
+    monkeypatch.setenv("HOME", str(clean_home))
+    for var in (
+        "BEADS_DIR",
+        "BEADS_DOLT_SERVER_HOST",
+        "AMARYL_CONFIG",
+        "AMARYL_BD_BIN",
+        "BDX_BOARD_TOKEN",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    # 1. Fresh git + stock `bd init` workspace.
+    workspace = tmp_path / "acme-app"
+    workspace.mkdir()
+    git_env = {
+        **os.environ,
+        "HOME": str(clean_home),
+        "GIT_AUTHOR_NAME": "Amaryl contributors",
+        "GIT_AUTHOR_EMAIL": "contributors@example.com",
+        "GIT_COMMITTER_NAME": "Amaryl contributors",
+        "GIT_COMMITTER_EMAIL": "contributors@example.com",
+    }
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=workspace, env=git_env, check=True)
+    (workspace / "README.md").write_text("# Acme App\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=workspace, env=git_env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=workspace, env=git_env, check=True)
+
+    init_bd = subprocess.run(
+        ["bd", "init", "--prefix", "acme", "--quiet"],
+        cwd=workspace,
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if init_bd.returncode != 0:
+        pytest.skip(f"stock bd init unavailable in this environment: {(init_bd.stderr or init_bd.stdout).strip()[:200]}")
+
+    # 2. Generate standalone config via `amaryl init` (OpenCode + agy + local workers, zero Magpie).
+    cfg_path = clean_home / ".config" / "amaryl" / "config.toml"
+    write_init_config(cfg_path, preset_id="frontier-workhorse", workspace_repo="acme-app")
+    cfg = load_config(cfg_path)
+    assert cfg.bd_bin == "bd"
+    assert cfg.usage_gateway_enabled is False
+    assert cfg.workers_adapter == "local"
+
+    # 3. Verify `amaryl --config ... --queue-json` runs cleanly against the stock `bd` store.
+    amaryl_bin = Path(sys.executable).parent / "amaryl"
+    cmd = [str(amaryl_bin)] if amaryl_bin.is_file() else [sys.executable, "-m", "amaryl.cli"]
+    proc = subprocess.run(
+        [*cmd, "--config", str(cfg_path), "--queue-json"],
+        cwd=workspace,
+        env={**git_env, "BEADS_DIR": str(workspace / ".beads")},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"amaryl --queue-json failed: {proc.stderr or proc.stdout}"
+    payload = json.loads(proc.stdout)
+    assert payload.get("queue_source_state") == "complete"
+    assert isinstance(payload.get("items"), list)
+    assert payload.get("counts", {}).get("NEEDS YOU") == 0
+
+    # 4. Verify the default built-in `local` worker adapter resolves and passes conformance.
+    cfg.workers_local_base_dir = tmp_path / "wt"
+    cfg.state_dir = tmp_path / "state"
+    cfg.workers_local_runner_cmd = [sys.executable, "-c", "import time; time.sleep(20)"]
+    adapter = resolve_worker_adapter(cfg)
+    assert isinstance(adapter, LocalWorktreeWorkerAdapter)
+    report = run_worker_adapter_conformance(adapter, repo=str(workspace), bead_id="acme-1")
+    assert report.passed is True
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@pytest.mark.parametrize("cli_args", [["--demo"], ["web", "--demo"]])
+def test_demo_serves_http_200_out_of_the_box(tmp_path: Path, cli_args: list[str]) -> None:
+    """`amaryl --demo` and `amaryl web --demo` must serve HTTP 200 on / and /api/board out of the box."""
+    clean_home = tmp_path / "home"
+    clean_home.mkdir()
+    port = _free_port()
+    amaryl_bin = Path(sys.executable).parent / "amaryl"
+    cmd = [str(amaryl_bin)] if amaryl_bin.is_file() else [sys.executable, "-m", "amaryl.cli"]
+    env = {
+        **os.environ,
+        "HOME": str(clean_home),
+    }
+    for key in ("AMARYL_CONFIG", "AMARYL_WEB_ALLOWED_NODE_KEYS", "BDX_BOARD_TOKEN"):
+        env.pop(key, None)
+
+    log_path = tmp_path / "server.log"
+    with log_path.open("w", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(
+            [*cmd, *cli_args, "--port", str(port)],
+            cwd=tmp_path,
+            env=env,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            base = f"http://127.0.0.1:{port}"
+            deadline = time.monotonic() + 15.0
+            root_resp = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    root_resp = httpx.get(f"{base}/", timeout=1.0)
+                    if root_resp.status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    time.sleep(0.15)
+            assert root_resp is not None and root_resp.status_code == 200, log_path.read_text(encoding="utf-8")
+            board_resp = httpx.get(f"{base}/api/board", timeout=5.0)
+            assert board_resp.status_code == 200
+            assert isinstance(board_resp.json().get("leads"), list)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    banner = log_path.read_text(encoding="utf-8")
+    assert f"http://127.0.0.1:{port}" in banner
+
+
+def test_demo_does_not_bypass_auth_when_board_token_or_allowlist_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+    from amaryl.web.server import run_web_server
+
+    captured: dict[str, object] = {}
+
+    def fake_run(self, **_kwargs):
+        captured["unsafe_demo_auth"] = self.config.app.state.tailscale_auth.unsafe_demo_auth
+
+    monkeypatch.setattr(uvicorn.Server, "run", fake_run)
+
+    cfg_allow = load_config(demo=True)
+    cfg_allow.web_allowed_node_keys = ["nodekey:explicit"]
+    run_web_server(cfg_allow, host="127.0.0.1", port=_free_port())
+    assert captured["unsafe_demo_auth"] is False
+
+    cfg_tok = load_config(demo=True)
+    cfg_tok.board_token = "explicit-board-token"
+    run_web_server(cfg_tok, host="127.0.0.1", port=_free_port())
+    assert captured["unsafe_demo_auth"] is False
+
+
+def test_amaryl_web_console_script_help() -> None:
+    bin_path = Path(sys.executable).parent / "amaryl-web"
+    assert bin_path.is_file(), f"expected console script at {bin_path}"
+    proc = subprocess.run(
+        [str(bin_path), "--help"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert "amaryl-web" in proc.stdout
+    assert "--demo" in proc.stdout
+    assert "--local-only" in proc.stdout
+    assert "--open" in proc.stdout
+
+
+def test_onboarding_init_doctor_pair_service_and_install_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean_home = tmp_path / "home"
+    clean_home.mkdir()
+    monkeypatch.setenv("HOME", str(clean_home))
+    monkeypatch.delenv("AMARYL_CONFIG", raising=False)
+
+    # 1. detect_local_tools finds ~/.opencode/bin/opencode even when not on PATH
+    oc_bin = clean_home / ".opencode" / "bin" / "opencode"
+    oc_bin.parent.mkdir(parents=True)
+    oc_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    oc_bin.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    tools = detect_local_tools()
+    assert tools["opencode"] is True
+
+    # 2. detect_tailscale_info parses `tailscale status --json`
+    ts_bin = clean_home / "bin" / "tailscale"
+    ts_bin.parent.mkdir(parents=True)
+    ts_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    ts_bin.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ts_bin.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "BackendState": "Running",
+                "Self": {
+                    "PublicKey": "nodekey:synthetic001",
+                    "DNSName": "founder-mac.example.com.",
+                    "HostName": "founder-mac",
+                    "TailscaleIPs": ["198.51.100.10"],
+                },
+            }),
+            stderr="",
+        )
+        if args and isinstance(args[0], list) and "status" in args[0]
+        else SimpleNamespace(returncode=1, stdout="", stderr=""),
+    )
+    ts_info = detect_tailscale_info()
+    assert ts_info["running"] is True
+    assert ts_info["node_key"] == "nodekey:synthetic001"
+    assert ts_info["dns_name"] == "founder-mac.example.com"
+
+    # 3. `amaryl init` auto-detects Tailscale key & writes valid config
+    ts_cfg = clean_home / ".config" / "amaryl" / "ts.toml"
+    assert main(["init", "--output", str(ts_cfg)]) == 0
+    ts_parsed = tomllib.loads(ts_cfg.read_text(encoding="utf-8"))
+    assert ts_parsed["web"]["allowed_node_keys"] == ["nodekey:synthetic001"]
+    assert ts_parsed["web"]["rp_id"] == "founder-mac.example.com"
+    assert ts_parsed["web"]["origin"] == "https://founder-mac.example.com"
+    capsys.readouterr()
+
+    # 4. `amaryl init --local-only` creates 0600 local-token and `amaryl up --no-serve` succeeds
+    local_cfg = clean_home / ".config" / "amaryl" / "config.toml"
+    assert main(["init", "--local-only", "--output", str(local_cfg)]) == 0
+    local_parsed = tomllib.loads(local_cfg.read_text(encoding="utf-8"))
+    assert local_parsed["web"]["local_only"] is True
+    tok_file = clean_home / ".config" / "amaryl" / "local-token"
+    assert tok_file.is_file()
+    assert tok_file.stat().st_mode & 0o777 == 0o600
+    assert len(tok_file.read_text(encoding="utf-8").strip()) >= 20
+    capsys.readouterr()
+
+    assert main(["up", "--config", str(local_cfg), "--no-serve"]) == 0
+    capsys.readouterr()
+
+    # 5. `amaryl doctor --json`
+    doc_rc = main(["doctor", "--config", str(local_cfg), "--json"])
+    doc_out = json.loads(capsys.readouterr().out)
+    assert doc_rc in (0, 1)
+    check_names = {c["name"] for c in doc_out["checks"]}
+    assert {"python", "bd", "config", "web_auth", "opencode", "agy", "tailscale"} <= check_names
+    assert doc_out["auth_mode"] == "local-only"
+
+    # 6. Pure-Python QR + `amaryl pair`
+    mat = encode_qr_matrix("https://founder-mac.example.com:8443/?enroll=demo")
+    assert len(mat) >= 21 and len(mat) == len(mat[0])
+    # Top-left finder pattern border
+    assert all(mat[0][c] for c in range(7))
+    qr_str = render_qr_ascii("https://founder-mac.example.com:8443")
+    assert "█" in qr_str and "▀" in qr_str
+
+    assert main(["pair", "--config", str(ts_cfg), "--enroll-token", "tok-123"]) == 0
+    pair_out = capsys.readouterr().out
+    assert "tailscale serve --bg --https=8443" in pair_out
+    assert "amaryl web enroll" in pair_out
+    assert "https://founder-mac.example.com:8443/?enroll=tok-123" in pair_out
+    assert "█" in pair_out
+
+    # 7. `amaryl service install --dry-run` (macOS + Linux)
+    assert main(["service", "install", "--platform", "darwin", "--dry-run", "--config", str(local_cfg)]) == 0
+    mac_out = capsys.readouterr().out
+    assert "Library/LaunchAgents/ai.amaryl.web.plist" in mac_out
+    assert "<string>ai.amaryl.web</string>" in mac_out
+    assert "<string>--local-only</string>" in mac_out
+
+    assert main(["service", "install", "--platform", "linux", "--dry-run", "--config", str(ts_cfg)]) == 0
+    lin_out = capsys.readouterr().out
+    assert ".config/systemd/user/amaryl-web.service" in lin_out
+    assert "ExecStart=" in lin_out
+    assert "WantedBy=default.target" in lin_out
+
+
+def test_install_script_help_and_dry_run() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    inst = repo_root / "scripts" / "install.sh"
+    assert inst.is_file()
+    res_help = subprocess.run([str(inst), "--help"], capture_output=True, text=True, check=False)
+    assert res_help.returncode == 0
+    assert "--dry-run" in res_help.stdout
+    res_dry = subprocess.run([str(inst), "--dry-run", "--from", str(repo_root)], capture_output=True, text=True, check=False)
+    assert res_dry.returncode == 0
+    assert "[dry-run]" in res_dry.stdout

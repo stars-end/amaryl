@@ -1,0 +1,1790 @@
+"""Native OpenCode V2 HTTP + coalesced SSE client and payload normalizer.
+
+Drives Amaryl's zero-iframe native OpenCode conversation pane across both the
+local OpenCode server (:4096) and allowlisted remote worker-pool hosts
+(:4101–:4103), with strict SSRF validation and O_NOFOLLOW password_ref checks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import time
+from typing import Any, AsyncIterator
+from urllib.parse import quote
+
+import httpx
+
+from .backend import stamp_now
+from .config import BoardConfig
+from .opencode_client import (
+    TtlCache,
+    basic_auth_headers,
+    loopback_opencode_base,
+    normalize_loopback_origin,
+    validate_password_file,
+)
+from .session_identity import (
+    POOL_HOST_NAME_RE,
+    SESSION_ID_RE,
+    read_worker_pool_hosts,
+    resolve_pool_host_password_file,
+)
+from .async_utils import await_or_shutdown
+
+PERM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+ALLOWED_PERMISSION_DECISIONS = frozenset({"once", "always", "reject"})
+
+DEFAULT_MESSAGE_LIMIT = 50
+MAX_MESSAGE_LIMIT = 200
+TOOL_INPUT_MAX_CHARS = 800
+TOOL_OUTPUT_MAX_CHARS = 1800
+TOOL_DIFF_TEXT_MAX_CHARS = 4000
+TOOL_MAX_DIFFS = 3
+TRUNCATION_MARKER = "… [truncated]"
+DELTA_COALESCE_SECONDS = 0.045
+SSE_HEARTBEAT_SECONDS = 25.0
+_UNSUPPORTED_PERM_CACHE: TtlCache[str, bool] = TtlCache(ttl_seconds=600.0)
+
+
+class OpenCodeBadRequestError(ValueError):
+    """Raised when session_id, perm_id, decision, or prompt params are invalid."""
+
+
+class OpenCodeSecurityError(PermissionError):
+    """Raised when server target or password_ref fails SSRF / O_NOFOLLOW policy."""
+
+
+class OpenCodeNotFoundError(KeyError):
+    """Raised when an allowlisted pool host or upstream session is not found."""
+
+
+class OpenCodeUnavailableError(RuntimeError):
+    """Raised when the OpenCode server is unconfigured or unreachable."""
+
+
+class OpenCodeUpstreamError(RuntimeError):
+    """Raised on upstream OpenCode HTTP failures without exposing secrets."""
+
+    def __init__(self, message: str, *, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+
+
+@dataclass(frozen=True)
+class OpenCodeTarget:
+    upstream_base: str
+    password_file: Path | None
+    server_key: str
+    demo: bool = False
+
+
+def validate_session_id(session_id: str) -> str:
+    clean = (session_id or "").strip()
+    if not SESSION_ID_RE.fullmatch(clean):
+        raise OpenCodeBadRequestError("Invalid OpenCode session_id.")
+    return clean
+
+
+def validate_perm_id(perm_id: str) -> str:
+    clean = (perm_id or "").strip()
+    if not PERM_ID_RE.fullmatch(clean):
+        raise OpenCodeBadRequestError("Invalid OpenCode permission id.")
+    return clean
+
+
+def _truncate(text: str, max_chars: int) -> str:
+    if not text or len(text) <= max_chars:
+        return text
+    if max_chars <= len(TRUNCATION_MARKER):
+        return text[:max_chars]
+    return text[: max_chars - len(TRUNCATION_MARKER)].rstrip() + TRUNCATION_MARKER
+
+
+def _ms_to_iso(raw: Any) -> str:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0:
+        return ""
+    sec = val / 1000.0 if val >= 1_000_000_000_000 else val
+    try:
+        return datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _format_model(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, dict):
+        model_id = str(raw.get("id") or raw.get("modelID") or "").strip()
+        provider_id = str(raw.get("providerID") or raw.get("provider") or "").strip()
+        if provider_id and model_id and "/" not in model_id:
+            return f"{provider_id}/{model_id}"
+        return model_id or provider_id
+    return ""
+
+
+def _normalize_tokens(raw: Any, *, context_limit: Any = None) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        out: dict[str, Any] = {
+            "used": 0,
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {"read": 0, "write": 0},
+        }
+        if isinstance(context_limit, (int, float)) and context_limit > 0:
+            out["size"] = int(context_limit)
+        return out
+    inp = int(raw.get("input") or 0)
+    out_tok = int(raw.get("output") or 0)
+    reas = int(raw.get("reasoning") or 0)
+    raw_cache = raw.get("cache") if isinstance(raw.get("cache"), dict) else {}
+    cache_read = int(raw_cache.get("read") or 0)
+    cache_write = int(raw_cache.get("write") or 0)
+    total = int(raw.get("total") or raw.get("used") or (inp + out_tok + reas + cache_read))
+    res: dict[str, Any] = {
+        "used": total,
+        "input": inp,
+        "output": out_tok,
+        "reasoning": reas,
+        "cache": {"read": cache_read, "write": cache_write},
+    }
+    size_val = raw.get("size") or context_limit
+    if isinstance(size_val, (int, float)) and size_val > 0:
+        res["size"] = int(size_val)
+    return res
+
+
+def _is_pool_url_like(raw: str) -> bool:
+    return "://" in raw
+
+
+def resolve_opencode_target(
+    cfg: BoardConfig,
+    *,
+    server: str = "",
+    pool_host: str = "",
+) -> OpenCodeTarget:
+    """Resolve OpenCode server target strictly against local config + pool allowlist."""
+    clean_pool = (pool_host or "").strip()
+    clean_server = (server or "").strip()
+
+    if cfg.demo and os.environ.get("AMARYL_DEMO_OPENCODE") == "down":
+        raise OpenCodeUnavailableError("OpenCode demo server is marked down.")
+
+    # Reject blatantly invalid or disallowed server values even in demo mode
+    if clean_pool and not POOL_HOST_NAME_RE.fullmatch(clean_pool):
+        raise OpenCodeBadRequestError("Invalid pool_host parameter.")
+    if clean_server and clean_server.lower() not in {"local", "primary", "default"}:
+        if not POOL_HOST_NAME_RE.fullmatch(clean_server):
+            norm_url = normalize_loopback_origin(clean_server, require_port=True, allow_ipv6=True)
+            if norm_url is None:
+                raise OpenCodeSecurityError("Disallowed OpenCode server origin.")
+            clean_server = norm_url
+
+    primary = loopback_opencode_base(cfg)
+    primary_pw: Path | None = None
+    if cfg.web_session_password_file is not None:
+        primary_pw = validate_password_file(cfg.web_session_password_file)
+        if primary_pw is None:
+            raise OpenCodeSecurityError("Configured OpenCode password file is invalid or symlinked.")
+
+    pool_state_file = None if (cfg.demo and cfg.web_worker_pool_state is None) else cfg.resolved_worker_pool_state
+    hosts = read_worker_pool_hosts(
+        pool_state_file,
+        exclude_urls={primary} if primary else None,
+    )
+    hosts_by_name = {str(h["name"]): h for h in hosts}
+    hosts_by_url = {str(h["url"]): h for h in hosts}
+
+    def _from_pool_host(h: dict[str, Any]) -> OpenCodeTarget:
+        if h.get("password_ref_invalid"):
+            raise OpenCodeSecurityError("Worker pool host password_ref failed security validation.")
+        pw_file = resolve_pool_host_password_file(h, fallback=primary_pw)
+        if pw_file is None and h.get("password_set"):
+            raise OpenCodeSecurityError("Worker pool host password_ref is missing or unreadable.")
+        return OpenCodeTarget(
+            upstream_base=str(h["url"]),
+            password_file=pw_file,
+            server_key=str(h["name"]),
+            demo=False,
+        )
+
+    if clean_pool:
+        h = hosts_by_name.get(clean_pool)
+        if h is not None:
+            return _from_pool_host(h)
+        if cfg.demo and cfg.web_worker_pool_state is None:
+            return OpenCodeTarget(upstream_base="", password_file=None, server_key=clean_pool, demo=True)
+        raise OpenCodeNotFoundError(f"Unknown or unavailable worker pool host: {clean_pool}")
+
+    if not clean_server or clean_server.lower() in {"local", "primary", "default"}:
+        if primary:
+            return OpenCodeTarget(upstream_base=primary, password_file=primary_pw, server_key="local", demo=False)
+        if cfg.demo and cfg.web_worker_pool_state is None:
+            return OpenCodeTarget(upstream_base="", password_file=None, server_key="local", demo=True)
+        raise OpenCodeUnavailableError("OpenCode loopback server is not configured.")
+
+    if not _is_pool_url_like(clean_server):
+        h = hosts_by_name.get(clean_server)
+        if h is not None:
+            return _from_pool_host(h)
+        if cfg.demo and not primary and cfg.web_worker_pool_state is None:
+            return OpenCodeTarget(upstream_base="", password_file=None, server_key=clean_server, demo=True)
+        raise OpenCodeNotFoundError(f"Unknown OpenCode server host: {clean_server}")
+
+    if primary and clean_server == primary:
+        return OpenCodeTarget(
+            upstream_base=primary,
+            password_file=primary_pw,
+            server_key="local",
+            demo=False,
+        )
+    matched_host = hosts_by_url.get(clean_server)
+    if matched_host is not None:
+        return _from_pool_host(matched_host)
+    raise OpenCodeSecurityError("Requested OpenCode server is not in the configured allowlist.")
+
+
+def _extract_tool_content_text(raw_content: Any) -> str:
+    if isinstance(raw_content, str):
+        return _truncate(raw_content.strip(), TOOL_OUTPUT_MAX_CHARS)
+    if not isinstance(raw_content, list):
+        return ""
+    parts: list[str] = []
+    for item in raw_content:
+        if not isinstance(item, dict):
+            continue
+        itype = item.get("type")
+        if itype == "text" and isinstance(item.get("text"), str):
+            txt = item["text"].strip()
+            if txt:
+                parts.append(txt)
+        elif itype == "file":
+            label = str(item.get("name") or item.get("uri") or "file").strip()
+            parts.append(f"[file: {label}]")
+    return _truncate("\n".join(parts).strip(), TOOL_OUTPUT_MAX_CHARS)
+
+
+def _extract_tool_diffs(name: str, raw_input: Any, metadata: dict[str, Any]) -> list[dict[str, str]]:
+    diffs: list[dict[str, str]] = []
+    fd = metadata.get("filediff")
+    if isinstance(fd, dict) and (fd.get("before") is not None or fd.get("after") is not None):
+        diffs.append({
+            "path": str(fd.get("file") or fd.get("path") or ""),
+            "oldText": _truncate(str(fd.get("before") or ""), TOOL_DIFF_TEXT_MAX_CHARS),
+            "newText": _truncate(str(fd.get("after") or ""), TOOL_DIFF_TEXT_MAX_CHARS),
+        })
+    elif isinstance(metadata.get("filediffs"), list):
+        for item in metadata["filediffs"][:TOOL_MAX_DIFFS]:
+            if isinstance(item, dict):
+                diffs.append({
+                    "path": str(item.get("file") or item.get("path") or ""),
+                    "oldText": _truncate(str(item.get("before") or ""), TOOL_DIFF_TEXT_MAX_CHARS),
+                    "newText": _truncate(str(item.get("after") or ""), TOOL_DIFF_TEXT_MAX_CHARS),
+                })
+    elif isinstance(raw_input, dict) and name.lower() in {"edit", "write", "multiedit"}:
+        path = str(raw_input.get("filePath") or raw_input.get("path") or "")
+        if "oldString" in raw_input or "newString" in raw_input:
+            diffs.append({
+                "path": path,
+                "oldText": _truncate(str(raw_input.get("oldString") or ""), TOOL_DIFF_TEXT_MAX_CHARS),
+                "newText": _truncate(str(raw_input.get("newString") or ""), TOOL_DIFF_TEXT_MAX_CHARS),
+            })
+        elif name.lower() == "write" and "content" in raw_input:
+            diffs.append({
+                "path": path,
+                "oldText": "",
+                "newText": _truncate(str(raw_input.get("content") or ""), TOOL_DIFF_TEXT_MAX_CHARS),
+            })
+    return diffs[:TOOL_MAX_DIFFS]
+
+
+def _classify_tool_kind_and_title(name: str, raw_input: Any, metadata: dict[str, Any]) -> tuple[str, str]:
+    clean_name = (name or "tool").strip()
+    low = clean_name.lower()
+    meta_title = str(metadata.get("title") or "").strip() if isinstance(metadata, dict) else ""
+
+    if isinstance(raw_input, dict):
+        if low in {"bash", "shell", "exec", "execute", "run_command"}:
+            cmd = str(raw_input.get("command") or raw_input.get("cmd") or "").strip()
+            desc = str(raw_input.get("description") or "").strip()
+            title = desc or cmd or meta_title or clean_name
+            return "execute", title
+        if low in {"read", "read_file", "view_file"}:
+            fp = str(raw_input.get("filePath") or raw_input.get("path") or "").strip()
+            return "read", (f"Read {fp}" if fp else (meta_title or "Read file"))
+        if low in {"edit", "write", "multiedit", "patch", "apply_patch"}:
+            fp = str(raw_input.get("filePath") or raw_input.get("path") or "").strip()
+            verb = "Write" if low == "write" else "Edit"
+            return "edit", (f"{verb} {fp}" if fp else (meta_title or verb))
+        if low in {"grep", "glob", "search", "find", "list"}:
+            pat = str(raw_input.get("pattern") or raw_input.get("query") or raw_input.get("path") or "").strip()
+            return "search", (f"{clean_name} {pat}".strip() if pat else (meta_title or clean_name))
+        if low in {"webfetch", "websearch", "fetch"}:
+            url = str(raw_input.get("url") or raw_input.get("query") or "").strip()
+            return "fetch", (f"{clean_name} {url}".strip() if url else (meta_title or clean_name))
+        if low in {"todowrite", "todo"}:
+            return "think", meta_title or "Update plan"
+        if low in {"task", "subagent"}:
+            desc = str(raw_input.get("description") or raw_input.get("subagent_type") or "").strip()
+            return "other", desc or meta_title or "Subagent task"
+
+    if low in {"bash", "shell", "execute"}:
+        return "execute", meta_title or clean_name
+    if "read" in low:
+        return "read", meta_title or clean_name
+    if any(tok in low for tok in ("edit", "write", "patch")):
+        return "edit", meta_title or clean_name
+    if any(tok in low for tok in ("grep", "glob", "search", "find")):
+        return "search", meta_title or clean_name
+    if any(tok in low for tok in ("fetch", "web")):
+        return "fetch", meta_title or clean_name
+    return "other", meta_title or clean_name
+
+
+def normalize_opencode_tool(part: dict[str, Any]) -> dict[str, Any]:
+    """Normalize an OpenCode V2 assistant tool part into Amaryl's tool shape."""
+    tool_id = str(part.get("id") or f"tool-{secrets.token_hex(4)}")
+    name = str(part.get("name") or "tool").strip()
+    state_obj = part.get("state") if isinstance(part.get("state"), dict) else {}
+    raw_status = str(state_obj.get("status") or "running").strip().lower()
+    if raw_status in {"running", "streaming", "pending", "in_progress"}:
+        norm_status = "in_progress"
+    elif raw_status in {"error", "failed"}:
+        norm_status = "failed"
+    else:
+        norm_status = "completed"
+
+    raw_input = state_obj.get("input")
+    metadata = state_obj.get("metadata") if isinstance(state_obj.get("metadata"), dict) else {}
+    kind, title = _classify_tool_kind_and_title(name, raw_input, metadata)
+
+    if isinstance(raw_input, dict):
+        try:
+            input_str = _truncate(json.dumps(raw_input, ensure_ascii=False), TOOL_INPUT_MAX_CHARS)
+        except (TypeError, ValueError):
+            input_str = _truncate(str(raw_input), TOOL_INPUT_MAX_CHARS)
+    elif raw_input is not None:
+        input_str = _truncate(str(raw_input), TOOL_INPUT_MAX_CHARS)
+    else:
+        input_str = ""
+
+    output = _extract_tool_content_text(state_obj.get("content"))
+    if not output and isinstance(metadata.get("output"), str):
+        output = _truncate(str(metadata["output"]).strip(), TOOL_OUTPUT_MAX_CHARS)
+    err_obj = state_obj.get("error")
+    if norm_status == "failed":
+        err_msg = (
+            str(err_obj.get("message") or err_obj.get("type") or "")
+            if isinstance(err_obj, dict)
+            else str(err_obj or "")
+        ).strip()
+        if err_msg:
+            output = f"{err_msg}\n{output}".strip() if output else _truncate(err_msg, TOOL_OUTPUT_MAX_CHARS)
+
+    diffs = _extract_tool_diffs(name, raw_input, metadata)
+
+    duration_ms: int | None = None
+    t_obj = part.get("time") if isinstance(part.get("time"), dict) else {}
+    if t_obj:
+        start = t_obj.get("ran") or t_obj.get("created")
+        end = t_obj.get("completed")
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end >= start:
+            duration_ms = int(end - start)
+
+    tool_out: dict[str, Any] = {
+        "id": tool_id,
+        "name": name,
+        "title": " ".join(title.split())[:200] or name,
+        "kind": kind,
+        "status": norm_status,
+        "input": input_str,
+        "output": output,
+        "summary": output,
+        "diffs": diffs,
+    }
+    if duration_ms is not None:
+        tool_out["duration_ms"] = duration_ms
+    return tool_out
+
+
+def normalize_opencode_permission(perm: dict[str, Any]) -> dict[str, Any]:
+    raw_resources = perm.get("resources")
+    if not raw_resources:
+        raw_resources = perm.get("patterns")
+    resources = [str(r) for r in (raw_resources or []) if str(r).strip()]
+    action = str(perm.get("action") or perm.get("permission") or "permission").strip()
+    raw_message = str(perm.get("message") or perm.get("title") or "").strip()
+    metadata = perm.get("metadata") if isinstance(perm.get("metadata"), dict) else {}
+    command = str(
+        perm.get("command")
+        or metadata.get("command")
+        or metadata.get("cmd")
+        or ""
+    ).strip()
+    if not command and action.lower() in {"bash", "shell", "sh", "exec", "execute", "run", "run_command", "terminal", "command"} and resources:
+        command = resources[0]
+    cwd = str(
+        perm.get("cwd")
+        or metadata.get("cwd")
+        or metadata.get("workdir")
+        or metadata.get("workingDirectory")
+        or metadata.get("directory")
+        or ""
+    ).strip()
+    loading = bool(
+        perm.get("loading")
+        or metadata.get("loading")
+        or perm.get("context_loading")
+        or metadata.get("context_loading")
+    )
+    incomplete = bool(
+        perm.get("incomplete")
+        or metadata.get("incomplete")
+        or perm.get("partial")
+        or metadata.get("partial")
+    )
+    truncated = bool(
+        perm.get("truncated")
+        or metadata.get("truncated")
+        or perm.get("command_truncated")
+        or metadata.get("command_truncated")
+        or len(raw_message) > 1000
+    )
+    sandbox_val = metadata.get("sandbox")
+    elevated = bool(
+        perm.get("elevated")
+        or metadata.get("elevated")
+        or perm.get("dangerouslyDisableSandbox")
+        or metadata.get("dangerouslyDisableSandbox")
+        or metadata.get("sandbox_bypass")
+        or metadata.get("unsandboxed")
+        or sandbox_val is False
+        or (isinstance(sandbox_val, str) and sandbox_val.strip().lower() in {"off", "none", "disabled", "bypass", "host", "false"})
+    )
+    message = raw_message[:1000] if raw_message else ""
+    if not message:
+        res_preview = ", ".join(resources[:3])
+        message = f"{action} {res_preview}".strip() if res_preview else f"Permission required: {action}"
+    return {
+        "id": str(perm.get("id") or ""),
+        "session_id": str(perm.get("sessionID") or perm.get("session_id") or ""),
+        "action": action,
+        "resources": resources,
+        "message": message,
+        "command": command,
+        "cwd": cwd,
+        "loading": loading,
+        "incomplete": incomplete,
+        "truncated": truncated,
+        "elevated": elevated,
+        "save": [str(s) for s in (perm.get("save") or []) if str(s).strip()],
+        "metadata": metadata,
+    }
+
+
+def _created_num(msg: dict[str, Any]) -> float:
+    t = msg.get("time")
+    if isinstance(t, dict):
+        val = t.get("created")
+        if isinstance(val, (int, float)):
+            return float(val)
+    return 0.0
+
+
+def _order_messages_chronologically(raw_msgs: list[dict[str, Any]], *, requested_desc: bool) -> tuple[list[dict[str, Any]], bool]:
+    if len(raw_msgs) <= 1:
+        return raw_msgs, requested_desc
+    first_t = _created_num(raw_msgs[0])
+    last_t = _created_num(raw_msgs[-1])
+    if first_t > last_t:
+        return list(reversed(raw_msgs)), True
+    if first_t < last_t:
+        return raw_msgs, False
+    # Equal timestamps: check OpenCode newest-first idle marker or reverse if requested_desc wasn't respected by mock
+    if raw_msgs[0].get("type") == "idle" and raw_msgs[-1].get("type") != "idle":
+        return list(reversed(raw_msgs)), True
+    if raw_msgs[0].get("type") == "user" and raw_msgs[-1].get("type") in {"assistant", "idle"}:
+        return raw_msgs, False
+    return (list(reversed(raw_msgs)), True) if requested_desc else (raw_msgs, False)
+
+
+def normalize_opencode_messages_payload(
+    *,
+    session_id: str,
+    server_key: str,
+    raw_messages: list[Any],
+    session_info: dict[str, Any] | None = None,
+    active: bool = False,
+    permissions: list[Any] | None = None,
+    raw_cursor: dict[str, Any] | None = None,
+    requested_desc: bool = True,
+) -> dict[str, Any]:
+    """Normalize OpenCode V2 session + messages + permissions for Amaryl UI."""
+    dict_msgs = [m for m in raw_messages if isinstance(m, dict)]
+    ordered, was_desc = _order_messages_chronologically(dict_msgs, requested_desc=requested_desc)
+
+    normalized: list[dict[str, Any]] = []
+    latest_model = ""
+    sum_cost = 0.0
+    latest_tokens: dict[str, Any] | None = None
+
+    for raw in ordered:
+        mtype = str(raw.get("type") or "").strip().lower()
+        mid = str(raw.get("id") or f"oc-{len(normalized)}")
+        t_obj = raw.get("time") if isinstance(raw.get("time"), dict) else {}
+        created_at = _ms_to_iso(t_obj.get("created") or t_obj.get("completed") or 0)
+
+        if mtype in {"idle", "agent-switched", "model-switched", "location-switched"}:
+            continue
+
+        if mtype in {"user", "synthetic", "skill", "system"}:
+            text = str(raw.get("text") or "")
+            source = ""
+            if mtype == "synthetic":
+                desc = str(raw.get("description") or "").strip()
+                source = f"synthetic · {desc}" if desc else "synthetic"
+            elif mtype == "skill":
+                source = f"skill:{raw.get('name') or ''}".rstrip(":")
+            elif mtype == "system":
+                source = "system"
+            if not text.strip():
+                continue
+            item: dict[str, Any] = {
+                "id": mid,
+                "role": "system" if mtype == "system" else "user",
+                "text": text,
+                "reasoning": "",
+                "tool_calls": [],
+                "tools": [],
+                "created_at": created_at,
+                "at": created_at,
+            }
+            if source:
+                item["source"] = source
+            normalized.append(item)
+            continue
+
+        if mtype == "shell":
+            cmd = str(raw.get("command") or "").strip()
+            shell_status = str(raw.get("status") or "exited").strip().lower()
+            exit_code = raw.get("exit")
+            if shell_status == "running":
+                t_status = "in_progress"
+            elif shell_status in {"timeout", "killed"} or (isinstance(exit_code, (int, float)) and exit_code != 0):
+                t_status = "failed"
+            else:
+                t_status = "completed"
+            out_obj = raw.get("output") if isinstance(raw.get("output"), dict) else {}
+            out_text = _truncate(str(out_obj.get("output") or "").strip(), TOOL_OUTPUT_MAX_CHARS)
+            tool = {
+                "id": f"{mid}-shell",
+                "name": "shell",
+                "title": cmd or "Shell command",
+                "kind": "execute",
+                "status": t_status,
+                "input": cmd,
+                "output": out_text,
+                "summary": out_text,
+                "diffs": [],
+            }
+            normalized.append({
+                "id": mid,
+                "role": "assistant",
+                "text": "",
+                "reasoning": "",
+                "tool_calls": [tool],
+                "tools": [tool],
+                "created_at": created_at,
+                "at": created_at,
+            })
+            continue
+
+        if mtype == "compaction":
+            summary = str(raw.get("summary") or "").strip()
+            status = str(raw.get("status") or "").strip().lower()
+            if status == "failed" and isinstance(raw.get("error"), dict):
+                summary = summary or str(raw["error"].get("message") or "Compaction failed")
+            if not summary:
+                summary = f"Context compaction ({raw.get('reason') or 'auto'})"
+            normalized.append({
+                "id": mid,
+                "role": "system",
+                "text": summary,
+                "reasoning": "",
+                "tool_calls": [],
+                "tools": [],
+                "source": "compaction",
+                "created_at": created_at,
+                "at": created_at,
+            })
+            continue
+
+        if mtype == "assistant":
+            content = raw.get("content")
+            text_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            tools: list[dict[str, Any]] = []
+
+            if isinstance(content, str) and content.strip():
+                text_parts.append(content)
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, str) and part:
+                        text_parts.append(part)
+                        continue
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = str(part.get("type") or "").lower()
+                    if ptype == "text":
+                        txt = str(part.get("text") or "")
+                        if txt:
+                            text_parts.append(txt)
+                    elif ptype == "reasoning":
+                        rtxt = str(part.get("text") or "")
+                        if rtxt:
+                            reasoning_parts.append(rtxt)
+                    elif ptype == "tool":
+                        tools.append(normalize_opencode_tool(part))
+
+            if isinstance(raw.get("error"), dict):
+                err_msg = str(raw["error"].get("message") or raw["error"].get("type") or "").strip()
+                if err_msg:
+                    text_parts.append(f"**Error:** {err_msg}")
+
+            msg_model = _format_model(raw.get("model"))
+            if msg_model:
+                latest_model = msg_model
+            msg_cost = float(raw.get("cost") or 0.0) if isinstance(raw.get("cost"), (int, float)) else None
+            if msg_cost is not None:
+                sum_cost += msg_cost
+            msg_tokens = _normalize_tokens(raw.get("tokens")) if isinstance(raw.get("tokens"), dict) else None
+            if msg_tokens is not None:
+                latest_tokens = msg_tokens
+
+            msg_out: dict[str, Any] = {
+                "id": mid,
+                "role": "assistant",
+                "text": "\n\n".join(p for p in text_parts if p),
+                "reasoning": "\n\n".join(p for p in reasoning_parts if p),
+                "tool_calls": tools,
+                "tools": tools,
+                "created_at": created_at,
+                "at": created_at,
+            }
+            if msg_model:
+                msg_out["model"] = msg_model
+            if msg_cost is not None:
+                msg_out["cost"] = msg_cost
+            if msg_tokens is not None:
+                msg_out["tokens"] = msg_tokens
+            normalized.append(msg_out)
+
+    info = session_info if isinstance(session_info, dict) else {}
+    info_time = info.get("time") if isinstance(info.get("time"), dict) else {}
+    loc = info.get("location") if isinstance(info.get("location"), dict) else {}
+
+    session_model = _format_model(info.get("model")) or latest_model
+    session_cost = float(info.get("cost")) if isinstance(info.get("cost"), (int, float)) else round(sum_cost, 6)
+    session_tokens = (
+        _normalize_tokens(info.get("tokens"))
+        if isinstance(info.get("tokens"), dict)
+        else (latest_tokens or _normalize_tokens(None))
+    )
+    updated_at = _ms_to_iso(info_time.get("updated") or info_time.get("created") or 0) or (
+        normalized[-1]["created_at"] if normalized else ""
+    )
+
+    is_working = bool(active)
+    if not is_working and info_time:
+        busy_at = float(info_time.get("busy") or 0)
+        idle_at = float(info_time.get("idle") or 0)
+        if busy_at > idle_at:
+            is_working = True
+
+    norm_perms = [
+        normalize_opencode_permission(p)
+        for p in (permissions or [])
+        if isinstance(p, dict) and p.get("id")
+    ]
+    next_cursor = None
+    if isinstance(raw_cursor, dict):
+        next_cursor = raw_cursor.get("next") if was_desc else raw_cursor.get("previous")
+        if next_cursor is not None:
+            next_cursor = str(next_cursor)
+
+    return {
+        "session_id": session_id,
+        "server": server_key,
+        "title": str(info.get("title") or session_id),
+        "cwd": str(loc.get("directory") or ""),
+        "agent": str(info.get("agent") or ""),
+        "state": "working" if is_working else "idle",
+        "model": session_model,
+        "cost": session_cost,
+        "tokens": session_tokens,
+        "updated_at": updated_at,
+        "messages": normalized,
+        "permissions": norm_perms,
+        "has_more": bool(next_cursor),
+        "cursor": next_cursor,
+    }
+
+
+def _raise_upstream_http(resp: httpx.Response, *, context: str) -> None:
+    if resp.status_code == 404:
+        raise OpenCodeNotFoundError(f"OpenCode {context} not found.")
+    if resp.status_code == 401:
+        raise OpenCodeUpstreamError("Upstream OpenCode rejected authentication.", status_code=502)
+    if resp.status_code >= 500:
+        raise OpenCodeUpstreamError(f"OpenCode server unavailable during {context} (HTTP {resp.status_code}).", status_code=502)
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            err_json = resp.json()
+            if isinstance(err_json, dict):
+                detail = str(err_json.get("message") or err_json.get("error") or "")[:200]
+        except Exception:
+            detail = (resp.text or "")[:200]
+        raise OpenCodeUpstreamError(detail or f"OpenCode {context} failed (HTTP {resp.status_code}).", status_code=resp.status_code)
+
+
+async def fetch_opencode_messages(
+    client: httpx.AsyncClient,
+    target: OpenCodeTarget,
+    session_id: str,
+    *,
+    limit: int = DEFAULT_MESSAGE_LIMIT,
+    cursor: str = "",
+) -> dict[str, Any]:
+    """Fetch and normalize OpenCode session metadata, messages, active state, and permissions."""
+    sid = validate_session_id(session_id)
+    eff_limit = max(1, min(int(limit or DEFAULT_MESSAGE_LIMIT), MAX_MESSAGE_LIMIT))
+    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    base = target.upstream_base.rstrip("/")
+
+    msg_params: dict[str, str] = {"limit": str(eff_limit)}
+    if cursor:
+        msg_params["cursor"] = cursor
+        requested_desc = True
+    else:
+        msg_params["order"] = "desc"
+        requested_desc = True
+
+    async def _get_optional(path: str, params: dict[str, str] | None = None) -> httpx.Response | None:
+        try:
+            return await client.get(f"{base}{path}", params=params, headers=headers, timeout=10.0)
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+
+    now = time.monotonic()
+    session_perm_key = f"{base}|/api/session/*/permission"
+    legacy_perm_key = f"{base}|/api/permission"
+    skip_session_perm, _ = _UNSUPPORTED_PERM_CACHE.get(session_perm_key, now=now)
+    skip_legacy_perm, _ = _UNSUPPORTED_PERM_CACHE.get(legacy_perm_key, now=now)
+
+    info_task = _get_optional(f"/api/session/{quote(sid, safe='')}")
+    msgs_task = _get_optional(f"/api/session/{quote(sid, safe='')}/message", msg_params)
+    active_task = _get_optional("/api/session/active")
+    if skip_session_perm:
+        info_resp, msgs_resp, active_resp = await asyncio.gather(
+            info_task, msgs_task, active_task
+        )
+        perm_resp = None
+    else:
+        perm_task = _get_optional(f"/api/session/{quote(sid, safe='')}/permission")
+        info_resp, msgs_resp, active_resp, perm_resp = await asyncio.gather(
+            info_task, msgs_task, active_task, perm_task
+        )
+
+    if msgs_resp is None:
+        raise OpenCodeUnavailableError("OpenCode messages request returned no response.")
+    if msgs_resp.status_code >= 400:
+        _raise_upstream_http(msgs_resp, context="messages")
+    if info_resp is not None and info_resp.status_code == 404:
+        raise OpenCodeNotFoundError(f"OpenCode session not found: {sid}")
+
+    info_json = info_resp.json() if (info_resp is not None and info_resp.status_code < 400) else {}
+    info_data = info_json.get("data", info_json) if isinstance(info_json, dict) else {}
+
+    msgs_json = msgs_resp.json()
+    raw_msgs = msgs_json.get("data", msgs_json) if isinstance(msgs_json, dict) else msgs_json
+    if not isinstance(raw_msgs, list):
+        raw_msgs = []
+    raw_cursor = msgs_json.get("cursor") if isinstance(msgs_json, dict) else None
+
+    is_active = False
+    if active_resp is not None and active_resp.status_code < 400:
+        act_json = active_resp.json()
+        act_data = act_json.get("data", act_json) if isinstance(act_json, dict) else act_json
+        if isinstance(act_data, dict):
+            is_active = sid in act_data
+        elif isinstance(act_data, list):
+            is_active = any(
+                (x.get("id") == sid if isinstance(x, dict) else str(x) == sid) for x in act_data
+            )
+
+    perms_list: list[Any] = []
+    if perm_resp is not None and perm_resp.status_code < 400:
+        p_json = perm_resp.json()
+        p_data = p_json.get("data", p_json) if isinstance(p_json, dict) else p_json
+        if isinstance(p_data, list):
+            perms_list = p_data
+    elif (perm_resp is not None and perm_resp.status_code in (404, 405)) or skip_session_perm:
+        if perm_resp is not None and perm_resp.status_code in (404, 405):
+            _UNSUPPORTED_PERM_CACHE.set(session_perm_key, True, now=now)
+        if not skip_legacy_perm:
+            fallback_perm = await _get_optional("/api/permission")
+            if fallback_perm is not None and fallback_perm.status_code < 400:
+                fp_json = fallback_perm.json()
+                fp_data = fp_json.get("data", fp_json) if isinstance(fp_json, dict) else fp_json
+                if isinstance(fp_data, list):
+                    perms_list = [p for p in fp_data if isinstance(p, dict) and p.get("sessionID") == sid]
+            elif fallback_perm is not None and fallback_perm.status_code in (404, 405):
+                _UNSUPPORTED_PERM_CACHE.set(legacy_perm_key, True, now=now)
+
+    return normalize_opencode_messages_payload(
+        session_id=sid,
+        server_key=target.server_key,
+        raw_messages=raw_msgs,
+        session_info=info_data if isinstance(info_data, dict) else None,
+        active=is_active,
+        permissions=perms_list,
+        raw_cursor=raw_cursor if isinstance(raw_cursor, dict) else None,
+        requested_desc=requested_desc,
+    )
+
+
+async def send_opencode_prompt(
+    client: httpx.AsyncClient,
+    target: OpenCodeTarget,
+    session_id: str,
+    *,
+    text: str,
+    delivery: str = "steer",
+) -> dict[str, Any]:
+    """Dispatch a user prompt via OpenCode V2 POST /api/session/{id}/prompt."""
+    sid = validate_session_id(session_id)
+    clean_text = (text or "").strip()
+    if not clean_text:
+        raise OpenCodeBadRequestError("Prompt text is required.")
+    clean_delivery = "queue" if str(delivery or "").strip().lower() == "queue" else "steer"
+    headers = basic_auth_headers(
+        target.password_file,
+        base_headers={"accept": "application/json", "content-type": "application/json"},
+    )
+    base = target.upstream_base.rstrip("/")
+    quoted_sid = quote(sid, safe="")
+    payload_v2 = {"text": clean_text, "delivery": clean_delivery, "resume": True}
+
+    try:
+        resp = await client.post(f"{base}/api/session/{quoted_sid}/prompt", json=payload_v2, headers=headers, timeout=15.0)
+        if resp.status_code in (404, 405):
+            resp = await client.post(
+                f"{base}/api/session/{quoted_sid}/prompt_async",
+                json={"parts": [{"type": "text", "text": clean_text}]},
+                headers=headers,
+                timeout=15.0,
+            )
+            if resp.status_code in (404, 405):
+                resp = await client.post(
+                    f"{base}/api/session/{quoted_sid}/message",
+                    json={"parts": [{"type": "text", "text": clean_text}]},
+                    headers=headers,
+                    timeout=15.0,
+                )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+
+    if resp.status_code >= 400:
+        _raise_upstream_http(resp, context="prompt")
+    try:
+        body = resp.json() if resp.content else {}
+    except Exception:
+        body = {}
+    data = body.get("data", body) if isinstance(body, dict) else {}
+    msg_id = str(data.get("id") or f"u-{secrets.token_hex(6)}") if isinstance(data, dict) else f"u-{secrets.token_hex(6)}"
+    return {
+        "ok": True,
+        "session_id": sid,
+        "server": target.server_key,
+        "delivery": clean_delivery,
+        "message": {
+            "id": msg_id,
+            "role": "user",
+            "text": clean_text,
+            "reasoning": "",
+            "tool_calls": [],
+            "tools": [],
+            "created_at": stamp_now(),
+            "at": stamp_now(),
+        },
+        "state": "working",
+    }
+
+
+async def abort_opencode_session(
+    client: httpx.AsyncClient,
+    target: OpenCodeTarget,
+    session_id: str,
+) -> dict[str, Any]:
+    """Interrupt an active OpenCode session via V2 POST /api/session/{id}/interrupt."""
+    sid = validate_session_id(session_id)
+    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    base = target.upstream_base.rstrip("/")
+    quoted_sid = quote(sid, safe="")
+    try:
+        resp = await client.post(
+            f"{base}/api/session/{quoted_sid}/interrupt",
+            params={"resume": "false"},
+            headers=headers,
+            timeout=10.0,
+        )
+        if resp.status_code in (404, 405):
+            resp = await client.post(f"{base}/api/session/{quoted_sid}/abort", headers=headers, timeout=10.0)
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+
+    if resp.status_code >= 400:
+        _raise_upstream_http(resp, context="abort")
+    return {"ok": True, "session_id": sid, "server": target.server_key, "state": "idle"}
+
+
+async def reply_opencode_permission(
+    client: httpx.AsyncClient,
+    target: OpenCodeTarget,
+    session_id: str,
+    perm_id: str,
+    *,
+    decision: str,
+    message: str = "",
+) -> dict[str, Any]:
+    """Reply to a pending OpenCode permission prompt (`once`, `always`, or `reject`)."""
+    sid = validate_session_id(session_id)
+    pid = validate_perm_id(perm_id)
+    clean_decision = (decision or "").strip().lower()
+    if clean_decision not in ALLOWED_PERMISSION_DECISIONS:
+        raise OpenCodeBadRequestError("decision must be 'once', 'always', or 'reject'.")
+    clean_msg = (message or "").strip()
+    body: dict[str, Any] = {"decision": clean_decision}
+    if clean_msg:
+        body["message"] = clean_msg[:500]
+
+    headers = basic_auth_headers(
+        target.password_file,
+        base_headers={"accept": "application/json", "content-type": "application/json"},
+    )
+    base = target.upstream_base.rstrip("/")
+    quoted_sid = quote(sid, safe="")
+    quoted_pid = quote(pid, safe="")
+    try:
+        resp = await client.post(
+            f"{base}/api/session/{quoted_sid}/permission/{quoted_pid}/reply",
+            json=body,
+            headers=headers,
+            timeout=10.0,
+        )
+        if resp.status_code in (404, 405):
+            resp = await client.post(
+                f"{base}/api/permission/{quoted_pid}/reply",
+                json={"reply": clean_decision, **({"message": clean_msg[:500]} if clean_msg else {})},
+                headers=headers,
+                timeout=10.0,
+            )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+
+    if resp.status_code >= 400:
+        _raise_upstream_http(resp, context="permission reply")
+    return {
+        "ok": True,
+        "session_id": sid,
+        "server": target.server_key,
+        "perm_id": pid,
+        "decision": clean_decision,
+    }
+
+
+def _sse_frame(event_name: str, payload: dict[str, Any]) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(payload, default=str)}\n\n"
+
+
+def _coalesce_append(buf: list[tuple[str, dict[str, Any]]], event: str, payload: dict[str, Any]) -> None:
+    if event in ("text_delta", "thought_delta", "reasoning_delta"):
+        if buf and buf[-1][0] == event and buf[-1][1].get("message_id") == payload.get("message_id"):
+            buf[-1][1]["text"] = str(buf[-1][1].get("text") or "") + str(payload.get("text") or "")
+            if payload.get("at"):
+                buf[-1][1]["at"] = payload["at"]
+            return
+    elif event == "usage_update":
+        for idx in range(len(buf) - 1, -1, -1):
+            if buf[idx][0] == "usage_update":
+                buf[idx] = (event, dict(payload))
+                return
+    elif event in ("tool_call", "tool_call_update"):
+        tool_obj = payload.get("tool")
+        tool_id = str(tool_obj.get("id") or "") if isinstance(tool_obj, dict) else ""
+        msg_id = payload.get("message_id")
+        if tool_id:
+            for idx in range(len(buf) - 1, -1, -1):
+                ev_prev, pl_prev = buf[idx]
+                prev_tool = pl_prev.get("tool") if isinstance(pl_prev, dict) else None
+                if (
+                    ev_prev in ("tool_call", "tool_call_update")
+                    and pl_prev.get("message_id") == msg_id
+                    and isinstance(prev_tool, dict)
+                    and str(prev_tool.get("id") or "") == tool_id
+                ):
+                    buf[idx] = (ev_prev, dict(payload))
+                    return
+    elif event == "state_update":
+        for idx in range(len(buf) - 1, -1, -1):
+            if buf[idx][0] == "state_update":
+                buf[idx][1].update(payload)
+                return
+    buf.append((event, dict(payload)))
+
+
+class OpenCodeEventTranslator:
+    """Translates raw OpenCode V2 SSE events for one session_id into normalized Amaryl deltas."""
+
+    def __init__(self, session_id: str, initial_snapshot: dict[str, Any] | None = None) -> None:
+        self.session_id = session_id
+        self.tools: dict[str, dict[str, Any]] = {}
+        self.raw_inputs: dict[str, str] = {}
+        self.tool_names: dict[str, str] = {}
+        if isinstance(initial_snapshot, dict):
+            for msg in initial_snapshot.get("messages") or []:
+                if not isinstance(msg, dict):
+                    continue
+                for t in msg.get("tool_calls") or msg.get("tools") or []:
+                    if isinstance(t, dict) and t.get("id"):
+                        self.tools[str(t["id"])] = dict(t)
+
+    def translate(self, raw_event: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
+        """Return ``(normalized_events, should_flush_immediately)`` for a raw OpenCode V2 event."""
+        if not isinstance(raw_event, dict):
+            return [], False
+        ev_type = str(raw_event.get("type") or raw_event.get("event") or "").strip()
+        data = raw_event.get("data") if isinstance(raw_event.get("data"), dict) else raw_event
+        if not isinstance(data, dict):
+            return [], False
+
+        target_sid = ""
+        if ev_type == "form.created" and isinstance(data.get("form"), dict):
+            target_sid = str(data["form"].get("sessionID") or "")
+        else:
+            target_sid = str(data.get("sessionID") or data.get("session_id") or "")
+        if target_sid != self.session_id:
+            return [], False
+
+        at = _ms_to_iso(raw_event.get("created")) or stamp_now()
+        msg_id = str(data.get("assistantMessageID") or data.get("message_id") or "")
+
+        if ev_type == "session.text.delta":
+            delta = str(data.get("delta") or "")
+            if not delta:
+                return [], False
+            return [("text_delta", {"message_id": msg_id, "text": delta, "at": at})], False
+
+        if ev_type == "session.reasoning.delta":
+            delta = str(data.get("delta") or "")
+            if not delta:
+                return [], False
+            return [("thought_delta", {"message_id": msg_id, "text": delta, "at": at})], False
+
+        if ev_type == "session.text.ended":
+            return [("text_ended", {"message_id": msg_id, "text": str(data.get("text") or ""), "at": at})], False
+
+        if ev_type == "session.reasoning.ended":
+            return [("thought_ended", {"message_id": msg_id, "text": str(data.get("text") or ""), "at": at})], False
+
+        if ev_type == "session.tool.input.started":
+            tid = str(data.get("id") or "")
+            tname = str(data.get("name") or "tool")
+            if tid:
+                self.tool_names[tid] = tname
+                self.raw_inputs[tid] = ""
+            return [], False
+
+        if ev_type == "session.tool.input.delta":
+            tid = str(data.get("id") or "")
+            if tid:
+                cur = self.raw_inputs.get(tid, "")
+                if len(cur) < TOOL_INPUT_MAX_CHARS:
+                    self.raw_inputs[tid] = (cur + str(data.get("delta") or ""))[:TOOL_INPUT_MAX_CHARS]
+            return [], False
+
+        if ev_type == "session.tool.input.ended":
+            tid = str(data.get("id") or "")
+            if tid:
+                self.raw_inputs[tid] = str(data.get("text") or "")[:TOOL_INPUT_MAX_CHARS]
+            return [], False
+
+        if ev_type == "session.tool.called":
+            tid = str(data.get("id") or "")
+            raw_in = data.get("input")
+            part = {
+                "id": tid,
+                "name": str(data.get("name") or self.tool_names.get(tid) or "tool"),
+                "state": {
+                    "status": "running",
+                    "input": raw_in if raw_in is not None else self.raw_inputs.get(tid, {}),
+                    "metadata": {},
+                },
+            }
+            tool = normalize_opencode_tool(part)
+            if tid:
+                self.tools[tid] = tool
+            return [("tool_call", {"message_id": msg_id, "tool": tool, "at": at})], True
+
+        if ev_type == "session.tool.progress":
+            tid = str(data.get("id") or "")
+            prev = dict(self.tools.get(tid) or {"id": tid, "name": self.tool_names.get(tid) or "tool", "title": self.tool_names.get(tid) or "tool", "kind": "other", "diffs": []})
+            meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            name = str(prev.get("name") or self.tool_names.get(tid) or "tool")
+            _, new_title = _classify_tool_kind_and_title(name, None, meta)
+            if meta.get("title"):
+                prev["title"] = new_title
+            out_txt = _extract_tool_content_text(data.get("content"))
+            if not out_txt and isinstance(meta.get("output"), str):
+                out_txt = _truncate(str(meta["output"]).strip(), TOOL_OUTPUT_MAX_CHARS)
+            if out_txt:
+                prev["output"] = out_txt
+                prev["summary"] = out_txt
+            prev["status"] = "in_progress"
+            if tid:
+                self.tools[tid] = prev
+            return [("tool_call_update", {"message_id": msg_id, "tool": prev, "at": at})], False
+
+        if ev_type in {"session.tool.success", "session.tool.failed"}:
+            tid = str(data.get("id") or "")
+            prev = dict(self.tools.get(tid) or {})
+            name = str(prev.get("name") or self.tool_names.get(tid) or "tool")
+            meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            status_raw = "error" if ev_type == "session.tool.failed" else "completed"
+            synth_part = {
+                "id": tid or f"tool-{secrets.token_hex(4)}",
+                "name": name,
+                "state": {
+                    "status": status_raw,
+                    "input": prev.get("input") or self.raw_inputs.get(tid, ""),
+                    "content": data.get("content"),
+                    "error": data.get("error"),
+                    "metadata": meta,
+                },
+            }
+            tool = normalize_opencode_tool(synth_part)
+            # Preserve richer title/input/diffs extracted at tool_call time when completion omits rawInput dict
+            if prev.get("title") and not meta.get("title"):
+                tool["title"] = prev["title"]
+            if prev.get("kind") and tool.get("kind") == "other":
+                tool["kind"] = prev["kind"]
+            if prev.get("diffs") and not tool.get("diffs"):
+                tool["diffs"] = prev["diffs"]
+            if prev.get("input") and not tool.get("input"):
+                tool["input"] = prev["input"]
+            if tid:
+                self.tools[tid] = tool
+                self.raw_inputs.pop(tid, None)
+            return [("tool_call_update", {"message_id": msg_id, "tool": tool, "at": at})], True
+
+        if ev_type == "session.inbox.enqueued":
+            item = data.get("item") if isinstance(data.get("item"), dict) else {}
+            item_type = str(item.get("type") or "").lower()
+            payload_obj = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+            if item_type in {"user", "synthetic"}:
+                text = str(payload_obj.get("text") or "")
+                user_id = str(item.get("id") or data.get("inboxID") or f"u-{secrets.token_hex(4)}")
+                if text:
+                    msg_obj = {
+                        "id": user_id,
+                        "role": "user",
+                        "text": text,
+                        "reasoning": "",
+                        "tool_calls": [],
+                        "tools": [],
+                        **({"source": "synthetic"} if item_type == "synthetic" else {}),
+                        "created_at": at,
+                        "at": at,
+                    }
+                    return [("user_message", {"message": msg_obj, "state": "working", "at": at})], True
+            return [], False
+
+        if ev_type in {"session.execution.started", "session.step.started", "session.text.started", "session.reasoning.started"}:
+            payload_out: dict[str, Any] = {"state": "working", "at": at}
+            if msg_id:
+                payload_out["message_id"] = msg_id
+            model_str = _format_model(data.get("model"))
+            if model_str:
+                payload_out["model"] = model_str
+            return [("state_update", payload_out)], True
+
+        if ev_type == "session.step.ended":
+            out_events: list[tuple[str, dict[str, Any]]] = []
+            if isinstance(data.get("tokens"), dict) or isinstance(data.get("cost"), (int, float)):
+                out_events.append((
+                    "usage_update",
+                    {
+                        "cost": float(data.get("cost") or 0.0),
+                        "tokens": _normalize_tokens(data.get("tokens")),
+                        "at": at,
+                    },
+                ))
+            return out_events, False
+
+        if ev_type == "session.usage.updated":
+            return [(
+                "usage_update",
+                {
+                    "cost": float(data.get("cost") or 0.0),
+                    "tokens": _normalize_tokens(data.get("tokens")),
+                    "at": at,
+                },
+            )], False
+
+        if ev_type in {"session.idle", "session.execution.succeeded", "session.execution.interrupted"}:
+            return [("state_update", {"state": "idle", "error": "", "at": at})], True
+
+        if ev_type == "session.execution.failed":
+            err = data.get("error") if isinstance(data.get("error"), dict) else {}
+            err_msg = str(err.get("message") or err.get("type") or "OpenCode execution failed").strip()
+            return [("state_update", {"state": "idle", "error": err_msg, "at": at})], True
+
+        if ev_type == "permission.asked":
+            return [("permission_asked", {"permission": normalize_opencode_permission(data), "at": at})], True
+
+        if ev_type == "permission.replied":
+            return [(
+                "permission_replied",
+                {
+                    "request_id": str(data.get("requestID") or data.get("id") or ""),
+                    "reply": str(data.get("reply") or data.get("decision") or ""),
+                    "at": at,
+                },
+            )], True
+
+        return [], False
+
+
+async def stream_opencode_events(
+    client: httpx.AsyncClient,
+    target: OpenCodeTarget,
+    session_id: str,
+    *,
+    is_disconnected: Any,
+    shutdown_event: asyncio.Event | None = None,
+    coalesce_seconds: float = DELTA_COALESCE_SECONDS,
+    heartbeat_seconds: float = SSE_HEARTBEAT_SECONDS,
+) -> AsyncIterator[str]:
+    """Yield SSE frames starting with `snapshot` followed by filtered coalesced live deltas."""
+    sid = validate_session_id(session_id)
+    if shutdown_event is not None and shutdown_event.is_set():
+        return
+
+    shut, snap = await await_or_shutdown(
+        fetch_opencode_messages(client, target, sid),
+        shutdown_event,
+    )
+    if shut or (shutdown_event is not None and shutdown_event.is_set()):
+        return
+    yield _sse_frame("snapshot", snap)
+
+    translator = OpenCodeEventTranslator(sid, snap)
+    headers = basic_auth_headers(target.password_file, base_headers={"accept": "text/event-stream"})
+    base = target.upstream_base.rstrip("/")
+    buf: list[tuple[str, dict[str, Any]]] = []
+    last_emit = time.monotonic()
+
+    def _flush() -> list[str]:
+        nonlocal buf, last_emit
+        if not buf:
+            return []
+        frames = [_sse_frame(ev, pl) for ev, pl in buf]
+        buf = []
+        last_emit = time.monotonic()
+        return frames
+
+    try:
+        async with client.stream("GET", f"{base}/api/event", headers=headers) as upstream:
+            if upstream.status_code >= 400:
+                yield _sse_frame("error", {"detail": f"Upstream OpenCode event stream returned HTTP {upstream.status_code}."})
+                return
+
+            lines_iter = upstream.aiter_lines()
+            cur_event = ""
+            data_lines: list[str] = []
+
+            while not (shutdown_event is not None and shutdown_event.is_set()):
+                if await is_disconnected():
+                    break
+                timeout = coalesce_seconds if buf else heartbeat_seconds
+                try:
+                    shut, raw_line = await await_or_shutdown(
+                        lines_iter.__anext__(),
+                        shutdown_event,
+                        timeout=timeout,
+                    )
+                except asyncio.TimeoutError:
+                    if buf:
+                        for f in _flush():
+                            yield f
+                    else:
+                        if shutdown_event is not None and shutdown_event.is_set():
+                            break
+                        last_emit = time.monotonic()
+                        yield _sse_frame("heartbeat", {"at": stamp_now()})
+                    continue
+                except StopAsyncIteration:
+                    for f in _flush():
+                        yield f
+                    break
+
+                if shut or (shutdown_event is not None and shutdown_event.is_set()):
+                    break
+
+                line = raw_line.rstrip("\r")
+                if line == "":
+                    if data_lines:
+                        raw_json = "\n".join(data_lines)
+                        ev_hint = cur_event
+                        cur_event = ""
+                        data_lines = []
+                        try:
+                            parsed = json.loads(raw_json)
+                        except json.JSONDecodeError:
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            if ev_hint and not parsed.get("type"):
+                                parsed["type"] = ev_hint
+                            translated, immediate = translator.translate(parsed)
+                            for ev_name, payload in translated:
+                                _coalesce_append(buf, ev_name, payload)
+                            if buf and (immediate or (time.monotonic() - last_emit) >= coalesce_seconds):
+                                for f in _flush():
+                                    yield f
+                    else:
+                        cur_event = ""
+                    continue
+
+                if line.startswith(":"):
+                    continue
+                if line.startswith("event:"):
+                    cur_event = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+    except asyncio.CancelledError:
+        return
+    except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.NetworkError):
+        for f in _flush():
+            yield f
+        if not (shutdown_event is not None and shutdown_event.is_set()):
+            yield _sse_frame("error", {"detail": "OpenCode live stream disconnected."})
+        return
+
+
+class DemoOpenCodeStore:
+    """In-memory interactive demo store for OpenCode native pane & Playwright smoke."""
+
+    def __init__(self) -> None:
+        now = stamp_now()
+        self.sessions: dict[str, dict[str, Any]] = {
+            "ses_demo_a": {
+                "session_id": "ses_demo_a",
+                "server": "local",
+                "title": "session-a · OpenCode lead",
+                "cwd": "/tmp/demo-repo",
+                "agent": "lead-demo",
+                "state": "idle",
+                "model": "example-provider/opus-4",
+                "cost": 0.0842,
+                "tokens": {
+                    "used": 18420,
+                    "input": 12000,
+                    "output": 1820,
+                    "reasoning": 600,
+                    "cache": {"read": 4000, "write": 0},
+                    "size": 200000,
+                },
+                "updated_at": now,
+                "has_more": False,
+                "cursor": None,
+                "permissions": [],
+                "messages": [
+                    {
+                        "id": "msg_demo_u1",
+                        "role": "user",
+                        "text": "Audit the retry loop and verify tests pass cleanly.",
+                        "reasoning": "",
+                        "tool_calls": [],
+                        "tools": [],
+                        "created_at": now,
+                        "at": now,
+                    },
+                    {
+                        "id": "msg_demo_a1",
+                        "role": "assistant",
+                        "text": "Verified the retry loop and ran the focused test suite.\n\n- Kept transient backoff capped at **2s** with an **8s** budget.\n- Confirmed all retry edge-case assertions pass.",
+                        "reasoning": "Inspecting src/retry.ts and tests/retry.test.ts for backoff caps.",
+                        "tool_calls": [
+                            {
+                                "id": "tc_demo_1",
+                                "name": "read",
+                                "title": "Read src/retry.ts",
+                                "kind": "read",
+                                "status": "completed",
+                                "input": '{"filePath":"src/retry.ts"}',
+                                "output": "Read 64 lines from src/retry.ts",
+                                "summary": "Read 64 lines from src/retry.ts",
+                                "duration_ms": 120,
+                                "diffs": [],
+                            },
+                            {
+                                "id": "tc_demo_2",
+                                "name": "bash",
+                                "title": "npm test -- retry.test.ts",
+                                "kind": "execute",
+                                "status": "completed",
+                                "input": '{"command":"npm test -- retry.test.ts"}',
+                                "output": "3 passed (3 total)",
+                                "summary": "3 passed (3 total)",
+                                "duration_ms": 480,
+                                "diffs": [],
+                            },
+                            {
+                                "id": "tc_demo_3",
+                                "name": "edit",
+                                "title": "Edit src/retry.ts",
+                                "kind": "edit",
+                                "status": "completed",
+                                "input": '{"filePath":"src/retry.ts"}',
+                                "output": "Applied 1 edit",
+                                "summary": "Applied 1 edit",
+                                "duration_ms": 90,
+                                "diffs": [
+                                    {
+                                        "path": "src/retry.ts",
+                                        "oldText": "const MAX_DELAY_MS = 5000",
+                                        "newText": "const MAX_DELAY_MS = 2000",
+                                    }
+                                ],
+                            },
+                        ],
+                        "tools": [],
+                        "model": "example-provider/opus-4",
+                        "cost": 0.0842,
+                        "created_at": now,
+                        "at": now,
+                    },
+                ],
+            },
+            "ses_demo_b": {
+                "session_id": "ses_demo_b",
+                "server": "local",
+                "title": "session-c · OpenCode lead",
+                "cwd": "/tmp/demo-repo-c",
+                "agent": "lead-c",
+                "state": "working",
+                "model": "example-provider/sonnet-4",
+                "cost": 0.031,
+                "tokens": {
+                    "used": 9100,
+                    "input": 6400,
+                    "output": 900,
+                    "reasoning": 300,
+                    "cache": {"read": 1500, "write": 0},
+                    "size": 200000,
+                },
+                "updated_at": now,
+                "has_more": False,
+                "cursor": None,
+                "permissions": [],
+                "messages": [
+                    {
+                        "id": "msg_demo_b_u1",
+                        "role": "user",
+                        "text": "Run the canary verification check.",
+                        "reasoning": "",
+                        "tool_calls": [],
+                        "tools": [],
+                        "created_at": now,
+                        "at": now,
+                    },
+                    {
+                        "id": "msg_demo_b_a1",
+                        "role": "assistant",
+                        "text": "Running canary verification checks now.",
+                        "reasoning": "",
+                        "tool_calls": [
+                            {
+                                "id": "tc_demo_b1",
+                                "name": "bash",
+                                "title": "pytest tests/test_canary.py -q",
+                                "kind": "execute",
+                                "status": "in_progress",
+                                "input": '{"command":"pytest tests/test_canary.py -q"}',
+                                "output": "",
+                                "summary": "",
+                                "diffs": [],
+                            }
+                        ],
+                        "tools": [],
+                        "model": "example-provider/sonnet-4",
+                        "created_at": now,
+                        "at": now,
+                    },
+                ],
+            },
+            "ses_demo_w1": {
+                "session_id": "ses_demo_w1",
+                "server": "local",
+                "title": "Atlas retry budget",
+                "cwd": "/tmp/demo-wt-104",
+                "agent": "worker",
+                "state": "working",
+                "model": "example-provider/sonnet-4",
+                "cost": 0.025,
+                "tokens": {
+                    "used": 6200,
+                    "input": 4100,
+                    "output": 600,
+                    "reasoning": 200,
+                    "cache": {"read": 1300, "write": 0},
+                    "size": 200000,
+                },
+                "updated_at": now,
+                "has_more": False,
+                "cursor": None,
+                "permissions": [
+                    {
+                        "id": "perm_demo_w1",
+                        "session_id": "ses_demo_w1",
+                        "action": "bash",
+                        "resources": ["git status --short && pytest -q"],
+                        "message": "Run focused test verification in worktree",
+                        "save": ["bash:git status *"],
+                        "metadata": {},
+                    }
+                ],
+                "messages": [
+                    {
+                        "id": "msg_demo_w_u1",
+                        "role": "user",
+                        "text": "Implement bounded retry budget for worker demo-104.",
+                        "reasoning": "",
+                        "tool_calls": [],
+                        "tools": [],
+                        "created_at": now,
+                        "at": now,
+                    },
+                    {
+                        "id": "msg_demo_w_a1",
+                        "role": "assistant",
+                        "text": "Patch applied cleanly; requesting permission to run the test suite.",
+                        "reasoning": "",
+                        "tool_calls": [],
+                        "tools": [],
+                        "model": "example-provider/sonnet-4",
+                        "created_at": now,
+                        "at": now,
+                    },
+                ],
+            },
+        }
+        # Mirror tool_calls into tools for callers expecting either key
+        for s in self.sessions.values():
+            for m in s["messages"]:
+                m["tools"] = list(m.get("tool_calls") or [])
+        self._subs: dict[str, set[asyncio.Queue[tuple[str, dict[str, Any]] | None]]] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def _ensure_session(self, session_id: str, server_key: str) -> dict[str, Any]:
+        sid = validate_session_id(session_id)
+        if sid not in self.sessions:
+            now = stamp_now()
+            self.sessions[sid] = {
+                "session_id": sid,
+                "server": server_key or "local",
+                "title": sid,
+                "cwd": "/tmp",
+                "agent": "lead",
+                "state": "idle",
+                "model": "example-provider/opus-4",
+                "cost": 0.0,
+                "tokens": {"used": 0, "input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}, "size": 200000},
+                "updated_at": now,
+                "has_more": False,
+                "cursor": None,
+                "permissions": [],
+                "messages": [],
+            }
+        return self.sessions[sid]
+
+    def snapshot(self, session_id: str, server_key: str = "local") -> dict[str, Any]:
+        sess = self._ensure_session(session_id, server_key)
+        copy = json.loads(json.dumps(sess))
+        copy["server"] = server_key or copy.get("server") or "local"
+        return copy
+
+    def subscribe(self, session_id: str) -> asyncio.Queue[tuple[str, dict[str, Any]] | None]:
+        q: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue(maxsize=64)
+        self._subs.setdefault(session_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, session_id: str, q: asyncio.Queue[tuple[str, dict[str, Any]] | None]) -> None:
+        bucket = self._subs.get(session_id)
+        if bucket:
+            bucket.discard(q)
+            if not bucket:
+                self._subs.pop(session_id, None)
+
+    def _broadcast(self, session_id: str, event: str, payload: dict[str, Any]) -> None:
+        for q in list(self._subs.get(session_id) or ()):
+            try:
+                q.put_nowait((event, payload))
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                    q.put_nowait((event, payload))
+                except (asyncio.QueueEmpty, asyncio.QueueFull):
+                    pass
+
+    def notify_shutdown(self) -> None:
+        for bucket in list(self._subs.values()):
+            for q in list(bucket):
+                try:
+                    q.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+        for t in list(self._tasks):
+            if not t.done():
+                t.cancel()
+
+    async def send_prompt(self, session_id: str, server_key: str, text: str) -> dict[str, Any]:
+        clean = (text or "").strip()
+        if not clean:
+            raise OpenCodeBadRequestError("Prompt text is required.")
+        sess = self._ensure_session(session_id, server_key)
+        now = stamp_now()
+        umsg = {
+            "id": f"msg_{secrets.token_hex(4)}",
+            "role": "user",
+            "text": clean,
+            "reasoning": "",
+            "tool_calls": [],
+            "tools": [],
+            "created_at": now,
+            "at": now,
+        }
+        sess["messages"].append(umsg)
+        sess["state"] = "working"
+        sess["updated_at"] = now
+        self._broadcast(session_id, "user_message", {"message": umsg, "state": "working", "at": now})
+
+        async def _reply() -> None:
+            try:
+                await asyncio.sleep(0.08)
+                amid = f"msg_{secrets.token_hex(4)}"
+                reply_at = stamp_now()
+                tool = {
+                    "id": f"tc_{secrets.token_hex(3)}",
+                    "name": "read",
+                    "title": "Read session workspace",
+                    "kind": "read",
+                    "status": "completed",
+                    "input": '{"filePath":"README.md"}',
+                    "output": "Inspected workspace context",
+                    "summary": "Inspected workspace context",
+                    "diffs": [],
+                }
+                reply_txt = f"Native OpenCode reply to `{clean[:120]}`."
+                amsg = {
+                    "id": amid,
+                    "role": "assistant",
+                    "text": reply_txt,
+                    "reasoning": "Reviewing session state over zero-iframe stream.",
+                    "tool_calls": [tool],
+                    "tools": [tool],
+                    "model": sess["model"],
+                    "created_at": reply_at,
+                    "at": reply_at,
+                }
+                sess["messages"].append(amsg)
+                self._broadcast(session_id, "thought_delta", {"message_id": amid, "text": amsg["reasoning"], "at": reply_at})
+                self._broadcast(session_id, "tool_call", {"message_id": amid, "tool": tool, "at": reply_at})
+                self._broadcast(session_id, "text_delta", {"message_id": amid, "text": reply_txt, "at": reply_at})
+                sess["state"] = "idle"
+                sess["updated_at"] = stamp_now()
+                self._broadcast(session_id, "state_update", {"state": "idle", "error": "", "at": sess["updated_at"]})
+            except asyncio.CancelledError:
+                return
+
+        task = asyncio.create_task(_reply())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return {"ok": True, "session_id": session_id, "server": server_key, "message": umsg, "state": "working"}
+
+    async def abort(self, session_id: str, server_key: str) -> dict[str, Any]:
+        sess = self._ensure_session(session_id, server_key)
+        sess["state"] = "idle"
+        sess["updated_at"] = stamp_now()
+        self._broadcast(session_id, "state_update", {"state": "idle", "error": "", "at": sess["updated_at"]})
+        return {"ok": True, "session_id": session_id, "server": server_key, "state": "idle"}
+
+    async def reply_permission(self, session_id: str, server_key: str, perm_id: str, decision: str) -> dict[str, Any]:
+        clean_decision = (decision or "").strip().lower()
+        if clean_decision not in ALLOWED_PERMISSION_DECISIONS:
+            raise OpenCodeBadRequestError("decision must be 'once', 'always', or 'reject'.")
+        sess = self._ensure_session(session_id, server_key)
+        perms = sess.get("permissions") or []
+        remaining = [p for p in perms if str(p.get("id")) != perm_id]
+        if len(remaining) == len(perms):
+            raise OpenCodeNotFoundError(f"Unknown permission id: {perm_id}")
+        sess["permissions"] = remaining
+        now = stamp_now()
+        sess["updated_at"] = now
+        self._broadcast(session_id, "permission_replied", {"request_id": perm_id, "reply": clean_decision, "at": now})
+        return {"ok": True, "session_id": session_id, "server": server_key, "perm_id": perm_id, "decision": clean_decision}
+
+    async def stream_events(
+        self,
+        session_id: str,
+        server_key: str,
+        *,
+        is_disconnected: Any,
+        shutdown_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[str]:
+        sid = validate_session_id(session_id)
+        if shutdown_event is not None and shutdown_event.is_set():
+            return
+        sub = self.subscribe(sid)
+        try:
+            yield _sse_frame("snapshot", self.snapshot(sid, server_key))
+            while not (shutdown_event is not None and shutdown_event.is_set()):
+                if await is_disconnected():
+                    break
+                try:
+                    shut, item = await await_or_shutdown(sub.get(), shutdown_event, timeout=SSE_HEARTBEAT_SECONDS)
+                    if shut or item is None:
+                        break
+                    ev, payload = item
+                    yield _sse_frame(ev, payload)
+                except asyncio.TimeoutError:
+                    if shutdown_event is not None and shutdown_event.is_set():
+                        break
+                    yield _sse_frame("heartbeat", {"at": stamp_now()})
+        except asyncio.CancelledError:
+            return
+        finally:
+            self.unsubscribe(sid, sub)

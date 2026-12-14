@@ -1,0 +1,260 @@
+# amaryl configuration (100% OPTIONAL — zero config works on stock `bd 1.3.4`).
+# Copy to ~/.config/amaryl/config.toml or pass --config /path/to/config.toml
+# (or set AMARYL_CONFIG). Every field also supports AMARYL_* env overrides.
+
+[board]
+title = "Amaryl"
+owner_name = "Human"
+# Optional actor names that represent the human owner in ACTIVITY
+owner_actors = []
+# Actor name passed on explicitly confirmed writes
+actor = "amaryl"
+timezone = "UTC"
+# The board refreshes its asks on its own timer every refresh_seconds,
+# and the other panels every full_refresh_seconds.
+refresh_seconds = 30
+full_refresh_seconds = 300
+triage_cap = 5
+# An answered ask shows "Answered · waiting on <owner>" until the Bead it blocks
+# changes. The row turns red after this many hours; answers older than
+# answered_window_days are not shown.
+answered_stale_hours = 24
+answered_window_days = 7
+# When this file exists, the interactive board passes its contents to every bd write
+# it makes in BDX_BOARD_TOKEN (never to reads, the CLI actions or the delivery command).
+credential_file = "~/.config/amaryl/board-token"
+
+[beads]
+# Path to stock `bd` binary (requires bd >= 1.3.4)
+bd_bin = "bd"
+# Optional .beads directory (defaults to BEADS_DIR env or auto-discovery from cwd)
+beads_dir = ""
+# Optional Dolt server host (defaults to BEADS_DOLT_SERVER_HOST env)
+beads_host = ""
+# Stock default: reads native human gates (`bd gate list`) + native `human` label (`bd human list`).
+# Optional extra label to also include in NEEDS YOU (empty = stock native only).
+needs_label = ""
+# When you answer a needs_label ask, the board removes needs_label and adds this label.
+# Asks with the native `human` label are answered with `bd human respond`, which closes them.
+answered_label = "answered"
+# Optional focus label (e.g. "focus:now"). When empty or matching 0 items,
+# FOCUS automatically falls back to `in_progress` issues sorted by priority.
+focus_label = ""
+# Optional labels excluded from TRIAGE alongside native `deferred` / `closed` statuses
+parked_labels = ["hold", "focus:parked"]
+# `bd set-state` value written by `amaryl --park` (dimension=value; its label belongs in parked_labels)
+park_state = "focus=parked"
+# Optional metadata keys for structured decision prompts (falls back cleanly to title/reason)
+ask_meta_key = ""
+rec_meta_key = ""
+options_meta_key = ""
+# An ask is a native human gate whose metadata carries the ask, a recommendation,
+# 2-4 options (separated by |), evidence links (space or | separated) and, for a
+# Red Zone decision, the reason. Empty keys fall back to evidence / red_zone / draft.
+evidence_meta_key = ""
+red_zone_meta_key = ""
+# `amaryl --draft <id> --body <text>` stores a draft answer here for the board to confirm.
+draft_meta_key = ""
+draft_actor = "amaryl-draft"
+# Optional metadata filter for an owner-requested lane (disabled when empty)
+requested_by_key = ""
+requested_by_value = ""
+
+[rex]
+# Answer lock, the selected Bead (for `amaryl --sidebar`) and delivery logs.
+state_dir = "~/.local/state/amaryl"
+
+[delivery]
+# After a new answer the board runs `<command> <bead-id>` detached and shows its
+# last output line on the row. The Bead is the one the answer is for: for a gate,
+# the Bead it blocks; otherwise the ask itself. Empty = no delivery.
+command = "answer-deliver"
+
+[plugins]
+# All plugins below are OPTIONAL. Leave unset to use stock `bd` fallbacks.
+# Optional JSON roster file mapping teams/leads (when unset, LEADS groups in_progress by assignee)
+roster_path = ""
+# Optional command (argv list) returning JSON lead heartbeats
+lead_status_cmd = []
+# Optional command (argv list) returning spec proof JSON
+spec_proof_cmd = []
+# Optional path to `d2` binary for on-demand Quick Look dependency graphs
+d2_bin = ""
+
+[comments]
+# Templates for the comments the board writes. Placeholders: {actor} {id} {title} {lead} {body}.
+# Every template must contain {body}; use {{ and }} for literal braces. Unknown placeholders
+# are rejected when the config loads. The defaults below are what the board writes today.
+# Answers to `human`-labelled asks go through `bd human respond` and do not use a template.
+# answer_template = "HUMAN_ANSWER actor={actor}\nIssue: {id}\n{body}"
+# nudge_template = "NUDGE to={lead} actor={actor}\nIssue: {id}\n{body}"
+
+[web]
+# 0600 Unix domain socket exposed via `tailscale serve --bg --https=<port> unix:<path>`.
+# Never bind the live board to localhost TCP. Empty = <credential_file dir>/web.sock.
+socket_path = ""
+# Required in non-demo mode (fail-closed): Tailscale node keys of the founder's own devices.
+allowed_node_keys = []
+# 0600 JSON file storing enrolled WebAuthn passkey public keys (empty = <credential_file dir>/webauthn.json).
+webauthn_file = ""
+# WebAuthn Relying Party ID (your Tailscale MagicDNS hostname) and HTTPS origin.
+rp_id = ""
+origin = ""
+# Optional deployment-only link template for items (e.g. external tracker URL); empty by default.
+optional_link_template = ""
+# Optional default lead target slug to focus when Sessions opens with no saved pane state.
+default_lead = ""
+# Optional command template shown when a lead has no pinned conversation ({lead} is substituted).
+pin_lead_command = ""
+# Optional path to remote worker-pool hosts.json registry (defaults to ~/.local/state/worker-pool/hosts.json; no-ops when absent).
+# worker_pool_state = "~/.local/state/worker-pool/hosts.json"
+
+# Optional per-lead visual metadata, ordering, and dynamic role-lens aliases.
+# Roster JSON rows may also carry order, glyph, tone, agy_alias, aliases, role, repo, and default.
+# [web.leads.atlas-core]
+# order = 1
+# glyph = "A"
+# tone = "indigo"
+# agy_alias = "atlas-core:agy"
+# aliases = ["atlas"]
+# default = true
+
+[sidebar]
+# Optional ordered list of primary lead names or base names kept at the top level of the Leads rail.
+# When empty (default), all discovered leads appear at the top level; others tuck under "More".
+primary_leads = []
+# Optional lead names or base names (e.g. ["cos"]) that open their agy session full-width by default.
+agy_only_leads = []
+# Collapse non-primary leads, shadow/CF harness targets, and secondary agy threads under a "More" fold.
+collapse_secondary_sections = true
+
+[agy]
+# Enable native Antigravity CLI ACP sessions.
+enabled = true
+# auto = attach to standalone amaryl-acp.service when its socket is healthy, else run embedded;
+# daemon = always connect to standalone amaryl-acp.service (recommended for systemd);
+# embedded = always run ACP in-process inside amaryl-web.
+mode = "auto"
+bin = "agy"
+default_model = "gemini-4-neon"
+default_thought_level = "high"
+# Optional Antigravity CLI hardening flags passed to `agy acp`:
+# settings_file = "~/.config/amaryl/agy-settings.json"
+sandbox = false
+# Default true preserves existing autonomous ACP behavior; set false to require explicit permission rules.
+dangerously_skip_permissions = true
+# Optional 0600 SQLite path for durable nudge idempotency, per-bead cooldowns, and FIFO queue
+# (empty = alongside agy-sessions.json as acp-queue.sqlite).
+queue_db = ""
+# Optional 0600 Unix socket shared by amaryl-acp.service, amaryl-web, and local review-ping callers.
+control_socket = ""
+# Optional multi-account switcher for 1-click switching across isolated ~/.gemini/<app_data_dir> profiles.
+# Sign in extra accounts interactively once via: `amaryl acp account login secondary`
+# Never copies or parses OAuth token files; switches unmodified `agy acp --app-data-dir` cleanly.
+# default_account = "primary"
+#
+# [agy.accounts.primary]
+# label = "Primary"
+# app_data_dir = "antigravity-cli"
+#
+# [agy.accounts.secondary]
+# label = "Secondary"
+# app_data_dir = "antigravity-secondary"
+
+[usage]
+# Optional local quota gateway directory containing quotas.json and optional gateway.json.
+gateway_enabled = true
+gateway_dir = ""
+gateway_label = "Gateway"
+primary_providers = []
+agy_enabled = true
+refresh_seconds = 300
+local_refresh_seconds = 20
+remote_refresh_seconds = 300
+stale_hours = 36
+# Optional host & worker-pool overrides (defaults to OS hostname/memory/disk + ~/.local/state/worker-pool/*).
+# host_label = "build-host"
+# disk_path = "/"
+# worker_pool_hosts_file = "~/.local/state/worker-pool/hosts.json"
+# worker_pool_sessions_file = "~/.local/state/worker-pool/sessions.jsonl"
+# colab_cu_floor = 150.0
+# Optional Cloudflare GraphQL usage (or set CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID env vars).
+# cloudflare_enabled = true
+# cloudflare_account_id = ""
+# cloudflare_api_token_file = "~/.config/amaryl/cloudflare-token"
+# cloudflare_workers_monthly_quota = 10000000
+# cloudflare_do_monthly_quota = 1000000
+# Optional Sailbox sandbox status (or set SAILBOX_API_KEY env var).
+# sailbox_enabled = true
+# sailbox_api_base = "https://api.sailbox.dev"
+# sailbox_api_key_file = "~/.config/amaryl/sailbox-key"
+# sailbox_telemetry_file = "~/.local/state/sailbox/telemetry.json"
+
+[cf_harness]
+# Optional experimental Cloudflare Native read-only companion backend (disabled by default).
+# Env overrides: AMARYL_CF_HARNESS_ENABLED, AMARYL_CF_HARNESS_URL, AMARYL_CF_HARNESS_TARGET,
+# AMARYL_CF_HARNESS_LABEL, AMARYL_CF_HARNESS_BEARER_TOKEN_FILE, AMARYL_CF_HARNESS_TARGETS_JSON.
+enabled = false
+
+# [cf_harness.targets.cos-cf]
+# url = "https://cf-cos.example.com"
+# label = "cos · CF"
+# bearer_token_file = "~/.config/amaryl/cf-cos-token"
+# session_id = "cos-default"
+# read_only = true
+
+[automations]
+# Optional read-only inspection sources for Fleet Activity & Automations.
+# runs_file = "~/.local/state/amaryl/automations.jsonl"
+# timers = []
+# command = []
+
+[push]
+# Optional PWA Web Push upstream proxy or local VAPID public key.
+# Leave unset when served via an external edge worker or when push is disabled.
+# Env overrides: AMARYL_PUSH_EDGE_URL, AMARYL_PUSH_BEARER_TOKEN_FILE, AMARYL_PUSH_VAPID_PUBLIC_KEY, AMARYL_PUSH_NEEDS_YOU_ENABLED.
+# edge_url = "https://board-edge.example.com"
+# bearer_token_file = "~/.config/amaryl/push-edge-token"
+# vapid_public_key = ""
+needs_you_push_enabled = true
+
+[alerts]
+# Shared soft-amber blocker/alert dropbox directory (defaults to $XDG_STATE_HOME/dx-alerts or ~/.local/state/dx-alerts).
+# Env overrides: AMARYL_ALERTS_DIR, DX_ALERTS_DIR.
+# dir = "~/.local/state/dx-alerts"
+default_ttl_seconds = 86400
+push_enabled = true
+
+[evals]
+# Optional read-only Model Evals sources (Fleet -> Model Evals tab).
+# Env overrides: AMARYL_MAGPIE_ROUTING_DIR, AMARYL_EVALS_LEDGER, AMARYL_EVALS_CACHE_TTL_SECONDS.
+# magpie_routing_dir = "~/.config/magpie/routing"
+# ledger_path = "~/.local/state/amaryl/evals-ledger.jsonl"
+cache_ttl_seconds = 120
+
+[scopes]
+# Optional Live Product Scopes JSON directory (Home view).
+# Env overrides: AMARYL_SCOPES_DIR, AMARYL_SCOPES_CACHE_TTL_SECONDS.
+# scopes_dir = "~/.local/state/amaryl-scopes"
+cache_ttl_seconds = 30
+
+[workers]
+# Pluggable Lead->Worker adapter contract: "local" (built-in git worktrees + stock bd) or "command".
+adapter = "local"
+
+[workers.local]
+base_dir = "~/.local/state/amaryl/worktrees"
+max_parallel = 2
+# runner_cmd = ["opencode", "run", "{prompt}"]
+
+# [workers.command]
+# External adapter exchanging JSON over stdin/stdout (see docs/SPEC.md):
+# launch_cmd = ["my-worker-adapter", "launch"]
+# status_cmd = ["my-worker-adapter", "status"]
+# stop_cmd = ["my-worker-adapter", "stop"]
+
+# [workers.colab]
+# Opt-in thin stateless BYO-Colab starter adapter (see docs/COLAB_ADAPTER.md; never unauthenticated):
+# endpoint_url = "https://your-colab-tunnel.example.com"
+# token_file = "~/.config/amaryl/colab-token"
+# max_parallel = 2

@@ -1,0 +1,20 @@
+[Unit]
+Description=Amaryl Web PWA Server
+# Soft ordering/wants only (never BindsTo/PartOf): restarting amaryl-web must
+# never restart or kill amaryl-acp.service or its active Antigravity turns.
+After=network-online.target amaryl-acp.service
+Wants=network-online.target amaryl-acp.service
+
+[Service]
+Type=simple
+Environment=AMARYL_AGY_MODE=daemon
+ExecStart=%h/.local/share/amaryl/venv/bin/amaryl web serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+UMask=0077
+# Optional overrides:
+# Environment=AMARYL_CONFIG=%h/.config/amaryl/config.toml
+
+[Install]
+WantedBy=default.target

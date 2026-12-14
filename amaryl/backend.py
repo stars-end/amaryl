@@ -1,0 +1,1661 @@
+"""Stock `bd 1.3.4` data layer, zero-config fallbacks, native triage, and guarded writes."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote
+
+import httpx
+
+from .config import BoardConfig, render_comment
+from .demo_data import demo_now, load_demo_raw
+from .names import actor_label
+from .plugins import load_roster_plugin, run_lead_status_plugin, run_spec_proof_plugin
+
+STALE_CUTOFF_DAYS = 30
+LIVE_CLAIM_WINDOW = timedelta(hours=2)
+ACTIVITY_WINDOW = timedelta(hours=12)
+OSC_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._/-]+")
+SAFE_BEAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_bead_id(issue_id: str) -> str:
+    """Validate one Bead ID, rejecting flag injection, path traversal, and unsafe chars."""
+    clean_id = (issue_id or "").strip()
+    if (
+        not clean_id
+        or clean_id.startswith("-")
+        or ".." in clean_id
+        or not SAFE_BEAD_ID_RE.fullmatch(clean_id)
+    ):
+        raise ValueError(f"Invalid Bead ID: {issue_id!r}")
+    return clean_id
+
+_CACHE_LOCK = threading.Lock()
+_COMMENTS_CACHE: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+_GATE_DEPS_CACHE: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
+_MAX_COMMENTS_CACHE = 512
+_MAX_GATE_DEPS_CACHE = 256
+_GATE_DEPS_TTL_SECONDS = 120.0
+_CLOSED_GATE_DEPS_TTL_SECONDS = 600.0
+_BEADS_API_CLIENTS: dict[str, httpx.Client] = {}
+_BEADS_API_TOKEN_CACHE: dict[str, tuple[int, int, str]] = {}
+_BEADS_API_DOWN_UNTIL: dict[str, float] = {}
+_BEADS_API_DOWN_BACKOFF_SECONDS = 10.0
+
+
+def _cache_scope(cfg: BoardConfig) -> str:
+    return f"{cfg.bd_bin}|{cfg.beads_dir or os.environ.get('BEADS_DIR', '')}|{cfg.beads_host or ''}|{cfg.beads_api_url or ''}|{cfg.cwd or ''}"
+
+
+def clear_read_caches(issue_id: str | None = None) -> None:
+    """Drop cached Beads comments and gate-dep reads (all or for one issue_id)."""
+    with _CACHE_LOCK:
+        if not issue_id:
+            _COMMENTS_CACHE.clear()
+            _GATE_DEPS_CACHE.clear()
+            _BEADS_API_DOWN_UNTIL.clear()
+            return
+        for k in [k for k in _COMMENTS_CACHE if k[1] == issue_id]:
+            _COMMENTS_CACHE.pop(k, None)
+        for k in [k for k in _GATE_DEPS_CACHE if k[1] == issue_id]:
+            _GATE_DEPS_CACHE.pop(k, None)
+
+
+def _read_beads_api_token(cfg: BoardConfig) -> str:
+    token_file = cfg.beads_api_token_file
+    if token_file is not None:
+        key = str(token_file)
+        try:
+            st = token_file.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return ""
+        with _CACHE_LOCK:
+            cached = _BEADS_API_TOKEN_CACHE.get(key)
+            if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+                return cached[2]
+        try:
+            raw = token_file.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        tok = ""
+        first_plain = ""
+        for line in raw.splitlines():
+            clean_line = line.strip()
+            if not clean_line or clean_line.startswith("#"):
+                continue
+            if "=" in clean_line:
+                k, _, v = clean_line.partition("=")
+                k_clean = k.strip()
+                v_clean = v.strip().strip("\"'")
+                if k_clean in {"BEADS_API_READ_TOKEN", "AMARYL_BEADS_API_TOKEN"} and v_clean:
+                    tok = v_clean
+                    break
+            elif not first_plain:
+                first_plain = clean_line
+        if not tok:
+            tok = first_plain
+        with _CACHE_LOCK:
+            _BEADS_API_TOKEN_CACHE[key] = (sig[0], sig[1], tok)
+        return tok
+    return (os.environ.get("AMARYL_BEADS_API_TOKEN") or "").strip()
+
+
+def _beads_api_client(base_url: str) -> httpx.Client:
+    with _CACHE_LOCK:
+        client = _BEADS_API_CLIENTS.get(base_url)
+        if client is None:
+            client = httpx.Client(
+                base_url=base_url,
+                timeout=httpx.Timeout(connect=1.5, read=5.0, write=3.0, pool=3.0),
+            )
+            _BEADS_API_CLIENTS[base_url] = client
+        return client
+
+
+def _try_beads_api_read(cfg: BoardConfig, args: list[str]) -> _BdJsonResult | None:
+    """Serve matching read-only queries via optional loopback beads-api, returning None to fall back to bd."""
+    base_url = (cfg.beads_api_url or "").strip().rstrip("/")
+    if not base_url:
+        return None
+    now_m = time.monotonic()
+    with _CACHE_LOCK:
+        down_until = _BEADS_API_DOWN_UNTIL.get(base_url, 0.0)
+    if now_m < down_until:
+        return None
+    token = _read_beads_api_token(cfg)
+    if not token:
+        return None
+
+    clean_args = [a for a in args if a != "--readonly"]
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    client = _beads_api_client(base_url)
+
+    def _fetch_paginated(params: dict[str, str]) -> list[dict[str, Any]] | None:
+        rows: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(10):
+            q = {**params, "limit": "200"}
+            if cursor:
+                q["cursor"] = cursor
+            resp = client.get("/beads", params=q, headers=headers)
+            if resp.status_code != 200:
+                return None
+            payload = resp.json()
+            if not isinstance(payload, dict):
+                return None
+            batch = payload.get("items")
+            if not isinstance(batch, list):
+                return None
+            rows.extend(r for r in batch if isinstance(r, dict))
+            next_cursor = payload.get("next_cursor")
+            if not next_cursor or not isinstance(next_cursor, str):
+                break
+            cursor = next_cursor
+        return rows
+
+    try:
+        if clean_args == ["gate", "list", "--json"]:
+            rows = _fetch_paginated({"issue_type": "gate", "status": "open,in_progress,blocked"})
+            return _BdJsonResult(rows, True) if rows is not None else None
+        if clean_args == ["gate", "list", "--all", "--json"]:
+            rows = _fetch_paginated({"issue_type": "gate", "status": "open,in_progress,blocked,closed,deferred"})
+            return _BdJsonResult(rows, True) if rows is not None else None
+        if clean_args == ["human", "list", "--json"]:
+            rows = _fetch_paginated({"label": "human", "status": "open,in_progress,blocked"})
+            return _BdJsonResult(rows, True) if rows is not None else None
+        if (
+            clean_args[0] == "show"
+            and clean_args[-1] == "--json"
+            and len(clean_args) in {3, 4}
+            and (len(clean_args) == 3 or clean_args[2] == "--include-dependents")
+        ):
+            iid = clean_args[1]
+            resp = client.get(f"/beads/{quote(iid, safe='')}", params={"comments_limit": "1000"}, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and data.get("id"):
+                    if "--include-dependents" in clean_args and int(data.get("dependent_count") or 0) > 0 and not isinstance(data.get("dependents"), list):
+                        return None
+                    return _BdJsonResult([data], True)
+            return None
+        if len(clean_args) == 3 and clean_args[0] == "comments" and clean_args[2] == "--json":
+            iid = clean_args[1]
+            resp = client.get(f"/beads/{quote(iid, safe='')}", params={"comments_limit": "1000"}, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and isinstance(data.get("comments"), list):
+                    if data.get("comments_omitted") or len(data["comments"]) >= 1000:
+                        return None
+                    return _BdJsonResult(data["comments"], True)
+            return None
+        if clean_args and clean_args[0] == "list" and "--json" in clean_args:
+            unsupported = {"--closed-after", "--updated-after", "--metadata-field", "--all", "--no-assignee"}
+            if any(flag in clean_args for flag in unsupported):
+                return None
+            params: dict[str, str] = {}
+            i = 1
+            while i < len(clean_args):
+                tok = clean_args[i]
+                if tok in {"--flat", "--json"}:
+                    i += 1
+                    continue
+                if tok == "--limit" and i + 1 < len(clean_args):
+                    i += 2
+                    continue
+                if tok == "--status" and i + 1 < len(clean_args):
+                    params["status"] = clean_args[i + 1]
+                    i += 2
+                    continue
+                if tok == "--label" and i + 1 < len(clean_args):
+                    params["label"] = clean_args[i + 1]
+                    i += 2
+                    continue
+                return None
+            if "label" in params and "status" not in params:
+                params["status"] = "open,in_progress,blocked"
+            if params:
+                rows = _fetch_paginated(params)
+                return _BdJsonResult(rows, True) if rows is not None else None
+    except (httpx.HTTPError, OSError, ValueError):
+        with _CACHE_LOCK:
+            _BEADS_API_DOWN_UNTIL[base_url] = time.monotonic() + _BEADS_API_DOWN_BACKOFF_SECONDS
+        return None
+    return None
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def stamp_now() -> str:
+    return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def priority_sort_key(item: dict[str, Any], default: int = 9) -> int:
+    """Return integer priority preserving P0 (0) instead of treating 0 as falsy."""
+    val = item.get("priority")
+    if val is None or val == "":
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def clean(value: Any, limit: int = 160) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def parse_time(value: Any) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def age_text(value: Any, now: datetime | None = None) -> str:
+    dt = parse_time(value) if not isinstance(value, datetime) else value
+    if dt is None:
+        return "—"
+    now = now or utc_now()
+    sec = max(0, int((now - dt).total_seconds()))
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m"
+    if sec < 86400:
+        return f"{sec // 3600}h"
+    return f"{sec // 86400}d"
+
+
+def local_time(cfg: BoardConfig, value: Any = None) -> str:
+    dt = parse_time(value) if value else utc_now()
+    if dt is None:
+        return "—"
+    return dt.astimezone(cfg.tz).strftime("%H:%M %Z")
+
+
+def local_clock(cfg: BoardConfig, value: Any = None) -> str:
+    dt = parse_time(value) if value else utc_now()
+    if dt is None:
+        return "—"
+    return dt.astimezone(cfg.tz).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def human_status(status: Any) -> str:
+    return str(status or "open").replace("_", " ")
+
+
+def safe_osc_segment(value: str) -> str:
+    return OSC_ID_SAFE_RE.sub("-", str(value or "item")).strip("-")[:32] or "item"
+
+
+def _run_bd(cfg: BoardConfig, args: list[str], timeout: int = 30, *, write: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run bd. A write carries the board credential when the board loaded one."""
+    return subprocess.run(
+        [cfg.bd_bin, *args],
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+        env=cfg.bd_env(write=write),
+        cwd=cfg.cwd,
+    )
+
+
+@dataclass(frozen=True)
+class _BdJsonResult:
+    rows: list[dict[str, Any]]
+    ok: bool
+    error: str | None = None
+
+
+def _bd_json_result(cfg: BoardConfig, args: list[str]) -> _BdJsonResult:
+    if cfg.beads_api_url:
+        api_res = _try_beads_api_read(cfg, args)
+        if api_res is not None:
+            return api_res
+    try:
+        proc = _run_bd(cfg, args)
+    except Exception:
+        return _BdJsonResult([], False, "execution failed")
+    if proc.returncode != 0:
+        return _BdJsonResult([], False, clean(proc.stderr or proc.stdout, 200))
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        return _BdJsonResult([], True)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return _BdJsonResult([], False, "invalid JSON")
+    if data is None:
+        return _BdJsonResult([], True)
+    if not isinstance(data, list):
+        return _BdJsonResult([], False, "unexpected JSON shape")
+    return _BdJsonResult(data, True)
+
+
+def _bd_json(cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[dict[str, Any]]:
+    result = _bd_json_result(cfg, args)
+    if strict and not result.ok:
+        raise RuntimeError(f"{cfg.bd_bin} {' '.join(args[:3])} failed: {result.error or 'read failed'}")
+    return result.rows
+
+
+def dedupe_by_id(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for item in items:
+        iid = str(item.get("id") or "")
+        if not iid or iid in seen:
+            continue
+        seen.add(iid)
+        out.append(item)
+    return out
+
+
+def union_by_id(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for group in groups:
+        for item in group:
+            iid = str(item.get("id") or "")
+            if iid and iid not in merged:
+                merged[iid] = item
+    return list(merged.values())
+
+
+def _is_nonhuman_gate(item: dict[str, Any]) -> bool:
+    await_type = str(item.get("await_type") or "").strip().lower()
+    return bool(await_type) and await_type != "human"
+
+
+def _founder_asks(cfg: BoardConfig, gates, human, extra, dependencies):
+    """One ranking for both refreshes. A label cannot turn a native timer into an ask."""
+    gate_ids = {str(g["id"]) for g in gates if g.get("id")}
+    excluded_label_ids = gate_ids.union(str(row["id"]) for rows in dependencies.values()
+                                        for row in rows if row.get("id"))
+    marked = []
+    for gate in _open_human_gates(cfg, gates):
+        result = {**gate, "_is_human_gate": True}
+        if str(gate["id"]) in dependencies:
+            result["_blocked_work"] = [
+                {"id": str(row["id"]), "title": clean(row.get("title"), 120),
+                 "status": row.get("status"), "assignee": row.get("assignee"), "priority": row.get("priority")}
+                for row in dependencies[str(gate["id"])] if row.get("id")
+            ]
+        marked.append(result)
+    labels = [row for row in union_by_id(human, extra)
+              if str(row.get("id")) not in excluded_label_ids
+              and not _is_nonhuman_gate(row) and is_open_ask(row, cfg.park_state)]
+    return sorted(union_by_id(marked, labels), key=lambda row: (
+        ask_urgency_rank(row), not row.get("_is_human_gate"), priority_sort_key(row), str(row["id"])))
+
+
+def parse_owner_options(cfg: BoardConfig, issue: dict[str, Any] | None) -> tuple[str, str, list[tuple[str, bool]]]:
+    if not isinstance(issue, dict):
+        return "", "", []
+    meta = issue.get("metadata") or {}
+    ask = str((meta.get(cfg.ask_meta_key) if cfg.ask_meta_key else None) or meta.get("ask") or issue.get("reason") or "").strip()
+    rec = str((meta.get(cfg.rec_meta_key) if cfg.rec_meta_key else None) or meta.get("rec") or "").strip()
+    raw_opts = str((meta.get(cfg.options_meta_key) if cfg.options_meta_key else None) or meta.get("options") or "").strip()
+    # The recommendation names one option exactly (enforced for new structured asks);
+    # an option is marked only on an exact match, never by a guess.
+    rec_norm = " ".join(rec.split())
+    options: list[tuple[str, bool]] = []
+    seen: set[str] = set()
+    if raw_opts:
+        for part in raw_opts.split("|"):
+            opt = " ".join(part.split()).strip()
+            if not opt or opt.lower() in seen:
+                continue
+            seen.add(opt.lower())
+            options.append((opt, bool(rec_norm) and opt == rec_norm))
+    return ask, rec, options[:6]
+
+
+def classify_blocked_kind(issue: dict[str, Any], ask: str) -> str:
+    text = f"{ask} {issue.get('title') or ''}".lower()
+    if any(tok in text for tok in ("sign in", "signin", "log in", "login", "authenticate", "oauth", "credential")):
+        return "auth"
+    if any(tok in text for tok in ("approve", "approval", "publish", "prod ", "deploy", "merge ", "permission", "authorize")):
+        return "permission"
+    return "question"
+
+
+def is_live_claim(item: dict[str, Any], now: datetime) -> bool:
+    lease_dt = parse_time(item.get("lease_expires_at"))
+    if lease_dt is not None and lease_dt > now:
+        return True
+    hb_dt = parse_time(item.get("heartbeat_at"))
+    upd_dt = parse_time(item.get("updated_at"))
+    recent_dt = max([t for t in (hb_dt, upd_dt) if t is not None], default=None)
+    return recent_dt is not None and (now - recent_dt) <= LIVE_CLAIM_WINDOW
+
+
+def has_expired_lease(item: dict[str, Any], now: datetime) -> bool:
+    lease_dt = parse_time(item.get("lease_expires_at"))
+    return lease_dt is not None and lease_dt <= now
+
+
+def issue_matches_lead(item: dict[str, Any], roster_row: dict[str, Any]) -> bool:
+    lead_name = str(roster_row.get("lead") or "").lower()
+    meta = item.get("metadata") or {}
+    if lead_name and str(meta.get("lead") or "").lower() == lead_name:
+        return True
+    item_labels = {str(x).lower() for x in (item.get("labels") or [])}
+    roster_labels = {str(x).lower() for x in (roster_row.get("labels") or [])}
+    if item_labels & roster_labels:
+        return True
+    assignee = str(item.get("assignee") or "").lower()
+    for sess in roster_row.get("sessions") or []:
+        if str(sess).lower() in assignee:
+            return True
+    return False
+
+
+def _author_display(cfg: BoardConfig, raw_author: str, roster: list[dict[str, Any]]) -> tuple[str, str]:
+    low = (raw_author or "").strip().lower()
+    if low in {a.lower() for a in cfg.owner_actors} or low == cfg.owner_name.lower():
+        return cfg.owner_name, cfg.owner_name
+    for row in roster:
+        for sess in row.get("sessions") or []:
+            if str(sess).lower() in low:
+                name = str(row.get("lead") or row.get("slug") or raw_author)
+                return name, name
+    return actor_label(raw_author), ""
+
+
+ACTIVITY_SKIP_TYPES = {"event", "message", "wisp", "slot", "queue", "agent", "role", "molecule"}
+
+
+def _issue_event(cfg: BoardConfig, item: dict[str, Any], now: datetime, roster: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """One Activity row for an issue changed in the window: what happened last, and who."""
+    iid = str(item.get("id") or "")
+    if not iid or item.get("ephemeral") or str(item.get("issue_type") or "").lower() in ACTIVITY_SKIP_TYPES:
+        return None
+    title = clean(item.get("title"), 180)
+    if title.lower().startswith("[test]"):
+        return None
+    status = str(item.get("status") or "")
+    closed, created, updated = (parse_time(item.get(k)) for k in ("closed_at", "created_at", "updated_at"))
+    is_gate = str(item.get("issue_type") or "").lower() == "gate"
+    if status == "closed" and closed is not None:
+        kind, dt = ("Decided" if is_gate else "Closed"), closed
+    elif status == "in_progress":
+        kind, dt = "Working", updated
+    elif created is not None and (now - created) <= ACTIVITY_WINDOW:
+        kind, dt = ("Asked" if is_gate else "New"), created
+    elif status == "deferred":
+        kind, dt = "Deferred", updated
+    else:
+        kind, dt = "Updated", updated
+    if dt is None or (now - dt) > ACTIVITY_WINDOW:
+        return None
+    who = str(item.get("assignee") or "") if kind != "New" else ""
+    who = who or str(item.get("created_by") or item.get("owner") or "")
+    auth_disp, auth_lead = _author_display(cfg, who, roster) if who else ("", "")
+    meta = item.get("metadata") or {}
+    return {
+        "id": f"{iid}:{kind}",
+        "issue_id": iid,
+        "issue": item,
+        "created_at": dt.isoformat(),
+        "dt": dt,
+        "author_display": auth_disp,
+        "author_lead": auth_lead,
+        "issue_lead": str(meta.get("lead") or meta.get("repo") or ""),
+        "kind": kind,
+        "detail": title,
+    }
+
+
+def _build_assignee_fallback_leads(wip: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    """Stock fallback when no roster_path is configured: group in_progress by assignee."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in wip:
+        asn = str(item.get("assignee") or "").strip() or "unassigned"
+        grouped.setdefault(asn, []).append(item)
+    leads: list[dict[str, Any]] = []
+    for asn, items in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        items.sort(key=lambda i: (priority_sort_key(i), str(i.get("id"))))
+        live_cnt = sum(1 for i in items if is_live_claim(i, now))
+        stale_cnt = len(items) - live_cnt
+        top = items[0]
+        leads.append({
+            "roster": {"slug": safe_osc_segment(asn), "lead": clean(asn, 18), "role": "assignee", "paused": False},
+            "state": "working" if live_cnt > 0 else "idle",
+            "receipt_age": age_text(top.get("heartbeat_at") or top.get("updated_at"), now),
+            "current": top,
+            "work": items,
+            "active_workers": live_cnt,
+            "stale_workers": stale_cnt,
+            "active_workers_estimate": False,
+        })
+    return leads
+
+WORK_STUCK_AFTER = timedelta(hours=24)
+NO_LANE = "(no repo)"
+TRIAGE_KINDS = ("blocked", "stalled", "unassigned")
+_TRIAGE_LABEL_NOISE = {"human", "focus", "needs", "needs-you", "blocked", "stalled", "unassigned", "triage", "wip"}
+_EXCLUDED_ISSUE_TYPES = frozenset({"event", "message", "wisp", "slot", "queue", "agent", "role", "molecule", "gate"})
+
+
+def _is_noise_issue(item: dict[str, Any]) -> bool:
+    """True for ephemeral/synthetic/system issue rows that do not belong in Work or Triage."""
+    if item.get("ephemeral"):
+        return True
+    if str(item.get("issue_type") or "").lower() in _EXCLUDED_ISSUE_TYPES:
+        return True
+    return clean(item.get("title"), 40).lower().startswith("[test]")
+
+
+def _repo_from_metadata_or_labels(item: dict[str, Any], *, limit: int = 0) -> str:
+    """Resolve explicit repo name from metadata `repo`, else a `repo:` label."""
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    explicit = clean(meta.get("repo"), limit) if limit else str(meta.get("repo") or "").strip()
+    if explicit:
+        return explicit
+    for raw_lbl in item.get("labels") or ():
+        lbl = clean(raw_lbl, limit) if limit else str(raw_lbl or "").strip()
+        if lbl.lower().startswith("repo:"):
+            name = clean(lbl.split(":", 1)[1], limit) if limit else lbl.split(":", 1)[1].strip()
+            if name:
+                return name
+    return ""
+
+
+def work_lane(item: dict[str, Any]) -> str:
+    """The owner lane: metadata `repo`, `repo:` label, else metadata `lead`."""
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    return _repo_from_metadata_or_labels(item) or str(meta.get("lead") or "").strip() or NO_LANE
+
+
+def triage_repo_label(item: dict[str, Any]) -> str:
+    """Group name for a triage row: metadata repo, `repo:` label, lead, plain label, or lane."""
+    explicit = _repo_from_metadata_or_labels(item, limit=40)
+    if explicit:
+        return explicit
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    lead = clean(meta.get("lead"), 40)
+    if lead:
+        return lead
+    for label in [clean(raw, 40) for raw in (item.get("labels") or ())]:
+        low = label.lower()
+        if label and low not in _TRIAGE_LABEL_NOISE and ":" not in low:
+            return label
+    return work_lane(item)
+
+
+def build_work_view(
+    *,
+    now: datetime,
+    wip: list[dict[str, Any]],
+    blocked_ids: set[str],
+    gated_ids: set[str],
+    closed: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Per-lane work rollup from native Beads fields only (contract invariants 2 and 9).
+
+    Every in-progress item is either in flight or stuck: stuck when a gate or a
+    dependency blocks it, when its claim lease has expired, or when nothing on it
+    changed for WORK_STUCK_AFTER without a live claim lease. Shipped is the closed
+    list passed in.
+    """
+    lanes: dict[str, dict[str, Any]] = {}
+
+    def lane_row(name: str) -> dict[str, Any]:
+        return lanes.setdefault(name, {"lane": name, "in_flight": [], "stuck": [], "shipped": []})
+
+    for item in dedupe_by_id(wip):
+        iid = str(item.get("id") or "")
+        hb = parse_time(item.get("heartbeat_at"))
+        upd = parse_time(item.get("updated_at") or item.get("created_at"))
+        last = max([t for t in (hb, upd) if t is not None], default=None)
+        lease = parse_time(item.get("lease_expires_at"))
+        if iid in gated_ids:
+            why = "waiting on you"
+        elif iid in blocked_ids:
+            why = "blocked"
+        elif lease is not None and lease > now:
+            why = ""
+        elif lease is not None and lease <= now:
+            if last is None or now - last >= WORK_STUCK_AFTER:
+                why = f"idle {age_text(last, now)}" if last is not None else "idle"
+            else:
+                why = f"lease expired {age_text(lease, now)}"
+        elif last is None or now - last >= WORK_STUCK_AFTER:
+            why = f"idle {age_text(last, now)}" if last is not None else "idle"
+        else:
+            why = ""
+        entry = {"issue": item, "why": why, "at": last.isoformat() if last else None}
+        lane_row(work_lane(item))["stuck" if why else "in_flight"].append(entry)
+
+    for item in dedupe_by_id(closed):
+        at = parse_time(item.get("closed_at"))
+        lane_row(work_lane(item))["shipped"].append(
+            {"issue": item, "why": "", "at": at.isoformat() if at else None})
+
+    def newest_first(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(entries, key=lambda e: (e["at"] or "", str(e["issue"].get("id") or "")), reverse=True)
+
+    out = []
+    for row in lanes.values():
+        for key in ("in_flight", "stuck", "shipped"):
+            row[key] = newest_first(row[key])
+        out.append(row)
+    out.sort(key=lambda r: (r["lane"] == NO_LANE, -(len(r["in_flight"]) + len(r["stuck"])), -len(r["shipped"]), r["lane"]))
+    return out
+
+
+def _assemble_state(
+    cfg: BoardConfig,
+    *,
+    now: datetime,
+    human_gates: list[dict[str, Any]],
+    human_labeled: list[dict[str, Any]],
+    extra_needs: list[dict[str, Any]],
+    focus_labeled: list[dict[str, Any]],
+    wip: list[dict[str, Any]],
+    unassigned: list[dict[str, Any]],
+    all_open: list[dict[str, Any]],
+    stale_1d: list[dict[str, Any]],
+    blocked: list[dict[str, Any]],
+    closed: list[dict[str, Any]],
+    roster: list[dict[str, Any]],
+    roster_source: dict[str, Any],
+    roster_error: str | None,
+    lead_status: dict[str, Any],
+    lead_status_error: str | None,
+    specs: list[dict[str, Any]],
+    comments_by_id: dict[str, list[dict[str, Any]]],
+    recent: list[dict[str, Any]] | None = None,
+    gated_ids: set[str] | None = None,
+    gate_links: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    # NEEDS YOU: native human gates + native `human` label (+ optional needs_label if configured)
+    needs = _founder_asks(cfg, human_gates, human_labeled, extra_needs,
+                         gate_links if gate_links is not None else gate_blocked_map(cfg, human_gates))
+
+    wip = [item for item in dedupe_by_id(wip) if not _is_noise_issue(item)]
+    all_open = dedupe_by_id(all_open)
+
+    # FOCUS: optional label; stock fallback = in_progress sorted by priority!
+    if cfg.focus_label and focus_labeled:
+        focus_title = cfg.focus_label.upper()
+        focus_now = sorted(dedupe_by_id(focus_labeled), key=lambda i: (priority_sort_key(i), str(i.get("id"))))
+        focus_mode = "label"
+    else:
+        focus_title = "IN PROGRESS"
+        focus_now = sorted(wip, key=lambda i: (priority_sort_key(i), str(i.get("id"))))
+        focus_mode = "in_progress_fallback"
+
+    closed_clean = [
+        item for item in dedupe_by_id(closed)
+        if parse_time(item.get("closed_at")) is not None
+        and not _is_noise_issue(item)
+    ]
+    closed_clean.sort(key=lambda i: parse_time(i.get("closed_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+
+    all_active = union_by_id(all_open, wip)
+    wip_by_id = {str(i.get("id")): i for i in wip if i.get("id")}
+    open_by_parent: dict[str, list[dict[str, Any]]] = {}
+    for item in all_active:
+        iid = str(item.get("id") or "")
+        if "." in iid:
+            open_by_parent.setdefault(iid.rsplit(".", 1)[0], []).append(item)
+
+    def own_ts(item: dict[str, Any]) -> datetime | None:
+        hb = parse_time(item.get("heartbeat_at"))
+        upd = parse_time(item.get("updated_at") or item.get("created_at"))
+        return max([t for t in (hb, upd) if t is not None], default=upd)
+
+    def effective_ts(item: dict[str, Any]) -> datetime | None:
+        iid = str(item.get("id") or "")
+        full = wip_by_id.get(iid, item)
+        cands = [t for t in [own_ts(full), *(own_ts(c) for c in open_by_parent.get(iid) or [])] if t is not None]
+        return max(cands) if cands else None
+
+    paused_slugs = {str(r.get("slug") or "") for r in roster if r.get("paused")}
+    parked_set = {lbl.lower() for lbl in cfg.parked_labels}
+
+    def is_excluded(item: dict[str, Any]) -> bool:
+        if str(item.get("status") or "").lower() in {"closed", "deferred"}:
+            return True
+        if _is_noise_issue(item):
+            return True
+        labels = {str(x).lower() for x in (item.get("labels") or [])}
+        if labels & parked_set:
+            return True
+        meta = item.get("metadata") or {}
+        if str(meta.get("focus") or "").lower() == "parked":
+            return True
+        kids = open_by_parent.get(str(item.get("id") or "")) or []
+        if kids and all(bool(str(k.get("assignee") or "").strip()) for k in kids):
+            return True
+        for r in roster:
+            if str(r.get("slug") or "") in paused_slugs and issue_matches_lead(item, r):
+                return True
+        return False
+
+    def owner_nudge(item: dict[str, Any]) -> str:
+        for r in roster:
+            if issue_matches_lead(item, r):
+                return clean(r.get("lead") or r.get("slug"), 14)
+        assignee = str(item.get("assignee") or "").strip()
+        return clean(actor_label(assignee), 24) if assignee else "unassigned"
+
+    focus_ids = {str(i.get("id")) for i in focus_now}
+    focus_activity_ts: dict[str, str] = {}
+    for item in focus_now:
+        iid = str(item.get("id") or "")
+        ets = effective_ts(item)
+        if iid and ets is not None:
+            focus_activity_ts[iid] = ets.isoformat()
+
+    # TRIAGE: stock `bd list --no-assignee --sort priority` + `bd stale` + expired leases + blocked
+    stale_ids = {str(i.get("id")) for i in dedupe_by_id(stale_1d)}
+    triage_entries: dict[str, tuple[dict[str, Any], int, str, datetime | None]] = {}
+
+    for item in dedupe_by_id(blocked):
+        iid = str(item.get("id") or "")
+        if not iid or is_excluded(item):
+            continue
+        triage_entries[iid] = (item, 0, f"blocked · {owner_nudge(item)}", effective_ts(item))
+
+    for item in wip:
+        iid = str(item.get("id") or "")
+        if not iid or iid in triage_entries or is_excluded(item) or is_live_claim(item, now):
+            continue
+        last_ts = effective_ts(item)
+        if last_ts is not None and (now - last_ts) < timedelta(hours=24):
+            continue
+        if iid not in stale_ids and not has_expired_lease(item, now):
+            continue
+        triage_entries[iid] = (item, 1, f"stalled {age_text(last_ts, now)} · {owner_nudge(item)}", last_ts)
+
+    for item in dedupe_by_id(unassigned):
+        iid = str(item.get("id") or "")
+        if not iid or iid in triage_entries or is_excluded(item):
+            continue
+        ct = parse_time(item.get("created_at") or item.get("updated_at"))
+        triage_entries[iid] = (item, 2, f"unassigned {age_text(ct, now)}", ct)
+
+    recent_entries: list[tuple[dict[str, Any], int, str, datetime | None]] = []
+    old_entries: list[tuple[dict[str, Any], int, str, datetime | None]] = []
+    for entry in triage_entries.values():
+        ts = entry[3]
+        if entry[1] in (1, 2) and ts is not None and (now - ts) > timedelta(days=STALE_CUTOFF_DAYS):
+            old_entries.append(entry)
+        else:
+            recent_entries.append(entry)
+
+    def _rank(entry: tuple[dict[str, Any], int, str, datetime | None]) -> tuple[Any, ...]:
+        pri = int(entry[0].get("priority") if entry[0].get("priority") is not None else 9)
+        neg_epoch = -(entry[3].timestamp()) if entry[3] is not None else 0.0
+        return (pri, entry[1], neg_epoch, str(entry[0].get("id") or ""))
+
+    recent_entries.sort(key=_rank)
+    old_entries.sort(key=_rank)
+
+    def _triage_item(entry: tuple[dict[str, Any], int, str, datetime | None]) -> dict[str, Any]:
+        item, tier = entry[0], entry[1]
+        return {
+            **item,
+            "triage_kind": TRIAGE_KINDS[tier],
+            "repo": triage_repo_label(item),
+        }
+
+    triage_recent = [_triage_item(e) for e in recent_entries]
+    triage_old = [_triage_item(e) for e in old_entries]
+    all_triage_entries = recent_entries + old_entries
+    triage_reasons = {str(e[0].get("id")): e[2] for e in all_triage_entries}
+    triage_timestamps = {str(e[0].get("id")): (e[3].isoformat() if e[3] else None) for e in all_triage_entries}
+
+    # Activity feed grouped 1 per issue/hour
+    raw_activity: list[dict[str, Any]] = []
+    issue_by_id = {str(i.get("id")): i for i in union_by_id(needs, focus_now, wip, triage_recent, closed_clean, all_open)}
+    for iid, comments in comments_by_id.items():
+        issue = issue_by_id.get(iid) or {"id": iid}
+        for idx, c in enumerate(comments):
+            cdt = parse_time(c.get("created_at"))
+            if cdt is None or (now - cdt) > ACTIVITY_WINDOW:
+                continue
+            auth_disp, auth_lead = _author_display(cfg, str(c.get("author") or ""), roster)
+            body = clean(c.get("text"), 180)
+            kind = "Result" if body.upper().startswith(("OUTCOME:", "DECISION:")) else "Comment"
+            raw_activity.append({
+                "id": str(c.get("id") or f"{iid}-{idx}"),
+                "issue_id": iid,
+                "issue": issue,
+                "created_at": c.get("created_at"),
+                "dt": cdt,
+                "author_display": auth_disp,
+                "author_lead": auth_lead,
+                "issue_lead": str((issue.get("metadata") or {}).get("lead") or ""),
+                "kind": kind,
+                "detail": body,
+            })
+    # Every issue any agent touched in the window, not only the ones whose comments were read.
+    for item in dedupe_by_id(recent or []):
+        ev = _issue_event(cfg, item, now, roster)
+        if ev is not None:
+            raw_activity.append(ev)
+    raw_activity.sort(key=lambda e: e["dt"], reverse=True)
+    seen_buckets: set[tuple[str, str]] = set()
+    activity: list[dict[str, Any]] = []
+    for ev in raw_activity:
+        bucket = (ev["issue_id"], ev["dt"].strftime("%Y-%m-%dT%H"))
+        if bucket in seen_buckets:
+            continue
+        seen_buckets.add(bucket)
+        ev_out = dict(ev)
+        ev_out.pop("dt", None)
+        activity.append(ev_out)
+
+    # LEADS: roster plugin if configured; otherwise stock fallback grouping in_progress by assignee!
+    if roster:
+        ls_by_slug = {str(x.get("slug") or ""): x for x in (lead_status.get("leads") or []) if isinstance(x, dict)}
+        leads: list[dict[str, Any]] = []
+        for r in roster:
+            slug = str(r.get("slug") or "")
+            is_paused = bool(r.get("paused"))
+            work = [i for i in wip if issue_matches_lead(i, r)]
+            work.sort(key=lambda i: (priority_sort_key(i), str(i.get("id"))))
+            st_row = ls_by_slug.get(slug)
+            if is_paused:
+                lstate, rage = "paused", str(r.get("paused_reason") or "paused")
+            elif r.get("role") == "coordinator":
+                recent_c = [e for e in activity if e.get("author_lead") == r.get("lead")]
+                lstate = "reviewing" if recent_c else "idle"
+                rage = age_text(recent_c[0]["created_at"], now) if recent_c else "—"
+            elif st_row:
+                lstate = "stale" if st_row.get("stale") else str(st_row.get("state") or "idle")
+                rage = f"{int(st_row.get('age_seconds', 0)) // 60}m" if st_row.get("age_seconds") is not None else "—"
+            else:
+                lstate = "working" if work else "idle"
+                rage = age_text(effective_ts(work[0]), now) if work else "—"
+
+            own_sessions = {str(s).lower() for s in (r.get("sessions") or [])}
+            live_actors: set[str] = set()
+            stale_actors: set[str] = set()
+            for w in work:
+                asn = str(w.get("assignee") or "").strip()
+                if not asn or any(s in asn.lower() for s in own_sessions):
+                    continue
+                if is_live_claim(w, now):
+                    live_actors.add(asn)
+                else:
+                    stale_actors.add(asn)
+            stale_actors -= live_actors
+            leads.append({
+                "roster": r,
+                "state": lstate,
+                "receipt_age": rage,
+                "current": work[0] if work else None,
+                "work": work,
+                "active_workers": None if (is_paused or r.get("role") == "coordinator") else len(live_actors),
+                "stale_workers": 0 if (is_paused or r.get("role") == "coordinator") else len(stale_actors),
+                "active_workers_estimate": True,
+            })
+        leads_mode = "roster"
+    else:
+        leads = _build_assignee_fallback_leads(wip, now)
+        leads_mode = "assignee_fallback"
+
+    ask_details: dict[str, tuple[str, str]] = {}
+    for item in needs:
+        iid = str(item.get("id") or "")
+        ask, rec, _ = parse_owner_options(cfg, item)
+        ask_details[iid] = (ask or clean(item.get("title"), 120), rec)
+
+    work_view = build_work_view(
+        now=now,
+        wip=wip,
+        blocked_ids={str(i.get("id")) for i in dedupe_by_id(blocked) if i.get("id")},
+        gated_ids=set(gated_ids or ()),
+        closed=closed_clean,
+    )
+
+    pr_checker = None if cfg.demo else _is_github_pr_merged
+    peer_reviews_by_id: dict[str, list[dict[str, Any]]] = {}
+    for cid, c_rows in (comments_by_id or {}).items():
+        parsed = extract_peer_reviews(c_rows, is_pr_merged=pr_checker)
+        if parsed:
+            peer_reviews_by_id[str(cid)] = parsed
+
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "work_view": work_view,
+        "queried_at": now_iso,
+        "fast_queried_at": now_iso,
+        "focus_title": focus_title,
+        "focus_mode": focus_mode,
+        "leads_mode": leads_mode,
+        "needs": needs,
+        "focus_now": focus_now,
+        "focus_activity_ts": focus_activity_ts,
+        "wip": wip,
+        "triage": triage_recent,
+        "triage_old": triage_old,
+        "triage_reasons": triage_reasons,
+        "triage_timestamps": triage_timestamps,
+        "closed": closed_clean,
+        "leads": leads,
+        "activity": activity,
+        "specs": specs,
+        "ask_details": ask_details,
+        "peer_reviews_by_id": peer_reviews_by_id,
+        "all_issues": union_by_id(needs, focus_now, wip, triage_recent, triage_old, closed_clean, all_open),
+        "roster_source": roster_source,
+        "roster_error": roster_error,
+        "lead_status_error": lead_status_error,
+        "demo": cfg.demo,
+        "queue_source_state": "complete" if cfg.demo else "unavailable",
+    }
+
+
+def load_state(cfg: BoardConfig) -> dict[str, Any]:
+    if cfg.demo:
+        now = demo_now()
+        raw = load_demo_raw(now)
+        issues = raw["issues"]
+        human_labeled = [i for i in issues if "human" in (i.get("labels") or []) and i.get("status") != "closed"]
+        focus_labeled = [i for i in issues if "focus:now" in (i.get("labels") or []) and i.get("status") != "closed"]
+        wip = [i for i in issues if i.get("status") == "in_progress"]
+        all_open = [i for i in issues if i.get("status") == "open"]
+        unassigned = [i for i in all_open if not i.get("assignee")]
+        stale_1d = [i for i in wip if (now - (parse_time(i.get("updated_at")) or now)) >= timedelta(days=1)]
+        closed = [i for i in issues if i.get("status") == "closed"]
+        return _assemble_state(
+            cfg,
+            now=now,
+            human_gates=raw["gates"],
+            human_labeled=human_labeled,
+            extra_needs=[],
+            focus_labeled=focus_labeled,
+            wip=wip,
+            unassigned=unassigned,
+            all_open=all_open,
+            stale_1d=stale_1d,
+            blocked=[],
+            closed=closed,
+            roster=raw["roster"],
+            roster_source={"configured": True, "demo": True, "rows": len(raw["roster"])},
+            roster_error=None,
+            lead_status=raw["lead_status"],
+            lead_status_error=None,
+            specs=raw["specs"],
+            comments_by_id=raw["comments_by_id"],
+            recent=[i for i in issues if (now - (parse_time(i.get("updated_at")) or now - ACTIVITY_WINDOW * 2)) <= ACTIVITY_WINDOW],
+        )
+
+    now = utc_now()
+    cutoff_utc = (datetime.now(cfg.tz) - timedelta(hours=24)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    activity_cutoff = (utc_now() - ACTIVITY_WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
+    jobs: dict[str, Callable[[], Any]] = {
+        "human_gates": lambda: _bd_json_result(cfg, ["--readonly", "gate", "list", "--json"]),
+        "human_labeled": lambda: _bd_json_result(cfg, ["--readonly", "human", "list", "--json"]),
+        "extra_needs": (
+            (lambda: _bd_json_result(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", cfg.needs_label]))
+            if cfg.needs_label else (lambda: [])
+        ),
+        "wip": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "in_progress"]),
+        "all_open": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "open"]),
+        "blocked": lambda: _bd_json(cfg, ["--readonly", "blocked", "--json"], strict=False),
+        "closed": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "closed", "--closed-after", cutoff_utc], strict=False),
+        "recent": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--all", "--sort", "updated", "--limit", "80",
+                                         "--updated-after", activity_cutoff], strict=False),
+        "specs": lambda: run_spec_proof_plugin(cfg),
+    }
+    vals: dict[str, Any] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(fn): name for name, fn in jobs.items()}
+        for fut in as_completed(futs):
+            vals[futs[fut]] = fut.result()
+
+    # Derive strict subsets in Python instead of spawning redundant bd subprocesses.
+    active_pool = union_by_id(vals["all_open"], vals["wip"], vals["blocked"])
+    vals["unassigned"] = sorted(
+        [i for i in vals["all_open"] if not str(i.get("assignee") or "").strip()],
+        key=lambda i: (priority_sort_key(i), str(i.get("id") or "")),
+    )
+    vals["stale_1d"] = [
+        i for i in vals["wip"]
+        if (dt := parse_time(i.get("updated_at"))) is not None and (now - dt) >= timedelta(days=1)
+    ]
+    if cfg.focus_label:
+        want_focus = cfg.focus_label.lower()
+        vals["focus_labeled"] = [
+            i for i in active_pool
+            if want_focus in {str(lbl).lower() for lbl in (i.get("labels") or [])}
+        ]
+    else:
+        vals["focus_labeled"] = []
+
+    source_ok = []
+    for key in ("human_gates", "human_labeled", "extra_needs"):
+        if isinstance(vals[key], _BdJsonResult):
+            source_ok.append(vals[key].ok)
+            vals[key] = vals[key].rows
+    gate_links, links_ok = _gate_blocked_map_with_state(cfg, vals["human_gates"])
+    if any(not str(row.get("await_type") or "").strip() for row in vals["human_gates"]):
+        source_ok.append(False)
+    if _open_human_gates(cfg, vals["human_gates"]):
+        source_ok.append(links_ok)
+    behind_gate = {str(row["id"]) for rows in gate_links.values() for row in rows if row.get("id")}
+
+    roster, roster_source, roster_error = load_roster_plugin(cfg)
+    lead_status, lead_status_error = run_lead_status_plugin(cfg)
+
+    recent_wip = sorted(
+        (i for i in vals["wip"] if not _is_noise_issue(i)),
+        key=lambda i: (
+            (parse_time(i.get("heartbeat_at") or i.get("updated_at") or i.get("created_at"))
+             or datetime.min.replace(tzinfo=timezone.utc)).timestamp(),
+            str(i.get("id") or ""),
+        ),
+        reverse=True,
+    )
+    candidates = union_by_id(vals["human_gates"], vals["human_labeled"], vals["extra_needs"], vals["focus_labeled"], recent_wip[:12])[:18]
+    comments_by_id: dict[str, list[dict[str, Any]]] = {}
+    scope = _cache_scope(cfg)
+    to_fetch: list[tuple[str, str]] = []
+    with _CACHE_LOCK:
+        for it in candidates:
+            iid = str(it.get("id") or "")
+            if not iid:
+                continue
+            stamp = str(it.get("updated_at") or "").strip()
+            cached = _COMMENTS_CACHE.get((scope, iid, stamp)) if stamp else None
+            if cached is not None:
+                comments_by_id[iid] = list(cached)
+            else:
+                to_fetch.append((iid, stamp))
+    if to_fetch:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            cfuts = {
+                pool.submit(_bd_json, cfg, ["--readonly", "comments", iid, "--json"], strict=False): (iid, stamp)
+                for iid, stamp in to_fetch
+            }
+            for fut in as_completed(cfuts):
+                iid, stamp = cfuts[fut]
+                rows = fut.result()
+                comments_by_id[iid] = rows
+                if stamp:
+                    with _CACHE_LOCK:
+                        if len(_COMMENTS_CACHE) >= _MAX_COMMENTS_CACHE:
+                            _COMMENTS_CACHE.pop(next(iter(_COMMENTS_CACHE)))
+                        _COMMENTS_CACHE[(scope, iid, stamp)] = list(rows)
+
+    return _assemble_state(
+        cfg,
+        now=now,
+        human_gates=vals["human_gates"],
+        human_labeled=vals["human_labeled"],
+        extra_needs=vals["extra_needs"],
+        focus_labeled=vals["focus_labeled"],
+        wip=vals["wip"],
+        unassigned=vals["unassigned"],
+        all_open=vals["all_open"],
+        stale_1d=vals["stale_1d"],
+        blocked=vals["blocked"],
+        closed=vals["closed"],
+        roster=roster,
+        roster_source=roster_source,
+        roster_error=roster_error,
+        lead_status=lead_status,
+        lead_status_error=lead_status_error,
+        specs=vals["specs"],
+        comments_by_id=comments_by_id,
+        recent=vals["recent"],
+        gated_ids=behind_gate,
+        gate_links=gate_links,
+    ) | {"queue_source_state": "complete" if all(source_ok) else "partial" if any(source_ok) else "unavailable"}
+
+
+def load_fast_queues(cfg: BoardConfig) -> dict[str, Any]:
+    if cfg.demo:
+        st = load_state(cfg)
+        return {
+            "fast_queried_at": st["fast_queried_at"],
+            "queue_source_state": "complete",
+            "needs": st["needs"],
+            "focus_now": st["focus_now"],
+            "ask_details": st["ask_details"],
+        }
+    source_states: list[bool] = []
+    fast_jobs: dict[str, list[str]] = {
+        "gates": ["--readonly", "gate", "list", "--json"],
+        "human": ["--readonly", "human", "list", "--json"],
+    }
+    if cfg.needs_label:
+        fast_jobs["extra"] = ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", cfg.needs_label]
+    if cfg.focus_label:
+        fast_jobs["focus_labeled"] = ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", cfg.focus_label]
+    else:
+        fast_jobs["wip"] = ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "in_progress"]
+
+    results: dict[str, _BdJsonResult] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(_bd_json_result, cfg, args): key for key, args in fast_jobs.items()}
+        for fut in as_completed(futs):
+            results[futs[fut]] = fut.result()
+
+    gates_res = results["gates"]
+    source_states.append(gates_res.ok)
+    gates = gates_res.rows
+    if any(not str(row.get("await_type") or "").strip() for row in gates):
+        source_states.append(False)
+
+    human_res = results["human"]
+    source_states.append(human_res.ok)
+    human = human_res.rows
+
+    if "extra" in results:
+        source_states.append(results["extra"].ok)
+        extra = results["extra"].rows
+    else:
+        extra = []
+
+    blocked_map, blocked_map_ok = _gate_blocked_map_with_state(cfg, gates)
+    if _open_human_gates(cfg, gates):
+        source_states.append(blocked_map_ok)
+    needs = _founder_asks(cfg, gates, human, extra, blocked_map)
+
+    if "focus_labeled" in results:
+        source_states.append(results["focus_labeled"].ok)
+        focus_now = results["focus_labeled"].rows
+        if not focus_now:
+            wip_res = _bd_json_result(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "in_progress"])
+            source_states.append(wip_res.ok)
+            focus_now = wip_res.rows
+    else:
+        source_states.append(results["wip"].ok)
+        focus_now = results["wip"].rows
+
+    focus_now = sorted(dedupe_by_id(focus_now), key=lambda i: (priority_sort_key(i), str(i.get("id"))))
+    ask_details = {}
+    for item in needs:
+        iid = str(item.get("id") or "")
+        ask, rec, _ = parse_owner_options(cfg, item)
+        ask_details[iid] = (ask or clean(item.get("title"), 120), rec)
+    return {
+        "fast_queried_at": stamp_now(),
+        "queue_source_state": (
+            "complete" if all(source_states) else "partial" if any(source_states) else "unavailable"
+        ),
+        "needs": needs,
+        "focus_now": focus_now,
+        "ask_details": ask_details,
+    }
+
+
+def is_open_ask(item: dict[str, Any], park_state: str = "") -> bool:
+    """A deferred, closed, or parked Bead is not waiting on its owner's decision now."""
+    if str(item.get("status") or "open").lower() in {"closed", "deferred"}:
+        return False
+    if park_state:
+        labels = {str(lbl).lower() for lbl in (item.get("labels") or [])}
+        if park_state.lower() in labels:
+            return False
+    return True
+
+
+def classify_ask_urgency(item: dict[str, Any]) -> str:
+    """Classify an open ask into blocking_active, blocking_open, or stale."""
+    meta = item.get("metadata") or {}
+    has_session = bool(str(meta.get("owner_session") or "").strip())
+    blocked = item.get("_blocked_work")
+    if blocked is None:
+        # Label-based ask (not a gate): active if tied to a live session, claimed, or in_progress
+        st = str(item.get("status") or "open").lower()
+        assignee = str(item.get("assignee") or "").strip()
+        return "blocking_active" if (has_session or st == "in_progress" or assignee) else "blocking_open"
+    if not blocked:
+        return "stale"
+    open_blocked = [b for b in blocked if str(b.get("status") or "open").lower() not in {"closed", "deferred"}]
+    if not open_blocked:
+        return "stale"
+    if has_session or any(
+        str(b.get("status") or "").lower() == "in_progress" or str(b.get("assignee") or "").strip()
+        for b in open_blocked
+    ):
+        return "blocking_active"
+    return "blocking_open"
+
+
+def ask_urgency_rank(item: dict[str, Any]) -> int:
+    return {"blocking_active": 0, "blocking_open": 1, "stale": 2}.get(classify_ask_urgency(item), 1)
+
+
+def get_cached_gate_deps(
+    cfg: BoardConfig,
+    gates: list[dict[str, Any]],
+    *,
+    ttl_seconds: float = _GATE_DEPS_TTL_SECONDS,
+) -> tuple[dict[str, list[dict[str, Any]]], bool]:
+    """Fetch and cache upstream dependencies for a batch of gates in parallel."""
+    valid_gates = [g for g in gates if isinstance(g, dict) and g.get("id")]
+    if not valid_gates:
+        return {}, True
+    out: dict[str, list[dict[str, Any]]] = {}
+    scope = _cache_scope(cfg)
+    now_mono = time.monotonic()
+    misses: list[tuple[dict[str, Any], str]] = []
+    with _CACHE_LOCK:
+        for g in valid_gates:
+            gid = str(g["id"])
+            stamp = str(g.get("updated_at") or g.get("closed_at") or "").strip()
+            entry = _GATE_DEPS_CACHE.get((scope, gid, stamp))
+            if entry is not None and (now_mono - entry[0]) < ttl_seconds:
+                out[gid] = list(entry[1])
+            else:
+                misses.append((g, stamp))
+    if not misses:
+        return out, True
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(
+            lambda pair: _bd_json_result(cfg, ["--readonly", "dep", "list", str(pair[0]["id"]), "--direction", "up", "--json"]),
+            misses,
+        ))
+    done_mono = time.monotonic()
+    for (g, stamp), result in zip(misses, results):
+        gid = str(g["id"])
+        if result.ok:
+            rows = [r for r in result.rows if isinstance(r, dict) and r.get("id")]
+            out[gid] = rows
+            with _CACHE_LOCK:
+                if len(_GATE_DEPS_CACHE) >= _MAX_GATE_DEPS_CACHE:
+                    _GATE_DEPS_CACHE.pop(next(iter(_GATE_DEPS_CACHE)))
+                _GATE_DEPS_CACHE[(scope, gid, stamp)] = (done_mono, list(rows))
+        else:
+            out.setdefault(gid, [])
+    return out, all(result.ok for result in results)
+
+
+def _gate_blocked_map_with_state(
+    cfg: BoardConfig,
+    gates: list[dict[str, Any]],
+) -> tuple[dict[str, list[dict[str, Any]]], bool]:
+    """Map open human gate ID -> list of upstream Beads it blocks."""
+    if cfg.demo:
+        raw = load_demo_raw()
+        by_id = {str(i.get("id")): i for i in raw.get("issues") or [] if i.get("id")}
+        # Demo fixture links demo-g1 -> demo-101 when present
+        return {
+            str(g["id"]): ([by_id["demo-101"]] if str(g.get("id")) == "demo-g1" and "demo-101" in by_id else [])
+            for g in gates
+            if g.get("id")
+        }, True
+    open_gates = _open_human_gates(cfg, gates)
+    if not open_gates:
+        return {}, True
+    return get_cached_gate_deps(cfg, open_gates, ttl_seconds=_GATE_DEPS_TTL_SECONDS)
+
+
+def gate_blocked_map(cfg: BoardConfig, gates: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    return _gate_blocked_map_with_state(cfg, gates)[0]
+
+
+def _open_human_gates(cfg: BoardConfig, gates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        g for g in gates
+        if is_open_ask(g, cfg.park_state)
+        and str(g.get("await_type") or "").strip().lower() == "human"
+        and g.get("id")
+    ]
+
+
+_PR_URL_RE = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)\b", re.I)
+_PR_SLUG_RE = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
+_PR_NUM_RE = re.compile(r"(?:\bPR\s*#?|\bpull/|\bpr=)(\d+)\b|\B#(\d{2,6})\b", re.I)
+_MERGED_WORD_RE = re.compile(r"\bmerged\b", re.I)
+_PR_MERGE_CACHE: dict[tuple[str, int], tuple[bool, float]] = {}
+_PR_MERGE_CACHE_TTL_S = 300.0
+
+
+def extract_cited_prs(text: str) -> list[dict[str, Any]]:
+    """Extract cited GitHub PR references as deduplicated `{repo, number}` dicts."""
+    if not text:
+        return []
+    by_num: dict[int, str] = {}
+    for m in _PR_URL_RE.finditer(text):
+        by_num[int(m.group(2))] = m.group(1)
+    for m in _PR_SLUG_RE.finditer(text):
+        num = int(m.group(2))
+        by_num.setdefault(num, m.group(1))
+    for m in _PR_NUM_RE.finditer(text):
+        num_str = m.group(1) or m.group(2)
+        if num_str:
+            by_num.setdefault(int(num_str), "")
+    return [{"repo": repo, "number": num} for num, repo in by_num.items()]
+
+
+def _comment_indicates_pr_merged(text: str, pr_number: int) -> bool:
+    """Return True when a comment line/sentence states that `pr_number` merged."""
+    if not text or not _MERGED_WORD_RE.search(text):
+        return False
+    num_pat = re.compile(rf"(?:#|\bPR\s*#?|\bpull/){pr_number}\b", re.I)
+    for line in text.splitlines():
+        if _MERGED_WORD_RE.search(line) and num_pat.search(line):
+            return True
+    return False
+
+
+def _is_github_pr_merged(repo: str, pr_number: int) -> bool:
+    """Cached, fail-open check for whether `repo#pr_number` is merged on GitHub."""
+    clean_repo = (repo or "").strip()
+    if not clean_repo or "/" not in clean_repo or pr_number <= 0:
+        return False
+    key = (clean_repo.lower(), int(pr_number))
+    now = time.monotonic()
+    cached = _PR_MERGE_CACHE.get(key)
+    if cached is not None:
+        merged, ts = cached
+        if merged or (now - ts) < _PR_MERGE_CACHE_TTL_S:
+            return merged
+    try:
+        proc = subprocess.run(
+            ["gh", "pr", "view", str(pr_number), "--repo", clean_repo, "--json", "state,mergedAt"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            data = json.loads(proc.stdout)
+            state = str(data.get("state") or "").upper()
+            merged = state == "MERGED" or bool(data.get("mergedAt"))
+            _PR_MERGE_CACHE[key] = (merged, now)
+            return merged
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    _PR_MERGE_CACHE[key] = (False, now)
+    return False
+
+
+def parse_peer_review_comment(comment: dict[str, Any]) -> dict[str, Any] | None:
+    """Parse a compact PEER_REVIEW Bead comment into a structured verdict object."""
+    text = str(comment.get("text") or "").strip()
+    if not text:
+        return None
+    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+    if not lines or not lines[0].upper().startswith("PEER_REVIEW"):
+        return None
+    header = lines[0]
+    kv: dict[str, str] = {}
+    for tok in header.split()[1:]:
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            kv[k.strip().lower()] = v.strip()
+    verdict = kv.get("verdict", "").upper()
+    if verdict not in ("SHIP", "HOLD"):
+        verdict = "HOLD" if "HOLD" in header.upper() else "SHIP"
+    reviewer = kv.get("reviewer") or str(comment.get("author") or "reviewer")
+    sha = kv.get("sha", "")[:12]
+    summary = ""
+    blockers: list[str] = []
+    notes: list[str] = []
+    for ln in lines[1:]:
+        s = ln.strip()
+        low = s.lower()
+        if low.startswith("summary:"):
+            summary = s.split(":", 1)[1].strip()
+        elif low.startswith(("- [blocker]", "* [blocker]", "[blocker]")):
+            blockers.append(re.sub(r"^[-*]?\s*\[blocker\]\s*", "", s, flags=re.IGNORECASE).strip())
+        elif low.startswith(("- [note]", "* [note]", "[note]")):
+            notes.append(re.sub(r"^[-*]?\s*\[note\]\s*", "", s, flags=re.IGNORECASE).strip())
+        elif s.startswith(("-", "*")):
+            body = s.lstrip("-* ").strip()
+            if verdict == "HOLD" and not blockers:
+                blockers.append(body)
+            else:
+                notes.append(body)
+        elif not summary:
+            summary = s
+    cited_prs = extract_cited_prs(text)
+    return {
+        "reviewer": clean(reviewer, 48),
+        "verdict": verdict,
+        "sha": sha,
+        "summary": clean(summary, 220),
+        "blockers": [clean(b, 200) for b in blockers[:6]],
+        "notes": [clean(n, 200) for n in notes[:6]],
+        "blocker_count": len(blockers),
+        "cited_prs": cited_prs,
+        "author": str(comment.get("author") or ""),
+        "created_at": comment.get("created_at"),
+    }
+
+
+def extract_peer_reviews(
+    comments: list[dict[str, Any]],
+    *,
+    is_pr_merged: Any = None,
+) -> list[dict[str, Any]]:
+    """Return parsed PEER_REVIEW entries newest-first, expiring HOLDs whose cited PR merged."""
+    raw_comments = list(comments or [])
+    parsed = [p for c in raw_comments if (p := parse_peer_review_comment(c)) is not None]
+    parsed.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    if not parsed:
+        return parsed
+
+    # Infer repo slug per PR number from any comment on the same Bead (e.g. PR URL in earlier handoff).
+    repo_by_pr: dict[int, str] = {}
+    for c in raw_comments:
+        for ref in extract_cited_prs(str(c.get("text") or "")):
+            if ref["repo"]:
+                repo_by_pr.setdefault(int(ref["number"]), str(ref["repo"]))
+
+    for rev in parsed:
+        if rev.get("verdict") != "HOLD":
+            continue
+        cited = rev.get("cited_prs") or []
+        if not cited:
+            continue
+        rev_ts = str(rev.get("created_at") or "")
+        expired_pr: int | None = None
+        for ref in cited:
+            num = int(ref["number"])
+            for c in raw_comments:
+                c_text = str(c.get("text") or "")
+                if c_text.strip().upper().startswith("PEER_REVIEW"):
+                    continue
+                c_ts = str(c.get("created_at") or "")
+                if rev_ts and c_ts and c_ts < rev_ts:
+                    continue
+                if _comment_indicates_pr_merged(c_text, num):
+                    expired_pr = num
+                    break
+            if expired_pr is not None:
+                break
+            repo = str(ref.get("repo") or repo_by_pr.get(num) or "")
+            if is_pr_merged is not None and repo and is_pr_merged(repo, num):
+                expired_pr = num
+                break
+        if expired_pr is not None:
+            rev["expired"] = True
+            rev["expired_reason"] = f"PR #{expired_pr} merged"
+    return parsed
+
+
+def _normalize_dep_links(raw_links: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_links, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in raw_links:
+        if not isinstance(row, dict):
+            continue
+        dep_id = str(row.get("id") or "").strip()
+        if not dep_id or dep_id in seen:
+            continue
+        seen.add(dep_id)
+        out.append({
+            "id": dep_id,
+            "title": str(row.get("title") or "").strip(),
+            "status": str(row.get("status") or "").strip(),
+            "priority": row.get("priority"),
+            "dependency_type": str(row.get("dependency_type") or row.get("type") or "").strip(),
+        })
+    return out
+
+
+def fetch_detail(cfg: BoardConfig, issue_id: str) -> dict[str, Any]:
+    safe_id = validate_bead_id(issue_id)
+    if cfg.demo:
+        raw = load_demo_raw()
+        all_items = [*raw["gates"], *raw["issues"]]
+        by_id = {str(x.get("id")): x for x in all_items if x.get("id")}
+        item = by_id.get(safe_id)
+        if item is not None:
+            comments = list(raw["comments_by_id"].get(safe_id, []))
+            raw_blocked_by: list[dict[str, Any]] = []
+            for dep in item.get("dependencies") or []:
+                if not isinstance(dep, dict):
+                    continue
+                did = str(dep.get("id") or "").strip()
+                if not did:
+                    continue
+                target = by_id.get(did) or {}
+                raw_blocked_by.append({
+                    "id": did,
+                    "title": dep.get("title") or target.get("title") or "",
+                    "status": dep.get("status") or target.get("status") or "",
+                    "priority": dep.get("priority") if dep.get("priority") is not None else target.get("priority"),
+                    "dependency_type": dep.get("dependency_type") or dep.get("type") or "",
+                })
+            for other in all_items:
+                if safe_id in [str(x) for x in (other.get("blocks") or [])]:
+                    raw_blocked_by.append({
+                        "id": str(other.get("id") or ""),
+                        "title": other.get("title") or "",
+                        "status": other.get("status") or "",
+                        "priority": other.get("priority"),
+                        "dependency_type": "blocks",
+                    })
+
+            raw_blocks: list[dict[str, Any]] = []
+            for dep in item.get("dependents") or []:
+                if isinstance(dep, dict):
+                    raw_blocks.append(dep)
+            for bid in item.get("blocks") or []:
+                b_str = str(bid or "").strip()
+                if not b_str:
+                    continue
+                target = by_id.get(b_str) or {}
+                raw_blocks.append({
+                    "id": b_str,
+                    "title": target.get("title") or "",
+                    "status": target.get("status") or "",
+                    "priority": target.get("priority"),
+                    "dependency_type": "blocks",
+                })
+            for other in all_items:
+                if any(isinstance(d, dict) and str(d.get("id") or "") == safe_id for d in (other.get("dependencies") or [])):
+                    raw_blocks.append({
+                        "id": str(other.get("id") or ""),
+                        "title": other.get("title") or "",
+                        "status": other.get("status") or "",
+                        "priority": other.get("priority"),
+                        "dependency_type": "blocks",
+                    })
+            return {
+                "issue": item,
+                "comments": comments,
+                "peer_reviews": extract_peer_reviews(comments),
+                "blocked_by": _normalize_dep_links(raw_blocked_by),
+                "blocks": _normalize_dep_links(raw_blocks),
+            }
+        raise RuntimeError(f"Demo issue not found: {safe_id}")
+    shown = _bd_json(cfg, ["--readonly", "show", safe_id, "--include-dependents", "--json"], strict=True)
+    if not shown:
+        raise RuntimeError(f"Issue not found: {safe_id}")
+    issue = dict(shown[0])
+    comments = _bd_json(cfg, ["--readonly", "comments", safe_id, "--json"], strict=False)
+    if not comments and isinstance(issue.get("comments"), list) and not issue.get("comments_omitted"):
+        comments = list(issue["comments"])
+    raw_deps = issue.get("dependencies")
+    if not isinstance(raw_deps, list) and int(issue.get("dependency_count") or 0) > 0:
+        raw_deps = _bd_json(cfg, ["--readonly", "dep", "list", safe_id, "--direction", "down", "--json"], strict=False)
+    raw_dependents = issue.get("dependents")
+    if not isinstance(raw_dependents, list) and int(issue.get("dependent_count") or 0) > 0:
+        raw_dependents = _bd_json(cfg, ["--readonly", "dep", "list", safe_id, "--direction", "up", "--json"], strict=False)
+    return {
+        "issue": issue,
+        "comments": comments,
+        "peer_reviews": extract_peer_reviews(comments),
+        "blocked_by": _normalize_dep_links(raw_deps),
+        "blocks": _normalize_dep_links(raw_dependents),
+    }
+
+
+def write_confirmed_answer(cfg: BoardConfig, issue: dict[str, Any], mode: str, body: str) -> tuple[bool, str]:
+    iid = str(issue.get("id") or "")
+    if cfg.demo:
+        return True, f"Demo mode: confirmed {mode} action for {iid} (no external write)."
+    clear_read_caches(iid)
+    if mode == "a" and (issue.get("_is_human_gate") or str(issue.get("issue_type") or "").lower() == "gate"):
+        proc = _run_bd(cfg, ["gate", "resolve", iid, "--reason", body, "--actor", cfg.actor], timeout=45, write=True)
+        if proc.returncode != 0:
+            return False, clean(proc.stderr or proc.stdout, 260)
+        return True, f"Resolved human gate {iid}."
+    labels = {str(label) for label in issue.get("labels") or []}
+    if mode == "a" and "human" in labels:
+        # Native `bd human respond`: records the answer as a comment and closes the
+        # human-needed Bead, so it leaves NEEDS YOU.
+        proc = _run_bd(cfg, ["human", "respond", iid, "--response", body, "--actor", cfg.actor], timeout=45, write=True)
+        if proc.returncode != 0:
+            return False, clean(proc.stderr or proc.stdout, 260)
+        return True, f"Answered {iid}; bd human respond closed it."
+    template = cfg.nudge_template if mode == "n" else cfg.answer_template
+    payload = render_comment(
+        template,
+        actor=cfg.actor,
+        id=iid,
+        title=str(issue.get("title") or ""),
+        lead=str(issue.get("_nudge_lead") or ""),
+        body=body,
+    )
+    proc = _run_bd(cfg, ["comments", "add", iid, payload, "--actor", cfg.actor], timeout=45, write=True)
+    if proc.returncode != 0:
+        return False, clean(proc.stderr or proc.stdout, 260)
+    if mode == "a" and cfg.needs_label and cfg.needs_label in labels:
+        # A custom-label ask stays open for its owner; move it out of NEEDS YOU.
+        # answered_at lets the board show "waiting on <owner>" until the ask changes again.
+        update = ["update", iid, "--remove-label", cfg.needs_label, "--set-metadata", f"answered_at={stamp_now()}"]
+        if cfg.answered_label:
+            update += ["--add-label", cfg.answered_label]
+        update += ["--actor", cfg.actor]
+        proc = _run_bd(cfg, update, timeout=45, write=True)
+        if proc.returncode != 0:
+            return False, f"Answer posted to {iid}, but the label update failed: {clean(proc.stderr or proc.stdout, 200)}"
+        return True, f"Answered {iid}; moved it from {cfg.needs_label} to {cfg.answered_label or 'no label'}."
+    if mode == "n":
+        return True, f"Nudge for {issue.get('_nudge_lead') or 'the lead'} added to {iid}."
+    return True, f"Confirmed comment added to {iid}."

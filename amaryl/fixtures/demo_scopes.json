@@ -1,0 +1,277 @@
+{
+  "scopes": [
+    {
+      "schema_version": 1,
+      "repo": "acme-app",
+      "product_name": "Product Alpha",
+      "headline": "Streaming telemetry and burst quota defaults are in DEV; one rate-limit gate awaits approval.",
+      "updated_minutes_ago": 24,
+      "updated_by": "acme-app:agy",
+      "dev_sha": "7c8d9e0f",
+      "merged_24h": 4,
+      "lead_target": "session-a:oc",
+      "agy_target": "session-a:agy",
+      "tracks": [
+        {
+          "id": "streaming-telemetry",
+          "name": "Streaming Telemetry & Compaction",
+          "summary": "Bounded ring buffers cutting RSS by 45% across worker collectors.",
+          "epic_ids": ["alpha-e1"],
+          "latest_proof": "DEV verified · Core 9/9",
+          "next_milestone": "Roll out bounded buffer flag",
+          "recent_prs": [
+            {
+              "number": 412,
+              "title": "feat: bounded ring buffer compaction",
+              "url": "https://github.com/example/acme-app/pull/412",
+              "state": "merged",
+              "merged_minutes_ago": 35
+            }
+          ]
+        },
+        {
+          "id": "burst-quotas",
+          "name": "Public API Burst Quotas",
+          "summary": "Adaptive token-bucket defaults ready once burst ceiling is approved.",
+          "epic_ids": ["demo-100"],
+          "latest_proof": "Load test p99 42ms at 200 req/min",
+          "next_milestone": "Approve default burst tier",
+          "recent_prs": []
+        },
+        {
+          "id": "webhook-replay",
+          "name": "Webhook Replay Idempotency",
+          "summary": "All sub-tasks landed cleanly; awaiting final DEV soak before closing epic.",
+          "epic_ids": ["alpha-e3"],
+          "latest_proof": "DEV soak 12/12 passing",
+          "next_milestone": "Close epic after 2h soak",
+          "recent_prs": [
+            {
+              "number": 411,
+              "title": "fix: idempotent webhook sequence guard",
+              "url": "https://github.com/example/acme-app/pull/411",
+              "state": "merged",
+              "merged_minutes_ago": 110
+            }
+          ]
+        },
+        {
+          "id": "zero-copy-export",
+          "name": "Zero-Copy Parquet Exporter",
+          "summary": "Merged zero-copy batch writer with 3.4x staging throughput gain.",
+          "epic_ids": ["alpha-e4"],
+          "latest_proof": "PR #410 merged · 3.4x throughput",
+          "next_milestone": "Complete",
+          "recent_prs": [
+            {
+              "number": 410,
+              "title": "feat: zero-copy parquet writer",
+              "url": "https://github.com/example/acme-app/pull/410",
+              "state": "merged",
+              "merged_minutes_ago": 31
+            }
+          ]
+        },
+        {
+          "id": "legacy-token-cleanup",
+          "name": "Legacy Auth Token Cleanup",
+          "summary": "Retired v1 HMAC headers after full client migration to v2 tokens.",
+          "epic_ids": ["alpha-e5"],
+          "latest_proof": "100% traffic migrated to v2",
+          "next_milestone": "Complete",
+          "recent_prs": []
+        }
+      ]
+    },
+    {
+      "schema_version": 1,
+      "repo": "acme-data",
+      "product_name": "Product Beta",
+      "headline": "Snapshot checkpoint recovery hit a replay hold; keyboard palette and contrast tokens shipped.",
+      "updated_minutes_ago": 160,
+      "updated_by": "acme-data:agy",
+      "dev_sha": "4a1b2c3d",
+      "merged_24h": 2,
+      "lead_target": "session-c:oc",
+      "agy_target": "session-b:agy",
+      "tracks": [
+        {
+          "id": "snapshot-recovery",
+          "name": "Snapshot Checkpoint Recovery",
+          "summary": "Replay cursor hits duplicate segment when WAL offset starts at zero.",
+          "epic_ids": ["beta-e1"],
+          "latest_proof": "Fault injection test reproduced hold",
+          "next_milestone": "Add idempotent cursor guard",
+          "recent_prs": []
+        },
+        {
+          "id": "palette-nav",
+          "name": "Palette Keyboard Navigation",
+          "summary": "Keyboard focus trap and instant filter tuning across desktop and phone.",
+          "epic_ids": ["beta-e2"],
+          "latest_proof": "Focus-trap suite 14/14",
+          "next_milestone": "Verify 390px viewport scroll",
+          "recent_prs": []
+        },
+        {
+          "id": "contrast-tokens",
+          "name": "Contrast Token Audit",
+          "summary": "WCAG AA contrast tokens verified across all modal and drawer surfaces.",
+          "epic_ids": ["beta-e3"],
+          "latest_proof": "PR #408 merged · WCAG AA 100%",
+          "next_milestone": "Complete",
+          "recent_prs": [
+            {
+              "number": 408,
+              "title": "style: normalize dark modal contrast pairs",
+              "url": "https://github.com/example/acme-data/pull/408",
+              "state": "merged",
+              "merged_minutes_ago": 95
+            }
+          ]
+        },
+        {
+          "id": "schema-v4",
+          "name": "Schema Migration v4",
+          "summary": "Partitioned ledger index backfill queued behind checkpoint recovery.",
+          "epic_ids": ["beta-e4"],
+          "latest_proof": "Migration plan reviewed",
+          "next_milestone": "Start index backfill",
+          "recent_prs": []
+        }
+      ]
+    },
+    {
+      "schema_version": 1,
+      "repo": "acme-infra",
+      "product_name": "Platform",
+      "is_platform": true,
+      "headline": "Worker pool warm standby and passkey digest hardening are quiet after yesterday's deploy.",
+      "updated_minutes_ago": 480,
+      "updated_by": "acme-infra:agy",
+      "dev_sha": "9d2e4f1a",
+      "merged_24h": 0,
+      "lead_target": "session-a:oc",
+      "agy_target": "session-a:agy",
+      "tracks": [
+        {
+          "id": "pool-warm-standby",
+          "name": "Worker Pool Warm Standby",
+          "summary": "Pre-warmed container slots queued for next pool capacity test.",
+          "epic_ids": ["infra-e1"],
+          "latest_proof": "Slot boot baseline recorded",
+          "next_milestone": "Enable slot pre-warming",
+          "recent_prs": []
+        },
+        {
+          "id": "passkey-digest",
+          "name": "Passkey UTF-8 Digest Hardening",
+          "summary": "Consistent UTF-8 payload hashing across browser WebAuthn and FastAPI.",
+          "epic_ids": ["infra-e2"],
+          "latest_proof": "Cross-runtime digest suite green",
+          "next_milestone": "Complete",
+          "recent_prs": []
+        }
+      ]
+    }
+  ],
+  "issues": [
+    {"id": "alpha-e1", "title": "Streaming Telemetry & Compaction", "status": "in_progress", "priority": 1, "issue_type": "epic", "metadata": {"repo": "acme-app"}, "age_minutes": 400},
+    {"id": "alpha-e1.1", "title": "Implement bounded ring buffer collector", "status": "in_progress", "priority": 1, "issue_type": "task", "parent": "alpha-e1", "assignee": "worker:alpha-1", "heartbeat_minutes": 2, "age_minutes": 20, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e1.2", "title": "Verify telemetry retry budget bounds", "status": "in_progress", "priority": 1, "issue_type": "task", "parent": "alpha-e1", "assignee": "worker:alpha-2", "heartbeat_minutes": 3, "age_minutes": 15, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e1.3", "title": "Add ring-buffer wrap metrics gauge", "status": "open", "priority": 2, "issue_type": "task", "parent": "alpha-e1", "age_minutes": 45, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e1.4", "title": "Benchmark 1M sample replay throughput", "status": "closed", "priority": 1, "issue_type": "task", "parent": "alpha-e1", "closed_minutes_ago": 35, "age_minutes": 180, "metadata": {"repo": "acme-app", "pr_number": 412}},
+    {"id": "alpha-e1.5", "title": "Drop legacy unbounded collector array", "status": "closed", "priority": 1, "issue_type": "task", "parent": "alpha-e1", "closed_minutes_ago": 90, "age_minutes": 240, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e1.6", "title": "Emit per-shard backpressure counter", "status": "closed", "priority": 2, "issue_type": "task", "parent": "alpha-e1", "closed_minutes_ago": 180, "age_minutes": 300, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e1.7", "title": "Wire collector shutdown drain hook", "status": "closed", "priority": 2, "issue_type": "task", "parent": "alpha-e1", "closed_minutes_ago": 320, "age_minutes": 380, "metadata": {"repo": "acme-app"}},
+
+    {"id": "demo-100", "title": "Helios API v2 launch milestone", "status": "in_progress", "priority": 1, "issue_type": "epic", "age_minutes": 300, "metadata": {"repo": "acme-app"}},
+    {"id": "demo-100.2", "title": "Add per-key burst override validation", "status": "closed", "priority": 1, "issue_type": "task", "parent": "demo-100", "closed_minutes_ago": 70, "age_minutes": 190, "metadata": {"repo": "acme-app"}},
+    {"id": "demo-100.3", "title": "Document burst tier response headers", "status": "closed", "priority": 2, "issue_type": "task", "parent": "demo-100", "closed_minutes_ago": 150, "age_minutes": 260, "metadata": {"repo": "acme-app"}},
+    {"id": "demo-100.4", "title": "Add rate-limit integration fixture", "status": "closed", "priority": 1, "issue_type": "task", "parent": "demo-100", "closed_minutes_ago": 240, "age_minutes": 340, "metadata": {"repo": "acme-app"}},
+    {"id": "demo-100.5", "title": "Verify staging edge burst propagation", "status": "open", "priority": 1, "issue_type": "task", "parent": "demo-100", "age_minutes": 95, "metadata": {"repo": "acme-app"}},
+
+    {"id": "alpha-e3", "title": "Webhook Replay Idempotency", "status": "open", "priority": 1, "issue_type": "epic", "age_minutes": 220, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e3.1", "title": "Store idempotency digest per webhook event", "status": "closed", "priority": 1, "issue_type": "task", "parent": "alpha-e3", "closed_minutes_ago": 110, "age_minutes": 200, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e3.2", "title": "Deduplicate out-of-order retry deliveries", "status": "closed", "priority": 1, "issue_type": "task", "parent": "alpha-e3", "closed_minutes_ago": 125, "age_minutes": 210, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e3.3", "title": "Add replay ledger TTL pruning", "status": "closed", "priority": 2, "issue_type": "task", "parent": "alpha-e3", "closed_minutes_ago": 160, "age_minutes": 240, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e3.4", "title": "Run DEV E2E webhook replay suite", "status": "closed", "priority": 1, "issue_type": "task", "parent": "alpha-e3", "closed_minutes_ago": 60, "age_minutes": 180, "metadata": {"repo": "acme-app"}},
+
+    {"id": "alpha-e4", "title": "Zero-Copy Parquet Exporter", "status": "closed", "priority": 1, "issue_type": "epic", "closed_minutes_ago": 31, "age_minutes": 500, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e4.1", "title": "Implement aligned Arrow batch slice export", "status": "closed", "priority": 1, "issue_type": "task", "parent": "alpha-e4", "closed_minutes_ago": 140, "age_minutes": 420, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e4.2", "title": "Verify zero-copy parquet staging benchmark", "status": "closed", "priority": 1, "issue_type": "task", "parent": "alpha-e4", "closed_minutes_ago": 31, "age_minutes": 300, "metadata": {"repo": "acme-app"}},
+
+    {"id": "alpha-e5", "title": "Legacy Auth Token Cleanup", "status": "closed", "priority": 2, "issue_type": "epic", "closed_minutes_ago": 2160, "age_minutes": 4000, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e5.1", "title": "Remove v1 HMAC header parser", "status": "closed", "priority": 2, "issue_type": "task", "parent": "alpha-e5", "closed_minutes_ago": 2200, "age_minutes": 3600, "metadata": {"repo": "acme-app"}},
+    {"id": "alpha-e5.2", "title": "Audit zero remaining v1 token traffic", "status": "closed", "priority": 2, "issue_type": "task", "parent": "alpha-e5", "closed_minutes_ago": 2160, "age_minutes": 3500, "metadata": {"repo": "acme-app"}},
+
+    {"id": "alpha-hotfix-9", "title": "Fix 429 Retry-After header casing on edge gateway", "status": "in_progress", "priority": 1, "issue_type": "bug", "assignee": "agent:worker-hotfix", "heartbeat_minutes": 4, "age_minutes": 18, "metadata": {"repo": "acme-app"}},
+
+    {"id": "beta-e1", "title": "Snapshot Checkpoint Recovery", "status": "in_progress", "priority": 0, "issue_type": "epic", "age_minutes": 600, "metadata": {"repo": "acme-data"}},
+    {"id": "demo-105", "title": "Atlas incremental snapshot checkpoint recovery", "status": "blocked", "priority": 0, "issue_type": "bug", "parent": "beta-e1", "assignee": "agent:worker-03:atlas", "age_minutes": 40, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e1.2", "title": "Add idempotent WAL cursor guard", "status": "open", "priority": 0, "issue_type": "task", "parent": "beta-e1", "age_minutes": 35, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e1.3", "title": "Extract checkpoint checksum helper", "status": "open", "priority": 1, "issue_type": "task", "parent": "beta-e1", "age_minutes": 120, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e1.4", "title": "Add WAL fault-injection harness", "status": "closed", "priority": 1, "issue_type": "task", "parent": "beta-e1", "closed_minutes_ago": 180, "age_minutes": 450, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e1.5", "title": "Capture replay segment telemetry", "status": "closed", "priority": 1, "issue_type": "task", "parent": "beta-e1", "closed_minutes_ago": 240, "age_minutes": 500, "metadata": {"repo": "acme-data"}},
+
+    {"id": "beta-e2", "title": "Palette Keyboard Navigation", "status": "in_progress", "priority": 1, "issue_type": "epic", "age_minutes": 250, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e2.1", "title": "Fix narrow viewport focus trap edge cases", "status": "in_progress", "priority": 1, "issue_type": "task", "parent": "beta-e2", "assignee": "worker:beta-1", "heartbeat_minutes": 3, "age_minutes": 22, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e2.2", "title": "Verify 390px sheet scroll restoration", "status": "open", "priority": 1, "issue_type": "task", "parent": "beta-e2", "age_minutes": 80, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e2.3", "title": "Highlight instant filter matches", "status": "closed", "priority": 1, "issue_type": "task", "parent": "beta-e2", "closed_minutes_ago": 45, "age_minutes": 180, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e2.4", "title": "Add Tab scope cycling unit tests", "status": "closed", "priority": 2, "issue_type": "task", "parent": "beta-e2", "closed_minutes_ago": 130, "age_minutes": 210, "metadata": {"repo": "acme-data"}},
+
+    {"id": "beta-e3", "title": "Contrast Token Audit", "status": "closed", "priority": 2, "issue_type": "epic", "closed_minutes_ago": 95, "age_minutes": 320, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e3.1", "title": "Verify WCAG AA pairs on dialog surfaces", "status": "closed", "priority": 2, "issue_type": "task", "parent": "beta-e3", "closed_minutes_ago": 95, "age_minutes": 240, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e3.2", "title": "Replace hardcoded surface shadows with hairlines", "status": "closed", "priority": 2, "issue_type": "task", "parent": "beta-e3", "closed_minutes_ago": 140, "age_minutes": 290, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e3.3", "title": "Publish contrast token regression suite", "status": "closed", "priority": 2, "issue_type": "task", "parent": "beta-e3", "closed_minutes_ago": 190, "age_minutes": 310, "metadata": {"repo": "acme-data"}},
+
+    {"id": "beta-e4", "title": "Schema Migration v4", "status": "open", "priority": 2, "issue_type": "epic", "age_minutes": 420, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e4.1", "title": "Write idempotent partition backfill script", "status": "open", "priority": 2, "issue_type": "task", "parent": "beta-e4", "age_minutes": 400, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e4.2", "title": "Dry-run migration against staging snapshot", "status": "open", "priority": 2, "issue_type": "task", "parent": "beta-e4", "age_minutes": 400, "metadata": {"repo": "acme-data"}},
+    {"id": "beta-e4.3", "title": "Verify query planner uses composite key", "status": "open", "priority": 2, "issue_type": "task", "parent": "beta-e4", "age_minutes": 400, "metadata": {"repo": "acme-data"}},
+
+    {"id": "infra-e1", "title": "Worker Pool Warm Standby", "status": "open", "priority": 2, "issue_type": "epic", "age_minutes": 720, "metadata": {"repo": "acme-infra"}},
+    {"id": "infra-e1.1", "title": "Record cold-start baseline latency", "status": "closed", "priority": 2, "issue_type": "task", "parent": "infra-e1", "closed_minutes_ago": 480, "age_minutes": 700, "metadata": {"repo": "acme-infra"}},
+    {"id": "infra-e1.2", "title": "Configure standby slot warm pool cap", "status": "open", "priority": 2, "issue_type": "task", "parent": "infra-e1", "age_minutes": 680, "metadata": {"repo": "acme-infra"}},
+    {"id": "infra-e1.3", "title": "Add standby health probe interval", "status": "open", "priority": 2, "issue_type": "task", "parent": "infra-e1", "age_minutes": 680, "metadata": {"repo": "acme-infra"}},
+    {"id": "infra-e1.4", "title": "Verify drain signal on idle timeout", "status": "open", "priority": 2, "issue_type": "task", "parent": "infra-e1", "age_minutes": 680, "metadata": {"repo": "acme-infra"}},
+
+    {"id": "infra-e2", "title": "Passkey UTF-8 Digest Hardening", "status": "closed", "priority": 1, "issue_type": "epic", "closed_minutes_ago": 480, "age_minutes": 900, "metadata": {"repo": "acme-infra"}},
+    {"id": "infra-e2.1", "title": "Align JS and Python canonical JSON digest", "status": "closed", "priority": 1, "issue_type": "task", "parent": "infra-e2", "closed_minutes_ago": 490, "age_minutes": 860, "metadata": {"repo": "acme-infra"}},
+    {"id": "infra-e2.2", "title": "Run Playwright Unicode challenge test", "status": "closed", "priority": 1, "issue_type": "task", "parent": "infra-e2", "closed_minutes_ago": 480, "age_minutes": 840, "metadata": {"repo": "acme-infra"}}
+  ],
+  "workers": [
+    {
+      "session_id": "ses_demo_w1",
+      "bead": "alpha-e1.1",
+      "title": "Implement bounded ring buffer collector",
+      "active": true,
+      "remote": false,
+      "repo": "acme-app",
+      "parent_target": "session-a:oc",
+      "session_url": "/server/local/session/ses_demo_w1"
+    },
+    {
+      "session_id": "ses_demo_w2",
+      "bead": "alpha-e1.2",
+      "title": "Verify telemetry retry budget bounds",
+      "active": true,
+      "remote": true,
+      "worker_host": "worker-1",
+      "worker_backend": "colab",
+      "repo": "acme-app",
+      "parent_target": "session-a:oc",
+      "session_url": "/server/local/session/ses_demo_w2?pool_host=worker-1"
+    },
+    {
+      "session_id": "ses_demo_w3",
+      "bead": "beta-e2.1",
+      "title": "Fix narrow viewport focus trap edge cases",
+      "active": true,
+      "remote": false,
+      "repo": "acme-data",
+      "parent_target": "session-c:oc",
+      "session_url": "/server/local/session/ses_demo_w3"
+    }
+  ]
+}
