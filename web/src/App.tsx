@@ -27,6 +27,7 @@ import { usePanes } from './sessions/usePanes'
 import { Palette, type PaletteItem } from './shell/Palette'
 import { Emblem } from './shell/Emblem'
 import { FeedDrawer, type QuotaAlert } from './shell/FeedDrawer'
+import { buildFeedQuotaAlerts } from './shell/feedNoiseModel'
 import { PushNotificationBell } from './shell/PushNotificationControl'
 import { RefreshButton } from './shell/RefreshButton'
 import { buildSignalFeed } from './shell/feedModel'
@@ -1308,18 +1309,8 @@ export function App() {
       void refreshUsage(false)
       return
     }
-    const alerts: QuotaAlert[] = []
-    for (const p of usage.gateway.providers) {
-      for (const w of p.windows) {
-        if (w.left_pct <= 10) alerts.push({ label: `${p.label} ${w.label}`, leftPct: w.left_pct })
-      }
-    }
-    for (const g of usage.agy.groups) {
-      for (const w of g.windows) {
-        if (w.left_pct <= 10) alerts.push({ label: `${g.label} ${w.label}`, leftPct: w.left_pct })
-      }
-    }
-    setQuotaAlerts(alerts.slice(0, 3))
+    // Only active primary/overflow lanes earn a Feed banner; idle providers stay in Fleet -> Usage.
+    setQuotaAlerts(buildFeedQuotaAlerts(usage))
   }, [feedOpen, usage, refreshUsage])
 
   const toggleAgy = useCallback(() => {

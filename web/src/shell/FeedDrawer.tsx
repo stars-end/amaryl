@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUpRight,
+  ChevronRight,
   Bell,
   BellOff,
   Check,
@@ -38,6 +39,7 @@ import { formatPTTooltip } from '../utils/time'
 import { AgyStar } from './Emblem'
 import { PushAlertCard } from './PushNotificationControl'
 import type { FeedItem } from './feedModel'
+import { splitFeedAlerts } from './feedNoiseModel'
 
 type ReviewHold = NonNullable<BoardResponse['review_holds']>[number]
 
@@ -268,6 +270,7 @@ export function FeedDrawer(props: Props) {
   const { open, pinned, needs, alerts = [], waiting, holds, recent, quotaAlerts, products = [], leads = [], onClose, onTogglePin } = props
   const [expandedAsk, setExpandedAsk] = useState<string | null>(null)
   const [selectMode, setSelectMode] = useState(false)
+  const [opsOpen, setOpsOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const isMobile = useMediaQuery('(max-width: 640px)')
 
@@ -291,6 +294,10 @@ export function FeedDrawer(props: Props) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, pinned, selectedIds.size, selectMode])
+
+  // Ops/telemetry notices (info severity, ops/* keys) never count toward the Feed badge
+  // or BLOCKERS & ALERTS; they sit collapsed below the actionable section.
+  const { blockers: blockAlerts, opsNotices } = splitFeedAlerts(alerts)
 
   if (!open) return null
 
@@ -469,19 +476,19 @@ export function FeedDrawer(props: Props) {
         )}
       </section>
 
-      {alerts.length > 0 && (
+      {blockAlerts.length > 0 && (
         <section className="flex flex-col gap-2" aria-label="Blockers and alerts" data-testid="feed-blockers-section">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[var(--color-attn)] uppercase">
               <AlertTriangle size={12} aria-hidden />
               <span>Blockers &amp; Alerts</span>
               <Badge variant="attn" className="sb-badge--amber text-[10px]">
-                {alerts.length}
+                {blockAlerts.length}
               </Badge>
             </span>
           </div>
           <div className="flex flex-col gap-2">
-            {alerts.map((al) => {
+            {blockAlerts.map((al) => {
               const repoLabel = resolveRepoShortNameForItem({
                 repo: al.repo,
                 beadId: al.bead,
@@ -551,6 +558,74 @@ export function FeedDrawer(props: Props) {
               )
             })}
           </div>
+        </section>
+      )}
+
+      {opsNotices.length > 0 && (
+        <section className="flex flex-col gap-1.5" aria-label="Ops notices" data-testid="feed-ops-notices">
+          <button
+            type="button"
+            className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            aria-expanded={opsOpen}
+            data-open={opsOpen ? 'true' : undefined}
+            onClick={() => setOpsOpen((v) => !v)}
+          >
+            <ChevronRight
+              size={12}
+              aria-hidden
+              className={cn('shrink-0 transition-transform', opsOpen && 'rotate-90')}
+            />
+            <span>Ops Notices</span>
+            <Badge variant="outline" className="text-[10px]">
+              {opsNotices.length}
+            </Badge>
+          </button>
+          {opsOpen && (
+            <div className="flex flex-col gap-1.5 pl-1" data-testid="feed-ops-notices-list">
+              {opsNotices.map((al) => (
+                <article
+                  key={al.key}
+                  className="flex flex-col gap-1 rounded-md border border-border bg-muted/60 p-2"
+                  data-alert-key={al.key}
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="truncate">{formatAlertSource(al)}</span>
+                    {al.bead && (
+                      <button
+                        type="button"
+                        className="cursor-pointer rounded-sm border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10.5px] text-foreground transition-colors hover:border-input hover:bg-accent"
+                        title={`Inspect `}
+                        onClick={() => jump(() => props.onOpenDetail(al.bead))}
+                      >
+                        {al.bead}
+                      </button>
+                    )}
+                    <span
+                      className="ml-auto shrink-0 font-mono text-[10.5px] tabular-nums"
+                      title={formatPTTooltip(al.updated_at) || undefined}
+                    >
+                      {formatAlertRelativeAge(al.updated_at)}
+                    </span>
+                  </div>
+                  <div className="text-[12px] leading-4 text-muted-foreground">{al.summary}</div>
+                  {props.onResolveAlert && (
+                    <div className="flex items-center justify-end">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                        onClick={() => void props.onResolveAlert?.(al.key)}
+                      >
+                        <Check size={11} />
+                        <span>Resolve</span>
+                      </Button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -764,9 +839,9 @@ export function FeedDrawer(props: Props) {
                 {needs.length}
               </Badge>
             )}
-            {alerts.length > 0 && (
+            {blockAlerts.length > 0 && (
               <Badge variant="attn" className="sb-badge--amber" title="Blockers & Alerts">
-                {alerts.length}
+                {blockAlerts.length}
               </Badge>
             )}
           </div>
@@ -798,9 +873,9 @@ export function FeedDrawer(props: Props) {
               {needs.length}
             </Badge>
           )}
-          {alerts.length > 0 && (
+          {blockAlerts.length > 0 && (
             <Badge variant="attn" className="sb-badge--amber" title="Blockers & Alerts">
-              {alerts.length}
+              {blockAlerts.length}
             </Badge>
           )}
         </div>

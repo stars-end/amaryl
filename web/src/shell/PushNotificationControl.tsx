@@ -35,12 +35,9 @@ export function PushAlertCard({
       <Bell size={13} className="shrink-0 text-muted-foreground" aria-hidden />
     )
 
-  const badgeVariant =
-    status === 'subscribed'
-      ? 'live'
-      : status === 'unsubscribed' || status === 'ios_install_required'
-        ? 'attn'
-        : 'outline'
+  // Unsubscribed is a quiet default, not an alarm: muted text next to the Enable button.
+  const isQuietOff = status === 'unsubscribed'
+  const badgeVariant = status === 'subscribed' ? 'live' : status === 'ios_install_required' ? 'attn' : 'outline'
 
   return (
     <div
@@ -56,9 +53,19 @@ export function PushAlertCard({
           {icon}
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-xs font-medium text-foreground">Push alerts</span>
-            <Badge variant={badgeVariant} className="w-fit text-[10px]">
-              {statusText}
-            </Badge>
+            {isQuietOff ? (
+              <span
+                className="w-fit text-[11px] text-muted-foreground"
+                data-quiet="true"
+                data-testid="push-status-quiet"
+              >
+                {statusText}
+              </span>
+            ) : (
+              <Badge variant={badgeVariant} className="w-fit text-[10px]">
+                {statusText}
+              </Badge>
+            )}
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -181,7 +188,7 @@ export function PushNotificationBell({
   const dotTone =
     status === 'subscribed'
       ? 'bg-[var(--color-live)]'
-      : status === 'unsubscribed' || status === 'ios_install_required'
+      : status === 'ios_install_required'
         ? 'bg-[var(--color-attn)]'
         : null
 

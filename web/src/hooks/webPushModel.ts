@@ -138,7 +138,7 @@ export function webPushStatusText(status: WebPushStatus): string {
     case 'subscribed':
       return 'Notifications on'
     case 'unsubscribed':
-      return 'Enable alerts'
+      return 'Off on this device'
     case 'ios_install_required':
       return 'Add to Home Screen'
     case 'blocked':

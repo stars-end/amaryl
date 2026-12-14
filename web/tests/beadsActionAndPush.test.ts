@@ -248,7 +248,7 @@ describe('Web Push subscription helpers, VAPID encoding, and status labels (bd-5
     assert.equal(webPushStatusText(iosTabStatus), 'Add to Home Screen')
     assert.equal(webPushGuidance(iosTabStatus), IOS_ADD_TO_HOME_SCREEN_GUIDANCE)
     assert.equal(webPushStatusText('subscribed'), 'Notifications on')
-    assert.equal(webPushStatusText('unsubscribed'), 'Enable alerts')
+    assert.equal(webPushStatusText('unsubscribed'), 'Off on this device')
     assert.equal(webPushStatusText('blocked'), 'Blocked in Settings')
     assert.equal(webPushStatusText('unavailable'), 'Not configured')
 
