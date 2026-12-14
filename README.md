@@ -1,14 +1,62 @@
 # Amaryl
 
-**A calm, cross-platform founder board and multi-agent session desk for stock [Beads](https://github.com/steveyegge/beads) (`bd >= 1.3.4`), [OpenCode](https://opencode.ai), and [Antigravity (`agy`)](https://antigravity.google).**
+A calm founder board that shows what needs your decision and lets you steer multiple coding agents from one place.
+
+![Amaryl demo screenshot](docs/demo-board.png)
+
+> **Prerequisites**
+> - **Python 3.11+** and `git` for the source install.
+> - **[Beads](https://github.com/steveyegge/beads) (`bd >= 1.3.4`)** for real use with your own repository. The demo does not need `bd`.
+> - OpenCode, Antigravity (`agy`), and Tailscale are optional and only needed for the always-on host setup below.
+
+## Quickstart (works today from source)
+
+1. Clone and install from source:
+
+   ```bash
+   git clone https://github.com/stars-end/amaryl.git
+   cd amaryl
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -e .
+   ```
+
+2. Open the demo. It uses bundled sample data and needs no repository, `bd`, Tailscale, or account. Pick any free port; `--open` opens your browser:
+
+   ```bash
+   amaryl --demo --port 8787 --open
+   ```
+
+   If the browser does not open, visit `http://127.0.0.1:8787`. Press `Ctrl+C` to stop.
+
+3. Use it with your own repository in local-only mode:
+
+   ```bash
+   cd /path/to/your/repo
+   amaryl init --local-only --init-beads
+   amaryl up --local-only --port 8787 --open
+   ```
+
+   Local-only mode creates a `0600` bearer token at `~/.config/amaryl/local-token`. `--open` uses it automatically; if you open the URL yourself, include the token:
+
+   ```bash
+   echo "http://127.0.0.1:8787/?token=$(cat ~/.config/amaryl/local-token)"
+   ```
+
+### Which command when
+
+| Command | Use it when |
+| --- | --- |
+| `amaryl --demo` | Try the board immediately against bundled sample data; no repository, `bd`, Tailscale, or account needed. |
+| `amaryl init` | Create or update config for a repository and choose presets/integrations (`--local-only`, `--tailscale`, `--init-beads`). |
+| `amaryl doctor` | Check Python, `bd`, config, auth, OpenCode, `agy`, and Tailscale before starting. |
+| `amaryl up` | Launch the board; initializes config first if needed. |
+
+## What Amaryl Does
 
 The canonical setup runs **Amaryl + Beads + OpenCode + Antigravity on one always-on host** (Linux box or Mac mini) behind **Tailscale HTTPS**, and opens as a **Mac Dock app** or **iOS/Android Home Screen PWA** with WebAuthn passkeys and push alerts.
 
 > Amaryl is an independent, unofficial open-source project. It is not affiliated with or endorsed by Beads, OpenCode, Antigravity, or Tailscale.
-
-![Amaryl demo screenshot](docs/demo-board.png)
-
-## Who Amaryl Is For (and What Is Beads?)
 
 **Who it's for:** Solo founders and tech leads running multiple coding agents across repositories who want one calm cockpit to review diffs/decisions, steer OpenCode + Antigravity sessions side-by-side, and approve blocked work from their laptop or phone without drowning in terminal chatter.
 
@@ -19,25 +67,25 @@ The canonical setup runs **Amaryl + Beads + OpenCode + Antigravity on one always
 - **Live OpenCode + Antigravity (`agy`) Session Desk:** Keep the decision rail beside two native OpenCode conversation panes and peek at the paired `agy` companion without losing unsent drafts or scroll position.
 - **Opinionated 4-Role Model Stack (`amaryl init`):** Separates **Lead** (frontier reasoning), **Worker Primary** (high-throughput coding), **Overflow/Compaction** (fast high-context), and **Interactive Companion** (`agy`) with **zero proxy required**, plus an optional **Magpie** adapter for multi-provider quota pacing and failover.
 
-## 10-Second Demo (Zero Setup)
+## Host Install (available at release)
 
-Preview the full board against the bundled synthetic demo store (`amaryl/fixtures/demo_store.json`) locally with no Beads repo or Tailscale required:
+The release installer and package-index install commands below become available with the first published release. Until then, install from source using the quickstart above.
 
-```bash
-pip install amaryl
-amaryl --demo --open
-```
-
-Or from a source checkout:
+The one-line installer installs `amaryl` (via `uv tool`, `pipx`, or an isolated venv in `~/.local/share/amaryl/venv`) **plus** SHA256-verified stock `bd >= 1.3.4` into `~/.local/bin` (pass `--skip-bd` if you already manage `bd` separately):
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-amaryl --demo --open
+# Available at release:
+curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/install.sh | bash
 ```
 
-Amaryl prints `http://127.0.0.1:8787` and opens the interactive board immediately.
+Or install only the Python package via `uv` / `pipx` / `pip` (available at release; make sure [`bd`](https://github.com/steveyegge/beads) `>= 1.3.4` is also on your `PATH`):
+
+```bash
+# Available at release:
+uv tool install amaryl
+# or: pipx install amaryl
+# or: pip install amaryl
+```
 
 ## Canonical Happy Path: Always-On Host + Tailscale + Mac/Phone PWA
 
@@ -50,23 +98,7 @@ For daily use, run Amaryl on the **host** where your git checkouts and coding ag
 - **[Tailscale](https://tailscale.com)** connected on both your host and your Mac/phone (`tailscale up` + HTTPS/MagicDNS enabled in your tailnet)
 - **[Antigravity (`agy`)](https://antigravity.google)** *(optional)* for paired interactive steering & companion second opinions
 
-### Step 1 — Install `amaryl` + `bd` on the Host
-
-The one-line installer installs `amaryl` (via `uv tool`, `pipx`, or an isolated venv in `~/.local/share/amaryl/venv`) **plus** SHA256-verified stock `bd >= 1.3.4` into `~/.local/bin` (pass `--skip-bd` if you already manage `bd` separately):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/install.sh | bash
-```
-
-Or install only the Python package via `uv` / `pipx` / `pip` (make sure [`bd`](https://github.com/steveyegge/beads) `>= 1.3.4` is also on your `PATH`):
-
-```bash
-uv tool install amaryl
-# or: pipx install amaryl
-# or: pip install amaryl
-```
-
-### Step 2 — Initialize Beads, OpenCode+`agy` Config, and Background Service
+### Step 1 — Initialize Beads, OpenCode+`agy` Config, and Background Service
 
 Run inside your primary git repository:
 
@@ -81,7 +113,7 @@ amaryl doctor
 amaryl service install
 ```
 
-### Step 3 — Allow Your Mac/Phone & Open the Client PWA
+### Step 2 — Allow Your Mac/Phone & Open the Client PWA
 
 Authorize your laptop/phone Tailscale device, expose Amaryl's private `0600` Unix socket via `tailscale serve`, enroll a hardware passkey, and scan or open the URL:
 
@@ -97,18 +129,6 @@ amaryl web enroll
 Open the printed MagicDNS HTTPS URL (for example `https://<host>.example.com:8443`) on your client:
 - **macOS Safari:** File -> **Add to Dock** (gives you a native desktop window + notifications)
 - **iOS Safari / Android Chrome:** Share -> **Add to Home Screen** (installs the mobile PWA with Touch ID / Face ID passkeys and Web Push alerts)
-
----
-
-### Alternative: Single-Laptop Local-Only Quickstart (No Tailscale)
-
-Trying Amaryl on one laptop without Tailscale? Bind strictly to `127.0.0.1` with a `0600` local bearer token:
-
-```bash
-cd /path/to/your/repo
-amaryl init --local-only --init-beads
-amaryl up --local-only --open
-```
 
 ## CLI Reference & Onboarding Options
 
