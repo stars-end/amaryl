@@ -14,8 +14,11 @@ from xml.sax.saxutils import escape as xml_escape
 from .config import BoardConfig, ensure_local_token, load_config
 from .init_wizard import (
     DEFAULT_PRESET,
+    add_allowed_node_key,
     detect_local_tools,
     detect_tailscale_info,
+    detect_tailscale_peers,
+    resolve_tailscale_peer_target,
     resolve_tool_path,
     write_init_config,
 )
@@ -194,6 +197,14 @@ def run_doctor(config_path: str | Path | None = None, *, as_json: bool = False) 
     return 0 if report["ok"] else 1
 
 
+def _format_peer_row(peer: dict[str, Any], allowed_keys: set[str]) -> str:
+    label = peer["host_name"] or peer["dns_name"] or peer["node_key"]
+    parts = [p for p in (peer.get("os") or "", "online" if peer.get("online") else "offline") if p]
+    meta = ", ".join(parts)
+    status = " [allowed]" if peer["node_key"] in allowed_keys else ""
+    return f"{label} ({meta}) — {peer['node_key']}{status}"
+
+
 def run_pair(
     config_path: str | Path | None = None,
     *,
@@ -201,10 +212,77 @@ def run_pair(
     enroll_token: str = "",
     url_override: str = "",
     no_qr: bool = False,
+    allow_targets: list[str] | None = None,
+    list_peers: bool = False,
 ) -> int:
     """Print pairing URLs, `tailscale serve` / `/enroll` instructions, and terminal QR."""
+    cfg_path = _default_config_path(config_path)
     cfg = load_config(config_path)
     ts = detect_tailscale_info()
+    peers = detect_tailscale_peers()
+
+    if allow_targets:
+        if not cfg_path.is_file():
+            print(
+                f"error: config file not found at {cfg_path}. Run `amaryl init --tailscale` first.",
+                file=sys.stderr,
+            )
+            return 1
+        for raw_target in allow_targets:
+            try:
+                node_key, label = resolve_tailscale_peer_target(raw_target, peers)
+                added, updated_keys = add_allowed_node_key(cfg_path, node_key)
+            except (ValueError, FileNotFoundError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            verb = "Allowed" if added else "Already allowed"
+            print(f"{verb} Tailscale client '{label}' ({node_key}) in {cfg_path} [{len(updated_keys)} total]")
+        cfg = load_config(cfg_path)
+
+    allowed_set = set(cfg.web_allowed_node_keys)
+    if list_peers:
+        if not peers:
+            print("No Tailscale peers detected (is `tailscale` connected?).")
+            return 0
+        print("Detected Tailscale peers:")
+        for idx, peer in enumerate(peers, start=1):
+            print(f"  {idx}. {_format_peer_row(peer, allowed_set)}")
+        return 0
+
+    if (
+        not allow_targets
+        and not url_override
+        and not no_qr
+        and cfg_path.is_file()
+        and ts["running"]
+        and sys.stdin.isatty()
+    ):
+        unallowed = [p for p in peers if p["node_key"] not in allowed_set]
+        if unallowed:
+            print("Unlisted Tailnet devices found (pick one to add to [web].allowed_node_keys, or Enter to skip):")
+            shown = unallowed[:8]
+            for idx, peer in enumerate(shown, start=1):
+                print(f"  {idx}. {_format_peer_row(peer, allowed_set)}")
+            try:
+                choice = input("Authorize device [number / hostname / Enter to skip]: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                choice = ""
+            if choice:
+                if choice.isdigit() and 1 <= int(choice) <= len(shown):
+                    chosen_peer = shown[int(choice) - 1]
+                    node_key = chosen_peer["node_key"]
+                    label = chosen_peer["host_name"] or chosen_peer["dns_name"] or node_key
+                else:
+                    try:
+                        node_key, label = resolve_tailscale_peer_target(choice, peers)
+                    except ValueError as exc:
+                        print(f"error: {exc}", file=sys.stderr)
+                        return 1
+                added, _ = add_allowed_node_key(cfg_path, node_key)
+                verb = "Allowed" if added else "Already allowed"
+                print(f"{verb} Tailscale client '{label}' ({node_key}) in {cfg_path}\n")
+                cfg = load_config(cfg_path)
+                allowed_set = set(cfg.web_allowed_node_keys)
 
     pair_url = url_override.strip()
     mode = "custom"
@@ -228,6 +306,7 @@ def run_pair(
     print("=" * 40)
     if mode == "tailscale":
         print(f"Tailscale node : {ts['node_key']}")
+        print(f"Allowed clients: {len(cfg.web_allowed_node_keys)}")
         print(f"Pairing URL    : {pair_url}")
         print("")
         print("1. Expose Amaryl's private 0600 socket on your tailnet:")
@@ -236,6 +315,10 @@ def run_pair(
         print("   amaryl web enroll")
         print("3. Open the URL above (or scan the QR) on iOS Safari / Android / macOS Safari")
         print("   and tap 'Add to Home Screen' / 'Add to Dock' to install the PWA.")
+        unallowed_hints = [p for p in peers if p["node_key"] not in allowed_set][:3]
+        if unallowed_hints:
+            sample = unallowed_hints[0]["host_name"] or unallowed_hints[0]["dns_name"] or unallowed_hints[0]["node_key"]
+            print(f"4. Allow another Tailnet device (Mac/phone): amaryl pair --allow {sample}")
     elif mode == "local-only":
         print(f"Local URL      : {pair_url}")
         print(f"Token file     : {cfg.resolved_local_token_file}")
@@ -259,12 +342,12 @@ def run_pair(
 
 
 def _resolve_amaryl_argv() -> list[str]:
-    found = shutil.which("amaryl")
-    if found:
-        return [found]
     sibling = Path(sys.executable).parent / "amaryl"
     if sibling.is_file():
         return [str(sibling)]
+    found = shutil.which("amaryl")
+    if found:
+        return [found]
     return [sys.executable, "-m", "amaryl.cli"]
 
 
@@ -433,6 +516,29 @@ def run_service_install(
         else:
             print("To enable on Linux: systemctl --user daemon-reload && systemctl --user enable --now amaryl-web.service")
     return 0
+
+
+def init_beads_repo(repo_dir: Path | None = None, *, bd_bin: str = "bd") -> tuple[bool, str]:
+    """Run `bd init` in `repo_dir` if `.beads` does not exist yet."""
+    target = (repo_dir or Path.cwd()).expanduser()
+    if (target / ".beads").is_dir():
+        return True, f"Beads already initialized in {target / '.beads'}"
+    bd_path = resolve_tool_path(bd_bin)
+    if not bd_path:
+        return False, "Cannot initialize Beads: `bd` was not found on PATH (install bd >= 1.3.4)."
+    proc = subprocess.run(
+        [bd_path, "init"],
+        cwd=str(target),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+        return False, f"`bd init` failed in {target}: {err}"
+    return True, f"Initialized Beads store in {target / '.beads'}"
 
 
 def run_up(

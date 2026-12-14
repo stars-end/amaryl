@@ -10,8 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
+import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +86,31 @@ def detect_local_tools() -> dict[str, bool]:
     }
 
 
+def _run_tailscale_status_json() -> dict[str, Any] | None:
+    """Return parsed `tailscale status --json` payload or None when unavailable."""
+    ts_bin = resolve_tool_path("tailscale")
+    if not ts_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [ts_bin, "status", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def detect_tailscale_info() -> dict[str, Any]:
     """Inspect local tailscaled status without mutating state or failing on missing tailscale."""
     info: dict[str, Any] = {
@@ -95,27 +122,8 @@ def detect_tailscale_info() -> dict[str, Any]:
         "tailscale_ips": [],
         "backend_state": "",
     }
-    ts_bin = resolve_tool_path("tailscale")
-    if not ts_bin:
-        return info
-    try:
-        proc = subprocess.run(
-            [ts_bin, "status", "--json"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2.5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return info
-    if proc.returncode != 0 or not (proc.stdout or "").strip():
-        return info
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return info
-    if not isinstance(data, dict):
+    data = _run_tailscale_status_json()
+    if data is None:
         return info
     backend_state = str(data.get("BackendState") or "")
     self_node = data.get("Self") if isinstance(data.get("Self"), dict) else {}
@@ -133,6 +141,77 @@ def detect_tailscale_info() -> dict[str, Any]:
         "running": backend_state == "Running" and bool(node_key),
     })
     return info
+
+
+def detect_tailscale_peers() -> list[dict[str, Any]]:
+    """Return Tailnet peer devices from `tailscale status --json`, online first."""
+    data = _run_tailscale_status_json()
+    if data is None:
+        return []
+    raw_peers = data.get("Peer")
+    if not isinstance(raw_peers, dict):
+        return []
+    peers: list[dict[str, Any]] = []
+    for raw in raw_peers.values():
+        if not isinstance(raw, dict):
+            continue
+        node_key = str(raw.get("PublicKey") or "").strip()
+        if not node_key:
+            continue
+        raw_ips = raw.get("TailscaleIPs")
+        ips = [str(ip).strip() for ip in raw_ips if str(ip).strip()] if isinstance(raw_ips, list) else []
+        peers.append({
+            "node_key": node_key,
+            "host_name": str(raw.get("HostName") or "").strip(),
+            "dns_name": str(raw.get("DNSName") or "").strip().rstrip("."),
+            "os": str(raw.get("OS") or "").strip(),
+            "tailscale_ips": ips,
+            "online": bool(raw.get("Online", False)),
+        })
+    peers.sort(
+        key=lambda p: (
+            not p["online"],
+            (p["host_name"] or p["dns_name"] or p["node_key"]).lower(),
+        )
+    )
+    return peers
+
+
+def resolve_tailscale_peer_target(
+    target: str,
+    peers: list[dict[str, Any]],
+) -> tuple[str, str]:
+    """Resolve a peer hostname, MagicDNS name, IP, or explicit nodekey to `(node_key, label)`."""
+    clean = target.strip()
+    if not clean:
+        raise ValueError("Peer identifier or nodekey cannot be empty.")
+    if clean.startswith("nodekey:"):
+        for peer in peers:
+            if peer["node_key"] == clean:
+                label = peer["host_name"] or peer["dns_name"] or clean
+                return clean, label
+        return clean, clean
+
+    needle = clean.rstrip(".").lower()
+    matches: list[dict[str, Any]] = []
+    for peer in peers:
+        host = peer["host_name"].lower()
+        dns = peer["dns_name"].lower()
+        short_dns = dns.split(".", 1)[0] if dns else ""
+        ips = [ip.lower() for ip in peer.get("tailscale_ips", [])]
+        if needle in {host, dns, short_dns, *ips} - {""}:
+            matches.append(peer)
+
+    if len(matches) == 1:
+        peer = matches[0]
+        label = peer["host_name"] or peer["dns_name"] or peer["node_key"]
+        return peer["node_key"], label
+    if len(matches) > 1:
+        opts = ", ".join(p["dns_name"] or p["host_name"] or p["node_key"] for p in matches)
+        raise ValueError(f"Multiple Tailscale peers match {clean!r}: {opts}. Pass the exact DNS name or nodekey.")
+    available = ", ".join(p["host_name"] or p["dns_name"] or p["node_key"] for p in peers[:8])
+    hint = f" Known peers: {available}." if available else " No Tailscale peers detected."
+    raise ValueError(f"No Tailscale peer matched {clean!r}.{hint}")
 
 
 def _toml_str(value: str) -> str:
@@ -336,3 +415,72 @@ def write_init_config(
         cfg_stub = BoardConfig(web_local_only=True, web_local_token_file=Path(token_path_str).expanduser())
         ensure_local_token(cfg_stub)
     return target
+
+
+def add_allowed_node_key(config_path: Path, node_key: str) -> tuple[bool, list[str]]:
+    """Append `node_key` to `[web].allowed_node_keys` in `config_path` preserving other TOML content."""
+    clean_key = node_key.strip()
+    if not clean_key:
+        raise ValueError("node_key cannot be empty")
+    target = config_path.expanduser()
+    if not target.is_file():
+        raise FileNotFoundError(f"Config file not found: {target}")
+
+    raw_text = target.read_text(encoding="utf-8")
+    parsed = tomllib.loads(raw_text)
+    web_section = parsed.get("web") if isinstance(parsed.get("web"), dict) else {}
+    existing = [str(k).strip() for k in (web_section.get("allowed_node_keys") or []) if str(k).strip()]
+    if clean_key in existing:
+        return False, existing
+
+    updated = [*existing, clean_key]
+    keys_line = f"allowed_node_keys = [{', '.join(_toml_str(k) for k in updated)}]"
+    lines = raw_text.splitlines()
+    web_start: int | None = None
+    web_end = len(lines)
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if re.match(r"^\[web\]\s*(?:#.*)?$", stripped):
+            web_start = idx
+            continue
+        if web_start is not None and stripped.startswith("["):
+            web_end = idx
+            break
+
+    if web_start is None:
+        sep = "" if (not raw_text or raw_text.endswith("\n")) else "\n"
+        new_text = f"{raw_text}{sep}\n[web]\nlocal_only = false\n{keys_line}\n"
+    else:
+        body = lines[web_start + 1 : web_end]
+        new_body: list[str] = []
+        replaced_keys = False
+        idx = 0
+        while idx < len(body):
+            line = body[idx]
+            if re.match(r"^\s*local_only\s*=\s*true\b", line):
+                new_body.append(re.sub(r"\btrue\b", "false", line, count=1))
+                idx += 1
+                continue
+            if re.match(r"^\s*allowed_node_keys\s*=", line):
+                rhs = line.split("=", 1)[1]
+                balance = rhs.count("[") - rhs.count("]")
+                idx += 1
+                while balance > 0 and idx < len(body):
+                    balance += body[idx].count("[") - body[idx].count("]")
+                    idx += 1
+                if not replaced_keys:
+                    new_body.append(keys_line)
+                    replaced_keys = True
+                continue
+            new_body.append(line)
+            idx += 1
+        if not replaced_keys:
+            new_body.insert(0, keys_line)
+        merged_lines = [*lines[: web_start + 1], *new_body, *lines[web_end:]]
+        trailing = "\n" if (not raw_text or raw_text.endswith("\n")) else ""
+        new_text = "\n".join(merged_lines) + trailing
+
+    tomllib.loads(new_text)
+    target.write_text(new_text, encoding="utf-8")
+    return True, updated
+

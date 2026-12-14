@@ -2,25 +2,26 @@
 
 **A calm, cross-platform founder board and multi-agent session desk for stock [Beads](https://github.com/steveyegge/beads) (`bd >= 1.3.4`), [OpenCode](https://opencode.ai), and [Antigravity (`agy`)](https://antigravity.google).**
 
-Run it as a **Desktop Web PWA** (macOS Safari "Add to Dock" or any browser) or a **Mobile PWA** (iOS/Android Home Screen with WebAuthn passkeys and push notifications) — backed by one locked writer for human decisions and an opinionated 4-role model stack.
+The canonical setup runs **Amaryl + Beads + OpenCode + Antigravity on one always-on host** (Linux box or Mac mini) behind **Tailscale HTTPS**, and opens as a **Mac Dock app** or **iOS/Android Home Screen PWA** with WebAuthn passkeys and push alerts.
 
 > Amaryl is an independent, unofficial open-source project. It is not affiliated with or endorsed by Beads, OpenCode, Antigravity, or Tailscale.
 
 ![Amaryl demo screenshot](docs/demo-board.png)
 
-## Why Amaryl?
+## Who Amaryl Is For (and What Is Beads?)
 
-When you orchestrate multiple coding agents across repositories, chat windows blur together and real approvals get buried under status chatter. Amaryl separates **decisions**, **work state**, and **live agent sessions**:
+**Who it's for:** Solo founders and tech leads running multiple coding agents across repositories who want one calm cockpit to review diffs/decisions, steer OpenCode + Antigravity sessions side-by-side, and approve blocked work from their laptop or phone without drowning in terminal chatter.
 
-- **Cross-platform Web & Mobile PWA:** Answer human gates from your desktop browser or iPhone/Android over Tailscale HTTPS, triage Beads in batch, and track delivery status in real time.
-- **Native stock Beads (`bd >= 1.3.4`) as the single source of truth:** Zero duplicate kanban database. `NEEDS YOU` surfaces *only* open native human gates (`bd gate --type human`) and `human`-labelled asks, answered through one first-answer-wins writer.
-- **Live OpenCode + Antigravity (`agy`) session desk:** Keep the decision rail beside two native OpenCode conversation panes and peek at the paired `agy` companion without losing unsent drafts or scroll position.
-- **Opinionated 4-role model framework (`amaryl init`):** Separate **Lead** (frontier reasoning), **Worker Primary** (high-throughput coding), **Overflow/Compaction** (fast high-context), and **Interactive Companion** (`agy`) — with **zero proxy required** out of the box, plus an optional **Magpie** adapter for multi-provider quota pacing and automatic failover.
-- **Zero-config demo, 60-second setup:** Preview with `amaryl --demo` immediately, or run `amaryl up` inside any `bd init` repository.
+**What is Beads (`bd`)?** [Beads](https://github.com/steveyegge/beads) is a lightweight, git-native issue and dependency tracker (`bd`) stored right inside your repo's `.beads/` folder. **Amaryl treats Beads as its single source of truth**—your backlog, dependencies, and `bd gate --type human` approvals live in `bd`, never in a duplicate Kanban database. (`scripts/install.sh` installs `bd >= 1.3.4` automatically alongside `amaryl`, and `amaryl init --init-beads` initializes `.beads/` in one step.)
 
-## 10-Second Demo
+- **Always-On Host -> Any Client PWA:** Run agents where your repos and GPUs/CPUs live; approve gates and check progress from macOS Safari ("Add to Dock"), iPhone, or Android over Tailscale HTTPS.
+- **Decision-First `NEEDS YOU` Rail:** Surfaces *only* open native human gates (`bd gate --type human`) and `human`-labelled asks, answered through one first-answer-wins locked writer.
+- **Live OpenCode + Antigravity (`agy`) Session Desk:** Keep the decision rail beside two native OpenCode conversation panes and peek at the paired `agy` companion without losing unsent drafts or scroll position.
+- **Opinionated 4-Role Model Stack (`amaryl init`):** Separates **Lead** (frontier reasoning), **Worker Primary** (high-throughput coding), **Overflow/Compaction** (fast high-context), and **Interactive Companion** (`agy`) with **zero proxy required**, plus an optional **Magpie** adapter for multi-provider quota pacing and failover.
 
-Preview the full board against the bundled synthetic demo store (`amaryl/fixtures/demo_store.json`) with zero setup:
+## 10-Second Demo (Zero Setup)
+
+Preview the full board against the bundled synthetic demo store (`amaryl/fixtures/demo_store.json`) locally with no Beads repo or Tailscale required:
 
 ```bash
 pip install amaryl
@@ -36,19 +37,28 @@ pip install -e ".[dev]"
 amaryl --demo --open
 ```
 
-Amaryl prints the clickable `http://127.0.0.1:8787` URL and opens the board in your browser.
+Amaryl prints `http://127.0.0.1:8787` and opens the interactive board immediately.
 
-## Install
+## Canonical Happy Path: Always-On Host + Tailscale + Mac/Phone PWA
 
-### One-line installer (macOS & Linux)
+For daily use, run Amaryl on the **host** where your git checkouts and coding agents live, then open it on your Mac or phone.
 
-Uses `uv tool`, `pipx`, or an isolated virtualenv in `~/.local/share/amaryl/venv`:
+### Host Prerequisites
+
+- **Python >= 3.11** and **`bd >= 1.3.4`** (`scripts/install.sh` installs `bd` automatically if missing)
+- **[OpenCode](https://opencode.ai)** (`opencode`) for headless/web lead & worker sessions (`opencode serve` on `127.0.0.1:4096`)
+- **[Tailscale](https://tailscale.com)** connected on both your host and your Mac/phone (`tailscale up` + HTTPS/MagicDNS enabled in your tailnet)
+- **[Antigravity (`agy`)](https://antigravity.google)** *(optional)* for paired interactive steering & companion second opinions
+
+### Step 1 — Install `amaryl` + `bd` on the Host
+
+The one-line installer installs `amaryl` (via `uv tool`, `pipx`, or an isolated venv in `~/.local/share/amaryl/venv`) **plus** SHA256-verified stock `bd >= 1.3.4` into `~/.local/bin` (pass `--skip-bd` if you already manage `bd` separately):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/install.sh | bash
 ```
 
-### `uv` / `pipx` / `pip`
+Or install only the Python package via `uv` / `pipx` / `pip` (make sure [`bd`](https://github.com/steveyegge/beads) `>= 1.3.4` is also on your `PATH`):
 
 ```bash
 uv tool install amaryl
@@ -56,89 +66,71 @@ uv tool install amaryl
 # or: pip install amaryl
 ```
 
-### Homebrew (macOS & Linux)
+### Step 2 — Initialize Beads, OpenCode+`agy` Config, and Background Service
+
+Run inside your primary git repository:
 
 ```bash
-brew install stars-end/tap/amaryl
-```
+# Auto-detect Tailscale, opencode, agy, bd, and initialize .beads/ if missing
+amaryl init --tailscale --init-beads --preset frontier-workhorse
 
-## 60-Second Onboarding (`amaryl up`)
-
-Run one command to initialize `~/.config/amaryl/config.toml` (if missing), verify local tools, and start the board:
-
-```bash
-amaryl up --open
-```
-
-Or step through onboarding explicitly:
-
-```bash
-# 1. Auto-detect bd, opencode (~/.opencode/bin/opencode or PATH), agy, and Tailscale
-amaryl init --preset frontier-workhorse
-
-#    Force loopback-only localhost mode (127.0.0.1 + 0600 bearer token):
-amaryl init --local-only
-
-#    Force Tailscale allowlist + MagicDNS origin mode:
-amaryl init --tailscale
-
-#    Print the matching OpenCode agent config snippet:
-amaryl init --preset frontier-workhorse --emit-opencode-snippet
-
-#    Optional: enable the Magpie adapter for multi-provider quota pacing & failover
-amaryl init --preset frontier-workhorse --with-magpie
-
-# 2. Check prerequisites & config validity
+# Verify tools, Tailscale allowlist, and .beads store
 amaryl doctor
+
+# Start the board now (and/or install as a persistent systemd / LaunchAgent service)
+amaryl service install
 ```
 
-Available presets:
-- `frontier-workhorse` *(default)* — Frontier Lead (`anthropic/claude-opus-4-6`) + Workhorse Worker (`zhipu/glm-5`) + fast Overflow/Compaction (`deepseek/deepseek-chat`) + `agy` companion.
-- `balanced` — Lower-cost daily stack (`anthropic/claude-sonnet-4-6` Lead + `deepseek/deepseek-chat` Worker + `agy`).
-- `local-ollama` — Air-gapped / zero-spend local Ollama models (`ollama/qwen3-coder:32b` + `ollama/qwen3:14b`).
+### Step 3 — Allow Your Mac/Phone & Open the Client PWA
 
-Read the full rationale in [docs/MODEL_FRAMEWORK.md](docs/MODEL_FRAMEWORK.md).
-
-## Running Amaryl & Mobile Pairing
-
-### Desktop & Web Server (`amaryl` / `amaryl-web`)
+Authorize your laptop/phone Tailscale device, expose Amaryl's private `0600` Unix socket via `tailscale serve`, enroll a hardware passkey, and scan or open the URL:
 
 ```bash
-# One-command onboarding & launch
-amaryl up
+# List Tailnet peers or authorize your Mac/phone in [web].allowed_node_keys
+amaryl pair --list-peers
+amaryl pair --allow my-macbook --allow my-iphone
 
-# Start using your existing ~/.config/amaryl/config.toml
-amaryl-web
-# or equivalently:
-amaryl web serve --config ~/.config/amaryl/config.toml
-
-# Local-only loopback mode (127.0.0.1:8787 + 0600 bearer token)
-amaryl web --local-only --open
-```
-
-### Mobile PWA & Passkey Pairing (`amaryl pair`)
-
-To open Amaryl from iPhone Safari, Android, or macOS Safari ("Add to Dock") over Tailscale MagicDNS HTTPS with hardware Touch ID / Face ID passkeys:
-
-```bash
-# Print pairing URL, `tailscale serve` command, and terminal QR code
-amaryl pair
-
-# Open a 5-minute WebAuthn passkey enrollment window
+# On the host, run the printed `tailscale serve --bg ...` command, then start a 5-min passkey window:
 amaryl web enroll
 ```
 
-### Background Service (`amaryl service install`)
+Open the printed MagicDNS HTTPS URL (for example `https://<host>.example.com:8443`) on your client:
+- **macOS Safari:** File -> **Add to Dock** (gives you a native desktop window + notifications)
+- **iOS Safari / Android Chrome:** Share -> **Add to Home Screen** (installs the mobile PWA with Touch ID / Face ID passkeys and Web Push alerts)
 
-Install a user-level background service on macOS (`~/Library/LaunchAgents/ai.amaryl.web.plist`) or Linux (`~/.config/systemd/user/amaryl-web.service`):
+---
+
+### Alternative: Single-Laptop Local-Only Quickstart (No Tailscale)
+
+Trying Amaryl on one laptop without Tailscale? Bind strictly to `127.0.0.1` with a `0600` local bearer token:
 
 ```bash
-# Preview the generated LaunchAgent / systemd unit
-amaryl service install --dry-run
-
-# Install and enable the background service
-amaryl service install
+cd /path/to/your/repo
+amaryl init --local-only --init-beads
+amaryl up --local-only --open
 ```
+
+## CLI Reference & Onboarding Options
+
+```bash
+# Step through presets & integrations
+amaryl init --preset frontier-workhorse        # Lead + Worker + Overflow + agy companion (zero proxy)
+amaryl init --preset balanced                  # Lower-cost Sonnet Lead + DeepSeek Worker + agy
+amaryl init --preset local-ollama              # Zero-spend local Ollama setup
+amaryl init --emit-opencode-snippet            # Print matching OpenCode agent model JSON
+amaryl init --with-magpie                      # Opt in to the Magpie multi-provider quota/failover adapter
+
+# Preview or install user background service (LaunchAgent on macOS, systemd --user on Linux)
+amaryl service install --dry-run
+amaryl service install
+
+# Run directly from CLI or check existing config
+amaryl up
+amaryl-web
+amaryl web --local-only --open
+```
+
+Read the full model-role rationale in [docs/MODEL_FRAMEWORK.md](docs/MODEL_FRAMEWORK.md).
 
 What you get in the browser and mobile PWA:
 - **Board & Decision Rail:** Resolve open human gates in two clicks/keys; cold-start safe Web Push alerts coalesce bursts into one summary notification instead of spamming.

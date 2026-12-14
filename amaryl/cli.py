@@ -422,6 +422,11 @@ def _run_init_subcommand(argv: list[str]) -> int:
         help="Print matching OpenCode lead/worker agent JSON snippet",
     )
     parser.add_argument("--force", action="store_true", help="Overwrite existing config file")
+    parser.add_argument(
+        "--init-beads",
+        action="store_true",
+        help="Initialize `.beads/` via `bd init` in the current directory if missing",
+    )
     args = parser.parse_args(argv)
 
     tools = detect_local_tools()
@@ -498,9 +503,19 @@ def _run_init_subcommand(argv: list[str]) -> int:
     auth_desc = "local-only (127.0.0.1 + bearer token)" if local_only else f"tailscale ({allowed_node_keys[0]})"
     print(f"Wrote {written} (preset={args.preset}, auth={auth_desc}, magpie={'on' if args.with_magpie else 'off'})")
     print(f"Detected tools: {detected}")
+    if args.init_beads:
+        from .onboarding import init_beads_repo
+
+        ok_bd, msg_bd = init_beads_repo(Path.cwd())
+        if not ok_bd:
+            print(f"error: {msg_bd}", file=sys.stderr)
+            return 1
+        print(msg_bd)
+    elif not (Path.cwd() / ".beads").is_dir() and not os.environ.get("BEADS_DIR"):
+        print("Tip: run `bd init` (or re-run with `--init-beads`) inside your repo so Amaryl can track Beads issues.")
     print("Next steps:")
     print(f"  1. Review {written}")
-    print("  2. Run `amaryl up` to launch, `amaryl --demo` for a preview, or `amaryl pair` for mobile QR setup.")
+    print("  2. Run `amaryl up` to launch, `amaryl --demo` for a preview, or `amaryl pair` for mobile/Mac PWA setup.")
     return 0
 
 
@@ -555,6 +570,18 @@ def _run_pair_subcommand(argv: list[str]) -> int:
     parser.add_argument("--enroll-token", default="", help="Optional enrollment token to embed as ?enroll=<token>")
     parser.add_argument("--url", dest="url_override", default="", help="Optional explicit URL to encode as QR")
     parser.add_argument("--no-qr", action="store_true", help="Skip printing ASCII QR code")
+    parser.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        metavar="PEER_OR_NODEKEY",
+        help="Authorize a Tailscale client hostname, DNS name, IP, or nodekey:... in [web].allowed_node_keys",
+    )
+    parser.add_argument(
+        "--list-peers",
+        action="store_true",
+        help="List Tailnet peers detected by `tailscale status --json` and exit",
+    )
     args = parser.parse_args(argv)
     return run_pair(
         args.config,
@@ -562,6 +589,8 @@ def _run_pair_subcommand(argv: list[str]) -> int:
         enroll_token=args.enroll_token,
         url_override=args.url_override,
         no_qr=args.no_qr,
+        allow_targets=args.allow,
+        list_peers=args.list_peers,
     )
 
 

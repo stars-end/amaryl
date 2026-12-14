@@ -29,7 +29,13 @@ import pytest
 
 from amaryl.cli import main
 from amaryl.config import load_config
-from amaryl.init_wizard import detect_local_tools, detect_tailscale_info, write_init_config
+from amaryl.init_wizard import (
+    detect_local_tools,
+    detect_tailscale_info,
+    detect_tailscale_peers,
+    write_init_config,
+)
+from amaryl.onboarding import _resolve_amaryl_argv
 from amaryl.qr import encode_qr_matrix, render_qr_ascii
 from amaryl.worker_conformance import run_worker_adapter_conformance
 from amaryl.workers import LocalWorktreeWorkerAdapter, resolve_worker_adapter
@@ -334,13 +340,142 @@ def test_onboarding_init_doctor_pair_service_and_install_script(
     assert "WantedBy=default.target" in lin_out
 
 
-def test_install_script_help_and_dry_run() -> None:
+def test_install_script_help_and_dry_run(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     inst = repo_root / "scripts" / "install.sh"
     assert inst.is_file()
     res_help = subprocess.run([str(inst), "--help"], capture_output=True, text=True, check=False)
     assert res_help.returncode == 0
     assert "--dry-run" in res_help.stdout
-    res_dry = subprocess.run([str(inst), "--dry-run", "--from", str(repo_root)], capture_output=True, text=True, check=False)
+    assert "--skip-bd" in res_help.stdout
+
+    # When `bd` is absent from PATH, install.sh --dry-run includes SHA256-verified bd install.
+    no_bd_bin = tmp_path / "empty-bin"
+    no_bd_bin.mkdir()
+    clean_env = {"PATH": f"{no_bd_bin}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    res_dry = subprocess.run(
+        ["bash", str(inst), "--dry-run", "--from", str(repo_root)],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert res_dry.returncode == 0
     assert "[dry-run]" in res_dry.stdout
+    assert "steveyegge/beads/releases/download" in res_dry.stdout
+    assert "verify SHA256 ==" in res_dry.stdout
+
+    # `--skip-bd` omits bd download even when missing from PATH.
+    res_skip = subprocess.run(
+        ["bash", str(inst), "--dry-run", "--skip-bd", "--from", str(repo_root)],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_skip.returncode == 0
+    assert "Skipping Beads (bd) check (--skip-bd)." in res_skip.stdout
+    assert "steveyegge/beads/releases/download" not in res_skip.stdout
+
+
+def test_pair_allow_list_peers_init_beads_and_resolve_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean_home = tmp_path / "home"
+    clean_home.mkdir()
+    monkeypatch.setenv("HOME", str(clean_home))
+    monkeypatch.delenv("AMARYL_CONFIG", raising=False)
+
+    # 1. `_resolve_amaryl_argv()` prefers active environment sibling over stale PATH binary
+    other_bin = tmp_path / "other-bin"
+    other_bin.mkdir()
+    other_amaryl = other_bin / "amaryl"
+    other_amaryl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    other_amaryl.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{other_bin}:/usr/bin:/bin")
+    sibling_amaryl = Path(sys.executable).parent / "amaryl"
+    if sibling_amaryl.is_file():
+        assert _resolve_amaryl_argv() == [str(sibling_amaryl)]
+
+    # 2. Fake tailscale + fake bd for peer discovery, `--list-peers`, `--allow`, and `--init-beads`
+    fake_bin = clean_home / "bin"
+    fake_bin.mkdir()
+    ts_bin = fake_bin / "tailscale"
+    ts_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    ts_bin.chmod(0o755)
+
+    bd_calls: list[list[str]] = []
+    bd_bin = fake_bin / "bd"
+    bd_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    bd_bin.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+
+    status_payload = {
+        "BackendState": "Running",
+        "Self": {
+            "PublicKey": "nodekey:self001",
+            "DNSName": "host-box.example.com.",
+            "HostName": "host-box",
+            "TailscaleIPs": ["198.51.100.1"],
+        },
+        "Peer": {
+            "p1": {
+                "PublicKey": "nodekey:laptop002",
+                "DNSName": "founder-laptop.example.com.",
+                "HostName": "founder-laptop",
+                "OS": "macOS",
+                "TailscaleIPs": ["198.51.100.2"],
+                "Online": True,
+            },
+            "p2": {
+                "PublicKey": "nodekey:phone003",
+                "DNSName": "founder-phone.example.com.",
+                "HostName": "founder-phone",
+                "OS": "iOS",
+                "TailscaleIPs": ["198.51.100.3"],
+                "Online": False,
+            },
+        },
+    }
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and len(cmd) >= 2 and Path(cmd[0]).name == "tailscale" and cmd[1] == "status":
+            return SimpleNamespace(returncode=0, stdout=json.dumps(status_payload), stderr="")
+        if isinstance(cmd, list) and len(cmd) >= 2 and Path(cmd[0]).name == "bd" and cmd[1] == "init":
+            bd_calls.append(cmd)
+            cwd = Path(kwargs.get("cwd") or Path.cwd())
+            (cwd / ".beads").mkdir(parents=True, exist_ok=True)
+            return SimpleNamespace(returncode=0, stdout="Initialized", stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    peers = detect_tailscale_peers()
+    assert [p["host_name"] for p in peers] == ["founder-laptop", "founder-phone"]
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    monkeypatch.chdir(repo_dir)
+    cfg_path = clean_home / ".config" / "amaryl" / "config.toml"
+    assert main(["init", "--tailscale", "--init-beads", "--output", str(cfg_path)]) == 0
+    assert (repo_dir / ".beads").is_dir()
+    assert len(bd_calls) == 1
+    capsys.readouterr()
+
+    assert main(["pair", "--config", str(cfg_path), "--list-peers"]) == 0
+    list_out = capsys.readouterr().out
+    assert "founder-laptop" in list_out
+    assert "nodekey:laptop002" in list_out
+
+    assert main(["pair", "--config", str(cfg_path), "--allow", "founder-laptop", "--allow", "nodekey:phone003", "--no-qr"]) == 0
+    pair_out = capsys.readouterr().out
+    assert "Allowed Tailscale client 'founder-laptop' (nodekey:laptop002)" in pair_out
+    assert "Allowed Tailscale client 'founder-phone' (nodekey:phone003)" in pair_out
+
+    parsed = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    assert parsed["web"]["allowed_node_keys"] == ["nodekey:self001", "nodekey:laptop002", "nodekey:phone003"]
+    assert parsed["web"]["local_only"] is False
+
+    # Unknown peer hostname returns non-zero without mutating config.toml
+    assert main(["pair", "--config", str(cfg_path), "--allow", "unknown-device", "--no-qr"]) == 1
+    capsys.readouterr()
