@@ -68,7 +68,12 @@ def test_server_receives_a_listening_owner_only_socket(tmp_path, monkeypatch):
         assert sock_path.stat().st_mode & 0o777 == 0o600
 
     monkeypatch.setattr(uvicorn.Server, "run", check_socket)
-    assert run_web_server(load_config(demo=True), socket_path=str(sock_path)) == 0
+    # A Unix socket is the Tailscale-allowlist path; the demo auth bypass is
+    # loopback-only and refuses to bind one.
+    socket_cfg = load_config(demo=True)
+    socket_cfg.demo = False
+    socket_cfg.web_allowed_node_keys = ["nodekey:socket-test"]
+    assert run_web_server(socket_cfg, socket_path=str(sock_path)) == 0
     assert captured == [sock_path]
 
 

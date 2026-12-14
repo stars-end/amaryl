@@ -605,6 +605,9 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         with path.open("rb") as handle:
             data = tomllib.load(handle)
 
+    if demo:
+        return _apply_demo_presentation(cfg, data)
+
     board = data.get("board") or {}
     beads = data.get("beads") or {}
     rex = data.get("rex") or {}
@@ -1167,6 +1170,91 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.workers_colab_endpoint_url = os.environ["AMARYL_WORKERS_COLAB_ENDPOINT"].strip()
     if os.environ.get("AMARYL_WORKERS_COLAB_TOKEN_FILE"):
         cfg.workers_colab_token_file = _expand(os.environ["AMARYL_WORKERS_COLAB_TOKEN_FILE"])
+    return cfg
+
+
+# Presentation-only keys that `amaryl --demo` may honor from the user's config.
+# Demo serves the bundled synthetic store, so it must never inherit the real
+# store, scope, ACP/agy, OpenCode, push, worker, or web-auth settings: every
+# other field stays at its synthetic default and every demo endpoint stays
+# synthetic by construction. These keys only shape labels, links and layout
+# of synthetic rows (e.g. the account switcher demo with `[agy.accounts]`
+# labels; demo ACP never spawns a CLI or reads a profile directory).
+_DEMO_PRESENTATION_KEYS: dict[str, dict[str, str]] = {
+    "web": {
+        "session_web_url": "web_session_web_url",
+        "optional_link_template": "web_optional_link_template",
+        "default_lead": "web_default_lead",
+        "pin_lead_command": "web_pin_lead_command",
+    },
+}
+
+
+def _apply_demo_presentation(cfg: BoardConfig, data: dict[str, Any]) -> BoardConfig:
+    """Finish a demo config from presentation-only keys (see `_DEMO_PRESENTATION_KEYS`)."""
+    board = data.get("board") or {}
+    for key in ("title", "owner_name", "actor", "timezone"):
+        if board.get(key):
+            setattr(cfg, key, str(board[key]))
+    if "owner_actors" in board:
+        cfg.owner_actors = _parse_list(board["owner_actors"])
+    if board.get("refresh_seconds"):
+        cfg.refresh_seconds = max(1, int(board["refresh_seconds"]))
+    if board.get("full_refresh_seconds"):
+        cfg.full_refresh_seconds = max(60, int(board["full_refresh_seconds"]))
+    if board.get("triage_cap"):
+        cfg.triage_cap = max(1, int(board["triage_cap"]))
+    if board.get("answered_stale_hours"):
+        cfg.answered_stale_hours = max(1, int(board["answered_stale_hours"]))
+    if board.get("answered_window_days"):
+        cfg.answered_window_days = max(1, int(board["answered_window_days"]))
+    if os.environ.get("AMARYL_OWNER_NAME"):
+        cfg.owner_name = os.environ["AMARYL_OWNER_NAME"]
+
+    web = data.get("web") or {}
+    for wkey, attr in _DEMO_PRESENTATION_KEYS["web"].items():
+        if web.get(wkey):
+            setattr(cfg, attr, str(web[wkey]).strip())
+    raw_web_leads = web.get("leads") or {}
+    if raw_web_leads:
+        if not isinstance(raw_web_leads, dict):
+            raise ValueError("web.leads: must be a table")
+        cfg.web_leads = {meta.slug: meta for meta in (_parse_lead_meta(str(lslug), lraw) for lslug, lraw in raw_web_leads.items())}
+
+    sidebar = data.get("sidebar") or {}
+    if "primary_leads" in sidebar:
+        cfg.sidebar_primary_leads = _parse_list(sidebar["primary_leads"])
+    elif "primary_leads" in web:
+        cfg.sidebar_primary_leads = _parse_list(web["primary_leads"])
+    if "agy_only_leads" in sidebar:
+        cfg.sidebar_agy_only_leads = _parse_list(sidebar["agy_only_leads"])
+    elif "agy_only_leads" in web:
+        cfg.sidebar_agy_only_leads = _parse_list(web["agy_only_leads"])
+    if "collapse_secondary_sections" in sidebar:
+        cfg.sidebar_collapse_secondary_sections = bool(sidebar["collapse_secondary_sections"])
+    elif "collapse_secondary_sections" in web:
+        cfg.sidebar_collapse_secondary_sections = bool(web["collapse_secondary_sections"])
+    if os.environ.get("AMARYL_SIDEBAR_PRIMARY_LEADS"):
+        cfg.sidebar_primary_leads = _parse_list(os.environ["AMARYL_SIDEBAR_PRIMARY_LEADS"])
+    if os.environ.get("AMARYL_SIDEBAR_AGY_ONLY_LEADS"):
+        cfg.sidebar_agy_only_leads = _parse_list(os.environ["AMARYL_SIDEBAR_AGY_ONLY_LEADS"])
+    if "AMARYL_SIDEBAR_COLLAPSE_SECONDARY_SECTIONS" in os.environ:
+        cfg.sidebar_collapse_secondary_sections = _parse_env_bool(os.environ["AMARYL_SIDEBAR_COLLAPSE_SECONDARY_SECTIONS"])
+
+    agy = data.get("agy") or {}
+    if agy.get("default_account"):
+        cfg.agy_default_account = str(agy["default_account"]).strip()
+    raw_agy_accounts = agy.get("accounts") or {}
+    if raw_agy_accounts:
+        if not isinstance(raw_agy_accounts, dict):
+            raise ValueError("agy.accounts: must be a table")
+        parsed_accounts: dict[str, AgyAccountConfig] = {}
+        for aid, araw in raw_agy_accounts.items():
+            acct = _parse_agy_account(str(aid), araw)
+            parsed_accounts[acct.id] = acct
+        cfg.agy_accounts = parsed_accounts
+    if cfg.agy_default_account and cfg.agy_accounts and cfg.agy_default_account not in cfg.agy_accounts:
+        raise ValueError(f"agy.default_account: unknown account {cfg.agy_default_account!r}")
     return cfg
 
 

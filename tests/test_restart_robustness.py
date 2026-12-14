@@ -56,7 +56,12 @@ def test_systemd_listen_sockets_adopts_unix_fd_and_clears_env(tmp_path, monkeypa
             )
 
         monkeypatch.setattr(uvicorn.Server, "run", fake_run)
-        assert run_web_server(load_config(demo=True), socket_path=str(sock_path)) == 0
+        # A Unix socket is the Tailscale-allowlist path; the demo auth bypass
+        # is loopback-only and never binds one.
+        socket_cfg = load_config(demo=True)
+        socket_cfg.demo = False
+        socket_cfg.web_allowed_node_keys = ["nodekey:socket-test"]
+        assert run_web_server(socket_cfg, socket_path=str(sock_path)) == 0
 
         assert captured == [
             {

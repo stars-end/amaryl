@@ -99,15 +99,29 @@ def validate_bind_config(
     cfg: BoardConfig,
     *,
     unsafe_demo_auth: bool = False,
-    host: str = "",
+    host: str | None = "",
     socket_path: Path | None = None,
 ) -> None:
-    """Enforce Layer 1 startup invariants. Raises RuntimeError on unsafe combinations."""
+    """Enforce Layer 1 startup invariants. Raises RuntimeError on unsafe combinations.
+
+    `host=None` means the caller has no bind information (app-only construction);
+    `run_web_server` always passes the effective host and socket."""
     if unsafe_demo_auth:
         if not cfg.demo:
             raise RuntimeError("Refusing to start: --unsafe-demo-auth requires --demo.")
         if cfg.board_token:
             raise RuntimeError("Refusing to start: --unsafe-demo-auth cannot run with a loaded board_token.")
+        if socket_path is not None:
+            raise RuntimeError(
+                "Refusing to start: demo auth bypass cannot bind a Unix socket; "
+                "serve the demo on loopback (`amaryl --demo --host 127.0.0.1`)."
+            )
+        if host is not None and not is_strict_loopback_host(host):
+            raise RuntimeError(
+                f"Refusing demo auth bypass on non-loopback or wildcard host {host!r}; "
+                "an auth-free board is strictly scoped to 127.0.0.1 / ::1 / localhost. "
+                "Next: run `amaryl --demo --host 127.0.0.1`."
+            )
         return
 
     if not cfg.demo:

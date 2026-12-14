@@ -312,7 +312,9 @@ def create_app(
 ) -> FastAPI:
     """Create the Amaryl Web FastAPI application enforcing all 3 security layers."""
     if unsafe_demo_auth:
-        validate_bind_config(cfg, unsafe_demo_auth=True)
+        # Bind-level host/socket rules are enforced by `run_web_server`, which
+        # knows the effective host; here only the config-level invariants apply.
+        validate_bind_config(cfg, unsafe_demo_auth=True, host=None)
 
     # Demo-mode mutable overlay so `--demo` and Playwright E2E exercise full
     # ask -> answer -> waiting, 409 first-answer-wins, park/defer, actions, and intents.

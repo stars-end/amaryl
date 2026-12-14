@@ -153,9 +153,10 @@ read_only = true
 """,
         encoding="utf-8",
     )
-    cfg = load_config(cfg_path, demo=True)
+    cfg = load_config(cfg_path)
     assert cfg.cf_harness_enabled is False
     assert "cos-cf" in cfg.cf_harness_targets
+    cfg.demo = True  # exercise the app against the synthetic store
 
     app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
     with TestClient(app) as client:
@@ -189,7 +190,7 @@ def test_cf_harness_config_env_overrides_and_validation(tmp_path: Path, monkeypa
     monkeypatch.setenv("AMARYL_CF_HARNESS_BEARER_TOKEN_FILE", str(token_file))
     monkeypatch.setenv("AMARYL_CF_HARNESS_SESSION_ID", "cos-shadow-1")
 
-    cfg = load_config(tmp_path / "missing.toml", demo=True)
+    cfg = load_config(tmp_path / "missing.toml")
     assert cfg.cf_harness_enabled is True
     assert "cos-edge" in cfg.cf_harness_targets
     target = cfg.cf_harness_targets["cos-edge"]

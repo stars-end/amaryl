@@ -50,10 +50,11 @@ agy_alias = "ops-on-tools:agy"
 """,
         encoding="utf-8",
     )
-    cfg = load_config(cfg_path, demo=True)
+    cfg = load_config(cfg_path)
     assert cfg.web_default_lead == "atlas-core"
     assert cfg.web_pin_lead_command == "session-ctl pin {lead}"
     assert set(cfg.web_leads) == {"atlas-core", "ops-on-tools"}
+    cfg.demo = True  # review_targets/load_state below run against the synthetic store
 
     # review_targets carries default_lead and pin_command for the frontend
     inv = rexapi.review_targets(cfg)
@@ -182,7 +183,8 @@ collapse_secondary_sections = false
 """,
         encoding="utf-8",
     )
-    cfg = load_config(cfg_path, demo=True)
+    cfg = load_config(cfg_path)
+    cfg.demo = True  # exercise the app against the synthetic store
     assert cfg.sidebar_primary_leads == ["cos", "alpha-app", "beta-app"]
     assert cfg.sidebar_agy_only_leads == ["cos"]
     assert cfg.sidebar_collapse_secondary_sections is False
@@ -204,7 +206,7 @@ collapse_secondary_sections = false
     monkeypatch.setenv("AMARYL_SIDEBAR_PRIMARY_LEADS", "cos,platform")
     monkeypatch.setenv("AMARYL_SIDEBAR_AGY_ONLY_LEADS", "cos,platform")
     monkeypatch.setenv("AMARYL_SIDEBAR_COLLAPSE_SECONDARY_SECTIONS", "true")
-    env_cfg = load_config(cfg_path, demo=True)
+    env_cfg = load_config(cfg_path)
     assert env_cfg.sidebar_primary_leads == ["cos", "platform"]
     assert env_cfg.sidebar_agy_only_leads == ["cos", "platform"]
     assert env_cfg.sidebar_collapse_secondary_sections is True
@@ -228,7 +230,7 @@ enabled = false
 """,
         encoding="utf-8",
     )
-    cfg = load_config(cfg_path, demo=True)
+    cfg = load_config(cfg_path)
     assert cfg.web_session_server == "http://127.0.0.1:4096"
     assert cfg.web_session_web_url == "https://board.example:8446"
     assert cfg.web_session_password_file is not None

@@ -38,7 +38,7 @@ def test_config_defaults_and_env(monkeypatch, tmp_path: Path) -> None:
     cfg_file = tmp_path / "config.toml"
     cfg_file.write_text('[board]\ntitle = "Custom Board"\n[beads]\nfocus_label = "focus:now"\n', encoding="utf-8")
     monkeypatch.setenv("AMARYL_OWNER_NAME", "Alex")
-    cfg = load_config(cfg_file, demo=True)
+    cfg = load_config(cfg_file)
     assert cfg.title == "Custom Board"
     assert cfg.focus_label == "focus:now"
     assert cfg.owner_name == "Alex"

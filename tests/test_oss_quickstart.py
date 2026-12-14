@@ -12,6 +12,8 @@ Verifies the OSS promise in CI (ADR-AMARYL-OSS-ADAPTER-ARCHITECTURE):
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import json
 import os
 import re
@@ -28,7 +30,7 @@ import httpx
 import pytest
 
 from amaryl.cli import main
-from amaryl.config import load_config
+from amaryl.config import BoardConfig, load_config
 from amaryl.init_wizard import (
     detect_local_tools,
     detect_tailscale_info,
@@ -352,6 +354,229 @@ def test_port_in_use_names_next_command_and_prints_no_listening_banner(
     assert f"--port {port + 1}" in captured.err
     assert "Amaryl Web (demo mode) listening on" not in captured.out
     assert "Amaryl Web (demo mode) listening on" not in captured.err
+
+
+_POPULATED_CONFIG = """
+[board]
+title = "Populated Board"
+[beads]
+bd_bin = "{tmp}/bin/fake-bd"
+beads_dir = "{tmp}/beads"
+[rex]
+state_dir = "{tmp}/rex-state"
+[plugins]
+roster_path = "{tmp}/roster.json"
+lead_status_cmd = ["{tmp}/bin/lead-status"]
+[delivery]
+command = "{tmp}/bin/deliver"
+review_command = "{tmp}/bin/review-ping"
+[web]
+socket_path = "{tmp}/web.sock"
+allowed_node_keys = ["nodekey:abc"]
+local_only = true
+worker_pool_state = "{tmp}/pool/hosts.json"
+session_password_file = "{tmp}/oc-password"
+session_server = "http://127.0.0.1:4096"
+session_pins_file = "{tmp}/tab-sessions"
+default_lead = "atlas-core"
+
+[web.leads.atlas-core]
+lead = "Atlas Core"
+role = "core"
+repo = "atlas"
+order = 1
+glyph = "A"
+tone = "indigo"
+agy_alias = "atlas-core:agy"
+aliases = ["atlas"]
+
+[sidebar]
+primary_leads = ["cos"]
+agy_only_leads = ["cos"]
+[agy]
+enabled = false
+sessions_file = "{tmp}/agy-sessions.json"
+queue_db = "{tmp}/acp-queue.sqlite"
+control_socket = "{tmp}/agy-acp.sock"
+default_account = "primary"
+
+[agy.accounts.primary]
+label = "Primary"
+app_data_dir = "antigravity-cli"
+[usage]
+gateway_dir = "{tmp}/gateway"
+worker_pool_hosts_file = "{tmp}/pool/hosts.json"
+[scopes]
+scopes_dir = "{tmp}/scopes"
+[workers]
+adapter = "command"
+[push]
+edge_url = "https://push.example"
+bearer_token = "demo-test-push-token"
+[alerts]
+alerts_dir = "{tmp}/alerts"
+[evals]
+magpie_routing_dir = "{tmp}/routing"
+ledger_path = "{tmp}/ledger.json"
+[automations]
+runs_file = "{tmp}/automations.json"
+"""
+
+
+def _write_populated_config(tmp_path: Path) -> Path:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(_POPULATED_CONFIG.format(tmp=tmp_path), encoding="utf-8")
+    return cfg_path
+
+
+def test_demo_ignores_real_store_scopes_agy_opencode_push_and_worker_settings(tmp_path: Path) -> None:
+    """`amaryl --demo` must stay synthetic even when the user config is fully populated."""
+    cfg_path = _write_populated_config(tmp_path)
+    cfg = load_config(cfg_path, demo=True)
+    # Presentation-only keys are honored...
+    assert cfg.title == "Populated Board"
+    # ...and nothing that could touch real state is.
+    assert cfg.bd_bin == "bd"
+    assert cfg.beads_dir == ""
+    assert cfg.state_dir == BoardConfig(demo=True).state_dir
+    assert cfg.roster_path is None
+    assert cfg.lead_status_cmd == [] and cfg.spec_proof_cmd == []
+    assert cfg.delivery_command == BoardConfig().delivery_command
+    assert cfg.review_command == BoardConfig().review_command
+    assert cfg.web_socket_path is None
+    assert cfg.web_allowed_node_keys == []
+    assert cfg.web_local_only is False
+    assert cfg.web_local_token == ""
+    assert cfg.web_worker_pool_state is None
+    assert cfg.web_session_password_file is None
+    assert cfg.agy_sessions_file is None
+    assert cfg.agy_queue_db is None
+    assert cfg.agy_control_socket is None
+    assert cfg.usage_gateway_dir is None
+    assert cfg.usage_worker_pool_hosts_file is None
+    assert cfg.scopes_dir is None
+    assert cfg.workers_adapter == "local"
+    assert cfg.push_edge_url == "" and cfg.push_bearer_token == ""
+    assert cfg.alerts_dir is None
+    assert cfg.evals_magpie_routing_dir is None and cfg.evals_ledger_path is None
+    assert cfg.automations_runs_file is None
+    assert cfg.web_session_server == "" and cfg.web_session_pins_file is None
+    # Presentation-only keys that shape labels/layout of synthetic rows are honored.
+    assert cfg.sidebar_primary_leads == ["cos"] and cfg.sidebar_agy_only_leads == ["cos"]
+    assert set(cfg.web_leads) == {"atlas-core"}
+    assert cfg.web_default_lead == "atlas-core"
+    assert cfg.agy_default_account == "primary" and set(cfg.agy_accounts) == {"primary"}
+    assert cfg.agy_enabled is BoardConfig().agy_enabled and cfg.agy_sessions_file is None
+
+
+def test_demo_with_populated_config_runs_no_real_state_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Demo over a fully populated config (and env) never runs a real-state code path."""
+    from fastapi.testclient import TestClient
+    from amaryl.web import server as web_server
+    from amaryl.web.server import create_app
+
+    cfg_path = _write_populated_config(tmp_path)
+    monkeypatch.setenv("AMARYL_SCOPES_DIR", str(tmp_path / "env-scopes"))
+    monkeypatch.setenv("AMARYL_PUSH_EDGE_URL", "https://env-push.example")
+    monkeypatch.setenv("AMARYL_WORKER_POOL_STATE", str(tmp_path / "env-pool" / "hosts.json"))
+
+    cfg = load_config(cfg_path, demo=True)
+    assert cfg.scopes_dir is None and cfg.push_edge_url == "" and cfg.web_worker_pool_state is None
+
+    # Trap every real-state side-effect primitive: spawning processes from the
+    # store/scope/rex/worker/usage modules, scope sync, reading real scope
+    # files, real worker adapters, and real OpenCode targets.
+    ran: list[str] = []
+
+    def _trap(label: str):  # type: ignore[no-untyped-def]
+        def inner(*_args, **_kwargs):
+            ran.append(label)
+            raise AssertionError(f"demo ran real-state path {label}")
+
+        return inner
+
+    for mod_name in ("amaryl.scopes", "amaryl.rexapi", "amaryl.workers", "amaryl.backend", "amaryl.usage", "amaryl.opencode_native"):
+        module = importlib.import_module(mod_name)
+        # Shadow only this module's `subprocess` reference with a fake whose
+        # spawn entry points trap; the global `subprocess` stays intact.
+        monkeypatch.setattr(module, "subprocess", SimpleNamespace(
+            **{attr: _trap(f"{mod_name}.subprocess.{attr}") for attr in ("run", "Popen", "check_output", "check_call")},
+            DEVNULL=-3, SubprocessError=Exception, CompletedProcess=subprocess.CompletedProcess, TimeoutExpired=subprocess.TimeoutExpired,
+        ), raising=False)
+    # ACP/agy sessions spawn through asyncio; trap that entry point too.
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_exec",
+        _trap("asyncio.create_subprocess_exec"),
+    )
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell",
+        _trap("asyncio.create_subprocess_shell"),
+    )
+    for mod_name, fn_name in (
+        ("amaryl.scopes", "trigger_scope_sync"),
+        ("amaryl.scopes", "read_scope_files"),
+        ("amaryl.workers", "resolve_worker_adapter"),
+        ("amaryl.opencode_native", "resolve_opencode_target"),
+        ("amaryl.backend", "_run_bd"),
+    ):
+        monkeypatch.setattr(importlib.import_module(mod_name), fn_name, _trap(f"{mod_name}.{fn_name}"))
+
+    proxied: list[str] = []
+    real_proxy = web_server.WebPushBridge._proxy_request
+
+    async def _spy_proxy(self, method, *_args, **_kwargs):  # type: ignore[no-untyped-def]
+        proxied.append(method)
+        return await real_proxy(self, method, *_args, **_kwargs)
+
+    monkeypatch.setattr(web_server.WebPushBridge, "_proxy_request", _spy_proxy)
+
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    with TestClient(app) as client:
+        assert client.get("/api/health").json()["demo"] is True
+        scopes = client.get("/api/scopes")
+        assert scopes.status_code == 200 and scopes.json()["source_state"] == "demo"
+        synced = client.post("/api/scopes/acme-app/refresh")
+        assert synced.status_code == 200
+        assert synced.json() == {"ok": False, "repo": "acme-app", "reason": "sync_unavailable"}
+        assert client.get("/api/pane-peek/demo-101").status_code in (200, 404)
+        assert client.get("/api/pane-screen/demo-101").status_code in (200, 404)
+        agy = client.get("/api/agy/sessions")
+        assert agy.status_code == 200
+        assert client.get("/api/push/vapid-key").status_code in (200, 400, 503)
+        assert client.get("/api/push/subscriptions").status_code in (200, 400, 503)
+
+    assert ran == []
+    # No push edge is configured for demo, so nothing is ever proxied upstream.
+    assert proxied == []
+
+
+def test_demo_auth_bypass_refuses_non_loopback_host_and_unix_socket(tmp_path: Path) -> None:
+    from amaryl.web.security import validate_bind_config
+    from amaryl.web.server import run_web_server
+
+    cfg = load_config(demo=True)
+    for host in ("127.0.0.1", "localhost", "::1"):
+        validate_bind_config(cfg, unsafe_demo_auth=True, host=host, socket_path=None)
+    for host in ("0.0.0.0", "::", "", "192.0.2.10", "board.example"):
+        with pytest.raises(RuntimeError, match="127.0.0.1"):
+            validate_bind_config(cfg, unsafe_demo_auth=True, host=host, socket_path=None)
+    with pytest.raises(RuntimeError, match="Unix socket"):
+        validate_bind_config(cfg, unsafe_demo_auth=True, host="127.0.0.1", socket_path=tmp_path / "web.sock")
+
+    # run_web_server applies the same rule to the automatic bypass and the explicit flag.
+    cases = (
+        {"host": "0.0.0.0"},
+        {"host": "::"},
+        {"host": "192.0.2.10"},
+        {"socket_path": str(tmp_path / "web.sock")},
+        {"unsafe_demo_auth": True, "host": "0.0.0.0"},
+        {"unsafe_demo_auth": True, "socket_path": str(tmp_path / "web.sock")},
+    )
+    for kwargs in cases:
+        with pytest.raises(RuntimeError, match="Refusing"):
+            run_web_server(load_config(demo=True), port=_free_port(), **kwargs)
 
 
 def test_amaryl_web_console_script_help() -> None:
