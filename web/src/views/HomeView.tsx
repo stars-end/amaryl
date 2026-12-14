@@ -67,6 +67,7 @@ import type { SessionModel } from '../sessions/model'
 import { AgyStar } from '../shell/Emblem'
 import type { FeedItem } from '../shell/feedModel'
 import { FeedButton } from '../shell/FeedButton'
+import { splitFeedAlerts } from '../shell/feedNoiseModel'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import { RefreshButton } from '../shell/RefreshButton'
 import type {
@@ -1671,7 +1672,11 @@ export function HomeView({
               <span className="am-desktop-only mx-0.5 h-4 w-px bg-border" aria-hidden />
 
               {onToggleFeed && (
-                <FeedButton alertsCount={alerts.length} unreadFeed={unreadFeed} onClick={onToggleFeed} />
+                <FeedButton
+                  alertsCount={splitFeedAlerts(alerts).blockers.length}
+                  unreadFeed={unreadFeed}
+                  onClick={onToggleFeed}
+                />
               )}
               {webPush && <PushNotificationBell webPush={webPush} variant="topbar" className="am-desktop-only" />}
               {onRefresh && (

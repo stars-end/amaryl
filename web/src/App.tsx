@@ -27,7 +27,7 @@ import { usePanes } from './sessions/usePanes'
 import { Palette, type PaletteItem } from './shell/Palette'
 import { Emblem } from './shell/Emblem'
 import { FeedDrawer, type QuotaAlert } from './shell/FeedDrawer'
-import { buildFeedQuotaAlerts } from './shell/feedNoiseModel'
+import { buildFeedQuotaAlerts, splitFeedAlerts } from './shell/feedNoiseModel'
 import { PushNotificationBell } from './shell/PushNotificationControl'
 import { RefreshButton } from './shell/RefreshButton'
 import { buildSignalFeed } from './shell/feedModel'
@@ -648,6 +648,10 @@ export function App() {
   const alerts = useMemo(
     () => visibleSoftAlerts(queue?.alerts, optimisticResolvedAlerts),
     [queue?.alerts, optimisticResolvedAlerts],
+  )
+  const blockerAlertsCount = useMemo(
+    () => splitFeedAlerts(alerts).blockers.length,
+    [alerts],
   )
 
   const needs = useMemo(
@@ -2155,7 +2159,7 @@ export function App() {
         optionalLinkTemplate={queue?.optional_link_template}
         autoFocusSearch={fullFocusTick > 0}
         loading={loading}
-        alertsCount={alerts.length}
+        alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
         onToggleFeed={() => setFeedOpen((v) => !v)}
         onOpenDetail={openDetail}
@@ -2189,7 +2193,7 @@ export function App() {
         switchingAgyAccount={switchingAgyAccount}
         agySwitchError={agySwitchError}
         onSwitchAgyAccount={handleSwitchAgyAccount}
-        alertsCount={alerts.length}
+        alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
         onToggleFeed={() => setFeedOpen((v) => !v)}
         onRefresh={() => void refreshFleet(true)}
@@ -2279,7 +2283,7 @@ export function App() {
               onReturnBack={returnFromSession}
               onOpenSessions={() => setSheetOpen(true)}
               needsCount={needs.length}
-              alertsCount={alerts.length}
+              alertsCount={blockerAlertsCount}
               unreadFeed={hasUnreadFeed}
               unreadTargets={notifications.unreadTargets}
               onToggleFeed={() => setFeedOpen((v) => !v)}

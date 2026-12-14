@@ -131,5 +131,10 @@ describe('Feed calm-when-nothing-actionable (bd-gs334)', () => {
     const app = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8')
     assert.match(app, /setQuotaAlerts\(buildFeedQuotaAlerts\(usage\)\)/)
     assert.ok(!/left_pct <= 10\) alerts\.push/.test(app), 'raw per-provider low quota must not be bannered')
+    assert.ok(!/alertsCount=\{alerts\.length\}/.test(app), 'FeedButton alertsCount in App must exclude ops notices')
+
+    const homeView = readFileSync(fileURLToPath(new URL('../src/views/HomeView.tsx', import.meta.url)), 'utf-8')
+    assert.ok(!/alertsCount=\{alerts\.length\}/.test(homeView), 'FeedButton alertsCount in HomeView must exclude ops notices')
+    assert.match(homeView, /splitFeedAlerts\(alerts\)\.blockers\.length/)
   })
 })
