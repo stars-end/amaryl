@@ -51,6 +51,8 @@ export interface QuotaAlert {
 interface Props {
   open: boolean
   pinned: boolean
+  /** At wide and above the pinned Feed docks as a flex column in the App shell (no fixed overlay). */
+  docked?: boolean
   passkey: boolean
   needs: QueueItem[]
   alerts?: SoftAlert[]
@@ -267,7 +269,7 @@ function InlineAskCard({
 }
 
 export function FeedDrawer(props: Props) {
-  const { open, pinned, needs, alerts = [], waiting, holds, recent, quotaAlerts, products = [], leads = [], onClose, onTogglePin } = props
+  const { open, pinned, docked = false, needs, alerts = [], waiting, holds, recent, quotaAlerts, products = [], leads = [], onClose, onTogglePin } = props
   const [expandedAsk, setExpandedAsk] = useState<string | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [opsOpen, setOpsOpen] = useState(false)
@@ -380,7 +382,7 @@ export function FeedDrawer(props: Props) {
             pinned && 'bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)]',
           )}
           data-pinned={pinned}
-          title={pinned ? 'Unpin (auto-hide on click away)' : 'Pin open'}
+          title={pinned ? (docked ? 'Unpin (close the docked column)' : 'Unpin (auto-hide on click away)') : 'Pin open'}
           aria-label={pinned ? 'Unpin feedbar' : 'Pin feedbar'}
           onClick={onTogglePin}
         >
@@ -824,11 +826,17 @@ export function FeedDrawer(props: Props) {
     </div>
   )
 
-  // Pinned desktop mode stays docked on the right without blocking clicks on the main canvas.
+  // Pinned desktop mode. Below wide it is a fixed overlay on the right that does not block
+  // clicks on the main canvas. At wide and above (docked) it is a static column in the App
+  // shell flex row, so main content shrinks beside it instead of sitting under the overlay.
   if (pinned && !isMobile) {
     return (
       <aside
-        className="fixed inset-y-0 right-0 z-40 flex w-[410px] max-w-[92vw] flex-col border-l border-border bg-card text-card-foreground"
+        className={cn(
+          'flex w-[410px] flex-col border-l border-border bg-card text-card-foreground',
+          docked ? 'am-feed-rail h-full shrink-0' : 'fixed inset-y-0 right-0 z-40 max-w-[92vw]',
+        )}
+        data-docked={docked ? 'true' : undefined}
         aria-label="Decisions and recent activity"
       >
         <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5">

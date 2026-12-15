@@ -75,10 +75,13 @@ export function evaluateScrollPosition(input: StickBottomScrollInput): StickBott
   const dist = distanceFromBottom(input.metrics)
   const atBottom = dist < threshold
 
-  if (input.isProgrammatic && input.wasPinned) {
+  // Programmatic scroll updates (snaps, restores, layout growth under the lock) never change
+  // the pinned state: they neither detach a pinned feed nor re-pin a feed the user scrolled up
+  // in (a restore clamped to 0 by an unmeasured virtualizer would otherwise read as "at bottom").
+  if (input.isProgrammatic) {
     return {
-      pinned: true,
-      showJumpLatest: false,
+      pinned: input.wasPinned,
+      showJumpLatest: !input.wasPinned,
       shouldRollOffBuffer: false,
     }
   }
@@ -182,4 +185,20 @@ export function computeRolledVisibleCount(
     case 'reset':
       return baseWindow
   }
+}
+
+/** Max frames (and ms) a restore keeps retrying while the virtualizer measures rows. */
+export const RESTORE_MAX_FRAMES = 90
+export const RESTORE_MAX_MS = 2000
+
+/**
+ * A restored `scrollTop` is clamped to 0 by the browser while the virtualizer has not yet
+ * measured its rows (scrollHeight ~ clientHeight). True when the restore did not take and
+ * should be retried on a later frame.
+ */
+export function restoreNeedsRetry(el: ScrollMetrics | null, savedTop: number): boolean {
+  if (!el || savedTop <= 0) return false
+  const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight)
+  if (maxScrollTop < savedTop) return true
+  return Math.abs(el.scrollTop - savedTop) > 1
 }

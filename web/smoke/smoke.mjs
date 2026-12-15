@@ -2757,6 +2757,110 @@ async function checkDemoBannerFlow(browser) {
   await ctx.close()
 }
 
+// Ultrawide (wide >= 1800px, ultra >= 2200px): the Feed docks as a column in the App shell,
+// open by default at ultra, never overlapping main, no horizontal overflow; an explicit unpin
+// survives reload. Home, Sessions and Fleet are covered at 2560x1440 and 3440x1440.
+async function checkUltrawideFeedDock(browser) {
+  const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
+  const PINNED = 'aside[aria-label="Decisions and recent activity"]'
+  const hashNav = async (page, h) => {
+    await page.keyboard.press('Escape')
+    await page.evaluate((v) => { window.location.hash = v }, h)
+  }
+  for (const [width, height] of [[2560, 1440], [3440, 1440]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    let current = 'home'
+    page.on('pageerror', (e) => fail(`ultrawide-${width} ${current}: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`ultrawide-${width} ${current}: console error ${m.text()}`)
+    })
+    await ctx.route(`${STUB}/**`, (route) => {
+      if (route.request().resourceType() === 'document') route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa;font:13px sans-serif">OpenCode stub</body>' })
+      else route.continue()
+    })
+
+    const assertLayout = async (label) => {
+      await page.waitForTimeout(500)
+      const rail = page.locator(RAIL)
+      if ((await rail.count()) === 0) {
+        fail(`ultrawide-${width} ${label}: Feed rail not docked by default`)
+        return
+      }
+      const r = await rail.boundingBox()
+      if (!r) return
+      // Docked = a static column flush right inside the shell, not a fixed overlay.
+      const position = await rail.evaluate((el) => getComputedStyle(el).position)
+      if (position === 'fixed') fail(`ultrawide-${width} ${label}: Feed rail is still a fixed overlay`)
+      if (Math.abs(r.x + r.width - width) > 1 || r.x < width * 0.7) fail(`ultrawide-${width} ${label}: Feed rail not flush right: ${JSON.stringify(r)}`)
+      if (r.y < 0 || r.y + r.height < height - 1) fail(`ultrawide-${width} ${label}: Feed rail not full height: ${JSON.stringify(r)}`)
+      // Main content must end where the rail begins (no overlap, nothing hidden underneath).
+      const overlap = await page.evaluate((sel) => {
+        const railEl = document.querySelector(sel)
+        const main = document.querySelector('main.am-main')
+        if (!railEl || !main) return 'missing rail or main'
+        const a = railEl.getBoundingClientRect()
+        const b = main.getBoundingClientRect()
+        return a.left < b.right - 1 ? `rail.left=${a.left} main.right=${b.right}` : ''
+      }, RAIL)
+      if (overlap) fail(`ultrawide-${width} ${label}: Feed rail overlaps main (${overlap})`)
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+      if (overflow) fail(`ultrawide-${width} ${label}: horizontal overflow`)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `ultrawide-${label}-${width}.png`) })
+    }
+
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    await assertLayout('home')
+    current = 'sessions'
+    await hashNav(page, '#/s')
+    await assertLayout('sessions')
+    current = 'fleet'
+    await hashNav(page, '#/fleet')
+    await assertLayout('fleet')
+    current = 'home'
+    await hashNav(page, '#/')
+
+    // Explicit unpin wins and survives a reload.
+    if (!(await page.locator(RAIL).locator('button[aria-label="Unpin feedbar"]').isVisible().catch(() => false))) {
+      await ctx.close()
+      continue
+    }
+    await page.locator(RAIL).locator('button[aria-label="Unpin feedbar"]').click()
+    await page.waitForTimeout(400)
+    if ((await page.locator(RAIL).count()) !== 0) fail(`ultrawide-${width}: Feed rail still docked after unpin`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `ultrawide-home-unpinned-${width}.png`) })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.waitForTimeout(500)
+    if ((await page.locator(PINNED).count()) !== 0) fail(`ultrawide-${width}: Feed reopened after reload despite explicit unpin`)
+    if ((await page.evaluate(() => localStorage.getItem('amaryl.feed.pinned.v1'))) !== '0') fail(`ultrawide-${width}: unpin not persisted`)
+    await ctx.close()
+  }
+
+  // Wide (>=1800px, <2200px): nothing opens by default, but pinning docks the Feed as a column.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`wide-1920: page error ${e.message}`))
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    if ((await page.locator(PINNED).count()) !== 0) fail('wide-1920: Feed open by default below ultra')
+    await page.keyboard.press('Control+i')
+    const pinBtn = page.getByRole('button', { name: 'Pin feedbar' })
+    await pinBtn.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920: Pin feedbar button not found'))
+    if (await pinBtn.isVisible().catch(() => false)) await pinBtn.click()
+    await page.waitForTimeout(400)
+    const rail = page.locator(RAIL)
+    const r = (await rail.count()) ? await rail.boundingBox() : null
+    if (!r) fail('wide-1920: pinned Feed not docked at 1920px')
+    else if ((await rail.evaluate((el) => getComputedStyle(el).position)) === 'fixed') fail('wide-1920: pinned Feed still a fixed overlay at 1920px')
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (overflow) fail('wide-1920: horizontal overflow with docked Feed')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'ultrawide-home-pinned-1920.png') })
+    await ctx.close()
+  }
+}
+
 let code = 0
 try {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -2779,6 +2883,7 @@ try {
   await checkUnicodeChallengeAndPinnedErrorBanner(browser)
   await checkModelEvalsFlow(browser)
   await checkRichChatBlocksFlow(browser)
+  await checkUltrawideFeedDock(browser)
   await browser.close()
   console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')
   code = failures.length ? 1 : 0

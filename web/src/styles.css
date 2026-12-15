@@ -2,6 +2,12 @@
 @import "tw-animate-css";
 @import "./tokens.css";
 
+/* Shared width breakpoints. Mirrored for JS in lib/feedDock.ts (tests/feedDock.test.ts). */
+@theme {
+  --breakpoint-wide: 1800px;
+  --breakpoint-ultra: 2200px;
+}
+
 :root {
   color-scheme: dark;
   --surface-app: var(--color-bg-1);

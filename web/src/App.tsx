@@ -67,6 +67,7 @@ import {
 } from './hooks/sessionNotificationModel'
 import { useWebPush } from './hooks/useWebPush'
 import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
+import { initialFeedState, isFeedDocked, loadFeedPrefs, saveFeedClosed, saveFeedPinned, ULTRA_QUERY, WIDE_QUERY } from './lib/feedDock'
 import { formatPT } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, UsageResponse, WorkResponse } from './types'
 
@@ -123,6 +124,9 @@ export function App() {
   const [route, navigate] = useRoute()
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
+  // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
+  // and is docked open by default at ultra unless the user explicitly closed or unpinned it.
+  const isWide = useMedia(WIDE_QUERY)
 
   const [queue, setQueue] = useState<QueueResponse | null>(null)
   const [work, setWork] = useState<WorkResponse | null>(null)
@@ -746,8 +750,33 @@ export function App() {
   const model = useSessionModel(targets, board?.leads ?? [], issueTitles, { defaultLead, pinCommand, sidebar: sidebarConfig })
   const panes = usePanes(model, available)
 
-  const [feedOpen, setFeedOpen] = useState(false)
-  const [feedPinned, setFeedPinned] = useState(false)
+  // The pin choice persists (localStorage). At ultra the Feed starts docked open unless the
+  // stored choice says otherwise; below ultra it starts closed exactly as before.
+  const [feedPrefs] = useState(() => loadFeedPrefs())
+  const [feedInit] = useState(() => initialFeedState(feedPrefs, window.matchMedia(ULTRA_QUERY).matches))
+  const [feedOpen, setFeedOpen] = useState(feedInit.open)
+  const [feedPinned, setFeedPinned] = useState(feedInit.pinned)
+  const feedDocked = isFeedDocked(feedPinned, isWide)
+  const setFeedPinnedPersisted = useCallback((pinned: boolean) => {
+    setFeedPinned(pinned)
+    saveFeedPinned(pinned)
+    // Pinning is an explicit "show it" gesture; clear any remembered close.
+    if (pinned) saveFeedClosed(false)
+  }, [])
+  const closeFeed = useCallback(() => {
+    setFeedOpen(false)
+    if (feedDocked) saveFeedClosed(true)
+  }, [feedDocked])
+  // Every open/close entry point (⌘I, "d", Feed button, palette) goes through here so an explicit
+  // close of the docked rail is remembered and wins over the ultra default on the next load.
+  const toggleFeed = useCallback(() => {
+    if (feedOpen) {
+      if (feedDocked) saveFeedClosed(true)
+    } else {
+      saveFeedClosed(false)
+    }
+    setFeedOpen(!feedOpen)
+  }, [feedOpen, feedDocked])
   const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([])
   const [turnSeen, setTurnSeen] = useState<TurnSeenMap>(() => loadTurnSeenMap())
 
@@ -1717,7 +1746,7 @@ export function App() {
       }
       if (mod && key === 'i' && !e.shiftKey) {
         e.preventDefault()
-        setFeedOpen((v) => !v)
+        toggleFeed()
         return
       }
       if (mod && e.key === '\\') {
@@ -1794,7 +1823,7 @@ export function App() {
       else if (e.key === 's') go({ name: 'session' })
       else if (e.key === 'd') {
         e.preventDefault()
-        setFeedOpen((v) => !v)
+        toggleFeed()
       } else if (e.key === '/') {
         go({ name: 'issues', filter: 'all' })
         setFullFocusTick((n) => n + 1)
@@ -1933,7 +1962,7 @@ export function App() {
     sessionRows.sort((a, b) => a.rank - b.rank)
     for (const r of sessionRows) items.push(r.item)
     items.push(
-      { id: 'act:feed', group: 'Actions', label: 'Toggle Feedbar', sub: 'Decisions & recently done', shortcut: '⌘I', keywords: 'feed notifications inbox activity', icon: <Inbox size={14} />, run: () => setFeedOpen((v) => !v) },
+      { id: 'act:feed', group: 'Actions', label: 'Toggle Feedbar', sub: 'Decisions & recently done', shortcut: '⌘I', keywords: 'feed notifications inbox activity', icon: <Inbox size={14} />, run: () => toggleFeed() },
       { id: 'act:agy-task', group: 'Actions', label: 'New Neon sub-task', sub: 'Native Antigravity ACP', keywords: 'agy antigravity neon subtask', icon: <Sparkles size={14} />, run: () => setAgyTaskOpen(true) },
       { id: 'act:intent', group: 'Actions', label: 'New intent', shortcut: 'i', icon: <SquarePen size={14} />, run: () => setIntentOpen(true) },
       { id: 'act:sync', group: 'Actions', label: 'Sync now', shortcut: 'r', icon: <RefreshCw size={14} />, run: () => void sync() },
@@ -2109,7 +2138,7 @@ export function App() {
         loading={loading}
         recentFeed={recentFeed}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => setFeedOpen((v) => !v)}
+        onToggleFeed={() => toggleFeed()}
         onResolveAlert={handleResolveAlert}
         onApproveRecommendation={answer}
         onDiscussDecisionAgy={discussDecisionAgy}
@@ -2202,7 +2231,7 @@ export function App() {
         loading={loading}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => setFeedOpen((v) => !v)}
+        onToggleFeed={() => toggleFeed()}
         onOpenDetail={openDetail}
         onBeadAction={runBeadAction}
         refreshing={globalRefreshing}
@@ -2236,7 +2265,7 @@ export function App() {
         onSwitchAgyAccount={handleSwitchAgyAccount}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => setFeedOpen((v) => !v)}
+        onToggleFeed={() => toggleFeed()}
         onRefresh={() => void refreshFleet(true)}
         onRefreshUsage={() => void refreshUsage(true)}
         globalRefreshing={globalRefreshing}
@@ -2247,6 +2276,39 @@ export function App() {
     )
 
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
+
+  // One FeedDrawer, two homes: a docked column beside <main> at wide+, otherwise the overlay/sheet below.
+  const feedNode = (docked: boolean) => (
+    <FeedDrawer
+      open={feedOpen}
+      pinned={feedPinned}
+      docked={docked}
+      passkey={passkey}
+      needs={needs}
+      alerts={alerts}
+      waiting={waiting}
+      holds={board?.review_holds ?? []}
+      recent={recentFeed}
+      quotaAlerts={quotaAlerts}
+      products={scopes?.products}
+      leads={board?.leads}
+      notificationsEnabled={notifications.browserEnabled}
+      chimeEnabled={notifications.chimeEnabled}
+      webPush={webPush}
+      onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
+      onToggleChime={notifications.toggleChime}
+      onClose={closeFeed}
+      onTogglePin={() => setFeedPinnedPersisted(!feedPinned)}
+      onSubmitAnswer={answer}
+      onResolveAlert={handleResolveAlert}
+      onDiscussDecisionAgy={discussDecisionAgy}
+      onDiscussAlertAgy={discussBlockerAgy}
+      onDismissFeedItems={dismissFeedItems}
+      onOpenAsk={openAsk}
+      onOpenSession={(t) => openSession(t)}
+      onOpenDetail={setDetailId}
+    />
+  )
 
   return (
     <div className="oc-shell am-app flex h-full w-full min-h-0 min-w-0 overflow-hidden bg-background text-foreground" data-route={route.name}>
@@ -2327,7 +2389,7 @@ export function App() {
               alertsCount={blockerAlertsCount}
               unreadFeed={hasUnreadFeed}
               unreadTargets={notifications.unreadTargets}
-              onToggleFeed={() => setFeedOpen((v) => !v)}
+              onToggleFeed={() => toggleFeed()}
               onNeeds={() => navigate({ name: 'needs' })}
               notificationsEnabled={notifications.browserEnabled}
               chimeEnabled={notifications.chimeEnabled}
@@ -2360,6 +2422,7 @@ export function App() {
         )}
       </main>
 
+      {feedDocked && feedNode(true)}
       {isPhone && sheetOpen && (
         <div
           className="am-sheet fixed inset-0 z-60 flex bg-sidebar pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] md:hidden"
@@ -2453,34 +2516,7 @@ export function App() {
           showToast(`Started ${snap.label}.`)
         }}
       />
-      <FeedDrawer
-        open={feedOpen}
-        pinned={feedPinned}
-        passkey={passkey}
-        needs={needs}
-        alerts={alerts}
-        waiting={waiting}
-        holds={board?.review_holds ?? []}
-        recent={recentFeed}
-        quotaAlerts={quotaAlerts}
-        products={scopes?.products}
-        leads={board?.leads}
-        notificationsEnabled={notifications.browserEnabled}
-        chimeEnabled={notifications.chimeEnabled}
-        webPush={webPush}
-        onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
-        onToggleChime={notifications.toggleChime}
-        onClose={() => setFeedOpen(false)}
-        onTogglePin={() => setFeedPinned((v) => !v)}
-        onSubmitAnswer={answer}
-        onResolveAlert={handleResolveAlert}
-        onDiscussDecisionAgy={discussDecisionAgy}
-        onDiscussAlertAgy={discussBlockerAgy}
-        onDismissFeedItems={dismissFeedItems}
-        onOpenAsk={openAsk}
-        onOpenSession={(t) => openSession(t)}
-        onOpenDetail={setDetailId}
-      />
+      {!feedDocked && feedNode(false)}
       {pairOpen && <PairLauncher onClose={() => setPairOpen(false)} onStarted={showToast} />}
       <IssueDetailModal
         issueId={detailId}

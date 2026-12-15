@@ -20,9 +20,12 @@ import {
 } from '../src/hooks/agyStreamState.ts'
 import {
   DEFAULT_VISIBLE_MESSAGES,
+  RESTORE_MAX_FRAMES,
+  RESTORE_MAX_MS,
   computeRolledVisibleCount,
   evaluateScrollPosition,
   resolveSessionScrollAction,
+  restoreNeedsRetry,
 } from '../src/hooks/agyScrollState.ts'
 import type { AgyMessage, AgySessionSnapshot, AgyToolCall } from '../src/types.ts'
 
@@ -538,6 +541,39 @@ describe('Agy auto-scroll, buffer roll-off, and transcript cap (bd-5khg4.14)', (
     assert.equal(returned.pinned, true)
     assert.equal(returned.showJumpLatest, false)
     assert.equal(returned.shouldRollOffBuffer, true)
+  })
+
+  it('a programmatic scroll never re-pins a feed the user scrolled up in (restore clamped by unmeasured rows)', () => {
+    // Restore writes scrollTop=400 but the virtualizer has not measured yet, so the browser
+    // clamps it to 0 and the scroll event reports "at bottom". That must not re-pin.
+    const clamped = evaluateScrollPosition({
+      metrics: { scrollHeight: 716, scrollTop: 0, clientHeight: 716 },
+      wasPinned: false,
+      isProgrammatic: true,
+    })
+    assert.equal(clamped.pinned, false)
+    assert.equal(clamped.showJumpLatest, true)
+
+    // A real user scroll arriving at the bottom does re-pin (unchanged behaviour).
+    const user = evaluateScrollPosition({
+      metrics: { scrollHeight: 716, scrollTop: 0, clientHeight: 716 },
+      wasPinned: false,
+      isProgrammatic: false,
+    })
+    assert.equal(user.pinned, true)
+  })
+
+  it('restoreNeedsRetry reports a clamped restore until the feed is tall enough', () => {
+    // Collapsed feed: cannot reach 400 yet -> retry
+    assert.equal(restoreNeedsRetry({ scrollHeight: 716, scrollTop: 0, clientHeight: 716 }, 400), true)
+    // Tall enough but not yet applied -> retry
+    assert.equal(restoreNeedsRetry({ scrollHeight: 7869, scrollTop: 0, clientHeight: 716 }, 400), true)
+    // Applied -> done
+    assert.equal(restoreNeedsRetry({ scrollHeight: 7869, scrollTop: 400, clientHeight: 716 }, 400), false)
+    // Nothing to restore / no element -> done
+    assert.equal(restoreNeedsRetry({ scrollHeight: 7869, scrollTop: 0, clientHeight: 716 }, 0), false)
+    assert.equal(restoreNeedsRetry(null, 400), false)
+    assert.ok(RESTORE_MAX_FRAMES > 0 && RESTORE_MAX_MS > 0)
   })
 
   it('rolls expanded visibleCount back to DEFAULT_VISIBLE_MESSAGES (30) when returning to bottom or streaming while pinned', () => {

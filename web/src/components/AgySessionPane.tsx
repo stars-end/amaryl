@@ -43,6 +43,9 @@ import {
   evaluateScrollPosition,
   isScrollIntentKey,
   resolveSessionScrollAction,
+  restoreNeedsRetry,
+  RESTORE_MAX_FRAMES,
+  RESTORE_MAX_MS,
   shouldIgnoreFeedScroll,
 } from '../hooks/agyScrollState'
 import { formatPT, formatPTTooltip } from '../utils/time'
@@ -293,12 +296,39 @@ export const AgySessionPane = memo(function AgySessionPane({
       if (el) {
         programmaticScrollRef.current = true
         el.scrollTop = savedTop
-        requestAnimationFrame(() => {
-          if (feedRef.current && activeRef.current && !stickBottom.current) {
-            feedRef.current.scrollTop = savedTop
+        // The virtualizer may not have measured its rows yet (scrollHeight ~ clientHeight), which
+        // clamps the restore to 0; the resulting scroll event would read as "at bottom" and re-pin.
+        // Hold the unpinned state and keep retrying until the position takes (bounded), or until
+        // the user scrolls away from it.
+        const startedAt = performance.now()
+        let frames = 0
+        let reapplied = false
+        const retry = () => {
+          const cur = feedRef.current
+          if (!cur || !activeRef.current) {
+            programmaticScrollRef.current = false
+            return
           }
-          programmaticScrollRef.current = false
-        })
+          if (!restoreNeedsRetry(cur, savedTop)) {
+            programmaticScrollRef.current = false
+            return
+          }
+          // Feed is tall enough now but the position has not taken: apply it once more. Only if it
+          // still does not hold on the next frame did a real user scroll move it -> abandon.
+          if (cur.scrollHeight - cur.clientHeight >= savedTop && reapplied) {
+            programmaticScrollRef.current = false
+            return
+          }
+          if (cur.scrollHeight - cur.clientHeight >= savedTop) reapplied = true
+          if (frames >= RESTORE_MAX_FRAMES || performance.now() - startedAt >= RESTORE_MAX_MS) {
+            programmaticScrollRef.current = false
+            return
+          }
+          frames += 1
+          cur.scrollTop = savedTop
+          requestAnimationFrame(retry)
+        }
+        requestAnimationFrame(retry)
       }
     }
   }, [target, reloadKey, snap?.session_id, effectiveLoading, active, performSnapToBottom, scheduleSnapToBottom])

@@ -1,0 +1,82 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import {
+  FEED_CLOSED_KEY,
+  FEED_PINNED_KEY,
+  initialFeedState,
+  isFeedDocked,
+  loadFeedPrefs,
+  saveFeedClosed,
+  saveFeedPinned,
+  ULTRA_PX,
+  ULTRA_QUERY,
+  WIDE_PX,
+  WIDE_QUERY,
+} from '../src/lib/feedDock.ts'
+
+const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+
+describe('feedDock breakpoints', () => {
+  it('defines wide and ultra once for JS and Tailwind', () => {
+    assert.equal(WIDE_PX, 1800)
+    assert.equal(ULTRA_PX, 2200)
+    assert.equal(WIDE_QUERY, '(min-width: 1800px)')
+    assert.equal(ULTRA_QUERY, '(min-width: 2200px)')
+    assert.match(css, /--breakpoint-wide:\s*1800px/)
+    assert.match(css, /--breakpoint-ultra:\s*2200px/)
+  })
+
+  it('docks only when pinned at wide and above', () => {
+    assert.equal(isFeedDocked(true, true), true)
+    assert.equal(isFeedDocked(false, true), false)
+    assert.equal(isFeedDocked(true, false), false)
+  })
+})
+
+describe('feedDock persisted pin', () => {
+  const store = new Map<string, string>()
+  const fakeStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value)
+    },
+  }
+
+  it('starts closed below ultra regardless of storage', () => {
+    assert.deepEqual(initialFeedState(loadFeedPrefs(fakeStorage), false), { pinned: false, open: false })
+    saveFeedPinned(true, fakeStorage)
+    assert.deepEqual(initialFeedState(loadFeedPrefs(fakeStorage), false), { pinned: true, open: false })
+    store.clear()
+  })
+
+  it('docks open by default at ultra with no stored choice', () => {
+    assert.deepEqual(loadFeedPrefs(fakeStorage), { pinned: null, closed: false })
+    assert.deepEqual(initialFeedState(loadFeedPrefs(fakeStorage), true), { pinned: true, open: true })
+  })
+
+  it('remembers an explicit unpin at ultra', () => {
+    saveFeedPinned(false, fakeStorage)
+    assert.equal(store.get(FEED_PINNED_KEY), '0')
+    assert.deepEqual(initialFeedState(loadFeedPrefs(fakeStorage), true), { pinned: false, open: false })
+    store.clear()
+  })
+
+  it('remembers an explicit close at ultra, and pinning clears it', () => {
+    saveFeedClosed(true, fakeStorage)
+    assert.equal(store.get(FEED_CLOSED_KEY), '1')
+    assert.deepEqual(initialFeedState(loadFeedPrefs(fakeStorage), true), { pinned: true, open: false })
+    saveFeedPinned(true, fakeStorage)
+    saveFeedClosed(false, fakeStorage)
+    assert.deepEqual(initialFeedState(loadFeedPrefs(fakeStorage), true), { pinned: true, open: true })
+    store.clear()
+  })
+
+  it('survives broken or missing storage', () => {
+    assert.deepEqual(loadFeedPrefs(null), { pinned: null, closed: false })
+    const broken = { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('denied') } }
+    assert.deepEqual(loadFeedPrefs(broken), { pinned: null, closed: false })
+    assert.doesNotThrow(() => saveFeedPinned(true, broken))
+    assert.doesNotThrow(() => saveFeedClosed(true, null))
+  })
+})
