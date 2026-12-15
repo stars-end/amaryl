@@ -54,6 +54,7 @@ class AcpPromptBody(BaseModel):
     bead_id: str = ""
     kind: str = ""
     queue_if_busy: bool = False
+    send_now: bool = False
 
 
 class AcpSwitchBody(BaseModel):
@@ -83,7 +84,12 @@ def create_acp_app(
     manager: AgyAcpManager | None = None,
 ) -> FastAPI:
     """Create the FastAPI app served over the local-only 0600 ACP Unix socket."""
-    mgr = manager or AgyAcpManager(cfg, command=command, enable_control_socket=False)
+    mgr = manager or AgyAcpManager(
+        cfg,
+        command=command,
+        enable_control_socket=False,
+        background_stall_seconds=cfg.agy_background_stall_seconds,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -249,8 +255,9 @@ def create_acp_app(
                 bead_id=req.bead_id,
                 kind=req.kind,
                 queue_if_busy=req.queue_if_busy,
+                send_now=req.send_now,
             )
-            status_code = 202 if res.get("status") == "deferred" else 200
+            status_code = 202 if res.get("status") in ("deferred", "held") else 200
             return JSONResponse(status_code=status_code, content=res)
         except KeyError as exc:
             return JSONResponse(status_code=404, content={"ok": False, "detail": str(exc)})
@@ -277,6 +284,22 @@ def create_acp_app(
             return await mgr.cancel_turn(target)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/sessions/{target}/retry")
+    async def retry_stalled_session(target: str) -> JSONResponse:
+        try:
+            return JSONResponse(content=await mgr.retry_stalled(target))
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content={"ok": False, "detail": str(exc)})
+        except SessionBusyError as exc:
+            return JSONResponse(status_code=409, content={"ok": False, "busy": True, "detail": str(exc)})
+
+    @app.get("/sessions/{target}/background")
+    async def get_background_status(target: str) -> JSONResponse:
+        try:
+            return JSONResponse(content=mgr.get_background_status(target))
+        except KeyError as exc:
+            return JSONResponse(status_code=404, content={"ok": False, "detail": str(exc)})
 
     @app.patch("/sessions/{target}/config")
     async def patch_config(target: str, req: AcpConfigBody) -> dict[str, Any]:

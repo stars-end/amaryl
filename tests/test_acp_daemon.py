@@ -412,3 +412,83 @@ def test_remote_client_sse_gracefully_reconnects_after_daemon_restart(tmp_path: 
         finally:
             daemon1.stop()
             daemon2.stop()
+
+
+def test_remote_client_exposes_background_wait_hold_send_now_and_retry(tmp_path: Path) -> None:
+    """bd-e4azh: daemon + RemoteAgyAcpClient carry background wait state, held prompts, Send now, Retry."""
+    from test_agy_acp_background_tasks import FAKE_BG_ACP_SCRIPT, _user_texts, _waiting
+
+    fake_script = tmp_path / "bg_task_acp.py"
+    fake_script.write_text(FAKE_BG_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with tempfile.TemporaryDirectory(prefix="amaryl-acp-bg-", dir="/tmp") as sock_dir:
+        sock = Path(sock_dir) / "agy-acp.sock"
+        cfg = BoardConfig(
+            agy_enabled=True,
+            agy_mode="daemon",
+            agy_sessions_file=tmp_path / "sessions.json",
+            agy_control_socket=sock,
+            agy_background_stall_seconds=0.15,
+            agy_targets={"repo:agy": repo},
+        )
+        daemon = _RunningAcpDaemon(cfg, sock, [sys.executable, str(fake_script)])
+        daemon.start()
+        try:
+            async def _exercise() -> None:
+                client = RemoteAgyAcpClient(cfg, socket_path=sock, sync_interval=0.2)
+                await client.start()
+                try:
+                    await client.get_session("repo:agy", wait_for_load=True)
+                    await client.send_prompt("repo:agy", "START_TASK", source="web")
+
+                    async def wait_for(label, pred, timeout=4.0):
+                        deadline = time.monotonic() + timeout
+                        snap = None
+                        while time.monotonic() < deadline:
+                            snap = await client.get_session("repo:agy", ensure_loaded=False)
+                            if pred(snap):
+                                return snap
+                            await asyncio.sleep(0.05)
+                        raise AssertionError(f"{label} not reached: { {k: v for k, v in (snap or {}).items() if k != 'messages'} }")
+
+                    # Turn ended, task still running: waiting-on-background, not idle.
+                    snap = await wait_for("waiting", _waiting)
+                    assert snap["state"] == "working"
+                    assert snap["background_pending"] is True
+                    assert snap["background_tasks"][0]["id"] == "tc-bg-1"
+
+                    # Plain prompt is held, and the snapshot exposes it as held/queued.
+                    held = await client.send_prompt("repo:agy", "any update?", source="web")
+                    assert held["status"] == "held" and held["held"] is True
+                    snap = await client.get_session("repo:agy", ensure_loaded=False)
+                    assert snap["held_prompt"]["text"] == "any update?"
+                    assert "any update?" not in _user_texts(snap)
+
+                    # Stall: no agent output -> flagged only; no wake prompt sent automatically.
+                    snap = await wait_for("stall", lambda s: s["stalled"] is True and _waiting(s))
+                    assert snap["held_prompt"]["text"] == "any update?"
+                    assert sum(1 for t in _user_texts(snap) if t.startswith("Status check: your background task")) == 0
+
+                    # Explicit Retry endpoint sends exactly one status-check prompt.
+                    res = await client.retry_stalled("repo:agy")
+                    assert res["ok"] is True and res["target"] == "repo:agy"
+                    snap = await wait_for(
+                        "retry",
+                        lambda s: _waiting(s)
+                        and sum(1 for t in _user_texts(s) if t.startswith("Status check: your background task")) == 1,
+                    )
+
+                    # Send now: interrupts the task and runs the prompt as a normal turn.
+                    res = await client.send_prompt("repo:agy", "STOP_AND_ANSWER", source="web", send_now=True)
+                    assert res["status"] in ("queued", "steered")
+                    snap = await wait_for("send-now", lambda s: s["state"] == "idle", timeout=6.0)
+                    assert snap["background_pending"] is False
+                    assert snap["held_prompt"] is None
+                    assert "STOP_AND_ANSWER" in _user_texts(snap)
+                finally:
+                    await client.stop()
+
+            asyncio.run(_exercise())
+        finally:
+            daemon.stop()

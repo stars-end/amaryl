@@ -199,6 +199,7 @@ class BoardConfig:
     agy_default_model: str = "gemini-4-neon"
     agy_default_thought_level: str = "high"
     agy_default_account: str = ""
+    agy_background_stall_seconds: float = 120.0
     agy_accounts: dict[str, AgyAccountConfig] = field(default_factory=dict)
     agy_targets: dict[str, Path] = field(default_factory=dict)
 
@@ -1244,6 +1245,14 @@ def _apply_demo_presentation(cfg: BoardConfig, data: dict[str, Any]) -> BoardCon
     agy = data.get("agy") or {}
     if agy.get("default_account"):
         cfg.agy_default_account = str(agy["default_account"]).strip()
+    if agy.get("background_stall_seconds") is not None:
+        try:
+            stall_val = float(agy["background_stall_seconds"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("agy.background_stall_seconds: must be a number >= 0") from exc
+        if stall_val < 0 or stall_val != stall_val:
+            raise ValueError("agy.background_stall_seconds: must be a number >= 0")
+        cfg.agy_background_stall_seconds = stall_val
     raw_agy_accounts = agy.get("accounts") or {}
     if raw_agy_accounts:
         if not isinstance(raw_agy_accounts, dict):

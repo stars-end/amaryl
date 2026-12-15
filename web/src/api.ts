@@ -735,11 +735,15 @@ export async function switchAgyConversation(target: string, sessionId: string): 
 export async function sendAgyPrompt(
   target: string,
   text: string,
-  images: Array<{ mimeType: string; data: string }> = []
+  images: Array<{ mimeType: string; data: string }> = [],
+  opts: { sendNow?: boolean } = {}
 ): Promise<Record<string, unknown>> {
   const { status, data } = await fetchJson<Record<string, unknown> & { detail?: string }>(
     `/api/agy/sessions/${encodeURIComponent(target)}/prompt`,
-    { method: 'POST', body: JSON.stringify({ text, images }) }
+    {
+      method: 'POST',
+      body: JSON.stringify({ text, images, ...(opts.sendNow ? { send_now: true } : {}) }),
+    }
   )
   if (status >= 400) throw failure(status, data.detail, 'Failed to send prompt')
   return data
@@ -751,6 +755,15 @@ export async function cancelAgyTurn(target: string): Promise<void> {
     { method: 'POST', body: '{}' }
   )
   if (status >= 400) throw failure(status, data.detail, 'Failed to cancel turn')
+}
+
+export async function retryAgyStalled(target: string): Promise<Record<string, unknown>> {
+  const { status, data } = await fetchJson<Record<string, unknown> & { detail?: string }>(
+    `/api/agy/sessions/${encodeURIComponent(target)}/retry`,
+    { method: 'POST', body: '{}' }
+  )
+  if (status >= 400) throw failure(status, data.detail, 'Failed to retry stalled session')
+  return data
 }
 
 export async function setAgyConfig(target: string, configId: string, value: string): Promise<AgySessionSnapshot> {

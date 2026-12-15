@@ -148,6 +148,10 @@ dangerously_skip_permissions = true
 queue_db = ""
 # Optional 0600 Unix socket shared by amaryl-acp.service, amaryl-web, and local review-ping callers.
 control_socket = ""
+# Seconds a prompt held while agy runs a background task may go without any agent output before
+# the session is flagged stalled (no automatic prompt is sent; Retry sends a status check).
+# 0 disables; default 120.
+background_stall_seconds = 120
 # Optional multi-account switcher for 1-click switching across isolated ~/.gemini/<app_data_dir> profiles.
 # Sign in extra accounts interactively once via: `amaryl acp account login secondary`
 # Never copies or parses OAuth token files; switches unmodified `agy acp --app-data-dir` cleanly.

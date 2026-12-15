@@ -12,3 +12,5 @@ visuals/
 web/node_modules/
 web/.vite/
 web/*.tsbuildinfo
+.agent-scratch/
+.dx-session-lock

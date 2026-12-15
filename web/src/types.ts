@@ -510,6 +510,30 @@ export interface AgyMessage {
   carried_over_turns?: number
 }
 
+export interface AgyBackgroundTask {
+  id: string
+  title: string
+  kind: string
+  status: string
+}
+
+export interface AgyHeldPrompt {
+  text: string
+  source?: string
+  held_at?: string
+  images?: Array<{ mimeType: string; data: string }>
+}
+
+/** Waiting-on-background state for an agy session (see AgySessionSnapshot). */
+export interface AgyWaitingStatus {
+  background_pending: boolean
+  background_tasks: AgyBackgroundTask[]
+  background_since: string
+  held_prompt: AgyHeldPrompt | null
+  stalled: boolean
+  active_turns: number
+}
+
 export interface AgySessionSnapshot {
   target_name: string
   label: string
@@ -534,6 +558,18 @@ export interface AgySessionSnapshot {
   available_commands?: Array<{ name: string; description: string }>
   usage?: { used?: number; size?: number }
   carry_over?: AgyCarryoverPreview | null
+  /** Turns Amaryl is currently running for this session (0 while waiting on a background task). */
+  active_turns?: number
+  /** agy ended its turn but a background task is still running; the session is not idle. */
+  background_pending?: boolean
+  background_tasks?: AgyBackgroundTask[]
+  background_since?: string
+  /** Prompt received while background work was pending; delivered automatically once it finishes. */
+  held_prompt?: AgyHeldPrompt | null
+  /** Held prompt has had no agent output for the configured stall window. */
+  stalled?: boolean
+  /** Normalized waiting-on-background state maintained by the stream hook. */
+  waiting?: AgyWaitingStatus
 }
 
 // --- Native Zero-Iframe OpenCode V2 Pane ---

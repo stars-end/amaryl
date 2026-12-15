@@ -19,6 +19,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Textarea } from '@/components/ui/textarea'
 import { ComposerContext } from '../sessions/paneMeta'
 import { formatContextChipLabel, formatContextPromptHeader } from '../views/homeScopesModel'
+import type { AgySessionStatus } from '../views/agySessionStatusModel'
 
 export interface PendingImage {
   id: string
@@ -54,6 +55,8 @@ export interface AgyComposerProps {
   showImageAttach?: boolean
   isWorking: boolean
   sending: boolean
+  /** Waiting-on-background status from the pane; when set, Enter holds and ⌘↵ sends now. */
+  status?: AgySessionStatus
   queued: QueuedPrompt[]
   sentHistoryRef: MutableRefObject<string[]>
   onDispatchPrompt: (text: string, images: PendingImage[], mode: 'auto' | 'steer' | 'queue') => Promise<boolean>
@@ -83,6 +86,7 @@ export const AgyComposer = memo(
       showImageAttach = true,
       isWorking,
       sending,
+      status,
       queued,
       sentHistoryRef,
       onDispatchPrompt,
@@ -95,6 +99,7 @@ export const AgyComposer = memo(
   ) {
     const [draft, setDraft] = useState('')
     const [incomingDraft, setIncomingDraft] = useState<{ text: string; label?: string } | null>(null)
+    const waitingOnBackground = status?.kind === 'waiting' || status?.kind === 'stalled'
     const [images, setImages] = useState<PendingImage[]>([])
     const [citations, setCitations] = useState<CitationItem[]>([])
     const composerCtx = useContext(ComposerContext)
@@ -369,7 +374,7 @@ export const AgyComposer = memo(
             aria-label="Queued follow-ups"
           >
             <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>Queued ({queued.length}) · sends when turn finishes</span>
+              <span>Queued ({queued.length}) · not sent yet, delivers when the turn finishes</span>
               <span className="font-mono text-[10px]">⌘⇧↵ steer oldest</span>
             </div>
             {queued.map((q) => (
@@ -548,9 +553,13 @@ export const AgyComposer = memo(
             className="agy-composer__input min-h-[34px] max-h-[180px] resize-none border-0 bg-transparent px-3 py-2 text-[length:var(--transcript-font-size)] leading-snug text-foreground shadow-none focus:outline-none focus-visible:outline-none focus-visible:ring-0"
             rows={1}
             placeholder={
-              isWorking
-                ? `Queue follow-up for ${label} (⌘↵ to steer now)…`
-                : `Message ${label}… (↑ recalls history)`
+              waitingOnBackground
+                ? status?.kind === 'stalled'
+                  ? `Hold a message for ${label} (⌘↵ sends now and may interrupt the running background task)…`
+                  : `Hold a message until the background task finishes (⌘↵ sends now and may interrupt the running background task)…`
+                : isWorking
+                  ? `Queue follow-up for ${label} (⌘↵ to steer now)…`
+                  : `Message ${label}… (↑ recalls history)`
             }
             value={draft}
             onChange={(e) => {
@@ -635,14 +644,31 @@ export const AgyComposer = memo(
                   variant="destructive"
                   size="sm"
                   className="agy-stop"
-                  title="Cancel the current turn"
+                  title={
+                    waitingOnBackground
+                      ? 'Cancel the background task and discard the held message'
+                      : 'Cancel the current turn'
+                  }
                   onClick={() => void onCancel()}
                 >
                   <Square size={9} fill="currentColor" aria-hidden />
-                  <span>Stop</span>
+                  <span>{waitingOnBackground ? 'Stop task' : 'Stop'}</span>
                 </Button>
               )}
-              {isWorking && hasContent && (
+              {waitingOnBackground && hasContent && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="agy-send-now"
+                  disabled={sending}
+                  onClick={() => void submit('steer')}
+                  title="Send now (⌘↵): may interrupt the running background task"
+                >
+                  Send now ⌘↵
+                </Button>
+              )}
+              {isWorking && !waitingOnBackground && hasContent && (
                 <Button
                   type="button"
                   variant="secondary"
@@ -659,9 +685,15 @@ export const AgyComposer = memo(
                 size="sm"
                 disabled={sending || !hasContent}
                 onClick={() => void submit('auto')}
-                title={isWorking ? 'Queue follow-up for when this turn completes (Enter)' : 'Send (Enter)'}
+                title={
+                  waitingOnBackground
+                    ? 'Hold this message until the background task finishes (Enter); ⌘↵ sends now and may interrupt the running background task'
+                    : isWorking
+                      ? 'Queue follow-up for when this turn completes (Enter)'
+                      : 'Send (Enter)'
+                }
               >
-                <span>{isWorking ? 'Queue' : 'Send'}</span>
+                <span>{waitingOnBackground ? 'Hold' : isWorking ? 'Queue' : 'Send'}</span>
                 <ArrowUp size={12} strokeWidth={2} aria-hidden />
               </Button>
             </span>

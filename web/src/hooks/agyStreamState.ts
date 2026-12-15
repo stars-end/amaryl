@@ -7,6 +7,12 @@ import type {
   AgyToolCall,
   AgyToolDiff,
 } from '../types'
+import {
+  EMPTY_WAITING_STATUS,
+  hasWaitingFields,
+  readWaitingStatus,
+  waitingEqual,
+} from './agyWaitingStatus.ts'
 
 export const MAX_TRANSCRIPT_ITEMS = 400
 
@@ -309,10 +315,13 @@ export function reconcileSnapshot(
     prev.target_name !== next.target_name ||
     (!isSyntheticPrevForSameTarget && prev.session_id !== next.session_id)
   ) {
+    const waiting = hasWaitingFields(next as unknown as Record<string, unknown>)
+      ? readWaitingStatus(next as unknown as Record<string, unknown>)
+      : EMPTY_WAITING_STATUS
     if (next.messages.length > MAX_TRANSCRIPT_ITEMS) {
-      return { ...next, messages: next.messages.slice(-MAX_TRANSCRIPT_ITEMS) }
+      return { ...next, messages: next.messages.slice(-MAX_TRANSCRIPT_ITEMS), waiting }
     }
-    return next
+    return waitingEqual(next.waiting, waiting) ? next : { ...next, waiting }
   }
 
   const incomingMessages =
@@ -365,12 +374,16 @@ export function reconcileSnapshot(
   const available_commands = commandsEqual(prev.available_commands, next.available_commands)
     ? prev.available_commands
     : next.available_commands
+  const waiting = hasWaitingFields(next as unknown as Record<string, unknown>)
+    ? readWaitingStatus(next as unknown as Record<string, unknown>, prev.waiting)
+    : (prev.waiting ?? EMPTY_WAITING_STATUS)
 
   if (
     messages === prev.messages &&
     usage === prev.usage &&
     config_options === prev.config_options &&
     available_commands === prev.available_commands &&
+    waitingEqual(waiting, prev.waiting) &&
     prev.state === effectiveState &&
     prev.error === next.error &&
     prev.title === next.title &&
@@ -396,6 +409,7 @@ export function reconcileSnapshot(
     usage,
     config_options,
     available_commands,
+    waiting,
   }
 }
 
@@ -445,6 +459,7 @@ export function applyDeltaEvents(
   let totalMessages = prev.total_messages
   let updatedAt = prev.updated_at
   let carryOver = prev.carry_over
+  let waiting = prev.waiting ?? EMPTY_WAITING_STATUS
 
   const ensureMutableMessages = () => {
     if (!messagesCloned) {
@@ -459,6 +474,9 @@ export function applyDeltaEvents(
     const payloadAt = typeof payload.at === 'string' && payload.at ? payload.at : undefined
     const at = payloadAt ?? updatedAt
 
+    if (kind === 'user_message' && hasWaitingFields(payload)) {
+      waiting = readWaitingStatus(payload, waiting)
+    }
     if (kind === 'user_message') {
       const rawMsg = (payload.message as Record<string, unknown> | undefined) || payload
       const rawText = typeof rawMsg.text === 'string' ? rawMsg.text : ''
@@ -533,6 +551,7 @@ export function applyDeltaEvents(
         }
       }
     } else if (kind === 'meta_update') {
+      if (hasWaitingFields(payload)) waiting = readWaitingStatus(payload, waiting)
       if (typeof payload.state === 'string') state = payload.state
       if (typeof payload.error === 'string') error = payload.error
       if (typeof payload.loading === 'boolean') loading = payload.loading
@@ -639,6 +658,7 @@ export function applyDeltaEvents(
         usage = { used, size }
       }
     } else if (kind === 'state_update') {
+      if (hasWaitingFields(payload)) waiting = readWaitingStatus(payload, waiting)
       if (typeof payload.state === 'string') state = payload.state
       if (typeof payload.error === 'string') error = payload.error
       if (typeof payload.title === 'string' && payload.title) title = payload.title
@@ -681,7 +701,8 @@ export function applyDeltaEvents(
     queueDepth === prev.queue_depth &&
     totalMessages === prev.total_messages &&
     updatedAt === prev.updated_at &&
-    carryOver === prev.carry_over
+    carryOver === prev.carry_over &&
+    waitingEqual(waiting, prev.waiting)
   ) {
     return prev
   }
@@ -701,6 +722,7 @@ export function applyDeltaEvents(
     total_messages: totalMessages,
     updated_at: updatedAt,
     carry_over: carryOver,
+    waiting,
   }
 }
 

@@ -18,6 +18,7 @@ import {
   clearAgyCarryover,
   getAgyHistory,
   getAgyMessages,
+  retryAgyStalled,
   sendAgyPrompt,
   setAgyConfig,
   switchAgyConversation,
@@ -28,6 +29,10 @@ import type {
 } from '../types'
 import { AgyStar } from '../shell/Emblem'
 import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
+import {
+  formatAgyWaitingBanner,
+  resolveAgySessionStatus,
+} from '../views/agySessionStatusModel'
 import { useAgySessionStream } from '../hooks/useAgySessionStream'
 import { useTranscriptSize } from '../hooks/transcriptSize'
 import {
@@ -109,6 +114,7 @@ export const AgySessionPane = memo(function AgySessionPane({
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
   const [citePopup, setCitePopup] = useState<{ text: string; top: number; left: number } | null>(null)
   const [sending, setSending] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<AgySavedConversation[]>([])
@@ -477,7 +483,7 @@ export const AgySessionPane = memo(function AgySessionPane({
   }, [snap?.messages?.length, performSnapToBottom, scheduleSnapToBottom])
 
   const dispatchNow = useCallback(
-    async (text: string, imgs: PendingImage[]) => {
+    async (text: string, imgs: PendingImage[], sendNow = false) => {
       if ((!text && imgs.length === 0) || sendingRef.current) return false
       setSending(true)
       setErr('')
@@ -507,7 +513,23 @@ export const AgySessionPane = memo(function AgySessionPane({
         sentHistoryRef.current = [...sentHistoryRef.current.slice(-49), text]
       }
       try {
-        const res = await sendAgyPrompt(target, text, payloadImages)
+        const res = await sendAgyPrompt(target, text, payloadImages, { sendNow })
+        if (res && typeof res === 'object' && res.status === 'held') {
+          // Background task still running: the server parked the prompt instead of sending
+          // it. Drop the optimistic bubble; the held prompt is rendered from the snapshot.
+          removeOptimistic(optId, 'working')
+          if (res.background_tasks || res.state) {
+            applyLocalDelta({
+              type: 'state_update',
+              payload: {
+                ...(typeof res.state === 'string' ? { state: res.state } : {}),
+                background_pending: true,
+                ...(Array.isArray(res.background_tasks) ? { background_tasks: res.background_tasks } : {}),
+              },
+            })
+          }
+          return true
+        }
         if (res && typeof res === 'object' && res.message && typeof res.message === 'object') {
           applyLocalDelta({
             type: 'user_message',
@@ -530,6 +552,8 @@ export const AgySessionPane = memo(function AgySessionPane({
   )
 
   const isWorking = snap?.state === 'working'
+  const status = useMemo(() => resolveAgySessionStatus(snap ?? { state: 'idle' }), [snap])
+  const isWaitingOnBackground = status.kind === 'waiting' || status.kind === 'stalled'
   const isSessionLoading = Boolean(snap?.loading)
 
   useEffect(() => {
@@ -546,6 +570,11 @@ export const AgySessionPane = memo(function AgySessionPane({
 
   const onDispatchPrompt = useCallback(
     async (text: string, imgs: PendingImage[], mode: 'auto' | 'steer' | 'queue') => {
+      if (isWaitingOnBackground) {
+        // agy ended its turn but a task is still running: never steer. The server holds the
+        // message and delivers it when the task finishes; ⌘↵ means Send now (interrupts it).
+        return dispatchNow(text, imgs, mode === 'steer')
+      }
       const shouldQueue = mode === 'queue' || (mode === 'auto' && isWorking)
       if (shouldQueue) {
         const entry: QueuedPrompt = {
@@ -558,8 +587,27 @@ export const AgySessionPane = memo(function AgySessionPane({
       }
       return dispatchNow(text, imgs)
     },
-    [isWorking, dispatchNow],
+    [isWorking, isWaitingOnBackground, dispatchNow],
   )
+
+  const onSendNowHeld = useCallback(async () => {
+    const held = snap?.waiting?.held_prompt
+    if (!held || sendingRef.current) return
+    const ok = await dispatchNow(held.text, [], true)
+    if (!ok) setErr('Could not send the held message now')
+  }, [snap?.waiting?.held_prompt, dispatchNow, setErr])
+
+  const onRetryStalled = useCallback(async () => {
+    setRetrying(true)
+    setErr('')
+    try {
+      await retryAgyStalled(target)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Retry failed')
+    } finally {
+      setRetrying(false)
+    }
+  }, [target, setErr])
 
   const onSteerQueued = useCallback(
     async (id: string) => {
@@ -745,7 +793,13 @@ export const AgySessionPane = memo(function AgySessionPane({
   const footnote = [
     optName(modelOpt),
     toolCount ? `${toolCount} tool call${toolCount > 1 ? 's' : ''}` : '',
-    isWorking ? 'working · Enter queues, ⌘↵ steers' : 'ready · ↑ recalls prompt',
+    isWaitingOnBackground
+      ? status.kind === 'stalled'
+        ? 'stalled · Retry may interrupt the running background task'
+        : 'waiting on background · Enter holds, ⌘↵ sends now (may interrupt)'
+      : isWorking
+        ? 'working · Enter queues, ⌘↵ steers'
+        : 'ready · ↑ recalls prompt',
   ]
     .filter(Boolean)
     .join(' · ')
@@ -755,6 +809,13 @@ export const AgySessionPane = memo(function AgySessionPane({
 
   const workingPhase = useMemo(() => {
     if (!isWorking) return ''
+    if (isWaitingOnBackground) {
+      const title =
+        status.backgroundTasks.length === 1
+          ? status.backgroundTasks[0].title
+          : `${status.backgroundTasks.length} tasks`
+      return `Waiting on ${title}`
+    }
     if (!lastMsg || lastMsg.role === 'user') return 'Working'
     const reconciled = reconcileMessageTools(lastMsg.tools, {
       isWorking: true,
@@ -769,7 +830,7 @@ export const AgySessionPane = memo(function AgySessionPane({
     if (lastMsg.text) return 'Writing'
     if (lastMsg.thoughts) return 'Thinking'
     return 'Working'
-  }, [isWorking, lastMsg, snap?.state])
+  }, [isWorking, isWaitingOnBackground, status, lastMsg, snap?.state])
 
   const serverEarlierCount =
     snap?.has_more && typeof snap.window_offset === 'number' && snap.window_offset > 0
@@ -1318,13 +1379,53 @@ export const AgySessionPane = memo(function AgySessionPane({
                 </>
               )}
 
-              {active && isWorking && (
+              {active && isWorking && !isWaitingOnBackground && (
                 <div
                   className="agy-working flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
                   role="status"
                 >
                   <span className="sb-dot sb-dot--live" />
                   <span>{workingPhase} · Enter queues follow-up, ⌘↵ steers now, or Stop</span>
+                </div>
+              )}
+              {active && isWaitingOnBackground && (
+                <div
+                  className="agy-waiting flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+                  role="status"
+                  data-testid="agy-waiting-banner"
+                  data-stalled={status.kind === 'stalled' ? 'true' : 'false'}
+                >
+                  <span className={status.kind === 'stalled' ? 'sb-dot sb-dot--attn' : 'sb-dot sb-dot--live'} />
+                  <span className="min-w-0 flex-1 basis-48">{formatAgyWaitingBanner(status)}</span>
+                  {status.heldPrompt && (
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="max-w-full truncate text-foreground" title={status.heldPrompt}>
+                        Held: {status.heldPrompt}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={sending || retrying}
+                        onClick={() => void onSendNowHeld()}
+                        title="Send now (⌘↵): may interrupt the running background task"
+                      >
+                        Send now
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={sending || retrying}
+                        onClick={() => void onRetryStalled()}
+                        title="Retry: re-send a status check; may interrupt the running background task"
+                      >
+                        Retry
+                      </Button>
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -1379,6 +1480,7 @@ export const AgySessionPane = memo(function AgySessionPane({
           active={active}
           isWorking={isWorking}
           sending={sending}
+          status={status}
           queued={queued}
           sentHistoryRef={sentHistoryRef}
           onDispatchPrompt={onDispatchPrompt}

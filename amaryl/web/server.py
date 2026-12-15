@@ -245,6 +245,7 @@ class AgyCreateSessionBody(BaseModel):
 class AgyPromptBody(BaseModel):
     text: str = ""
     images: list[dict[str, str]] = Field(default_factory=list)
+    send_now: bool = False
 
 
 class AgyConfigBody(BaseModel):
@@ -1749,12 +1750,29 @@ def create_app(
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
         try:
-            res = await agy_manager.send_prompt(target, req.text, images=req.images, source="web")
+            res = await agy_manager.send_prompt(
+                target, req.text, images=req.images, source="web", send_now=req.send_now
+            )
             return JSONResponse(res, headers={"Cache-Control": "private, no-store"})
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/agy/sessions/{target}/retry")
+    async def api_agy_retry_stalled(
+        target: str,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        try:
+            res = await agy_manager.retry_stalled(target)
+            return JSONResponse(res, headers={"Cache-Control": "private, no-store"})
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SessionBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 

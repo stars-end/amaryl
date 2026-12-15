@@ -74,6 +74,18 @@ DELTA_COALESCE_SECONDS = 0.045
 SAVE_DEBOUNCE_SECONDS = 0.05
 POST_REPLY_QUIET_SECONDS = 6.0
 CANCEL_GRACE_SECONDS = 2.0
+BACKGROUND_STALL_SECONDS = 120.0
+# Only the explicit user Retry action sends this prompt: agy 1.5.31 treats any
+# session/prompt arriving while a background task still runs as a user force cancellation.
+BACKGROUND_WAKE_PROMPT = (
+    "Status check: your background task(s) are still running. "
+    "If any finished, report the results and continue; otherwise reply briefly and keep going."
+)
+# agy's run_command accepts these when a command may outlive the turn; their presence marks the
+# tool call as background-capable so a non-terminal status after end_turn is treated as pending
+# background work rather than a hung tool call.
+_BACKGROUND_INPUT_KEYS = ("WaitMsBeforeAsync", "NotificationTimeoutSeconds", "run_in_background")
+_BACKGROUND_MARKER_RE = re.compile(r"running as a background task|\btask[-_ ]?id\b", re.IGNORECASE)
 PROMPT_CANCEL_RETRY_DELAYS = (0.15, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
 
 _ACTIVE_TOOL_STATUSES = frozenset({"in_progress", "pending", "running", "streaming", "started", "queued"})
@@ -262,6 +274,40 @@ def _compact_tool(
     return copied
 
 
+def _iter_tool_content_text(raw_content: Any) -> list[str]:
+    items = raw_content if isinstance(raw_content, list) else ([raw_content] if isinstance(raw_content, dict) else [])
+    texts: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "content" and isinstance(item.get("content"), dict):
+            inner = item["content"]
+            if isinstance(inner.get("text"), str):
+                texts.append(inner["text"])
+        elif isinstance(item.get("text"), str):
+            texts.append(item["text"])
+    return texts
+
+
+def _is_background_capable_tool_call(upd: dict[str, Any]) -> bool:
+    """True when an ACP tool_call/tool_call_update describes agy background-task work."""
+    raw_in = upd.get("rawInput")
+    if isinstance(raw_in, dict) and any(k in raw_in for k in _BACKGROUND_INPUT_KEYS):
+        return True
+    args = upd.get("args")
+    if isinstance(args, dict) and any(k in args for k in _BACKGROUND_INPUT_KEYS):
+        return True
+    if str(upd.get("name") or "") == "manage_task":
+        return True
+    for blob in (upd.get("title"), upd.get("rawOutput")):
+        if isinstance(blob, str) and _BACKGROUND_MARKER_RE.search(blob):
+            return True
+    for text in _iter_tool_content_text(upd.get("content")):
+        if _BACKGROUND_MARKER_RE.search(text):
+            return True
+    return False
+
+
 def _compact_message(msg: dict[str, Any], *, keep_full_diffs: bool = True) -> dict[str, Any]:
     copied = dict(msg)
     if not keep_full_diffs and copied.get("thoughts"):
@@ -308,10 +354,49 @@ class AgySessionRecord:
     _needs_acp_cancel: bool = False
     _last_acp_activity_at: float = 0.0
     _turn_seq_map: dict[str, int] = field(default_factory=dict)
+    # Background work agy keeps running after it ends the turn (``tool_call`` with a
+    # background-capable input that never receives a terminal ``tool_call_update``).
+    _background_tool_ids: set[str] = field(default_factory=set)
+    _background_pending_since: str = ""
+    # A prompt that arrived while background work was pending; delivered only once the task
+    # reports a terminal tool_call_update, unless the user chooses Send now.
+    held_prompt: dict[str, Any] | None = None
+    _stalled: bool = False
 
     @property
     def active_turns(self) -> int:
         return len(self.active_turn_ids)
+
+    @property
+    def background_pending(self) -> bool:
+        return bool(self._background_tool_ids)
+
+    def background_summary(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for msg in reversed(self.messages):
+            for t in msg.get("tools") or []:
+                if isinstance(t, dict) and t.get("id") in self._background_tool_ids:
+                    out.append({
+                        "id": str(t.get("id") or ""),
+                        "title": str(t.get("title") or "Background task"),
+                        "kind": str(t.get("kind") or "other"),
+                        "status": str(t.get("status") or "in_progress"),
+                    })
+        return out
+
+    def waiting_status_payload(self) -> dict[str, Any]:
+        """Fields shared by snapshot, meta_update and state_update describing background wait."""
+        tasks = self.background_summary()
+        return {
+            "background_pending": self.background_pending,
+            "background_tasks": tasks,
+            "background_since": self._background_pending_since if self.background_pending else "",
+            "held_prompt": (
+                {k: v for k, v in self.held_prompt.items() if not k.startswith("_")}
+                if self.held_prompt else None
+            ),
+            "stalled": self._stalled,
+        }
 
     def current_config(self, config_id: str) -> str:
         for opt in self.config_options:
@@ -349,6 +434,7 @@ class AgySessionRecord:
             "updated_at": self.updated_at,
             "last_preview": self.last_preview(),
             **({"last_turn_id": self.last_turn_id} if self.last_turn_id else {}),
+            **({"background_pending": True} if self.background_pending else {}),
         }
         if carry_over is not None:
             row["carry_over"] = carry_over
@@ -402,6 +488,8 @@ class AgySessionRecord:
             ],
             "usage": dict(self.usage),
             "carry_over": carry_over,
+            "active_turns": self.active_turns,
+            **self.waiting_status_payload(),
         }
 
     def get_messages_page(
@@ -457,6 +545,7 @@ class AgyAcpManager:
         post_reply_idle_seconds: float = POST_REPLY_QUIET_SECONDS,
         cancel_grace_seconds: float = CANCEL_GRACE_SECONDS,
         cancel_retry_delays: tuple[float, ...] = PROMPT_CANCEL_RETRY_DELAYS,
+        background_stall_seconds: float = BACKGROUND_STALL_SECONDS,
     ) -> None:
         self.cfg = cfg
         self._custom_command = command
@@ -502,6 +591,8 @@ class AgyAcpManager:
         self._cancel_retry_delays: tuple[float, ...] = tuple(max(0.0, float(d)) for d in cancel_retry_delays)
         self._quiet_timers: dict[str, asyncio.TimerHandle] = {}
         self._cancel_timers: dict[str, asyncio.TimerHandle] = {}
+        self._stall_timers: dict[str, asyncio.TimerHandle] = {}
+        self._background_stall_seconds: float = max(0.0, float(background_stall_seconds))
         self._turn_tasks_by_id: dict[str, asyncio.Task[None]] = {}
         self._turn_drain_nudge_ids: dict[str, list[int]] = {}
         self._turn_seq_counter: int = 0
@@ -963,6 +1054,9 @@ class AgyAcpManager:
         for timer in list(self._cancel_timers.values()):
             timer.cancel()
         self._cancel_timers.clear()
+        for timer in list(self._stall_timers.values()):
+            timer.cancel()
+        self._stall_timers.clear()
         if self._save_timer is not None:
             self._save_timer.cancel()
             self._save_timer = None
@@ -1253,6 +1347,7 @@ class AgyAcpManager:
             "title": title,
             "usage": dict(rec.usage),
             "updated_at": rec.updated_at,
+            **rec.waiting_status_payload(),
         }
         if include_commands:
             payload["available_commands"] = [
@@ -1453,6 +1548,9 @@ class AgyAcpManager:
             for timer in list(self._cancel_timers.values()):
                 timer.cancel()
             self._cancel_timers.clear()
+            for timer in list(self._stall_timers.values()):
+                timer.cancel()
+            self._stall_timers.clear()
 
             tasks_to_cancel: list[asyncio.Task[Any]] = [
                 *list(self._turn_tasks),
@@ -1888,6 +1986,155 @@ class AgyAcpManager:
         rec._turn_thinking_active = False
         rec._turn_seq_map.clear()
 
+    # --- Background-task waiting state (agy keeps running work after end_turn) ---
+
+    def _mark_background_pending(self, rec: AgySessionRecord, tool_id: str) -> None:
+        if tool_id not in rec._background_tool_ids:
+            rec._background_tool_ids.add(tool_id)
+            if not rec._background_pending_since:
+                rec._background_pending_since = stamp_now()
+            if not rec._replaying:
+                self._broadcast_waiting_status(rec)
+
+    def _clear_background_pending(self, rec: AgySessionRecord) -> None:
+        rec._active_turn_tool_ids -= rec._background_tool_ids
+        rec._background_tool_ids.clear()
+        rec._background_pending_since = ""
+        rec._stalled = False
+        self._cancel_stall_timer(rec.target_name)
+
+    def _broadcast_waiting_status(self, rec: AgySessionRecord) -> None:
+        self._broadcast(rec.target_name, "state_update", {
+            "state": rec.state,
+            "error": rec.error,
+            "loading": rec.loading,
+            "loaded": rec.loaded,
+            "updated_at": rec.updated_at,
+            **rec.waiting_status_payload(),
+        })
+
+    def _cancel_stall_timer(self, target_name: str) -> None:
+        timer = self._stall_timers.pop(target_name, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_stall_timer(self, rec: AgySessionRecord) -> None:
+        self._cancel_stall_timer(rec.target_name)
+        if (
+            self._background_stall_seconds <= 0
+            or self._closing
+            or not rec.held_prompt
+            or rec._stalled
+        ):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._stall_timers[rec.target_name] = loop.call_later(
+            self._background_stall_seconds,
+            self._on_stall_timer,
+            rec.target_name,
+        )
+
+    def _on_stall_timer(self, target_name: str) -> None:
+        self._stall_timers.pop(target_name, None)
+        rec = self._sessions.get(target_name)
+        if rec is None or self._closing or not rec.held_prompt:
+            return
+        held_at = float(rec.held_prompt.get("_held_at_mono") or 0.0)
+        if rec._last_acp_activity_at and rec._last_acp_activity_at > held_at:
+            # The agent produced output after the prompt was held, so it is alive; restart
+            # the quiet window rather than calling this a stall yet.
+            rec.held_prompt["_held_at_mono"] = time.monotonic()
+            self._arm_stall_timer(rec)
+            return
+        if not rec.background_pending and not rec.active_turn_ids:
+            # Nothing is running and nothing has been said: not a stall, just deliver.
+            self._deliver_held_prompt(rec)
+            return
+        # Flag the session stalled for the UI only. Never send a prompt from this timer:
+        # agy 1.5.31 treats any session/prompt while a background task runs as a user force
+        # cancellation and kills the task. Only the explicit Retry action may send a wake.
+        rec._stalled = True
+        self._broadcast_waiting_status(rec)
+
+    def _deliver_held_prompt(self, rec: AgySessionRecord) -> None:
+        held = rec.held_prompt
+        rec.held_prompt = None
+        if not held:
+            return
+        self._cancel_stall_timer(rec.target_name)
+        self._launch_turn(
+            rec,
+            display_text=str(held.get("text") or ""),
+            acp_text=str(held.get("acp_text") or held.get("text") or ""),
+            source=str(held.get("source") or "web"),
+            images=list(held.get("images") or []),
+            wake_override=True,
+        )
+
+    def _on_agent_output_while_waiting(self, rec: AgySessionRecord) -> None:
+        """Agent emitted output with no active turn: it woke itself; stay in waiting.
+
+        Delivery of the held prompt happens only when a terminal tool_call_update proves the
+        background task finished (``_on_background_task_finished``). If agy self-wakes on
+        NotificationTimeoutSeconds and reports completion without emitting a terminal
+        tool_call_update, it is not observable here, so the held prompt intentionally stays
+        held until the user chooses Send now (never auto-send into a possibly live task).
+        """
+        if not rec.background_pending or rec.active_turn_ids:
+            return
+        rec._stalled = False
+        if not rec.state == "working":
+            rec.state = "working"
+        if rec.held_prompt:
+            # Restart the quiet/stall window from this spontaneous output.
+            rec.held_prompt["_held_at_mono"] = time.monotonic()
+            self._arm_stall_timer(rec)
+        self._broadcast_waiting_status(rec)
+
+    def _on_background_task_finished(self, rec: AgySessionRecord, tool_id: str) -> None:
+        if rec.background_pending:
+            return
+        # Last background task reported a terminal status: the session is free again.
+        rec._background_pending_since = ""
+        rec._stalled = False
+        self._cancel_stall_timer(rec.target_name)
+        if rec.held_prompt and not rec.active_turn_ids:
+            self._deliver_held_prompt(rec)
+        elif not rec.active_turn_ids:
+            self._finish_waiting_state(rec)
+        else:
+            self._broadcast_waiting_status(rec)
+
+    def _finish_waiting_state(self, rec: AgySessionRecord) -> None:
+        """Transition a session that was waiting on background work to idle/error."""
+        rec._background_pending_since = ""
+        rec._stalled = False
+        self._cancel_stall_timer(rec.target_name)
+        rec.updated_at = stamp_now()
+        prev_state = rec.state
+        rec.state = "error" if rec.error else "idle"
+        self._flush_deltas(rec.target_name)
+        self._broadcast(rec.target_name, "state_update", {
+            "state": rec.state,
+            "error": rec.error,
+            "loading": rec.loading,
+            "loaded": rec.loaded,
+            "updated_at": rec.updated_at,
+            **rec.waiting_status_payload(),
+        })
+        if prev_state == "working":
+            self._emit_session_event(
+                rec,
+                kind="error" if rec.error else "turn_complete",
+                prev_state=prev_state,
+                state=rec.state,
+                summary=rec.last_preview(),
+                turn_id=rec.last_turn_id,
+            )
+
     def _is_ready_for_quiet_reconcile(self, rec: AgySessionRecord) -> bool:
         return (
             not self._closing
@@ -2092,8 +2339,11 @@ class AgyAcpManager:
                         # calls have returned; any IDs still in _active_turn_tool_ids belong
                         # to backgrounded commands or schedule timers whose ACP tool_call
                         # never emits a terminal status and must not block idle reconciliation.
-                        rec._active_turn_tool_ids.clear()
+                        # Tracked background tasks are kept so the session stays "waiting" on them.
+                        stale_only = rec._active_turn_tool_ids - rec._background_tool_ids
+                        rec._active_turn_tool_ids.difference_update(stale_only)
                         rec._turn_reply_ready = True
+                    self._on_agent_output_while_waiting(rec)
                     self._enqueue_delta(
                         target_name,
                         "text_delta",
@@ -2110,6 +2360,7 @@ class AgyAcpManager:
                     rec._turn_thinking_active = True
                     rec._turn_reply_ready = False
                     self._cancel_quiet_timer(target_name)
+                    self._on_agent_output_while_waiting(rec)
                     self._enqueue_delta(
                         target_name,
                         "thought_delta",
@@ -2164,10 +2415,19 @@ class AgyAcpManager:
             if not rec._replaying:
                 rec._turn_thinking_active = False
                 tool_status = str(existing.get("status") or "").strip().lower()
+                is_background = _is_background_capable_tool_call(upd)
                 if tool_status in _TERMINAL_TOOL_STATUSES:
                     rec._active_turn_tool_ids.discard(tool_id)
+                    if tool_id in rec._background_tool_ids:
+                        rec._background_tool_ids.discard(tool_id)
+                        self._on_background_task_finished(rec, tool_id)
                 else:
                     rec._active_turn_tool_ids.add(tool_id)
+                    if is_background or kind == "tool_call_update":
+                        # Only a background-capable call may legitimately outlive its turn. Updates
+                        # to an already-tracked background task are assumed background as well.
+                        if is_background or tool_id in rec._background_tool_ids:
+                            self._mark_background_pending(rec, tool_id)
                     rec._turn_reply_ready = False
                 self._enqueue_delta(
                     target_name,
@@ -2589,6 +2849,14 @@ class AgyAcpManager:
             return {"ok": True, "target": target_name, "state": rec.state}
         if rec.session_id and self._initialized:
             await self._rpc_notify("session/cancel", {"sessionId": rec.session_id})
+        if rec.background_pending and not rec.active_turn_ids:
+            # Waiting on a background task: Stop cancels it and discards any held prompt.
+            rec.held_prompt = None
+            self._clear_background_pending(rec)
+            self._reset_turn_runtime(rec)
+            rec.state = "idle"
+            self._broadcast_meta_update(rec)
+            return {"ok": True, "target": target_name, "state": rec.state}
         if rec.active_turn_ids:
             if self._is_ready_for_quiet_reconcile(rec):
                 self._reconcile_stalled_turns(
@@ -2613,6 +2881,48 @@ class AgyAcpManager:
             rec.state = "idle"
             self._broadcast_meta_update(rec)
         return {"ok": True, "target": target_name, "state": rec.state}
+
+    async def retry_stalled(self, target_name: str) -> dict[str, Any]:
+        """User clicked Retry on a stalled background wait: send exactly one status check.
+
+        This is the only path that sends a session/prompt while a background task may still
+        be running; the UI copy warns that it may interrupt the running background task.
+        """
+        rec = self._sessions.get(target_name)
+        if rec is None:
+            raise KeyError(f"Unknown agy ACP target: {target_name}")
+        if rec.active_turn_ids:
+            raise SessionBusyError(f"Session {target_name} is busy with an active turn")
+        self._cancel_stall_timer(target_name)
+        if not rec.background_pending and not rec.active_turn_ids:
+            self._deliver_held_prompt(rec)
+        else:
+            self._launch_turn(
+                rec,
+                display_text=BACKGROUND_WAKE_PROMPT,
+                acp_text=BACKGROUND_WAKE_PROMPT,
+                source="web",
+                images=[],
+                nudge_override=True,
+            )
+        return {
+            "ok": True,
+            "target": target_name,
+            "state": rec.state,
+            "stalled": rec._stalled,
+            **rec.waiting_status_payload(),
+        }
+
+    def get_background_status(self, target_name: str) -> dict[str, Any]:
+        rec = self._sessions.get(target_name)
+        if rec is None:
+            raise KeyError(f"Unknown agy ACP target: {target_name}")
+        return {
+            "ok": True,
+            "target": target_name,
+            "state": rec.state,
+            **rec.waiting_status_payload(),
+        }
 
     async def delete_session(self, target_name: str) -> dict[str, Any]:
         rec = self._sessions.get(target_name)
@@ -2693,13 +3003,22 @@ class AgyAcpManager:
         carryover_meta: dict[str, Any] | None = None,
         steered_override: bool = False,
         cancel_prior_override: bool = False,
+        wake_override: bool = False,
+        nudge_override: bool = False,
     ) -> tuple[bool, dict[str, Any]]:
         turn_id = f"turn-{secrets.token_hex(6)}"
         steered = steered_override or len(rec.active_turn_ids) > 0
         self._cancel_quiet_timer(rec.target_name)
         self._cancel_grace_timer(rec.target_name)
+        self._cancel_stall_timer(rec.target_name)
         if not rec.active_turn_ids:
             rec._active_turn_tool_ids.clear()
+        if wake_override:
+            # The agent is already awake or the task finished; drop stale background tracking so
+            # this turn's own tool calls are what keeps the session busy.
+            rec._background_tool_ids.clear()
+            rec._background_pending_since = ""
+        rec._stalled = False
         rec._turn_reply_ready = False
         rec._turn_thinking_active = False
         rec._last_acp_activity_at = time.monotonic()
@@ -2821,6 +3140,7 @@ class AgyAcpManager:
         bead_id: str = "",
         kind: str = "",
         queue_if_busy: bool = False,
+        send_now: bool = False,
     ) -> dict[str, Any]:
         rec = self._sessions.get(target_name)
         if rec is None:
@@ -2839,6 +3159,12 @@ class AgyAcpManager:
             clean_images.append({"mimeType": mime, "data": data})
         if not clean_text and not clean_images:
             raise ValueError("Prompt text or image is required.")
+
+        if rec.background_pending and not rec.active_turn_ids:
+            if not send_now:
+                return self._hold_prompt_for_background(rec, clean_text, clean_images, source)
+            # Explicit Send now: interrupt the running background task on purpose.
+            await self._interrupt_background(rec)
 
         clean_source = (source or "web").strip() or "web"
         clean_idem = (idempotency_key or "").strip()
@@ -3044,6 +3370,53 @@ class AgyAcpManager:
             "steered": False,
         }
 
+    def _hold_prompt_for_background(
+        self,
+        rec: AgySessionRecord,
+        clean_text: str,
+        clean_images: list[dict[str, str]],
+        source: str,
+    ) -> dict[str, Any]:
+        """Park a prompt that arrived while agy still has a background task running."""
+        acp_text = clean_text
+        if clean_text and (source or "web") != "web":
+            acp_text = f"[source: {source}]\n{clean_text}"
+        rec.held_prompt = {
+            "text": clean_text,
+            "acp_text": acp_text,
+            "source": source or "web",
+            "images": list(clean_images),
+            "held_at": stamp_now(),
+            "_held_at_mono": time.monotonic(),
+        }
+        rec._stalled = False
+        self._arm_stall_timer(rec)
+        self._broadcast_waiting_status(rec)
+        return {
+            "ok": True,
+            "status": "held",
+            "held": True,
+            "queued": True,
+            "deduped": False,
+            "method": "agy-acp",
+            "target": rec.target_name,
+            "session_id": rec.session_id,
+            "state": rec.state,
+            "steered": False,
+            "background_tasks": rec.background_summary(),
+        }
+
+    async def _interrupt_background(self, rec: AgySessionRecord) -> None:
+        """Send now: cancel agy's running background task so the new prompt is accepted cleanly."""
+        rec.held_prompt = None
+        self._clear_background_pending(rec)
+        rec._needs_acp_cancel = True
+        if rec.session_id and self._initialized and not self.cfg.demo:
+            try:
+                await self._rpc_notify("session/cancel", {"sessionId": rec.session_id})
+            except Exception:
+                pass
+
     def _finish_turn_state(
         self,
         rec: AgySessionRecord,
@@ -3090,6 +3463,20 @@ class AgyAcpManager:
         if not cancelled and was_tracked:
             rec.last_turn_id = turn_id or last_asst_id or rec.updated_at
         self._flush_deltas(rec.target_name)
+        if not cancelled and was_tracked and rec.background_pending:
+            # agy ended the turn while a background task is still running. Stay in
+            # "working" so the UI shows waiting-on-background instead of idle, and never
+            # dispatch the next prompt here: a prompt sent now makes agy 1.5.31 report a
+            # "user force cancellation" that kills the task. Hold it until the task
+            # reports a terminal tool_call_update; only explicit Send now interrupts it.
+            self._arm_stall_timer(rec)
+            self._broadcast_waiting_status(rec)
+            return
+        if not cancelled and was_tracked and rec.held_prompt and not rec.active_turn_ids:
+            # Background work is done (or the wake turn just ended): the user's held prompt
+            # goes out before any queued nudges.
+            self._deliver_held_prompt(rec)
+            return
         drained = False if (cancelled or not was_tracked) else self._drain_next_queued_batch(rec)
         if not drained:
             prev_state = rec.state
@@ -3363,6 +3750,7 @@ class AgyAcpManager:
                 bead_id = str(body.get("bead_id") or "").strip()
                 kind = str(body.get("kind") or "").strip()
                 queue_if_busy = bool(body.get("queue_if_busy", False))
+                send_now = bool(body.get("send_now", False))
                 cooldown_raw = body.get("cooldown_seconds")
                 if cooldown_raw is None:
                     cooldown_seconds: float | None = None
@@ -3388,8 +3776,9 @@ class AgyAcpManager:
                         bead_id=bead_id,
                         kind=kind,
                         queue_if_busy=queue_if_busy,
+                        send_now=send_now,
                     )
-                    status_code = 202 if res.get("status") == "deferred" else 200
+                    status_code = 202 if res.get("status") in ("deferred", "held") else 200
                     await self._send_http_json(writer, status_code, res)
                 except KeyError as exc:
                     await self._send_http_json(writer, 404, {"ok": False, "detail": str(exc)})

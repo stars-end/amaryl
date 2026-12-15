@@ -400,6 +400,7 @@ class RemoteAgyAcpClient:
         bead_id: str = "",
         kind: str = "",
         queue_if_busy: bool = False,
+        send_now: bool = False,
     ) -> dict[str, Any]:
         enc = quote(target_name, safe="")
         payload: dict[str, Any] = {
@@ -411,6 +412,7 @@ class RemoteAgyAcpClient:
             "bead_id": bead_id,
             "kind": kind,
             "queue_if_busy": queue_if_busy,
+            "send_now": send_now,
         }
         if cooldown_seconds is not None:
             payload["cooldown_seconds"] = cooldown_seconds
@@ -423,6 +425,10 @@ class RemoteAgyAcpClient:
     async def cancel_turn(self, target_name: str) -> dict[str, Any]:
         enc = quote(target_name, safe="")
         return await self._request_json("POST", f"/sessions/{enc}/cancel")
+
+    async def retry_stalled(self, target_name: str) -> dict[str, Any]:
+        enc = quote(target_name, safe="")
+        return await self._request_json("POST", f"/sessions/{enc}/retry")
 
     async def set_config(self, target_name: str, config_id: str, value: str) -> dict[str, Any]:
         enc = quote(target_name, safe="")
@@ -665,10 +671,10 @@ def create_agy_manager(
 ) -> AgyAcpManager | RemoteAgyAcpClient:
     """Select standalone daemon client or embedded AgyAcpManager according to ``cfg.agy_mode``."""
     if cfg.demo or not cfg.agy_enabled or command is not None:
-        return AgyAcpManager(cfg, command=command)
+        return AgyAcpManager(cfg, command=command, background_stall_seconds=cfg.agy_background_stall_seconds)
     mode = (cfg.agy_mode or "auto").strip().lower()
     if mode == "embedded":
-        return AgyAcpManager(cfg)
+        return AgyAcpManager(cfg, background_stall_seconds=cfg.agy_background_stall_seconds)
     if mode == "daemon":
         return RemoteAgyAcpClient(cfg)
     # mode == "auto": attach to a running amaryl-acp daemon if healthy, else fall back to embedded.
