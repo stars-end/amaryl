@@ -56,7 +56,9 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import type { Route } from '../app/route'
+import { parseHash, type Route } from '../app/route'
+import { OverdueNudges } from '../shell/OverdueNudges'
+import { overdueHash } from '../lib/telemetryModel'
 import {
   buildAlertInspectTarget,
   formatAlertRelativeAge,
@@ -74,6 +76,7 @@ import type {
   BoardResponse,
   ComposerContextItem,
   LeadRow,
+  TelemetryOverdueRoute,
   ProductScope,
   QueueItem,
   ScopeChildIssue,
@@ -137,6 +140,8 @@ interface HomeViewProps {
   recentFeed?: FeedItem[]
   unreadFeed?: boolean
   onToggleFeed?: () => void
+  /** Overdue / stale-unread route nudges from local telemetry (max 3 shown). */
+  overdue?: TelemetryOverdueRoute[]
   onResolveAlert?: (key: string) => Promise<boolean> | void
   onApproveRecommendation?: (id: string, body: string) => Promise<boolean>
   onDiscussDecisionAgy?: (item: QueueItem) => void
@@ -230,6 +235,7 @@ export function HomeView({
   loading,
   unreadFeed,
   onToggleFeed,
+  overdue,
   onResolveAlert,
   onApproveRecommendation,
   onDiscussDecisionAgy,
@@ -1701,6 +1707,9 @@ export function HomeView({
         >
           <div className="mx-auto flex max-w-[1224px] flex-col gap-3.5">
             {demoBanner}
+            {overdue && overdue.length > 0 && (
+              <OverdueNudges overdue={overdue} variant="home" onOpen={(item) => onNavigate(parseHash(overdueHash(item)))} />
+            )}
             {hasRail && (
               <div className="flex flex-col gap-2.5">
                 {needs.length > 0 && (

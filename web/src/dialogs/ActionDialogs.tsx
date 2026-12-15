@@ -5,10 +5,10 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
-import { enrollPasskey, restartOpencode, submitAnswer, submitIntent, submitNudge, submitParkOrDefer, submitReviewRequest } from '../api'
+import { enrollPasskey, exportTelemetry, restartOpencode, submitAnswer, submitIntent, submitNudge, submitParkOrDefer, submitReviewRequest, wipeTelemetry } from '../api'
 import { ModalDialog } from '../components/ModalDialog'
 import { detectStaleRevision } from '../hooks/staleRevisionGuard'
-import type { InternalsInfo, LeadRow, QueueItem } from '../types'
+import type { InternalsInfo, LeadRow, QueueItem, TelemetryStatus } from '../types'
 
 type Result = { status: number; data: Record<string, unknown> }
 const failure = (r: Result, fallback: string) =>
@@ -680,7 +680,93 @@ function screenFacts() {
   return `Screen ${screen.width}×${screen.height} · window ${window.innerWidth}×${window.innerHeight}${vv ? ` · visible ${Math.round(vv.height)}` : ''} · safe area ${insets} · ${standalone ? 'home screen app' : 'browser tab'}`
 }
 
-export function HelpDialog({ open, onClose, internals, demo, authMode }: { open: boolean; onClose: () => void; internals?: InternalsInfo; demo: boolean; authMode: string }) {
+/** Local usage telemetry controls in the Shortcuts dialog (bd-l0134.4). */
+function TelemetrySection({
+  status,
+  onWiped,
+}: {
+  status: TelemetryStatus | null
+  onWiped?: () => void
+}): ReactNode {
+  const [exported, setExported] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const enabled = status?.enabled === true
+  let downloadUrl = ''
+  if (exported) downloadUrl = URL.createObjectURL(new Blob([exported], { type: 'application/json' }))
+  useEffect(() => () => {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl)
+  }, [downloadUrl])
+  return (
+    <section className="flex flex-col gap-1.5 rounded-md border border-border bg-muted px-2.5 py-2 text-xs" aria-label="Usage telemetry">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-foreground">Usage telemetry</span>
+        <span className="font-mono text-[11px] text-muted-foreground">{enabled ? 'on' : 'off'}</span>
+      </div>
+      <p className="m-0 text-muted-foreground">
+        Counts which views you open, for how long, and which actions you take. Stored only on this computer for{' '}
+        {status?.retention_days ?? 90} days. No page contents, titles, or addresses leave this device.
+        {!enabled && (status?.demo ? ' Off in demo mode.' : ' Off (AMARYL_UI_TELEMETRY=0).')}
+      </p>
+      {enabled && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            onClick={() => {
+              setError(null)
+              void exportTelemetry()
+                .then((data) => setExported(JSON.stringify(data, null, 2)))
+                .catch((e: Error) => setError(e.message))
+            }}
+          >
+            Export my data
+          </Button>
+          {exported && (
+            <a href={downloadUrl} download="amaryl-ui-telemetry.json" className="text-[var(--color-accent-ink)] underline">
+              Download
+            </a>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 text-xs"
+            onClick={() => {
+              setError(null)
+              void wipeTelemetry()
+                .then(() => {
+                  setExported(null)
+                  onWiped?.()
+                })
+                .catch((e: Error) => setError(e.message))
+            }}
+          >
+            Wipe stored events
+          </Button>
+        </div>
+      )}
+      {error && <p className="m-0 text-destructive">{error}</p>}
+    </section>
+  )
+}
+
+export function HelpDialog({
+  open,
+  onClose,
+  internals,
+  demo,
+  authMode,
+  telemetry,
+}: {
+  open: boolean
+  onClose: () => void
+  internals?: InternalsInfo
+  demo: boolean
+  authMode: string
+  telemetry?: { status: TelemetryStatus | null; onWiped?: () => void }
+}) {
   return (
     <ModalDialog open={open} size="lg" title="Shortcuts" subtitle="Keys work when focus is in Amaryl, not inside an OpenCode session. Every action also has a button." onClose={onClose}>
       <div className="flex flex-col gap-3">
@@ -704,6 +790,7 @@ export function HelpDialog({ open, onClose, internals, demo, authMode }: { open:
           {internals && ` · asks every ${internals.refresh_seconds ?? 15}s, board every ${internals.full_refresh_seconds ?? 60}s · ${internals.timezone || 'UTC'}`}
         </p>
         {open && <p className="m-0 font-mono text-[11px] text-muted-foreground tabular-nums">{screenFacts()}</p>}
+        {telemetry && <TelemetrySection status={telemetry.status} onWiped={telemetry.onWiped} />}
       </div>
     </ModalDialog>
   )

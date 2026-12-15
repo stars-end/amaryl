@@ -66,6 +66,14 @@ from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key
 from .poller import BoardPoller
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
+from ..ui_telemetry import (
+    MAX_BODY_BYTES,
+    RETENTION_DAYS,
+    ROUTE_POLICY,
+    UiTelemetryError,
+    UiTelemetryStore,
+    parse_events_payload,
+)
 from .security import (
     LOCAL_SESSION_COOKIE_NAME,
     SESSION_COOKIE_NAME,
@@ -2248,6 +2256,70 @@ def create_app(
         return _attach_session_cookie(
             JSONResponse(status_code=200, content=res, headers={"Cache-Control": "private, no-store"}),
             new_session,
+        )
+
+    # --- Local-only UI usage telemetry (bd-l0134.4). No network calls; SQLite under state_dir. ---
+
+    telemetry_store = UiTelemetryStore(cfg.state_dir, demo=cfg.demo)
+    app.state.ui_telemetry = telemetry_store
+
+    @app.get("/api/ui-telemetry")
+    async def api_ui_telemetry_status(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        return JSONResponse(
+            content={
+                "enabled": telemetry_store.is_enabled(),
+                "retention_days": RETENTION_DAYS,
+                "route_policy": ROUTE_POLICY,
+                "overdue": telemetry_store.overdue_routes(),
+            },
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.post("/api/ui-events")
+    async def api_ui_events(
+        request: Request,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        # Reject oversized bodies on Content-Length before reading anything, then
+        # cap the read itself so a missing/false header still cannot stream unbounded.
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                declared_len = int(declared)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+            if declared_len > MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Payload is too large")
+        chunks: list[bytes] = []
+        read = 0
+        async for chunk in request.stream():
+            read += len(chunk)
+            if read > MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Payload is too large")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        try:
+            events = parse_events_payload(raw)
+        except UiTelemetryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        stored = telemetry_store.record(events)
+        return JSONResponse(
+            content={"ok": True, "received": len(events), "stored": stored},
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.get("/api/ui-telemetry/export")
+    async def api_ui_telemetry_export(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        return JSONResponse(
+            content=telemetry_store.export_data(),
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.delete("/api/ui-telemetry")
+    async def api_ui_telemetry_wipe(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        return JSONResponse(
+            content={"ok": True, "deleted": telemetry_store.wipe()},
+            headers={"Cache-Control": "private, no-store"},
         )
 
     # --- PWA Web Push endpoints (upstream edge proxy, local VAPID, or graceful disabled) ---

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Home, Inbox, Layers, MessagesSquare, Plus, RefreshCw, RotateCcw, Sparkles, SquarePen, Terminal, Users } from 'lucide-react'
-import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
-import { useRoute, parseHash, type Route } from './app/route'
+import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { useRoute, parseHash, routeHash, type Route } from './app/route'
+import { useUiTelemetry } from './hooks/useUiTelemetry'
 import { AskView, type AskFeedback } from './components/AskView'
 import { AGY_ACP_PREFIX } from './components/ConversationDeck'
 import { IssueDetailModal, type DraftComposerRequest } from './components/IssueDetailModal'
@@ -69,7 +70,7 @@ import { useWebPush } from './hooks/useWebPush'
 import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
 import { initialFeedState, isFeedDocked, loadFeedPrefs, saveFeedClosed, saveFeedPinned, ULTRA_QUERY, WIDE_QUERY } from './lib/feedDock'
 import { formatPT } from './utils/time'
-import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, UsageResponse, WorkResponse } from './types'
+import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
 type Feedback = AskFeedback
 type ToastAction = { label: string; onClick: () => void }
@@ -127,6 +128,7 @@ export function App() {
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
   // and is docked open by default at ultra unless the user explicitly closed or unpinned it.
   const isWide = useMedia(WIDE_QUERY)
+  const isUltra = useMedia(ULTRA_QUERY)
 
   const [queue, setQueue] = useState<QueueResponse | null>(null)
   const [work, setWork] = useState<WorkResponse | null>(null)
@@ -753,7 +755,7 @@ export function App() {
   // The pin choice persists (localStorage). At ultra the Feed starts docked open unless the
   // stored choice says otherwise; below ultra it starts closed exactly as before.
   const [feedPrefs] = useState(() => loadFeedPrefs())
-  const [feedInit] = useState(() => initialFeedState(feedPrefs, window.matchMedia(ULTRA_QUERY).matches))
+  const [feedInit] = useState(() => initialFeedState(feedPrefs, isUltra))
   const [feedOpen, setFeedOpen] = useState(feedInit.open)
   const [feedPinned, setFeedPinned] = useState(feedInit.pinned)
   const feedDocked = isFeedDocked(feedPinned, isWide)
@@ -777,8 +779,35 @@ export function App() {
     }
     setFeedOpen(!feedOpen)
   }, [feedOpen, feedDocked])
+  const [overdue, setOverdue] = useState<TelemetryOverdueRoute[]>([])
+  const triageCount = (board?.triage || []).filter((t) => t.triage_kind === 'blocked' || t.triage_kind === 'stalled').length
+  const telemetry = useUiTelemetry({
+    hash: routeHash(route),
+    demo: !!queue?.demo,
+    panes,
+    badges: { home: needs.length, issues: triageCount },
+    feedDocked,
+    wide: isWide,
+    ultra: isUltra,
+    tiles: panes.maximized ? 1 : panes.paneCount,
+  })
   const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([])
   const [turnSeen, setTurnSeen] = useState<TurnSeenMap>(() => loadTurnSeenMap())
+
+  // Overdue nudges follow the server's daily rollup; re-check after each flush window.
+  useEffect(() => {
+    setOverdue(telemetry.status?.overdue ?? [])
+  }, [telemetry.status])
+  useEffect(() => {
+    if (telemetry.status?.enabled !== true) return
+    let cancelled = false
+    const tick = () => void getTelemetryStatus().then((s) => !cancelled && setOverdue(s.overdue)).catch(() => {})
+    const id = window.setInterval(tick, 5 * 60_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [telemetry.status?.enabled])
 
   const activeVisibleTargets = useMemo(() => {
     const set = new Set<string>()
@@ -1983,7 +2012,8 @@ export function App() {
       navigate(r)
     },
     needsCount: needs.length,
-    triageCount: (board?.triage || []).filter((t) => t.triage_kind === 'blocked' || t.triage_kind === 'stalled').length,
+    triageCount,
+    overdue,
     model,
     rail,
     panes,
@@ -2139,6 +2169,7 @@ export function App() {
         recentFeed={recentFeed}
         unreadFeed={hasUnreadFeed}
         onToggleFeed={() => toggleFeed()}
+        overdue={overdue}
         onResolveAlert={handleResolveAlert}
         onApproveRecommendation={answer}
         onDiscussDecisionAgy={discussDecisionAgy}
@@ -2498,7 +2529,14 @@ export function App() {
         }}
       />
       <EnrollDialog open={enroll.open} initialToken={enroll.token} onClose={() => setEnroll({ open: false, token: '' })} onEnrolled={() => void getQueue().then(setQueue)} />
-      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} internals={board?.internals} demo={!!queue?.demo} authMode={queue?.auth_mode || 'webauthn'} />
+      <HelpDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        internals={board?.internals}
+        demo={!!queue?.demo}
+        authMode={queue?.auth_mode || 'webauthn'}
+        telemetry={{ status: telemetry.status, onWiped: () => setOverdue([]) }}
+      />
       <PanePeek target={peek} onClose={() => setPeek(null)} onRex={focusRex} />
       <NewAgyTaskDialog
         open={agyTaskOpen}

@@ -24,7 +24,7 @@ import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type { Route, RouteName } from '../app/route'
-import type { AgyAccountsResponse, LeadRow, ReviewTarget, WorkerSession, UsageResponse } from '../types'
+import type { AgyAccountsResponse, LeadRow, ReviewTarget, TelemetryOverdueRoute, WorkerSession, UsageResponse } from '../types'
 import {
   isLive,
   leadBase,
@@ -37,6 +37,9 @@ import {
 } from '../sessions/model'
 import type { Panes } from '../sessions/usePanes'
 import { RowMenu, type MenuItem } from './RowMenu'
+import { OverdueNudges } from './OverdueNudges'
+import { overdueHash } from '../lib/telemetryModel'
+import { parseHash } from '../app/route'
 import { Emblem } from './Emblem'
 import { HostStatusPopover } from './HostStatusPopover'
 import { UsageCard } from './UsageCard'
@@ -60,6 +63,8 @@ export interface SidebarProps {
   onNavigate: (route: Route) => void
   needsCount: number
   triageCount: number
+  /** Overdue / stale-unread route nudges from local telemetry (max 3 shown). */
+  overdue?: TelemetryOverdueRoute[]
   model: SessionModel
   rail: SidebarRailModel
   panes: Panes
@@ -838,6 +843,17 @@ export function Sidebar(props: SidebarProps) {
               )
             })}
           </nav>
+
+          {!collapsed && props.overdue && props.overdue.length > 0 && (
+            <>
+              <Separator className="bg-sidebar-border" />
+              <OverdueNudges
+                overdue={props.overdue}
+                variant="sidebar"
+                onOpen={(item) => props.onNavigate(parseHash(overdueHash(item)))}
+              />
+            </>
+          )}
 
           <Separator className="bg-sidebar-border" />
 

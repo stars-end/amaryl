@@ -6,6 +6,8 @@ import type {
   AgySessionsSummary,
   BeadActionParams,
   BoardResponse,
+  TelemetryExport,
+  TelemetryStatus,
   CfHarnessPromptResponse,
   CfHarnessSnippet,
   CfHarnessSnippetRunResponse,
@@ -180,6 +182,33 @@ export async function getHealth(): Promise<HealthResponse> {
     cache: 'no-store',
   })
   if (status >= 400) throw failure(status, data.detail, 'Failed to load health')
+  return data
+}
+
+// --- Local-only UI telemetry (bd-l0134.4) ---
+
+export async function getTelemetryStatus(): Promise<TelemetryStatus> {
+  const { status, data } = await fetchRetry<TelemetryStatus & { detail?: string }>('/api/ui-telemetry', {
+    cache: 'no-store',
+  })
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load telemetry status')
+  return data
+}
+
+export async function exportTelemetry(): Promise<TelemetryExport> {
+  const { status, data } = await fetchRetry<TelemetryExport & { detail?: string }>('/api/ui-telemetry/export', {
+    cache: 'no-store',
+  })
+  if (status >= 400) throw failure(status, data.detail, 'Failed to export telemetry')
+  return data
+}
+
+export async function wipeTelemetry(): Promise<{ ok: boolean; deleted: number }> {
+  const { status, data } = await fetchRetry<{ ok: boolean; deleted: number } & { detail?: string }>(
+    '/api/ui-telemetry',
+    { method: 'DELETE' },
+  )
+  if (status >= 400) throw failure(status, data.detail, 'Failed to wipe telemetry')
   return data
 }
 

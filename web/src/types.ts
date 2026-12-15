@@ -124,6 +124,34 @@ export interface HealthResponse {
   sidebar?: SidebarConfig
 }
 
+// --- Local-only UI telemetry (bd-l0134.4) ---
+
+export type {
+  TelemetryEvent,
+  TelemetryOverdueRoute,
+  TelemetryRoute,
+  TelemetryStatus,
+  TelemetrySubtab,
+} from './lib/telemetryModel'
+import type { TelemetryStatus } from './lib/telemetryModel'
+
+export interface TelemetryExport {
+  version: number
+  exported_at: string
+  retention_days: number
+  route_policy: TelemetryStatus['route_policy']
+  events: Record<string, unknown>[]
+  view_daily: {
+    day: string
+    route: string
+    subtab: string
+    active_ms: number
+    visits: number
+    events: number
+    last_seen_at: string
+  }[]
+}
+
 export interface QueueResponse {
   queue_source_state?: 'complete' | 'partial' | 'unavailable'
   refresh_seconds?: number
