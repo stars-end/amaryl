@@ -2729,6 +2729,34 @@ async function checkRichChatBlocksFlow(browser) {
   }
 }
 
+async function checkDemoBannerFlow(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => fail(`demo-banner: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`demo-banner: console error ${m.text()}`)
+  })
+
+  await page.goto(`${BASE}/#/`)
+  await page.waitForLoadState('networkidle')
+
+  const banner = page.locator('[data-testid="demo-banner"]')
+  await banner.waitFor({ state: 'visible', timeout: 8000 })
+  const text = await banner.innerText()
+  if (!text.includes('bd init') || !text.includes('amaryl up')) {
+    fail(`demo-banner: missing next-steps guidance in ${JSON.stringify(text)}`)
+  }
+
+  await banner.getByRole('button', { name: 'Dismiss demo banner' }).click()
+  await banner.waitFor({ state: 'hidden', timeout: 3000 })
+
+  await page.reload({ waitUntil: 'networkidle' })
+  if ((await banner.count()) !== 0) {
+    fail('demo-banner: stayed visible after reload once dismissed')
+  }
+  await ctx.close()
+}
+
 let code = 0
 try {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -2736,6 +2764,7 @@ try {
   const browser = await chromium.launch()
   await run(browser, 1440, 900)
   await run(browser, 390, 844)
+  await checkDemoBannerFlow(browser)
   await checkAgyScrollSwitch(browser)
   await checkOpenCodeInstantTabSwitch(browser)
   await checkOpenCodeNativePane(browser)

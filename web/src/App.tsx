@@ -66,6 +66,7 @@ import {
   type TurnSeenMap,
 } from './hooks/sessionNotificationModel'
 import { useWebPush } from './hooks/useWebPush'
+import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
 import { formatPT } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, UsageResponse, WorkResponse } from './types'
 
@@ -200,6 +201,7 @@ export function App() {
   const [fullFocusTick, setFullFocusTick] = useState(0)
 
   const [collapsed, setCollapsed] = useState(() => window.localStorage.getItem(SIDEBAR_KEY) === '1')
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState(() => loadDemoBannerDismissed())
   const [sheetOpen, setSheetOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
@@ -2129,6 +2131,45 @@ export function App() {
         onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
         onToast={showToast}
         webPush={webPush}
+        demoBanner={
+          shouldShowDemoBanner(queue?.demo, demoBannerDismissed) ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+              data-testid="demo-banner"
+              role="status"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
+                  Synthetic demo
+                </span>
+                <span>
+                  Viewing sample data. Next: run <code className="font-mono text-foreground">bd init</code> in your repo, then{' '}
+                  <code className="font-mono text-foreground">amaryl init</code> &amp; <code className="font-mono text-foreground">amaryl up</code>.
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="cursor-pointer rounded-sm border border-border bg-background px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-accent"
+                  onClick={() => setHelpOpen(true)}
+                >
+                  Shortcuts
+                </button>
+                <button
+                  type="button"
+                  className="cursor-pointer rounded-sm border-0 bg-transparent px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  aria-label="Dismiss demo banner"
+                  onClick={() => {
+                    setDemoBannerDismissed(true)
+                    saveDemoBannerDismissed(true)
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ) : null
+        }
       />
     )
   else if (route.name === 'needs')

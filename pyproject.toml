@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "amaryl"
-version = "0.9.0"
+version = "0.9.1"
 description = "Calm founder board for stock Beads (bd >= 1.3.4): asks first, one answer writer."
 readme = "README.md"
 license = "MIT"

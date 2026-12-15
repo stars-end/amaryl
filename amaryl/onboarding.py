@@ -562,6 +562,7 @@ def run_up(
             return 0
         return run_web_server(cfg, host=host, port=port, open_browser=open_browser)
 
+    ts: dict[str, Any] | None = None
     cfg_target = _default_config_path(config_path)
     if not cfg_target.exists():
         ts = detect_tailscale_info()
@@ -593,17 +594,31 @@ def run_up(
     if local_only:
         cfg.web_local_only = True
         ensure_local_token(cfg)
-    elif not cfg.web_local_only and not cfg.web_allowed_node_keys:
-        # Recover smoothly if an older config.toml lacked auth settings.
-        ts = detect_tailscale_info()
-        if ts["running"] and ts["node_key"]:
-            cfg.web_allowed_node_keys = [ts["node_key"]]
-        else:
+    else:
+        if ts is None:
+            ts = detect_tailscale_info()
+        if not cfg.web_local_only and not cfg.web_allowed_node_keys:
+            # Recover smoothly if an older config.toml lacked auth settings.
+            if ts["running"] and ts["node_key"]:
+                cfg.web_allowed_node_keys = [ts["node_key"]]
+            else:
+                cfg.web_local_only = True
+                ensure_local_token(cfg)
+        elif not cfg.web_local_only and not use_tailscale and not ts["running"]:
+            # Without Tailscale running (and unless --tailscale was explicitly demanded),
+            # fall back to authenticated 127.0.0.1 loopback so `amaryl up` prints a reachable URL.
             cfg.web_local_only = True
             ensure_local_token(cfg)
+            print(
+                "Tailscale is not connected — using local-only loopback mode for this session "
+                "(pass `--tailscale` to force Unix socket mode)."
+            )
 
     if cfg.web_local_only:
-        ensure_local_token(cfg)
+        tok = ensure_local_token(cfg)
+        if no_serve:
+            bind_host = host or "127.0.0.1"
+            print(f"Open in browser (on start): http://{bind_host}:{port}/?token={tok}")
         print("Mobile pairing (optional): run `amaryl pair` after connecting Tailscale.")
     else:
         print(f"Mobile/remote pairing: run `amaryl pair` (socket: {cfg.resolved_web_socket})")

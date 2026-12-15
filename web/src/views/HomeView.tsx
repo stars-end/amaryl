@@ -164,6 +164,7 @@ interface HomeViewProps {
   onRefresh?: (shiftKey: boolean) => void
   onToast?: (msg: string) => void
   webPush?: WebPushHandle
+  demoBanner?: React.ReactNode
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -247,6 +248,7 @@ export function HomeView({
   onRefresh,
   onToast,
   webPush,
+  demoBanner,
 }: HomeViewProps) {
   const leads = board?.leads ?? []
   const products = scopes?.products ?? []
@@ -1698,6 +1700,7 @@ export function HomeView({
           )}
         >
           <div className="mx-auto flex max-w-[1224px] flex-col gap-3.5">
+            {demoBanner}
             {hasRail && (
               <div className="flex flex-col gap-2.5">
                 {needs.length > 0 && (

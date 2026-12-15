@@ -842,3 +842,62 @@ def test_pair_allow_list_peers_init_beads_and_resolve_argv(
     # Unknown peer hostname returns non-zero without mutating config.toml
     assert main(["pair", "--config", str(cfg_path), "--allow", "unknown-device", "--no-qr"]) == 1
     capsys.readouterr()
+
+
+def test_up_without_tailscale_prints_reachable_loopback_and_socket_hints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`amaryl up` without Tailscale connected prints a reachable loopback URL; socket mode prints Tailscale Serve instructions."""
+    import uvicorn
+    from amaryl.onboarding import run_up
+    from amaryl.web.server import run_web_server
+
+    clean_home = tmp_path / "home"
+    clean_home.mkdir()
+    monkeypatch.setenv("HOME", str(clean_home))
+    monkeypatch.delenv("AMARYL_CONFIG", raising=False)
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self, **_kwargs: None)
+
+    # 1. Existing Tailscale-mode config when Tailscale is NOT connected falls back cleanly
+    #    on `amaryl up` (without `--tailscale`) to 127.0.0.1 + 0600 bearer token and prints URL.
+    cfg_path = clean_home / ".config" / "amaryl" / "config.toml"
+    write_init_config(
+        cfg_path,
+        local_only=False,
+        allowed_node_keys=["nodekey:self001"],
+        rp_id="host-box.example.com",
+        origin="https://host-box.example.com",
+    )
+    empty_bin = tmp_path / "no-ts-bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", f"{empty_bin}:/usr/bin:/bin")
+    monkeypatch.setattr("amaryl.init_wizard.resolve_tool_path", lambda _name: None)
+
+    port = _free_port()
+    assert run_up(config_path=cfg_path, port=port, no_serve=False) == 0
+    out_up = capsys.readouterr().out
+    assert "Tailscale is not connected" in out_up
+    assert f"http://127.0.0.1:{port}/?token=" in out_up
+
+    # 2. --no-serve also prints the exact local loopback URL on launch.
+    assert run_up(config_path=cfg_path, port=port, no_serve=True) == 0
+    out_noserve = capsys.readouterr().out
+    assert f"http://127.0.0.1:{port}/?token=" in out_noserve
+
+    # 3. Socket mode prints explicit Tailscale Serve setup URL (and live URL when served).
+    sock_cfg = load_config(cfg_path)
+    sock_cfg.web_local_only = False
+    sock_path = tmp_path / "web.sock"
+    assert run_web_server(sock_cfg, socket_path=str(sock_path)) == 0
+    out_sock = capsys.readouterr().out
+    assert "tailscale serve --bg --https=8443" in out_sock
+    assert any(line.startswith("Then open: ") and line.split()[2].endswith(":8443") for line in out_sock.splitlines())
+
+    expected_ts_url = "https://" + "host-box.example.com:8443"
+    monkeypatch.setattr(
+        "amaryl.web.server._tailscale_serve_url",
+        lambda _p: expected_ts_url,
+    )
+    assert run_web_server(sock_cfg, socket_path=str(sock_path)) == 0
+    out_live_sock = capsys.readouterr().out
+    assert f"Open in browser (Tailscale Serve): {expected_ts_url}" in out_live_sock.splitlines()

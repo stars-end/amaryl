@@ -8,8 +8,10 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -2650,6 +2652,65 @@ def _make_uvicorn_server(app: FastAPI, **config_kwargs: Any):
     return _AmarylServer(uvicorn.Config(app, **config_kwargs))
 
 
+def _tailscale_serve_url(socket_path: Path) -> str:
+    """Return the configured `https://...` URL if `tailscale serve` proxies `socket_path`."""
+    ts_bin = shutil.which("tailscale")
+    if not ts_bin:
+        return ""
+    try:
+        proc = subprocess.run(
+            [ts_bin, "serve", "status", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return ""
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    sock_str = str(socket_path)
+    web_map = data.get("Web")
+    if not isinstance(web_map, dict):
+        return ""
+    for host_port, spec in web_map.items():
+        if not isinstance(spec, dict):
+            continue
+        handlers = spec.get("Handlers")
+        if not isinstance(handlers, dict):
+            continue
+        for route in handlers.values():
+            if not isinstance(route, dict):
+                continue
+            proxy = str(route.get("Proxy") or "")
+            if sock_str in proxy:
+                clean_host = str(host_port).strip()
+                if clean_host.endswith(":443"):
+                    clean_host = clean_host[:-4]
+                if clean_host:
+                    return f"https://{clean_host}"
+    return ""
+
+
+def _schedule_url_open(url: str) -> None:
+    """Open `url` in the default browser on a background thread."""
+    def _worker() -> None:
+        time.sleep(0.15)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, name="amaryl-open-url", daemon=True).start()
+
+
 def _schedule_browser_open(host: str, port: int, url: str) -> None:
     """Open `url` in the default browser once the TCP listener accepts connections."""
     probe_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
@@ -2772,8 +2833,23 @@ def run_web_server(
                 raise ValueError("Refusing to replace a non-socket path")
             use_socket.unlink()
         print(f"Amaryl Web listening on unix:{use_socket}", flush=True)
-        if cfg.web_origin:
-            print(f"Open via Tailscale Serve: {cfg.web_origin}", flush=True)
+        live_ts_url = _tailscale_serve_url(use_socket)
+        if live_ts_url:
+            print(f"Open in browser (Tailscale Serve): {live_ts_url}", flush=True)
+        elif cfg.web_origin:
+            host_part = cfg.web_origin.split("://", 1)[-1]
+            hint_url = cfg.web_origin if ":" in host_part else f"{cfg.web_origin}:8443"
+            print(f"Expose over Tailscale HTTPS: tailscale serve --bg --https=8443 unix:{use_socket}", flush=True)
+            print(
+                f"Then open: {hint_url}  (or run `amaryl up --local-only --open` for immediate localhost access)",
+                flush=True,
+            )
+        else:
+            print(
+                "Next: run `amaryl pair` to configure Tailscale HTTPS, "
+                "or `amaryl up --local-only --open` for immediate localhost access.",
+                flush=True,
+            )
         # Uvicorn's uds= path chmods the socket after binding. Give it an
         # already-private listener instead; there is no world-writable window.
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -2784,6 +2860,8 @@ def run_web_server(
                 os.umask(old_umask)
             os.chmod(use_socket, 0o600)
             listener.listen()
+            if open_browser and live_ts_url:
+                _schedule_url_open(live_ts_url)
             server = _make_uvicorn_server(
                 app,
                 log_level="warning",
