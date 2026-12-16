@@ -7,16 +7,20 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  DollarSign,
   ExternalLink,
   FileText,
   Fingerprint,
+  GitPullRequest,
   HelpCircle,
+  Image as ImageIcon,
   Link2,
   MessageSquareText,
   PauseCircle,
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Workflow,
   XCircle,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -39,6 +43,15 @@ import { RefreshButton } from '../shell/RefreshButton'
 import { DeliveryLine } from './Delivery'
 import { computeStepNeighbors } from './issueDetailModel'
 import { canMarkNotNeeded } from '../lib/notNeededModel'
+import {
+  buildContextPills,
+  evaluateLastView,
+  evidenceItemsFor,
+  optionDetailFor,
+  shouldGuardUnsentNote,
+  type LastViewChange,
+} from '../lib/decisionCardModel'
+import type { EvidenceItem } from '../types'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -79,6 +92,8 @@ interface AskViewProps {
   onSelectOption: (idx: number | null) => void
   refreshing?: boolean
   onRefresh?: (shiftKey: boolean) => void
+  /** App-level navigation guard so switching asks from the list/rail cannot drop an unsent note. */
+  navGuardRef?: { current: ((proceed: () => void) => void) | null }
 }
 
 type ChoiceKind = 'option' | 'approve' | 'decline' | 'info' | 'other'
@@ -141,6 +156,109 @@ function renderEvidenceItem(raw: string, linkTemplate?: string) {
       <span>{raw}</span>
     </span>
   )
+}
+
+function renderTypedEvidence(ev: EvidenceItem, index: number, linkTemplate?: string) {
+  const key = `${ev.kind}:${index}:${ev.text}`
+  const text = String(ev.text || '').trim()
+  const href = String(ev.href || '').trim()
+  const caption = String(ev.caption || '').trim()
+  if (ev.kind === 'image') {
+    const label = caption || text || formatEvidenceUrl(href)
+    const inner = (
+      <>
+        <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate">{label}</span>
+      </>
+    )
+    return href ? (
+      <a
+        key={key}
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        title={href}
+        data-testid="evidence-image"
+        data-evidence-kind="image"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs text-foreground transition-colors hover:border-input hover:bg-accent"
+      >
+        {inner}
+      </a>
+    ) : (
+      <span
+        key={key}
+        data-testid="evidence-image"
+        data-evidence-kind="image"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs text-foreground"
+      >
+        {inner}
+      </span>
+    )
+  }
+  if (ev.kind === 'mermaid') {
+    return (
+      <div
+        key={key}
+        data-testid="evidence-mermaid"
+        data-evidence-kind="mermaid"
+        className="flex w-full max-w-full min-w-0 items-start gap-2 rounded-md border border-border bg-muted px-2.5 py-2 text-xs text-foreground"
+      >
+        <Workflow className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+        <pre className="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed">
+          {text}
+        </pre>
+      </div>
+    )
+  }
+  if (ev.kind === 'pr') {
+    const label = text || 'PR'
+    const inner = (
+      <>
+        <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate font-mono text-[11px]">{label}</span>
+      </>
+    )
+    return href ? (
+      <a
+        key={key}
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        title={href}
+        data-testid="evidence-pr"
+        data-evidence-kind="pr"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs text-foreground transition-colors hover:border-input hover:bg-accent"
+      >
+        {inner}
+      </a>
+    ) : (
+      <span
+        key={key}
+        data-testid="evidence-pr"
+        data-evidence-kind="pr"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs text-foreground"
+      >
+        {inner}
+      </span>
+    )
+  }
+  if (ev.kind === 'spend') {
+    return (
+      <span
+        key={key}
+        data-testid="evidence-spend"
+        data-evidence-kind="spend"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground"
+      >
+        <DollarSign className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 break-words">{text}</span>
+      </span>
+    )
+  }
+  if (ev.kind === 'link' && href) {
+    return renderEvidenceItem(href, linkTemplate)
+  }
+  return renderEvidenceItem(text, linkTemplate)
 }
 
 function shortAuthor(c: { author?: string; author_label?: string }): string {
@@ -242,6 +360,7 @@ export function AskView({
   onSelectOption,
   refreshing = false,
   onRefresh,
+  navGuardRef,
 }: AskViewProps) {
   const [choiceKey, setChoiceKey] = useState<string | null>(null)
   const [note, setNote] = useState('')
@@ -250,6 +369,13 @@ export function AskView({
   const [reloadingLatest, setReloadingLatest] = useState(false)
   const [copied, setCopied] = useState(false)
   const [notNeeded, setNotNeeded] = useState<'idle' | 'busy' | 'done'>('idle')
+  const [noteGuardOpen, setNoteGuardOpen] = useState(false)
+  const [changedSinceLastView, setChangedSinceLastView] = useState<LastViewChange | null>(null)
+  const baselineNoteRef = useRef('')
+  const pendingNoteActionRef = useRef<(() => void) | null>(null)
+  const guardStateRef = useRef({ note: '', baseline: '', submitting: false })
+  const runGuardedRef = useRef<(proceed: () => void, intent?: 'switch_ask' | 'other_action') => void>(() => {})
+  const lastViewRef = useRef<{ issueId: string; updatedAt: string } | null>(null)
   const [capturedRev, setCapturedRev] = useState<{
     issueId: string
     updatedAt: string
@@ -285,6 +411,10 @@ export function AskView({
   useEffect(() => {
     setConfirmOpen(false)
     setStaleGuardOpen(false)
+    setNoteGuardOpen(false)
+    pendingNoteActionRef.current = null
+    lastViewRef.current = null
+    setChangedSinceLastView(null)
     if (item?.id) {
       setCapturedRev({
         issueId: item.id,
@@ -294,17 +424,18 @@ export function AskView({
     } else {
       setCapturedRev(null)
     }
+    let nextNote = ''
     if (item?.draft) {
       setChoiceKey('other')
-      setNote(item.draft)
+      nextNote = item.draft
     } else if (recChoiceKey) {
       // Preselect the owner's recommendation when the card opens (design §4).
       setChoiceKey(recChoiceKey)
-      setNote('')
     } else {
       setChoiceKey(null)
-      setNote('')
     }
+    baselineNoteRef.current = nextNote
+    setNote(nextNote)
     onSelectOption(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.id])
@@ -317,6 +448,60 @@ export function AskView({
       return { ...prev, updatedAt: detailUpdatedAt }
     })
   }, [item?.id, detailMatches, detailUpdatedAt])
+
+  // Highlight an ask whose revision changed since this browser last viewed it
+  // (for example after a Discuss turn that updated the Bead).
+  useEffect(() => {
+    if (!item?.id) return
+    const live = itemUpdatedAt || detailUpdatedAt
+    if (!live) return
+    if (lastViewRef.current?.issueId === item.id && lastViewRef.current?.updatedAt === live) return
+    lastViewRef.current = { issueId: item.id, updatedAt: live }
+    let storage: Storage | null = null
+    try {
+      storage = typeof window !== 'undefined' ? window.localStorage : null
+    } catch {
+      storage = null
+    }
+    const change = evaluateLastView({ storage, issueId: item.id, liveUpdatedAt: live })
+    setChangedSinceLastView(change.changed ? change : null)
+  }, [item?.id, itemUpdatedAt, detailUpdatedAt])
+
+  guardStateRef.current = {
+    note,
+    baseline: baselineNoteRef.current,
+    submitting: Boolean(submitting),
+  }
+  runGuardedRef.current = (proceed, intent = 'other_action') => {
+    const current = guardStateRef.current
+    if (
+      shouldGuardUnsentNote({
+        note: current.note,
+        baseline: current.baseline,
+        submitting: current.submitting,
+        intent,
+      })
+    ) {
+      pendingNoteActionRef.current = () => {
+        // Clear synchronously so a guarded onSelectAsk/openAsk call does not prompt twice.
+        guardStateRef.current = { ...guardStateRef.current, note: '' }
+        baselineNoteRef.current = ''
+        setNote('')
+        proceed()
+      }
+      setNoteGuardOpen(true)
+      return
+    }
+    proceed()
+  }
+  useEffect(() => {
+    if (!navGuardRef) return
+    const guard = (proceed: () => void) => runGuardedRef.current(proceed, 'switch_ask')
+    navGuardRef.current = guard
+    return () => {
+      if (navGuardRef.current === guard) navGuardRef.current = null
+    }
+  }, [navGuardRef])
 
   // Surface explicit conflict guard whenever backend rejects a stale write (HTTP 409 stale_revision).
   useEffect(() => {
@@ -378,7 +563,9 @@ export function AskView({
 
   const issueObj = (detailMatches ? detail?.issue : {}) as Record<string, unknown>
   const beadTitle = String(issueObj.title || '')
-  const evidence = ask.evidence || []
+  const evidenceItems = evidenceItemsFor({ evidence_items: ask.evidence_items, evidence: ask.evidence }) as EvidenceItem[]
+  const contextPills = buildContextPills(ask.decision_context)
+  const hasBeforeAfter = Boolean((ask.ask_before || '').trim() || (ask.ask_after || '').trim())
   const isWaiting = !item.needs_you && item.section === 'WAITING'
   const isConsequential = Boolean(ask.red_zone) || ask.ask_kind === 'permission'
   const recordedAnswer = item.answer || (detailMatches ? detail?.answer?.text : '') || ''
@@ -392,6 +579,9 @@ export function AskView({
       : ask.ask_headline || ask.ask || item.subtitle
 
   const body = choice ? composeAnswer(choice, note, ask) : ''
+  const approvalWithNote =
+    note.trim().length > 0 && Boolean(choice && (choice.kind === 'option' || choice.kind === 'approve' || choice.kind === 'decline'))
+  const approveLabel = submitting ? 'Sending…' : approvalWithNote ? 'Approve with Notes' : 'Approve and send'
   const canSend =
     Boolean(choice) && !submitting && !isWaiting && (!needsNote(choice) || note.trim().length > 0)
   const needsConfirm = isConsequential && choice?.kind !== 'info'
@@ -430,6 +620,7 @@ export function AskView({
         needsYou: nextNeedsYou,
       })
       setStaleGuardOpen(false)
+      setChangedSinceLastView(null)
     } finally {
       setReloadingLatest(false)
     }
@@ -487,7 +678,13 @@ export function AskView({
     <div className="@container flex h-full flex-col overflow-y-auto bg-background text-foreground sm:overflow-hidden">
       <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 max-sm:min-h-11">
         <div className="flex min-w-0 items-center gap-2">
-          <Button type="button" variant="ghost" size="sm" onClick={onBackToBoard} className="px-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => runGuardedRef.current(onBackToBoard, 'switch_ask')}
+            className="px-1.5"
+          >
             <ArrowLeft className="size-3.5" />
             <span className="hidden @2xl:inline">Back</span>
           </Button>
@@ -511,7 +708,9 @@ export function AskView({
                 size="icon"
                 className="size-6"
                 disabled={!step.prevId}
-                onClick={() => step.prevId && onSelectAsk(step.prevId)}
+                onClick={() =>
+                  step.prevId && runGuardedRef.current(() => onSelectAsk(step.prevId!), 'switch_ask')
+                }
                 aria-label="Previous ask (k)"
                 title="Previous ask (k)"
               >
@@ -526,7 +725,9 @@ export function AskView({
                 size="icon"
                 className="size-6"
                 disabled={!step.nextId}
-                onClick={() => step.nextId && onSelectAsk(step.nextId)}
+                onClick={() =>
+                  step.nextId && runGuardedRef.current(() => onSelectAsk(step.nextId!), 'switch_ask')
+                }
                 aria-label="Next ask (j)"
                 title="Next ask (j)"
               >
@@ -566,7 +767,13 @@ export function AskView({
           </Button>
           {!isWaiting && (
             <>
-              <Button type="button" variant="ghost" size="sm" onClick={() => onOpenPark(item)} title="Park (p)">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => runGuardedRef.current(() => onOpenPark(item))}
+                title="Park (p)"
+              >
                 <PauseCircle className="size-3.5" />
                 <span className="hidden @2xl:inline">Park</span>
               </Button>
@@ -575,7 +782,7 @@ export function AskView({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => onDismissAsk(item)}
+                  onClick={() => runGuardedRef.current(() => onDismissAsk(item))}
                   className="text-destructive hover:bg-[var(--risk-bg)] hover:text-destructive"
                 >
                   <XCircle className="size-3.5" />
@@ -615,6 +822,26 @@ export function AskView({
               </Button>
             </div>
           )}
+          {changedSinceLastView?.changed && (
+            <div
+              role="status"
+              data-testid="ask-changed-since-last-view"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--attn-border)] bg-[var(--attn-bg)] px-4 py-3 text-[13px] text-foreground"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[var(--color-attn)]" />
+                <div className="min-w-0">
+                  <p className="font-medium">Changed since your last view</p>
+                  <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                    {changedSinceLastView.reason || 'This ask was updated while you were away.'}
+                  </p>
+                </div>
+              </div>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setChangedSinceLastView(null)}>
+                Dismiss
+              </Button>
+            </div>
+          )}
           {feedback && (
             <div
               role="status"
@@ -633,6 +860,37 @@ export function AskView({
           )}
 
           <section aria-label="The ask" className="space-y-3">
+            {contextPills.length > 0 && (
+              <div
+                data-testid="ask-context-strip"
+                className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                {contextPills.map((pill) => (
+                  <span
+                    key={pill.key}
+                    data-testid={`ask-context-${pill.key}`}
+                    data-tone={pill.tone}
+                    className={cn(
+                      'inline-flex max-w-full items-center truncate rounded-md border px-2 py-0.5 text-[11px] font-medium',
+                      pill.tone === 'risk' && 'border-[var(--risk-border)] bg-[var(--risk-bg)] text-destructive',
+                      pill.tone === 'attn' && 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-[var(--color-attn)]',
+                      pill.tone === 'live' && 'border-[var(--color-live)]/30 bg-[var(--live-bg)] text-[var(--color-live)]',
+                      pill.tone === 'accent' && 'border-border bg-accent text-foreground',
+                      pill.tone === 'neutral' && 'border-border bg-muted/60 text-muted-foreground',
+                    )}
+                  >
+                    {pill.key === 'pr' && pill.label ? (
+                      <>
+                        <GitPullRequest className="mr-1 size-3 shrink-0" />
+                        {pill.label}
+                      </>
+                    ) : (
+                      pill.label
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
             <h1 className="text-lg font-semibold leading-snug tracking-tight text-foreground">
               {headline}
             </h1>
@@ -763,11 +1021,34 @@ export function AskView({
             </div>
           )}
 
-          {(evidence.length > 0 || !isWaiting) && (
+          {hasBeforeAfter && (
+            <div
+              data-testid="ask-before-after"
+              className="grid min-w-0 gap-2 @[560px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
+            >
+              <div className="min-w-0 rounded-md border border-border bg-muted/40 px-3 py-2.5">
+                <div className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">Before</div>
+                <p className="mt-1 break-words text-[13px] leading-relaxed text-foreground">
+                  {ask.ask_before || '—'}
+                </p>
+              </div>
+              <div className="hidden items-center text-muted-foreground @[560px]:flex" aria-hidden>
+                →
+              </div>
+              <div className="min-w-0 rounded-md border border-border bg-muted/40 px-3 py-2.5">
+                <div className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">After</div>
+                <p className="mt-1 break-words text-[13px] leading-relaxed text-foreground">
+                  {ask.ask_after || '—'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {(evidenceItems.length > 0 || !isWaiting) && (
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-muted-foreground">Evidence</div>
-              <div className="flex flex-wrap gap-1.5">
-                {evidence.map((ev) => renderEvidenceItem(ev, optionalLinkTemplate))}
+              <div className="flex min-w-0 flex-wrap gap-1.5">
+                {evidenceItems.map((ev, idx) => renderTypedEvidence(ev, idx, optionalLinkTemplate))}
                 <button
                   type="button"
                   onClick={() => onOpenDetail(item.id)}
@@ -837,6 +1118,7 @@ export function AskView({
                   <div className="grid gap-1.5 @[620px]:grid-cols-2">
                     {choices.map((c, idx) => {
                       const selected = c.key === choiceKey
+                      const detail = c.kind === 'option' ? optionDetailFor(ask.option_details, c.label) : null
                       return (
                         <button
                           key={c.key}
@@ -863,8 +1145,33 @@ export function AskView({
                             {selected && <span className="size-1.5 rounded-full bg-primary-foreground" />}
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block font-medium leading-snug">{c.label}</span>
+                            <span className="block break-words font-medium leading-snug">{c.label}</span>
                             {c.hint && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
+                            {detail && (
+                              <span className="mt-1 block min-w-0 space-y-1">
+                                {detail.consequence && (
+                                  <span
+                                    data-testid="ask-option-consequence"
+                                    className="block break-words text-xs leading-snug text-muted-foreground"
+                                  >
+                                    {detail.consequence}
+                                  </span>
+                                )}
+                                {detail.tags && detail.tags.length > 0 && (
+                                  <span className="flex flex-wrap gap-1">
+                                    {detail.tags.map((tag) => (
+                                      <span
+                                        key={tag}
+                                        data-testid="ask-option-tag"
+                                        className="inline-flex max-w-full truncate rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </span>
+                                )}
+                              </span>
+                            )}
                           </span>
                           {c.recommended && <Badge variant="accent">Recommended</Badge>}
                           {idx < 4 && (
@@ -909,7 +1216,7 @@ export function AskView({
                         data-testid="ask-approve"
                         className="max-sm:min-h-11"
                       >
-                        <span>{submitting ? 'Sending…' : 'Approve and send'}</span>
+                        <span>{approveLabel}</span>
                         <kbd className="hidden font-mono text-[11px] opacity-75 sm:inline">{SUBMIT_HINT}</kbd>
                       </Button>
                     )}
@@ -919,7 +1226,7 @@ export function AskView({
                         variant="outline"
                         size="lg"
                         data-testid="ask-discuss"
-                        onClick={() => onDiscussAgy(item)}
+                        onClick={() => runGuardedRef.current(() => onDiscussAgy(item))}
                         title={`Discuss with ${discussRepoLabel || 'cos'} · agy`}
                         className="max-sm:min-h-11 border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
                       >
@@ -934,12 +1241,14 @@ export function AskView({
                         size="lg"
                         disabled={notNeeded !== 'idle'}
                         data-testid="ask-not-needed"
-                        onClick={() => {
-                          setNotNeeded('busy')
-                          onMarkNotNeeded(item.id)
-                            .then(() => setNotNeeded('done'))
-                            .catch(() => setNotNeeded('idle'))
-                        }}
+                        onClick={() =>
+                          runGuardedRef.current(() => {
+                            setNotNeeded('busy')
+                            onMarkNotNeeded(item.id)
+                              .then(() => setNotNeeded('done'))
+                              .catch(() => setNotNeeded('idle'))
+                          })
+                        }
                         title="Label this ask or push as not needed. Does not answer, nudge or change the gate."
                         className={cn('max-sm:min-h-11', notNeeded === 'done' && 'text-[var(--color-live)]')}
                       >
@@ -953,7 +1262,7 @@ export function AskView({
                         variant="ghost"
                         size="lg"
                         data-testid="ask-defer"
-                        onClick={() => onOpenDefer(item)}
+                        onClick={() => runGuardedRef.current(() => onOpenDefer(item))}
                         title="Defer (z)"
                         className="max-sm:min-h-11"
                       >
@@ -1032,6 +1341,58 @@ export function AskView({
             >
               {authMode === 'webauthn' && <Fingerprint className="size-3.5" />}
               <span>{authMode === 'webauthn' ? 'Confirm with passkey' : 'Confirm'}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={noteGuardOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            pendingNoteActionRef.current = null
+            setNoteGuardOpen(false)
+          }
+        }}
+      >
+        <DialogContent data-testid="ask-note-guard">
+          <DialogHeader>
+            <DialogTitle>You have an unsent note</DialogTitle>
+            <DialogDescription>
+              {item.id}
+              {beadTitle ? ` · ${beadTitle}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2.5 text-[13px]">
+            <p className="text-foreground">
+              Switching asks or taking another action will discard the note you typed but have not sent.
+            </p>
+            <p className="rounded-md border border-border bg-muted px-3 py-2 break-words text-xs text-muted-foreground">
+              {note.trim()}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                pendingNoteActionRef.current = null
+                setNoteGuardOpen(false)
+                noteRef.current?.focus()
+              }}
+            >
+              Keep editing
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const pending = pendingNoteActionRef.current
+                pendingNoteActionRef.current = null
+                setNoteGuardOpen(false)
+                pending?.()
+              }}
+            >
+              Discard note and continue
             </Button>
           </DialogFooter>
         </DialogContent>

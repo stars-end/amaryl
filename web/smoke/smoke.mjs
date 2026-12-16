@@ -2986,6 +2986,29 @@ async function checkDecisionInbox(browser) {
       if (pr && ob && (ob.y < pr.y + pr.height - 2 || Math.abs(ob.x - pr.x) > 2)) fail(`${tag}: buckets not stacked`)
     }
   }
+  // Decision card PR A: context strip, Before->After, option consequence+tags, typed evidence.
+  const assertDecisionCard = async (page, tag, root = null) => {
+    const scope = root ? page.locator(root) : page
+    const strip = scope.locator('[data-testid="ask-context-strip"]')
+    await strip.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: context strip missing`))
+    const stripText = await strip.innerText()
+    for (const needle of ['helios', '#412', 'Blocks 1', 'CI passing', 'Reversible']) {
+      if (!stripText.includes(needle)) fail(`${tag}: context strip missing ${needle}: ${JSON.stringify(stripText)}`)
+    }
+    const beforeAfter = scope.locator('[data-testid="ask-before-after"]')
+    await beforeAfter.waitFor({ state: 'visible', timeout: 6000 }).catch(() => fail(`${tag}: Before/After block missing`))
+    const baText = await beforeAfter.innerText()
+    for (const needle of ['before', 'after', '60 req/min', '120 req/min']) {
+      if (!baText.toLowerCase().includes(needle)) fail(`${tag}: Before/After missing ${needle}: ${JSON.stringify(baText)}`)
+    }
+    if ((await scope.locator('[data-testid="ask-option-consequence"]').count()) < 1) fail(`${tag}: option consequence missing`)
+    if ((await scope.locator('[data-testid="ask-option-tag"]').count()) < 1) fail(`${tag}: option tags missing`)
+    for (const kind of ['image', 'mermaid', 'pr', 'spend']) {
+      if ((await scope.locator(`[data-evidence-kind="${kind}"]`).count()) < 1) fail(`${tag}: typed evidence ${kind} missing`)
+    }
+    if ((await page.getByRole('button', { name: /^Approve/ }).count()) < 1) fail(`${tag}: Approve action missing`)
+    await noOverflow(page, tag)
+  }
 
   // Desktop split #/needs.
   {
@@ -2997,12 +3020,30 @@ async function checkDecisionInbox(browser) {
     await assertBuckets(page, 'inbox-1440')
     const grid = await page.locator('.am-needs__list').first().evaluate((el) => getComputedStyle(el.parentElement).gridTemplateColumns)
     if (!/^340px\s/.test(grid.trim())) fail(`inbox-1440: expected 340px list column, got ${grid}`)
-    await page.locator('[data-testid="inbox-priority"] [data-testid="inbox-row"]').first().click()
+    await page.locator('[data-testid="inbox-priority"] [data-id="demo-g1"] button').click()
     await page.waitForTimeout(300)
     for (const name of [/^Approve/, /^Not needed/, /^Defer/]) {
       if ((await page.getByRole('button', { name }).count()) < 1) fail(`inbox-1440: card action ${name} missing`)
     }
     if ((await page.getByRole('button', { name: /^Discuss with .* · agy$/ }).count()) < 1) fail('inbox-1440: card action Discuss missing')
+    await assertDecisionCard(page, 'inbox-1440')
+
+    // Unsent-note guard: Approve with Notes label; Discuss prompts before discarding the note.
+    const noteBox = page.locator('textarea').first()
+    await noteBox.fill('keep the burst at 90 until Monday')
+    if ((await page.getByRole('button', { name: /^Approve with Notes/ }).count()) < 1) {
+      fail('inbox-1440: Approve with Notes label missing while a note is typed')
+    }
+    await page.locator('[data-testid="ask-discuss"]').click()
+    const noteGuard = page.getByTestId('ask-note-guard')
+    await noteGuard.waitFor({ state: 'visible', timeout: 4000 }).catch(() => fail('inbox-1440: unsent-note guard missing'))
+    if (!(await noteGuard.innerText()).includes('unsent note')) fail('inbox-1440: unsent-note guard copy missing')
+    await page.getByRole('button', { name: /^Keep editing$/ }).click()
+    await page.waitForTimeout(150)
+    if ((await noteBox.inputValue()) !== 'keep the burst at 90 until Monday') {
+      fail('inbox-1440: Keep editing did not preserve the note')
+    }
+    await noteBox.fill('')
     await noOverflow(page, 'inbox-1440')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-1440.png') })
     await ctx.close()
@@ -3018,10 +3059,10 @@ async function checkDecisionInbox(browser) {
     await assertBuckets(page, 'inbox-390')
     await noOverflow(page, 'inbox-390-list')
     if ((await page.locator('[data-testid="ask-stepper"]').count()) > 0) fail('inbox-390: detail shown before a row is tapped')
-    await page.locator('[data-testid="inbox-priority"] [data-testid="inbox-row"]').first().click()
+    await page.locator('[data-testid="inbox-priority"] [data-id="demo-g1"] button').click()
     await page.waitForTimeout(400)
     if ((await page.locator('[data-testid="ask-stepper"]').count()) !== 1) fail('inbox-390: detail did not open after tapping a row')
-    await noOverflow(page, 'inbox-390-detail')
+    await assertDecisionCard(page, 'inbox-390-detail')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-390.png') })
     await ctx.close()
   }
@@ -3054,7 +3095,9 @@ async function checkDecisionInbox(browser) {
     if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'feed') fail(`${tag}: tab choice not remembered after reload`)
     await page.locator('[data-testid="inbox-rail-tab-inbox"]').click()
     await page.waitForTimeout(200)
-    await noOverflow(page, tag)
+    await page.locator('[data-testid="inbox-rail-list"] [data-id="demo-g1"] button').click()
+    await page.waitForTimeout(300)
+    await assertDecisionCard(page, tag, '[data-testid="inbox-rail-detail"]')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-rail-${width}.png`) })
     await ctx.close()
   }

@@ -11,9 +11,14 @@
       "age_minutes": 14,
       "description": "Human gate blocking Helios v2 public key rollout until burst quota tier is approved.",
       "metadata": {
-        "ask": "Approve 120 req/min default burst tier for Helios v2 public keys?",
+        "ask": "Approve 120 req/min default burst tier for Helios v2 public keys?\n[decision]\nbefore: 60 req/min conservative cap shared by every Helios v2 key\nafter: 120 req/min default burst with a per-key override\noption: Approve 120 req/min with per-key override => Lower p99 latency for bulk callers | tags: recommended, fast\noption: Keep conservative 60 req/min => Protects shared capacity | tags: safe\noption: Hold until load test finishes => Delays public rollout by one day | tags: delay\nevidence: spend 2 engineer-days to tune per-key override\nevidence: mermaid flowchart LR; Gate --> APIGateway --> Keys\nevidence: image https://example.com/helios/burst.png | burst tier comparison\nevidence: pr PR #412\n[/decision]",
         "rec": "Approve 120 req/min with per-key override",
-        "options": "Approve 120 req/min with per-key override|Keep conservative 60 req/min|Hold until load test finishes"
+        "options": "Approve 120 req/min with per-key override|Keep conservative 60 req/min|Hold until load test finishes",
+        "repo": "helios",
+        "epic": "Helios API v2 launch",
+        "pr": "#412",
+        "ci": "green",
+        "reversible": true
       }
     }
   ],

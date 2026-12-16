@@ -191,6 +191,7 @@ export function App() {
   const [agyAccounts, setAgyAccounts] = useState<AgyAccountsResponse | null>(null)
   const [switchingAgyAccount, setSwitchingAgyAccount] = useState<string | null>(null)
   const [agySwitchError, setAgySwitchError] = useState<string | null>(null)
+  const askNavGuardRef = useRef<((proceed: () => void) => void) | null>(null)
   const routeNameRef = useRef(route.name)
   routeNameRef.current = route.name
   const routeTabRef = useRef(route.name === 'fleet' ? route.tab || 'activity' : 'activity')
@@ -1195,9 +1196,13 @@ export function App() {
 
   const openAsk = useCallback(
     (id: string, option?: number) => {
-      navigate({ name: 'needs', id })
-      setFeedback(null)
-      if (typeof option === 'number') window.setTimeout(() => setSelectedOption(option), 0)
+      const proceed = () => {
+        navigate({ name: 'needs', id })
+        setFeedback(null)
+        if (typeof option === 'number') window.setTimeout(() => setSelectedOption(option), 0)
+      }
+      if (askNavGuardRef.current) askNavGuardRef.current(proceed)
+      else proceed()
     },
     [navigate],
   )
@@ -1856,7 +1861,8 @@ export function App() {
 
       const go = (r: Route) => {
         e.preventDefault()
-        navigate(r)
+        if (askNavGuardRef.current) askNavGuardRef.current(() => navigate(r))
+        else navigate(r)
       }
       if (gChordActiveRef.current) {
         gChordActiveRef.current = false
@@ -1927,7 +1933,9 @@ export function App() {
           setSelectedOption(Number(e.key) - 1)
         } else if ((e.key === 'p' || e.key === 'z') && selectedItem.needs_you) {
           e.preventDefault()
-          setParkDefer({ kind: e.key === 'p' ? 'park' : 'defer', item: selectedItem })
+          const openParkDefer = () => setParkDefer({ kind: e.key === 'p' ? 'park' : 'defer', item: selectedItem })
+          if (askNavGuardRef.current) askNavGuardRef.current(openParkDefer)
+          else openParkDefer()
         }
       }
     }
@@ -2189,6 +2197,7 @@ export function App() {
       onMarkNotNeeded={markNotNeededFor}
       selectedOptionIndex={selectedOption}
       onSelectOption={setSelectedOption}
+      navGuardRef={askNavGuardRef}
       refreshing={globalRefreshing}
       onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
     />

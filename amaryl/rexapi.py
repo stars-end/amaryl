@@ -217,6 +217,11 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
                     "rec_index",
                     "options",
                     "evidence",
+                    "evidence_items",
+                    "ask_before",
+                    "ask_after",
+                    "option_details",
+                    "decision_context",
                     "red_zone",
                     "draft",
                 )

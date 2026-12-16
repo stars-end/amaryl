@@ -25,7 +25,7 @@ four things:
 
 | Concern | Existing piece | Role |
 |---|---|---|
-| Open asks, options, recommendation, evidence | `rexapi.queue_items()` → `GET /api/queue` `items[]` (`ask_headline`, `ask_context`, `ask`, `options`, `rec`, `rec_index`, `rec_why`, `evidence`, `red_zone`, `ask_kind`, `ask_source`, `blocked_work`, `urgency`, `updated_at`) from `asks.ask_fields` | Row and card content. No new parsing. |
+| Open asks, options, recommendation, evidence | `rexapi.queue_items()` → `GET /api/queue` `items[]` (`ask_headline`, `ask_context`, `ask`, `options`, `rec`, `rec_index`, `rec_why`, `evidence`, `red_zone`, `ask_kind`, `ask_source`, `blocked_work`, `urgency`, `updated_at`) from `asks.ask_fields` | Row and card content; optional structured fields are parsed per §9. |
 | Priority test | `red_zone` truthy, or `ask_kind == "permission"` with a PROD marker, or `urgency == "blocking_active"` (`backend.classify_ask_urgency`) | Decides the bucket. |
 | Wait time | Gate `created_at` (native Beads field; `parse_time` in `backend.py`) | Sort key inside a bucket. New field on the item, see §8. |
 | Answered asks | `WAITING` rows with `delivery` | Collapsed Answered bucket, unchanged. |
@@ -101,7 +101,8 @@ EVIDENCE   PR #412 · run log · bd-axk11.9
 - **Preselected recommendation:** the option at `rec_index` is selected when
   the card opens; `rec_why` shows under it, attributed to the asking owner.
   `rec_index == null` preselects nothing. The answer still needs the passkey.
-- **Other options:** `options[]`. No per-option effect text.
+- **Other options:** `options[]`. No per-option effect text unless the ask
+  supplies the optional structured block (§9); absent means no extra chrome.
 - **Evidence:** `evidence[]` links plus the link to the full Bead detail.
 - **Actions:** Approve (`POST /api/answer`), Discuss (existing agy handoff),
   Not needed (existing label), Defer (existing). Park stays on the row menu.
@@ -277,3 +278,78 @@ added to `config.example.toml`.
 | 6 First answer wins, append-only | Unchanged. |
 | 8 Public code, private content | Demo data synthetic; the optional model's provider, keys and hosts live in user config only. |
 | 9 Staleness from Beads timestamps | Wait uses gate `created_at`. |
+
+
+## 9. Decision card PR A: context strip and structured ask fields
+
+PR 1 above is the base card. PR A keeps the same queue item and answer writer
+and adds three optional layers. Everything here is deterministic, derived from
+Beads fields and owner-authored ask text only, and carries no private content.
+
+### 9.1 Context strip
+
+`ask_fields()` returns `decision_context` (whitelisted on `GET /api/queue`
+items and repeated on `GET /api/detail/<id>`):
+
+| Key | Source | Display |
+|---|---|---|
+| `repo` | ask metadata `repo`, else blocked-item metadata/labels | repo pill |
+| `epic` / `epic_title` | ask metadata `epic`, `epic_id`, `epic_key`, `epic_title` | linked epic pill |
+| `pr` / `pr_url` | ask/blocked metadata `pr`, `pr_number`, `pr_url`, or a typed `pr` evidence line | PR pill |
+| `blocks` | count of blocked work whose status is not `closed`/`deferred` | `Blocks N` when N > 0 |
+| `ci` | ask/blocked metadata `ci`, `ci_status`, `ci_state` | CI summary **only when `pr` is present** |
+| `reversibility` | ask/blocked metadata `reversible`, `reversibility` | `Reversible` or `Irreversible` |
+
+Empty strings and zero counts produce no pill and no empty chrome. CI aliases
+(`green`/`pass`/`success` → `passing`, `red`/`fail` → `failing`) are normalized
+on the server so the web only renders the value.
+
+### 9.2 Structured ask block
+
+The owner may append one optional block to the ask text:
+
+```
+[decision]
+before: <what is true today>
+after: <what is true if approved>
+option: <exact option label> => <consequence> | tags: <short>, <tags>
+evidence: <kind> <content>
+[/decision]
+```
+
+Rules:
+
+- The block is stripped before `split_ask_copy()` so it never leaks into the
+  headline, context, or `ask` text.
+- `before` and `after` are optional; each maps to `ask_before` / `ask_after` on
+  `ask_fields()` and renders as a Before → After contrast above the options.
+- `option` lines are keyed by **exact option label** (after whitespace
+  normalization). Each maps to one `option_details[]` entry
+  `{label, consequence, tags}`; unmatched or empty lines are ignored and the
+  option renders as before. Tags are capped at four short labels.
+- `evidence` lines parse to `type`, `pr`, `spend`, `image`, `mermaid`,
+  `link`, or `text` and are exposed as `evidence_items[]`
+  `{kind, text, href, caption}`. The legacy `evidence[]` string list stays on
+  the item unchanged; when the block has no evidence lines the server infers
+  deterministic types from the legacy entries (URL image suffix, PR shape,
+  spend shape, else link/text) so existing asks gain typed chips without edits.
+- Unknown keys and absent blocks are ignored. An ask with no block renders
+  none of the new chrome.
+
+### 9.3 Card behavior
+
+- **Approve with Notes:** the existing note textarea still composes the answer
+  body as `<choice>: <note>` and sends it through `POST /api/answer` (the same
+  passkey challenge and gate `resolve --reason` path). When a note is present
+  for an option/approve/decline choice the primary button reads
+  `Approve with Notes`; no second writer is added.
+- **Unsent-note guard:** a note that differs from the opened/draft baseline
+  prompts before switching asks (list, rail, stepper, back) or taking another
+  card action (Discuss, Park, Defer, Dismiss, Not needed). The dialog offers
+  Keep editing or Discard note and continue; submitting never prompts.
+- **Changed since last view:** the browser remembers the last viewed
+  `updated_at` per ask in `amaryl.ask.last_viewed.v1`. On open, the live
+  revision is compared with `detectStaleRevision()` from `staleRevisionGuard.ts`
+  (shared logic with the stale guard) and, when it differs — for example after
+  a Discuss turn updated the Bead — the card shows a `Changed since your last
+  view` highlight with the previous → live revisions.

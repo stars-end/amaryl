@@ -28,6 +28,33 @@ export interface AskComment {
   text: string
 }
 
+/** Deterministic, content-free context strip for one ask (bd-hdmub.4.1). */
+export interface DecisionContext {
+  repo?: string
+  epic?: string
+  epic_title?: string
+  pr?: string
+  pr_url?: string
+  blocks?: number
+  ci?: string
+  reversibility?: 'reversible' | 'irreversible' | ''
+}
+
+/** Optional per-option consequence and short tags keyed by exact option label. */
+export interface OptionDetail {
+  label: string
+  consequence?: string
+  tags?: string[]
+}
+
+/** Typed evidence entry: image, mermaid, pr, spend, link, or text. */
+export interface EvidenceItem {
+  kind: 'image' | 'mermaid' | 'pr' | 'spend' | 'link' | 'text' | string
+  text: string
+  href?: string
+  caption?: string
+}
+
 export type AskFields = Pick<
   QueueItem,
   | 'ask_source'
@@ -40,7 +67,12 @@ export type AskFields = Pick<
   | 'rec'
   | 'rec_index'
   | 'options'
+  | 'option_details'
   | 'evidence'
+  | 'evidence_items'
+  | 'ask_before'
+  | 'ask_after'
+  | 'decision_context'
   | 'red_zone'
   | 'draft'
 >
@@ -76,8 +108,13 @@ export interface QueueItem {
   rec?: string
   rec_index?: number | null
   options?: string[]
+  option_details?: OptionDetail[]
   red_zone?: string
   evidence?: string[]
+  evidence_items?: EvidenceItem[]
+  ask_before?: string
+  ask_after?: string
+  decision_context?: DecisionContext
   draft?: string
   priority?: number | null
   owner?: string

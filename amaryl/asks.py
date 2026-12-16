@@ -19,6 +19,7 @@ from .backend import (
     _CACHE_LOCK,
     _bd_json,
     _cache_scope,
+    _repo_from_metadata_or_labels,
     _run_bd,
     classify_blocked_kind,
     clean,
@@ -92,6 +93,367 @@ def split_ask_copy(raw_ask: str, raw_title: str = "") -> tuple[str, str, str]:
                 break
         context = ""
     return headline, context, rec_why
+
+
+# --- Decision card: optional structured ask fields and context strip ----------------
+# Contract documented in docs/design/decision-inbox.md §9. Everything here is
+# deterministic, derived from Beads metadata/ask text only, and content-free.
+_DECISION_BLOCK_RE = re.compile(r"\[decision\](.*?)\[/decision\]", re.IGNORECASE | re.DOTALL)
+_EVIDENCE_URL_RE = re.compile(r"https?://[^\s|]+", re.IGNORECASE)
+_EVIDENCE_PR_RE = re.compile(r"(?:\bPR\s*#?|/pull/|#)(\d+)", re.IGNORECASE)
+_EVIDENCE_IMAGE_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|avif)(?:[?#].*)?$", re.IGNORECASE)
+_EVIDENCE_SPEND_RE = re.compile(r"(?:[$\u20ac\u00a3]\s?\d|\b\d+(?:\.\d+)?\s*(?:usd|eur|gbp)\b|\bspend\b|\bcost\b)", re.IGNORECASE)
+_STRUCTURED_EVIDENCE_KINDS = frozenset({"image", "mermaid", "pr", "spend", "link", "text"})
+_CI_ALIASES = {
+    "green": "passing",
+    "pass": "passing",
+    "passed": "passing",
+    "success": "passing",
+    "successful": "passing",
+    "passing": "passing",
+    "red": "failing",
+    "fail": "failing",
+    "failed": "failing",
+    "failure": "failing",
+    "failing": "failing",
+    "error": "failing",
+    "pending": "pending",
+    "queued": "pending",
+    "waiting": "pending",
+    "running": "running",
+    "in_progress": "running",
+}
+
+
+def split_structured_block(raw_ask: str) -> tuple[str, list[str]]:
+    """Strip an optional `[decision]...[/decision]` block and return its lines."""
+    text = str(raw_ask or "")
+    match = _DECISION_BLOCK_RE.search(text)
+    if not match:
+        return text, []
+    remainder = " ".join((text[: match.start()] + " " + text[match.end() :]).split()).strip()
+    lines = [line.strip() for line in match.group(1).splitlines() if line.strip()]
+    return remainder, lines
+
+
+def _evidence_item(kind: str, content: str) -> dict[str, str]:
+    raw = " ".join(str(content or "").split()).strip()
+    kind = kind if kind in _STRUCTURED_EVIDENCE_KINDS else "text"
+    if kind == "pr":
+        url_match = _EVIDENCE_URL_RE.search(raw)
+        href = url_match.group(0) if url_match else ""
+        label = raw.replace(href, "").replace("|", " ").strip()
+        label = re.sub(r"^pr\b\s*", "", label, flags=re.IGNORECASE).strip()
+        if re.fullmatch(r"\d+", label):
+            label = f"#{label}"
+        if not label and href:
+            match = re.search(r"/pull/(\d+)", href)
+            if match:
+                label = f"#{match.group(1)}"
+        if not label:
+            label = href or raw
+        return {"kind": "pr", "text": clean(label, 90), "href": href, "caption": ""}
+    if kind in {"image", "link"}:
+        parts = [part.strip() for part in raw.split("|") if part.strip()]
+        href = ""
+        caption = ""
+        for part in parts:
+            match = _EVIDENCE_URL_RE.search(part)
+            if match and not href:
+                href = match.group(0)
+                rest = part.replace(href, "").strip(" -\u2013:")
+                if rest and not caption:
+                    caption = rest
+            elif not caption:
+                caption = part
+        text = caption or href or raw
+        return {
+            "kind": kind,
+            "text": clean(text, 160),
+            "href": href,
+            "caption": clean(caption, 160) if kind == "image" else "",
+        }
+    if kind == "spend":
+        return {"kind": "spend", "text": clean(raw, 160), "href": "", "caption": ""}
+    if kind == "mermaid":
+        return {"kind": "mermaid", "text": raw, "href": "", "caption": ""}
+    return {"kind": "text", "text": clean(raw, 200), "href": "", "caption": ""}
+
+
+def _infer_evidence_item(raw: str) -> dict[str, str]:
+    """Type a legacy plain evidence entry deterministically (no guessing beyond shape)."""
+    text = " ".join(str(raw or "").split()).strip()
+    if not text:
+        return {"kind": "text", "text": "", "href": "", "caption": ""}
+    low = text.lower()
+    if low.startswith("mermaid:"):
+        return _evidence_item("mermaid", text.split(":", 1)[1].strip())
+    url_match = _EVIDENCE_URL_RE.search(text)
+    href = url_match.group(0) if url_match else ""
+    if href and _EVIDENCE_IMAGE_RE.search(href.split("?", 1)[0]):
+        return _evidence_item("image", text)
+    if "/pull/" in low or re.search(r"\bPR\s*#?\d+", text, re.IGNORECASE):
+        return _evidence_item("pr", text)
+    if _EVIDENCE_SPEND_RE.search(text):
+        return _evidence_item("spend", text)
+    if href:
+        return _evidence_item("link", text)
+    return _evidence_item("text", text)
+
+
+def _parse_evidence_line(rest: str) -> dict[str, str] | None:
+    raw = " ".join(str(rest or "").split()).strip()
+    if not raw:
+        return None
+    head, _, tail = raw.partition(" ")
+    kind = head.lower().rstrip(":")
+    if kind in _STRUCTURED_EVIDENCE_KINDS and tail.strip():
+        return _evidence_item(kind, tail.strip())
+    return _infer_evidence_item(raw)
+
+
+def _parse_option_detail_line(rest: str) -> dict[str, Any] | None:
+    raw = " ".join(str(rest or "").split()).strip()
+    if not raw:
+        return None
+    tags: list[str] = []
+    keep: list[str] = []
+    for chunk in raw.split("|"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        tag_match = re.match(r"^tags?\s*[:=]\s*(.+)$", chunk, re.IGNORECASE)
+        if tag_match:
+            for tag in re.split(r"[,;]", tag_match.group(1)):
+                clean_tag = " ".join(tag.split())[:24].strip()
+                if clean_tag and clean_tag.lower() not in {t.lower() for t in tags}:
+                    tags.append(clean_tag)
+            continue
+        keep.append(chunk)
+    joined = " | ".join(keep)
+    label = consequence = ""
+    for arrow in ("=>", "->", "\u2192"):
+        if arrow in joined:
+            label, consequence = joined.split(arrow, 1)
+            break
+    else:
+        if len(keep) >= 2:
+            label, consequence = keep[0], " | ".join(keep[1:])
+        elif keep:
+            label = keep[0]
+    label = " ".join(label.split()).strip()[:160]
+    consequence = " ".join(consequence.split()).strip()
+    if not label:
+        return None
+    return {
+        "label": label,
+        "consequence": clean(consequence, 300) if consequence else "",
+        "tags": tags[:4],
+    }
+
+
+def parse_structured_fields(lines: list[str] | None) -> dict[str, Any]:
+    """Parse the documented `[decision]` block lines. Unknown keys are ignored."""
+    before = after = ""
+    option_rows: list[dict[str, Any]] = []
+    evidence_rows: list[dict[str, str]] = []
+    for line in lines or []:
+        key, sep, rest = str(line).partition(":")
+        if not sep:
+            continue
+        key_norm = key.strip().lower()
+        rest = rest.strip()
+        if not rest:
+            continue
+        if key_norm == "before" and not before:
+            before = clean(rest, 300)
+        elif key_norm == "after" and not after:
+            after = clean(rest, 300)
+        elif key_norm == "option":
+            row = _parse_option_detail_line(rest)
+            if row and row["label"] not in {r["label"] for r in option_rows}:
+                option_rows.append(row)
+        elif key_norm == "evidence":
+            row = _parse_evidence_line(rest)
+            if row:
+                evidence_rows.append(row)
+    return {"before": before, "after": after, "option_rows": option_rows, "evidence_rows": evidence_rows}
+
+
+def _option_details(option_rows: list[dict[str, Any]], options: list[str]) -> list[dict[str, Any]]:
+    """Per-option consequence/tags keyed by exact option label; absent means no chrome."""
+    by_label = {row["label"]: row for row in option_rows}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for label in options:
+        normal = " ".join(str(label).split()).strip()
+        row = by_label.get(normal)
+        if not row or normal in seen or not (row.get("consequence") or row.get("tags")):
+            continue
+        seen.add(normal)
+        out.append({
+            "label": str(label),
+            "consequence": row.get("consequence") or "",
+            "tags": list(row.get("tags") or []),
+        })
+    if not options:
+        for row in option_rows:
+            if not (row.get("consequence") or row.get("tags")):
+                continue
+            out.append({
+                "label": row["label"],
+                "consequence": row.get("consequence") or "",
+                "tags": list(row.get("tags") or []),
+            })
+    return out
+
+
+def _context_present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict)):
+        return bool(value)
+    return True
+
+
+def _meta_sources(
+    issue: dict[str, Any], blocked_work: Any = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    sources: list[dict[str, Any]] = [meta] if meta else []
+    raw_blocked = blocked_work if isinstance(blocked_work, list) else issue.get("_blocked_work")
+    if not isinstance(raw_blocked, list):
+        raw_blocked = issue.get("blocks") if isinstance(issue.get("blocks"), list) else []
+    rows = [row for row in raw_blocked if isinstance(row, dict)]
+    for row in rows:
+        row_meta = row.get("metadata")
+        if isinstance(row_meta, dict) and row_meta:
+            sources.append(row_meta)
+    return sources, rows
+
+
+def _first_meta(sources: list[dict[str, Any]], *keys: str) -> Any:
+    for source in sources:
+        for key in keys:
+            if key in source and _context_present(source.get(key)):
+                return source.get(key)
+    return None
+
+
+def _normalize_ci(raw: Any) -> str:
+    if isinstance(raw, dict):
+        raw = raw.get("status") or raw.get("state") or raw.get("conclusion") or ""
+    text = " ".join(str(raw or "").split()).strip().lower()
+    if not text:
+        return ""
+    return _CI_ALIASES.get(text, clean(text, 24))
+
+
+def _normalize_reversibility(raw: Any) -> str:
+    if isinstance(raw, bool):
+        return "reversible" if raw else "irreversible"
+    if isinstance(raw, (int, float)):
+        return "reversible" if raw else "irreversible"
+    text = " ".join(str(raw or "").split()).strip().lower()
+    if text in {"reversible", "yes", "true", "1", "on"}:
+        return "reversible"
+    if text in {"irreversible", "no", "false", "0", "off"}:
+        return "irreversible"
+    return ""
+
+
+def _pr_context(
+    sources: list[dict[str, Any]], evidence_items: list[dict[str, str]] | None = None
+) -> tuple[str, str]:
+    url = ""
+    number = ""
+    for source in sources:
+        if not url:
+            cand = source.get("pr_url") or source.get("pull_url")
+            if _context_present(cand):
+                url = clean(str(cand).strip(), 300)
+        if not number:
+            cand = _first_meta([source], "pr_number", "pull_number", "pr")
+            if _context_present(cand):
+                if not url and isinstance(cand, str) and cand.strip().lower().startswith(("http://", "https://")):
+                    url = clean(cand.strip(), 300)
+                match = re.search(r"(\d+)", str(cand))
+                if match:
+                    number = match.group(1)
+        if url and not number:
+            match = re.search(r"/pull/(\d+)", url)
+            if match:
+                number = match.group(1)
+        if url and number:
+            break
+    for item in evidence_items or []:
+        if not isinstance(item, dict) or item.get("kind") != "pr":
+            continue
+        if not url and item.get("href"):
+            url = str(item.get("href"))
+        if not number:
+            match = re.search(r"(\d+)", f"{item.get('text') or ''} {item.get('href') or ''}")
+            if match:
+                number = match.group(1)
+        break
+    return (f"#{number}" if number else ""), url
+
+
+def decision_context(
+    issue: dict[str, Any],
+    blocked_work: Any = None,
+    evidence_items: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Deterministic, content-free context strip; absent fields stay empty."""
+    sources, rows = _meta_sources(issue, blocked_work)
+    repo = ""
+    for source in sources:
+        cand = source.get("repo")
+        if _context_present(cand):
+            repo = clean(str(cand).strip(), 48)
+            break
+    if not repo:
+        repo = clean(_repo_from_metadata_or_labels(issue, limit=48), 48)
+    if not repo:
+        for row in rows:
+            cand = _repo_from_metadata_or_labels(row, limit=48)
+            if cand:
+                repo = clean(cand, 48)
+                break
+    epic_raw = _first_meta(sources, "epic", "epic_id", "epic_key")
+    epic_title_raw = _first_meta(sources, "epic_title", "epic_name")
+    epic = clean(str(epic_raw).strip(), 60) if _context_present(epic_raw) else ""
+    epic_title = clean(str(epic_title_raw).strip(), 80) if _context_present(epic_title_raw) else ""
+    if not epic and epic_title:
+        epic = epic_title
+    pr, pr_url = _pr_context(sources, evidence_items)
+    ci = _normalize_ci(_first_meta(sources, "ci", "ci_status", "ci_state")) if pr else ""
+    rev_raw = None
+    for source in sources:
+        for key in ("reversible", "reversibility"):
+            if key in source and _context_present(source.get(key)):
+                rev_raw = source.get(key)
+                break
+        if rev_raw is not None:
+            break
+    reversibility = _normalize_reversibility(rev_raw)
+    blocks = sum(
+        1
+        for row in rows
+        if str(row.get("status") or "open").strip().lower() not in {"closed", "deferred"}
+    )
+    return {
+        "repo": repo,
+        "epic": epic,
+        "epic_title": epic_title,
+        "pr": pr,
+        "pr_url": pr_url,
+        "blocks": blocks,
+        "ci": ci,
+        "reversibility": reversibility,
+    }
 
 
 ASK_COMMENT_LIMIT = 4000
@@ -217,11 +579,21 @@ def ask_fields(cfg: BoardConfig, issue: dict[str, Any], comments: list[dict[str,
     ask_comment = None if ask else founder_ask_comment(cfg, comments)
     ask_source = "structured" if ask else "comment" if ask_comment else "none"
     raw_ask = ask or clean(ask_comment["text"] if ask_comment else issue.get("title"), 200)
+    raw_ask, structured_lines = split_structured_block(raw_ask)
     headline, ask_context, rec_why = split_ask_copy(raw_ask, str(issue.get("title") or ""))
     if ask_comment:
         headline, ask_context = clean(issue.get("title"), 200) or headline, ""
     red_zone = clean(_meta(issue, cfg.red_zone_meta_key, "red_zone") or "", 200)
     kind_text = f"{ask} {ask_comment['text'] if ask_comment else ''}"
+    structured = parse_structured_fields(structured_lines)
+    options = [opt for opt, _ in marked]
+    legacy_evidence = _as_list(_meta(issue, cfg.evidence_meta_key, "evidence"))
+    evidence_items = (
+        [row for row in structured["evidence_rows"] if row.get("text")]
+        if structured["evidence_rows"]
+        else [row for row in (_infer_evidence_item(raw) for raw in legacy_evidence) if row.get("text")]
+    )
+    context = decision_context(issue, evidence_items=evidence_items)
     return {
         "ask_source": ask_source,
         "ask_comment": ask_comment,
@@ -231,10 +603,15 @@ def ask_fields(cfg: BoardConfig, issue: dict[str, Any], comments: list[dict[str,
         "ask_context": ask_context,
         "rec_why": rec_why,
         "rec": rec,
-        "options": [opt for opt, _ in marked],
+        "options": options,
         # The option the recommendation names exactly, or None.
         "rec_index": next((i for i, (_, is_rec) in enumerate(marked) if is_rec), None),
-        "evidence": _as_list(_meta(issue, cfg.evidence_meta_key, "evidence")),
+        "evidence": legacy_evidence,
+        "evidence_items": evidence_items,
+        "ask_before": structured["before"],
+        "ask_after": structured["after"],
+        "option_details": _option_details(structured["option_rows"], options),
+        "decision_context": context,
         "red_zone": red_zone,
         "draft": clean(_meta(issue, cfg.draft_meta_key, "draft") or "", 400),
     }
