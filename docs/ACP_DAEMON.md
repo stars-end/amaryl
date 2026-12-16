@@ -61,3 +61,20 @@ AMARYL_RESTART_ACP=1 ./scripts/deploy.sh
   cooldown (`429`), and idempotency guards on `/sessions/{target}/prompt`.
 - To roll back to embedded mode without touching systemd units, stop
   `amaryl-acp.service` and set `[agy] mode = "embedded"` (or `mode = "auto"`).
+
+## Turn Telemetry (`[agy.turn_telemetry]`)
+
+Every ACP turn writes one content-free JSON line recording how it ended: the
+`session/prompt` `stopReason`, plan step count and status tally, tool **kinds**
+(never titles or arguments) with their statuses, the `usage_update` counters,
+duration, queue wait, and whether a cancel conflict was retried. Session ids are
+stored as a short hash. Prompt text, replies, tool output and error messages
+never reach the file.
+
+- Stored in its own rotating `0600` file (`agy-turn-telemetry.jsonl` beside
+  `agy-sessions.json` by default) — **never** in `acp-queue.sqlite`.
+- Rotates at `max_bytes` keeping `backups` segments; segments older than
+  `ttl_seconds` are pruned.
+- Writes are best-effort on a background thread: an unwritable path disables
+  telemetry without affecting any turn.
+- Set `enabled = false` (or `AMARYL_AGY_TURN_TELEMETRY_ENABLED=0`) to opt out.

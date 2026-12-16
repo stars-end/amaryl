@@ -165,6 +165,16 @@ background_stall_seconds = 120
 # label = "Secondary"
 # app_data_dir = "antigravity-secondary"
 
+# Content-free per-turn telemetry (stop reason, plan/tool counts, usage, timings; never prompt
+# or tool-argument text). Written to its own rotating 0600 JSONL file, never into queue_db.
+# Empty file = alongside agy-sessions.json as agy-turn-telemetry.jsonl.
+[agy.turn_telemetry]
+enabled = true
+file = ""
+max_bytes = 1000000
+backups = 3
+ttl_seconds = 1209600
+
 [usage]
 # Optional local quota gateway directory containing quotas.json and optional gateway.json.
 gateway_enabled = true

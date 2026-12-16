@@ -195,6 +195,12 @@ class BoardConfig:
     agy_dangerously_skip_permissions: bool = True
     agy_sessions_file: Path | None = None
     agy_queue_db: Path | None = None
+    # Content-free per-turn telemetry (stop reason, plan/tool counts, usage, timings).
+    agy_turn_telemetry_file: Path | None = None
+    agy_turn_telemetry_enabled: bool = True
+    agy_turn_telemetry_max_bytes: int = 1_000_000
+    agy_turn_telemetry_backups: int = 3
+    agy_turn_telemetry_ttl_seconds: float = 14 * 24 * 3600
     agy_control_socket: Path | None = None
     agy_default_model: str = "gemini-4-neon"
     agy_default_thought_level: str = "high"
@@ -302,6 +308,10 @@ class BoardConfig:
     @property
     def resolved_agy_queue_db(self) -> Path:
         return self.agy_queue_db or (self.resolved_agy_sessions_file.parent / "acp-queue.sqlite")
+
+    @property
+    def resolved_agy_turn_telemetry_file(self) -> Path:
+        return self.agy_turn_telemetry_file or (self.resolved_agy_sessions_file.parent / "agy-turn-telemetry.jsonl")
 
     @property
     def resolved_agy_control_socket(self) -> Path:
@@ -776,6 +786,19 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.agy_sessions_file = _expand(str(agy["sessions_file"]))
     if agy.get("queue_db"):
         cfg.agy_queue_db = _expand(str(agy["queue_db"]))
+    tel = agy.get("turn_telemetry") or {}
+    if not isinstance(tel, dict):
+        raise ValueError("agy.turn_telemetry: must be a table")
+    if "enabled" in tel:
+        cfg.agy_turn_telemetry_enabled = bool(tel["enabled"])
+    if tel.get("file"):
+        cfg.agy_turn_telemetry_file = _expand(str(tel["file"]))
+    if "max_bytes" in tel:
+        cfg.agy_turn_telemetry_max_bytes = int(tel["max_bytes"])
+    if "backups" in tel:
+        cfg.agy_turn_telemetry_backups = int(tel["backups"])
+    if "ttl_seconds" in tel:
+        cfg.agy_turn_telemetry_ttl_seconds = float(tel["ttl_seconds"])
     if agy.get("control_socket"):
         cfg.agy_control_socket = _expand(str(agy["control_socket"]))
     if agy.get("default_model"):
@@ -1030,6 +1053,12 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.agy_mode = mode_val
     if os.environ.get("AMARYL_AGY_CONTROL_SOCKET"):
         cfg.agy_control_socket = _expand(os.environ["AMARYL_AGY_CONTROL_SOCKET"])
+    if os.environ.get("AMARYL_AGY_TURN_TELEMETRY_FILE"):
+        cfg.agy_turn_telemetry_file = _expand(os.environ["AMARYL_AGY_TURN_TELEMETRY_FILE"])
+    if os.environ.get("AMARYL_AGY_TURN_TELEMETRY_ENABLED"):
+        cfg.agy_turn_telemetry_enabled = (
+            os.environ["AMARYL_AGY_TURN_TELEMETRY_ENABLED"].strip().lower() not in {"0", "false", "no", "off"}
+        )
     if os.environ.get("AMARYL_AGY_QUEUE_DB"):
         cfg.agy_queue_db = _expand(os.environ["AMARYL_AGY_QUEUE_DB"])
     if os.environ.get("AMARYL_AGY_SETTINGS_FILE"):

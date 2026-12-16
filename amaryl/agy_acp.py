@@ -24,6 +24,18 @@ from typing import Any
 from urllib.parse import unquote
 
 from . import __version__
+from .agy_turn_telemetry import (
+    KNOWN_STOP_REASONS,
+    KNOWN_TOOL_KINDS,
+    KNOWN_TOOL_STATUSES,
+    TELEMETRY_VERSION,
+    TurnTelemetryStore,
+    content_hash,
+    count,
+    sanitize_plan,
+    usage_update,
+    vocab,
+)
 from .acp_queue import (
     AcpQueueStore,
     DEFAULT_BEAD_COOLDOWN_SECONDS,
@@ -86,6 +98,9 @@ BACKGROUND_WAKE_PROMPT = (
 # background work rather than a hung tool call.
 _BACKGROUND_INPUT_KEYS = ("WaitMsBeforeAsync", "NotificationTimeoutSeconds", "run_in_background")
 _BACKGROUND_MARKER_RE = re.compile(r"running as a background task|\btask[-_ ]?id\b", re.IGNORECASE)
+_PLAN_UPDATE_KINDS = frozenset({"plan_update", "update_plan", "plan"})
+_TELEMETRY_SOURCES = frozenset({"web", "nudge", "nudge-batch", "control", "other"})
+_TELEMETRY_ERROR_KINDS = frozenset({"none", "cancelling", "rpc", "other"})
 PROMPT_CANCEL_RETRY_DELAYS = (0.15, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
 
 _ACTIVE_TOOL_STATUSES = frozenset({"in_progress", "pending", "running", "streaming", "started", "queued"})
@@ -596,6 +611,15 @@ class AgyAcpManager:
         self._turn_tasks_by_id: dict[str, asyncio.Task[None]] = {}
         self._turn_drain_nudge_ids: dict[str, list[int]] = {}
         self._turn_seq_counter: int = 0
+        # Content-free per-turn telemetry. Separate file, never the queue DB; best-effort only.
+        self._telemetry = TurnTelemetryStore(
+            None if (cfg.demo or not cfg.agy_turn_telemetry_enabled) else cfg.resolved_agy_turn_telemetry_file,
+            forbidden_path=None if cfg.demo else cfg.resolved_agy_queue_db,
+            max_bytes=cfg.agy_turn_telemetry_max_bytes,
+            backups=cfg.agy_turn_telemetry_backups,
+            ttl_seconds=cfg.agy_turn_telemetry_ttl_seconds,
+        )
+        self._turn_telemetry: dict[str, dict[str, Any]] = {}
         self._save_lock = asyncio.Lock()
         self._save_timer: asyncio.TimerHandle | None = None
         self._save_task: asyncio.Task[None] | None = None
@@ -1085,6 +1109,8 @@ class AgyAcpManager:
             except Exception:
                 pass
         await self._stop_process()
+        self._turn_telemetry.clear()
+        self._telemetry.close()
         self._queue.close()
 
     async def _stop_process(self) -> None:
@@ -2199,6 +2225,10 @@ class AgyAcpManager:
                 self._queue.mark_delivered(nudge_ids)
             rec._reconciled_turn_ids.add(tid)
             rec._turn_seq_map.pop(tid, None)
+            tel = self._turn_telemetry.get(tid)
+            if tel is not None:
+                tel["stop_reason"] = "reconciled"
+                self._telemetry_emit(tid)
             if discard_active:
                 rec.active_turn_ids.discard(tid)
             task = self._turn_tasks_by_id.pop(tid, None)
@@ -2281,6 +2311,10 @@ class AgyAcpManager:
         else:
             msg_at = upd_ts
 
+        if kind in _PLAN_UPDATE_KINDS:
+            if not rec._replaying:
+                self._telemetry_on_plan(rec, upd)
+            return
         if kind in _IDLE_SESSION_UPDATES:
             if not rec._replaying and (rec.state == "working" or rec.active_turn_ids):
                 self._reconcile_stalled_turns(rec, reason=f"session_update:{kind}")
@@ -2412,9 +2446,10 @@ class AgyAcpManager:
             compacted = _compact_tool(existing, keep_full_diffs=True)
             existing.clear()
             existing.update(compacted)
+            tool_status = str(existing.get("status") or "").strip().lower()
             if not rec._replaying:
                 rec._turn_thinking_active = False
-                tool_status = str(existing.get("status") or "").strip().lower()
+                self._telemetry_on_tool(rec, existing)
                 is_background = _is_background_capable_tool_call(upd)
                 if tool_status in _TERMINAL_TOOL_STATUSES:
                     rec._active_turn_tool_ids.discard(tool_id)
@@ -2475,6 +2510,8 @@ class AgyAcpManager:
                 "used": int(upd.get("used") or 0),
                 "size": int(upd.get("size") or 0),
             }
+            if not rec._replaying:
+                self._telemetry_on_usage(rec, usage_update(upd))
             if not rec._replaying:
                 self._enqueue_delta(
                     target_name,
@@ -3005,6 +3042,7 @@ class AgyAcpManager:
         cancel_prior_override: bool = False,
         wake_override: bool = False,
         nudge_override: bool = False,
+        queue_wait_ms: int = 0,
     ) -> tuple[bool, dict[str, Any]]:
         turn_id = f"turn-{secrets.token_hex(6)}"
         steered = steered_override or len(rec.active_turn_ids) > 0
@@ -3048,6 +3086,23 @@ class AgyAcpManager:
             rec.messages = rec.messages[-MAX_TRANSCRIPT_ITEMS:]
 
         rec.active_turn_ids.add(turn_id)
+        self._turn_telemetry[turn_id] = {
+            "v": 1,
+            "ts": rec.updated_at,
+            "event": "turn",
+            "session_hash": content_hash(rec.session_id),
+            "role": "assistant",
+            "source": vocab(source, _TELEMETRY_SOURCES, "other"),
+            "steered": bool(steered),
+            "cancel_prior": bool(cancel_prior_session_first),
+            "t_start": time.monotonic(),
+            "plan_steps": 0,
+            "tools": [],
+            "tool_status": {},
+            "usage_update": {},
+            "retries": 0,
+            "queue_wait_ms": max(0, int(queue_wait_ms)),
+        }
         if drain_nudge_ids:
             self._turn_drain_nudge_ids[turn_id] = list(drain_nudge_ids)
         rec.state = "working"
@@ -3110,6 +3165,8 @@ class AgyAcpManager:
         if not batch:
             return False
         display_text, base_acp_text, images = self._format_coalesced_nudges(batch)
+        queue_wait_ms = max(0.0, time.time() - min(float(n.enqueued_at or 0) for n in batch)) * 1000
+        queue_wait_ms = max(0, int((time.time() - min(n.enqueued_at for n in batch)) * 1000))
         acp_text, carryover_meta = self._prepare_acp_prompt_with_carryover(
             rec, base_acp_text=base_acp_text
         )
@@ -3122,6 +3179,7 @@ class AgyAcpManager:
             images=images,
             drain_nudge_ids=[n.id for n in batch],
             carryover_meta=carryover_meta,
+            queue_wait_ms=int(queue_wait_ms),
         )
         if carryover_meta is not None:
             self._save_carryovers_sync()
@@ -3523,11 +3581,16 @@ class AgyAcpManager:
             retry_idx = 0
             while True:
                 try:
-                    await self._rpc_call(
+                    res = await self._rpc_call(
                         "session/prompt",
                         {"sessionId": rec.session_id, "prompt": blocks},
                         timeout=0,  # Long agentic turns can run for minutes
                     )
+                    tel = self._turn_telemetry.get(turn_id)
+                    if tel is not None:
+                        tel["stop_reason"] = vocab(
+                            (res or {}).get("stopReason"), KNOWN_STOP_REASONS, "other"
+                        )
                     break
                 except Exception as exc:
                     if (
@@ -3539,14 +3602,29 @@ class AgyAcpManager:
                     ):
                         delay = self._cancel_retry_delays[retry_idx]
                         retry_idx += 1
+                        tel = self._turn_telemetry.get(turn_id)
+                        if tel is not None:
+                            tel["retries"] = int(tel.get("retries") or 0) + 1
+                            tel["cancel_conflict"] = True
                         rec._last_acp_activity_at = time.monotonic()
                         await asyncio.sleep(delay)
                         continue
                     raise
         except asyncio.CancelledError:
             cancelled = True
+            tel = self._turn_telemetry.get(turn_id)
+            if tel is not None:
+                tel["stop_reason"] = "cancelled_locally"
+                tel["error_kind"] = "none"
             return
         except Exception as exc:
+            tel = self._turn_telemetry.get(turn_id)
+            if tel is not None:
+                # Error text is content: only a coarse class is recorded.
+                cancelling = _is_cancelling_prompt_error(exc)
+                tel["stop_reason"] = "error"
+                tel["error_kind"] = "cancelling" if cancelling else "rpc"
+                tel["cancel_conflict"] = cancelling
             if turn_id in rec._reconciled_turn_ids:
                 return
             if turn_id in rec.active_turn_ids or not rec.active_turn_ids:
@@ -3561,8 +3639,8 @@ class AgyAcpManager:
                     {"message_id": am["id"], "text": err_text, "at": stamp_now()},
                 )
         finally:
+            self._telemetry_emit(turn_id)
             if turn_id in rec._reconciled_turn_ids:
-                rec._reconciled_turn_ids.discard(turn_id)
                 self._turn_tasks_by_id.pop(turn_id, None)
                 self._turn_drain_nudge_ids.pop(turn_id, None)
                 rec._turn_seq_map.pop(turn_id, None)
@@ -3575,6 +3653,82 @@ class AgyAcpManager:
                 )
                 if not cancelled:
                     self._schedule_save_persisted()
+
+    # --- Turn telemetry (content-free; see agy_turn_telemetry.py) ---
+
+    def _telemetry_turn(self, rec: AgySessionRecord) -> dict[str, Any] | None:
+        """Telemetry frame for the newest live turn on ``rec`` (steers create several)."""
+        best: tuple[int, dict[str, Any]] | None = None
+        for tid in list(rec.active_turn_ids):
+            tel = self._turn_telemetry.get(tid)
+            if tel is None:
+                continue
+            seq = int(rec._turn_seq_map.get(tid, 0))
+            if best is None or seq > best[0]:
+                best = (seq, tel)
+        return best[1] if best is not None else None
+
+    def _telemetry_on_plan(self, rec: AgySessionRecord, upd: dict[str, Any]) -> None:
+        tel = self._telemetry_turn(rec)
+        if tel is None:
+            return
+        plan = sanitize_plan(upd)
+        if plan is not None:
+            tel["plan_steps"] = int(plan["plan_steps"])
+            tel["plan_status"] = plan["plan_status"]
+
+    def _telemetry_on_usage(self, rec: AgySessionRecord, usage: dict[str, int]) -> None:
+        tel = self._telemetry_turn(rec)
+        if tel is not None and usage:
+            tel["usage_update"] = usage
+
+    def _telemetry_on_tool(self, rec: AgySessionRecord, tool: dict[str, Any]) -> None:
+        tel = self._telemetry_turn(rec)
+        if tel is None:
+            return
+        name = vocab(tool.get("kind"), KNOWN_TOOL_KINDS, "other")
+        status = vocab(tool.get("status"), KNOWN_TOOL_STATUSES, "other")
+        if name not in tel["tools"]:
+            tel["tools"].append(name)
+        counts: dict[str, int] = tel["tool_status"]
+        counts[status] = counts.get(status, 0) + 1
+
+    def _telemetry_emit(self, turn_id: str) -> None:
+        """Finalise and hand the turn record to the background writer. Never raises."""
+        tel = self._turn_telemetry.pop(turn_id, None)
+        if tel is None:
+            return
+        try:
+            start = float(tel.pop("t_start", time.monotonic()))
+            usage = tel.get("usage_update") or {}
+            event = {
+                "v": TELEMETRY_VERSION,
+                "ts": tel.get("ts"),
+                "event": "turn",
+                "session_hash": tel.get("session_hash"),
+                "role": "assistant",
+                "source": tel.get("source"),
+                "steered": bool(tel.get("steered")),
+                "cancel_prior": bool(tel.get("cancel_prior")),
+                "stop_reason": tel.get("stop_reason") or "other",
+                "error_kind": tel.get("error_kind") or "none",
+                "retries": count(tel.get("retries")),
+                "cancel_conflict": bool(tel.get("cancel_conflict")),
+                "queue_wait_ms": count(tel.get("queue_wait_ms")),
+                "duration_ms": max(0, int((time.monotonic() - start) * 1000)),
+                "plan_steps": count(tel.get("plan_steps")),
+                "plan_status": {
+                    k: count(v) for k, v in (tel.get("plan_status") or {}).items()
+                },
+                "tool_names": sorted(set(tel.get("tools") or [])),
+                "tool_status": {
+                    k: count(v) for k, v in (tel.get("tool_status") or {}).items()
+                },
+                "usage_update": {k: count(v) for k, v in usage.items()},
+            }
+            self._telemetry.record(event)
+        except Exception:
+            return
 
     async def _run_demo_turn(
         self,
