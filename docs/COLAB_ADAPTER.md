@@ -8,6 +8,7 @@ Amaryl ships a **thin, stateless, opt-in** Google Colab worker adapter (`[worker
 2. **Authenticated-only (fail-closed):** Every request requires a Bearer token loaded from `token_file` (`0600`) or an environment variable (`token_env`, default `AMARYL_COLAB_TOKEN`). Unauthenticated endpoints and bundled tunnel credentials are refused.
 3. **Opt-in only:** `amaryl init` defaults to `adapter = "local"` (zero cloud dependency). Enable `adapter = "colab"` only when you explicitly configure an authenticated Colab endpoint.
 4. **Shared conformance contract:** `ColabWorkerAdapter` is verified against the exact same `run_worker_adapter_conformance` kit as `local` and external `command` adapters.
+5. **Opaque session provenance:** When an adapter reports provenance for a natively captured session, it carries only an opaque **Agent-Session-Ref**: the `sha256` hex digest of the native conversation id or session id. The raw id is never emitted, and no conversation content (prompts, transcripts, tool output) is ever included. The ref is for correlation only; it cannot be reversed to recover the session.
 
 ## Supported Colab Tiers & Terms of Service Notice
 
