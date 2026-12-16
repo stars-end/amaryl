@@ -1278,6 +1278,234 @@ class OpenCodeEventTranslator:
         return [], False
 
 
+OPENCODE_EVENT_QUEUE_MAXSIZE = 128
+OPENCODE_EVENT_RECONNECT_INITIAL_SECONDS = 0.25
+OPENCODE_EVENT_RECONNECT_MAX_SECONDS = 5.0
+_OPENCODE_EVENT_RESYNC = object()
+
+
+class _OpenCodeEventChannel:
+    """Shared upstream event connection state for one OpenCode base URL."""
+
+    def __init__(
+        self,
+        key: str,
+        base_url: str,
+        password_file: Path | None,
+        server_key: str,
+    ) -> None:
+        self.key = key
+        self.base_url = base_url
+        self.password_file = password_file
+        self.server_key = server_key
+        self.subscribers: set[asyncio.Queue[Any]] = set()
+        self.task: asyncio.Task[None] | None = None
+        self.established = False
+
+
+class OpenCodeEventHub:
+    """Multiplex one long-lived upstream `/api/event` stream per OpenCode base URL.
+
+    Browser panes subscribe to bounded in-process queues. A single reader task owns the
+    upstream SSE response until EOF, error, shutdown, or last unsubscribe, so heartbeat
+    and delta-coalescing timers downstream can never cancel an httpx line iterator.
+    """
+
+    def __init__(
+        self,
+        stream_client: httpx.AsyncClient,
+        *,
+        queue_maxsize: int = OPENCODE_EVENT_QUEUE_MAXSIZE,
+        reconnect_initial_seconds: float = OPENCODE_EVENT_RECONNECT_INITIAL_SECONDS,
+        reconnect_max_seconds: float = OPENCODE_EVENT_RECONNECT_MAX_SECONDS,
+    ) -> None:
+        self._stream_client = stream_client
+        self._queue_maxsize = max(1, int(queue_maxsize))
+        self._reconnect_initial = max(0.0, float(reconnect_initial_seconds))
+        self._reconnect_max = max(self._reconnect_initial, float(reconnect_max_seconds))
+        self._channels: dict[str, _OpenCodeEventChannel] = {}
+        self._stopping_tasks: set[asyncio.Task[Any]] = set()
+        self._closing = False
+
+    @property
+    def channel_count(self) -> int:
+        return len(self._channels)
+
+    def subscribe(self, target: OpenCodeTarget) -> asyncio.Queue[Any]:
+        key = target.upstream_base.rstrip("/")
+        channel = self._channels.get(key)
+        if channel is None:
+            channel = _OpenCodeEventChannel(
+                key=key,
+                base_url=key,
+                password_file=target.password_file,
+                server_key=target.server_key,
+            )
+            self._channels[key] = channel
+        queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=self._queue_maxsize)
+        channel.subscribers.add(queue)
+        if channel.task is None or channel.task.done():
+            channel.task = asyncio.create_task(
+                self._run_channel(channel),
+                name=f"opencode-events-{target.server_key or 'upstream'}",
+            )
+        return queue
+
+    async def unsubscribe(self, target: OpenCodeTarget, queue: asyncio.Queue[Any]) -> None:
+        key = target.upstream_base.rstrip("/")
+        channel = self._channels.get(key)
+        if channel is None:
+            return
+        channel.subscribers.discard(queue)
+        if channel.subscribers:
+            return
+        if self._channels.get(key) is channel:
+            self._channels.pop(key, None)
+        task = channel.task
+        if task is None or task.done():
+            return
+        task.cancel()
+        self._stopping_tasks.add(task)
+
+        def _consume_done(done: asyncio.Task[Any]) -> None:
+            self._stopping_tasks.discard(done)
+            try:
+                done.exception()
+            except BaseException:
+                pass
+
+        task.add_done_callback(_consume_done)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            # The reader was already cancelled independently and still owns its
+            # stream-context cleanup; let the caller's cancellation propagate.
+            raise
+
+    async def aclose(self) -> None:
+        self._closing = True
+        channels = list(self._channels.values())
+        self._channels.clear()
+        tasks: list[asyncio.Task[Any]] = []
+        for channel in channels:
+            channel.subscribers.clear()
+            task = channel.task
+            if task is not None and not task.done():
+                task.cancel()
+            if task is not None:
+                tasks.append(task)
+        tasks.extend(t for t in list(self._stopping_tasks) if not t.done())
+        self._stopping_tasks.clear()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _broadcast(self, channel: _OpenCodeEventChannel, item: tuple[str, dict[str, Any]]) -> None:
+        for queue in list(channel.subscribers):
+            try:
+                queue.put_nowait(item)
+            except asyncio.QueueFull:
+                self._signal_resync_queue(queue)
+
+    def _signal_resync(self, channel: _OpenCodeEventChannel) -> None:
+        for queue in list(channel.subscribers):
+            self._signal_resync_queue(queue)
+
+    @staticmethod
+    def _signal_resync_queue(queue: asyncio.Queue[Any]) -> None:
+        # Drop stale queued deltas for a slow consumer and request a fresh snapshot.
+        while True:
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        try:
+            queue.put_nowait(_OPENCODE_EVENT_RESYNC)
+        except asyncio.QueueFull:
+            pass
+
+    async def _run_channel(self, channel: _OpenCodeEventChannel) -> None:
+        backoff = self._reconnect_initial
+        try:
+            while not self._closing and channel.subscribers:
+                received_any = False
+                headers = basic_auth_headers(
+                    channel.password_file,
+                    base_headers={"accept": "text/event-stream"},
+                )
+                try:
+                    async with self._stream_client.stream(
+                        "GET",
+                        f"{channel.base_url}/api/event",
+                        headers=headers,
+                    ) as upstream:
+                        if upstream.status_code < 400:
+                            channel.established = True
+                            cur_event = ""
+                            data_lines: list[str] = []
+                            async for raw_line in upstream.aiter_lines():
+                                received_any = True
+                                line = raw_line.rstrip("\r")
+                                if line == "":
+                                    if data_lines:
+                                        raw_json = "\n".join(data_lines)
+                                        ev_hint = cur_event
+                                        cur_event = ""
+                                        data_lines = []
+                                        try:
+                                            parsed = json.loads(raw_json)
+                                        except json.JSONDecodeError:
+                                            parsed = None
+                                        if isinstance(parsed, dict):
+                                            if ev_hint and not parsed.get("type"):
+                                                parsed["type"] = ev_hint
+                                            self._broadcast(channel, (ev_hint, parsed))
+                                    else:
+                                        cur_event = ""
+                                    continue
+                                if line.startswith(":"):
+                                    continue
+                                if line.startswith("event:"):
+                                    cur_event = line[6:].strip()
+                                elif line.startswith("data:"):
+                                    data_lines.append(line[5:].lstrip())
+                except asyncio.CancelledError:
+                    raise
+                except (httpx.HTTPError, OSError):
+                    # Upstream drop/connect/read errors reconnect with backoff below.
+                    pass
+
+                if self._closing or not channel.subscribers:
+                    break
+                if channel.established:
+                    # A working stream broke; tell panes once to resync missed events.
+                    self._signal_resync(channel)
+                    channel.established = False
+                if received_any:
+                    backoff = self._reconnect_initial
+                    delay = self._reconnect_initial
+                else:
+                    delay = backoff
+                    backoff = min(max(backoff * 2, self._reconnect_initial), self._reconnect_max)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        finally:
+            if self._channels.get(channel.key) is channel:
+                self._channels.pop(channel.key, None)
+
+
+_DEFAULT_EVENT_HUBS: dict[tuple[int, int], OpenCodeEventHub] = {}
+
+
+def _default_event_hub_for(stream_client: httpx.AsyncClient) -> OpenCodeEventHub:
+    loop = asyncio.get_running_loop()
+    key = (id(stream_client), id(loop))
+    hub = _DEFAULT_EVENT_HUBS.get(key)
+    if hub is None or hub._closing or hub._stream_client is not stream_client:
+        hub = OpenCodeEventHub(stream_client)
+        _DEFAULT_EVENT_HUBS[key] = hub
+    return hub
+
+
 async def stream_opencode_events(
     client: httpx.AsyncClient,
     target: OpenCodeTarget,
@@ -1285,10 +1513,17 @@ async def stream_opencode_events(
     *,
     is_disconnected: Any,
     shutdown_event: asyncio.Event | None = None,
+    event_hub: OpenCodeEventHub | None = None,
+    stream_client: httpx.AsyncClient | None = None,
     coalesce_seconds: float = DELTA_COALESCE_SECONDS,
     heartbeat_seconds: float = SSE_HEARTBEAT_SECONDS,
 ) -> AsyncIterator[str]:
-    """Yield SSE frames starting with `snapshot` followed by filtered coalesced live deltas."""
+    """Yield SSE frames starting with `snapshot` followed by filtered coalesced live deltas.
+
+    `client` is the short-lived REST client (snapshot fetches). Event streams are read
+    through `event_hub` (normally backed by a separate stream-only client) so REST calls
+    can never be starved by long-lived pane streams.
+    """
     sid = validate_session_id(session_id)
     if shutdown_event is not None and shutdown_event.is_set():
         return
@@ -1301,9 +1536,11 @@ async def stream_opencode_events(
         return
     yield _sse_frame("snapshot", snap)
 
+    hub = event_hub
+    if hub is None:
+        hub = _default_event_hub_for(stream_client if stream_client is not None else client)
+    subscription = hub.subscribe(target)
     translator = OpenCodeEventTranslator(sid, snap)
-    headers = basic_auth_headers(target.password_file, base_headers={"accept": "text/event-stream"})
-    base = target.upstream_base.rstrip("/")
     buf: list[tuple[str, dict[str, Any]]] = []
     last_emit = time.monotonic()
 
@@ -1317,81 +1554,65 @@ async def stream_opencode_events(
         return frames
 
     try:
-        async with client.stream("GET", f"{base}/api/event", headers=headers) as upstream:
-            if upstream.status_code >= 400:
-                yield _sse_frame("error", {"detail": f"Upstream OpenCode event stream returned HTTP {upstream.status_code}."})
-                return
-
-            lines_iter = upstream.aiter_lines()
-            cur_event = ""
-            data_lines: list[str] = []
-
-            while not (shutdown_event is not None and shutdown_event.is_set()):
-                if await is_disconnected():
-                    break
-                timeout = coalesce_seconds if buf else heartbeat_seconds
-                try:
-                    shut, raw_line = await await_or_shutdown(
-                        lines_iter.__anext__(),
-                        shutdown_event,
-                        timeout=timeout,
-                    )
-                except asyncio.TimeoutError:
-                    if buf:
-                        for f in _flush():
-                            yield f
-                    else:
-                        if shutdown_event is not None and shutdown_event.is_set():
-                            break
-                        last_emit = time.monotonic()
-                        yield _sse_frame("heartbeat", {"at": stamp_now()})
-                    continue
-                except StopAsyncIteration:
+        while not (shutdown_event is not None and shutdown_event.is_set()):
+            if await is_disconnected():
+                break
+            timeout = coalesce_seconds if buf else heartbeat_seconds
+            try:
+                shut, item = await await_or_shutdown(
+                    subscription.get(),
+                    shutdown_event,
+                    timeout=timeout,
+                )
+            except asyncio.TimeoutError:
+                if buf:
                     for f in _flush():
                         yield f
+                else:
+                    if shutdown_event is not None and shutdown_event.is_set():
+                        break
+                    last_emit = time.monotonic()
+                    yield _sse_frame("heartbeat", {"at": stamp_now()})
+                continue
+
+            if shut or (shutdown_event is not None and shutdown_event.is_set()):
+                break
+
+            if item is _OPENCODE_EVENT_RESYNC:
+                buf = []
+                fresh: dict[str, Any] | None = None
+                try:
+                    was_shut, candidate = await await_or_shutdown(
+                        fetch_opencode_messages(client, target, sid),
+                        shutdown_event,
+                    )
+                    if not was_shut and isinstance(candidate, dict):
+                        fresh = candidate
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    fresh = None
+                if shutdown_event is not None and shutdown_event.is_set():
                     break
+                if fresh is not None:
+                    translator = OpenCodeEventTranslator(sid, fresh)
+                    last_emit = time.monotonic()
+                    yield _sse_frame("snapshot", fresh)
+                else:
+                    yield _sse_frame("error", {"detail": "OpenCode live stream resynced."})
+                continue
 
-                if shut or (shutdown_event is not None and shutdown_event.is_set()):
-                    break
-
-                line = raw_line.rstrip("\r")
-                if line == "":
-                    if data_lines:
-                        raw_json = "\n".join(data_lines)
-                        ev_hint = cur_event
-                        cur_event = ""
-                        data_lines = []
-                        try:
-                            parsed = json.loads(raw_json)
-                        except json.JSONDecodeError:
-                            parsed = None
-                        if isinstance(parsed, dict):
-                            if ev_hint and not parsed.get("type"):
-                                parsed["type"] = ev_hint
-                            translated, immediate = translator.translate(parsed)
-                            for ev_name, payload in translated:
-                                _coalesce_append(buf, ev_name, payload)
-                            if buf and (immediate or (time.monotonic() - last_emit) >= coalesce_seconds):
-                                for f in _flush():
-                                    yield f
-                    else:
-                        cur_event = ""
-                    continue
-
-                if line.startswith(":"):
-                    continue
-                if line.startswith("event:"):
-                    cur_event = line[6:].strip()
-                elif line.startswith("data:"):
-                    data_lines.append(line[5:].lstrip())
-    except asyncio.CancelledError:
-        return
-    except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.NetworkError):
-        for f in _flush():
-            yield f
-        if not (shutdown_event is not None and shutdown_event.is_set()):
-            yield _sse_frame("error", {"detail": "OpenCode live stream disconnected."})
-        return
+            ev_hint, parsed = item
+            if not isinstance(parsed, dict):
+                continue
+            translated, immediate = translator.translate(parsed)
+            for ev_name, payload in translated:
+                _coalesce_append(buf, ev_name, payload)
+            if buf and (immediate or (time.monotonic() - last_emit) >= coalesce_seconds):
+                for f in _flush():
+                    yield f
+    finally:
+        await hub.unsubscribe(target, subscription)
 
 
 class DemoOpenCodeStore:

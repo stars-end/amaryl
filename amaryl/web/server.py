@@ -46,6 +46,7 @@ from ..opencode_native import (
     DEFAULT_MESSAGE_LIMIT as OC_DEFAULT_MESSAGE_LIMIT,
     DemoOpenCodeStore,
     OpenCodeBadRequestError,
+    OpenCodeEventHub,
     OpenCodeNotFoundError,
     OpenCodeSecurityError,
     OpenCodeTarget,
@@ -566,6 +567,14 @@ def create_app(
         timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
         follow_redirects=False,
     )
+    # Long-lived /api/event SSE streams get their own client/pool so they can never
+    # consume REST connection slots needed by message fetch, prompt send, and abort.
+    oc_stream_client = httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=32, max_keepalive_connections=8),
+        timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
+        follow_redirects=False,
+    )
+    oc_event_hub = OpenCodeEventHub(oc_stream_client)
     target_lock = asyncio.Lock()
     target_snapshot: dict[str, Any] = {}
     target_at = float("-inf")
@@ -652,6 +661,9 @@ def create_app(
                         await asyncio.gather(*pending_push, return_exceptions=True)
                     poller._push_tasks.clear()
             await push_bridge.aclose()
+            await oc_event_hub.aclose()
+            if oc_stream_client is not None:
+                await oc_stream_client.aclose()
             if oc_client is not None:
                 await oc_client.aclose()
 
@@ -669,6 +681,7 @@ def create_app(
     app.state.agy_manager = agy_manager
     app.state.cf_harness = cf_harness
     app.state.demo_oc_store = demo_oc_store
+    app.state.opencode_event_hub = oc_event_hub
     app.state.webauthn_guard = webauthn_guard
     app.state.tailscale_auth = tailscale_auth
     app.state.scopes_tracker = scopes_tracker
@@ -2133,6 +2146,7 @@ def create_app(
                 sid,
                 is_disconnected=request.is_disconnected,
                 shutdown_event=shutdown_event,
+                event_hub=oc_event_hub,
             )
         return StreamingResponse(
             gen,
