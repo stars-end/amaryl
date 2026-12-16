@@ -27,7 +27,8 @@ export function showLeadView(panes: Panes, pair: { web: ReviewTarget; agy: Revie
     return
   }
   if (view === 'agy') {
-    panes.open('left', pair.agy.target_name)
+    // One active slot: the click rules decide where agy lands (on the phone, the visible slot).
+    panes.open(pair.agy.target_name)
     if (panes.paneCount === 2) panes.closeRight()
     return
   }

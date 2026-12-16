@@ -234,3 +234,28 @@ describe('session-keyed store: a slot move keeps draft and scroll', () => {
     assert.deepEqual(store.get('unknown'), { draft: '', scroll: { scrollTop: 0, stickToBottom: true } })
   })
 })
+
+describe('heal reads the layout at reduce time (never a stale snapshot)', () => {
+  it('a heal dispatched after the ultrawide seed in the same effect pass keeps the filled slots', () => {
+    // Boot pass 1: the default lead is seeded into slot 0 of an otherwise empty layout.
+    const before = two('lead-a:oc')
+    const snapshot = before.layout
+    // Boot pass 2 (same tick): the ultrawide seed grows to 4x1 and fills slots 1..3 ...
+    const seeded = slots(before, { type: 'layout', choice: '4x1', fill: [S('lead-a:agy'), S('lead-b:agy'), S('lead-c:agy')] })
+    assert.deepEqual(seeded.layout.slots.map((s) => s.targetName), ['lead-a:oc', 'lead-a:agy', 'lead-b:agy', 'lead-c:agy'])
+    // ... and the heal rule, written against the stale pre-seed snapshot (what a ref would
+    // have handed it), must not wipe them: the rule is applied to the reducer's own layout.
+    const staleRule = (layout: SlotsLayout) => layout.slots.map((p) => ({ ...p, url: `healed:${p.targetName}` }))
+    assert.equal(snapshot.slots[3].targetName, '', 'sanity: the stale snapshot still has slot 4 empty')
+    assert.equal(snapshot.visible, 2)
+    const healed = slots(seeded, { type: 'heal', rule: staleRule })
+    assert.deepEqual(healed.layout.slots.map((s) => s.targetName), ['lead-a:oc', 'lead-a:agy', 'lead-b:agy', 'lead-c:agy'])
+    assert.equal(healed.layout.visible, 4)
+    assert.equal(healed.layout.slots[3].url, 'healed:lead-c:agy', 'the rule saw the seeded slot, not the snapshot')
+  })
+
+  it('a rule that changes nothing keeps the state identity (no wake)', () => {
+    const s = two('a', 'b')
+    assert.equal(slots(s, { type: 'heal', rule: (layout) => layout.slots }), s)
+  })
+})

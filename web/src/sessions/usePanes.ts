@@ -526,46 +526,50 @@ export function usePanes(
   // Seed Left once sessions load, heal moved URLs, and drop any session that vanished.
   useEffect(() => {
     if (model.web.length === 0 && !model.defaultTarget) return
-    const cur = stateRef.current.layout
-    const next = cur.slots.map((p) => ({ ...p }))
-    let changed = false
-    for (let i = 0; i < next.length; i += 1) {
-      const p = cur.slots[i]
-      if (!p.targetName) {
-        if (i === 0 && !seededRef.current) {
-          const pick = model.defaultTarget || model.defaultWeb || model.web[0]
-          if (pick) {
-            next[0] = makeSlot(pick.target_name, targetPaneUrl(pick))
-            // The paired agy buddy joins slot 1 only when a split is already on screen.
-            if (!isAgy(pick) && !model.isAgyOnly(pick.target_name) && cur.visible >= 2) {
-              const peer = model.agyPeer(pick.target_name)
-              if (peer && !next[1]?.targetName) next[1] = makeSlot(peer.target_name, targetPaneUrl(peer))
+    // The rule runs inside the reducer against the layout at reduce time (never a stale ref):
+    // the ultrawide seed above may have just filled slots 2..3 in this same effect pass.
+    const rule = (cur: SlotsLayout): PaneSlot[] => {
+      const next = cur.slots.map((p) => ({ ...p }))
+      let changed = false
+      for (let i = 0; i < next.length; i += 1) {
+        const p = cur.slots[i]
+        if (!p.targetName) {
+          if (i === 0 && !seededRef.current) {
+            const pick = model.defaultTarget || model.defaultWeb || model.web[0]
+            if (pick) {
+              next[0] = makeSlot(pick.target_name, targetPaneUrl(pick))
+              // The paired agy buddy joins slot 1 only when a split is already on screen.
+              if (!isAgy(pick) && !model.isAgyOnly(pick.target_name) && cur.visible >= 2) {
+                const peer = model.agyPeer(pick.target_name)
+                if (peer && !next[1]?.targetName) next[1] = makeSlot(peer.target_name, targetPaneUrl(peer))
+              }
+              changed = true
             }
+          }
+          continue
+        }
+        if (p.targetName.startsWith('worker:')) {
+          const wUrl = model.findWorker(p.targetName)?.worker.session_url || null
+          if (wUrl && p.url !== wUrl) {
+            next[i] = { ...p, url: wUrl }
             changed = true
           }
+          continue
         }
-        continue
-      }
-      if (p.targetName.startsWith('worker:')) {
-        const wUrl = model.findWorker(p.targetName)?.worker.session_url || null
-        if (wUrl && p.url !== wUrl) {
-          next[i] = { ...p, url: wUrl }
+        const exact = model.byName.get(p.targetName)
+        const url = targetPaneUrl(exact)
+        if (exact && url && p.url !== url) {
+          next[i] = { ...p, url }
+          changed = true
+        } else if (!exact && targetsAvailable && !p.url) {
+          next[i] = emptySlot(i)
           changed = true
         }
-        continue
       }
-      const exact = model.byName.get(p.targetName)
-      const url = targetPaneUrl(exact)
-      if (exact && url && p.url !== url) {
-        next[i] = { ...p, url }
-        changed = true
-      } else if (!exact && targetsAvailable && !p.url) {
-        next[i] = emptySlot(i)
-        changed = true
-      }
+      seededRef.current = true
+    return changed ? next : cur.slots
     }
-    seededRef.current = true
-    if (changed) dispatch({ type: 'heal', slots: next })
+    dispatch({ type: 'heal', rule })
   }, [model, targetsAvailable, dispatch])
 
   const reload = useCallback((side: PaneSide) => dispatch({ type: 'reload', slot: indexOf(side) }), [dispatch])

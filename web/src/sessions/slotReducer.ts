@@ -96,7 +96,10 @@ export type SlotAction =
   /** Attention ranking rotated an unheld watch slot. Not a user replace: no back entry. */
   | { type: 'auto-swap'; slot: number; session: OpenedSession }
   /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). */
-  | { type: 'heal'; slots: readonly PaneSlot[] }
+  /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). The rule
+   * reads the layout *at reduce time*, so a seed dispatched earlier in the same effect pass
+   * is never healed back to a stale snapshot. */
+  | { type: 'heal'; rule: (layout: SlotsLayout) => readonly PaneSlot[] }
   /** Timers elapsed. */
   | { type: 'tick-flash'; now: number }
   | { type: 'dismiss-undo' }
@@ -302,8 +305,9 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
     }
     case 'heal': {
       let changed = false
+      const next = action.rule(state.layout)
       const slotsArr = state.layout.slots.map((s, i) => {
-        const n = action.slots[i]
+        const n = next[i]
         if (n && n !== s) {
           changed = true
           return n

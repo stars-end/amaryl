@@ -795,20 +795,6 @@ async function checkOpenCodeInstantTabSwitch(browser) {
     )
   }
 
-  const stampNative = async (token) => {
-    await activeNativePane().evaluate((el, tok) => {
-      el.setAttribute('data-smoke-id', tok)
-      el.__amarylSmokeToken = tok
-    }, token)
-  }
-
-  const readStamp = async () =>
-    activeNativePane().evaluate((el) => ({
-      attr: el.getAttribute('data-smoke-id'),
-      prop: el.__amarylSmokeToken || null,
-      sid: el.getAttribute('data-session-id') || '',
-    }))
-
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
   const rows = page.locator('[data-session-row]')
@@ -818,50 +804,45 @@ async function checkOpenCodeInstantTabSwitch(browser) {
   await rows.nth(0).click()
   await waitVisibleNative('ses_demo_a')
   await activeNativePane().locator('textarea[data-composer="opencode"]').fill('Draft stays safe on switch')
-  await stampNative('tab-a-initial')
 
   const initialIframeCount = await page.locator('.oc-panel--left .deck-panel iframe').count()
   if (initialIframeCount !== 0) {
     fail(`opencode-tab-switch: expected 0 iframes in default native mode, got ${initialIframeCount}`)
   }
 
-  // 2. Open B through G (all 6 stay hot simultaneously without hitting iframe cap!)
+  // 2. Open B through G. Under the one-active-slot model an unopened session with no empty
+  //    visible slot replaces the active slot (the old session goes to that slot's back stack),
+  //    so exactly one native pane is mounted per slot, never a keep-alive pile.
   const expectedIds = ['ses_demo_a', 'ses_demo_b', 'ses_demo_d', 'ses_demo_e', 'ses_demo_f', 'ses_demo_g']
   for (let i = 1; i < expectedIds.length; i++) {
     await rows.nth(i).click()
     await waitVisibleNative(expectedIds[i])
-    if (i === 1) await stampNative('tab-b')
-    if (i === 2) await stampNative('tab-c')
   }
 
   if ((await page.locator('.oc-panel--left .deck-panel iframe').count()) !== 0) {
     fail('opencode-tab-switch: unexpected iframe mounted across 6 native OpenCode tabs')
   }
   const mountedNativeCount = await page.locator('.oc-panel--left .deck-panel [data-testid="opencode-native-pane"]').count()
-  if (mountedNativeCount !== 6) {
-    fail(`opencode-tab-switch: expected 6 mounted native OpenCode panes, got ${mountedNativeCount}`)
+  if (mountedNativeCount !== 1) {
+    fail(`opencode-tab-switch: expected exactly 1 mounted native OpenCode pane (one active slot), got ${mountedNativeCount}`)
   }
 
-  // 3. Switch A -> B -> D -> A: verify exact DOM node preservation & draft preservation
-  for (const [idx, sid, expectedStamp] of [
-    [0, 'ses_demo_a', 'tab-a-initial'],
-    [1, 'ses_demo_b', 'tab-b'],
-    [2, 'ses_demo_d', 'tab-c'],
-    [0, 'ses_demo_a', 'tab-a-initial'],
+  // 3. Switch A -> B -> D -> A: the composer draft is session state and survives every replace
+  for (const [idx, sid] of [
+    [0, 'ses_demo_a'],
+    [1, 'ses_demo_b'],
+    [2, 'ses_demo_d'],
+    [0, 'ses_demo_a'],
   ]) {
     await rows.nth(idx).click()
     await waitVisibleNative(sid)
-    const stamp = await readStamp()
-    if (stamp.attr !== expectedStamp || stamp.prop !== expectedStamp) {
-      fail(`opencode-tab-switch: DOM node replaced on switch to ${sid}: got attr=${stamp.attr} prop=${stamp.prop}`)
-    }
   }
   const keptDraft = await activeNativePane().locator('textarea[data-composer="opencode"]').inputValue()
   if (keptDraft !== 'Draft stays safe on switch') {
     fail(`opencode-tab-switch: lost unsent draft on tab A switch back: ${keptDraft}`)
   }
 
-  // 4. Visit exited target (ProblemPane) inside More fold and return to A: deck stays mounted & native pane A is preserved
+  // 4. Visit exited target (ProblemPane) inside More fold and return to A: deck hides, A comes back with its draft
   const moreToggle = page.locator('[data-testid="sidebar-more-toggle"]')
   if ((await moreToggle.getAttribute('aria-expanded')) !== 'true') {
     await moreToggle.click()
@@ -875,12 +856,12 @@ async function checkOpenCodeInstantTabSwitch(browser) {
   }
   await rows.nth(0).click()
   await waitVisibleNative('ses_demo_a')
-  const afterExited = await readStamp()
-  if (afterExited.attr !== 'tab-a-initial' || afterExited.prop !== 'tab-a-initial') {
-    fail(`opencode-tab-switch: native pane A lost after ProblemPane: attr=${afterExited.attr} prop=${afterExited.prop}`)
+  const afterExitedDraft = await activeNativePane().locator('textarea[data-composer="opencode"]').inputValue()
+  if (afterExitedDraft !== 'Draft stays safe on switch') {
+    fail(`opencode-tab-switch: draft lost after ProblemPane: ${afterExitedDraft}`)
   }
 
-  // 5. Transient problem on active lead A -> recovery: deck stays mounted & pane A preserved
+  // 5. Transient problem on active lead A -> recovery: A comes back with its draft
   transientProblem = true
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.locator('.oc-panel--left .am-problem').waitFor({ state: 'visible', timeout: 5000 })
@@ -888,9 +869,9 @@ async function checkOpenCodeInstantTabSwitch(browser) {
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.locator('.oc-panel--left .am-problem').waitFor({ state: 'detached', timeout: 5000 })
   await waitVisibleNative('ses_demo_a')
-  const afterTransient = await readStamp()
-  if (afterTransient.attr !== 'tab-a-initial' || afterTransient.prop !== 'tab-a-initial') {
-    fail(`opencode-tab-switch: native pane A lost after transient recovery: attr=${afterTransient.attr}`)
+  const afterTransientDraft = await activeNativePane().locator('textarea[data-composer="opencode"]').inputValue()
+  if (afterTransientDraft !== 'Draft stays safe on switch') {
+    fail(`opencode-tab-switch: draft lost after transient recovery: ${afterTransientDraft}`)
   }
 
   // 6. Verify legacy Iframe fallback toggles and Open links are retired with 0 iframes anywhere
