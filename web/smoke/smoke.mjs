@@ -2861,29 +2861,124 @@ async function checkUltrawideFeedDock(browser) {
   }
 }
 
+// Tall sidebars (bd-l0134.5): running workers auto-expand, one-line host+worker summary above Quota,
+// and a user collapse that survives both a data refresh and a reload. Short viewports stay compact.
+async function checkTallSidebar(browser) {
+  const SUMMARY = '[data-testid="sidebar-summary"]'
+  const USAGE = '.am-sidebar section.border-t'
+  const assertUnchanged = async (page, label) => {
+    await page.locator('[data-lead-chair]').first().waitFor({ state: 'visible', timeout: 10000 })
+    if ((await page.locator('[data-tall-sidebar="true"]').count()) !== 0) fail(`tall-${label}: sidebar marked tall below 950px`)
+    if ((await page.locator(SUMMARY).count()) !== 0) fail(`tall-${label}: host/worker summary rendered below 950px`)
+    if ((await page.locator('.sb-child').count()) !== 0) fail(`tall-${label}: workers auto-expanded below 950px`)
+  }
+  // Short viewports are unchanged.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await ctx.newPage()
+    await ctx.route(`${STUB}/**`, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>stub</body>' }))
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await assertUnchanged(page, '1440x900')
+    await ctx.close()
+  }
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    const page = await ctx.newPage()
+    await ctx.route(`${STUB}/**`, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>stub</body>' }))
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    if ((await page.locator(SUMMARY).count()) !== 0) fail('tall-390x844: summary rendered in phone layout')
+    await ctx.close()
+  }
+
+  for (const [width, height] of [[2560, 1440], [3440, 1440]]) {
+    const ctx = await browser.newContext({ viewport: { width, height } })
+    const page = await ctx.newPage()
+    const tag = `tall-${width}`
+    page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
+    page.on('console', (m) => { if (m.type() === 'error') fail(`${tag}: console error ${m.text()}`) })
+    await ctx.route(`${STUB}/**`, (route) => {
+      if (route.request().resourceType() === 'document') route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>stub</body>' })
+      else route.continue()
+    })
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
+
+    // Running worker auto-expands under its lead.
+    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: running worker not auto-expanded`))
+    const chip = page.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]')
+    if ((await chip.getAttribute('aria-expanded')) !== 'true') fail(`${tag}: worker chip should be aria-expanded=true on tall viewport`)
+    // Settled / More stay collapsed unless active.
+    const more = page.locator('[data-testid="sidebar-more-toggle"]')
+    if ((await more.count()) && (await more.getAttribute('aria-expanded')) !== 'false') fail(`${tag}: More should stay collapsed on tall viewport`)
+
+    // One-line host + worker summary sits directly above the Quota card.
+    const summary = page.locator(SUMMARY)
+    if ((await summary.count()) !== 1) fail(`${tag}: expected 1 host/worker summary, got ${await summary.count()}`)
+    else {
+      const text = (await summary.innerText()).trim()
+      if (!/RAM/.test(text) || !/workers? running|no workers/.test(text)) fail(`${tag}: summary text unexpected: ${text}`)
+      if (text.includes('\n')) fail(`${tag}: summary must be one line`)
+      const sBox = await summary.boundingBox()
+      const uBox = await page.locator('.am-sidebar section.border-t').first().boundingBox()
+      if (!sBox || !uBox || sBox.y + sBox.height > uBox.y + 1) fail(`${tag}: summary not above Quota card`)
+      if ((await page.locator('[data-testid="sidebar-slot-map"]').count()) !== 0) fail(`${tag}: slot map shown with fewer than 3 tiles`)
+    }
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `tall-sessions-${width}.png`) })
+
+    // User collapse survives a data refresh ...
+    await chip.click()
+    await page.locator('[data-testid="workers-list-session-a"]').waitFor({ state: 'detached', timeout: 5000 })
+    if ((await page.evaluate(() => localStorage.getItem('amaryl.sidebar.workers.expanded.v1'))) === null) fail(`${tag}: collapse not persisted`)
+    await page.locator('[data-testid="top-refresh-btn"]:visible').first().click()
+    await page.waitForTimeout(2500)
+    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 0) fail(`${tag}: collapsed workers re-expanded after data refresh`)
+    // ... and a reload.
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForTimeout(800)
+    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 0) fail(`${tag}: collapsed workers re-expanded after reload`)
+    if ((await chip.getAttribute('aria-expanded')) !== 'false') fail(`${tag}: chip should stay collapsed after reload (user pref wins)`)
+    if ((await page.locator(SUMMARY).count()) !== 1) fail(`${tag}: summary missing after reload`)
+    // Re-expanding also persists.
+    await chip.click()
+    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
+    await ctx.close()
+  }
+}
+
 let code = 0
 try {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true })
   await waitForServer()
   const browser = await chromium.launch()
-  await run(browser, 1440, 900)
-  await run(browser, 390, 844)
-  await checkDemoBannerFlow(browser)
-  await checkAgyScrollSwitch(browser)
-  await checkOpenCodeInstantTabSwitch(browser)
-  await checkOpenCodeNativePane(browser)
-  await checkCompactSidebarRail(browser)
-  await checkLiveScopesFlow(browser)
-  await checkSoftAlertsFlow(browser)
-  await checkAgyAccountSwitcher(browser)
-  await checkAgyAccountCarryover(browser)
-  await checkTopRightRefreshFlow(browser)
-  await checkWebPushUx(browser)
-  await checkTranscriptReadability(browser)
-  await checkUnicodeChallengeAndPinnedErrorBanner(browser)
-  await checkModelEvalsFlow(browser)
-  await checkRichChatBlocksFlow(browser)
-  await checkUltrawideFeedDock(browser)
+  // SMOKE_ONLY=<checkName> runs a single named check (e.g. SMOKE_ONLY=checkTallSidebar).
+  const only = process.env.SMOKE_ONLY || ''
+  const step = async (name, fn) => {
+    if (only && only !== name) return
+    await fn()
+  }
+  await step('run', () => run(browser, 1440, 900))
+  await step('run', () => run(browser, 390, 844))
+  await step('checkDemoBannerFlow', () => checkDemoBannerFlow(browser))
+  await step('checkAgyScrollSwitch', () => checkAgyScrollSwitch(browser))
+  await step('checkOpenCodeInstantTabSwitch', () => checkOpenCodeInstantTabSwitch(browser))
+  await step('checkOpenCodeNativePane', () => checkOpenCodeNativePane(browser))
+  await step('checkCompactSidebarRail', () => checkCompactSidebarRail(browser))
+  await step('checkLiveScopesFlow', () => checkLiveScopesFlow(browser))
+  await step('checkSoftAlertsFlow', () => checkSoftAlertsFlow(browser))
+  await step('checkAgyAccountSwitcher', () => checkAgyAccountSwitcher(browser))
+  await step('checkAgyAccountCarryover', () => checkAgyAccountCarryover(browser))
+  await step('checkTopRightRefreshFlow', () => checkTopRightRefreshFlow(browser))
+  await step('checkWebPushUx', () => checkWebPushUx(browser))
+  await step('checkTranscriptReadability', () => checkTranscriptReadability(browser))
+  await step('checkUnicodeChallengeAndPinnedErrorBanner', () => checkUnicodeChallengeAndPinnedErrorBanner(browser))
+  await step('checkModelEvalsFlow', () => checkModelEvalsFlow(browser))
+  await step('checkRichChatBlocksFlow', () => checkRichChatBlocksFlow(browser))
+  await step('checkUltrawideFeedDock', () => checkUltrawideFeedDock(browser))
+  await step('checkTallSidebar', () => checkTallSidebar(browser))
   await browser.close()
   console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')
   code = failures.length ? 1 : 0

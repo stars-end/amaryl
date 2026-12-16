@@ -44,7 +44,21 @@ import { Emblem } from './Emblem'
 import { HostStatusPopover } from './HostStatusPopover'
 import { UsageCard } from './UsageCard'
 import { formatPT } from '../utils/time'
-import type { SidebarLeadChair, SidebarRailModel } from './sidebarRailModel'
+import {
+  SLOT_MAP_MIN_TILES,
+  SLOT_MAP_QUERY,
+  TALL_QUERY,
+  buildSlotTiles,
+  collectSlotSources,
+  loadWorkerExpandPrefs,
+  saveWorkerExpandPrefs,
+  summarizeHostWorkers,
+  workersExpandedFor,
+  type SidebarLeadChair,
+  type SidebarRailModel,
+  type WorkerExpandPrefs,
+} from './sidebarRailModel'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import type { TargetTurnRef } from '../hooks/sessionNotificationModel'
 
 const MORE_OPEN_KEY = 'amaryl.sidebar.more.open.v1'
@@ -145,8 +159,12 @@ export function Sidebar(props: SidebarProps) {
   const [workingOpen, setWorkingOpen] = useState(false)
   const [settledOpen, setSettledOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState<boolean>(loadMoreOpen)
-  const [expandedWorkers, setExpandedWorkers] = useState<Record<string, boolean>>({})
+  const [workerPrefs, setWorkerPrefs] = useState<WorkerExpandPrefs>(() => loadWorkerExpandPrefs())
   const [idleWorkersExpanded, setIdleWorkersExpanded] = useState<Record<string, boolean>>({})
+  // Height tiers update on mount and viewport resize only (matchMedia change),
+  // never on live session/worker data updates.
+  const tallSidebar = useMediaQuery(TALL_QUERY)
+  const slotMapTier = useMediaQuery(SLOT_MAP_QUERY)
 
   useEffect(() => {
     try {
@@ -162,8 +180,13 @@ export function Sidebar(props: SidebarProps) {
     route.name === name || (name === 'home' && route.name === 'needs')
   const count = (name: RouteName) => (name === 'home' ? props.needsCount : name === 'issues' ? props.triageCount : 0)
 
-  const toggleWorkers = (leadKey: string) => {
-    setExpandedWorkers((prev) => ({ ...prev, [leadKey]: !prev[leadKey] }))
+  const toggleWorkers = (leadKey: string, currentlyExpanded: boolean) => {
+    const next = !currentlyExpanded
+    setWorkerPrefs((prev) => {
+      const updated = { ...prev, [leadKey]: next }
+      saveWorkerExpandPrefs(updated)
+      return updated
+    })
   }
 
   const toggleIdleWorkers = (leadKey: string) => {
@@ -435,7 +458,7 @@ export function Sidebar(props: SidebarProps) {
     const muted = Boolean(props.mutedLeads?.has(chair.key) || (web && props.mutedLeads?.has(web.target_name)))
     const pt = formatPT(primary.updated_at || agy?.updated_at)
     const leadAttn = chair.needsAttention
-    const workersExpanded = Boolean(expandedWorkers[chair.key])
+    const workersExpanded = workersExpandedFor(chair.key, tallSidebar, chair.activeWorkers.length, workerPrefs)
     const showIdleWorkers = Boolean(idleWorkersExpanded[chair.key])
     const agyPt = formatPT(agy?.updated_at)
     const agyWorking = Boolean(agy && isLive(agy.state))
@@ -489,7 +512,7 @@ export function Sidebar(props: SidebarProps) {
           title={`${chair.activeWorkers.length} running · ${chair.idleWorkers.length} idle`}
           onClick={(e) => {
             e.stopPropagation()
-            toggleWorkers(chair.key)
+            toggleWorkers(chair.key, workersExpanded)
           }}
         >
           <ChevronRight
@@ -731,6 +754,59 @@ export function Sidebar(props: SidebarProps) {
     )
   }
 
+  const slotSources = collectSlotSources(panes).map((source) => {
+    const name = source.targetName || ''
+    const target = model.byName.get(name)
+    return target ? { ...source, state: target.state, active: isLive(target.state) } : source
+  })
+  const slotTiles = buildSlotTiles(
+    slotSources,
+    (name) => model.visual(name),
+    (name) => model.byName.get(name)?.session_title || targetLabel(name),
+  )
+  const showSlotMap = slotMapTier && slotTiles.length >= SLOT_MAP_MIN_TILES
+  const hostSummary = tallSidebar ? summarizeHostWorkers(props.usage, rail) : null
+
+  const summaryNode = tallSidebar && hostSummary ? (
+    <div
+      className="flex shrink-0 items-center gap-1.5 border-t border-sidebar-border px-2.5 py-1.5 text-[10.5px] text-muted-foreground"
+      data-testid="sidebar-summary"
+      data-running-workers={hostSummary.runningWorkers}
+      data-total-workers={hostSummary.totalWorkers}
+      title={hostSummary.detail}
+    >
+      <span
+        className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(hostSummary.runningWorkers > 0 ? 'live' : 'idle'))}
+        aria-hidden
+      />
+      <span className="min-w-0 truncate" data-testid="host-worker-summary">
+        {hostSummary.text}
+      </span>
+    </div>
+  ) : null
+
+  const slotMapNode = showSlotMap ? (
+    <div
+      className="flex shrink-0 flex-wrap items-center gap-1 border-t border-sidebar-border px-2.5 py-1.5"
+      data-testid="sidebar-slot-map"
+      aria-label="Session slot map"
+    >
+      <span className="mr-0.5 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">Slots</span>
+      {slotTiles.map((tile) => (
+        <span
+          key={tile.key}
+          className="inline-flex min-w-0 cursor-default items-center gap-1 rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
+          data-slot={tile.side}
+          data-running={tile.running || undefined}
+          title={`${tile.side}: ${tile.label}${tile.running ? ' · running' : ''}`}
+        >
+          <span className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(tile.running ? 'live' : 'idle'))} aria-hidden />
+          <span className="max-w-16 truncate">{tile.glyph}</span>
+        </span>
+      ))}
+    </div>
+  ) : null
+
   return (
     <TooltipProvider>
       <aside
@@ -739,6 +815,8 @@ export function Sidebar(props: SidebarProps) {
           variant === 'side' ? 'w-[236px] border-r border-sidebar-border' : 'w-full',
         )}
         data-variant={variant}
+        data-tall-sidebar={tallSidebar ? 'true' : undefined}
+        data-slot-map={showSlotMap ? 'true' : undefined}
         data-focus-area="sidebar"
         aria-label="Navigation"
       >
@@ -1085,6 +1163,30 @@ export function Sidebar(props: SidebarProps) {
           )}
 
           {variant === 'sheet' && (
+            <>
+              {slotMapNode}
+              {summaryNode}
+              <UsageCard
+                usage={props.usage}
+                refreshing={props.usageRefreshing}
+                onRefresh={props.onRefreshUsage}
+                agyAccounts={props.agyAccounts}
+                switchingAgyAccount={props.switchingAgyAccount}
+                agySwitchError={props.agySwitchError}
+                onSwitchAgyAccount={props.onSwitchAgyAccount}
+                onOpenUsage={() => {
+                  props.onNavigate({ name: 'fleet', tab: 'usage' })
+                  props.onClose?.()
+                }}
+              />
+            </>
+          )}
+        </div>
+
+        {variant === 'side' && (
+          <>
+            {slotMapNode}
+            {summaryNode}
             <UsageCard
               usage={props.usage}
               refreshing={props.usageRefreshing}
@@ -1093,25 +1195,9 @@ export function Sidebar(props: SidebarProps) {
               switchingAgyAccount={props.switchingAgyAccount}
               agySwitchError={props.agySwitchError}
               onSwitchAgyAccount={props.onSwitchAgyAccount}
-              onOpenUsage={() => {
-                props.onNavigate({ name: 'fleet', tab: 'usage' })
-                props.onClose?.()
-              }}
+              onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })}
             />
-          )}
-        </div>
-
-        {variant === 'side' && (
-          <UsageCard
-            usage={props.usage}
-            refreshing={props.usageRefreshing}
-            onRefresh={props.onRefreshUsage}
-            agyAccounts={props.agyAccounts}
-            switchingAgyAccount={props.switchingAgyAccount}
-            agySwitchError={props.agySwitchError}
-            onSwitchAgyAccount={props.onSwitchAgyAccount}
-            onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })}
-          />
+          </>
         )}
 
         <div className="flex shrink-0 items-center justify-between gap-1 border-t border-sidebar-border px-2 py-1.5 text-[11px]">
