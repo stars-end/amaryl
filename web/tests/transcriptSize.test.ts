@@ -17,23 +17,35 @@ const ANTI_SLOP_PATTERN =
   /\b(zinc|slate|gray|neutral|stone)-\d|\[#[0-9a-f]{3,8}\]|\bdark:|\bring-offset-|\brounded-(xl|2xl|3xl)\b/i
 
 describe('transcriptSize cross-pane scaling & virtualizer re-measurement', () => {
-  it('re-measures virtualizers in BOTH AgySessionPane and OpenCodeSessionPane on transcriptSize change', () => {
-    const panes = ['AgySessionPane.tsx', 'OpenCodeSessionPane.tsx'] as const
-    for (const file of panes) {
-      const src = readFileSync(path.join(SRC_ROOT, 'components', file), 'utf8')
-      assert.match(
-        src,
-        /lastMeasuredSizeRef\s*=\s*useRef\(transcriptSize\)/,
-        `${file}: missing lastMeasuredSizeRef tracking`,
-      )
-      assert.match(
-        src,
-        /useEffect\(\(\)\s*=>\s*\{[\s\S]*?lastMeasuredSizeRef\.current\s*===\s*transcriptSize[\s\S]*?\.measure\(\)[\s\S]*?\.measureElement\(row\)[\s\S]*?\},\s*\[transcriptSize,\s*active/,
-        `${file}: missing useEffect re-measuring virtualizer and mounted rows on transcriptSize/active change`,
-      )
-      assert.match(src, /data-transcript-size=\{transcriptSize\}/, `${file}: missing scoped data-transcript-size`)
-      assert.match(src, /<TranscriptSizeToggle\s+size=\{transcriptSize\}\s+onChange=\{setTranscriptSize\}\s*\/>/)
-    }
+  it('keeps AgySessionPane off-screen row measurements intact on transcriptSize change', () => {
+    const agySrc = readFileSync(path.join(SRC_ROOT, 'components/AgySessionPane.tsx'), 'utf8')
+    assert.match(agySrc, /lastMeasuredSizeRef\s*=\s*useRef\(transcriptSize\)/, 'AgySessionPane: missing lastMeasuredSizeRef tracking')
+    const effectMatch = agySrc.match(
+      /useEffect\(\(\)\s*=>\s*\{[\s\S]*?lastMeasuredSizeRef\.current\s*===\s*transcriptSize[\s\S]*?\},\s*\[transcriptSize,\s*active/,
+    )
+    assert.ok(effectMatch, 'AgySessionPane: missing transcriptSize effect')
+    assert.doesNotMatch(
+      effectMatch[0],
+      /\.measure\(\)/,
+      'AgySessionPane: transcriptSize effect must not wipe the full item-size cache',
+    )
+    assert.match(
+      effectMatch[0],
+      /remeasureMountedRows/,
+      'AgySessionPane: transcriptSize effect should re-measure only mounted rows',
+    )
+    assert.match(agySrc, /data-transcript-size=\{transcriptSize\}/, 'AgySessionPane: missing scoped data-transcript-size')
+    assert.match(agySrc, /<TranscriptSizeToggle\s+size=\{transcriptSize\}\s+onChange=\{setTranscriptSize\}\s*\/>/)
+
+    const ocSrc = readFileSync(path.join(SRC_ROOT, 'components/OpenCodeSessionPane.tsx'), 'utf8')
+    assert.match(ocSrc, /lastMeasuredSizeRef\s*=\s*useRef\(transcriptSize\)/, 'OpenCodeSessionPane: missing lastMeasuredSizeRef tracking')
+    assert.match(
+      ocSrc,
+      /useEffect\(\(\)\s*=>\s*\{[\s\S]*?lastMeasuredSizeRef\.current\s*===\s*transcriptSize[\s\S]*?\.measure\(\)[\s\S]*?\.measureElement\(row\)[\s\S]*?\},\s*\[transcriptSize,\s*active/,
+      'OpenCodeSessionPane: missing useEffect re-measuring virtualizer and mounted rows on transcriptSize/active change',
+    )
+    assert.match(ocSrc, /data-transcript-size=\{transcriptSize\}/, 'OpenCodeSessionPane: missing scoped data-transcript-size')
+    assert.match(ocSrc, /<TranscriptSizeToggle\s+size=\{transcriptSize\}\s+onChange=\{setTranscriptSize\}\s*\/>/)
   })
 
   it('scopes --transcript-font-size on both :root and pane [data-transcript-size] selectors and scales all prose/terminal rules', () => {

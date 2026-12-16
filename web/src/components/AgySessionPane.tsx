@@ -38,6 +38,12 @@ import {
 import { useAgySessionStream } from '../hooks/useAgySessionStream'
 import { useTranscriptSize } from '../hooks/transcriptSize'
 import {
+  containerWidthChanged,
+  remeasureAllRows,
+  remeasureMountedRows,
+  remeasureTailRow,
+} from '../hooks/agyVirtualizerMeasurement'
+import {
   DEFAULT_VISIBLE_MESSAGES,
   LOAD_MORE_STEP,
   RESTORE_MAX_FRAMES,
@@ -135,6 +141,7 @@ export const AgySessionPane = memo(function AgySessionPane({
   const paneRef = useRef<HTMLDivElement>(null)
   const feedRef = useRef<HTMLDivElement>(null)
   const feedContentRef = useRef<HTMLDivElement>(null)
+  const lastMeasuredWidthRef = useRef<number | null>(null)
   const composerRef = useRef<AgyComposerHandle>(null)
   const stickBottom = useRef(sessionStore.scroll(target).stickToBottom)
   const savedScrollTopRef = useRef(sessionStore.scroll(target).scrollTop)
@@ -168,6 +175,11 @@ export const AgySessionPane = memo(function AgySessionPane({
   )
   const visibleLenRef = useRef(visibleMessages.length)
   visibleLenRef.current = visibleMessages.length
+  const tailKey =
+    visibleMessages.length > 0
+      ? (visibleMessages[visibleMessages.length - 1]?.id ?? visibleMessages.length - 1)
+      : null
+  const lastTailKeyRef = useRef<string | number | null>(tailKey)
 
   const virtualizer = useVirtualizer({
     count: visibleMessages.length,
@@ -228,14 +240,10 @@ export const AgySessionPane = memo(function AgySessionPane({
     if (!active) return
     if (lastMeasuredSizeRef.current === transcriptSize) return
     lastMeasuredSizeRef.current = transcriptSize
-    const v = virtualizerRef.current
-    v.measure()
-    const contentEl = feedContentRef.current
-    if (contentEl) {
-      for (const row of contentEl.querySelectorAll<HTMLElement>('[data-index]')) {
-        v.measureElement(row)
-      }
-    }
+    // Re-measure only rows that are currently mounted. Wiping the whole size cache here
+    // would collapse every unmounted off-screen row back to estimateSize and make the
+    // pane jump; remounted rows are re-measured by their ResizeObserver instead.
+    remeasureMountedRows(virtualizerRef.current, feedContentRef.current)
     if (stickBottom.current) {
       performSnapToBottom()
       scheduleSnapToBottom()
@@ -295,7 +303,7 @@ export const AgySessionPane = memo(function AgySessionPane({
       setShowJumpLatest(false)
     }
     if (action.snapToBottom && active && !restore) {
-      virtualizerRef.current.measure()
+      remeasureAllRows(virtualizerRef.current, feedContentRef.current)
       performSnapToBottom()
       scheduleSnapToBottom()
     } else if ((becameActive || restore) && !stickBottom.current && savedScrollTopRef.current > 0) {
@@ -341,6 +349,14 @@ export const AgySessionPane = memo(function AgySessionPane({
     }
   }, [target, reloadKey, snap?.session_id, effectiveLoading, active, performSnapToBottom, scheduleSnapToBottom])
 
+  useLayoutEffect(() => {
+    const prevTailKey = lastTailKeyRef.current
+    lastTailKeyRef.current = tailKey
+    if (!active || tailKey === null || prevTailKey === tailKey) return
+    // Appending a message changes only the new tail row; never invalidate earlier heights.
+    remeasureTailRow(virtualizerRef.current, feedContentRef.current, visibleMessages.length - 1)
+  }, [tailKey, visibleMessages.length, active])
+
   useEffect(() => {
     const msgs = snap?.messages || []
     const hist: string[] = []
@@ -374,7 +390,16 @@ export const AgySessionPane = memo(function AgySessionPane({
     if (!active) return
     const contentEl = feedContentRef.current
     if (!contentEl || typeof ResizeObserver === 'undefined') return
+    lastMeasuredWidthRef.current = contentEl.clientWidth > 0 ? contentEl.clientWidth : null
     const ro = new ResizeObserver(() => {
+      const width = contentEl.clientWidth
+      if (lastMeasuredWidthRef.current === null) {
+        if (width > 0) lastMeasuredWidthRef.current = width
+      } else if (containerWidthChanged(lastMeasuredWidthRef.current, width)) {
+        lastMeasuredWidthRef.current = width
+        // A real width change alters wrapping (and therefore row heights) for every row.
+        remeasureAllRows(virtualizerRef.current, contentEl)
+      }
       if (activeRef.current && stickBottom.current) {
         performSnapToBottom()
         scheduleSnapToBottom()

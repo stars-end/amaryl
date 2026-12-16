@@ -386,12 +386,12 @@ async function checkNativeOpenCodeKept(page, loads) {
   }
 }
 
-function buildLongAgySnapshot(targetName, sessionId, label) {
+function buildLongAgySnapshot(targetName, sessionId, label, count = 28) {
   const messages = []
   const now = '2026-12-08T18:00:00Z'
-  // 28 turns spanning TAIL_UNVIRTUALIZED_TURNS = 5 content-visibility boundary:
+  // Long turns spanning TAIL_UNVIRTUALIZED_TURNS = 5 content-visibility boundary:
   // earlier turns have long markdown/lists/tables (>96px intrinsic height), last 5 are shorter.
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < count; i++) {
     const isUser = i % 2 === 0
     if (isUser) {
       messages.push({
@@ -659,6 +659,150 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: wheel scroll-up was fought by programmatic lock (dist=${afterWheel.dist})`)
   }
 
+  await ctx.close()
+}
+
+async function checkAgyLongTranscriptStreamStability(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => fail(`agy-stream-stability: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`agy-stream-stability: console error ${m.text()}`)
+  })
+
+  const snap = buildLongAgySnapshot('session-a:agy', 'sid-a-stream', 'session-a · agy', 40)
+  await ctx.route(`${STUB}/**`, (route) => {
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa;font:13px sans-serif">OpenCode stub</body>',
+    })
+  })
+  await ctx.route('**/api/agy/sessions/**', (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/events')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        headers: { 'Cache-Control': 'no-cache' },
+        body: `retry: 60000\nevent: snapshot\ndata: ${JSON.stringify(snap)}\n\n`,
+      })
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(snap),
+    })
+  })
+
+  await page.goto(`${BASE}/#/s`)
+  await page.waitForLoadState('networkidle')
+  const rows = page.locator('[data-session-row]')
+  await rows.first().waitFor({ state: 'visible', timeout: 10000 })
+  await rows.first().click()
+  const bothBtn = page.getByRole('radio', { name: 'Both' })
+  await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
+  if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+
+  const feed = page.locator('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
+  await feed.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 10000 })
+  const expand = page.getByRole('button', { name: /Show \d+ earlier messages/ })
+  await expand.waitFor({ state: 'visible', timeout: 5000 })
+  await expand.click()
+  await page.waitForTimeout(350)
+
+  const mountedCount = await feed.locator('[data-index]').count()
+  if (mountedCount === 0 || mountedCount >= 40) {
+    fail(`agy-stream-stability: expected a >32-row transcript to unmount off-screen rows, mounted=${mountedCount}`)
+  }
+
+  const measureFeed = async () =>
+    feed.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      dist: Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight),
+    }))
+
+  const growTail = async () => {
+    await feed.locator('[data-index="39"]').evaluate((el) => {
+      const extra = document.createElement('div')
+      extra.style.height = '220px'
+      extra.textContent = 'streamed text '.repeat(120)
+      el.appendChild(extra)
+    })
+    await page.waitForTimeout(300)
+  }
+
+  // Pinned at the bottom: streamed growth keeps the feed pinned.
+  const beforePinned = await measureFeed()
+  if (beforePinned.dist >= 8) {
+    fail(`agy-stream-stability: expected pinned feed before growth, dist=${beforePinned.dist}`)
+  }
+  await growTail()
+  const afterPinned = await measureFeed()
+  if (afterPinned.dist >= 8) {
+    fail(`agy-stream-stability: pinned feed drifted after streamed text, dist=${afterPinned.dist}`)
+  }
+
+  // Scrolled up: growing rows below the fold must not move the first visible row.
+  await feed.evaluate((el) => {
+    el.scrollTop = 400
+  })
+  await page.waitForTimeout(250)
+  const firstVisible = async () =>
+    feed.evaluate((el) => {
+      const feedRect = el.getBoundingClientRect()
+      const rowsNow = [...el.querySelectorAll('[data-index]')]
+        .map((row) => {
+          const rect = row.getBoundingClientRect()
+          return {
+            index: Number(row.getAttribute('data-index')),
+            top: rect.top - feedRect.top,
+            bottom: rect.bottom - feedRect.top,
+          }
+        })
+        .filter((row) => row.bottom > 0 && row.top < feedRect.height)
+        .sort((a, b) => a.index - b.index)
+      return { first: rowsNow[0] || null, scrollTop: el.scrollTop, scrollHeight: el.scrollHeight }
+    })
+
+  const beforeScroll = await firstVisible()
+  if (!beforeScroll.first || beforeScroll.first.index < 0) {
+    fail('agy-stream-stability: no visible row after scrolling up')
+    await ctx.close()
+    return
+  }
+  await feed.evaluate((el) => {
+    const mounted = [...el.querySelectorAll('[data-index]')]
+    const max = mounted.reduce((best, row) => {
+      const idx = Number(row.getAttribute('data-index'))
+      return idx > best.idx ? { idx, row } : best
+    }, { idx: -1, row: null })
+    if (max.row) {
+      const extra = document.createElement('div')
+      extra.style.height = '220px'
+      extra.textContent = 'streamed text '.repeat(120)
+      max.row.appendChild(extra)
+    }
+  })
+  await page.waitForTimeout(300)
+  const afterScroll = await firstVisible()
+  if (!afterScroll.first || afterScroll.first.index !== beforeScroll.first.index) {
+    fail(`agy-stream-stability: first visible row changed from ${beforeScroll.first.index} to ${afterScroll.first?.index}`)
+  }
+  if (afterScroll.first && Math.abs(afterScroll.first.top - beforeScroll.first.top) > 1.5) {
+    fail(
+      `agy-stream-stability: first visible row moved while streaming (before=${beforeScroll.first.top}, after=${afterScroll.first.top})`,
+    )
+  }
+  if (Math.abs(afterScroll.scrollTop - beforeScroll.scrollTop) > 1.5) {
+    fail(`agy-stream-stability: scrollTop moved while streaming (before=${beforeScroll.scrollTop}, after=${afterScroll.scrollTop})`)
+  }
+  if (afterScroll.scrollHeight < beforeScroll.scrollHeight + 100) {
+    fail(
+      `agy-stream-stability: transcript height collapsed while streaming (before=${beforeScroll.scrollHeight}, after=${afterScroll.scrollHeight})`,
+    )
+  }
   await ctx.close()
 }
 
@@ -3662,6 +3806,7 @@ try {
   await step('run', () => run(browser, 390, 844))
   await step('checkDemoBannerFlow', () => checkDemoBannerFlow(browser))
   await step('checkAgyScrollSwitch', () => checkAgyScrollSwitch(browser))
+  await step('checkAgyLongTranscriptStreamStability', () => checkAgyLongTranscriptStreamStability(browser))
   await step('checkOpenCodeInstantTabSwitch', () => checkOpenCodeInstantTabSwitch(browser))
   await step('checkOpenCodeNativePane', () => checkOpenCodeNativePane(browser))
   await step('checkCompactSidebarRail', () => checkCompactSidebarRail(browser))
