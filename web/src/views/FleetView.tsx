@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
+import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
 import { FeedButton } from '../shell/FeedButton'
 import { RefreshButton } from '../shell/RefreshButton'
 import type {
@@ -299,7 +300,7 @@ export function FleetView({
             </div>
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <div className="mx-auto grid max-w-[1440px] grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_320px] max-sm:p-3">
+              <div className={cn('mx-auto grid grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_320px] max-sm:p-3', FLEET_CONTENT_CAP)} data-testid="fleet-content" data-fleet-view="activity">
                 <div className="flex min-w-0 flex-col gap-4">
                   {/* Worker pool VMs */}
                   <Card>

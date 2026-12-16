@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress, type ProgressTone } from '@/components/ui/progress'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
 import type { AgyAccountsResponse, UsageProvider, UsageResponse } from '../types'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import {
@@ -207,7 +208,7 @@ export function FleetUsageView({
   return (
     <TooltipProvider>
       <div className="min-h-0 flex-1 overflow-y-auto p-4 max-sm:p-3">
-        <div className="mx-auto flex max-w-[1440px] flex-col gap-3">
+        <div className={cn('mx-auto flex flex-col gap-3', FLEET_CONTENT_CAP)} data-testid="fleet-content" data-fleet-view="usage">
           {error && (
             <div
               className="flex items-center justify-between gap-2 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3 py-2 text-xs text-[var(--color-attn)]"
@@ -220,7 +221,7 @@ export function FleetUsageView({
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 min-wide:grid-cols-3! min-ultra:grid-cols-4!" data-testid="fleet-usage-grid">
             {/* 1. Host Resources */}
             <Card data-card="host" aria-labelledby="usage-host-title">
               <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border py-2.5">
@@ -584,7 +585,7 @@ export function FleetUsageView({
             )}
 
             {/* 5. LLM Quotas (5h / 7d) & Full Logins */}
-            <Card className="lg:col-span-2" data-card="llm-logins" aria-labelledby="usage-llm-title">
+            <Card className="lg:col-span-2 min-wide:col-span-3! min-ultra:col-span-4!" data-card="llm-logins" aria-labelledby="usage-llm-title">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
                 <div className="flex items-center gap-2">
                   <Gauge size={13} className="text-muted-foreground" />
@@ -603,8 +604,8 @@ export function FleetUsageView({
                 </div>
               </CardHeader>
 
-              <CardContent className="grid grid-cols-1 gap-4 pt-3 lg:grid-cols-2">
-                <div className="flex flex-col gap-2.5">
+              <CardContent className="grid grid-cols-1 gap-4 pt-3 lg:grid-cols-2 min-wide:grid-cols-3!" data-testid="fleet-quotas-grid">
+                <div className="flex flex-col gap-2.5 min-wide:col-span-2">
                   <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                     Provider Quotas (% left)
                   </div>

@@ -21,6 +21,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
+import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
 import type {
   EvalsResponse,
   EvalsRoleFilter,
@@ -236,7 +237,7 @@ export function FleetEvalsView({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 max-sm:p-3">
-      <div className="mx-auto flex max-w-[1440px] flex-col gap-3.5">
+      <div className={cn('mx-auto flex flex-col gap-3.5', FLEET_CONTENT_CAP)} data-testid="fleet-content" data-fleet-view="evals">
         {error && (
           <div
             className="flex items-center justify-between gap-2 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3 py-2 text-xs text-[var(--color-attn)]"

@@ -56,6 +56,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { HOME_CONTENT_CAP, HOME_HEADER_CAP } from '../lib/layoutCaps'
 import { parseHash, type Route } from '../app/route'
 import { OverdueNudges } from '../shell/OverdueNudges'
 import { overdueHash } from '../lib/telemetryModel'
@@ -1517,7 +1518,7 @@ export function HomeView({
           className="sticky top-0 z-15 flex min-h-11 shrink-0 items-center border-b border-border bg-card"
           aria-label="Workspace pulse"
         >
-          <div className="mx-auto flex w-full max-w-[1280px] items-center justify-between gap-2 px-7 py-1.5 max-sm:px-3">
+          <div className={cn('mx-auto flex w-full items-center justify-between gap-2 px-7 py-1.5 max-sm:px-3', HOME_HEADER_CAP)}>
             <div className="flex min-w-0 flex-1 items-center gap-3 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:pr-6 max-sm:[scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_0,black_calc(100%-24px),transparent_100%)]">
               <div className="am-desktop-only flex shrink-0 items-baseline gap-2">
                 <h1 className="m-0 text-[13px] font-semibold text-foreground">Home</h1>
@@ -1705,7 +1706,7 @@ export function HomeView({
             selecting && 'pb-24',
           )}
         >
-          <div className="mx-auto flex max-w-[1224px] flex-col gap-3.5">
+          <div className={cn('mx-auto flex flex-col gap-3.5', HOME_CONTENT_CAP)} data-testid="home-content">
             {demoBanner}
             {overdue && overdue.length > 0 && (
               <OverdueNudges overdue={overdue} variant="home" onOpen={(item) => onNavigate(parseHash(overdueHash(item)))} />
@@ -2113,7 +2114,7 @@ export function HomeView({
 
                 <div className="am-scopes-desktop hidden flex-col gap-5 md:flex">
                   {primaryProducts.length > 0 && (
-                    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
+                    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2 min-wide:grid-cols-3!" data-testid="home-scope-grid">
                       {primaryProducts.map((prod) => renderProductSection(prod))}
                     </div>
                   )}

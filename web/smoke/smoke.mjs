@@ -2759,7 +2759,8 @@ async function checkDemoBannerFlow(browser) {
 
 // Ultrawide (wide >= 1800px, ultra >= 2200px): the Feed docks as a column in the App shell,
 // open by default at ultra, never overlapping main, no horizontal overflow; an explicit unpin
-// survives reload. Home, Sessions and Fleet are covered at 2560x1440 and 3440x1440.
+// survives reload. Home, Sessions, Fleet, Fleet Usage and Fleet Evals are covered at
+// 2560x1440 and 3440x1440, plus the wide tier at 1920x1080.
 async function checkUltrawideFeedDock(browser) {
   const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
   const PINNED = 'aside[aria-label="Decisions and recent activity"]'
@@ -2767,6 +2768,68 @@ async function checkUltrawideFeedDock(browser) {
     await page.keyboard.press('Escape')
     await page.evaluate((v) => { window.location.hash = v }, h)
   }
+  const gridColumns = async (page, selector) => {
+    const exists = await page.locator(selector).count()
+    if (!exists) return 0
+    return page.locator(selector).first().evaluate((el) => {
+      const cols = getComputedStyle(el).gridTemplateColumns.trim()
+      return cols ? cols.split(/\s+/).length : 0
+    })
+  }
+  const maxWidthPx = async (page, selector) => {
+    const exists = await page.locator(selector).count()
+    if (!exists) return null
+    return page.locator(selector).first().evaluate((el) => {
+      const raw = getComputedStyle(el).maxWidth
+      return raw.endsWith('px') ? Number.parseFloat(raw) : raw
+    })
+  }
+  const assertNear = (actual, expected, message) => {
+    if (typeof actual !== 'number' || Math.abs(actual - expected) > 1) fail(message)
+  }
+  const assertDensity = async (page, width, label) => {
+    const ultra = width >= 2200
+    const homeCap = await maxWidthPx(page, '[data-testid="home-content"]')
+    const fleetCap = await maxWidthPx(page, '[data-testid="fleet-content"]')
+    if (label === 'home') {
+      assertNear(homeCap, ultra ? 2040 : 1680, `density-${width} home: expected content cap ${ultra ? 2040 : 1680}px, got ${homeCap}`)
+      const cols = await gridColumns(page, '[data-testid="home-scope-grid"]')
+      if (cols !== 3) fail(`density-${width} home: expected 3 scope columns, got ${cols}`)
+      const card = page.locator('[data-testid="home-decision-card"]').first()
+      if ((await card.count()) === 0) {
+        fail(`density-${width} home: missing Needs you row`)
+      } else {
+        const lastCol = await card.evaluate((el) => {
+          const cols = getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/)
+          return Number.parseFloat(cols[cols.length - 1] || '0')
+        })
+        assertNear(lastCol, 292, `density-${width} home: expected Needs you row fixed 292px column, got ${lastCol}`)
+      }
+    } else if (label === 'fleet-usage') {
+      assertNear(fleetCap, ultra ? 2400 : 1760, `density-${width} fleet-usage: expected shared fleet cap ${ultra ? 2400 : 1760}px, got ${fleetCap}`)
+      const cols = await gridColumns(page, '[data-testid="fleet-usage-grid"]')
+      if (cols !== (ultra ? 4 : 3)) fail(`density-${width} fleet-usage: expected ${ultra ? 4 : 3} top-grid columns, got ${cols}`)
+      const quotaCols = await gridColumns(page, '[data-testid="fleet-quotas-grid"]')
+      if (quotaCols !== 3) fail(`density-${width} fleet-usage: expected 3 quotas card columns, got ${quotaCols}`)
+    } else if (label === 'fleet-evals') {
+      assertNear(fleetCap, ultra ? 2400 : 1760, `density-${width} fleet-evals: expected shared fleet cap ${ultra ? 2400 : 1760}px, got ${fleetCap}`)
+    } else if (label === 'fleet') {
+      assertNear(fleetCap, ultra ? 2400 : 1760, `density-${width} fleet: expected shared fleet cap ${ultra ? 2400 : 1760}px, got ${fleetCap}`)
+    }
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (overflow) fail(`density-${width} ${label}: horizontal overflow`)
+    const overlap = await page.evaluate((sel) => {
+      const railEl = document.querySelector(sel)
+      const main = document.querySelector('main.am-main')
+      if (!railEl || !main) return ''
+      const a = railEl.getBoundingClientRect()
+      const b = main.getBoundingClientRect()
+      return a.left < b.right - 1 ? `rail.left=${a.left} main.right=${b.right}` : ''
+    }, RAIL)
+    if (overlap) fail(`density-${width} ${label}: Feed rail overlaps main (${overlap})`)
+  }
+
   for (const [width, height] of [[2560, 1440], [3440, 1440]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -2812,12 +2875,24 @@ async function checkUltrawideFeedDock(browser) {
     await page.goto(`${BASE}/#/`)
     await page.waitForLoadState('networkidle')
     await assertLayout('home')
+    await assertDensity(page, width, 'home')
     current = 'sessions'
     await hashNav(page, '#/s')
     await assertLayout('sessions')
     current = 'fleet'
     await hashNav(page, '#/fleet')
     await assertLayout('fleet')
+    await assertDensity(page, width, 'fleet')
+    current = 'fleet-usage'
+    await hashNav(page, '#/fleet?tab=usage')
+    await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`ultrawide-${width} fleet-usage: grid not visible`))
+    await assertLayout('fleet-usage')
+    await assertDensity(page, width, 'fleet-usage')
+    current = 'fleet-evals'
+    await hashNav(page, '#/fleet?tab=evals')
+    await page.locator('[data-testid="fleet-content"][data-fleet-view="evals"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`ultrawide-${width} fleet-evals: content not visible`))
+    await assertLayout('fleet-evals')
+    await assertDensity(page, width, 'fleet-evals')
     current = 'home'
     await hashNav(page, '#/')
 
@@ -2838,6 +2913,7 @@ async function checkUltrawideFeedDock(browser) {
   }
 
   // Wide (>=1800px, <2200px): nothing opens by default, but pinning docks the Feed as a column.
+  // Also covers the wide density tier (3-col Home/Fleet Usage, 3-col quotas card, shared caps).
   {
     const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -2854,8 +2930,15 @@ async function checkUltrawideFeedDock(browser) {
     const r = (await rail.count()) ? await rail.boundingBox() : null
     if (!r) fail('wide-1920: pinned Feed not docked at 1920px')
     else if ((await rail.evaluate((el) => getComputedStyle(el).position)) === 'fixed') fail('wide-1920: pinned Feed still a fixed overlay at 1920px')
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
-    if (overflow) fail('wide-1920: horizontal overflow with docked Feed')
+    await assertDensity(page, 1920, 'home')
+    await hashNav(page, '#/fleet?tab=usage')
+    await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920 fleet-usage: grid not visible'))
+    await page.waitForTimeout(300)
+    await assertDensity(page, 1920, 'fleet-usage')
+    await hashNav(page, '#/fleet?tab=evals')
+    await page.locator('[data-testid="fleet-content"][data-fleet-view="evals"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920 fleet-evals: content not visible'))
+    await page.waitForTimeout(300)
+    await assertDensity(page, 1920, 'fleet-evals')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'ultrawide-home-pinned-1920.png') })
     await ctx.close()
   }
@@ -2949,6 +3032,60 @@ async function checkTallSidebar(browser) {
   }
 }
 
+
+// 1440x900 and 390x844 keep the pre-ultrawide layout and never overflow.
+async function checkUltrawideDensityBaseline(browser) {
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`density-1440: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`density-1440: console error ${m.text()}`)
+    })
+    const cols = (selector) => page.locator(selector).first().evaluate((el) => {
+      const value = getComputedStyle(el).gridTemplateColumns.trim()
+      return value ? value.split(/\s+/).length : 0
+    })
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    const homeMax = await page.locator('[data-testid="home-content"]').evaluate((el) => getComputedStyle(el).maxWidth)
+    if (homeMax !== '1224px') fail(`density-1440 home: expected 1224px content cap, got ${homeMax}`)
+    if ((await cols('[data-testid="home-scope-grid"]')) !== 2) fail('density-1440 home: expected 2 scope columns')
+    const needCard = page.locator('[data-testid="home-decision-card"]').first()
+    if ((await needCard.count()) > 0) {
+      const lastCol = await needCard.evaluate((el) => {
+        const parts = getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/)
+        return Number.parseFloat(parts[parts.length - 1] || '0')
+      })
+      if (Math.abs(lastCol - 292) > 1) fail(`density-1440 home: expected Needs you fixed 292px column, got ${lastCol}`)
+    }
+    await page.evaluate(() => { window.location.hash = '#/fleet?tab=usage' })
+    await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await cols('[data-testid="fleet-usage-grid"]')) !== 2) fail('density-1440 fleet-usage: expected 2 top-grid columns')
+    if ((await cols('[data-testid="fleet-quotas-grid"]')) !== 2) fail('density-1440 fleet-usage: expected 2 quotas card columns')
+    const fleetMax = await page.locator('[data-testid="fleet-content"]').evaluate((el) => getComputedStyle(el).maxWidth)
+    if (fleetMax !== '1440px') fail(`density-1440 fleet-usage: expected 1440px content cap, got ${fleetMax}`)
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail('density-1440: horizontal overflow')
+    await ctx.close()
+  }
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`density-390: page error ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') fail(`density-390: console error ${m.text()}`)
+    })
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail('density-390 home: horizontal overflow')
+    await page.locator('.am-scopes-phone').waitFor({ state: 'visible', timeout: 5000 })
+    await page.evaluate(() => { window.location.hash = '#/fleet?tab=usage' })
+    await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 })
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail('density-390 fleet-usage: horizontal overflow')
+    await ctx.close()
+  }
+}
+
 let code = 0
 try {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -2978,6 +3115,7 @@ try {
   await step('checkModelEvalsFlow', () => checkModelEvalsFlow(browser))
   await step('checkRichChatBlocksFlow', () => checkRichChatBlocksFlow(browser))
   await step('checkUltrawideFeedDock', () => checkUltrawideFeedDock(browser))
+  await step('checkUltrawideDensityBaseline', () => checkUltrawideDensityBaseline(browser))
   await step('checkTallSidebar', () => checkTallSidebar(browser))
   await browser.close()
   console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')
