@@ -47,7 +47,7 @@ SUBTABS = frozenset({
     "split",
 })
 SOURCES = frozenset({"initial", "nav", "keyboard", "palette", "button", "back", "hash"})
-PANE_SLOTS = frozenset({"left", "right", "single"})
+PANE_SLOTS = frozenset({"left", "right", "single", "slot3", "slot4"})
 TARGET_KINDS = frozenset({"agy", "opencode_lead", "worker"})
 ACTION_NAMES = frozenset({
     "answer",

@@ -15,7 +15,7 @@ export const TELEMETRY_SUBTABS = [
   'split',
 ] as const
 export const TELEMETRY_SOURCES = ['initial', 'hash', 'nav', 'keyboard', 'palette', 'button', 'back'] as const
-export const TELEMETRY_SLOTS = ['left', 'right', 'single'] as const
+export const TELEMETRY_SLOTS = ['left', 'right', 'single', 'slot3', 'slot4'] as const
 export const TELEMETRY_TARGET_KINDS = ['agy', 'opencode_lead', 'worker'] as const
 export const TELEMETRY_ACTION_NAMES = [
   'answer',

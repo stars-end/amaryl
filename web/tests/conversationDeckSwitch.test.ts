@@ -100,6 +100,6 @@ describe('ConversationDeck per-URL reload generation tracker', () => {
     assert.equal(canvasSrc.includes('onToggleIframe'), false)
     assert.match(canvasSrc, /<div className="oc-pane__deck" hidden=\{Boolean\(problem\) \|\| !url\}>/)
     assert.match(canvasSrc, /url=\{problem \? null : url\}/)
-    assert.match(canvasSrc, /active=\{onScreen\(side\) && !problem && Boolean\(url\)\}/)
+    assert.match(canvasSrc, /active=\{onThisScreen && !problem && Boolean\(url\)\}/)
   })
 })

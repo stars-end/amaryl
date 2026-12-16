@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  SIDES,
   LEGACY_LAYOUT_KEY,
   LEGACY_PANELS_AUTOSAVE_KEY,
   LEGACY_PANES_KEY,
+  SLOTS_KEY,
   emptySlot,
   indexOf,
   migrateLayout,
@@ -19,9 +19,17 @@ import {
   slotIndexVisible,
   makeSlot,
   withSlot,
+  withFourSlots,
+  collapseFourSlots,
+  togglePreset as togglePresetSlot,
+  setPinned,
+  replaceSlotIndex,
+  MAX_SLOTS,
+  type PanePreset,
   type PaneSlot,
   type SlotsLayout,
 } from './paneSlots.ts'
+import { decideSwaps, emptyHysteresis, rankByAttention, type AttentionCandidate } from './attentionRanking'
 import {
   isAgy,
   isCfHarness,
@@ -34,6 +42,13 @@ import {
 } from './model'
 
 const WORKSPACES_KEY = 'amaryl.workspaces.v1'
+
+/** Pad a short slot list to MAX_SLOTS so positions stay stable. */
+export function padSlots(slots: PaneSlot[]): PaneSlot[] {
+  const out = slots.slice()
+  while (out.length < MAX_SLOTS) out.push(emptySlot(out.length))
+  return out
+}
 
 /** Carry the user's column widths across a full slot replacement. */
 function keepWidths(cur: SlotsLayout): Pick<SlotsLayout, 'sizes' | 'panels'> {
@@ -79,6 +94,8 @@ export interface Panes {
   activePane: PaneSide
   maximized: PaneSide | null
   reloadKeys: Record<PaneSide, number>
+  /** Per-slot reload counters (same values as `reloadKeys` for slots 0/1). */
+  slotReloadKeys: readonly number[]
   notice: string
   /** Toggle maximize for a side; restores the split when that side is already maximized. */
   toggleMaximized: (side: PaneSide) => void
@@ -89,6 +106,13 @@ export interface Panes {
     opts?: { side?: PaneSide; isPhone?: boolean; label?: string; url?: string | null; forceAgy?: boolean; preferWeb?: boolean },
   ) => void
   closeRight: () => void
+  /** Close (empty) one slot by index; collapses the four-slot layout when fewer than 4 remain usable. */
+  closeSlot: (index: number) => void
+  reloadSlot: (index: number) => void
+  /** Open a target in slot `index` directly (four-slot layouts). A manual choice pins the slot. */
+  openSlot: (index: number, targetName: string, url?: string | null, label?: string) => void
+  setActiveIndex: (index: number) => void
+  setMaximizedSlot: (index: number | null) => void
   toggleSplit: () => void
   setActivePane: (side: PaneSide) => void
   setMaximized: (side: PaneSide | null) => void
@@ -98,27 +122,57 @@ export interface Panes {
   /** Ordered slots (v3). left === slots[0], right === slots[1] below 2200px and on phone. */
   layout: SlotsLayout
   slots: readonly PaneSlot[]
+  /** Four-slot preset: true while four slots are on screen (ultrawide only). */
+  quad: boolean
+  preset: PanePreset
+  /** Open / close the four-slot layout. Closing keeps slots 2-3 for next time. */
+  toggleQuad: () => void
+  togglePreset: () => void
+  pin: (index: number, pinned: boolean) => void
+  /** Tell the model a slot is focused or scrolled so auto ranking leaves it alone. */
+  lockSlot: (index: number, locked: boolean) => void
+  /** True while any slot is focused or scrolled away from the bottom. */
+  lockedSlots: readonly number[]
   /** Storage adapter for the PanelGroup: column widths live in the v3 document. */
   panelStorage: { getItem(name: string): string | null; setItem(name: string, value: string): void }
   activeSlot: number
   maximizedSlot: number | null
   /** True when this side is on screen. */
   onScreen: (side: PaneSide) => boolean
+  /** True when slot `index` is on screen (any preset). */
+  onScreenSlot: (index: number) => boolean
 }
 
-export function usePanes(model: SessionModel, targetsAvailable: boolean | null): Panes {
+export function usePanes(
+  model: SessionModel,
+  targetsAvailable: boolean | null,
+  opts?: { isUltra?: boolean; unreadTargets?: ReadonlySet<string> },
+): Panes {
+  const isUltra = Boolean(opts?.isUltra)
+  const unreadTargets = opts?.unreadTargets
   // ---- Slots model (v3) -------------------------------------------------------
   // `layout` is the single source of truth: an ordered list of slots plus how
   // many are visible. `left`/`right` are aliases of slot 0 / slot 1 below.
   const [layout, setLayout] = useState<SlotsLayout>(() => migrateLayout((k) => window.localStorage.getItem(k)).layout)
+  // True when nothing was saved for this origin before this load: only then may defaults be seeded.
+  const [freshStart] = useState(() => {
+    try {
+      return window.localStorage.getItem(SLOTS_KEY) == null
+    } catch {
+      return false
+    }
+  })
   const [workspaces, setWorkspaces] = useState<Record<string, LeadWorkspace>>(() =>
     load(WORKSPACES_KEY, {}, cleanWorkspaces),
   )
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [activeIndex, setActiveIndexState] = useState(0)
   const [maximizedIndex, setMaximizedIndex] = useState<number | null>(null)
-  const [reloadKeys, setReloadKeys] = useState<number[]>(SIDES.map(() => 0))
+  const [reloadKeys, setReloadKeys] = useState<number[]>(Array.from({ length: MAX_SLOTS }, () => 0))
   const [notice, setNotice] = useState('')
+  const [locked, setLocked] = useState<number[]>([])
+  const hysteresisRef = useRef(emptyHysteresis())
   const seededRef = useRef(false)
+  const quadSeededRef = useRef(false)
   const workspacesRef = useRef(workspaces)
   workspacesRef.current = workspaces
   const layoutRef = useRef(layout)
@@ -146,7 +200,7 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
   }, [workspaces])
 
   // ---- Derived aliases --------------------------------------------------------
-  const paneCount: 1 | 2 = layout.visible
+  const paneCount: 1 | 2 = layout.visible === 1 ? 1 : 2
   const activePane: PaneSide = sideOf(activeIndex)
   const maximized: PaneSide | null = maximizedIndex == null ? null : sideOf(maximizedIndex)
   const toState = (slot: PaneSlot): PaneState => ({
@@ -169,9 +223,9 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
   const make = makeSlot
   /** Replace the whole slot list but keep the user's column widths (sizes/panels). */
   const replaceSlots = useCallback((slots: PaneSlot[], visible: 1 | 2) => {
-    setLayout((cur) => ({ ...keepWidths(cur), version: 3, slots, visible }))
+    setLayout((cur) => ({ ...keepWidths(cur), version: 3, slots: padSlots(slots), visible }))
   }, [])
-  const setVisible = useCallback((n: 1 | 2) => setLayout((cur) => (cur.visible === n ? cur : { ...cur, visible: n })), [])
+  const setVisible = useCallback((n: 1 | 2 | 4) => setLayout((cur) => (cur.visible === n ? cur : { ...cur, visible: n })), [])
   /** Reset to a single slot 0 and clear the rest, as the old `setPanes({left, right: EMPTY})` did. */
   const resetTo = useCallback(
     (side: PaneSide, slot: PaneSlot, visible: 1 | 2) =>
@@ -341,7 +395,7 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
 
   const closeRight = useCallback(() => {
     setMaximizedIndex(null)
-    setLayout((cur) => closeRightSlot(cur))
+    setLayout((cur) => (cur.visible === 4 ? collapseFourSlots(cur) : closeRightSlot(cur)))
     setActiveIndex(0)
     const owner = ownerLeadOf(layout.slots[0].targetName)
     if (owner) saveLeadWorkspace(owner, { showAgy: false })
@@ -350,6 +404,11 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
   const toggleSplit = useCallback(() => {
     setMaximizedIndex(null)
     const owner = ownerLeadOf(layout.slots[0].targetName)
+    if (layout.visible === 4) {
+      setLayout((cur) => collapseFourSlots(cur))
+      setActiveIndex(0)
+      return
+    }
     if (paneCount === 2) {
       setVisible(1)
       setActiveIndex(0)
@@ -370,7 +429,108 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
     if (!picked) return
     replaceSlots([...picked.slots], 2)
     if (owner) saveLeadWorkspace(owner, { showAgy: true })
-  }, [paneCount, model, ownerLeadOf, layout, saveLeadWorkspace, setVisible, replaceSlots])
+  }, [paneCount, model, ownerLeadOf, layout, saveLeadWorkspace, setVisible, replaceSlots, layout.visible])
+
+  // ---- Four-slot preset + attention ranking (ultrawide) ------------------------
+  /** Configured leads that own an agy session, most active first. No hard-coded names: the list comes from config + sessions. */
+  // `unreadTargets` is read through a ref (its identity changes every render); `unreadVersion`
+  // bumps only when its contents change, so effects depending on it stay stable.
+  const unreadVersionRef = useRef({ set: unreadTargets, version: 0 })
+  if (unreadVersionRef.current.set !== unreadTargets) {
+    const prev = unreadVersionRef.current
+    const same = prev.set && prev.set.size === unreadTargets?.size && [...(unreadTargets ?? [])].every((k) => prev.set?.has(k))
+    unreadVersionRef.current = { set: unreadTargets, version: same ? prev.version : prev.version + 1 }
+  }
+  const unreadVersion = unreadVersionRef.current.version
+  const unreadRef = unreadVersionRef.current
+  const defaultQuadSlots = useCallback((): PaneSlot[] => {
+    const candidates = rankByAttention(attentionCandidates(model, unreadRef.set), Date.now())
+    const seen = new Set<string>()
+    const out: PaneSlot[] = []
+    for (const c of candidates) {
+      const t = model.byName.get(c.targetName)
+      if (!t || !isAgy(t)) continue
+      if (seen.has(t.target_name)) continue
+      seen.add(t.target_name)
+      out.push(makeSlot(t.target_name, targetPaneUrl(t)))
+    }
+    return out
+  }, [model, unreadVersion])
+
+  const toggleQuad = useCallback(() => {
+    setMaximizedIndex(null)
+    setLayout((cur) => {
+      if (cur.visible === 4) return collapseFourSlots(cur)
+      const fill = defaultQuadSlots()
+      return withFourSlots(cur, fill)
+    })
+  }, [defaultQuadSlots])
+
+  const togglePresetAction = useCallback(() => setLayout((cur) => togglePresetSlot(cur)), [])
+
+  const pin = useCallback((index: number, pinned: boolean) => setLayout((cur) => setPinned(cur, index, pinned)), [])
+
+  /** Manual placement in any slot. Counts as the user's choice, so slots 2+ are pinned. */
+  const openSlot = useCallback(
+    (index: number, targetName: string, url?: string | null, label?: string) => {
+      if (index < 2) {
+        open(index === 0 ? 'left' : 'right', targetName, url, label)
+        return
+      }
+      const target = model.byName.get(targetName)
+      const resolved = url ?? targetPaneUrl(target)
+      setMaximizedIndex(null)
+      setLayout((cur) => setPinned(replaceSlotIndex(cur, index, makeSlot(targetName, resolved, label)), index, true))
+      setActiveIndex(index)
+    },
+    [model, open],
+  )
+  const setActiveIndex = useCallback((index: number) => setActiveIndexState(index), [])
+  const setMaximizedSlot = useCallback((index: number | null) => setMaximizedIndex(index), [])
+
+  const lockSlot = useCallback((index: number, value: boolean) => {
+    setLocked((cur) => {
+      const has = cur.includes(index)
+      if (value && !has) return [...cur, index]
+      if (!value && has) return cur.filter((i) => i !== index)
+      return cur
+    })
+  }, [])
+
+  // Fresh start at ultrawide: put the four most urgent configured agy sessions side by side.
+  useEffect(() => {
+    if (!isUltra || quadSeededRef.current) return
+    if (model.web.length === 0 && !model.defaultTarget) return
+    if (model.agy.length === 0) return
+    quadSeededRef.current = true
+    setLayout((cur) => {
+      // A saved layout is the user's: only a never-touched layout is seeded.
+      if (!freshStart || cur.visible === 4) return cur
+      return withFourSlots(cur, defaultQuadSlots())
+    })
+  }, [isUltra, model, defaultQuadSlots, freshStart])
+
+  // Auto ranking: refill/rotate the unpinned, unlocked slots 2..3 toward the most urgent sessions.
+  useEffect(() => {
+    if (layout.visible !== 4) return
+    const now = Date.now()
+    const candidates = attentionCandidates(model, unreadRef.set)
+    // A focused (active) or scrolled-up slot is the user's: auto ranking never swaps it.
+    const slots = layout.slots.map((s, index) => ({ index, current: s.targetName, pinned: Boolean(s.pinned), locked: locked.includes(index) || index === activeIndex }))
+    const free = slots.filter((s) => s.index >= 2)
+    const decision = decideSwaps({ slots: free, candidates, state: hysteresisRef.current, now })
+    hysteresisRef.current = decision.state
+    if (decision.swaps.length === 0) return
+    setLayout((cur) => {
+      let next = cur
+      for (const sw of decision.swaps) {
+        const t = model.byName.get(sw.targetName)
+        if (!t) continue
+        next = replaceSlotIndex(next, sw.index, makeSlot(t.target_name, targetPaneUrl(t)))
+      }
+      return next
+    })
+  }, [layout, locked, model, unreadVersion, activeIndex])
 
   // Seed Left once sessions load, heal moved URLs, and auto-realign any stale cross-lead right pane on boot.
   useEffect(() => {
@@ -421,11 +581,26 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
   }, [model, targetsAvailable])
 
   const reload = useCallback((side: PaneSide) => setReloadKeys((k) => k.map((n, i) => (i === indexOf(side) ? n + 1 : n))), [])
+  // Stable identities: consumers memoise on these, so a fresh closure per render would loop.
+  const onScreenSlot = useCallback((index: number) => slotIndexVisible(layout, index, maximizedIndex), [layout, maximizedIndex])
+  const onScreen = useCallback((side: PaneSide) => onScreenSlot(indexOf(side)), [onScreenSlot])
+  const reloadSlot = useCallback((index: number) => setReloadKeys((k) => k.map((n, i) => (i === index ? n + 1 : n))), [])
+  const closeSlot = useCallback(
+    (index: number) =>
+      setLayout((cur) => {
+        const slots = cur.slots.slice()
+        slots[index] = emptySlot(index)
+        // Keep three filled slots usable as a 2x2: only collapse when the quad would be mostly empty.
+        const remaining = slots.filter((s) => s.targetName).length
+        return { ...cur, slots, visible: remaining >= 2 ? 4 : 2 }
+      }),
+    [],
+  )
   const clearNotice = useCallback(() => setNotice(''), [])
   const badge = useCallback(
     (key: string): 'L' | 'R' | null => {
       if (layout.slots[0].targetName === key) return 'L'
-      if (layout.visible === 2 && layout.slots[1]?.targetName === key) return 'R'
+      if (layout.visible !== 1 && layout.slots[1]?.targetName === key) return 'R'
       return null
     },
     [layout],
@@ -447,25 +622,60 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
   return {
     layout,
     slots: layout.slots,
+    quad: layout.visible === 4,
+    preset: layout.preset ?? 'row',
+    toggleQuad,
+    togglePreset: togglePresetAction,
+    pin,
+    lockSlot,
+    lockedSlots: locked,
     panelStorage,
     panes,
     paneCount,
     activePane,
     maximized,
     reloadKeys: { left: reloadKeys[0], right: reloadKeys[1] },
+    slotReloadKeys: reloadKeys,
     activeSlot: activeIndex,
     maximizedSlot: maximizedIndex,
-    onScreen: (side: PaneSide) => slotIndexVisible(layout, indexOf(side), maximizedIndex),
+    onScreen,
+    onScreenSlot,
     toggleMaximized,
     notice,
     open,
     openWorkspace,
     closeRight,
+    closeSlot,
+    reloadSlot,
     toggleSplit,
     setActivePane,
+    setActiveIndex,
     setMaximized,
+    setMaximizedSlot,
+    openSlot,
     reload,
     clearNotice,
     badge,
   }
+}
+
+/** Build attention candidates from the session model: one per target, carrying its workers' most urgent signal. */
+function attentionCandidates(model: SessionModel, unreadTargets?: ReadonlySet<string>): AttentionCandidate[] {
+  const out: AttentionCandidate[] = []
+  for (const t of model.all) {
+    const workers = t.workers ?? []
+    const workerNeeds = workers.find((w) => w.needs_attention)?.needs_attention
+    const workerUpdated = workers.reduce<string | undefined>((acc, w) => {
+      if (!w.updated_at) return acc
+      return !acc || w.updated_at > acc ? w.updated_at : acc
+    }, undefined)
+    out.push({
+      targetName: t.target_name,
+      state: t.state,
+      updatedAt: workerUpdated && (!t.updated_at || workerUpdated > t.updated_at) ? workerUpdated : t.updated_at,
+      needsAttention: t.needs_attention || workerNeeds || undefined,
+      unread: Boolean(unreadTargets?.has(t.target_name)),
+    })
+  }
+  return out
 }

@@ -750,7 +750,10 @@ export function App() {
   const issueTitles = useMemo(() => new Map((board?.all_issues || []).map((i) => [i.id, i.title])), [board?.all_issues])
   const sidebarConfig = healthSidebar ?? sessionSidebar
   const model = useSessionModel(targets, board?.leads ?? [], issueTitles, { defaultLead, pinCommand, sidebar: sidebarConfig })
-  const panes = usePanes(model, available)
+  // `notifications` (below) owns the finished-unread set. The ultrawide auto slots rank on it
+  // through a ref, so nothing feeds back into the notifications hook (that would loop).
+  const unreadForPanesRef = useRef<ReadonlySet<string>>(new Set())
+  const panes = usePanes(model, available, { isUltra, unreadTargets: unreadForPanesRef.current })
 
   // The pin choice persists (localStorage). At ultra the Feed starts docked open unless the
   // stored choice says otherwise; below ultra it starts closed exactly as before.
@@ -789,7 +792,7 @@ export function App() {
     feedDocked,
     wide: isWide,
     ultra: isUltra,
-    tiles: panes.maximized ? 1 : panes.paneCount,
+    tiles: panes.maximized ? 1 : panes.layout.visible,
   })
   const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([])
   const [turnSeen, setTurnSeen] = useState<TurnSeenMap>(() => loadTurnSeenMap())
@@ -822,19 +825,17 @@ export function App() {
       if (name) set.add(name)
       return set
     }
-    if (panes.panes.left.targetName) set.add(panes.panes.left.targetName)
-    if (panes.paneCount === 2 && panes.panes.right.targetName) set.add(panes.panes.right.targetName)
+    for (const slot of panes.slots) if (slot.targetName && panes.onScreenSlot(panes.slots.indexOf(slot))) set.add(slot.targetName)
     return set
-  }, [route.name, isPhone, panes.activePane, panes.maximized, panes.paneCount, panes.panes.left.targetName, panes.panes.right.targetName])
+  }, [route.name, isPhone, panes.activePane, panes.maximized, panes.slots, panes.onScreenSlot])
 
   const selectedTargets = useMemo(() => {
     const set = new Set<string>()
     if (route.name === 'session') {
-      if (panes.panes.left.targetName) set.add(panes.panes.left.targetName)
-      if (panes.paneCount === 2 && panes.panes.right.targetName) set.add(panes.panes.right.targetName)
+      for (const slot of panes.slots) if (slot.targetName && panes.onScreenSlot(panes.slots.indexOf(slot))) set.add(slot.targetName)
     }
     return set
-  }, [route.name, panes.panes.left.targetName, panes.panes.right.targetName, panes.paneCount])
+  }, [route.name, panes.slots, panes.onScreenSlot])
 
   const openSession = useCallback(
     (
@@ -1184,6 +1185,7 @@ export function App() {
   })
   const webPush = useWebPush(showToast)
   sessionEventHandlerRef.current = notifications.handleSessionEvent
+  unreadForPanesRef.current = notifications.unreadTargets
 
   const markTurnSeen = useCallback(
     (refOrTarget: TargetTurnRef | string) => {
@@ -2430,6 +2432,7 @@ export function App() {
               refreshing={globalRefreshing}
               onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
               registerRefresher={registerPaneRefresher}
+              onQuadToggle={isUltra && !isPhone ? panes.toggleQuad : undefined}
               onHandoff={(draft) => {
                 setHandoffDraft(draft)
                 setAgyTaskOpen(true)

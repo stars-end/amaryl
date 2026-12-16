@@ -3041,7 +3041,10 @@ async function checkTallSidebar(browser) {
         const n = await page.locator(`[data-testid="${t}"]`).count()
         if (n !== 1) fail(`${tag}: ${t} row missing (${n})`)
       }
-      if ((await page.locator('[data-testid="sidebar-slot-map"]').count()) !== 0) fail(`${tag}: slot map shown with fewer than 3 tiles`)
+      // On ultrawide the four-slot default puts four agy panes on screen, so the slot map shows all four.
+      const slotMap = page.locator('[data-testid="sidebar-slot-map"]')
+      if ((await slotMap.count()) !== 1) fail(`${tag}: slot map missing with four tiles`)
+      else if ((await slotMap.locator('[data-slot]').count()) < 3) fail(`${tag}: slot map should list 3+ tiles`)
       const mBox = await mq.boundingBox()
       const qBox = await qp.boundingBox()
       if (!mBox || !qBox || mBox.y + mBox.height > qBox.y + 1) fail(`${tag}: Model quality must sit above Quota & pool`)
@@ -3137,6 +3140,172 @@ async function checkUltrawideDensityBaseline(browser) {
   }
 }
 
+// Ultrawide Sessions (bd-l0134.7): four native agy panes side by side beside the docked Feed, each at least
+// 380px, no horizontal overflow; the 2x2 toggle works and survives a reload; 2200-2560px falls back to 2x2 or
+// two panes and never renders a pane under its minimum. 1440x900 and 390x844 never auto-open four panes.
+async function checkUltrawideQuad(browser) {
+  const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
+  const GRID = '[data-testid="quad-grid"]'
+  const agy = (name, extra = {}) => ({ target_name: name, window_label: name.split(':')[0], block_id: `acp-${name}`, app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp', ...extra })
+  // Four configured leads with an agy session each; `updated_at` drives "most active first".
+  const quadTargets = [
+    { target_name: 'lead-a:oc', window_label: 'lead-a', block_id: 'oc-a', app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: 'ses_qa', session_url: `${STUB}/session/ses_qa` },
+    agy('lead-a:agy', { updated_at: '2026-12-16T11:00:00Z' }),
+    agy('lead-b:agy', { updated_at: '2026-12-16T11:30:00Z' }),
+    agy('lead-c:agy', { updated_at: '2026-12-16T11:50:00Z' }),
+    agy('lead-d:agy', { needs_attention: 'question', updated_at: '2026-12-16T11:40:00Z' }),
+  ]
+  const sidebarCfg = { primary_leads: ['lead-a', 'lead-b', 'lead-c', 'lead-d'], agy_only_leads: ['lead-b', 'lead-c', 'lead-d'] }
+  const patch = async (route) => {
+    const res = await route.fetch()
+    const data = await res.json()
+    await route.fulfill({ status: res.status(), contentType: 'application/json', body: JSON.stringify({ ...data, sidebar: sidebarCfg, targets: quadTargets }) })
+  }
+  const openSessions = async (page) => {
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('.oc-session').waitFor({ state: 'visible', timeout: 10000 })
+  }
+  const noOverflow = async (page, tag) => {
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (overflow) fail(`${tag}: horizontal overflow`)
+  }
+
+  for (const [width, height] of [[3440, 1440], [2560, 1440], [2200, 1440]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const tag = `quad-${width}`
+    page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
+    page.on('console', (m) => { if (m.type() === 'error') fail(`${tag}: console error ${m.text()}`) })
+    await ctx.route(`${STUB}/**`, (route) => {
+      if (route.request().resourceType() === 'document') route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa;font:13px sans-serif">OpenCode stub</body>' })
+      else route.continue()
+    })
+    await ctx.route('**/api/health', async (route) => {
+      const res = await route.fetch()
+      const data = await res.json()
+      await route.fulfill({ status: res.status(), contentType: 'application/json', body: JSON.stringify({ ...data, sidebar: sidebarCfg }) })
+    })
+    await ctx.route('**/api/sessions', patch)
+    await ctx.route('**/api/review-targets', patch)
+    await ctx.route('**/api/agy/sessions/**', (route) => {
+      const url = new URL(route.request().url())
+      const name = decodeURIComponent(url.pathname.split('/').slice(-2, -1)[0] || '') || 'lead-a:agy'
+      const snap = buildLongAgySnapshot(name, `sid-${name}`, `${name.split(':')[0]} · agy`)
+      if (url.pathname.endsWith('/events')) return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n` })
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(snap) })
+    })
+
+    await openSessions(page)
+    await page.waitForTimeout(800)
+    const feedDocked = (await page.locator(RAIL).count()) === 1
+    if (!feedDocked) fail(`${tag}: Feed not docked beside Sessions`)
+    const shell = page.locator('.oc-session')
+    const layout = await shell.getAttribute('data-slots')
+    const arrangement = await page.locator(GRID).getAttribute('data-arrangement').catch(() => null)
+    if (width === 3440) {
+      if (layout !== '4') fail(`${tag}: expected four visible slots by default at ultrawide, got data-slots=${layout}`)
+      if (arrangement !== 'row') fail(`${tag}: expected four across at 3440, got ${arrangement}`)
+      const panes = page.locator('[data-testid="quad-grid"] > .am-quad-cell')
+      await panes.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      const n = await panes.count()
+      const agyCount = await panes.evaluateAll((els) => els.filter((el) => el.firstElementChild?.getAttribute('data-agy') === 'true').length)
+      if (n !== 4 || agyCount !== 4) fail(`${tag}: expected 4 agy panes, got ${n} slots / ${agyCount} agy`)
+      const boxes = await panes.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { x: r.x, w: r.width } }))
+      for (const b of boxes) if (b.w < 380) fail(`${tag}: agy pane under 380px: ${JSON.stringify(b)}`)
+      const xs = boxes.map((b) => b.x)
+      if (JSON.stringify(xs) !== JSON.stringify([...xs].sort((a, b) => a - b)) || new Set(xs).size !== 4) fail(`${tag}: panes not side by side: ${JSON.stringify(boxes)}`)
+      const railBox = await page.locator(RAIL).boundingBox()
+      if (railBox && Math.max(...boxes.map((b) => b.x + b.w)) > railBox.x + 1) fail(`${tag}: panes overlap the docked Feed`)
+      // Most active first: the needs-founder session leads, then by recency.
+      const names = await panes.evaluateAll((els) => els.map((el) => el.firstElementChild?.getAttribute('data-pane-slot')))
+      if (JSON.stringify(names) !== JSON.stringify(['0', '1', '2', '3'])) fail(`${tag}: slots out of order: ${JSON.stringify(names)}`)
+      await noOverflow(page, tag)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-row-${width}.png`) })
+
+      // 2x2 toggle works and persists across a reload.
+      await page.locator('[data-testid="quad-preset-toggle"]').click()
+      await page.waitForTimeout(300)
+      const gridArr = await page.locator(GRID).getAttribute('data-arrangement')
+      if (gridArr !== 'grid') fail(`${tag}: 2x2 toggle did not switch to grid (${gridArr})`)
+      const gridBoxes = await page.locator('[data-testid="quad-grid"] > .am-quad-cell').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: r.width } }))
+      const rows = new Set(gridBoxes.map((b) => b.y))
+      if (rows.size !== 2 || new Set(gridBoxes.filter((b) => b.y === [...rows][0]).map((b) => b.x)).size !== 2) fail(`${tag}: 2x2 not a 2x2: ${JSON.stringify(gridBoxes)}`)
+      for (const b of gridBoxes) if (b.w < 380) fail(`${tag}: 2x2 agy pane under 380px: ${JSON.stringify(b)}`)
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.locator('[data-lead-chair]').first().waitFor({ state: 'visible', timeout: 10000 })
+      await page.waitForTimeout(600)
+      const after = await page.locator(GRID).getAttribute('data-arrangement').catch(() => null)
+      if (after !== 'grid') fail(`${tag}: 2x2 preset did not persist across reload (${after})`)
+      if ((await shell.getAttribute('data-slots')) !== '4') fail(`${tag}: four-slot layout did not persist across reload`)
+      if ((await page.evaluate(() => JSON.parse(localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').preset)) !== 'grid') fail(`${tag}: preset not in the v3 document`)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-grid-${width}.png`) })
+      // Back to four across, then collapse to two panes.
+      await page.locator('[data-testid="quad-preset-toggle"]').click()
+      await page.waitForTimeout(200)
+      if ((await page.locator(GRID).getAttribute('data-arrangement')) !== 'row') fail(`${tag}: toggle back to row failed`)
+      await page.locator('[data-testid="quad-close"]').click()
+      await page.waitForTimeout(300)
+      if ((await page.locator(GRID).count()) !== 0) fail(`${tag}: quad grid still rendered after close`)
+      if ((await shell.getAttribute('data-slots')) !== '2') fail(`${tag}: closing four-slot layout should leave two panes`)
+    } else {
+      // 2200-2560: a row is only allowed when every column still meets its minimum; otherwise 2x2 or two panes.
+      if (arrangement !== null && arrangement !== 'row' && arrangement !== 'grid' && arrangement !== 'fallback') fail(`${tag}: unexpected arrangement ${arrangement}`)
+      const panes = page.locator('[data-testid="quad-grid"] > .am-quad-cell')
+      await panes.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      const mins = await panes.evaluateAll((els) => els.map((el) => ({ agy: el.firstElementChild?.getAttribute('data-agy') === 'true', w: el.getBoundingClientRect().width })))
+      for (const m of mins) if (m.w < (m.agy ? 380 : 780) - 1) fail(`${tag}: pane under its minimum at ${width}px (${arrangement}): ${JSON.stringify(m)}`)
+      const canvas = await page.locator('.am-canvas').evaluate((el) => el.getBoundingClientRect().width)
+      const minSum = mins.reduce((a, m) => a + (m.agy ? 380 : 780), 0)
+      if (arrangement === 'row' && minSum > canvas + 1) fail(`${tag}: four across at ${width}px although columns need ${minSum} > ${canvas}`)
+      if (arrangement === 'grid' && minSum <= canvas + 1) fail(`${tag}: fell back to 2x2 at ${width}px although four columns (${minSum}) fit ${canvas}`)
+      console.log(`quad-${width}: arrangement=${arrangement} canvas=${Math.round(canvas)} mins=${JSON.stringify(mins.map((m) => (m.agy ? 380 : 780)))}`)
+      // Force the mixed case: open the OpenCode lead in slot 0. Four columns then need 780+380*3 = 1920,
+      // so a canvas narrower than that must fall back to 2x2 with every pane at or above its minimum.
+      await page.evaluate(() => { window.location.hash = '#/s' })
+      await page.locator('[data-lead-chair="lead-a"] .am-row__open').click()
+      await page.waitForTimeout(600)
+      await page.locator('[data-testid="quad-open"]').click().catch(() => {})
+      await page.waitForTimeout(600)
+      const mixedArr = await page.locator(GRID).getAttribute('data-arrangement').catch(() => null)
+      const mixed = await page.locator('[data-testid="quad-grid"] > .am-quad-cell').evaluateAll((els) => els.map((el) => ({ agy: el.firstElementChild?.getAttribute('data-agy') === 'true', w: el.getBoundingClientRect().width })))
+      for (const m of mixed) if (m.w < (m.agy ? 380 : 780) - 1) fail(`${tag}: mixed pane under its minimum (${mixedArr}): ${JSON.stringify(m)}`)
+      const mixedSum = mixed.reduce((a, m) => a + (m.agy ? 380 : 780), 0)
+      if (mixedArr === 'row' && mixedSum > canvas + 1) fail(`${tag}: mixed four across at ${width}px although columns need ${mixedSum} > ${canvas}`)
+      if (mixedArr === 'grid' && new Set(mixed.map((m) => Math.round(m.w))).size > 2) fail(`${tag}: 2x2 fallback columns uneven: ${JSON.stringify(mixed)}`)
+      await noOverflow(page, `${tag}-mixed`)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-mixed-${width}.png`) })
+      console.log(`quad-${width}-mixed: arrangement=${mixedArr} canvas=${Math.round(canvas)} mins=${JSON.stringify(mixed.map((m) => (m.agy ? 380 : 780)))}`)
+      await noOverflow(page, tag)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-fallback-${width}.png`) })
+    }
+    await ctx.close()
+  }
+
+  // Below ultrawide the four-pane default never opens: 1440x900 and 390x844 keep their layout.
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const tag = `quad-unchanged-${width}`
+    page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
+    await ctx.route(`${STUB}/**`, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>stub</body>' }))
+    await ctx.route('**/api/sessions', patch)
+    await ctx.route('**/api/review-targets', patch)
+    await ctx.route('**/api/agy/sessions/**', (route) => {
+      const snap = buildLongAgySnapshot('lead-a:agy', 'sid-lead-a', 'lead-a · agy')
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(snap) })
+    })
+    await openSessions(page)
+    await page.waitForTimeout(800)
+    if ((await page.locator(GRID).count()) !== 0) fail(`${tag}: four-slot layout rendered below ultrawide`)
+    const slots = await page.locator('.oc-session').getAttribute('data-slots')
+    if (slots === '4') fail(`${tag}: four visible slots below ultrawide`)
+    if ((await page.locator('[data-testid="quad-open"]').count()) !== 0) fail(`${tag}: four-slot toggle offered below ultrawide`)
+    if (width === 390 && (await page.locator('.oc-panel-group').count()) !== 1) fail(`${tag}: phone split path changed`)
+    await ctx.close()
+  }
+}
+
 let code = 0
 try {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -3167,6 +3336,7 @@ try {
   await step('checkRichChatBlocksFlow', () => checkRichChatBlocksFlow(browser))
   await step('checkUltrawideFeedDock', () => checkUltrawideFeedDock(browser))
   await step('checkUltrawideDensityBaseline', () => checkUltrawideDensityBaseline(browser))
+  await step('checkUltrawideQuad', () => checkUltrawideQuad(browser))
   await step('checkTallSidebar', () => checkTallSidebar(browser))
   await browser.close()
   console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')

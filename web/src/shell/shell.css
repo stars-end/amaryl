@@ -46,6 +46,13 @@
   border-left: 1px solid var(--color-line-pane);
 }
 
+/* Four-slot presets (ultrawide): a grid of native panes; columns come from the responsive plan. */
+.am-quad-grid { display: grid; overflow: hidden; }
+.am-quad-grid[data-arrangement='grid'] { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+.am-quad-cell { display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--color-line-pane); }
+.am-quad-grid[data-arrangement='grid'] .am-quad-cell { border-bottom: 1px solid var(--color-line-pane); }
+.am-quad-cell:last-child { border-right: 0; }
+
 /* Compact status dots & lead glyph tokens shared across panes */
 .sb-dot,
 .oc-dot {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell,
   BellOff,
@@ -8,9 +8,13 @@ import {
   Cloud,
   Columns2,
   Copy,
+  Grid2x2,
   Maximize2,
   Minimize2,
+  Pin,
+  PinOff,
   RefreshCw,
+  Rows3,
   Terminal,
   X,
 } from 'lucide-react'
@@ -31,9 +35,11 @@ import {
   workerHostTag,
   type PaneProblem,
   type PaneSide,
+  type PaneState,
   type SessionModel,
 } from './model'
 import { LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY } from './paneSlots'
+import { planQuad, slotMinPx } from './quadLayout'
 import type { Panes } from './usePanes'
 import { LeadSwitch, leadPair } from './LeadSwitch'
 import { PaneChromeContext, PaneMetaContext, type HandoffDraft, type PaneChrome, type PaneMeta } from './paneMeta'
@@ -72,6 +78,8 @@ interface Props {
   refreshing?: boolean
   onRefresh?: (shiftKey: boolean) => void
   registerRefresher?: (fn: () => Promise<void>) => () => void
+  /** Offered at ultrawide: open the four-slot layout. */
+  onQuadToggle?: () => void
 }
 
 // OpenCode switches to its phone layout below 768px; keep the conversation pane above that in Split.
@@ -106,6 +114,7 @@ export function SessionCanvas({
   refreshing = false,
   onRefresh,
   registerRefresher,
+  onQuadToggle,
 }: Props) {
   const [meta, setMeta] = useState<Record<PaneSide, PaneMeta>>({ left: {}, right: {} })
   const reportLeft = useCallback(
@@ -120,6 +129,8 @@ export function SessionCanvas({
   const canvasRef = useRef<HTMLDivElement>(null)
   const [canvasWidth, setCanvasWidth] = useState(0)
   const { paneCount, activePane, maximized } = panes
+  const activeIndex = panes.activeSlot
+  const maximizedSlot = panes.maximizedSlot
 
   useEffect(() => {
     const el = canvasRef.current
@@ -145,9 +156,27 @@ export function SessionCanvas({
       ? Math.min(70, Math.max(30, Math.ceil((OPENCODE_MIN_PX / canvasWidth) * 100)))
       : 30
 
+  // Four-slot presets (ultrawide): a CSS grid of 4 or 2 columns, or the plain two-pane split when nothing fits.
+  const quadPlan = useMemo(
+    () =>
+      panes.quad
+        ? planQuad({
+            preset: panes.preset,
+            width: canvasWidth,
+            mins: panes.slots.slice(0, 4).map((s) => slotMinPx(s.kind)),
+          })
+        : null,
+    [panes.quad, panes.preset, canvasWidth, panes.slots],
+  )
+  const quadOn = Boolean(quadPlan && quadPlan.arrangement !== 'fallback' && !isPhone)
+  const quad = quadOn && quadPlan ? quadPlan : null
+
   // Which slots are on screen comes from the slots model; the route visibility
   // and phone rules are layered on top here.
-  const onScreen = (side: PaneSide) => visible && panes.onScreen(side) && (!isPhone || side === activePane)
+  const onScreen = (side: PaneSide | number) => {
+    const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
+    return visible && panes.onScreenSlot(index) && (!isPhone || index === activeIndex)
+  }
 
   useEffect(() => {
     const right = rightRef.current
@@ -156,8 +185,9 @@ export function SessionCanvas({
     else right.expand()
   }, [paneCount])
 
-  const describe = (side: PaneSide) => {
-    const pane = panes.panes[side]
+  const describe = (side: PaneSide | number) => {
+    const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
+    const pane: PaneState = index < 2 ? panes.panes[index === 0 ? 'left' : 'right'] : { targetName: panes.slots[index]?.targetName ?? '', url: panes.slots[index]?.url ?? null, ...(panes.slots[index]?.label ? { label: panes.slots[index].label } : {}) }
     const target = model.byName.get(pane.targetName)
     const worker = pane.targetName.startsWith('worker:')
     const workerObj = worker ? model.findWorker(pane.targetName)?.worker : undefined
@@ -198,8 +228,11 @@ export function SessionCanvas({
 
   const pair = leadPair(model, panes)
 
-  const renderPane = (side: PaneSide) => {
+  const renderPane = (side: PaneSide | number) => {
+    const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
+    const sideKey: PaneSide = index === 0 ? 'left' : 'right'
     const d = describe(side)
+    const onThisScreen = onScreen(index)
     const url = d.pane.targetName ? d.pane.url : null
     const problem = d.pane.targetName && !d.worker ? paneProblem(d.target, d.pane.targetName, d.pane.label, model.pinCommand) : null
     const peer = problem?.kind === 'exited' && d.target ? model.webPeer(d.target.target_name) : undefined
@@ -209,10 +242,10 @@ export function SessionCanvas({
     const chrome: PaneChrome = {
       name: d.name,
       showSplitControls: paneCount === 2,
-      maximized: maximized === side,
-      onReload: () => panes.reload(side),
-      onToggleMaximize: () => panes.setMaximized(maximized === side ? null : side),
-      onClose: side === 'right' && paneCount === 2 ? panes.closeRight : undefined,
+      maximized: maximizedSlot === index,
+      onReload: () => panes.reloadSlot(index),
+      onToggleMaximize: () => panes.setMaximizedSlot(index),
+      onClose: index > 0 && paneCount === 2 ? panes.closeRight : undefined,
       onHandoff,
     }
     return (
@@ -221,13 +254,15 @@ export function SessionCanvas({
           'relative flex h-full min-h-0 flex-col',
           d.agy ? 'bg-card' : 'bg-background',
         )}
-        data-side={side}
-        data-focus-area={side}
+        data-side={sideKey}
+        data-pane-slot={index}
+        data-focus-area={index < 2 ? sideKey : `slot-${index + 1}`}
         data-agy={d.agy || undefined}
         data-acp-merged={mergedAcp || undefined}
-        data-active={paneCount === 2 && activePane === side}
-        onFocusCapture={() => panes.setActivePane(side)}
-        onPointerDownCapture={() => panes.setActivePane(side)}
+        data-active={paneCount === 2 && activeIndex === index}
+        data-pinned={panes.slots[index]?.pinned || undefined}
+        onFocusCapture={() => panes.setActiveIndex(index)}
+        onPointerDownCapture={() => panes.setActiveIndex(index)}
       >
         {!mergedAcp && (
           <div className="flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border px-3 pl-4 max-md:hidden">
@@ -260,14 +295,14 @@ export function SessionCanvas({
                   Last msg {formatPT(d.updatedAt)}
                 </Badge>
               )}
-              {d.acp && meta[side].usage && (
+              {d.acp && meta[sideKey].usage && (
                 <span className="inline-flex h-6 items-center gap-1.5 px-2 font-mono text-[10px] text-muted-foreground tabular-nums" title="Context window used">
                   <Progress
-                    value={Math.max(4, Math.round((meta[side].fill || 0) * 100))}
+                    value={Math.max(4, Math.round((meta[sideKey].fill || 0) * 100))}
                     tone="accent"
                     className="h-1 w-7"
                   />
-                  <span>{meta[side].usage}</span>
+                  <span>{meta[sideKey].usage}</span>
                 </span>
               )}
               <Tooltip>
@@ -278,14 +313,32 @@ export function SessionCanvas({
                     size="icon"
                     className="size-6"
                     aria-label={`Reload ${d.name}`}
-                    onClick={() => panes.reload(side)}
+                    onClick={() => panes.reloadSlot(index)}
                   >
                     <RefreshCw size={13} />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>Reload</TooltipContent>
               </Tooltip>
-              {paneCount === 1 ? null : (
+              {index >= 2 && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-6"
+                      aria-label={panes.slots[index]?.pinned ? 'Unpin slot' : 'Pin slot'}
+                      aria-pressed={Boolean(panes.slots[index]?.pinned)}
+                      onClick={() => panes.pin(index, !panes.slots[index]?.pinned)}
+                    >
+                      {panes.slots[index]?.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{panes.slots[index]?.pinned ? 'Unpin: auto ranking may replace this slot' : 'Pin: keep this session in this slot'}</TooltipContent>
+                </Tooltip>
+              )}
+              {paneCount === 1 && index < 2 ? null : (
                 <>
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -294,15 +347,15 @@ export function SessionCanvas({
                         variant="ghost"
                         size="icon"
                         className="size-6"
-                        aria-label={maximized === side ? 'Restore split' : 'Maximize pane'}
-                        onClick={() => panes.setMaximized(maximized === side ? null : side)}
+                        aria-label={maximizedSlot === index ? 'Restore split' : 'Maximize pane'}
+                        onClick={() => panes.setMaximizedSlot(index)}
                       >
-                        {maximized === side ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                        {maximizedSlot === index ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                       </Button>
                     </TooltipTrigger>
-                    <TooltipContent>{maximized === side ? 'Restore (Esc)' : 'Maximize (⌘⇧M)'}</TooltipContent>
+                    <TooltipContent>{maximizedSlot === index ? 'Restore (Esc)' : 'Maximize (⌘⇧M)'}</TooltipContent>
                   </Tooltip>
-                  {side === 'right' && (
+                  {index > 0 && (
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
@@ -326,16 +379,16 @@ export function SessionCanvas({
         )}
         <div className="oc-pane__deck" hidden={Boolean(problem) || !url}>
           <PaneChromeContext.Provider value={chrome}>
-            <PaneMetaContext.Provider value={side === 'left' ? reportLeft : reportRight}>
+            <PaneMetaContext.Provider value={index === 0 ? reportLeft : reportRight}>
               <ConversationDeck
-                pane={side === 'left' ? 'Left' : 'Right'}
+                pane={index === 0 ? 'Left' : index === 1 ? 'Right' : `Slot${index + 1}`}
                 name={d.pane.targetName}
                 url={problem ? null : url}
                 label={d.name}
-                reloadKey={panes.reloadKeys[side]}
+                reloadKey={panes.slotReloadKeys[index] ?? 0}
                 hideStrip
-                active={onScreen(side) && !problem && Boolean(url)}
-                onSelect={(name, u) => panes.open(side, name, u)}
+                active={onThisScreen && !problem && Boolean(url)}
+                onSelect={(name, u) => panes.openSlot(index, name, u)}
                 registerRefresher={registerRefresher}
               />
             </PaneMetaContext.Provider>
@@ -346,15 +399,24 @@ export function SessionCanvas({
             problem={problem}
             agy={d.agy}
             action={
-              side === 'right' && paneCount === 2
+              index === 1 && paneCount === 2
                 ? { label: 'Close this pane', run: panes.closeRight }
+                : index >= 2
+                  ? { label: 'Close this slot', run: () => panes.closeSlot(index) }
                 : peer
                   ? { label: `Show ${targetLabel(peer.target_name)} in OpenCode`, run: () => panes.openWorkspace(peer.target_name) }
                   : undefined
             }
           />
         ) : !url ? (
-          <EmptyCanvas model={model} available={available} onOpen={(name) => panes.openWorkspace(name, { isPhone })} />
+          index >= 2 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-xs text-muted-foreground">
+              <p>Auto slot</p>
+              <p>The most urgent session fills this slot. Pin a slot to keep it.</p>
+            </div>
+          ) : (
+            <EmptyCanvas model={model} available={available} onOpen={(name) => panes.openWorkspace(name, { isPhone })} />
+          )
         ) : null}
       </div>
     )
@@ -381,6 +443,8 @@ export function SessionCanvas({
         data-active-pane={activePane}
         data-maximized={maximized || ''}
         data-overlay={overlay}
+        data-quad={quadOn || undefined}
+        data-slots={panes.layout.visible}
         aria-label="Sessions"
       >
         <header
@@ -444,6 +508,61 @@ export function SessionCanvas({
           </div>
 
           <div className="flex items-center gap-2">
+            {quadOn && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className={cn('size-7', panes.preset === 'grid' && 'text-[var(--color-accent-ink)]')}
+                      data-testid="quad-preset-toggle"
+                      aria-label={panes.preset === 'grid' ? 'Switch to four across' : 'Switch to 2x2 grid'}
+                      aria-pressed={panes.preset === 'grid'}
+                      onClick={panes.togglePreset}
+                    >
+                      {panes.preset === 'grid' ? <Rows3 size={13} /> : <Grid2x2 size={13} />}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{panes.preset === 'grid' ? 'Four across' : '2x2 grid'}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-7"
+                      data-testid="quad-close"
+                      aria-label="Close four-slot layout"
+                      onClick={panes.toggleQuad}
+                    >
+                      <X size={13} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Back to two panes</TooltipContent>
+                </Tooltip>
+              </>
+            )}
+            {!quadOn && panes.layout.visible !== 4 && onQuadToggle && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-7"
+                    data-testid="quad-open"
+                    aria-label="Open four-slot layout"
+                    onClick={onQuadToggle}
+                  >
+                    <Columns2 size={13} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Four slots</TooltipContent>
+              </Tooltip>
+            )}
             {pair ? (
               <LeadSwitch model={model} panes={panes} allowBoth unreadTargets={unreadTargets} />
             ) : (
@@ -638,6 +757,27 @@ export function SessionCanvas({
             )
           )}
 
+          {quad ? (
+            <div
+              className="am-quad-grid min-h-0 flex-1"
+              data-testid="quad-grid"
+              data-arrangement={quad.arrangement}
+              style={{ gridTemplateColumns: quad.columns }}
+              onScrollCapture={(e) => {
+                const slot = (e.target as HTMLElement).closest<HTMLElement>("[data-pane-slot]")
+                if (!slot) return
+                const el = e.target as HTMLElement
+                panes.lockSlot(Number(slot.dataset.paneSlot), el.scrollTop + el.clientHeight < el.scrollHeight - 4)
+              }}
+            >
+              {quad.visible.map((i) => (
+                // Source order is slot order; the grid's column count decides row vs 2x2.
+                <div key={i} className="am-quad-cell min-h-0 min-w-0">
+                  {renderPane(i)}
+                </div>
+              ))}
+            </div>
+          ) : (
           <PanelGroup
             className="oc-panel-group min-h-0 flex-1"
             direction="horizontal"
@@ -667,6 +807,7 @@ export function SessionCanvas({
               {renderPane('right')}
             </Panel>
           </PanelGroup>
+          )}
         </div>
       </section>
     </TooltipProvider>

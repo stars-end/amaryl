@@ -4,9 +4,8 @@
  * The session canvas is an ordered list of slots. Each slot holds exactly one
  * thing: either a native agy pane (Rex terminal, ACP or Cloudflare harness
  * route) or an OpenCode lead (a web lead conversation or a `worker:` pane).
- * Today only two slots exist: `left` is slot 0 and `right` is slot 1. The
- * model is written for N slots so later layouts can add columns without
- * touching storage again, but nothing beyond two is exposed yet.
+ * `left` is slot 0 and `right` is slot 1; slots 2 and 3 exist only when a
+ * four-across or 2x2 preset is active (ultrawide). `visible` is 1, 2 or 4.
  *
  * Migrations handled here:
  *   v2  `amaryl.cockpit.panes.v2` + `amaryl.cockpit.layout.v2` ({ left, right }, { paneCount })
@@ -20,7 +19,7 @@ export const LEGACY_LAYOUT_KEY = 'amaryl.cockpit.layout.v2'
 export const LEGACY_PANELS_AUTOSAVE_KEY = 'react-resizable-panels:amaryl-cockpit-v4'
 
 /** Maximum number of slots the current build will ever render or persist. */
-export const MAX_SLOTS = 2
+export const MAX_SLOTS = 4
 
 export type SlotKind = 'agy' | 'opencode'
 
@@ -32,14 +31,18 @@ export interface PaneSlot {
   targetName: string
   url: string | null
   label?: string
+  /** The user chose this slot's content; auto ranking never swaps it. */
+  pinned?: boolean
 }
+
+export type PanePreset = 'row' | 'grid'
 
 export interface SlotsLayout {
   version: typeof SLOTS_VERSION
   /** Ordered; index 0 renders leftmost. Empty slots are kept so positions stay stable. */
   slots: PaneSlot[]
-  /** How many trailing slots are on screen. Always 1 or 2 today. */
-  visible: 1 | 2
+  /** How many slots are on screen: 1, 2, or 4. */
+  visible: 1 | 2 | 4
   /** Percent width of each visible slot, in order; omitted when untouched. */
   sizes?: number[]
   /**
@@ -48,6 +51,8 @@ export interface SlotsLayout {
    * parallel localStorage key. Not interpreted by Amaryl.
    */
   panels?: Record<string, unknown>
+  /** Four-slot arrangement: a single row (default) or a 2x2 grid. Omitted when row. */
+  preset?: PanePreset
 }
 
 export type PaneSide = 'left' | 'right'
@@ -72,7 +77,7 @@ export function slotKind(_targetName: string, url: string | null): SlotKind {
 export const emptySlot = (_index: number): PaneSlot => ({ kind: 'opencode', targetName: '', url: null })
 
 export function defaultLayout(): SlotsLayout {
-  return { version: SLOTS_VERSION, slots: [emptySlot(0), emptySlot(1)], visible: 1 }
+  return { version: SLOTS_VERSION, slots: [emptySlot(0), emptySlot(1), emptySlot(2), emptySlot(3)], visible: 1 }
 }
 
 const cleanTarget = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -86,10 +91,16 @@ export function cleanSlot(raw: unknown, index: number): PaneSlot {
   const url = typeof v.url === 'string' && v.url ? v.url : null
   const label = typeof v.label === 'string' && v.label ? v.label : undefined
   // Re-derive the kind from the route so it can never disagree with what renders.
-  return { kind: slotKind(targetName, url), targetName, url, ...(label ? { label } : {}) }
+  return {
+    kind: slotKind(targetName, url),
+    targetName,
+    url,
+    ...(label ? { label } : {}),
+    ...(v.pinned === true ? { pinned: true } : {}),
+  }
 }
 
-const clampVisible = (v: unknown, fallback: 1 | 2): 1 | 2 => (v === 2 ? 2 : v === 1 ? 1 : fallback)
+const clampVisible = (v: unknown, fallback: 1 | 2 | 4): 1 | 2 | 4 => (v === 4 ? 4 : v === 2 ? 2 : v === 1 ? 1 : fallback)
 
 function cleanSizes(raw: unknown): number[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined
@@ -109,7 +120,18 @@ export function cleanLayout(raw: unknown): SlotsLayout {
   const visible = clampVisible(v.visible, slots[1].targetName ? 2 : 1)
   const sizes = cleanSizes(v.sizes)
   const panels = v.panels && typeof v.panels === 'object' && !Array.isArray(v.panels) ? (v.panels as Record<string, unknown>) : undefined
-  return { version: SLOTS_VERSION, slots, visible, ...(sizes ? { sizes } : {}), ...(panels ? { panels } : {}) }
+  // A four-slot document without a preset is the default row; grid is only persisted when chosen.
+  const preset: PanePreset | undefined = v.preset === 'grid' ? 'grid' : undefined
+  // Three slots on screen is not a layout we render: fall back to the nearest lower count.
+  const fixedVisible = visible === 4 && slots.slice(2).every((s) => !s.targetName) ? 2 : visible
+  return {
+    version: SLOTS_VERSION,
+    slots,
+    visible: fixedVisible,
+    ...(sizes ? { sizes } : {}),
+    ...(panels ? { panels } : {}),
+    ...(preset && fixedVisible === 4 ? { preset } : {}),
+  }
 }
 
 /** Build a layout from the old v2 pair. `paneCount` is kept verbatim, as the old UI did (an empty right shows the empty canvas). */
@@ -117,7 +139,7 @@ export function fromLegacy(panes: unknown, paneCount: unknown): SlotsLayout {
   const v = (panes && typeof panes === 'object' ? panes : {}) as Record<string, unknown>
   const left = cleanSlot(v.left, 0)
   const right = cleanSlot(v.right, 1)
-  return { version: SLOTS_VERSION, slots: [left, right], visible: paneCount === 2 ? 2 : 1 }
+  return { ...defaultLayout(), slots: [left, right, emptySlot(2), emptySlot(3)], visible: paneCount === 2 ? 2 : 1 }
 }
 
 /** Extract a usable two-panel percentage layout from react-resizable-panels autoSave state. */
@@ -250,7 +272,54 @@ export function phoneLayout(layout: SlotsLayout): SlotsLayout {
 /** Whether slot `index` is shown, given a maximize override. */
 export function slotIndexVisible(layout: SlotsLayout, index: number, maximized: number | null = null): boolean {
   if (maximized != null) return maximized === index
+  if (layout.visible === 4) return index < 4
   return index === 0 || layout.visible === 2
+}
+
+// ---- Four-slot presets (ultrawide) -------------------------------------------
+// These only ever touch slots 2 and 3 plus `visible`/`preset`, so the two-pane
+// pair and its saved widths are untouched when the user collapses back.
+
+/** Fill slots 2..3 from `fill` (targets not already on screen), preserving anything already placed. */
+export function withFourSlots(layout: SlotsLayout, fill: PaneSlot[]): SlotsLayout {
+  const slots = layout.slots.slice()
+  while (slots.length < MAX_SLOTS) slots.push(emptySlot(slots.length))
+  const taken = new Set(slots.map((s) => s.targetName).filter(Boolean))
+  for (const slot of fill) {
+    if (taken.has(slot.targetName)) continue
+    const i = slots.findIndex((s) => !s.targetName)
+    if (i < 0) break
+    slots[i] = slot
+    taken.add(slot.targetName)
+  }
+  return { ...layout, slots: slots.slice(0, MAX_SLOTS), visible: 4 }
+}
+
+/** Leave the four-slot preset: slots 2..3 are hidden but kept, so re-entering restores them. */
+export function collapseFourSlots(layout: SlotsLayout): SlotsLayout {
+  return layout.visible === 4 ? { ...layout, visible: 2 } : layout
+}
+
+export function togglePreset(layout: SlotsLayout): SlotsLayout {
+  return { ...layout, preset: layout.preset === 'grid' ? undefined : 'grid' }
+}
+
+/** Pin or unpin one slot by index. Pinning a missing index is a no-op. */
+export function setPinned(layout: SlotsLayout, index: number, pinned: boolean): SlotsLayout {
+  if (index < 0 || index >= layout.slots.length || !layout.slots[index].targetName) return layout
+  if (Boolean(layout.slots[index].pinned) === pinned) return layout
+  const slots = layout.slots.slice()
+  const { pinned: _omit, ...rest } = slots[index]
+  slots[index] = pinned ? { ...rest, pinned: true } : rest
+  return { ...layout, slots }
+}
+
+/** Replace the target of slot `index` (auto swaps), dropping any pin since the user pinned the old content. */
+export function replaceSlotIndex(layout: SlotsLayout, index: number, slot: PaneSlot): SlotsLayout {
+  const slots = layout.slots.slice()
+  while (slots.length < MAX_SLOTS) slots.push(emptySlot(slots.length))
+  slots[index] = slot
+  return { ...layout, slots: slots.slice(0, MAX_SLOTS) }
 }
 
 /** Pick what slot 1 should hold when the user hits split, given slot 0. Mirrors the old toggleSplit pick order. */

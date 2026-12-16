@@ -12,6 +12,7 @@ import {
   cleanLayout,
   cleanSlot,
   closeRightSlot,
+  collapseFourSlots,
   defaultLayout,
   emptySlot,
   fromLegacy,
@@ -24,8 +25,12 @@ import {
   slotKind,
   splitPick,
   toggleMaximizedSlot,
+  togglePreset,
+  setPinned,
   usablePanelDoc,
+  withFourSlots,
   withSlot,
+  replaceSlotIndex,
   type SlotsLayout,
 } from '../src/sessions/paneSlots.ts'
 
@@ -86,7 +91,7 @@ describe('paneSlots: v2 migration (amaryl.cockpit.panes.v2 + layout.v2)', () => 
     const { layout, legacyKeys } = migrateLayout(s.get)
     assert.equal(layout.version, SLOTS_VERSION)
     assert.equal(layout.visible, 2)
-    assert.deepEqual(layout.slots, [
+    assert.deepEqual(layout.slots.slice(0, 2), [
       { kind: 'opencode', targetName: 'alpha', url: URLS.lead, label: 'Alpha' },
       { kind: 'agy', targetName: 'alpha:agy', url: URLS.agy },
     ])
@@ -118,9 +123,9 @@ describe('paneSlots: v2 migration (amaryl.cockpit.panes.v2 + layout.v2)', () => 
       [LEGACY_LAYOUT_KEY]: JSON.stringify({ paneCount: 2 }),
     })
     const { layout } = migrateLayout(s.get)
-    assert.deepEqual(layout.slots.map((x) => x.kind), ['opencode', 'agy'])
+    assert.deepEqual(layout.slots.slice(0, 2).map((x) => x.kind), ['opencode', 'agy'])
     assert.equal(layout.slots[0].label, 'W')
-    assert.deepEqual(fromLegacy({ left: { targetName: 'g', url: URLS.cf }, right: {} }, 2).slots.map((x) => x.kind), ['agy', 'opencode'])
+    assert.deepEqual(fromLegacy({ left: { targetName: 'g', url: URLS.cf }, right: {} }, 2).slots.slice(0, 2).map((x) => x.kind), ['agy', 'opencode'])
     // A stale kind on a saved slot is corrected from its route.
     assert.equal(cleanSlot({ kind: 'opencode', targetName: 'alpha:agy', url: URLS.agy }, 1).kind, 'agy')
   })
@@ -144,7 +149,8 @@ describe('paneSlots: malformed and partial saved data falls back safely', () => 
     for (const bad of ['"str"', '42', 'null', '[1,2]', '{"left":null,"right":null}', '{}']) {
       const s = storage({ [LEGACY_PANES_KEY]: bad, [LEGACY_LAYOUT_KEY]: '{"paneCount":2}' })
       const { layout } = migrateLayout(s.get)
-      assert.deepEqual(layout.slots, [emptySlot(0), emptySlot(1)], `panes=${bad}`)
+      assert.deepEqual(layout.slots.slice(0, 2), [emptySlot(0), emptySlot(1)], `panes=${bad}`)
+      assert.equal(layout.slots.length, MAX_SLOTS, `panes=${bad}`)
     }
   })
 
@@ -152,7 +158,7 @@ describe('paneSlots: malformed and partial saved data falls back safely', () => 
     const s = storage({ [LEGACY_PANES_KEY]: JSON.stringify({ left: lead('alpha') }) })
     const { layout } = migrateLayout(s.get)
     assert.equal(layout.visible, 1)
-    assert.deepEqual(layout.slots, [{ kind: 'opencode', targetName: 'alpha', url: URLS.lead }, emptySlot(1)])
+    assert.deepEqual(layout.slots.slice(0, 2), [{ kind: 'opencode', targetName: 'alpha', url: URLS.lead }, emptySlot(1)])
   })
 
   it('ignores a corrupt cockpit-v4 autosave and still migrates the panes', () => {
@@ -190,7 +196,7 @@ describe('paneSlots: malformed and partial saved data falls back safely', () => 
   it('cleans a partial v3 document: pads slots, fixes visible, drops bad sizes', () => {
     assert.deepEqual(cleanLayout({ version: 3, slots: [{ targetName: 'a', url: URLS.lead }] }), {
       version: 3,
-      slots: [{ kind: 'opencode', targetName: 'a', url: URLS.lead }, emptySlot(1)],
+      slots: [{ kind: 'opencode', targetName: 'a', url: URLS.lead }, emptySlot(1), emptySlot(2), emptySlot(3)],
       visible: 1,
     })
     assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }, { targetName: 'b' }] }).visible, 2)
@@ -200,7 +206,7 @@ describe('paneSlots: malformed and partial saved data falls back safely', () => 
     assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }] }).visible, 1)
     assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }, { targetName: 'b' }], visible: 'x' }).visible, 2)
     assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }], visible: 3 }).visible, 1)
-    assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }], visible: 2 }).slots.length, 2)
+    assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }], visible: 2 }).slots.length, MAX_SLOTS)
     assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }], sizes: [50, 'x'] }).sizes, undefined)
     assert.equal(cleanLayout({ version: 3, slots: [{ targetName: 'a' }], sizes: [50, 120] }).sizes, undefined)
     assert.deepEqual(cleanLayout({ version: 3, slots: [{ targetName: 'a' }], sizes: [50, 50] }).sizes, [50, 50])
@@ -232,7 +238,7 @@ describe('paneSlots: aliases and slot editing', () => {
   it('withSlot pads a short slot list and never exceeds MAX_SLOTS', () => {
     const short: SlotsLayout = { version: 3, slots: [], visible: 1 }
     const l = withSlot(short, 'right', makeSlot('r', URLS.agy))
-    assert.equal(l.slots.length, 2)
+    assert.equal(l.slots.length, MAX_SLOTS)
     assert.deepEqual(l.slots[0], emptySlot(0))
     const over = withSlot({ version: 3, slots: [emptySlot(0), emptySlot(1), emptySlot(2)], visible: 1 }, 'left', makeSlot('x', null))
     assert.equal(over.slots.length, MAX_SLOTS)
@@ -352,15 +358,15 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.doesNotMatch(hook, /localStorage\.setItem\('(amaryl\.cockpit\.panes\.v2|amaryl\.cockpit\.layout\.v2)'/)
   })
 
-  it('exposes panes/paneCount as aliases of slot 0 / slot 1 and never more than two', () => {
-    assert.match(hook, /const paneCount: 1 \| 2 = layout\.visible/)
+  it('exposes panes/paneCount as aliases of slot 0 / slot 1, capped at two for legacy consumers', () => {
+    assert.match(hook, /const paneCount: 1 \| 2 = layout\.visible === 1 \? 1 : 2/)
     assert.match(hook, /left: toState\(slotAt\(layout, 'left'\)\)/)
     assert.match(hook, /right: toState\(slotAt\(layout, 'right'\)\)/)
-    assert.equal(MAX_SLOTS, 2)
+    assert.equal(MAX_SLOTS, 4)
   })
 
   it('close-right and split go through the slots reducers; phone opens one slot', () => {
-    assert.match(hook, /setLayout\(\(cur\) => closeRightSlot\(cur\)\)/)
+    assert.match(hook, /cur\.visible === 4 \? collapseFourSlots\(cur\) : closeRightSlot\(cur\)/)
     assert.match(hook, /splitPick\(\{/)
     assert.match(hook, /if \(isPhone \|\| !web \|\| \(agyOnly && !opts\?\.forceAgy\)\) \{\s*resetTo\('left'/)
     assert.match(hook, /const wantAgy = !isPhone && Boolean\(peer\)/)
@@ -372,8 +378,79 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.match(hook, /panelStorageFor\(/)
   })
 
+  it('four-slot presets only seed at ultrawide from config-derived agy sessions, and auto swaps respect pins/locks', () => {
+    assert.match(hook, /export function usePanes\([\s\S]*opts\?: \{ isUltra\?: boolean; unreadTargets\?: ReadonlySet<string> \}/)
+    assert.match(hook, /if \(!isUltra \|\| quadSeededRef\.current\) return/)
+    assert.match(hook, /if \(!freshStart \|\| cur\.visible === 4\) return cur/)
+    assert.match(hook, /return window\.localStorage\.getItem\(SLOTS_KEY\) == null/)
+    assert.match(hook, /rankByAttention\(attentionCandidates\(model, unreadRef\.set\), Date\.now\(\)\)/)
+    // The unread set reaches the ranker through a ref + content version, never through state (no render loop).
+    assert.match(hook, /unreadVersionRef\.current = \{ set: unreadTargets, version: same \? prev\.version : prev\.version \+ 1 \}/)
+    assert.match(hook, /pinned: Boolean\(s\.pinned\), locked: locked\.includes\(index\) \|\| index === activeIndex/)
+    assert.match(hook, /const free = slots\.filter\(\(s\) => s\.index >= 2\)/)
+    // No lead names, host names or paths in the default selection: it walks the model only.
+    assert.doesNotMatch(hook, /:\s*'\/?[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*'/)
+    assert.match(canvas, /panes\.lockSlot\(Number\(slot\.dataset\.paneSlot\), el\.scrollTop \+ el\.clientHeight < el\.scrollHeight - 4\)/)
+    assert.match(canvas, /planQuad\(\{[\s\S]*preset: panes\.preset,[\s\S]*mins: panes\.slots\.slice\(0, 4\)\.map\(\(s\) => slotMinPx\(s\.kind\)\)/)
+  })
+
   it('a full workspace swap keeps the user column widths', () => {
     assert.match(hook, /function keepWidths\(cur: SlotsLayout\)/)
-    assert.match(hook, /setLayout\(\(cur\) => \(\{ \.\.\.keepWidths\(cur\), version: 3, slots, visible \}\)\)/)
+    assert.match(hook, /setLayout\(\(cur\) => \(\{ \.\.\.keepWidths\(cur\), version: 3, slots: padSlots\(slots\), visible \}\)\)/)
+  })
+})
+
+describe('paneSlots: four-slot presets (ultrawide)', () => {
+  const quad: SlotsLayout = {
+    ...defaultLayout(),
+    slots: [makeSlot('a:agy', URLS.agy), makeSlot('b', URLS.lead), makeSlot('c:agy', URLS.acp), makeSlot('d:agy', URLS.agy)],
+    visible: 4,
+  }
+
+  it('a fresh layout has four padded slots, only one visible, and no preset persisted', () => {
+    const l = defaultLayout()
+    assert.equal(l.slots.length, 4)
+    assert.equal(l.visible, 1)
+    assert.equal(l.preset, undefined)
+    assert.equal(JSON.stringify(l).includes('"slots":[{},'), false)
+  })
+
+  it('withFourSlots fills empty trailing slots without duplicating a session already on screen', () => {
+    const l = withFourSlots(defaultLayout(), [makeSlot('x:agy', URLS.agy), makeSlot('a:agy', URLS.agy), makeSlot('y', URLS.lead), makeSlot('z:agy', URLS.agy), makeSlot('w:agy', URLS.agy)])
+    assert.equal(l.visible, 4)
+    assert.deepEqual(l.slots.map((s) => s.targetName), ['x:agy', 'a:agy', 'y', 'z:agy'])
+  })
+
+  it('collapse keeps slots 2-3 and the grid preset so re-entering restores them', () => {
+    const grid = togglePreset(quad)
+    assert.equal(grid.preset, 'grid')
+    const out = collapseFourSlots(grid)
+    assert.equal(out.visible, 2)
+    assert.equal(out.slots[3].targetName, 'd:agy')
+    assert.equal(out.preset, 'grid')
+    assert.equal(togglePreset(grid).preset, undefined)
+    assert.equal(collapseFourSlots(out), out)
+  })
+
+  it('pins are per slot, never survive an empty slot, and an auto swap drops the pin of the content it replaced', () => {
+    const pinned = setPinned(quad, 2, true)
+    assert.equal(pinned.slots[2].pinned, true)
+    assert.equal(pinned.slots[1].pinned, undefined)
+    assert.deepEqual(setPinned(quad, 0, true), setPinned(quad, 0, true))
+    assert.ok(setPinned(quad, 9, true) === quad)
+    assert.deepEqual(setPinned(defaultLayout(), 1, true), defaultLayout(), 'cannot pin an empty slot')
+    assert.ok(setPinned(pinned, 2, true) === pinned, 'already pinned is a no-op')
+    const gone = setPinned(pinned, 2, false)
+    assert.equal('pinned' in gone.slots[2], false)
+    assert.equal(replaceSlotIndex(pinned, 2, makeSlot('e:agy', URLS.agy)).slots[2].pinned, undefined)
+  })
+
+  it('cleans a saved four-slot document: preset kept only while four are visible, a lone slot 3 is hidden', () => {
+    const doc = JSON.parse(JSON.stringify(quad))
+    assert.equal(cleanLayout(doc).visible, 4)
+    assert.equal(cleanLayout({ ...doc, preset: 'grid', visible: 2 }).preset, undefined)
+    assert.equal(cleanLayout({ ...doc, preset: 'hex' }).preset, undefined)
+    assert.deepEqual(cleanLayout({ ...doc, slots: [quad.slots[0], quad.slots[1]], visible: 4 }).visible, 2)
+    assert.equal(cleanLayout({ ...doc, slots: [{ ...quad.slots[2], pinned: true }, ...quad.slots.slice(0, 2)] }).slots[0].pinned, true)
   })
 })

@@ -12,9 +12,11 @@ import { getTelemetryStatus } from '../api'
 
 type PaneLike = {
   activePane: TelemetryPaneSlot
-  paneCount: number
+  activeSlot: number
   maximized: TelemetryPaneSlot | null
-  panes: Record<'left' | 'right', { targetName: string | null }>
+  maximizedSlot: number | null
+  /** Ordered v3 slots; slots 2+ only render in the ultrawide four-slot layout. */
+  slots: ReadonlyArray<{ targetName: string }>
 }
 
 export type TelemetrySourceKind = 'initial' | 'hash' | 'nav' | 'keyboard' | 'palette' | 'button' | 'back'
@@ -163,13 +165,15 @@ export function useUiTelemetry(args: {
   }, [client, where.route, where.subtab])
 
   // --- Pane focus (session view) ---
-  const focusKey = `${panes.activePane}|${panes.paneCount}|${panes.maximized ?? ''}|${panes.panes.left.targetName ?? ''}|${panes.panes.right.targetName ?? ''}`
+  const activeSlotName = panes.slots[panes.activeSlot]?.targetName ?? ''
+  const focusKey = `${panes.activeSlot}|${panes.maximizedSlot ?? ''}|${panes.slots.map((s) => s.targetName).join('|')}`
   const paneTimerRef = useRef(createActiveTimer())
   const paneTimer = paneTimerRef.current
   useEffect(() => {
-    const slot: TelemetryPaneSlot = panes.maximized ?? panes.activePane
-    const targetName =
-      (slot === 'right' ? panes.panes.right.targetName : panes.panes.left.targetName) || panes.panes.left.targetName
+    const index = panes.maximizedSlot ?? panes.activeSlot
+    // Slots 0/1 keep their long-standing names; the four-slot layout adds slot3 / slot4.
+    const slot: TelemetryPaneSlot = index === 0 ? 'left' : index === 1 ? 'right' : index === 2 ? 'slot3' : index === 3 ? 'slot4' : panes.activePane
+    const targetName = panes.slots[index]?.targetName || activeSlotName
     const kind = targetName ? telemetryTargetKind(targetName) : null
     paneTimer.start()
     return () => {
@@ -182,7 +186,7 @@ export function useUiTelemetry(args: {
         active_ms: paneTimer.take(),
       })
     }
-  }, [client, focusKey, panes.maximized, panes.activePane, panes.panes.left.targetName, panes.panes.right.targetName, paneTimer])
+  }, [client, focusKey, panes.maximizedSlot, panes.activeSlot, panes.activePane, panes.slots, activeSlotName, paneTimer])
 
   // --- Badge seen: a non-zero badge visible for >= 1 s on the current view ---
   useEffect(() => {

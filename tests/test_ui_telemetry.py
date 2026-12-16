@@ -67,6 +67,8 @@ def test_parse_accepts_every_event_shape() -> None:
         {"type": "badge_seen", "route": "needs", "subtab": "overview", "count": 1, "ms_visible": 999},
         {"type": "layout", "mode": "wide", "feed_docked": "yes", "tiles": 2},
         {"type": "pane_focus", "slot": "left", "target_kind": "worker", "active_ms": 1, "repo": "example-repo"},
+        {"type": "pane_focus", "slot": "slot5", "target_kind": "agy", "active_ms": 1},
+        {"type": "layout", "mode": "quad", "feed_docked": True, "tiles": 4},
         {"type": "view_exit", "route": "needs", "subtab": "overview", "active_ms": 1, "source": "nav", "lead": "x"},
         {"type": "view_exit", "route": "needs", "subtab": "overview", "source": "nav"},  # missing active_ms
         {"route": "needs", "subtab": "overview", "active_ms": 1, "source": "nav"},  # missing type
@@ -75,6 +77,22 @@ def test_parse_accepts_every_event_shape() -> None:
 def test_parse_rejects_unknown_or_unsafe(bad: dict) -> None:
     with pytest.raises(UiTelemetryError):
         parse_events_payload([bad])
+
+
+def test_parse_accepts_four_slot_events() -> None:
+    """The ultrawide four-slot layout reports slot3/slot4 and four tiles; left/right/single stay valid."""
+    events = parse_events_payload(
+        [
+            {"type": "pane_focus", "slot": "slot3", "target_kind": "agy", "active_ms": 10},
+            {"type": "pane_focus", "slot": "slot4", "target_kind": "agy", "active_ms": 20},
+            {"type": "pane_focus", "slot": "left", "target_kind": "opencode_lead", "active_ms": 30},
+            {"type": "pane_focus", "slot": "right", "target_kind": "worker", "active_ms": 40},
+            {"type": "layout", "mode": "ultra", "feed_docked": True, "tiles": 4},
+            {"type": "layout", "mode": "ultra", "feed_docked": True, "tiles": 2},
+        ]
+    )
+    assert [e["slot"] for e in events if e["type"] == "pane_focus"] == ["slot3", "slot4", "left", "right"]
+    assert [e["tiles"] for e in events if e["type"] == "layout"] == [4, 2]
 
 
 def test_parse_rejects_malformed_payloads() -> None:
