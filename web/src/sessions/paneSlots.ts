@@ -31,13 +31,6 @@ export interface PaneSlot {
   targetName: string
   url: string | null
   label?: string
-  /** The user chose this slot's content; auto ranking never swaps it. */
-  pinned?: boolean
-  /**
-   * The user explicitly unpinned this watch slot to opt into auto ranking.
-   * Absent (the default) means stable/pinned: incoming messages never swap it.
-   */
-  auto?: boolean
 }
 
 export type PanePreset = 'row' | 'grid'
@@ -101,8 +94,6 @@ export function cleanSlot(raw: unknown, index: number): PaneSlot {
     targetName,
     url,
     ...(label ? { label } : {}),
-    ...(v.pinned === true ? { pinned: true } : {}),
-    ...(v.auto === true ? { auto: true } : {}),
   }
 }
 
@@ -278,8 +269,8 @@ export function phoneLayout(layout: SlotsLayout): SlotsLayout {
 /** Whether slot `index` is shown, given a maximize override. */
 export function slotIndexVisible(layout: SlotsLayout, index: number, maximized: number | null = null): boolean {
   if (maximized != null) return maximized === index
-  if (layout.visible === 4) return index < 4
-  return index === 0 || layout.visible === 2
+  // `visible` is a count: slots at or beyond it are hidden but retained.
+  return index >= 0 && index < layout.visible
 }
 
 // ---- Four-slot presets (ultrawide) -------------------------------------------
@@ -310,45 +301,6 @@ export function togglePreset(layout: SlotsLayout): SlotsLayout {
   return { ...layout, preset: layout.preset === 'grid' ? undefined : 'grid' }
 }
 
-/** Pin or unpin one slot by index. Pinning a missing index is a no-op. */
-export function setPinned(layout: SlotsLayout, index: number, pinned: boolean): SlotsLayout {
-  if (index < 0 || index >= layout.slots.length || !layout.slots[index].targetName) return layout
-  const cur = layout.slots[index]
-  const slots = layout.slots.slice()
-  if (pinned) {
-    if (cur.pinned === true && cur.auto !== true) return layout
-    const { auto: _auto, ...rest } = cur
-    slots[index] = { ...rest, pinned: true }
-  } else {
-    // Explicit unpin opts the watch slot into auto ranking; stability remains the default.
-    if (cur.pinned !== true && cur.auto === true) return layout
-    const { pinned: _omit, ...rest } = cur
-    slots[index] = { ...rest, auto: true }
-  }
-  return { ...layout, slots }
-}
-
-/** True while a slot is held/stable. Unpinned (auto: true) watch slots may be ranked. */
-export function slotIsPinned(slot: PaneSlot | undefined): boolean {
-  return slot?.auto !== true
-}
-
-/**
- * Replace only the left active pair (slots 0 + 1) atomically, keeping the rest
- * of the layout. In four-slot mode Slots 2 + 3 and `visible: 4` stay untouched.
- */
-export function replaceLeftPair(layout: SlotsLayout, left: PaneSlot, right: PaneSlot, visible: 1 | 2): SlotsLayout {
-  const slots = layout.slots.slice()
-  while (slots.length < MAX_SLOTS) slots.push(emptySlot(slots.length))
-  slots[0] = left
-  slots[1] = right
-  return {
-    ...layout,
-    slots: slots.slice(0, MAX_SLOTS),
-    visible: layout.visible === 4 ? 4 : visible,
-  }
-}
-
 export type LayoutChoice = '2x1' | '4x1' | '2x2'
 
 /** Explicit 2x1 | 4x1 | 2x2 switcher transitions. Re-entering four slots restores/keeps Slots 2 + 3. */
@@ -370,7 +322,7 @@ export function applyLayoutChoice(
   return withFourSlots({ ...layout, preset: 'grid' }, fill())
 }
 
-/** Replace the target of slot `index` (auto swaps), dropping any pin since the user pinned the old content. */
+/** Replace the target of slot `index`. */
 export function replaceSlotIndex(layout: SlotsLayout, index: number, slot: PaneSlot): SlotsLayout {
   const slots = layout.slots.slice()
   while (slots.length < MAX_SLOTS) slots.push(emptySlot(slots.length))

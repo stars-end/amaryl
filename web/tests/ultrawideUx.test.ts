@@ -8,9 +8,6 @@ const {
   applyLayoutChoice,
   collapseFourSlots,
   makeSlot,
-  replaceLeftPair,
-  setPinned,
-  slotIsPinned,
   withFourSlots,
   createSlotMetaStore,
   paneIdentity,
@@ -19,9 +16,6 @@ const {
   applyLayoutChoice: typeof import('../src/sessions/paneSlots.ts').applyLayoutChoice
   collapseFourSlots: typeof import('../src/sessions/paneSlots.ts').collapseFourSlots
   makeSlot: typeof import('../src/sessions/paneSlots.ts').makeSlot
-  replaceLeftPair: typeof import('../src/sessions/paneSlots.ts').replaceLeftPair
-  setPinned: typeof import('../src/sessions/paneSlots.ts').setPinned
-  slotIsPinned: typeof import('../src/sessions/paneSlots.ts').slotIsPinned
   withFourSlots: typeof import('../src/sessions/paneSlots.ts').withFourSlots
   createSlotMetaStore: typeof import('../src/sessions/paneMetaStore.ts').createSlotMetaStore
   paneIdentity: typeof import('../src/sessions/paneIdentity.ts').paneIdentity
@@ -49,61 +43,18 @@ function four(): SlotsLayout {
   return { ...base, widths: { 0: 30, 1: 20, 2: 25, 3: 25 }, preset: 'grid' }
 }
 
-describe('linked left-pair switching preserves Slots 2 + 3 (ultrawide 4-slot)', () => {
-  it('replaces only Slots 0 + 1 and keeps visible: 4, the preset and the watch panes', () => {
-    const before = four()
-    const after = replaceLeftPair(before, slot('beta:oc', URLS.leadB), slot('beta:agy', URLS.agyB), 2)
-    assert.equal(after.visible, 4)
-    assert.equal(after.preset, 'grid')
-    assert.deepEqual(after.widths, before.widths)
-    assert.equal(after.slots[0].targetName, 'beta:oc')
-    assert.equal(after.slots[1].targetName, 'beta:agy')
-    assert.equal(after.slots[2], before.slots[2])
-    assert.equal(after.slots[3], before.slots[3])
-    assert.equal(after.slots.length, 4)
+describe('the linked left-pair rule and pins are gone (one active slot, one reducer)', () => {
+  it('paneSlots no longer exports replaceLeftPair / setPinned / slotIsPinned', () => {
+    const src = readFileSync(new URL('../src/sessions/paneSlots.ts', import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /replaceLeftPair|setPinned|slotIsPinned|pinned\?:|auto\?:/)
+    const canvas = readFileSync(new URL('../src/sessions/SessionCanvas.tsx', import.meta.url), 'utf8')
+    assert.doesNotMatch(canvas, /data-pinned|onTogglePin|panes\.pin\(/)
   })
 
-  it('a single-slot left switch (no paired agy) leaves the right pair alone', () => {
-    const before = four()
-    const after = replaceLeftPair(before, slot('beta:oc', URLS.leadB), makeSlot('', null), 1)
-    assert.equal(after.visible, 4)
-    assert.equal(after.slots[1].targetName, '')
-    assert.equal(after.slots[2], before.slots[2])
-    assert.equal(after.slots[3], before.slots[3])
-  })
-
-  it('in 2-slot mode the same helper keeps the 2-slot semantics', () => {
-    const two: SlotsLayout = { visible: 2, slots: [slot('alpha:oc', URLS.leadA), slot('alpha:agy', URLS.agyA)] }
-    const after = replaceLeftPair(two, slot('beta:oc', URLS.leadB), slot('beta:agy', URLS.agyB), 2)
-    assert.equal(after.visible, 2)
-    assert.equal(after.slots[0].targetName, 'beta:oc')
-    assert.equal(after.slots[1].targetName, 'beta:agy')
-  })
-})
-
-describe('watch slots are stable by default; auto ranking only after an explicit unpin', () => {
-  it('a fresh slot is held (pinned-by-default) and never auto-ranked', () => {
-    const s = makeSlot('gamma', URLS.cf)
-    assert.equal('pinned' in s, false)
-    assert.equal('auto' in s, false)
-    assert.equal(slotIsPinned(s), true)
-  })
-
-  it('explicit unpin marks the slot auto; pinning clears it', () => {
-    const layout: SlotsLayout = withFourSlots({ visible: 2, slots: [slot('a', URLS.leadA), slot('b', URLS.agyA)] }, [slot('gamma', URLS.cf)])
-    const unpinned = setPinned(layout, 2, false)
-    assert.equal('pinned' in unpinned.slots[2], false)
-    assert.equal(unpinned.slots[2].auto, true)
-    assert.equal(slotIsPinned(unpinned.slots[2]), false)
-    const pinned = setPinned(unpinned, 2, true)
-    assert.equal(pinned.slots[2].pinned, true)
-    assert.equal('auto' in pinned.slots[2], false)
-    assert.equal(slotIsPinned(pinned.slots[2]), true)
-  })
-
-  it('usePanes locks every non-auto watch slot out of the auto-ranking pool', () => {
+  it('usePanes routes every slot mutation through the one reducer', () => {
     const src = readFileSync(new URL('../src/sessions/usePanes.ts', import.meta.url), 'utf8')
-    assert.match(src, /locked: locked\.includes\(index\) \|\| index === activeIndex \|\| slotIsPinned\(s\)/)
+    assert.match(src, /setState\(\(cur\) => slots\(cur, action\)\)/)
+    assert.doesNotMatch(src, /setLayout\(\(cur\) =>/) // no parallel layout writes
   })
 })
 

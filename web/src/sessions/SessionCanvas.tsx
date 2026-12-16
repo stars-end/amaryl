@@ -34,7 +34,7 @@ import {
   type PaneState,
   type SessionModel,
 } from './model'
-import { LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, slotIsPinned, type LayoutChoice } from './paneSlots'
+import { LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, type LayoutChoice } from './paneSlots'
 import { planQuad, slotMinPx } from './quadLayout'
 import type { Panes } from './usePanes'
 import { LeadSwitch, leadPair } from './LeadSwitch'
@@ -283,7 +283,6 @@ export function SessionCanvas({
     for (let index = 0; index < 4; index += 1) {
       const d = describe(index)
       const slot = panes.slots[index]
-      const pinned = Boolean(slot?.targetName) ? slotIsPinned(slot) : false
       out.push({
         name: d.name,
         badge: d.identity,
@@ -297,11 +296,9 @@ export function SessionCanvas({
           index >= 2
             ? {
                 index,
-                pinned,
                 currentTarget: slot?.targetName ?? '',
                 options: slotSwitchOptions,
                 onSelect: (name, url) => panes.openSlot(index, name, url),
-                onTogglePin: () => panes.pin(index, !pinned),
               }
             : undefined,
       })
@@ -317,7 +314,6 @@ export function SessionCanvas({
     panes.setMaximizedSlot,
     panes.closeRight,
     panes.openSlot,
-    panes.pin,
     onHandoff,
     slotSwitchOptions,
   ])
@@ -370,7 +366,7 @@ export function SessionCanvas({
         data-harness={d.identity.harness}
         data-tone={d.identity.tone}
         data-active={panes.layout.visible > 1 && activeIndex === index}
-        data-pinned={slotIsPinned(panes.slots[index]) || undefined}
+        data-flash={panes.flashSlot === index || undefined}
         onFocusCapture={() => panes.setActiveIndex(index)}
         onPointerDownCapture={() => panes.setActiveIndex(index)}
       >
@@ -454,7 +450,8 @@ export function SessionCanvas({
           <PaneChromeContext.Provider value={chrome}>
             <PaneMetaContext.Provider value={reportMeta[index]}>
               <ConversationDeck
-                pane={index === 0 ? 'Left' : index === 1 ? 'Right' : `Slot${index + 1}`}
+                key={d.pane.targetName}
+                pane={`Slot ${index + 1}`}
                 name={d.pane.targetName}
                 url={problem ? null : url}
                 label={d.name}
@@ -485,7 +482,7 @@ export function SessionCanvas({
           index >= 2 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-xs text-muted-foreground">
               <p>Auto slot</p>
-              <p>The most urgent session fills this slot. Pin a slot to keep it.</p>
+              <p>The most urgent session fills this slot.</p>
             </div>
           ) : (
             <EmptyCanvas model={model} available={available} onOpen={(name) => panes.openWorkspace(name, { isPhone })} />
@@ -778,7 +775,22 @@ export function SessionCanvas({
               )}
             </div>
           ) : (
-            panes.notice && (
+            <>
+            {panes.undo && (
+              <div
+                className="flex items-center justify-between gap-3 border-b border-border bg-muted px-4 py-1.5 text-xs text-foreground"
+                role="status"
+                data-testid="slot-undo-toast"
+              >
+                <span>
+                  Replaced <strong>{panes.undo.entry.label || panes.undo.entry.sessionId}</strong> in slot {panes.undo.slot + 1}.
+                </span>
+                <Button type="button" variant="ghost" size="sm" className="h-6 text-xs" onClick={() => panes.back(panes.undo!.slot)}>
+                  Undo (⌘[)
+                </Button>
+              </div>
+            )}
+            {panes.notice && (
               <div
                 className="flex items-center justify-between gap-3 border-b border-[var(--attn-border)] bg-[var(--attn-bg)] px-4 py-1.5 text-xs text-[var(--color-attn)]"
                 role="status"
@@ -795,7 +807,8 @@ export function SessionCanvas({
                   <X size={12} />
                 </Button>
               </div>
-            )
+            )}
+            </>
           )}
 
           {quad ? (
@@ -805,10 +818,12 @@ export function SessionCanvas({
               data-arrangement={quad.arrangement}
               style={{ gridTemplateColumns: quad.columns }}
               onScrollCapture={(e) => {
+                // Scroll position is session state, not slot state: the active slot (the one
+                // the user is reading) is the one auto ranking leaves alone.
                 const slot = (e.target as HTMLElement).closest<HTMLElement>("[data-pane-slot]")
                 if (!slot) return
-                const el = e.target as HTMLElement
-                panes.lockSlot(Number(slot.dataset.paneSlot), el.scrollTop + el.clientHeight < el.scrollHeight - 4)
+                const index = Number(slot.dataset.paneSlot)
+                panes.setActiveIndex(index)
               }}
             >
               {quad.visible.map((i) => (

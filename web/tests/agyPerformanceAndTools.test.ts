@@ -25,6 +25,7 @@ import {
   computeRolledVisibleCount,
   evaluateScrollPosition,
   resolveSessionScrollAction,
+  shouldRestoreOnMount,
   restoreNeedsRetry,
 } from '../src/hooks/agyScrollState.ts'
 import type { AgyMessage, AgySessionSnapshot, AgyToolCall } from '../src/types.ts'
@@ -466,6 +467,16 @@ describe('Agy auto-scroll, buffer roll-off, and transcript cap (bd-5khg4.14)', (
     assert.equal(tail.id, 'm-new-1')
     assert.equal(tail.text, 'hello world')
     assert.equal(tail.at, '2026-12-07T20:12:00Z')
+  })
+
+  it('a pane that mounts with a stored scrolled-up position restores it instead of snapping', () => {
+    // A moved/swapped pane (session-keyed scroll) keeps its place: never force-scrolled.
+    assert.equal(shouldRestoreOnMount({ wasPinned: false, savedScrollTop: 640, snapToBottom: true }), true)
+    // Pinned to bottom, or no stored offset: the normal snap applies.
+    assert.equal(shouldRestoreOnMount({ wasPinned: true, savedScrollTop: 640, snapToBottom: true }), false)
+    assert.equal(shouldRestoreOnMount({ wasPinned: false, savedScrollTop: 0, snapToBottom: true }), false)
+    // No snap requested: nothing to override.
+    assert.equal(shouldRestoreOnMount({ wasPinned: false, savedScrollTop: 640, snapToBottom: false }), false)
   })
 
   it('resets stickBottom and snaps on target, reloadKey, session_id, loading->false, and active->true when pinned', () => {

@@ -26,7 +26,6 @@ import {
   splitPick,
   toggleMaximizedSlot,
   togglePreset,
-  setPinned,
   usablePanelDoc,
   withFourSlots,
   withSlot,
@@ -351,7 +350,7 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
 
   it('v3 is the only pane/layout key the hook persists; v2 keys are consumed and removed', () => {
     assert.match(hook, /migrateLayout\(\(k\) => window\.localStorage\.getItem\(k\)\)/)
-    assert.match(hook, /saveLayout\(\(k, v\) => window\.localStorage\.setItem\(k, v\), layout\)/)
+    assert.match(hook, /saveLayout\(\(k, v\) => window\.localStorage\.setItem\(k, v\), state\.layout\)/)
     for (const k of [LEGACY_PANES_KEY, LEGACY_LAYOUT_KEY, LEGACY_PANELS_AUTOSAVE_KEY]) {
       assert.match(hook, new RegExp(`window\\.localStorage\\.removeItem\\(k\\)`))
     }
@@ -365,11 +364,15 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.equal(MAX_SLOTS, 4)
   })
 
-  it('close-right and split go through the slots reducers; phone opens one slot', () => {
-    assert.match(hook, /cur\.visible === 4 \? collapseFourSlots\(cur\) : closeRightSlot\(cur\)/)
-    assert.match(hook, /splitPick\(\{/)
-    assert.match(hook, /if \(isPhone \|\| !web \|\| \(agyOnly && !opts\?\.forceAgy\)\) \{\s*resetTo\('left'/)
+  it('close-right and split go through the slot reducer; phone opens one slot', () => {
+    assert.match(hook, /const \[state, setState\] = useState<SlotState>/)
+    assert.match(hook, /const dispatch = useCallback\(\(action: SlotAction\) => setState\(\(cur\) => slots\(cur, action\)\), \[\]\)/)
+    assert.match(hook, /if \(cur\.visible === 4 \|\| cur\.visible === 2\) \{\s*dispatch\(\{ type: 'layout', choice: '2x1' \}\)/)
+    assert.match(hook, /if \(isPhone \|\| !web \|\| \(agyOnly && !opts\?\.forceAgy\)\) \{\s*placePair\([^\n]*, null, 1\)/)
     assert.match(hook, /const wantAgy = !isPhone && Boolean\(peer\)/)
+    // Pins, the separate target index and the linked left-pair rule are gone.
+    assert.doesNotMatch(hook, /replaceLeftPair|setPinned|slotIsPinned|lockSlot|lockedSlots/)
+    assert.doesNotMatch(readFileSync(new URL('../src/sessions/paneSlots.ts', import.meta.url), 'utf8'), /export function (replaceLeftPair|setPinned|slotIsPinned)/)
   })
 
   it('the PanelGroup persists its widths through the v3 document, not its own localStorage key', () => {
@@ -378,25 +381,24 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.match(hook, /panelStorageFor\(/)
   })
 
-  it('four-slot presets only seed at ultrawide from config-derived agy sessions, and auto swaps respect pins/locks', () => {
+  it('four-slot presets only seed at ultrawide from config-derived agy sessions; auto swaps never touch the active slot', () => {
     assert.match(hook, /export function usePanes\([\s\S]*opts\?: \{ isUltra\?: boolean; unreadTargets\?: ReadonlySet<string> \}/)
     assert.match(hook, /if \(!isUltra \|\| quadSeededRef\.current\) return/)
-    assert.match(hook, /if \(!freshStart \|\| cur\.visible === 4\) return cur/)
+    assert.match(hook, /if \(!freshStart \|\| stateRef\.current\.layout\.visible === 4\) return/)
     assert.match(hook, /return window\.localStorage\.getItem\(SLOTS_KEY\) == null/)
     assert.match(hook, /rankByAttention\(attentionCandidates\(model, unreadRef\.set\), Date\.now\(\)\)/)
     // The unread set reaches the ranker through a ref + content version, never through state (no render loop).
     assert.match(hook, /unreadVersionRef\.current = \{ set: unreadTargets, version: same \? prev\.version : prev\.version \+ 1 \}/)
-    assert.match(hook, /pinned: Boolean\(s\.pinned\), locked: locked\.includes\(index\) \|\| index === activeIndex/)
-    assert.match(hook, /const free = slots\.filter\(\(s\) => s\.index >= 2\)/)
+    assert.match(hook, /const free = \[2, 3\]\.filter\(\(i\) => i !== state\.active\)/)
+    assert.match(hook, /dispatch\(\{ type: 'auto-swap', slot: sw\.index, session: /)
     // No lead names, host names or paths in the default selection: it walks the model only.
     assert.doesNotMatch(hook, /:\s*'\/?[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*'/)
-    assert.match(canvas, /panes\.lockSlot\(Number\(slot\.dataset\.paneSlot\), el\.scrollTop \+ el\.clientHeight < el\.scrollHeight - 4\)/)
     assert.match(canvas, /planQuad\(\{[\s\S]*preset: panes\.preset,[\s\S]*mins: panes\.slots\.slice\(0, 4\)\.map\(\(s\) => slotMinPx\(s\.kind\)\)/)
   })
 
-  it('a full workspace swap keeps the user column widths', () => {
-    assert.match(hook, /function keepWidths\(cur: SlotsLayout\)/)
-    assert.match(hook, /setLayout\(\(cur\) => \(\{ \.\.\.keepWidths\(cur\), version: 3, slots: padSlots\(slots\), visible \}\)\)/)
+  it('a full workspace swap keeps the user column widths (the reducer spreads the layout, never rebuilds it)', () => {
+    assert.match(hook, /dispatch\(\{ type: 'place', slot: 0, session: left, now \}\)/)
+    assert.match(readFileSync(new URL('../src/sessions/slotReducer.ts', import.meta.url), 'utf8'), /layout: \{ \.\.\.state\.layout, slots \}/)
   })
 })
 
@@ -432,17 +434,12 @@ describe('paneSlots: four-slot presets (ultrawide)', () => {
     assert.equal(collapseFourSlots(out), out)
   })
 
-  it('pins are per slot, never survive an empty slot, and an auto swap drops the pin of the content it replaced', () => {
-    const pinned = setPinned(quad, 2, true)
-    assert.equal(pinned.slots[2].pinned, true)
-    assert.equal(pinned.slots[1].pinned, undefined)
-    assert.deepEqual(setPinned(quad, 0, true), setPinned(quad, 0, true))
-    assert.ok(setPinned(quad, 9, true) === quad)
-    assert.deepEqual(setPinned(defaultLayout(), 1, true), defaultLayout(), 'cannot pin an empty slot')
-    assert.ok(setPinned(pinned, 2, true) === pinned, 'already pinned is a no-op')
-    const gone = setPinned(pinned, 2, false)
-    assert.equal('pinned' in gone.slots[2], false)
-    assert.equal(replaceSlotIndex(pinned, 2, makeSlot('e:agy', URLS.agy)).slots[2].pinned, undefined)
+  it('saved pin fields from the previous design are dropped on load', () => {
+    const legacy = { ...quad, slots: [{ ...quad.slots[0], pinned: true, auto: true }, ...quad.slots.slice(1)] }
+    const cleaned = cleanLayout(JSON.parse(JSON.stringify(legacy)))
+    assert.equal('pinned' in cleaned.slots[0], false)
+    assert.equal('auto' in cleaned.slots[0], false)
+    assert.equal(cleaned.slots[0].targetName, 'a:agy')
   })
 
   it('cleans a saved four-slot document: preset kept only while four are visible, a lone slot 3 is hidden', () => {
@@ -451,6 +448,6 @@ describe('paneSlots: four-slot presets (ultrawide)', () => {
     assert.equal(cleanLayout({ ...doc, preset: 'grid', visible: 2 }).preset, undefined)
     assert.equal(cleanLayout({ ...doc, preset: 'hex' }).preset, undefined)
     assert.deepEqual(cleanLayout({ ...doc, slots: [quad.slots[0], quad.slots[1]], visible: 4 }).visible, 2)
-    assert.equal(cleanLayout({ ...doc, slots: [{ ...quad.slots[2], pinned: true }, ...quad.slots.slice(0, 2)] }).slots[0].pinned, true)
+    assert.equal('pinned' in cleanLayout({ ...doc, slots: [{ ...quad.slots[2], pinned: true }, ...quad.slots.slice(0, 2)] }).slots[0], false)
   })
 })

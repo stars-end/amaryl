@@ -12,27 +12,27 @@ import {
   sizesFromPanelAutosave,
   sideOf,
   slotAt,
-  slotKind,
-  closeRightSlot,
-  splitPick,
-  toggleMaximizedSlot,
-  slotIndexVisible,
   makeSlot,
-  withSlot,
-  withFourSlots,
-  collapseFourSlots,
-  togglePreset as togglePresetSlot,
-  setPinned,
-  slotIsPinned,
-  replaceSlotIndex,
-  replaceLeftPair as replaceLeftPairSlots,
-  applyLayoutChoice,
   MAX_SLOTS,
   type LayoutChoice,
   type PanePreset,
   type PaneSlot,
   type SlotsLayout,
 } from './paneSlots.ts'
+import {
+  FLASH_MS,
+  initialSlotState,
+  isVisible,
+  previewOpen,
+  slots,
+  UNDO_MS,
+  type OpenedSession,
+  type OpenPreview,
+  type SlotAction,
+  type SlotState,
+  type UndoToast,
+} from './slotReducer.ts'
+import { sessionStore, type SessionStore } from './sessionStore.ts'
 import { decideSwaps, emptyHysteresis, rankByAttention, type AttentionCandidate } from './attentionRanking'
 import {
   isAgy,
@@ -52,11 +52,6 @@ export function padSlots(slots: PaneSlot[]): PaneSlot[] {
   const out = slots.slice()
   while (out.length < MAX_SLOTS) out.push(emptySlot(out.length))
   return out
-}
-
-/** Carry the user's column widths across a full slot replacement. */
-function keepWidths(cur: SlotsLayout): Pick<SlotsLayout, 'sizes' | 'panels'> {
-  return { ...(cur.sizes ? { sizes: cur.sizes } : {}), ...(cur.panels ? { panels: cur.panels } : {}) }
 }
 
 export interface LeadWorkspace {
@@ -101,44 +96,56 @@ export interface Panes {
   /** Per-slot reload counters (same values as `reloadKeys` for slots 0/1). */
   slotReloadKeys: readonly number[]
   notice: string
-  /** Toggle maximize for a side; restores the split when that side is already maximized. */
-  toggleMaximized: (side: PaneSide) => void
-  open: (side: PaneSide, targetName: string, url?: string | null, label?: string) => void
-  /** Atomic Per-Lead Workspace switch: keeps Lead <-> agy buddy paired cleanly. */
+  /** Every sidebar click / palette open. The reducer's click rules pick the slot. */
+  open: (targetName: string, url?: string | null, label?: string) => void
+  /**
+   * Lead workspace open. Resolves the pair (lead + agy buddy) the way the
+   * per-lead workspace always did, then places each surface through the reducer.
+   */
   openWorkspace: (
     targetName: string,
     opts?: { side?: PaneSide; isPhone?: boolean; label?: string; url?: string | null; forceAgy?: boolean; preferWeb?: boolean },
   ) => void
-  closeRight: () => void
-  /** Close (empty) one slot by index; collapses the four-slot layout when fewer than 4 remain usable. */
+  /** Cmd+Shift+N: place a session in a slot. */
+  place: (slot: number, targetName: string, url?: string | null, label?: string) => void
+  /** Cmd+[ : undo the last replace in a slot (default: the active slot). */
+  back: (slot?: number) => void
+  /** Cmd+W: close a slot (default: the active slot). */
+  close: (slot?: number) => void
+  /** Close (empty) one slot by index, for the pane chrome close buttons. */
   closeSlot: (index: number) => void
+  /** Closes the right pane / collapses the split (the ⌘\ shortcut and header button). */
+  closeRight: () => void
   reloadSlot: (index: number) => void
-  /** Open a target in slot `index` directly (four-slot layouts). A manual choice pins the slot. */
+  /** Open a target in slot `index` directly (explicit picker). Same as `place`. */
   openSlot: (index: number, targetName: string, url?: string | null, label?: string) => void
   setActiveIndex: (index: number) => void
   setMaximizedSlot: (index: number | null) => void
-  toggleSplit: () => void
   setActivePane: (side: PaneSide) => void
   setMaximized: (side: PaneSide | null) => void
   reload: (side: PaneSide) => void
   clearNotice: () => void
   badge: (key: string) => 'L' | 'R' | null
-  /** Ordered slots (v3). left === slots[0], right === slots[1] below 2200px and on phone. */
+  /** The undo toast (slot + old session), or null. Live for 4s. */
+  undo: UndoToast | null
+  /** The slot whose 400ms ring flash is live, or null. */
+  flashSlot: number | null
+  /** Dry run for the hover preview: what slot would this session open into? */
+  previewOpen: (sessionId: string) => OpenPreview
+  /** Session-keyed store: drafts, scroll and stream state survive slot moves. */
+  sessions: SessionStore
+  /** Ordered slots (v3). left === slots[0], right === slots[1]. */
   layout: SlotsLayout
   slots: readonly PaneSlot[]
   /** Four-slot preset: true while four slots are on screen (ultrawide only). */
   quad: boolean
   preset: PanePreset
-  /** Open / close the four-slot layout. Closing keeps slots 2-3 for next time. */
-  toggleQuad: () => void
-  togglePreset: () => void
   /** Explicit 2x1 | 4x1 | 2x2 segmented layout control. */
   setLayoutChoice: (choice: LayoutChoice) => void
-  pin: (index: number, pinned: boolean) => void
-  /** Tell the model a slot is focused or scrolled so auto ranking leaves it alone. */
-  lockSlot: (index: number, locked: boolean) => void
-  /** True while any slot is focused or scrolled away from the bottom. */
-  lockedSlots: readonly number[]
+  /** Toggle the split (Cmd+\): collapse to slot 0, or open slot 1. */
+  toggleSplit: () => void
+  /** Open / close the four-slot layout. Closing keeps slots 2-3 for next time. */
+  toggleQuad: () => void
   /** Storage adapter for the PanelGroup: column widths live in the v3 document. */
   panelStorage: { getItem(name: string): string | null; setItem(name: string, value: string): void }
   activeSlot: number
@@ -149,6 +156,12 @@ export interface Panes {
   onScreenSlot: (index: number) => boolean
 }
 
+type WorkspaceOpts = { side?: PaneSide; isPhone?: boolean; label?: string; url?: string | null; forceAgy?: boolean; preferWeb?: boolean }
+
+/**
+ * The whole slot model is one reducer. `state` is the reducer state; every
+ * click, drag, shortcut and layout switch below is a `SlotAction` through it.
+ */
 export function usePanes(
   model: SessionModel,
   targetsAvailable: boolean | null,
@@ -156,10 +169,11 @@ export function usePanes(
 ): Panes {
   const isUltra = Boolean(opts?.isUltra)
   const unreadTargets = opts?.unreadTargets
-  // ---- Slots model (v3) -------------------------------------------------------
-  // `layout` is the single source of truth: an ordered list of slots plus how
-  // many are visible. `left`/`right` are aliases of slot 0 / slot 1 below.
-  const [layout, setLayout] = useState<SlotsLayout>(() => migrateLayout((k) => window.localStorage.getItem(k)).layout)
+  const [state, setState] = useState<SlotState>(() =>
+    initialSlotState(migrateLayout((k) => window.localStorage.getItem(k)).layout),
+  )
+  const dispatch = useCallback((action: SlotAction) => setState((cur) => slots(cur, action)), [])
+  const { layout } = state
   // True when nothing was saved for this origin before this load: only then may defaults be seeded.
   const [freshStart] = useState(() => {
     try {
@@ -171,22 +185,19 @@ export function usePanes(
   const [workspaces, setWorkspaces] = useState<Record<string, LeadWorkspace>>(() =>
     load(WORKSPACES_KEY, {}, cleanWorkspaces),
   )
-  const [activeIndex, setActiveIndexState] = useState(0)
-  const [maximizedIndex, setMaximizedIndex] = useState<number | null>(null)
-  const [reloadKeys, setReloadKeys] = useState<number[]>(Array.from({ length: MAX_SLOTS }, () => 0))
   const [notice, setNotice] = useState('')
-  const [locked, setLocked] = useState<number[]>([])
   const hysteresisRef = useRef(emptyHysteresis())
   const seededRef = useRef(false)
   const quadSeededRef = useRef(false)
   const workspacesRef = useRef(workspaces)
   workspacesRef.current = workspaces
-  const layoutRef = useRef(layout)
-  layoutRef.current = layout
+  const stateRef = useRef(state)
+  stateRef.current = state
 
+  // Layout persisted per device in localStorage (active/back/undo are session state, not persisted).
   useEffect(() => {
     try {
-      saveLayout((k, v) => window.localStorage.setItem(k, v), layout)
+      saveLayout((k, v) => window.localStorage.setItem(k, v), state.layout)
       // Legacy keys are consumed into v3 on first load; drop them so they never resurrect.
       // The PanelGroup now reads/writes widths through `panelStorage` (v3 only).
       for (const k of [LEGACY_PANES_KEY, LEGACY_LAYOUT_KEY, LEGACY_PANELS_AUTOSAVE_KEY]) {
@@ -195,7 +206,19 @@ export function usePanes(
     } catch {
       /* storage full or blocked */
     }
-  }, [layout])
+  }, [state.layout])
+
+  // Timers: the ring flash lasts 400ms, the undo toast 4s. Both are reducer actions.
+  useEffect(() => {
+    if (!state.flash) return
+    const t = window.setTimeout(() => dispatch({ type: 'tick-flash', now: Date.now() }), FLASH_MS)
+    return () => window.clearTimeout(t)
+  }, [state.flash, dispatch])
+  useEffect(() => {
+    if (!state.undo) return
+    const t = window.setTimeout(() => dispatch({ type: 'dismiss-undo' }), UNDO_MS)
+    return () => window.clearTimeout(t)
+  }, [state.undo, dispatch])
 
   useEffect(() => {
     try {
@@ -207,8 +230,8 @@ export function usePanes(
 
   // ---- Derived aliases --------------------------------------------------------
   const paneCount: 1 | 2 = layout.visible === 1 ? 1 : 2
-  const activePane: PaneSide = sideOf(activeIndex)
-  const maximized: PaneSide | null = maximizedIndex == null ? null : sideOf(maximizedIndex)
+  const activePane: PaneSide = sideOf(state.active)
+  const maximized: PaneSide | null = state.maximized == null ? null : sideOf(state.maximized)
   const toState = (slot: PaneSlot): PaneState => ({
     targetName: slot.targetName,
     url: slot.url,
@@ -218,44 +241,11 @@ export function usePanes(
     left: toState(slotAt(layout, 'left')),
     right: toState(slotAt(layout, 'right')),
   }
-  const setActivePane = useCallback((side: PaneSide) => setActiveIndex(indexOf(side)), [])
-  const setMaximized = useCallback((side: PaneSide | null) => setMaximizedIndex(side ? indexOf(side) : null), [])
-  const toggleMaximized = useCallback(
-    (side: PaneSide) => setMaximizedIndex((cur) => toggleMaximizedSlot(cur, indexOf(side))),
-    [],
+  const setActivePane = useCallback((side: PaneSide) => dispatch({ type: 'focus', slot: indexOf(side) }), [dispatch])
+  const setMaximized = useCallback(
+    (side: PaneSide | null) => dispatch({ type: 'maximize', slot: side ? indexOf(side) : null }),
+    [dispatch],
   )
-
-  const setSlot = useCallback((side: PaneSide, slot: PaneSlot) => setLayout((cur) => withSlot(cur, side, slot)), [])
-  const make = makeSlot
-  /** Replace the whole slot list but keep the user's column widths (sizes/panels). */
-  const replaceSlots = useCallback((slots: PaneSlot[], visible: 1 | 2) => {
-    setLayout((cur) => ({ ...keepWidths(cur), version: 3, slots: padSlots(slots), visible }))
-  }, [])
-  const setVisible = useCallback((n: 1 | 2 | 4) => setLayout((cur) => (cur.visible === n ? cur : { ...cur, visible: n })), [])
-  /** Reset to a single slot 0 and clear the rest, as the old `setPanes({left, right: EMPTY})` did. */
-  const resetTo = useCallback(
-    (side: PaneSide, slot: PaneSlot, visible: 1 | 2) => {
-      const left = side === 'left' ? slot : emptySlot(0)
-      const right = side === 'right' ? slot : emptySlot(1)
-      setLayout((cur) =>
-        cur.visible === 4
-          ? replaceLeftPairSlots(cur, left, right, visible)
-          : { ...keepWidths(cur), version: 3, slots: padSlots([left, right]), visible },
-      )
-    },
-    [],
-  )
-  /**
-   * Linked left-pair switch: in four-slot mode only Slots 0 + 1 change; Slots 2 + 3,
-   * `visible: 4`, the 2x2 preset and saved widths stay exactly as the user left them.
-   */
-  const setLeftPair = useCallback((left: PaneSlot, right: PaneSlot, visible: 1 | 2) => {
-    setLayout((cur) =>
-      cur.visible === 4
-        ? replaceLeftPairSlots(cur, left, right, visible)
-        : { ...keepWidths(cur), version: 3, slots: padSlots([left, right]), visible },
-    )
-  }, [])
 
   const saveLeadWorkspace = useCallback((leadName: string, patch: Partial<LeadWorkspace>) => {
     if (!leadName) return
@@ -279,63 +269,82 @@ export function usePanes(
     [model],
   )
 
+  /** Resolve a session through the model. */
+  const resolveSession = useCallback(
+    (targetName: string, url?: string | null, label?: string): OpenedSession => ({
+      sessionId: targetName,
+      url: url ?? targetPaneUrl(model.byName.get(targetName)),
+      ...(label ? { label } : {}),
+    }),
+    [model],
+  )
+
+  /** Every sidebar click / palette open. The reducer's click rules pick the slot. */
   const open = useCallback(
-    (side: PaneSide, targetName: string, url?: string | null, label?: string) => {
+    (targetName: string, url?: string | null, label?: string) => {
       const target = model.byName.get(targetName)
-      const resolved = url ?? targetPaneUrl(target)
-      setMaximizedIndex(null)
-      setLayout((cur) => {
-        const slot: PaneSlot = { kind: slotKind(targetName, resolved), targetName, url: resolved, ...(label ? { label } : {}) }
-        const next = withSlot(cur, side, slot)
-        const owner = ownerLeadOf(next.slots[0].targetName)
-        if (owner) {
-          const peer = model.agyPeer(owner)
-          const rightIsPeer = Boolean(peer && next.slots[1]?.targetName === peer.target_name)
-          saveLeadWorkspace(owner, {
-            leftTarget: next.slots[0].targetName,
-            leftUrl: next.slots[0].url,
-            leftLabel: next.slots[0].label,
-            ...(side === 'right' ? { showAgy: rightIsPeer } : {}),
-          })
-        }
-        return next
-      })
-      setActivePane(side)
-      if (side === 'right') setVisible(2)
+      const session = resolveSession(targetName, url, label)
+      dispatch({ type: 'maximize', slot: null })
+      dispatch({ type: 'open', session, now: Date.now() })
       setNotice(
-        !targetName || resolved || paneProblem(target, targetName, label, model.pinCommand)
+        !targetName || session.url || paneProblem(target, targetName, label, model.pinCommand)
           ? ''
           : `${label || targetLabel(targetName)} has no browser route.`,
       )
     },
-    [model, ownerLeadOf, saveLeadWorkspace, setActivePane, setVisible],
+    [model, dispatch, resolveSession],
+  )
+
+  /** Cmd+Shift+N / explicit picker / drag-drop: place a session in a slot. */
+  const place = useCallback(
+    (slot: number, targetName: string, url?: string | null, label?: string) => {
+      dispatch({ type: 'maximize', slot: null })
+      dispatch({ type: 'place', slot, session: resolveSession(targetName, url, label), now: Date.now() })
+    },
+    [dispatch, resolveSession],
   )
 
   const openWorkspace = useCallback(
-    (
-      targetName: string,
-      opts?: { side?: PaneSide; isPhone?: boolean; label?: string; url?: string | null; forceAgy?: boolean; preferWeb?: boolean },
-    ) => {
+    (targetName: string, opts?: WorkspaceOpts) => {
       const side = opts?.side ?? 'left'
       const isPhone = Boolean(opts?.isPhone)
-      // Explicit Shift+click into Right pane stays manual
+      // Explicit Shift+click is a placement: the user named the slot, so it goes to slot 1.
       if (side === 'right' && !isPhone) {
-        open('right', targetName, opts?.url, opts?.label)
+        place(1, targetName, opts?.url, opts?.label)
         return
       }
 
       const target = model.byName.get(targetName)
       const isWorker = targetName.startsWith('worker:')
-      setMaximizedIndex(null)
+      dispatch({ type: 'maximize', slot: null })
+
+      /**
+       * Place a resolved workspace pair through the reducer: the lead surface in
+       * slot 0, its agy buddy in slot 1 (or slot 1 emptied for a single-pane
+       * workspace). Each slot is a plain replace with its own back entry, so
+       * Cmd+[ on either slot restores what the workspace replaced.
+       */
+      const placePair = (left: OpenedSession, right: OpenedSession | null, visible: 1 | 2) => {
+        const now = Date.now()
+        dispatch({ type: 'place', slot: 0, session: left, now })
+        if (right) dispatch({ type: 'place', slot: 1, session: right, now: now + 1 })
+        else if (stateRef.current.layout.slots[1].targetName) dispatch({ type: 'close', slot: 1 })
+        // A pair is a two-slot layout unless the current one already shows four; then leave it.
+        const cur = stateRef.current.layout.visible
+        if (cur === 4) return
+        if (visible === 2 && cur === 1) dispatch({ type: 'layout', choice: '2x1' })
+        else if (visible === 1 && cur === 2) dispatch({ type: 'close', slot: 1 })
+      }
+      const session = (name: string, url: string | null, label?: string): OpenedSession => ({ sessionId: name, url, ...(label ? { label } : {}) })
 
       // 1. Standalone ad-hoc Neon sub-task (not paired with any lead): clean full-width workspace
       if (target && isAgy(target) && !model.webPeer(targetName)) {
         const resolved = opts?.url ?? targetPaneUrl(target)
-        resetTo('left', make(targetName, resolved, opts?.label), 1)
+        placePair(session(targetName, resolved, opts?.label), null, 1)
         setNotice(
           !resolved && !paneProblem(target, targetName, opts?.label, model.pinCommand)
             ? `${opts?.label || targetLabel(targetName)} has no browser route.`
-            : ''
+            : '',
         )
         return
       }
@@ -343,7 +352,7 @@ export function usePanes(
       // 1b. Cloudflare Native read-only companion: open in Left pane (Shift+click opens on Right for side-by-side comparison)
       if (target && isCfHarness(target)) {
         const resolved = opts?.url ?? targetPaneUrl(target)
-        setSlot('left', make(targetName, resolved, opts?.label || target.session_title || undefined))
+        placePair(session(targetName, resolved, opts?.label || target.session_title || undefined), null, 1)
         setNotice('')
         return
       }
@@ -355,7 +364,7 @@ export function usePanes(
         const agyUrl = opts?.url ?? targetPaneUrl(target)
         const agyOnly = model.isAgyOnly(targetName) || (web ? model.isAgyOnly(web.target_name) : false)
         if (isPhone || !web || (agyOnly && !opts?.forceAgy)) {
-          resetTo('left', make(targetName, agyUrl, opts?.label), 1)
+          placePair(session(targetName, agyUrl, opts?.label), null, 1)
           setNotice('')
           return
         }
@@ -363,7 +372,7 @@ export function usePanes(
         const leftTarget = saved?.leftTarget?.startsWith('worker:') ? saved.leftTarget : web.target_name
         const leftUrl = leftTarget === web.target_name ? targetPaneUrl(web) : (saved?.leftUrl ?? targetPaneUrl(web))
         const leftLabel = leftTarget === web.target_name ? undefined : saved?.leftLabel
-        setLeftPair(make(leftTarget, leftUrl, leftLabel), make(targetName, agyUrl, opts?.label), 2)
+        placePair(session(leftTarget, leftUrl, leftLabel), session(targetName, agyUrl, opts?.label), 2)
         saveLeadWorkspace(web.target_name, { leftTarget, leftUrl, leftLabel, showAgy: true })
         setNotice('')
         return
@@ -376,8 +385,7 @@ export function usePanes(
         const peer = owner ? model.agyPeer(owner.target_name) : undefined
         const saved = owner ? workspacesRef.current[owner.target_name] : undefined
         const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? paneCount === 2)
-        const right = wantAgy && peer ? make(peer.target_name, targetPaneUrl(peer)) : emptySlot(1)
-        setLeftPair(make(targetName, resolved, opts?.label), right, wantAgy && peer ? 2 : 1)
+        placePair(session(targetName, resolved, opts?.label), wantAgy && peer ? session(peer.target_name, targetPaneUrl(peer)) : null, wantAgy ? 2 : 1)
         if (owner) {
           saveLeadWorkspace(owner.target_name, {
             leftTarget: targetName,
@@ -396,18 +404,14 @@ export function usePanes(
       const peer = model.agyPeer(targetName)
       if (model.isAgyOnly(targetName) && peer && !opts?.preferWeb && !opts?.forceAgy) {
         const agyUrl = targetPaneUrl(peer)
-        resetTo('left', make(peer.target_name, agyUrl), 1)
+        placePair(session(peer.target_name, agyUrl), null, 1)
         saveLeadWorkspace(targetName, { leftTarget: peer.target_name, leftUrl: agyUrl, leftLabel: undefined, showAgy: false })
         setNotice('')
         return
       }
       const saved = workspacesRef.current[targetName]
       const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? true)
-      setLeftPair(
-        make(targetName, leadUrl, opts?.label),
-        wantAgy && peer ? make(peer.target_name, targetPaneUrl(peer)) : emptySlot(1),
-        wantAgy && peer ? 2 : 1,
-      )
+      placePair(session(targetName, leadUrl, opts?.label), wantAgy && peer ? session(peer.target_name, targetPaneUrl(peer)) : null, wantAgy ? 2 : 1)
       saveLeadWorkspace(targetName, { leftTarget: targetName, leftUrl: leadUrl, leftLabel: undefined, showAgy: wantAgy })
       setNotice(
         !targetName || leadUrl || paneProblem(target, targetName, opts?.label, model.pinCommand)
@@ -415,46 +419,36 @@ export function usePanes(
           : `${opts?.label || targetLabel(targetName)} has no browser route.`,
       )
     },
-    [model, open, paneCount, resetTo, setLeftPair, saveLeadWorkspace, setSlot, make],
+    [model, open, paneCount, saveLeadWorkspace, dispatch],
   )
 
-  const closeRight = useCallback(() => {
-    setMaximizedIndex(null)
-    setLayout((cur) => (cur.visible === 4 ? collapseFourSlots(cur) : closeRightSlot(cur)))
-    setActiveIndex(0)
-    const owner = ownerLeadOf(layout.slots[0].targetName)
-    if (owner) saveLeadWorkspace(owner, { showAgy: false })
-  }, [layout, ownerLeadOf, saveLeadWorkspace])
-
+  const back = useCallback((slot?: number) => dispatch({ type: 'back', slot, now: Date.now() }), [dispatch])
+  const close = useCallback(
+    (slot?: number) => dispatch(slot == null ? { type: 'close' } : { type: 'close', slot }),
+    [dispatch],
+  )
+  /** Pane chrome close: empty the slot, and leave the quad when too little remains to fill it. */
+  const closeSlot = useCallback(
+    (index: number) => {
+      dispatch({ type: 'close', slot: index })
+      const remaining = stateRef.current.layout.slots.filter((s) => s.targetName).length - 1
+      if (stateRef.current.layout.visible === 4 && remaining < 2) dispatch({ type: 'layout', choice: '2x1' })
+    },
+    [dispatch],
+  )
+  /** The split toggle (Cmd+\) and the header close button: collapse to slot 0, or open the split. */
   const toggleSplit = useCallback(() => {
-    setMaximizedIndex(null)
-    const owner = ownerLeadOf(layout.slots[0].targetName)
-    if (layout.visible === 4) {
-      setLayout((cur) => collapseFourSlots(cur))
-      setActiveIndex(0)
+    dispatch({ type: 'maximize', slot: null })
+    const cur = stateRef.current.layout
+    if (cur.visible === 4 || cur.visible === 2) {
+      dispatch({ type: 'layout', choice: '2x1' })
       return
     }
-    if (paneCount === 2) {
-      setVisible(1)
-      setActiveIndex(0)
-      if (owner) saveLeadWorkspace(owner, { showAgy: false })
-      return
-    }
-    const picked = splitPick({
-      slot0: layout.slots[0],
-      webPeer: (name) => model.webPeer(name),
-      agyPeer: (lead) => model.agyPeer(lead),
-      ownerLead: owner,
-      cfHarness: model.cfHarness,
-      web: model.web,
-      agy: model.agy,
-      urlOf: (name) => targetPaneUrl(model.byName.get(name)),
-      isAgy: (name) => isAgy(model.byName.get(name)),
-    })
-    if (!picked) return
-    replaceSlots([...picked.slots], 2)
-    if (owner) saveLeadWorkspace(owner, { showAgy: true })
-  }, [paneCount, model, ownerLeadOf, layout, saveLeadWorkspace, setVisible, replaceSlots, layout.visible])
+    // Single: open the split with the buddy surface in slot 1 through the reducer.
+    const pick = splitPickSession(cur, model, ownerLeadOf(cur.slots[0].targetName))
+    if (pick) dispatch({ type: 'place', slot: 1, session: pick, now: Date.now() })
+    dispatch({ type: 'layout', choice: '2x1' })
+  }, [dispatch, model, ownerLeadOf])
 
   // ---- Four-slot preset + attention ranking (ultrawide) ------------------------
   /** Configured leads that own an agy session, most active first. No hard-coded names: the list comes from config + sessions. */
@@ -463,68 +457,41 @@ export function usePanes(
   const unreadVersionRef = useRef({ set: unreadTargets, version: 0 })
   if (unreadVersionRef.current.set !== unreadTargets) {
     const prev = unreadVersionRef.current
-    const same = prev.set && prev.set.size === unreadTargets?.size && [...(unreadTargets ?? [])].every((k) => prev.set?.has(k))
+    const same = prev.set && unreadTargets && prev.set.size === unreadTargets.size && [...unreadTargets].every((k) => prev.set?.has(k))
     unreadVersionRef.current = { set: unreadTargets, version: same ? prev.version : prev.version + 1 }
   }
   const unreadVersion = unreadVersionRef.current.version
   const unreadRef = unreadVersionRef.current
-  const defaultQuadSlots = useCallback((): PaneSlot[] => {
+  const defaultQuadSlots = useCallback((): OpenedSession[] => {
     const candidates = rankByAttention(attentionCandidates(model, unreadRef.set), Date.now())
     const seen = new Set<string>()
-    const out: PaneSlot[] = []
+    const out: OpenedSession[] = []
     for (const c of candidates) {
       const t = model.byName.get(c.targetName)
-      if (!t || !isAgy(t)) continue
-      if (seen.has(t.target_name)) continue
+      if (!t || !isAgy(t) || seen.has(t.target_name)) continue
       seen.add(t.target_name)
-      out.push(makeSlot(t.target_name, targetPaneUrl(t)))
+      out.push(resolveSession(t.target_name, targetPaneUrl(t)))
     }
     return out
-  }, [model, unreadVersion])
+  }, [model, unreadVersion, resolveSession])
 
   const toggleQuad = useCallback(() => {
-    setMaximizedIndex(null)
-    setLayout((cur) => {
-      if (cur.visible === 4) return collapseFourSlots(cur)
-      const fill = defaultQuadSlots()
-      return withFourSlots(cur, fill)
-    })
-  }, [defaultQuadSlots])
+    dispatch({ type: 'maximize', slot: null })
+    if (stateRef.current.layout.visible === 4) dispatch({ type: 'layout', choice: '2x1' })
+    else dispatch({ type: 'layout', choice: '4x1', fill: defaultQuadSlots() })
+  }, [defaultQuadSlots, dispatch])
 
-  const togglePresetAction = useCallback(() => setLayout((cur) => togglePresetSlot(cur)), [])
   const setLayoutChoice = useCallback(
-    (choice: LayoutChoice) => setLayout((cur) => applyLayoutChoice(cur, choice, defaultQuadSlots)),
-    [defaultQuadSlots],
+    (choice: LayoutChoice) => dispatch({ type: 'layout', choice, fill: defaultQuadSlots() }),
+    [defaultQuadSlots, dispatch],
   )
 
-  const pin = useCallback((index: number, pinned: boolean) => setLayout((cur) => setPinned(cur, index, pinned)), [])
-
-  /** Manual placement in any slot. Counts as the user's choice, so slots 2+ are pinned. */
   const openSlot = useCallback(
-    (index: number, targetName: string, url?: string | null, label?: string) => {
-      if (index < 2) {
-        open(index === 0 ? 'left' : 'right', targetName, url, label)
-        return
-      }
-      const target = model.byName.get(targetName)
-      const resolved = url ?? targetPaneUrl(target)
-      setMaximizedIndex(null)
-      setLayout((cur) => setPinned(replaceSlotIndex(cur, index, makeSlot(targetName, resolved, label)), index, true))
-      setActiveIndex(index)
-    },
-    [model, open],
+    (index: number, targetName: string, url?: string | null, label?: string) => place(index, targetName, url, label),
+    [place],
   )
-  const setActiveIndex = useCallback((index: number) => setActiveIndexState(index), [])
-  const setMaximizedSlot = useCallback((index: number | null) => setMaximizedIndex(index), [])
-
-  const lockSlot = useCallback((index: number, value: boolean) => {
-    setLocked((cur) => {
-      const has = cur.includes(index)
-      if (value && !has) return [...cur, index]
-      if (!value && has) return cur.filter((i) => i !== index)
-      return cur
-    })
-  }, [])
+  const setActiveIndex = useCallback((slot: number) => dispatch({ type: 'focus', slot }), [dispatch])
+  const setMaximizedSlot = useCallback((slot: number | null) => dispatch({ type: 'maximize', slot }), [dispatch])
 
   // Fresh start at ultrawide: put the four most urgent configured agy sessions side by side.
   useEffect(() => {
@@ -532,100 +499,80 @@ export function usePanes(
     if (model.web.length === 0 && !model.defaultTarget) return
     if (model.agy.length === 0) return
     quadSeededRef.current = true
-    setLayout((cur) => {
-      // A saved layout is the user's: only a never-touched layout is seeded.
-      if (!freshStart || cur.visible === 4) return cur
-      return withFourSlots(cur, defaultQuadSlots())
-    })
-  }, [isUltra, model, defaultQuadSlots, freshStart])
+    // A saved layout is the user's: only a never-touched layout is seeded.
+    if (!freshStart || stateRef.current.layout.visible === 4) return
+    dispatch({ type: 'layout', choice: '4x1', fill: defaultQuadSlots() })
+  }, [isUltra, model, defaultQuadSlots, freshStart, dispatch])
 
-  // Auto ranking: refill/rotate the unpinned, unlocked slots 2..3 toward the most urgent sessions.
+  // Auto ranking: rotate the watch slots 2..3 toward the most urgent sessions. The active
+  // slot is never swapped. Every swap is a reducer action, so the invariants hold.
   useEffect(() => {
     if (layout.visible !== 4) return
-    const now = Date.now()
     const candidates = attentionCandidates(model, unreadRef.set)
-    // A focused (active) or scrolled-up slot is the user's: auto ranking never swaps it.
-    const slots = layout.slots.map((s, index) => ({ index, current: s.targetName, pinned: Boolean(s.pinned), locked: locked.includes(index) || index === activeIndex || slotIsPinned(s) }))
-    const free = slots.filter((s) => s.index >= 2)
-    const decision = decideSwaps({ slots: free, candidates, state: hysteresisRef.current, now })
-    hysteresisRef.current = decision.state
-    if (decision.swaps.length === 0) return
-    setLayout((cur) => {
-      let next = cur
-      for (const sw of decision.swaps) {
-        const t = model.byName.get(sw.targetName)
-        if (!t) continue
-        const swapped = makeSlot(t.target_name, targetPaneUrl(t))
-        next = replaceSlotIndex(next, sw.index, { ...swapped, auto: true })
-      }
-      return next
+    const free = [2, 3].filter((i) => i !== state.active)
+    const decision = decideSwaps({
+      slots: free.map((i) => ({ index: i, current: layout.slots[i]?.targetName || '', pinned: false, locked: false })),
+      candidates,
+      state: hysteresisRef.current,
+      now: Date.now(),
     })
-  }, [layout, locked, model, unreadVersion, activeIndex])
+    hysteresisRef.current = decision.state
+    for (const sw of decision.swaps) {
+      const t = model.byName.get(sw.targetName)
+      if (t) dispatch({ type: 'auto-swap', slot: sw.index, session: resolveSession(t.target_name, targetPaneUrl(t)) })
+    }
+  }, [layout, model, unreadVersion, state.active, dispatch, resolveSession])
 
-  // Seed Left once sessions load, heal moved URLs, and auto-realign any stale cross-lead right pane on boot.
+  // Seed Left once sessions load, heal moved URLs, and drop any session that vanished.
   useEffect(() => {
     if (model.web.length === 0 && !model.defaultTarget) return
-    setLayout((cur) => {
-      let changed = false
-      const next = { ...cur, slots: cur.slots.map((s) => ({ ...s })) }
-      for (let i = 0; i < next.slots.length; i += 1) {
-        const p = next.slots[i]
-        if (!p.targetName) {
-          if (i === 0 && !seededRef.current) {
-            const pick = model.defaultTarget || model.defaultWeb || model.web[0]
-            if (pick) {
-              next.slots[0] = { kind: slotKind(pick.target_name, targetPaneUrl(pick)), targetName: pick.target_name, url: targetPaneUrl(pick) }
-              if (!isAgy(pick) && !model.isAgyOnly(pick.target_name)) {
-                const peer = model.agyPeer(pick.target_name)
-                if (peer && !next.slots[1]?.targetName) {
-                  next.slots[1] = { kind: 'agy', targetName: peer.target_name, url: targetPaneUrl(peer) }
-                }
-              }
-              changed = true
+    const cur = stateRef.current.layout
+    const next = cur.slots.map((p) => ({ ...p }))
+    let changed = false
+    for (let i = 0; i < next.length; i += 1) {
+      const p = cur.slots[i]
+      if (!p.targetName) {
+        if (i === 0 && !seededRef.current) {
+          const pick = model.defaultTarget || model.defaultWeb || model.web[0]
+          if (pick) {
+            next[0] = makeSlot(pick.target_name, targetPaneUrl(pick))
+            // The paired agy buddy joins slot 1 only when a split is already on screen.
+            if (!isAgy(pick) && !model.isAgyOnly(pick.target_name) && cur.visible >= 2) {
+              const peer = model.agyPeer(pick.target_name)
+              if (peer && !next[1]?.targetName) next[1] = makeSlot(peer.target_name, targetPaneUrl(peer))
             }
-          }
-          continue
-        }
-        if (p.targetName.startsWith('worker:')) {
-          const found = model.findWorker(p.targetName)
-          const wUrl = found?.worker.session_url || null
-          if (wUrl && p.url !== wUrl) {
-            next.slots[i] = { ...p, url: wUrl }
             changed = true
           }
-          continue
         }
-        const exact = model.byName.get(p.targetName)
-        const url = targetPaneUrl(exact)
-        if (exact && url && p.url !== url) {
-          next.slots[i] = { ...p, url }
-          changed = true
-        } else if (!exact && targetsAvailable && !p.url) {
-          next.slots[i] = emptySlot(i)
-          changed = true
-        }
+        continue
       }
-      seededRef.current = true
-      return changed ? next : cur
-    })
-  }, [model, targetsAvailable])
+      if (p.targetName.startsWith('worker:')) {
+        const wUrl = model.findWorker(p.targetName)?.worker.session_url || null
+        if (wUrl && p.url !== wUrl) {
+          next[i] = { ...p, url: wUrl }
+          changed = true
+        }
+        continue
+      }
+      const exact = model.byName.get(p.targetName)
+      const url = targetPaneUrl(exact)
+      if (exact && url && p.url !== url) {
+        next[i] = { ...p, url }
+        changed = true
+      } else if (!exact && targetsAvailable && !p.url) {
+        next[i] = emptySlot(i)
+        changed = true
+      }
+    }
+    seededRef.current = true
+    if (changed) dispatch({ type: 'heal', slots: next })
+  }, [model, targetsAvailable, dispatch])
 
-  const reload = useCallback((side: PaneSide) => setReloadKeys((k) => k.map((n, i) => (i === indexOf(side) ? n + 1 : n))), [])
+  const reload = useCallback((side: PaneSide) => dispatch({ type: 'reload', slot: indexOf(side) }), [dispatch])
   // Stable identities: consumers memoise on these, so a fresh closure per render would loop.
-  const onScreenSlot = useCallback((index: number) => slotIndexVisible(layout, index, maximizedIndex), [layout, maximizedIndex])
+  const onScreenSlot = useCallback((index: number) => isVisible(state, index), [state])
   const onScreen = useCallback((side: PaneSide) => onScreenSlot(indexOf(side)), [onScreenSlot])
-  const reloadSlot = useCallback((index: number) => setReloadKeys((k) => k.map((n, i) => (i === index ? n + 1 : n))), [])
-  const closeSlot = useCallback(
-    (index: number) =>
-      setLayout((cur) => {
-        const slots = cur.slots.slice()
-        slots[index] = emptySlot(index)
-        // Keep three filled slots usable as a 2x2: only collapse when the quad would be mostly empty.
-        const remaining = slots.filter((s) => s.targetName).length
-        return { ...cur, slots, visible: remaining >= 2 ? 4 : 2 }
-      }),
-    [],
-  )
+  const reloadSlot = useCallback((slot: number) => dispatch({ type: 'reload', slot }), [dispatch])
   const clearNotice = useCallback(() => setNotice(''), [])
   const badge = useCallback(
     (key: string): 'L' | 'R' | null => {
@@ -641,13 +588,24 @@ export function usePanes(
   // migrate with it; the library's own localStorage key is never written.
   const panelStorage = useRef(
     panelStorageFor(
-      () => layoutRef.current.panels,
+      () => stateRef.current.layout.panels,
       (doc) => {
         const sizes = sizesFromPanelAutosave(doc)
-        setLayout((cur) => ({ ...cur, panels: doc, ...(sizes ? { sizes } : {}) }))
+        dispatch({ type: 'panels', panels: doc, sizes })
       },
     ),
   ).current
+
+  const closeRight = useCallback(() => {
+    dispatch({ type: 'maximize', slot: null })
+    const cur = stateRef.current.layout
+    if (cur.visible === 4) dispatch({ type: 'layout', choice: '2x1' })
+    else dispatch({ type: 'close', slot: 1 })
+    const owner = ownerLeadOf(cur.slots[0].targetName)
+    if (owner) saveLeadWorkspace(owner, { showAgy: false })
+  }, [dispatch, ownerLeadOf, saveLeadWorkspace])
+
+  const preview = useCallback((sessionId: string) => previewOpen(stateRef.current, sessionId), [])
 
   return {
     layout,
@@ -655,26 +613,25 @@ export function usePanes(
     quad: layout.visible === 4,
     preset: layout.preset ?? 'row',
     toggleQuad,
-    togglePreset: togglePresetAction,
     setLayoutChoice,
-    pin,
-    lockSlot,
-    lockedSlots: locked,
+    sessions: sessionStore,
     panelStorage,
     panes,
     paneCount,
     activePane,
     maximized,
-    reloadKeys: { left: reloadKeys[0], right: reloadKeys[1] },
-    slotReloadKeys: reloadKeys,
-    activeSlot: activeIndex,
-    maximizedSlot: maximizedIndex,
+    reloadKeys: { left: state.reloads[0], right: state.reloads[1] },
+    slotReloadKeys: state.reloads,
+    activeSlot: state.active,
+    maximizedSlot: state.maximized,
     onScreen,
     onScreenSlot,
-    toggleMaximized,
     notice,
     open,
     openWorkspace,
+    place,
+    back,
+    close,
     closeRight,
     closeSlot,
     reloadSlot,
@@ -687,7 +644,25 @@ export function usePanes(
     reload,
     clearNotice,
     badge,
+    undo: state.undo,
+    flashSlot: state.flash?.slot ?? null,
+    previewOpen: preview,
   }
+}
+
+/** Pick what slot 1 should hold when the user hits split, given slot 0. Mirrors the old toggleSplit pick order. */
+function splitPickSession(layout: SlotsLayout, model: SessionModel, ownerLead: string | null): OpenedSession | null {
+  const left = layout.slots[0].targetName
+  const urlOf = (name: string): string | null => targetPaneUrl(model.byName.get(name))
+  const mk = (name: string): OpenedSession | null => (name ? { sessionId: name, url: urlOf(name) } : null)
+  const webPeer = left && isAgy(model.byName.get(left)) ? model.webPeer(left)?.target_name : undefined
+  const pick =
+    webPeer ||
+    model.agyPeer(ownerLead || left)?.target_name ||
+    model.cfHarness[0]?.target_name ||
+    model.web.find((t) => t.target_name !== left)?.target_name ||
+    model.agy[0]?.target_name
+  return pick ? mk(pick) : null
 }
 
 /** Build attention candidates from the session model: one per target, carrying its workers' most urgent signal. */

@@ -38,21 +38,23 @@ import {
 import type { OpenCodeMessage } from '../types'
 import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
 import { PaneRoleBadge, PaneSlotControls } from '../sessions/PaneChromeBits'
+import { sessionStore } from '../sessions/sessionStore'
 import { useOpenCodeSessionStream } from '../hooks/useOpenCodeSessionStream'
 import { evaluateOpenCodePermission, resolveSteppedPermissionIndex } from '../hooks/permissionGuard'
 import { useTranscriptSize } from '../hooks/transcriptSize'
 import {
   DEFAULT_VISIBLE_MESSAGES,
   LOAD_MORE_STEP,
+  RESTORE_MAX_FRAMES,
+  RESTORE_MAX_MS,
   TAIL_UNVIRTUALIZED_TURNS,
   computeRolledVisibleCount,
   evaluateScrollPosition,
   isScrollIntentKey,
   resolveSessionScrollAction,
   restoreNeedsRetry,
-  RESTORE_MAX_FRAMES,
-  RESTORE_MAX_MS,
   shouldIgnoreFeedScroll,
+  shouldRestoreOnMount,
 } from '../hooks/agyScrollState'
 import { AgyComposer, type AgyComposerHandle, type PendingImage, type QueuedPrompt } from './AgyComposer'
 import {
@@ -137,8 +139,6 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const feedRef = useRef<HTMLDivElement>(null)
   const feedContentRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<AgyComposerHandle>(null)
-  const stickBottom = useRef(true)
-  const savedScrollTopRef = useRef(0)
   const activeRef = useRef(active)
   activeRef.current = active
   const programmaticScrollRef = useRef(false)
@@ -147,6 +147,9 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const visibleCountRef = useRef(visibleCount)
   visibleCountRef.current = visibleCount
   const targetKey = `${sessionId}:${server}`
+  // Scroll position is session state (keyed by session, not slot): a slot move never loses it.
+  const stickBottom = useRef(sessionStore.scroll(targetKey).stickToBottom)
+  const savedScrollTopRef = useRef(sessionStore.scroll(targetKey).scrollTop)
   const prevScrollSignalsRef = useRef({
     target: targetKey,
     reloadKey,
@@ -277,6 +280,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
       wasPinned: stickBottom.current,
     })
     const becameActive = !prev.active && active
+    // A moved/swapped pane keeps its session's stored position: restore it, never force-scroll.
+    const restore = shouldRestoreOnMount({ wasPinned: stickBottom.current, savedScrollTop: savedScrollTopRef.current, snapToBottom: action.snapToBottom })
     prevScrollSignalsRef.current = {
       target: targetKey,
       reloadKey,
@@ -285,15 +290,15 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
       active,
     }
     if (action.resetVisibleCount) setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
-    if (action.resetPinned) {
+    if (action.resetPinned && !restore) {
       stickBottom.current = true
       setShowJumpLatest(false)
     }
-    if (action.snapToBottom && active) {
+    if (action.snapToBottom && active && !restore) {
       virtualizerRef.current.measure()
       performSnapToBottom()
       scheduleSnapToBottom()
-    } else if (becameActive && !stickBottom.current && savedScrollTopRef.current > 0) {
+    } else if ((becameActive || restore) && !stickBottom.current && savedScrollTopRef.current > 0) {
       const el = feedRef.current
       const savedTop = savedScrollTopRef.current
       if (el) {
@@ -484,6 +489,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
     if (!programmaticScrollRef.current) {
       savedScrollTopRef.current = metrics.scrollTop
     }
+    // Scroll position is session state (keyed by session, not slot): a slot move never loses it.
+    sessionStore.setScroll(targetKey, { scrollTop: savedScrollTopRef.current, stickToBottom: stickBottom.current })
     setShowJumpLatest((cur) => (cur === res.showJumpLatest ? cur : res.showJumpLatest))
     if (res.shouldRollOffBuffer && visibleCountRef.current > DEFAULT_VISIBLE_MESSAGES) {
       setVisibleCount((cur) =>

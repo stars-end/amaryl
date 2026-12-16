@@ -164,6 +164,16 @@ export function resolveSessionScrollAction(s: SessionResetSignals): SessionReset
 }
 
 /**
+ * A pane that mounts with a stored, un-pinned scroll position for its session
+ * (because it was moved or swapped to another slot) must restore that position
+ * instead of snapping to the bottom on its first `finishedLoading`. Pure so the
+ * "a slot move never force-scrolls a scrolled-up pane" rule is unit-testable.
+ */
+export function shouldRestoreOnMount(input: { wasPinned: boolean; savedScrollTop: number; snapToBottom: boolean }): boolean {
+  return input.snapToBottom && !input.wasPinned && input.savedScrollTop > 0
+}
+
+/**
  * Compute the next `visibleCount` for DOM tail window roll-off.
  * - Expanding earlier messages raises `visibleCount`.
  * - Returning to bottom, clicking "Jump to latest", or receiving new messages

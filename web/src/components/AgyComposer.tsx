@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
   type MutableRefObject,
 } from 'react'
+import { sessionStore } from '../sessions/sessionStore'
 import { ArrowUp, CornerDownRight, HelpCircle, ImagePlus, Quote, Sparkles, Square, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -97,7 +98,20 @@ export const AgyComposer = memo(
     },
     ref,
   ) {
-    const [draft, setDraft] = useState('')
+    // The draft is session-keyed: it lives in the session store under the target name, so a
+    // slot move or swap (which re-keys the pane by session, not slot) never loses it.
+    const sessionKey = targetName || label
+    const [draft, setDraftState] = useState(() => sessionStore.draft(sessionKey))
+    const setDraft = useCallback(
+      (next: string | ((cur: string) => string)) => {
+        setDraftState((cur) => {
+          const value = typeof next === 'function' ? next(cur) : next
+          sessionStore.setDraft(sessionKey, value)
+          return value
+        })
+      },
+      [sessionKey],
+    )
     const [incomingDraft, setIncomingDraft] = useState<{ text: string; label?: string } | null>(null)
     const waitingOnBackground = status?.kind === 'waiting' || status?.kind === 'stalled'
     const [images, setImages] = useState<PendingImage[]>([])

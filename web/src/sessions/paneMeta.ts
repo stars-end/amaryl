@@ -24,12 +24,9 @@ export interface SlotSwitcherOption {
 
 export interface PaneSlotControls {
   index: number
-  /** True while the slot is stable/held; false when explicitly unpinned for auto ranking. */
-  pinned: boolean
   currentTarget: string
   options: readonly SlotSwitcherOption[]
   onSelect: (targetName: string, url: string | null) => void
-  onTogglePin: () => void
 }
 
 export interface PaneChrome {

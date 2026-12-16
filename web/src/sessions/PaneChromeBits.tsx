@@ -1,4 +1,3 @@
-import { Pin, PinOff } from 'lucide-react'
 import { Progress } from '@/components/ui/progress'
 import { cn } from '@/lib/utils'
 import { useSlotPaneMeta, type PaneSlotControls } from './paneMeta'
@@ -24,10 +23,10 @@ export function PaneRoleBadge({ badge, className }: { badge?: PaneIdentity; clas
   )
 }
 
-/** Compact watch-pane session switcher + pin control (Slots 2 + 3). */
+/** Compact watch-pane session switcher. */
 export function PaneSlotControls({ controls }: { controls?: PaneSlotControls | null }) {
   if (!controls) return null
-  const { index, options, currentTarget, onSelect, onTogglePin, pinned } = controls
+  const { index, options, currentTarget, onSelect } = controls
   const shown = options.some((o) => o.targetName === currentTarget)
     ? options
     : currentTarget
@@ -56,20 +55,6 @@ export function PaneSlotControls({ controls }: { controls?: PaneSlotControls | n
           </option>
         ))}
       </select>
-      <button
-        type="button"
-        aria-label={pinned ? 'Unpin slot' : 'Pin slot'}
-        aria-pressed={pinned}
-        data-testid={`slot-pin-${index}`}
-        className={cn(
-          'inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-          pinned && 'text-[var(--color-accent-ink)]',
-        )}
-        onClick={onTogglePin}
-        title={pinned ? 'Unpin: allow auto ranking to replace this slot' : 'Pin: keep this session in this slot'}
-      >
-        {pinned ? <PinOff size={13} aria-hidden /> : <Pin size={13} aria-hidden />}
-      </button>
     </span>
   )
 }

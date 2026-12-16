@@ -1791,6 +1791,12 @@ export function App() {
   }, [])
 
   // ---- keyboard ----
+  /** True while focus is in a field, where browser/editor shortcuts must keep their meaning. */
+  const inTextInput = (e: { target: EventTarget | null }): boolean => {
+    const el = e.target as HTMLElement | null
+    const tag = el?.tagName?.toLowerCase()
+    return tag === 'input' || tag === 'textarea' || Boolean(el?.isContentEditable)
+  }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey
@@ -1807,9 +1813,7 @@ export function App() {
         return
       }
       if (mod && key === 'z' && !e.shiftKey && toast?.undo) {
-        const el = e.target as HTMLElement | null
-        const tag = el?.tagName?.toLowerCase()
-        if (tag !== 'input' && tag !== 'textarea' && !el?.isContentEditable) {
+        if (!inTextInput(e)) {
           e.preventDefault()
           const fn = toast.undo
           setToast(null)
@@ -1836,6 +1840,32 @@ export function App() {
       if (mod && e.key === '.') {
         e.preventDefault()
         toggleAgy()
+        return
+      }
+      // Slot model shortcuts: everything below is a reducer action.
+      if (mod && e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session') {
+        // Cmd+Shift+N: place the active session in slot N (a move, never a duplicate).
+        const slot = Number(e.code.slice(5)) - 1
+        const cur = panes.slots[panes.activeSlot]
+        if (cur?.targetName && slot !== panes.activeSlot) {
+          e.preventDefault()
+          panes.place(slot, cur.targetName, cur.url, cur.label)
+        }
+        return
+      }
+      if (mod && e.shiftKey && e.key === '[' && route.name === 'session') {
+        // Cmd+[: back. The toast's slot wins while the toast is live; else the active slot.
+        const slot = panes.undo ? panes.undo.slot : panes.activeSlot
+        e.preventDefault()
+        panes.back(slot)
+        return
+      }
+      if (mod && !e.shiftKey && key === 'w' && route.name === 'session' && !e.altKey && !inTextInput(e)) {
+        // Cmd+W: close the active slot (the browser keeps its own Cmd+W only if nothing is open).
+        if (panes.slots[panes.activeSlot]?.targetName) {
+          e.preventDefault()
+          panes.close()
+        }
         return
       }
       if (mod && e.shiftKey && key === 'm' && route.name === 'session') {
