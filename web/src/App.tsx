@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Home, Inbox, Layers, MessagesSquare, Plus, RefreshCw, RotateCcw, Sparkles, SquarePen, Terminal, Users } from 'lucide-react'
-import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useUiTelemetry } from './hooks/useUiTelemetry'
 import { AskView, type AskFeedback } from './components/AskView'
@@ -68,6 +68,7 @@ import {
 } from './hooks/sessionNotificationModel'
 import { useWebPush } from './hooks/useWebPush'
 import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
+import { describeNotNeeded } from './lib/notNeededModel'
 import { initialFeedState, isFeedDocked, loadFeedPrefs, saveFeedClosed, saveFeedPinned, ULTRA_QUERY, WIDE_QUERY } from './lib/feedDock'
 import { formatPT } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
@@ -696,6 +697,17 @@ export function App() {
     return [...optimistic, ...base]
   }, [queue, targets, pendingAnswered])
 
+  const markNotNeededFor = useCallback(
+    async (id: string) => {
+      try {
+        showToast(describeNotNeeded(await markNotNeeded(id)))
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : String(e))
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
   const sendAgain = useCallback(
     async (id: string) => {
       try {
@@ -2144,6 +2156,7 @@ export function App() {
       onBackToBoard={() => navigate(isNarrow ? { name: 'needs' } : { name: 'home' })}
       onCopyId={copyId}
       onSendAgain={sendAgain}
+      onMarkNotNeeded={markNotNeededFor}
       selectedOptionIndex={selectedOption}
       onSelectOption={setSelectedOption}
       refreshing={globalRefreshing}

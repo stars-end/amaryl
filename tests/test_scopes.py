@@ -1211,3 +1211,44 @@ def test_read_scope_files_ignores_pins_sidecar_files(tmp_path: Path) -> None:
     assert [d["_source_file"] for d in docs] == ["alpha-app.json"]
     sig_names = [name for name, _, _ in _scopes_dir_signature(tmp_path)]
     assert sig_names == ["alpha-app.json"]
+
+
+def test_unmapped_active_is_deduplicated_across_overlapping_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Bead that reaches `repo_issues` through more than one route (the `bd list`
+    rows, plus the board snapshot merge in `_load_live_issues_and_blocked`) is
+    listed once per product, by id, in `unmapped_active`."""
+    s_dir = tmp_path / "scopes"
+    _write_scope(s_dir, "acme-app.json", {
+        "schema_version": 1,
+        "repo": "acme-app",
+        "product_name": "Product Alpha",
+        "headline": "Unmapped dedup.",
+        "updated_at": _iso(5),
+        "tracks": [{"id": "t1", "name": "Core Track", "epic_ids": ["e1"]}],
+    })
+    # The same open, in-progress Bead with a live claim arrives twice: once as a
+    # `bd list` row and once merged from a stale board-snapshot copy.
+    dup = {"id": "u-dup", "title": "Hotfix", "status": "in_progress", "metadata": {"repo": "acme-app"},
+           "lease_expires_at": _iso(-5), "heartbeat_at": _iso(0), "updated_at": _iso(0)}
+    fake_issues = [
+        {"id": "e1", "title": "Core Epic", "status": "in_progress", "issue_type": "epic", "metadata": {"repo": "acme-app"}},
+        dict(dup), dict(dup),
+    ]
+
+    class _FakeRes:
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self.rows = rows
+            self.ok = True
+
+    monkeypatch.setattr(
+        "amaryl.scopes._bd_json_result",
+        lambda _cfg, args: _FakeRes([] if "blocked" in args else fake_issues),
+    )
+    cfg = _demo_cfg(tmp_path, scopes_dir=s_dir, demo=False)
+    snap = build_scopes_snapshot(cfg, now=NOW)
+    ids = [u["id"] for u in snap["products"][0]["unmapped_active"]]
+    assert ids == ["u-dup"], f"unmapped_active must list each Bead once, got {ids}"
+    # The report-level count is deduplicated across products as well.
+    assert snap["unmapped_active_ids"] == ["u-dup"]

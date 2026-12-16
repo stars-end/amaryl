@@ -32,6 +32,7 @@ import type {
   WorkResponse,
 } from './types'
 import { buildBeadActionCanonicalPayload } from './hooks/beadActionModel.ts'
+import { NOT_NEEDED_LABEL, type NotNeededResult } from './lib/notNeededModel.ts'
 
 export { buildBeadActionCanonicalPayload }
 
@@ -358,6 +359,16 @@ export async function getDetail(issueId: string): Promise<DetailResponse> {
 export async function getReviewTargets(): Promise<ReviewTargetsResponse> {
   const { status, data } = await fetchRetry<ReviewTargetsResponse & { detail?: string }>('/api/review-targets')
   if (status >= 400) throw failure(status, data.detail, 'Failed to load review targets')
+  return data
+}
+
+/** One-tap "Not needed" label on an ask or push. Not an answer, nudge or gate action. */
+export async function markNotNeeded(issueId: string): Promise<NotNeededResult> {
+  const { status, data } = await fetchJson<NotNeededResult & { detail?: string }>('/api/effectiveness/label', {
+    method: 'POST',
+    body: JSON.stringify({ issue_id: issueId, label: NOT_NEEDED_LABEL }),
+  })
+  if (status >= 400) throw failure(status, data.detail ?? data.message, 'Could not label')
   return data
 }
 

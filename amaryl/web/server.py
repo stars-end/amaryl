@@ -74,6 +74,7 @@ from ..ui_telemetry import (
     UiTelemetryStore,
     parse_events_payload,
 )
+from ..effectiveness import EffectivenessStore
 from .security import (
     LOCAL_SESSION_COOKIE_NAME,
     SESSION_COOKIE_NAME,
@@ -179,6 +180,12 @@ class IntentRequest(BaseModel):
     repo: str = ""
     challenge_id: str
     webauthn: dict[str, Any] | None = None
+
+
+class EffectivenessLabelRequest(BaseModel):
+    """The one-tap "Not needed" label; `issue_id` is an ask id or a push's ask id."""
+    issue_id: str
+    label: str = "not_needed"
 
 
 class BulkActionRequest(BaseModel):
@@ -551,6 +558,10 @@ def create_app(
     )
     host_status_tracker = HostStatusTracker(cfg, active_account_getter=lambda: agy_manager.active_account_id)
     scopes_tracker = ScopesTracker(cfg)
+    # Founder Board effectiveness store (intended transitions, "Not needed", missed
+    # samples). Created here so the answer route and the poller can both reach it.
+    effectiveness_store = EffectivenessStore(cfg.state_dir, demo=cfg.demo)
+    poller.effectiveness = effectiveness_store
     oc_client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
         follow_redirects=False,
@@ -975,6 +986,16 @@ def create_app(
         )
         if req.mode == "a" and result.get("ok") and not result.get("already_answered"):
             poller.mark_answered_optimistic(req.issue_id, body_clean, result.get("delivery"))
+            # Effectiveness: join this answer to the transition it intends. The
+            # pre-answer snapshot is the Bead it unblocks, or the ask for a label ask.
+            if effectiveness_store.is_enabled():
+                answered_issue = dict(result.get("issue") or {})
+                blocked_rows = list(answered_issue.get("_blocked_work") or [])
+                blocked = next((b for b in blocked_rows if str(b.get("id") or "") != req.issue_id), None) or answered_issue
+                await asyncio.to_thread(
+                    effectiveness_store.record_answer, cfg,
+                    ask_id=req.issue_id, body=body_clean, blocked=blocked, ask_kind="",
+                )
         scopes_tracker.invalidate()
         poller.schedule_queue_refresh(force_broadcast=True)
         if result.get("already_answered") or result.get("stale_revision") or result.get("conflict"):
@@ -999,6 +1020,8 @@ def create_app(
         else:
             result = await asyncio.to_thread(rexapi.redeliver, cfg, req.issue_id)
             poller.schedule_queue_refresh(force_broadcast=True)
+        if result.get("status") == "started" and effectiveness_store.is_enabled():
+            await asyncio.to_thread(effectiveness_store.record_delivery, req.issue_id, state="delivered")
         return {"ok": result.get("status") == "started", "delivery": result}
 
     @app.post("/api/intent")
@@ -2331,6 +2354,40 @@ def create_app(
         return JSONResponse(
             content={"ok": True, "deleted": telemetry_store.wipe()},
             headers={"Cache-Control": "private, no-store"},
+        )
+
+    # --- Founder Board effectiveness (intended transitions, "Not needed", missed samples) ---
+    # Local-only and content-free; SQLite under state_dir; off in demo mode.
+
+    app.state.effectiveness = effectiveness_store
+
+    @app.get("/api/effectiveness")
+    async def api_effectiveness(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        return JSONResponse(
+            content=effectiveness_store.summary(),
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.get("/api/effectiveness/samples")
+    async def api_effectiveness_samples(
+        status: str = "pending",
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        return JSONResponse(
+            content={"samples": effectiveness_store.samples(status=status)},
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.post("/api/effectiveness/label")
+    async def api_effectiveness_label(
+        req: EffectivenessLabelRequest,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        # A label is not an answer, a nudge or a gate action: it never touches Beads.
+        result = effectiveness_store.label(req.issue_id.strip(), req.label.strip())
+        return _attach_session_cookie(
+            JSONResponse(status_code=200 if result.get("ok") else 400, content=result),
+            None,
         )
 
     # --- PWA Web Push endpoints (upstream edge proxy, local VAPID, or graceful disabled) ---

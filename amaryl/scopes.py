@@ -1697,6 +1697,11 @@ def build_scopes_snapshot(
     muted_blocked_total = sum(int(p.get("muted_blocked_count") or 0) for p in products_out)
     stale_blocked_hidden_total = sum(int(p.get("stale_blocked_hidden_count") or 0) for p in products_out)
     blockers_count = len(active_alerts)
+    # `pr.unmapped_active` is counted across every product: one Bead, listed once,
+    # even when two products surface the same unmapped Bead.
+    unmapped_active_ids = list(dict.fromkeys(
+        str(u.get("id") or "") for p in products_out for u in p.get("unmapped_active") or [] if u.get("id")
+    ))
 
     return {
         "as_of": _iso_utc(ref_now),
@@ -1721,6 +1726,7 @@ def build_scopes_snapshot(
             "stale_blocked_hidden_count": stale_blocked_hidden_total,
             "blockers_count": blockers_count,
         },
+        "unmapped_active_ids": unmapped_active_ids,
         "products": products_out,
     }
 

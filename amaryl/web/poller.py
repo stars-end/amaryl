@@ -18,6 +18,7 @@ from .. import __version__, rexapi
 from ..backend import age_text, human_status, load_state, local_time, parse_time, stamp_now, utc_now
 from ..config import BoardConfig
 from ..demo_data import demo_now
+from ..effectiveness import maintain
 from ..intents import list_unclaimed_intents
 from .alerts import AlertStore, extract_closed_bead_ids, format_alert_push_payload
 from .push import (
@@ -369,6 +370,9 @@ class BoardPoller:
         self._bg_work_pending = False
         self._bg_work_force = False
         self._mutation_seq: int = 0
+        # Optional Founder Board effectiveness store; set by create_app. Never
+        # constructed here so the poller stays usable on its own in tests.
+        self.effectiveness: Any = None
 
     @property
     def is_closing(self) -> bool:
@@ -531,6 +535,14 @@ class BoardPoller:
         unpushed = self.notification_tracker.claim_needs_you(items, prune=is_complete)
         if not unpushed:
             return
+        store = getattr(self, "effectiveness", None)
+        if store is not None and getattr(store, "is_enabled", None) and store.is_enabled():
+            # Each newly pushed ask is one intervention and one labelling opportunity.
+            for item in unpushed:
+                try:
+                    store.record_push(item)
+                except Exception:
+                    pass
         self._schedule_push_payloads(format_needs_you_push_payloads(unpushed))
 
     def dispatch_review_hold_pushes(
@@ -845,7 +857,28 @@ class BoardPoller:
                 self._board_hash = new_board_hash
                 self._broadcast("board_changed", board)
             self.dispatch_review_hold_pushes(list(board.get("review_holds") or []), complete=True)
+            # Scoring touches SQLite; keep it off the event loop.
+            await asyncio.to_thread(self._maintain_effectiveness, board)
             return work
+
+    def _maintain_effectiveness(self, board: dict[str, Any]) -> None:
+        """Score pending Founder Board answers and take a missed-intervention sample.
+
+        Best effort: a store failure is swallowed, never the board refresh."""
+        store = getattr(self, "effectiveness", None)
+        if store is None or not getattr(store, "is_enabled", None) or not store.is_enabled():
+            return
+        issues = list(board.get("all_issues") or [])
+        for lane in board.get("lanes") or []:
+            for key in ("in_flight", "stuck", "shipped"):
+                for entry in lane.get(key) or []:
+                    issue = entry.get("issue") if isinstance(entry, dict) else None
+                    if isinstance(issue, dict) and issue.get("id"):
+                        issues.append(issue)
+        try:
+            maintain(store, issues=issues, cfg=self.cfg)
+        except Exception:
+            pass
 
     async def start(self) -> None:
         self._closing = False

@@ -38,6 +38,7 @@ import { detectStaleRevision } from '../hooks/staleRevisionGuard'
 import { RefreshButton } from '../shell/RefreshButton'
 import { DeliveryLine } from './Delivery'
 import { computeStepNeighbors } from './issueDetailModel'
+import { canMarkNotNeeded } from '../lib/notNeededModel'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -72,6 +73,8 @@ interface AskViewProps {
   onCopyId: (issueId: string) => void
   /** Run the delivery to the owning agent again. */
   onSendAgain?: (id: string) => Promise<void>
+  /** One-tap "Not needed"; never an answer, nudge or gate action. */
+  onMarkNotNeeded?: (id: string) => Promise<void>
   selectedOptionIndex: number | null
   onSelectOption: (idx: number | null) => void
   refreshing?: boolean
@@ -234,6 +237,7 @@ export function AskView({
   onBackToBoard,
   onCopyId,
   onSendAgain,
+  onMarkNotNeeded,
   selectedOptionIndex,
   onSelectOption,
   refreshing = false,
@@ -245,6 +249,7 @@ export function AskView({
   const [staleGuardOpen, setStaleGuardOpen] = useState(false)
   const [reloadingLatest, setReloadingLatest] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [notNeeded, setNotNeeded] = useState<'idle' | 'busy' | 'done'>('idle')
   const [capturedRev, setCapturedRev] = useState<{
     issueId: string
     updatedAt: string
@@ -533,6 +538,27 @@ export function AskView({
               <Sparkles className="size-3 shrink-0" />
               <span className="hidden sm:inline">Discuss with {discussRepoLabel || 'cos'} · agy</span>
               <span className="sm:hidden">agy</span>
+            </Button>
+          )}
+          {onMarkNotNeeded && canMarkNotNeeded(item.id, notNeeded === 'busy') && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={notNeeded !== 'idle'}
+              onClick={() => {
+                setNotNeeded('busy')
+                onMarkNotNeeded(item.id)
+                  .then(() => setNotNeeded('done'))
+                  .catch(() => setNotNeeded('idle'))
+              }}
+              title="Label this ask or push as not needed. Does not answer, nudge or change the gate."
+              data-testid="ask-not-needed"
+              aria-label="Mark as not needed"
+              className={notNeeded === 'done' ? 'text-[var(--color-live)]' : undefined}
+            >
+              {notNeeded === 'done' ? <Check className="size-3.5" /> : <XCircle className="size-3.5" />}
+              <span className="hidden @2xl:inline">{notNeeded === 'done' ? 'Not needed' : 'Not needed'}</span>
             </Button>
           )}
           <Button
