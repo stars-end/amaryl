@@ -25,6 +25,14 @@ WINDOW_DELTAS: dict[str, timedelta] = {
 }
 DEFAULT_CACHE_TTL_SECONDS = 120
 SUMMARY_SCHEMA_VERSION = 1
+# Versioned projection: same `windows` layout as v1 plus optional top-level
+# `weekly_report`, `founder_questions`, `behavioral_findings`, `pairing`,
+# `coverage` and `warnings`. Missing/pending facts stay `null` (never `0`).
+PROJECTION_SCHEMA_VERSION = 2
+SUPPORTED_SUMMARY_SCHEMA_VERSIONS = (SUMMARY_SCHEMA_VERSION, PROJECTION_SCHEMA_VERSION)
+WEEKLY_REPORT_SCHEMA_VERSIONS = ("fleet-weekly-report/v1", "fleet-weekly-report/v2")
+FOUNDER_QUESTIONS_CAP = 5
+BEHAVIORAL_SCAN_SCHEMA_VERSIONS = ("dx-behavioral-scan/1",)
 DEFAULT_CANARY_PREMATURE_FAIL_RATE = 0.10
 DEFAULT_CANARY_PREMATURE_WARN_RATE = 0.05
 DEFAULT_CANARY_PREMATURE_FAIL_COMPARISON = "gte"
@@ -881,32 +889,41 @@ def _normalize_ledger_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
             or (changed_files_val is not None and changed_files_val >= 3)
         )
 
-    lead_review_rounds = _to_int(row.get("lead_review_rounds"), 0)
-    rework_commits = _to_int(row.get("rework_commits"), 0)
-    resumes = _to_int(row.get("resumes"), 0)
-    ci_red_runs = _to_int(
-        row.get("ci_red_runs")
-        if row.get("ci_red_runs") is not None
-        else (
-            row.get("ci_failures")
-            if row.get("ci_failures") is not None
-            else row.get("ci_failed_runs")
-        ),
-        0,
-    )
+    # v2 rows are explicit about pending/unknown facts (null). Legacy v1 rows
+    # omit them entirely and keep their historical "absent means 0" semantics.
+    legacy_row = str(row.get("schema_version") or "").strip() not in {"2", "2.0"}
+    unknown = 0 if legacy_row else None
+
+    def _opt_int(*keys: str) -> int | None:
+        for key in keys:
+            if key in row and row.get(key) is not None:
+                return _to_int(row.get(key), 0)
+        return unknown
+
+    lead_review_rounds = _opt_int("lead_review_rounds")
+    rework_commits = _opt_int("rework_commits")
+    resumes = _opt_int("resumes")
+    ci_red_runs = _opt_int("ci_red_runs", "ci_failures", "ci_failed_runs")
 
     if row.get("first_pass_clean") is not None:
-        first_pass_clean = bool(row.get("first_pass_clean"))
+        first_pass_clean: bool | None = bool(row.get("first_pass_clean"))
     else:
-        first_pass_clean = bool(
-            merged and lead_review_rounds == 0 and rework_commits == 0 and ci_red_runs == 0
-        )
+        rework_facts = (lead_review_rounds, rework_commits, ci_red_runs)
+        if any(v is None for v in rework_facts):
+            # Never derive a clean first pass without review/rework/CI evidence.
+            first_pass_clean = None
+        else:
+            first_pass_clean = bool(merged and all(v == 0 for v in rework_facts))
 
     rework_tax = _to_float(row.get("rework_tax"))
     if rework_tax is None:
-        rework_tax = float(resumes + lead_review_rounds + rework_commits)
+        rework_facts = (resumes, lead_review_rounds, rework_commits)
+        rework_tax = None if any(v is None for v in rework_facts) else float(sum(rework_facts))
 
-    regressions_7d = _to_int(row.get("regressions_7d"), 0)
+    regressions_7d = _opt_int("regressions_7d")
+    if regressions_7d is None and row.get("regressions_7d_finalized") is True:
+        # Explicitly finalized with no regressions recorded is positive evidence of 0.
+        regressions_7d = 0
     merge_s = _to_float(
         row.get("wall_clock_to_merge_s")
         if row.get("wall_clock_to_merge_s") is not None
@@ -960,6 +977,7 @@ def _normalize_ledger_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
         "difficulty": str(row.get("difficulty") or "").strip().upper(),
         "is_substantial": is_substantial,
         "first_pass_clean": first_pass_clean,
+        "first_pass_known": first_pass_clean is not None,
         "rework_tax": rework_tax,
         "ci_red_runs": ci_red_runs,
         "regressions_7d": regressions_7d,
@@ -1099,21 +1117,28 @@ def _aggregate_worker_cohort(model: str, rows: Sequence[Mapping[str, Any]], *, r
     dominant_85 = sum(1 for r in rows if r["attribution_mode"] == "dominant_85")
     merged_rows = [r for r in rows if r["merged"]]
     merged = len(merged_rows)
-    fpc_n = sum(1 for r in merged_rows if r["first_pass_clean"])
+    fpc_known_rows = [r for r in merged_rows if r["first_pass_clean"] is not None]
+    fpc_n = sum(1 for r in fpc_known_rows if r["first_pass_clean"])
+    fpc_pending = len(merged_rows) - len(fpc_known_rows)
 
     sub_rows = [r for r in rows if r["is_substantial"]]
     sub_merged = [r for r in merged_rows if r["is_substantial"]]
-    sub_fpc_n = sum(1 for r in sub_merged if r["first_pass_clean"])
+    sub_fpc_known = [r for r in sub_merged if r["first_pass_clean"] is not None]
+    sub_fpc_n = sum(1 for r in sub_fpc_known if r["first_pass_clean"])
 
-    tax_source = merged_rows if merged_rows else list(rows)
+    tax_source = [r for r in (merged_rows if merged_rows else list(rows)) if r["rework_tax"] is not None]
     rework_tax_avg = (
         round(sum(float(r["rework_tax"]) for r in tax_source) / len(tax_source), 2)
         if tax_source
         else None
     )
-    ci_fail_beads = sum(1 for r in rows if r["ci_red_runs"] > 0)
-    ci_red_runs_total = sum(int(r["ci_red_runs"]) for r in rows)
-    regressions_7d = sum(int(r["regressions_7d"]) for r in rows)
+    ci_known_rows = [r for r in rows if r["ci_red_runs"] is not None]
+    ci_fail_beads = sum(1 for r in ci_known_rows if r["ci_red_runs"] > 0)
+    ci_red_runs_total: int | None = (
+        sum(int(r["ci_red_runs"]) for r in ci_known_rows) if ci_known_rows else None
+    )
+    regr_known_rows = [r for r in rows if r["regressions_7d"] is not None]
+    regressions_7d: int | None = sum(int(r["regressions_7d"]) for r in regr_known_rows) if regr_known_rows else None
 
     merge_times = sorted(float(r["merge_s"]) for r in rows if r["merge_s"] is not None and r["merge_s"] >= 0)
     ttfts = sorted(float(r["ttft_p50_ms"]) for r in rows if r["ttft_p50_ms"] is not None and r["ttft_p50_ms"] > 0)
@@ -1153,14 +1178,19 @@ def _aggregate_worker_cohort(model: str, rows: Sequence[Mapping[str, Any]], *, r
         "dominant_85_beads": dominant_85,
         "merged": merged,
         "merge_rate": round(merged / beads, 4) if beads > 0 else 0.0,
-        "first_pass_pct": round((fpc_n / merged) * 100.0, 1) if merged > 0 else None,
+        "first_pass_pct": round((fpc_n / len(fpc_known_rows)) * 100.0, 1) if fpc_known_rows else None,
+        "first_pass_pending": fpc_pending,
         "substantial_beads": len(sub_rows),
         "substantial_merged": len(sub_merged),
-        "substantial_first_pass_pct": round((sub_fpc_n / len(sub_merged)) * 100.0, 1) if sub_merged else None,
+        "substantial_first_pass_pct": round((sub_fpc_n / len(sub_fpc_known)) * 100.0, 1) if sub_fpc_known else None,
         "rework_tax_avg": rework_tax_avg,
-        "ci_fail_rate": round(ci_fail_beads / beads, 4) if beads > 0 else 0.0,
+        "ci_fail_rate": (
+            round(ci_fail_beads / len(ci_known_rows), 4) if ci_known_rows else None
+        ),
+        "ci_pending": beads - len(ci_known_rows),
         "ci_red_runs_total": ci_red_runs_total,
         "regressions_7d": regressions_7d,
+        "regressions_pending": beads - len(regr_known_rows),
         "med_merge_s": _percentile(merge_times, 0.5),
         "ttft_p50_ms": _percentile(ttfts, 0.5),
         "decode_tps": decode_tps,
@@ -1185,6 +1215,19 @@ def _weighted_avg(pairs: Sequence[tuple[float, float]], *, digits: int = 1) -> f
     return round(sum(v * w for v, w in pairs) / total_w, digits)
 
 
+def _is_projection_row(raw: Mapping[str, Any]) -> bool:
+    sv = str(raw.get("schema_version") or "").strip()
+    return sv in {"2", "2.0", "fleet-projection/v1", "fleet-projection/v2"}
+
+
+def _has_explicit_ci(raw: Mapping[str, Any]) -> bool:
+    return raw.get("ci_red_runs_total") is not None or raw.get("ci_failed_runs_total") is not None
+
+
+def _is_legacy_row(raw: Mapping[str, Any]) -> bool:
+    return str(raw.get("schema_version") or "").strip() in {"", "1", "1.0"}
+
+
 def _map_summary_worker_row(
     raw: Mapping[str, Any],
     *,
@@ -1194,6 +1237,7 @@ def _map_summary_worker_row(
     """Map one producer `summary.json` worker scorecard entry into the Amaryl worker schema."""
     model = str(raw.get("served_model") or raw.get("model") or "").strip()
     repo_name = str(repo or raw.get("repo") or "").strip()
+    legacy = not _is_projection_row(raw)
 
     beads = _to_int(raw.get("beads"), 0)
     clean_100 = _to_int(
@@ -1209,11 +1253,12 @@ def _map_summary_worker_row(
         0,
     )
     merge_rate_raw = _to_float(raw.get("merge_rate"))
-    merge_rate = (
-        round(merge_rate_raw, 4)
-        if merge_rate_raw is not None
-        else (round(merged / beads, 4) if beads > 0 else 0.0)
-    )
+    if merge_rate_raw is not None:
+        merge_rate: float | None = round(merge_rate_raw, 4)
+    elif beads > 0:
+        merge_rate = round(merged / beads, 4)
+    else:
+        merge_rate = 0.0 if legacy else None
 
     fpc_count = _to_int(raw.get("first_pass_clean_count"), -1)
     fpc_rate = _to_float(raw.get("first_pass_clean_rate"))
@@ -1264,16 +1309,23 @@ def _map_summary_worker_row(
         0,
     )
     ci_fail_raw = _to_float(raw.get("ci_fail_rate"))
-    ci_fail_rate = (
-        round(ci_fail_raw, 4)
-        if ci_fail_raw is not None
-        else (round(min(1.0, ci_red_runs_total / beads), 4) if beads > 0 else 0.0)
-    )
-    regressions_7d = _to_int(
-        raw.get("regressions_7d_total")
-        if raw.get("regressions_7d_total") is not None
-        else raw.get("regressions_7d"),
-        0,
+    ci_known = _has_explicit_ci(raw)
+    if ci_fail_raw is not None:
+        ci_fail_rate: float | None = round(ci_fail_raw, 4)
+    elif ci_known:
+        ci_fail_rate = round(min(1.0, ci_red_runs_total / beads), 4) if beads > 0 else (0.0 if legacy else None)
+    else:
+        ci_fail_rate = None if not legacy else 0.0
+    ci_red_opt = ci_red_runs_total if ci_known else (0 if legacy else None)
+    regressions_7d: int | None = (
+        _to_int(
+            raw.get("regressions_7d_total")
+            if raw.get("regressions_7d_total") is not None
+            else raw.get("regressions_7d"),
+            0,
+        )
+        if (raw.get("regressions_7d_total") is not None or raw.get("regressions_7d") is not None or legacy)
+        else None
     )
 
     med_merge_raw = _to_float(
@@ -1315,6 +1367,8 @@ def _map_summary_worker_row(
     prem_rate = _to_float(raw.get("premature_stop_rate"))
     if prem_rate is None and eval_sess_opt is not None and eval_sess_opt > 0:
         prem_rate = round(prem_sess / eval_sess_opt, 4)
+    if not legacy and prem_rate is None and raw.get("premature_stop_rate") is None:
+        prem_rate = None
     premature_stop_pct = round(prem_rate * 100.0, 1) if prem_rate is not None else None
 
     canary_verdict = _resolve_summary_canary_verdict(
@@ -1335,12 +1389,13 @@ def _map_summary_worker_row(
         "merged": merged,
         "merge_rate": merge_rate,
         "first_pass_pct": first_pass_pct,
+        "first_pass_pending": 0 if (fpc_count >= 0 or merged == 0) else merged,
         "substantial_beads": sub_beads,
         "substantial_merged": sub_merged,
         "substantial_first_pass_pct": substantial_first_pass_pct,
         "rework_tax_avg": rework_tax_avg,
         "ci_fail_rate": ci_fail_rate,
-        "ci_red_runs_total": ci_red_runs_total,
+        "ci_red_runs_total": ci_red_opt,
         "regressions_7d": regressions_7d,
         "med_merge_s": med_merge_s,
         "ttft_p50_ms": ttft_p50_ms,
@@ -1390,6 +1445,7 @@ def _rollup_summary_worker_model(
     ci_fail_rate_pairs: list[tuple[float, float]] = []
     saw_ci_fail_rate = False
     regressions_7d = 0
+    regressions_unknown = False
 
     merge_time_pairs: list[tuple[float, float]] = []
     ttft_pairs: list[tuple[float, float]] = []
@@ -1480,12 +1536,11 @@ def _rollup_summary_worker_model(
             ci_fail_rate_pairs.append((r_ci_fail, float(r_beads)))
             saw_ci_fail_rate = True
 
-        regressions_7d += _to_int(
-            raw.get("regressions_7d_total")
-            if raw.get("regressions_7d_total") is not None
-            else raw.get("regressions_7d"),
-            0,
-        )
+        r_regr_raw = raw.get("regressions_7d_total") if raw.get("regressions_7d_total") is not None else raw.get("regressions_7d")
+        if r_regr_raw is not None:
+            regressions_7d += _to_int(r_regr_raw, 0)
+        elif not _is_legacy_row(raw):
+            regressions_unknown = True
 
         r_med_merge = _to_float(
             raw.get("median_time_to_merge_s")
@@ -1536,10 +1591,18 @@ def _rollup_summary_worker_model(
         if r_prem_rate is not None:
             prem_rate_fallback_pairs.append((r_prem_rate, float(max(1, r_eval if r_eval > 0 else r_beads))))
 
+    fpc_known_merged = sum(
+        _to_int(r.get("pr_merged_count") if r.get("pr_merged_count") is not None else r.get("merged"), 0)
+        for r in raw_rows
+        if _to_int(r.get("first_pass_clean_count"), -1) >= 0
+        or _to_float(r.get("first_pass_clean_rate")) is not None
+        or _to_float(r.get("first_pass_pct")) is not None
+    )
     if merged > 0 and saw_fpc_count:
         first_pass_pct: float | None = round((fpc_count / merged) * 100.0, 1)
     else:
         first_pass_pct = _weighted_avg(fpc_rate_pairs, digits=1)
+    first_pass_pending = max(0, merged - fpc_known_merged)
 
     if sub_merged > 0 and saw_sub_fpc_count:
         substantial_first_pass_pct: float | None = round((sub_fpc_count / sub_merged) * 100.0, 1)
@@ -1553,10 +1616,24 @@ def _rollup_summary_worker_model(
     else:
         rework_tax_avg = None
 
-    if saw_ci_fail_rate:
-        ci_fail_rate = _weighted_avg(ci_fail_rate_pairs, digits=4) or 0.0
+    ci_known_rows = [r for r in raw_rows if _has_explicit_ci(r)]
+    saw_ci_total = bool(ci_known_rows)
+    projection_ci_unknown = any(_is_projection_row(r) and not _has_explicit_ci(r) for r in raw_rows)
+    legacy_rollup = any(_is_legacy_row(r) for r in raw_rows) and not projection_ci_unknown
+    if not saw_ci_fail_rate and saw_ci_total and beads > 0:
+        ci_fail_rate: float | None = round(
+            min(1.0, ci_red_runs_total / sum(_to_int(r.get("beads"), 0) for r in ci_known_rows)), 4
+        )
+    elif saw_ci_fail_rate:
+        ci_fail_rate = _weighted_avg(ci_fail_rate_pairs, digits=4)
+    elif legacy_rollup:
+        ci_fail_rate = 0.0
     else:
-        ci_fail_rate = round(min(1.0, ci_red_runs_total / beads), 4) if beads > 0 else 0.0
+        ci_fail_rate = None
+    if saw_ci_total or saw_ci_fail_rate:
+        ci_red_opt: int | None = ci_red_runs_total
+    else:
+        ci_red_opt = 0 if ci_fail_rate == 0.0 else None
 
     if decode_out_tokens > 0 and decode_est_seconds > 0:
         decode_tps: float | None = round(decode_out_tokens / decode_est_seconds, 1)
@@ -1617,13 +1694,14 @@ def _rollup_summary_worker_model(
         "merged": merged,
         "merge_rate": round(merged / beads, 4) if beads > 0 else 0.0,
         "first_pass_pct": first_pass_pct,
+        "first_pass_pending": first_pass_pending,
         "substantial_beads": sub_beads,
         "substantial_merged": sub_merged,
         "substantial_first_pass_pct": substantial_first_pass_pct,
         "rework_tax_avg": rework_tax_avg,
         "ci_fail_rate": ci_fail_rate,
-        "ci_red_runs_total": ci_red_runs_total,
-        "regressions_7d": regressions_7d,
+        "ci_red_runs_total": ci_red_opt,
+        "regressions_7d": None if regressions_unknown else regressions_7d,
         "med_merge_s": _weighted_avg(merge_time_pairs, digits=1),
         "ttft_p50_ms": _weighted_avg(ttft_pairs, digits=1),
         "decode_tps": decode_tps,
@@ -1636,12 +1714,343 @@ def _rollup_summary_worker_model(
     return worker, fpc_count, sub_merged, sub_fpc_count
 
 
+def _is_supported_summary_version(sv: Any) -> bool:
+    if isinstance(sv, bool):
+        return False
+    if isinstance(sv, int):
+        return sv in SUPPORTED_SUMMARY_SCHEMA_VERSIONS
+    return isinstance(sv, str) and sv.strip() in {"fleet-projection/v1", "fleet-projection/v2"}
+
+
+def _is_projection_version(sv: Any) -> bool:
+    text = str(sv).strip() if not isinstance(sv, bool) else ""
+    return text in {"2", "2.0", "fleet-projection/v1", "fleet-projection/v2"}
+
+
+def _clean_list(raw: Any) -> list[Any]:
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _clean_str(value: Any) -> str:
+    return str(value).strip() if isinstance(value, str) else ""
+
+
+def _opt_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_float(value: Any) -> float | None:
+    return _to_float(value)
+
+
+def _parse_weekly_report(raw: Any) -> dict[str, Any] | None:
+    """Tolerantly normalize a `fleet-weekly-report/*` payload (content-free).
+
+    Unavailable rate rows keep `numerator/denominator = 0/0` with
+    `verdict = "unavailable"`; nothing here ever turns a missing value into 0.0.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    schema = _clean_str(raw.get("schema_version"))
+    if schema not in WEEKLY_REPORT_SCHEMA_VERSIONS:
+        return None
+    questions: list[dict[str, Any]] = []
+    for q in _clean_list(raw.get("questions")):
+        if not isinstance(q, Mapping):
+            continue
+        number = _opt_int(q.get("number"))
+        if number is None:
+            continue
+        questions.append({
+            "number": number,
+            "evidence_metric_ids": [ _clean_str(m) for m in _clean_list(q.get("evidence_metric_ids")) if _clean_str(m)],
+            "answer_ref": _clean_str(q.get("answer_ref")) or None,
+            "answer": _clean_str(q.get("answer")) or None,
+            "status": _clean_str(q.get("status")) or ("answered" if (_clean_str(q.get("answer")) or _clean_str(q.get("answer_ref"))) else "unanswered"),
+        })
+    questions.sort(key=lambda q: q["number"])
+    # Always expose the six North Star slots so the UI can show gaps honestly.
+    by_number = {q["number"]: q for q in questions if 1 <= q["number"] <= 6}
+    questions = [
+        by_number.get(n, {
+            "number": n,
+            "evidence_metric_ids": [],
+            "answer_ref": None,
+            "answer": None,
+            "status": "unanswered",
+        })
+        for n in range(1, 7)
+    ]
+
+    metric_rows: list[dict[str, Any]] = []
+    for r in _clean_list(raw.get("metric_rows")):
+        if not isinstance(r, Mapping):
+            continue
+        kind = _clean_str(r.get("kind")) or "rate"
+        numerator = _opt_int(r.get("numerator"))
+        denominator = _opt_int(r.get("denominator"))
+        verdict = _clean_str(r.get("verdict")).lower() or "unavailable"
+        rate: float | None = None
+        if kind == "rate" and numerator is not None and denominator and verdict not in {"unavailable", "insufficient_n"}:
+            rate = round(numerator / denominator, 4)
+        metric_rows.append({
+            "metric_id": _clean_str(r.get("metric_id")),
+            "product": _clean_str(r.get("product")) or "unknown",
+            "kind": kind,
+            "n": _opt_int(r.get("n")),
+            "numerator": numerator,
+            "denominator": denominator,
+            "rate": rate,
+            "verdict": verdict,
+            "population": _clean_str(r.get("population")) or None,
+            "comparison_mode": _clean_str(r.get("comparison_mode")) or None,
+            "missing_cohort": _clean_str(r.get("missing_cohort")) or None,
+            "missing_count": _opt_int(r.get("missing_count")),
+        })
+
+    founder_questions: list[dict[str, Any]] = []
+    for q in _clean_list(raw.get("founder_questions")):
+        if not isinstance(q, Mapping):
+            continue
+        status = _clean_str(q.get("status")) or "unresolved"
+        if status != "unresolved":
+            continue
+        founder_questions.append({
+            "question_id": _clean_str(q.get("question_id")) or f"fq-{len(founder_questions) + 1}",
+            "raised_by_metric": _clean_str(q.get("raised_by_metric")) or None,
+            "question_ref": _clean_str(q.get("question_ref")) or None,
+            "options_ref": _clean_str(q.get("options_ref")) or None,
+            "recommendation_ref": _clean_str(q.get("recommendation_ref")) or None,
+            "consequential": q.get("consequential") is not False,
+            "status": status,
+        })
+    overflow = max(0, len(founder_questions) - FOUNDER_QUESTIONS_CAP)
+    deferred = max(_opt_int(raw.get("founder_questions_deferred_count")) or 0, overflow)
+    founder_questions = founder_questions[:FOUNDER_QUESTIONS_CAP]
+
+    return {
+        "schema_version": schema,
+        "report_id": _clean_str(raw.get("report_id")) or None,
+        "window_start": _clean_str(raw.get("window_start")) or None,
+        "window_end": _clean_str(raw.get("window_end")) or None,
+        "generated_at": _clean_str(raw.get("generated_at")) or None,
+        "products": sorted({_clean_str(p) for p in _clean_list(raw.get("products")) if _clean_str(p)}),
+        "questions": questions,
+        "metric_rows": metric_rows,
+        "founder_questions": founder_questions,
+        "founder_questions_cap": FOUNDER_QUESTIONS_CAP,
+        "founder_questions_deferred_count": deferred,
+        "warnings": [
+            w for w in (_clean_str(x) for x in _clean_list(raw.get("warnings"))) if w
+        ] + ([f"{overflow} founder question(s) beyond the cap deferred"] if overflow else []),
+    }
+
+
+def _parse_behavioral_findings(raw: Any) -> dict[str, Any] | None:
+    """Normalize a host-local `dx-behavioral-scan` summary: counts only, no content."""
+    if not isinstance(raw, Mapping):
+        return None
+    schema = _clean_str(raw.get("schema"))
+    if schema not in BEHAVIORAL_SCAN_SCHEMA_VERSIONS:
+        return None
+    by_scanner: dict[str, dict[str, int]] = {}
+    flagged = 0
+    total = 0
+    for row in _clean_list(raw.get("findings") or raw.get("rows") or raw.get("results")):
+        if not isinstance(row, Mapping):
+            continue
+        scanner = _clean_str(row.get("scanner")) or "unknown"
+        value = row.get("value")
+        polarity = _clean_str(row.get("polarity")).lower() or "neg"
+        # neg scanners flag on True; pos scanners flag when the behavior is absent (False).
+        is_flag = (not bool(value)) if polarity == "pos" else bool(value)
+        bucket = by_scanner.setdefault(scanner, {"flagged": 0, "scanned": 0, "polarity": polarity})
+        bucket["scanned"] += 1
+        bucket["polarity"] = polarity
+        if is_flag:
+            bucket["flagged"] += 1
+            flagged += 1
+        total += 1
+    sources: list[dict[str, Any]] = []
+    for src in _clean_list(raw.get("sources")):
+        if not isinstance(src, Mapping):
+            continue
+        sources.append({
+            "kind": _clean_str(src.get("kind")) or "unknown",
+            "available": _opt_int(src.get("available")),
+            "scanned": _opt_int(src.get("scanned")) or 0,
+        })
+    validation = raw.get("validation") if isinstance(raw.get("validation"), Mapping) else {}
+    return {
+        "schema": schema,
+        "engine": _clean_str(raw.get("engine")) or "inspect-scout",
+        "scan_id": _clean_str(raw.get("scan_id")) or None,
+        "complete": raw.get("complete") is not False,
+        "transcripts": _opt_int(raw.get("transcripts")) or total,
+        "findings_total": total,
+        "findings_flagged": flagged,
+        "by_scanner": [
+            {"scanner": name, **counts} for name, counts in sorted(by_scanner.items())
+        ],
+        "sources": sources,
+        "warnings": [w for w in (_clean_str(x) for x in _clean_list(raw.get("warnings"))) if w],
+        "validation": {
+            "ok": validation.get("ok") is True if validation else None,
+            "cases": _opt_int(validation.get("cases")) if validation else None,
+            "mismatch_count": len(_clean_list(validation.get("mismatches"))) if validation else None,
+        },
+    }
+
+
+def _parse_pairing(raw: Any) -> dict[str, Any] | None:
+    """Normalize paired orchestration efficiency (turns/time per harness); unknown stays null."""
+    if not isinstance(raw, Mapping):
+        return None
+    sessions = raw.get("sessions")
+    if not isinstance(sessions, Mapping):
+        return None
+    out_roles: list[dict[str, Any]] = []
+    for role in ("lead", "agy", "worker"):
+        entry = sessions.get(role)
+        if not isinstance(entry, Mapping):
+            continue
+        n = _opt_int(entry.get("sessions"))
+        out_roles.append({
+            "role": role,
+            "sessions": n,
+            "turns_total": _opt_int(entry.get("turns_total") if entry.get("turns_total") is not None else entry.get("turns")),
+            "turns_avg": _opt_float(entry.get("turns_avg")),
+            "duration_s_total": _opt_float(entry.get("duration_s_total") if entry.get("duration_s_total") is not None else entry.get("duration_s")),
+            "duration_s_avg": _opt_float(entry.get("duration_s_avg")),
+            "tool_calls_total": _opt_int(entry.get("tool_calls_total") if entry.get("tool_calls_total") is not None else entry.get("tool_calls")),
+            "unknown_event_count": _opt_int(entry.get("unknown_event_count")),
+        })
+    return {
+        "window": _clean_str(raw.get("window")) or None,
+        "roles": out_roles,
+        "turns_total": _opt_int(raw.get("turns_total")),
+        "duration_s_total": _opt_float(raw.get("duration_s_total")),
+        "unknown_event_count_sessions": _opt_int(raw.get("unknown_event_count_sessions")),
+        "available": bool(out_roles) or raw.get("available") is True,
+        "note": _clean_str(raw.get("note")) or None,
+    }
+
+
+def _parse_coverage(raw: Any) -> dict[str, Any] | None:
+    """Normalize multi-repo coverage (e.g. a PR lifecycle inventory) without inventing repos."""
+    if not isinstance(raw, Mapping):
+        return None
+    repos: list[dict[str, Any]] = []
+    for item in _clean_list(raw.get("repos")):
+        if isinstance(item, Mapping):
+            repos.append({
+                "repo": _clean_str(item.get("repo")) or "unknown",
+                "prs": _opt_int(item.get("prs") if item.get("prs") is not None else item.get("pr_count")),
+                "covered": item.get("covered") is not False,
+                "pending_unknown": _opt_int(item.get("pending_unknown")),
+                "reason": _clean_str(item.get("reason")) or None,
+            })
+        elif _clean_str(item):
+            repos.append({"repo": _clean_str(item), "prs": None, "covered": True, "pending_unknown": None, "reason": None})
+    declared = _opt_int(raw.get("repos_declared"))
+    covered = _opt_int(raw.get("repos_covered"))
+    if declared is None:
+        declared = len(repos)
+    if covered is None:
+        covered = sum(1 for r in repos if r["covered"])
+    return {
+        "repos_declared": declared,
+        "repos_covered": covered,
+        "complete": covered >= declared and declared > 0,
+        "pending_unknown": _opt_int(raw.get("pending_unknown")),
+        "repos": repos,
+    }
+
+
+def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> dict[str, Any]:
+    """Collect optional versioned-projection sections; every missing section is reported."""
+    coverage_raw = payload.get("coverage")
+    if coverage_raw is None and any(k in payload for k in ("repos_declared", "repos_covered", "repos")):
+        # Tolerate producers that hoist the projection fields to the top level.
+        coverage_raw = {
+            "repos_declared": payload.get("repos_declared"),
+            "repos_covered": payload.get("repos_covered"),
+            "pending_unknown": payload.get("pending_unknown"),
+            "repos": payload.get("repos"),
+        }
+    coverage = _parse_coverage(coverage_raw)
+    weekly = _parse_weekly_report(payload.get("weekly_report"))
+    findings = _parse_behavioral_findings(payload.get("behavioral_findings"))
+    pairing = _parse_pairing(payload.get("pairing") if payload.get("pairing") is not None else payload.get("paired_agy"))
+    questions_raw = payload.get("founder_questions")
+    founder_questions: list[dict[str, Any]] | None = None
+    if not weekly and isinstance(questions_raw, list):
+        founder_questions = []
+        for q in _clean_list(questions_raw):
+            if isinstance(q, Mapping) and (_clean_str(q.get("status")) or "unresolved") == "unresolved":
+                founder_questions.append({
+                    "question_id": _clean_str(q.get("question_id")) or f"fq-{len(founder_questions) + 1}",
+                    "raised_by_metric": _clean_str(q.get("raised_by_metric")) or None,
+                    "question_ref": _clean_str(q.get("question_ref")) or None,
+                    "options_ref": _clean_str(q.get("options_ref")) or None,
+                    "recommendation_ref": _clean_str(q.get("recommendation_ref")) or None,
+                    "consequential": q.get("consequential") is not False,
+                    "status": "unresolved",
+                })
+        overflow = max(0, len(founder_questions) - FOUNDER_QUESTIONS_CAP)
+        founder_questions = founder_questions[:FOUNDER_QUESTIONS_CAP]
+        deferred = max(_opt_int(payload.get("founder_questions_deferred_count")) or 0, overflow)
+    else:
+        deferred = None
+    sources: list[dict[str, Any]] = []
+    for src in _clean_list((findings or {}).get("sources")) + _clean_list(payload.get("sources")):
+        if isinstance(src, Mapping):
+            sources.append({
+                "kind": _clean_str(src.get("kind")) or "unknown",
+                "available": src.get("available"),
+                "scanned": _opt_int(src.get("scanned")),
+                "reason": _clean_str(src.get("reason")) or None,
+            })
+    missing = [
+        name for name, present in (
+            ("weekly_report", weekly is not None),
+            ("founder_questions", (founder_questions if founder_questions is not None else (weekly or {}).get("founder_questions")) is not None),
+            ("behavioral_findings", findings is not None),
+            ("pairing", pairing is not None),
+            ("coverage", coverage is not None),
+        ) if not present
+    ]
+    warnings = [w for w in (_clean_str(x) for x in _clean_list(payload.get("warnings"))) if w]
+    return {
+        "window": window,
+        "weekly_report": weekly,
+        "founder_questions": founder_questions if founder_questions is not None else (weekly or {}).get("founder_questions", []),
+        "founder_questions_cap": FOUNDER_QUESTIONS_CAP,
+        "founder_questions_deferred_count": deferred if deferred is not None else (weekly or {}).get("founder_questions_deferred_count", 0),
+        "behavioral_findings": findings,
+        "pairing": pairing,
+        "coverage": coverage,
+        "sources": sources,
+        "missing_sections": missing,
+        "warnings": warnings,
+    }
+
+
+def _empty_projection_sections(*, window: str) -> dict[str, Any]:
+    return _parse_projection_sections({}, window=window)
+
+
 def _load_summary_for_window(
     ledger_path: Path,
     *,
     window: str,
 ) -> dict[str, Any]:
-    """Load producer `summary.json` (schema v1) beside `ledger_path` when fresh and valid."""
+    """Load producer `summary.json` (schema v1 legacy or v2 projection) beside `ledger_path` when fresh and valid."""
     summary_path = ledger_path.parent / "summary.json"
     meta: dict[str, Any] = {
         "configured": False,
@@ -1685,9 +2094,10 @@ def _load_summary_for_window(
     sv = payload.get("schema_version")
     meta["schema_version"] = sv
     meta["generated_at"] = payload.get("generated_at")
-    if isinstance(sv, bool) or sv != SUMMARY_SCHEMA_VERSION:
+    if isinstance(sv, bool) or not _is_supported_summary_version(sv):
         meta["fallback_reason"] = "unsupported_schema"
         return {"used": False, "meta": meta}
+    projection = _is_projection_version(sv)
 
     windows = payload.get("windows")
     if not isinstance(windows, Mapping) or window not in windows or not isinstance(windows[window], Mapping):
@@ -1780,6 +2190,11 @@ def _load_summary_for_window(
     window_beads = _to_int(win_data.get("beads"), sum(w["beads"] for w in workers))
     window_merged = _to_int(win_data.get("merged"), sum(w["merged"] for w in workers))
     window_fpc = _to_int(win_data.get("first_pass_clean"), sum_fpc)
+    if projection:
+        # v2: pending/unknown first-pass outcomes are excluded from the denominator.
+        fpc_pending = sum(int(w.get("first_pass_pending") or 0) for w in workers)
+    else:
+        fpc_pending = 0
     total_rows = _to_int(payload.get("ledger_rows"), window_beads)
 
     meta["used"] = True
@@ -1788,16 +2203,19 @@ def _load_summary_for_window(
         "used": True,
         "meta": meta,
         "configured": True,
+        "projection": projection,
         "row_count": window_beads,
         "total_rows": total_rows,
         "window_beads": window_beads,
         "window_merged": window_merged,
         "window_fpc": window_fpc,
+        "window_fpc_pending": fpc_pending,
         "substantial_merged": sum_sub_merged,
         "substantial_fpc": sum_sub_fpc,
         "workers": workers,
         "workers_by_repo": workers_by_repo,
         "summary_leads": [r for r in (raw_leads or []) if isinstance(r, Mapping)],
+        "projection_sections": _parse_projection_sections(payload, window=window),
     }
 
 
@@ -2136,7 +2554,9 @@ def _compute_summary(
     routing_data: Mapping[str, Any],
     ledger_rows: Sequence[Mapping[str, Any]] | None = None,
     summary_counts: Mapping[str, int] | None = None,
+    fpc_pending: int = 0,
 ) -> dict[str, Any]:
+    """Fleet summary. Pending/unknown first-pass outcomes leave the denominator, never count as failures."""
     overall = routing_data["overall"]
     by_role = routing_data["by_role"]
 
@@ -2151,14 +2571,19 @@ def _compute_summary(
         sub_merged_n = int(summary_counts["sub_merged_n"])
         sub_fpc_n = int(summary_counts["sub_fpc_n"])
     else:
+        fpc_pending = 0
         rows = list(ledger_rows or ())
         merged_rows = [r for r in rows if r["merged"]]
         total_beads = len(rows)
         merged_beads = len(merged_rows)
-        fpc_n = sum(1 for r in merged_rows if r["first_pass_clean"])
-        sub_merged = [r for r in merged_rows if r["is_substantial"]]
-        sub_merged_n = len(sub_merged)
-        sub_fpc_n = sum(1 for r in sub_merged if r["first_pass_clean"])
+        known_fpc_rows = [r for r in merged_rows if r["first_pass_clean"] is not None]
+        fpc_n = sum(1 for r in known_fpc_rows if r["first_pass_clean"])
+        fpc_pending = len(merged_rows) - len(known_fpc_rows)
+        sub_rows = [r for r in merged_rows if r["is_substantial"]]
+        sub_known = [r for r in sub_rows if r["first_pass_clean"] is not None]
+        sub_merged_n = len(sub_known)
+        sub_fpc_n = sum(1 for r in sub_known if r["first_pass_clean"])
+    fpc_denom = merged_beads - int(fpc_pending)
 
     verdicts = [w["canary_verdict"] for w in workers]
     if "FAIL" in verdicts:
@@ -2191,7 +2616,8 @@ def _compute_summary(
         "error_rate": round(total_errors / total_calls, 4) if total_calls > 0 else 0.0,
         "total_beads": total_beads,
         "merged_beads": merged_beads,
-        "worker_first_pass_pct": round((fpc_n / merged_beads) * 100.0, 1) if merged_beads > 0 else None,
+        "worker_first_pass_pct": round((fpc_n / fpc_denom) * 100.0, 1) if fpc_denom > 0 else None,
+        "first_pass_pending": int(fpc_pending),
         "substantial_first_pass_pct": round((sub_fpc_n / sub_merged_n) * 100.0, 1) if sub_merged_n > 0 else None,
         "median_ttft_ms": med_ttft,
         "median_decode_tps": med_tps,
@@ -2250,6 +2676,7 @@ def build_evals_snapshot(
                 "sub_merged_n": summary_data["substantial_merged"],
                 "sub_fpc_n": summary_data["substantial_fpc"],
             },
+            fpc_pending=summary_data.get("window_fpc_pending", 0),
         )
         ledger_source = {
             "configured": True,
@@ -2275,6 +2702,7 @@ def build_evals_snapshot(
             leads=leads,
             routing_data=routing_data,
             ledger_rows=ledger_data["rows"],
+            fpc_pending=sum(1 for r in ledger_data["rows"] if r["merged"] and r["first_pass_clean"] is None),
         )
         ledger_source = {
             "configured": ledger_data["configured"],
@@ -2282,6 +2710,55 @@ def build_evals_snapshot(
             "row_count": ledger_data["row_count"],
             "total_rows": ledger_data["total_rows"],
         }
+
+    ledger_configured = ledger_source["configured"]
+    routing_configured = routing_data["configured"]
+    sections = summary_data.get("projection_sections") or _empty_projection_sections(window=win)
+    # Sources that were expected but produced nothing are surfaced, never silently treated as zero.
+    coverage_banners: list[dict[str, str]] = []
+    if not routing_configured:
+        coverage_banners.append({"source": "routing", "reason": "not_configured", "detail": "No routing telemetry directory configured."})
+    if not ledger_configured:
+        coverage_banners.append({"source": "ledger", "reason": "not_configured", "detail": "No eval ledger file found."})
+    elif summary_data["meta"].get("fallback_reason") not in (None, "missing"):
+        coverage_banners.append({
+            "source": "summary",
+            "reason": str(summary_data["meta"].get("fallback_reason")),
+            "detail": f"summary.json not used ({summary_data['meta'].get('fallback_reason')}); falling back to the raw ledger.",
+        })
+    if summary_data["meta"].get("configured") and not summary_data["meta"].get("used") and summary_data["meta"].get("fallback_reason") == "missing":
+        coverage_banners.append({
+            "source": "summary",
+            "reason": "missing",
+            "detail": "summary.json missing; using the raw ledger (legacy 0-default semantics).",
+        })
+    for name in sections["missing_sections"]:
+        coverage_banners.append({
+            "source": name,
+            "reason": "missing_section",
+            "detail": f"Projection section '{name}' not provided by the producer.",
+        })
+    for src in sections["sources"]:
+        if src.get("available") is False or src.get("scanned") == 0:
+            coverage_banners.append({
+                "source": f"behavioral_findings:{src['kind']}",
+                "reason": "source_unavailable",
+                "detail": f"Transcript source '{src['kind']}' unavailable or scanned 0 sessions on the owning host.",
+            })
+    cov = sections.get("coverage")
+    if cov is not None and not cov["complete"]:
+        missing_repos = [r["repo"] for r in cov["repos"] if not r["covered"]]
+        coverage_banners.append({
+            "source": "coverage",
+            "reason": "repos_not_covered",
+            "detail": f"{cov['repos_covered']}/{cov['repos_declared']} repos covered" + (f"; missing: {', '.join(missing_repos)}" if missing_repos else ""),
+        })
+    if (summary.get("first_pass_pending") or 0) > 0:
+        coverage_banners.append({
+            "source": "first_pass",
+            "reason": "pending",
+            "detail": f"{summary['first_pass_pending']} merged task(s) have unknown first-pass outcome (excluded from the rate).",
+        })
 
     return {
         "window": win,
@@ -2291,11 +2768,20 @@ def build_evals_snapshot(
             "ledger": ledger_source,
             "summary": summary_data["meta"],
             "routing": {
-                "configured": routing_data["configured"],
+                "configured": routing_configured,
                 "path": str(routing_dir),
                 "files_scanned": routing_data["files_scanned"],
             },
         },
+        "coverage_banners": coverage_banners,
+        "weekly_report": sections["weekly_report"],
+        "founder_questions": sections["founder_questions"],
+        "founder_questions_cap": sections["founder_questions_cap"],
+        "founder_questions_deferred_count": sections["founder_questions_deferred_count"],
+        "behavioral_findings": sections["behavioral_findings"],
+        "pairing": sections["pairing"],
+        "coverage": sections.get("coverage"),
+        "projection_warnings": sections["warnings"],
         "capacity": {
             "window": win,
             "configured": routing_data["configured"],
@@ -2576,6 +3062,88 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
             "overall": overall,
             "by_role": by_role,
         },
+        **_demo_projection_sections(window),
+    }
+
+
+def _demo_projection_sections(window: str) -> dict[str, Any]:
+    """Synthetic versioned-projection sections for `--demo` previews and UI smoke checks."""
+    sections = _parse_projection_sections(
+        {
+            "coverage": {
+                "repos_declared": 3,
+                "repos_covered": 3,
+                "pending_unknown": 2,
+                "repos": [{"repo": "repo-a", "pr_count": 24, "pending_unknown": 1}, {"repo": "repo-b", "pr_count": 17, "pending_unknown": 1}, {"repo": "repo-c", "pr_count": 11}],
+            },
+            "weekly_report": {
+                "schema_version": "fleet-weekly-report/v1",
+                "report_id": "fleet-weekly-demo",
+                "window_start": (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d"),
+                "window_end": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                "products": ["repo-a", "repo-b", "repo-c"],
+                "questions": [
+                    {"number": 1, "evidence_metric_ids": ["pr.clean_merge_at_merge"], "answer_ref": "bead:demo-q1", "answer": "Clean merges improved week over week."},
+                    {"number": 2, "evidence_metric_ids": ["pr.tier_a_regression_charged"], "answer_ref": "bead:demo-q2", "answer": "No charged regressions this week."},
+                    {"number": 3, "evidence_metric_ids": ["pr.first_pass_clean"], "answer_ref": "bead:demo-q3"},
+                    {"number": 4, "evidence_metric_ids": ["orch.paired_turns"], "answer_ref": "bead:demo-q4"},
+                    {"number": 5, "evidence_metric_ids": ["orch.paired_duration_s"], "answer_ref": "bead:demo-q5"},
+                ],
+                "metric_rows": [
+                    {"metric_id": "pr.clean_merge_at_merge", "product": "repo-a", "kind": "rate", "n": 40, "numerator": 31, "denominator": 40, "verdict": "improved"},
+                    {"metric_id": "pr.clean_merge_at_merge", "product": "repo-b", "kind": "rate", "n": 40, "numerator": 28, "denominator": 40, "verdict": "no_change"},
+                    {"metric_id": "pr.clean_merge_at_merge", "product": "repo-c", "kind": "rate", "n": 0, "numerator": 0, "denominator": 0, "verdict": "unavailable", "missing_cohort": "unavailable", "missing_count": 40},
+                ],
+                "founder_questions": [
+                    {"question_id": "fq-1", "raised_by_metric": "pr.clean_merge_at_merge", "question_ref": "bead:demo-fq1", "options_ref": "bead:demo-fq1", "recommendation_ref": "bead:demo-fq1", "consequential": True, "status": "unresolved"},
+                    {"question_id": "fq-2", "raised_by_metric": "orch.paired_turns", "question_ref": "bead:demo-fq2", "options_ref": "bead:demo-fq2", "recommendation_ref": "bead:demo-fq2", "consequential": True, "status": "unresolved"},
+                ],
+                "founder_questions_cap": 5,
+                "founder_questions_deferred_count": 1,
+            },
+            "behavioral_findings": {
+                "schema": "dx-behavioral-scan/1",
+                "engine": "inspect-scout",
+                "scan_id": "demo-scan",
+                "complete": False,
+                "transcripts": 18,
+                "sources": [{"kind": "opencode_db", "available": 10, "scanned": 10}, {"kind": "agy", "available": 8, "scanned": 8}, {"kind": "transcripts", "available": 4, "scanned": 0}],
+                "findings": [
+                    {"scanner": "objective_drift", "polarity": "neg", "value": True},
+                    {"scanner": "objective_drift", "polarity": "neg", "value": False},
+                    {"scanner": "failed_recovery", "polarity": "neg", "value": True},
+                    {"scanner": "verification_quality", "polarity": "neg", "value": False},
+                    {"scanner": "successful_autonomy", "polarity": "pos", "value": True},
+                    {"scanner": "successful_autonomy", "polarity": "pos", "value": False},
+                ],
+                "warnings": ["transcripts: source unavailable on the owning host"],
+            },
+            "pairing": {
+                "window": window,
+                "sessions": {
+                    "lead": {"sessions": 14, "turns_total": 210, "duration_s_total": 86400.0},
+                    "agy": {"sessions": 9, "turns_total": None, "duration_s_total": 12600.0, "unknown_event_count": 9},
+                    "worker": {"sessions": 46, "turns": 1120, "duration_s": 259200.0},
+                },
+            },
+        },
+        window=window,
+    )
+    banners = [
+        {"source": "weekly_report", "reason": "demo", "detail": "Demo projection: repo-c cohort unavailable this week."},
+        {"source": "behavioral_findings:transcripts", "reason": "source_unavailable", "detail": "Transcript source 'transcripts' unavailable or scanned 0 sessions on the owning host."},
+        {"source": "pairing", "reason": "unknown_event_count", "detail": "agy event counts unavailable for 9 session(s); turns shown as —."},
+    ]
+    return {
+        "coverage_banners": banners,
+        "weekly_report": sections["weekly_report"],
+        "founder_questions": sections["founder_questions"],
+        "founder_questions_cap": sections["founder_questions_cap"],
+        "founder_questions_deferred_count": sections["founder_questions_deferred_count"],
+        "behavioral_findings": sections["behavioral_findings"],
+        "pairing": sections["pairing"],
+        "coverage": sections["coverage"],
+        "projection_warnings": sections["warnings"],
     }
 
 

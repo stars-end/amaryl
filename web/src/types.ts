@@ -1328,9 +1328,12 @@ export interface EvalsWorkerRepoRow {
   substantial_merged?: number
   substantial_first_pass_pct: number | null
   rework_tax_avg: number | null
-  ci_fail_rate: number
-  ci_red_runs_total?: number
-  regressions_7d: number
+  first_pass_pending?: number | null
+  ci_fail_rate: number | null
+  ci_red_runs_total?: number | null
+  ci_pending?: number | null
+  regressions_7d: number | null
+  regressions_pending?: number | null
   med_merge_s: number | null
   ttft_p50_ms: number | null
   decode_tps: number | null
@@ -1366,6 +1369,119 @@ export interface EvalsSummary {
   median_decode_tps: number | null
   canary_status: CanaryVerdict
   total_cost_usd: number
+  first_pass_pending?: number | null
+}
+
+export interface EvalsCoverageBanner {
+  source: string
+  reason: string
+  detail: string
+}
+
+export interface EvalsWeeklyQuestion {
+  number: number
+  evidence_metric_ids: string[]
+  answer_ref: string | null
+  answer: string | null
+  status: 'answered' | 'unanswered' | string
+}
+
+export interface EvalsWeeklyMetricRow {
+  metric_id: string
+  product: string
+  kind: 'rate' | 'event' | string
+  n: number | null
+  numerator: number | null
+  denominator: number | null
+  rate: number | null
+  verdict: string
+  population?: string | null
+  comparison_mode?: string | null
+  missing_cohort?: string | null
+  missing_count?: number | null
+}
+
+export interface EvalsFounderQuestion {
+  question_id: string
+  raised_by_metric: string | null
+  question_ref: string | null
+  options_ref: string | null
+  recommendation_ref: string | null
+  consequential: boolean
+  status: string
+}
+
+export interface EvalsWeeklyReport {
+  schema_version: string
+  report_id: string | null
+  window_start: string | null
+  window_end: string | null
+  generated_at?: string | null
+  products: string[]
+  questions: EvalsWeeklyQuestion[]
+  metric_rows: EvalsWeeklyMetricRow[]
+  founder_questions: EvalsFounderQuestion[]
+  founder_questions_cap: number
+  founder_questions_deferred_count: number
+  warnings?: string[]
+}
+
+export interface EvalsBehavioralScannerCount {
+  scanner: string
+  polarity: string
+  flagged: number
+  scanned: number
+}
+
+export interface EvalsBehavioralFindings {
+  schema: string
+  engine?: string
+  scan_id?: string | null
+  complete: boolean
+  transcripts: number
+  findings_total: number
+  findings_flagged: number
+  by_scanner: EvalsBehavioralScannerCount[]
+  sources: Array<{ kind: string; available: number | null; scanned: number }>
+  warnings: string[]
+  validation?: { ok: boolean | null; cases: number | null; mismatch_count: number | null }
+}
+
+export interface EvalsPairingRole {
+  role: string
+  sessions: number | null
+  turns_total: number | null
+  turns_avg?: number | null
+  duration_s_total: number | null
+  duration_s_avg?: number | null
+  tool_calls_total?: number | null
+  unknown_event_count?: number | null
+}
+
+export interface EvalsPairing {
+  available: boolean
+  window?: string | null
+  roles: EvalsPairingRole[]
+  turns_total: number | null
+  duration_s_total: number | null
+  unknown_event_count_sessions?: number | null
+  note?: string | null
+}
+
+export interface EvalsRepoCoverage {
+  repo: string
+  prs: number | null
+  covered: boolean
+  pending_unknown: number | null
+  reason: string | null
+}
+
+export interface EvalsCoverage {
+  repos_declared: number
+  repos_covered: number
+  complete: boolean
+  pending_unknown?: number | null
+  repos: EvalsRepoCoverage[]
 }
 
 export interface EvalsResponse {
@@ -1379,6 +1495,14 @@ export interface EvalsResponse {
       path: string
       row_count: number
       total_rows?: number
+    }
+    summary?: {
+      configured: boolean
+      used: boolean
+      path: string
+      schema_version?: number | string | null
+      generated_at?: string | null
+      fallback_reason?: string | null
     }
     routing: {
       configured: boolean
@@ -1394,6 +1518,15 @@ export interface EvalsResponse {
     overall: EvalsTelemetryRow[]
     by_role: EvalsTelemetryRow[]
   }
+  coverage_banners?: EvalsCoverageBanner[]
+  weekly_report?: EvalsWeeklyReport | null
+  founder_questions?: EvalsFounderQuestion[]
+  founder_questions_cap?: number
+  founder_questions_deferred_count?: number
+  behavioral_findings?: EvalsBehavioralFindings | null
+  pairing?: EvalsPairing | null
+  coverage?: EvalsCoverage | null
+  projection_warnings?: string[]
 }
 
 // --- Live Product Scopes (/api/scopes) ---

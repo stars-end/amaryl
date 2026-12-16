@@ -2701,6 +2701,27 @@ async function checkModelEvalsFlow(browser) {
   await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).waitFor({ state: 'visible', timeout: 8000 })
   await page.getByRole('heading', { name: 'Lead Model Evaluation' }).waitFor({ state: 'visible', timeout: 8000 })
 
+  // Versioned projection panels: weekly 6-question report, coverage banners, unresolved
+  // founder judgment queue (cap 5), content-free behavioral findings, and pairing turns/time.
+  await page.getByRole('heading', { name: 'Weekly 6-Question Evaluation Report' }).waitFor({ state: 'visible', timeout: 8000 })
+  const questionCount = await page.locator('[data-testid="evals-weekly-questions"] > li').count()
+  if (questionCount !== 6) fail(`model-evals: expected all 6 weekly questions, got ${questionCount}`)
+  await page.locator('[data-testid="evals-coverage-banners"]').waitFor({ state: 'visible', timeout: 5000 })
+  const bannerCount = await page.locator('[data-testid="evals-coverage-banner"]').count()
+  if (bannerCount < 1) fail('model-evals: expected at least one coverage/missing-source banner')
+  const queueBadges = await page.locator('[data-testid="evals-founder-queue"]').innerText()
+  if (!/\d+\/5/.test(queueBadges) || !/deferred/i.test(queueBadges)) {
+    fail(`model-evals: founder queue missing cap/deferred count: ${queueBadges}`)
+  }
+  await page.getByRole('heading', { name: 'Host-Local Behavioral Findings' }).waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator('[data-testid="evals-behavioral-findings"]').waitFor({ state: 'visible', timeout: 5000 })
+  const behavioralText = await page.locator('[data-testid="evals-behavioral-findings"]').innerText()
+  if (/sha256:/.test(behavioralText)) fail('model-evals: behavioral findings leaked opaque transcript refs')
+  await page.getByRole('heading', { name: 'Paired Orchestration Efficiency' }).waitFor({ state: 'visible', timeout: 5000 })
+  const pairingText = await page.locator('[data-testid="evals-pairing"]').innerText()
+  if (!/turns unknown/.test(pairingText)) fail('model-evals: unknown agy turns should render as unknown, not 0')
+  if (/\$/.test(pairingText)) fail('model-evals: pairing card must show turns/time, never dollars')
+
   // Switch time window to 30d and verify KPI updates without losing content
   await page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '30d' }).click()
   await page.waitForTimeout(250)

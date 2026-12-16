@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from amaryl.config import BoardConfig, load_config
-from amaryl.evals import EvalsTracker, build_evals_snapshot, validate_window
+from amaryl.evals import EvalsTracker, _collect_ledger, build_evals_snapshot, validate_window
 from amaryl.web.server import create_app
 
 
@@ -978,8 +978,8 @@ def test_summary_json_fallback_missing_stale_corrupt_schema_and_window(tmp_path:
     assert snap_corrupt["sources"]["summary"]["fallback_reason"] == "corrupt"
     assert snap_corrupt["workers"][0]["model"] == "provider-a/ledger-model"
 
-    # 6. Unsupported schema_version (2 and boolean True) -> falls back to beads.jsonl
-    for bad_sv in (2, True, "1"):
+    # 6. Unsupported schema_version (3, boolean True, string "1") -> falls back to beads.jsonl
+    for bad_sv in (3, True, "1"):
         bad_doc = {**valid_doc, "schema_version": bad_sv}
         summary_path.write_text(json.dumps(bad_doc), encoding="utf-8")
         os.utime(summary_path, (ledger_mtime + 30.0, ledger_mtime + 30.0))
@@ -1117,3 +1117,431 @@ def test_summary_json_leads_join_onto_magpie_lead_telemetry(tmp_path: Path) -> N
     assert offline["overseen_merged"] == 2
     assert offline["overseen_first_pass_pct"] == 100.0
     assert offline["overseen_rework_tax_avg"] == 0.5
+
+
+# --- Versioned projection (schema_version 2) -----------------------------------
+
+
+def _projection_row(repo: str, model: str, **overrides: Any) -> dict[str, Any]:
+    """A v2 projection worker row: facts not yet known are explicitly `null`, never 0."""
+    merged = int(overrides.get("merged", 3))
+    fpc_count: Any = overrides.get("fpc_count", None)  # None = outcome not judged yet
+    sub_merged = int(overrides.get("sub_merged", 0))
+    sub_fpc_count: Any = overrides.get("sub_fpc_count", 0)
+    row: dict[str, Any] = {
+        "schema_version": 2,
+        "repo": repo,
+        "served_model": model,
+        "beads": int(overrides.get("beads", 4)),
+        "clean_beads": int(overrides.get("clean_beads", overrides.get("beads", 4))),
+        "dominant_beads": int(overrides.get("dominant_beads", 0)),
+        "pr_merged_count": merged,
+        "merge_rate": round(merged / int(overrides.get("beads", 4)), 4),
+        "first_pass_clean_count": fpc_count,
+        "first_pass_clean_rate": round(fpc_count / merged, 4) if isinstance(fpc_count, int) and merged else None,
+        "substantial_merged_count": sub_merged,
+        "substantial_beads": sub_merged,
+        "substantial_first_pass_clean_count": sub_fpc_count,
+        "substantial_first_pass_clean_rate": round(sub_fpc_count / sub_merged, 4) if isinstance(sub_fpc_count, int) and sub_merged else None,
+        "avg_rework_tax": overrides.get("avg_rework_tax"),
+        "rework_tax_total": overrides.get("rework_tax_total"),
+        "calls": 20,
+        "tool_loop_evaluated_sessions": overrides.get("tool_loop_evaluated_sessions"),
+        "premature_stop_sessions": overrides.get("premature_stop_sessions"),
+        "premature_stop_rate": overrides.get("premature_stop_rate"),
+        "tool_loop_canary": overrides.get("tool_loop_canary", ""),
+    }
+    # Facts with no evidence yet are explicitly null (CI, regressions, latency).
+    for key in ("ci_red_runs_total", "ci_failed_runs_total", "ci_fail_rate", "regressions_7d_total",
+                "median_time_to_merge_s", "ttft_p50_ms", "decode_tok_s", "cache_hit_pct"):
+        row[key] = None
+    row.update(overrides)
+    return row
+
+
+def _weekly_report_doc(products: list[str], *, unavailable_product: str | None = None) -> dict[str, Any]:
+    metric_rows: list[dict[str, Any]] = []
+    for idx, product in enumerate(products):
+        if product == unavailable_product:
+            metric_rows.append({
+                "metric_id": "pr.clean_merge_at_merge",
+                "product": product,
+                "definition_version": "1",
+                "kind": "rate",
+                "n": 0,
+                "numerator": 0,
+                "denominator": 0,
+                "verdict": "unavailable",
+                "missing_cohort": "unavailable",
+                "missing_count": 40,
+            })
+        else:
+            metric_rows.append({
+                "metric_id": "pr.clean_merge_at_merge",
+                "product": product,
+                "definition_version": "1",
+                "kind": "rate",
+                "n": 40,
+                "numerator": 30 + idx,
+                "denominator": 40,
+                "verdict": "improved" if idx == 0 else "no_change",
+                "wilson_95": [0.52, 0.78],
+            })
+    metric_rows.append({
+        "metric_id": "pr.tier_a_regression_charged",
+        "product": products[0],
+        "definition_version": "1",
+        "kind": "event",
+        "n": 0,
+        "numerator": 0,
+        "denominator": None,
+        "verdict": "no_change",
+        "event_ref_ids": [],
+    })
+    return {
+        "schema_version": "fleet-weekly-report/v1",
+        "report_id": "fleet-weekly-2030-W24",
+        "window_start": "2030-06-09",
+        "window_end": "2030-06-15",
+        "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "products": products,
+        "registry_version": 1,
+        "questions": [
+            {"number": n, "evidence_metric_ids": ["pr.clean_merge_at_merge"], "answer_ref": f"bead:bd-week-{n}"}
+            for n in range(1, 6)
+        ],
+        "metric_rows": metric_rows,
+        "founder_questions": [
+            {
+                "question_id": f"fq-{n}",
+                "raised_by_metric": "pr.clean_merge_at_merge",
+                "question_ref": f"bead:bd-fq-{n}",
+                "options_ref": f"bead:bd-fq-{n}",
+                "recommendation_ref": f"bead:bd-fq-{n}",
+                "consequential": True,
+                "status": "unresolved",
+            }
+            for n in range(1, 8)
+        ],
+        "founder_questions_cap": 5,
+        "founder_questions_deferred_count": 2,
+    }
+
+
+def _behavioral_scan_doc() -> dict[str, Any]:
+    return {
+        "schema": "dx-behavioral-scan/1",
+        "engine": "inspect-scout",
+        "scan_id": "scan-opaque-1",
+        "complete": False,
+        "transcripts": 3,
+        "sources": [
+            {"kind": "opencode_db", "available": 2, "scanned": 2},
+            {"kind": "agy", "available": None, "scanned": 1},
+            {"kind": "transcripts", "available": 5, "scanned": 0},
+        ],
+        "findings": [
+            {"schema": "dx-behavioral-trajectory/1", "transcript_id": "sha256:aaa", "scanner": "objective_drift", "polarity": "neg", "value": True},
+            {"schema": "dx-behavioral-trajectory/1", "transcript_id": "sha256:aaa", "scanner": "failed_recovery", "polarity": "neg", "value": False},
+            {"schema": "dx-behavioral-trajectory/1", "transcript_id": "sha256:bbb", "scanner": "successful_autonomy", "polarity": "pos", "value": False},
+            {"schema": "dx-behavioral-trajectory/1", "transcript_id": "sha256:bbb", "scanner": "failed_recovery", "polarity": "neg", "value": True},
+        ],
+        "warnings": ["agy: no transcript found for 1 session"],
+        "validation": {"labels": "labels.csv", "cases": 12, "mismatches": [{"id": "sha256:ccc", "scanner": "tool_selection"}], "ok": False},
+    }
+
+
+def _pairing_doc() -> dict[str, Any]:
+    return {
+        "window": "7d",
+        "sessions": {
+            "lead": {"sessions": 12, "turns_total": 140, "duration_s_total": 54000.0},
+            "agy": {"sessions": 7, "turns_total": None, "duration_s_total": 8100.0, "unknown_event_count": 7},
+            "worker": {"sessions": 40, "turns": 900, "duration_s": 216000.0},
+        },
+        "turns_total": 1040,
+        "duration_s_total": 279300.0,
+    }
+
+
+def _projection_doc(windows_payload: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    doc = _make_summary_v1_doc(windows_payload, ledger_rows=12)
+    doc["schema_version"] = 2
+    doc.update(extra)
+    return doc
+
+
+def _assert_no_silent_zero(snapshot: dict[str, Any]) -> None:
+    """Walk a snapshot and prove no unknown fact was coerced to 0 / 0.0 / False."""
+    pending_keys = {
+        "ci_fail_rate", "ci_red_runs_total", "regressions_7d", "merge_rate", "first_pass_pct",
+        "rework_tax_avg", "substantial_first_pass_pct", "med_merge_s", "ttft_p50_ms", "decode_tps",
+        "cache_hit_pct", "premature_stop_pct",
+    }
+    for section in ("workers", "workers_by_repo"):
+        for row in snapshot[section]:
+            assert row.get("first_pass_pending", 0) > 0 or row["first_pass_pct"] is not None or row["merged"] == 0
+            for key in pending_keys:
+                assert key in row, f"{section} row missing {key}"
+                # Rows carry explicit nulls for unknown facts; nothing may be a fabricated 0.
+                if key in {"ci_fail_rate", "regressions_7d", "ci_red_runs_total"}:
+                    assert row[key] is None, f"{row['model']}.{key} silently became {row[key]!r}"
+
+
+def test_projection_v2_pending_facts_stay_null_and_sections_surface(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "evals"
+    ledger_path = eval_dir / "beads.jsonl"
+    _write_jsonl(ledger_path, [{
+        "bead_id": "bd-ledger-legacy",
+        "repo": "repo-a",
+        "closed_at": (NOW - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "served_model": "provider-a/ledger-model",
+        "merged": True,
+        "loc": 120,
+        "first_pass_clean": True,
+        "rework_tax": 0.0,
+    }])
+    since = (NOW - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [
+        _projection_row("repo-a", "provider-a/model-pending"),
+        _projection_row("repo-b", "provider-b/model-pending", beads=6, merged=4),
+        _projection_row("repo-c", "provider-a/model-pending"),
+    ]
+    doc = _projection_doc(
+        {
+            "7d": {
+                "since": since,
+                "beads": 14,
+                "merged": 10,
+                "first_pass_clean": None,
+                "workers": rows,
+                "workers_by_repo": {
+                    "repo-a": [rows[0]], "repo-b": [rows[1]], "repo-c": [rows[2]],
+                },
+                "leads": [],
+            }
+        },
+        repos_declared=4,
+        repos_covered=3,
+        coverage={
+            "repos_declared": 4,
+            "repos_covered": 3,
+            "pending_unknown": 2,
+            "repos": [
+                {"repo": "repo-a", "pr_count": 30, "pending_unknown": 1},
+                {"repo": "repo-b", "pr_count": 22, "pending_unknown": 1},
+                {"repo": "repo-c", "pr_count": 9},
+                {"repo": "repo-d", "pr_count": None, "covered": False, "reason": "git pagination incomplete"},
+            ],
+        },
+        weekly_report=_weekly_report_doc(["repo-a", "repo-b"], unavailable_product="repo-b"),
+        behavioral_findings=_behavioral_scan_doc(),
+        pairing=_pairing_doc(),
+        sources=[{"kind": "opencode_db", "available": 3, "scanned": 3}],
+        warnings=["projection: 1 repo not covered"],
+    )
+    (eval_dir / "summary.json").write_text(json.dumps(doc), encoding="utf-8")
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
+
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert snap["sources"]["summary"]["used"] is True
+    assert snap["sources"]["summary"]["schema_version"] == 2
+    assert snap["sources"]["summary"]["fallback_reason"] is None
+
+    # Workers: unknown first-pass / CI / regressions stay null; pending counts are explicit.
+    workers = {w["model"]: w for w in snap["workers"]}
+    pending = workers["provider-a/model-pending"]
+    assert pending["beads"] == 8  # repo-a + repo-c rolled up by model
+    assert pending["first_pass_pct"] is None
+    assert pending["ci_fail_rate"] is None
+    assert pending["ci_red_runs_total"] is None
+    assert pending["regressions_7d"] is None
+    assert pending["premature_stop_pct"] is None
+    assert snap["summary"]["worker_first_pass_pct"] is None
+    assert snap["summary"]["first_pass_pending"] == 10
+    _assert_no_silent_zero(snap)
+    assert {r["repo"] for r in pending["by_repo"]} == {"repo-a", "repo-c"}
+
+    # Weekly report: all six slots, unavailable stays 0/0 + unavailable, never 0.0.
+    wr = snap["weekly_report"]
+    assert wr is not None and wr["schema_version"] == "fleet-weekly-report/v1"
+    assert [q["number"] for q in wr["questions"]] == [1, 2, 3, 4, 5, 6]
+    # Slot 5 carries an answer ref; slot 6 was never answered and is shown as an honest gap.
+    assert wr["questions"][4]["status"] == "answered" and wr["questions"][4]["answer_ref"]
+    assert wr["questions"][5]["status"] == "unanswered" and wr["questions"][5]["answer_ref"] is None
+    unavailable = [m for m in wr["metric_rows"] if m["product"] == "repo-b"]
+    assert unavailable[0]["verdict"] == "unavailable" and unavailable[0]["rate"] is None
+    assert unavailable[0]["numerator"] == 0 and unavailable[0]["denominator"] == 0
+    assert unavailable[0]["missing_count"] == 40
+    available = [m for m in wr["metric_rows"] if m["product"] == "repo-a" and m["kind"] == "rate"][0]
+    assert available["rate"] == 0.75 and available["verdict"] == "improved"
+    # Founder queue: capped at 5, deferred count surfaced, refs only (no content).
+    assert len(snap["founder_questions"]) == 5 == snap["founder_questions_cap"]
+    assert snap["founder_questions_deferred_count"] == 2
+    assert {q["status"] for q in snap["founder_questions"]} == {"unresolved"}
+    assert all(q["question_ref"] for q in snap["founder_questions"])
+
+    # Behavioral findings: content-free counts, per-source availability, incomplete flag + warnings.
+    bf = snap["behavioral_findings"]
+    assert bf is not None and bf["complete"] is False
+    assert bf["findings_total"] == 4 and bf["findings_flagged"] == 3
+    by_scanner = {s["scanner"]: s for s in bf["by_scanner"]}
+    assert by_scanner["objective_drift"]["flagged"] == 1
+    assert by_scanner["failed_recovery"]["flagged"] == 1 and by_scanner["failed_recovery"]["scanned"] == 2
+    # Positive scanner: absent behavior (False) is a finding; no polarity inversion into "clean".
+    assert by_scanner["successful_autonomy"]["flagged"] == 1 and by_scanner["successful_autonomy"]["polarity"] == "pos"
+    assert by_scanner["successful_autonomy"]["scanned"] == 1
+    assert bf["sources"][1]["available"] is None
+    assert bf["validation"]["ok"] is False and bf["validation"]["mismatch_count"] == 1
+    assert "sha256:" not in json.dumps(bf)  # opaque transcript refs stay host-local
+    assert bf["warnings"] == ["agy: no transcript found for 1 session"]
+
+    # Pairing: turns/time per harness role; unknowns stay null.
+    pairing = snap["pairing"]
+    assert pairing is not None and pairing["available"] is True
+    roles = {r["role"]: r for r in pairing["roles"]}
+    assert roles["lead"]["turns_total"] == 140 and roles["lead"]["duration_s_total"] == 54000.0
+    assert roles["agy"]["turns_total"] is None and roles["agy"]["unknown_event_count"] == 7
+    assert roles["worker"]["turns_total"] == 900 and roles["worker"]["duration_s_total"] == 216000.0
+
+    # Coverage banners name every missing source/section explicitly.
+    banners = {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
+    assert ("routing", "not_configured") in banners
+    assert ("coverage", "repos_not_covered") in banners
+    assert ("behavioral_findings:transcripts", "source_unavailable") in banners
+    assert ("first_pass", "pending") in banners
+    assert snap["coverage"]["repos_covered"] == 3 and snap["coverage"]["repos_declared"] == 4
+    assert snap["projection_warnings"] == ["projection: 1 repo not covered"]
+
+
+def test_projection_v2_finalized_and_legacy_mixed_payload_keeps_known_facts(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "evals"
+    eval_dir.mkdir(parents=True)
+    ledger_path = eval_dir / "beads.jsonl"
+    since = (NOW - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    finalized = _projection_row(
+        "repo-a", "provider-a/model-final", beads=5, merged=5, fpc_count=4, clean_beads=5,
+        ci_red_runs_total=1, regressions_7d_total=0, avg_rework_tax=0.4,
+    )
+    # Legacy v1-style row (no schema_version) mixed into the same v2 document.
+    legacy = _make_summary_worker_row(
+        repo="repo-b", model="provider-b/model-legacy", beads=3, clean_beads=3, dominant_beads=0,
+        merged=3, fpc_count=3, sub_merged=3, sub_fpc_count=3, avg_rework_tax=0.0, rework_tax_total=0.0,
+    )
+    # Per-repo v2 row for the same model as the legacy row keeps nulls for unknown facts.
+    pending = _projection_row("repo-c", "provider-c/model-pending", beads=2, merged=1, fpc_count=None)
+    doc = _projection_doc({
+        "7d": {
+            "since": since,
+            "beads": 10, "merged": 9, "first_pass_clean": 7,
+            "workers": [finalized, legacy, pending],
+            "workers_by_repo": {"repo-a": [finalized], "repo-b": [legacy], "repo-c": [pending]},
+            "leads": [],
+            "canary": {"arms": []},
+        }
+    })
+    (eval_dir / "summary.json").write_text(json.dumps(doc), encoding="utf-8")
+    ledger_path.write_text("", encoding="utf-8")
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
+
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    workers = {w["model"]: w for w in snap["workers"]}
+    fin = workers["provider-a/model-final"]
+    assert fin["first_pass_pct"] == 80.0 and fin["ci_fail_rate"] == 0.2 and fin["regressions_7d"] == 0
+    assert fin["first_pass_pending"] == 0
+    leg = workers["provider-b/model-legacy"]
+    assert leg["first_pass_pct"] == 100.0 and leg["ci_fail_rate"] == 0.0 and leg["regressions_7d"] == 0
+    pen = workers["provider-c/model-pending"]
+    assert pen["first_pass_pct"] is None and pen["first_pass_pending"] == 1
+    assert pen["ci_fail_rate"] is None and pen["regressions_7d"] is None
+    assert snap["summary"]["worker_first_pass_pct"] == 87.5  # 7/8 known, 1 pending excluded
+    assert snap["summary"]["first_pass_pending"] == 1
+    assert snap["weekly_report"] is None
+    assert ("weekly_report", "missing_section") in {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
+    assert ("first_pass", "pending") in {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
+
+
+def test_ledger_v2_rows_never_derive_first_pass_without_evidence(tmp_path: Path) -> None:
+    ledger_path = tmp_path / "ledger" / "beads.jsonl"
+    rows = [
+        # Legacy v1 row: historical semantics preserved (absent => 0, derived first pass).
+        {
+            "bead_id": "bd-legacy", "repo": "repo-a",
+            "closed_at": (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "served_model": "provider-a/model-mixed", "merged": True, "loc": 200, "rework_tax": 0.0,
+        },
+        # v2 row: merged but CI/rework evidence not collected yet -> unknown, not a clean pass.
+        {
+            "schema_version": 2, "bead_id": "bd-v2-pending", "repo": "repo-a",
+            "closed_at": (NOW - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "served_model": "provider-a/model-mixed", "merged": True, "loc": 200,
+            "lead_review_rounds": None, "rework_commits": None, "ci_red_runs": None,
+            "regressions_7d": None, "regressions_7d_finalized": False,
+        },
+        # v2 row: finalized regressions window with explicit evidence -> known 0.
+        {
+            "schema_version": 2, "bead_id": "bd-v2-final", "repo": "repo-a",
+            "closed_at": (NOW - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "served_model": "provider-a/model-mixed", "merged": True, "loc": 200,
+            "lead_review_rounds": 0, "rework_commits": 0, "ci_red_runs": 0,
+            "regressions_7d": None, "regressions_7d_finalized": True,
+        },
+    ]
+    _write_jsonl(ledger_path, rows)
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    w = snap["workers"][0]
+    assert w["beads"] == 3 and w["merged"] == 3
+    assert w["first_pass_pct"] == 100.0  # 2/2 known; the pending row leaves the denominator
+    assert w["first_pass_pending"] == 1
+    assert w["ci_fail_rate"] == 0.0 and w["ci_pending"] == 1
+    # Legacy row counts as known-0 (compat); only the v2 pending row is excluded -> 1 pending.
+    assert w["regressions_7d"] == 0 and w["regressions_pending"] == 1
+    assert snap["summary"]["first_pass_pending"] == 1
+    assert ("first_pass", "pending") in {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
+    # Raw normalized rows keep tri-state first-pass (True / None / False), never False-by-default.
+    flags = sorted((r["bead_id"], r["first_pass_clean"]) for r in _collect_ledger(ledger_path, cutoff_utc=NOW - timedelta(days=7), now_utc=NOW)["rows"])
+    assert flags == [("bd-legacy", True), ("bd-v2-final", True), ("bd-v2-pending", None)]
+
+
+def test_projection_v2_zero_silent_zero_coercion_proof(tmp_path: Path) -> None:
+    """Feed a v2 projection in which every optional fact is null; nothing may come back 0/0.0/False."""
+    eval_dir = tmp_path / "evals"
+    eval_dir.mkdir(parents=True)
+    ledger_path = eval_dir / "beads.jsonl"
+    since = (NOW - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    bare = {
+        "schema_version": 2, "repo": "repo-a", "served_model": "provider-a/model-bare",
+        "beads": 3, "pr_merged_count": 2,
+        "clean_beads": None, "dominant_beads": None, "first_pass_clean_count": None,
+        "substantial_merged_count": None, "substantial_first_pass_clean_count": None,
+        "avg_rework_tax": None, "rework_tax_total": None, "ci_red_runs_total": None,
+        "ci_fail_rate": None, "regressions_7d_total": None, "median_time_to_merge_s": None,
+        "ttft_p50_ms": None, "decode_tok_s": None, "cache_hit_pct": None,
+        "tool_loop_evaluated_sessions": None, "premature_stop_rate": None, "tool_loop_canary": None,
+    }
+    doc = _projection_doc({
+        "7d": {"since": since, "beads": 3, "merged": 2, "first_pass_clean": None, "workers": [bare], "leads": []},
+    })
+    (eval_dir / "summary.json").write_text(json.dumps(doc), encoding="utf-8")
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    w = snap["workers"][0]
+    assert w["first_pass_pct"] is None
+    assert w["substantial_first_pass_pct"] is None
+    assert w["rework_tax_avg"] is None
+    assert w["ci_fail_rate"] is None
+    assert w["regressions_7d"] is None
+    assert w["med_merge_s"] is None and w["ttft_p50_ms"] is None and w["decode_tps"] is None
+    assert w["cache_hit_pct"] is None and w["premature_stop_pct"] is None
+    assert w["first_pass_pending"] == 2
+    assert snap["summary"]["worker_first_pass_pct"] is None
+    # Legacy v1 rows in the same shape still default to 0 (backward compatibility).
+    legacy_doc = _make_summary_v1_doc({
+        "7d": {"since": since, "beads": 3, "merged": 2, "first_pass_clean": None, "workers": [{**bare, "schema_version": 1}], "leads": []},
+    })
+    (eval_dir / "summary.json").write_text(json.dumps(legacy_doc), encoding="utf-8")
+    legacy_snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    lw = legacy_snap["workers"][0]
+    assert lw["first_pass_pct"] is None  # no count/rate at all -> still unknown even for v1
+    assert lw["ci_fail_rate"] == 0.0 and lw["regressions_7d"] == 0

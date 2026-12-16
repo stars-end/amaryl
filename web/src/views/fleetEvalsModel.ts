@@ -1,9 +1,15 @@
 import type {
   CanaryVerdict,
+  EvalsBehavioralFindings,
+  EvalsCoverageBanner,
+  EvalsFounderQuestion,
+  EvalsPairing,
+  EvalsPairingRole,
   EvalsResponse,
   EvalsRoleFilter,
   EvalsSeriesPoint,
   EvalsTelemetryRow,
+  EvalsWeeklyMetricRow,
   EvalsWindow,
   EvalsWorkerScorecard,
 } from '../types.ts'
@@ -326,7 +332,8 @@ export function computeEvalsVerdict(data: EvalsResponse | null | undefined): Eva
 
   const winner = qualified[0]
   const runnerUp = qualified[1]
-  let text = `Verdict: ${winner.model} leads (${formatVerdictPct(winner.first_pass_pct!)} vs ${formatVerdictPct(runnerUp.first_pass_pct!)} 1st-pass clean, ${winner.regressions_7d} vs ${runnerUp.regressions_7d} 7d regressions).`
+  const fmtRegr = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : 'unknown')
+  let text = `Verdict: ${winner.model} leads (${formatVerdictPct(winner.first_pass_pct!)} vs ${formatVerdictPct(runnerUp.first_pass_pct!)} 1st-pass clean, ${fmtRegr(winner.regressions_7d)} vs ${fmtRegr(runnerUp.regressions_7d)} 7d regressions).`
 
   const gathering = workers
     .filter(
@@ -348,10 +355,11 @@ export function computeEvalsVerdict(data: EvalsResponse | null | undefined): Eva
   }
 
   const winnerVerdict = normCanary(winner.canary_verdict)
+  const winnerRegr = typeof winner.regressions_7d === 'number' ? winner.regressions_7d : 0
   const tone: EvalTone =
     winnerVerdict === 'FAIL'
       ? 'risk'
-      : winner.regressions_7d > 0 || (winner.first_pass_pct ?? 0) < 75
+      : winnerRegr > 0 || (winner.first_pass_pct ?? 0) < 75
         ? 'attn'
         : 'live'
 
@@ -370,4 +378,135 @@ export function summarizeTabBadge(data: EvalsResponse | null | undefined): {
     countText: String(models),
     tone: resolveCanarySummary(data).tone,
   }
+}
+
+
+// --- Versioned projection helpers: weekly report, question queue, behavioral, pairing, coverage ---
+
+/**
+ * Format a weekly-report metric row without ever coercing unknown/unavailable to `0.0`.
+ * - `unavailable` rate rows show `0/0 · unavailable` plus missing cohort/count.
+ * - `insufficient_n` rows are labelled as such (not `0/0`).
+ */
+export function formatMetricValue(row: EvalsWeeklyMetricRow): string {
+  const verdict = String(row.verdict || '').toLowerCase()
+  const ratio =
+    row.kind === 'rate'
+      ? `${row.numerator ?? 0}/${row.denominator ?? 0}`
+      : typeof row.n === 'number'
+        ? `${row.n} ${row.n === 1 ? 'event' : 'events'}`
+        : 'n/a'
+  if (verdict === 'unavailable') {
+    const missing = row.missing_cohort ? ` · missing ${row.missing_cohort}` : ''
+    const count = typeof row.missing_count === 'number' ? ` (n=${row.missing_count})` : ''
+    return `${ratio} · unavailable${missing}${count}`
+  }
+  if (verdict === 'insufficient_n') {
+    return `insufficient n (${ratio})`
+  }
+  if (row.kind === 'event') {
+    if (verdict === 'no_change' && (row.n ?? 0) === 0) return 'no events'
+    return typeof row.n === 'number' ? `${row.n} ${row.n === 1 ? 'event' : 'events'}` : ratio
+  }
+  if (typeof row.rate === 'number' && Number.isFinite(row.rate)) {
+    return `${(row.rate * 100).toFixed(1)}% (${ratio})`
+  }
+  return `${ratio} · unavailable`
+}
+
+export function metricVerdictTone(verdict: string | null | undefined): EvalTone {
+  const v = String(verdict || '').toLowerCase()
+  if (v === 'improved') return 'live'
+  if (v === 'regressed') return 'risk'
+  if (v === 'unavailable' || v === 'insufficient_n') return 'muted'
+  return 'attn'
+}
+
+export interface FounderQuestionQueue {
+  items: EvalsFounderQuestion[]
+  cap: number
+  deferredCount: number
+}
+
+/**
+ * Finder-facing unresolved judgment questions, capped at 5 (fleet-wide, per week).
+ * The deferred count always reflects questions beyond the cap, never dropped silently.
+ */
+export function deriveFounderQueue(data: EvalsResponse | null | undefined): FounderQuestionQueue {
+  const cap = data?.founder_questions_cap ?? data?.weekly_report?.founder_questions_cap ?? 5
+  const raw = data?.founder_questions ?? data?.weekly_report?.founder_questions ?? []
+  const unresolved = raw.filter((q) => String(q.status || 'unresolved') === 'unresolved')
+  const overflow = Math.max(0, unresolved.length - cap)
+  const declared = data?.founder_questions_deferred_count ?? data?.weekly_report?.founder_questions_deferred_count ?? 0
+  return {
+    items: unresolved.slice(0, cap),
+    cap,
+    deferredCount: Math.max(declared, overflow),
+  }
+}
+
+/** Coverage banners: unconfigured/missing sources always surface explicitly (never a silent zero). */
+export function deriveCoverageBanners(data: EvalsResponse | null | undefined): EvalsCoverageBanner[] {
+  if (!data) return []
+  if (data.coverage_banners && data.coverage_banners.length > 0) return data.coverage_banners
+  const banners: EvalsCoverageBanner[] = []
+  if (!data.sources?.routing?.configured) {
+    banners.push({ source: 'routing', reason: 'not_configured', detail: 'No routing telemetry directory configured.' })
+  }
+  if (!data.sources?.ledger?.configured) {
+    banners.push({ source: 'ledger', reason: 'not_configured', detail: 'No eval ledger file found.' })
+  }
+  const summarySrc = data.sources?.summary
+  if (summarySrc?.configured && !summarySrc.used) {
+    banners.push({
+      source: 'summary',
+      reason: summarySrc.fallback_reason || 'unavailable',
+      detail: `summary.json not used (${summarySrc.fallback_reason || 'unavailable'}); falling back to the raw ledger.`,
+    })
+  }
+  if (!data.weekly_report) {
+    banners.push({ source: 'weekly_report', reason: 'missing_section', detail: "Projection section 'weekly_report' not provided by the producer." })
+  }
+  if (!data.behavioral_findings) {
+    banners.push({ source: 'behavioral_findings', reason: 'missing_section', detail: "Projection section 'behavioral_findings' not provided by the producer." })
+  }
+  if (!data.pairing || data.pairing.available === false) {
+    banners.push({ source: 'pairing', reason: 'missing_section', detail: "Projection section 'pairing' not provided by the producer." })
+  }
+  const coverage = data.coverage
+  if (coverage && !coverage.complete) {
+    const missing = coverage.repos.filter((r) => !r.covered).map((r) => r.repo)
+    banners.push({
+      source: 'coverage',
+      reason: 'repos_not_covered',
+      detail: `${coverage.repos_covered}/${coverage.repos_declared} repos covered` + (missing.length ? `; missing: ${missing.join(', ')}` : ''),
+    })
+  }
+  if ((data.summary?.first_pass_pending ?? 0) > 0) {
+    banners.push({ source: 'first_pass', reason: 'pending', detail: `${data.summary.first_pass_pending} merged task(s) have unknown first-pass outcome (excluded from the rate).` })
+  }
+  return banners
+}
+
+/** Content-free behavioral scan summary checks: incomplete scans and unavailable sources. */
+export function behavioralUnavailableSources(findings: EvalsBehavioralFindings | null | undefined): string[] {
+  if (!findings) return []
+  return findings.sources.filter((s) => s.available === null || s.available === 0 || s.scanned === 0).map((s) => s.kind)
+}
+
+export function formatTurns(n: number | null | undefined): string {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '—'
+  return n.toLocaleString()
+}
+
+export function pairingRole(data: EvalsPairing | null | undefined, role: string): EvalsPairingRole | null {
+  return data?.roles?.find((r) => r.role === role) ?? null
+}
+
+/** Render paired turns/time without ever rendering a missing value as 0. */
+export function formatPairingRole(role: EvalsPairingRole | null | undefined): string {
+  if (!role) return '—'
+  const turns = typeof role.turns_total === 'number' ? `${role.turns_total.toLocaleString()} turns` : 'turns unknown'
+  const dur = formatDurationCompact(role.duration_s_total)
+  return `${turns} · ${dur}`
 }

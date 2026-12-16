@@ -6,18 +6,26 @@ import path from 'node:path'
 import { parseHash, routeHash } from '../src/app/route.ts'
 import type { EvalsResponse, EvalsWorkerScorecard } from '../src/types.ts'
 import {
+  behavioralUnavailableSources,
   buildSparkline,
   canaryTone,
   computeEvalsVerdict,
+  deriveCoverageBanners,
+  deriveFounderQueue,
   errorRateTone,
   filterTelemetryRows,
   firstPassTone,
   formatDurationCompact,
   formatLatencyMs,
+  formatMetricValue,
+  formatPairingRole,
   formatPct,
   formatRatePct,
   formatTps,
+  formatTurns,
   formatUsd,
+  metricVerdictTone,
+  pairingRole,
   resolveCanarySummary,
   roleBadgeLabels,
   summarizeTabBadge,
@@ -324,5 +332,193 @@ describe('Fleet Model Evals formatting, tones, filtering, and sparklines', () =>
     const fallbackVerdict = computeEvalsVerdict(singleQualified)
     assert.equal(fallbackVerdict.tone, 'muted')
     assert.equal(fallbackVerdict.text, 'Verdict: Gathering sample size — 22 scored tasks in window.')
+  })
+})
+
+
+describe('Fleet Model Evals versioned projection: weekly report, question queue, findings, pairing, coverage', () => {
+  const projectionResponse = (overrides: Partial<EvalsResponse> = {}): EvalsResponse => ({
+    window: '7d',
+    generated_at: '2030-06-15T16:00:00Z',
+    cached: false,
+    sources: {
+      ledger: { configured: true, path: '.agent-scratch/beads.jsonl', row_count: 12 },
+      summary: { configured: true, used: true, path: '.agent-scratch/summary.json', schema_version: 2, fallback_reason: null },
+      routing: { configured: true, path: '.agent-scratch/routing', files_scanned: 7 },
+    },
+    summary: {
+      active_models: 2, worker_models: 2, lead_models: 1, total_calls: 300, total_errors: 1, error_rate: 0.003,
+      total_beads: 12, merged_beads: 10, worker_first_pass_pct: null, substantial_first_pass_pct: null,
+      median_ttft_ms: 1500, median_decode_tps: 140, canary_status: 'PASS', total_cost_usd: 0, first_pass_pending: 2,
+    },
+    workers: [], leads: [], telemetry: { overall: [], by_role: [] },
+    coverage_banners: [
+      { source: 'routing', reason: 'not_configured', detail: 'No routing telemetry directory configured.' },
+      { source: 'coverage', reason: 'repos_not_covered', detail: '2/3 repos covered; missing: repo-c' },
+      { source: 'behavioral_findings:transcripts', reason: 'source_unavailable', detail: "Transcript source 'transcripts' unavailable or scanned 0 sessions on the owning host." },
+    ],
+    weekly_report: {
+      schema_version: 'fleet-weekly-report/v1',
+      report_id: 'fleet-weekly-2030-W24',
+      window_start: '2030-06-09',
+      window_end: '2030-06-15',
+      products: ['repo-a', 'repo-b'],
+      questions: [
+        { number: 1, evidence_metric_ids: ['pr.clean_merge_at_merge'], answer_ref: 'bead:week-1', answer: 'Clean merges improved.', status: 'answered' },
+        { number: 2, evidence_metric_ids: ['pr.clean_merge_at_merge'], answer_ref: 'bead:week-2', answer: null, status: 'answered' },
+        { number: 3, evidence_metric_ids: [], answer_ref: null, answer: null, status: 'unanswered' },
+        { number: 4, evidence_metric_ids: [], answer_ref: null, answer: null, status: 'unanswered' },
+        { number: 5, evidence_metric_ids: [], answer_ref: null, answer: null, status: 'unanswered' },
+        { number: 6, evidence_metric_ids: [], answer_ref: null, answer: null, status: 'unanswered' },
+      ],
+      metric_rows: [
+        { metric_id: 'pr.clean_merge_at_merge', product: 'repo-a', kind: 'rate', n: 40, numerator: 30, denominator: 40, rate: 0.75, verdict: 'improved' },
+        { metric_id: 'pr.clean_merge_at_merge', product: 'repo-b', kind: 'rate', n: 0, numerator: 0, denominator: 0, rate: null, verdict: 'unavailable', missing_cohort: 'unavailable', missing_count: 40 },
+        { metric_id: 'pr.clean_merge_at_merge', product: 'repo-c', kind: 'rate', n: 4, numerator: 1, denominator: 4, rate: null, verdict: 'insufficient_n' },
+        { metric_id: 'pr.tier_a_regression_charged', product: 'repo-a', kind: 'event', n: 0, numerator: 0, denominator: null, rate: null, verdict: 'no_change' },
+      ],
+      founder_questions: [
+        { question_id: 'fq-1', raised_by_metric: 'pr.clean_merge_at_merge', question_ref: 'bead:fq-1', options_ref: 'bead:fq-1', recommendation_ref: 'bead:fq-1', consequential: true, status: 'unresolved' },
+        { question_id: 'fq-2', raised_by_metric: 'pr.clean_merge_at_merge', question_ref: 'bead:fq-2', options_ref: 'bead:fq-2', recommendation_ref: 'bead:fq-2', consequential: true, status: 'unresolved' },
+      ],
+      founder_questions_cap: 5,
+      founder_questions_deferred_count: 2,
+    },
+    founder_questions: [
+      { question_id: 'fq-1', raised_by_metric: 'pr.clean_merge_at_merge', question_ref: 'bead:fq-1', options_ref: 'bead:fq-1', recommendation_ref: 'bead:fq-1', consequential: true, status: 'unresolved' },
+      { question_id: 'fq-2', raised_by_metric: 'pr.clean_merge_at_merge', question_ref: 'bead:fq-2', options_ref: 'bead:fq-2', recommendation_ref: 'bead:fq-2', consequential: true, status: 'unresolved' },
+    ],
+    founder_questions_cap: 5,
+    founder_questions_deferred_count: 2,
+    behavioral_findings: {
+      schema: 'dx-behavioral-scan/1', engine: 'inspect-scout', complete: false, transcripts: 18,
+      findings_total: 4, findings_flagged: 2,
+      by_scanner: [
+        { scanner: 'objective_drift', polarity: 'neg', flagged: 1, scanned: 2 },
+        { scanner: 'failed_recovery', polarity: 'neg', flagged: 1, scanned: 2 },
+      ],
+      sources: [
+        { kind: 'opencode_db', available: 10, scanned: 10 },
+        { kind: 'transcripts', available: 4, scanned: 0 },
+      ],
+      warnings: ['transcripts: source unavailable on the owning host'],
+      validation: { ok: true, cases: 12, mismatch_count: 0 },
+    },
+    pairing: {
+      available: true, window: '7d',
+      roles: [
+        { role: 'lead', sessions: 14, turns_total: 210, duration_s_total: 86400 },
+        { role: 'agy', sessions: 9, turns_total: null, duration_s_total: 12600, unknown_event_count: 9 },
+        { role: 'worker', sessions: 46, turns_total: 1120, duration_s_total: 259200 },
+      ],
+      turns_total: null, duration_s_total: null, unknown_event_count_sessions: 9,
+    },
+    coverage: {
+      repos_declared: 3, repos_covered: 2, complete: false, pending_unknown: 2,
+      repos: [
+        { repo: 'repo-a', prs: 24, covered: true, pending_unknown: 1, reason: null },
+        { repo: 'repo-b', prs: 17, covered: true, pending_unknown: 1, reason: null },
+        { repo: 'repo-c', prs: null, covered: false, pending_unknown: null, reason: 'git pagination incomplete' },
+      ],
+    },
+    ...overrides,
+  })
+
+  it('renders unavailable / insufficient_n metric rows without silent 0.0 coercion', () => {
+    const rows = projectionResponse().weekly_report!.metric_rows
+    const unavailable = formatMetricValue(rows[1])
+    assert.match(unavailable, /^0\/0 · unavailable/)
+    assert.match(unavailable, /missing unavailable/)
+    assert.match(unavailable, /\(n=40\)/)
+    assert.equal(unavailable.includes('0.0%'), false)
+
+    const insufficient = formatMetricValue(rows[2])
+    assert.match(insufficient, /^insufficient n \(1\/4\)/)
+    assert.equal(insufficient.includes('0/0'), false)
+
+    const improved = formatMetricValue(rows[0])
+    assert.equal(improved, '75.0% (30/40)')
+    assert.equal(formatMetricValue(rows[3]), 'no events')
+    assert.equal(metricVerdictTone('improved'), 'live')
+    assert.equal(metricVerdictTone('regressed'), 'risk')
+    assert.equal(metricVerdictTone('unavailable'), 'muted')
+    assert.equal(metricVerdictTone('insufficient_n'), 'muted')
+  })
+
+  it('shows all six questions, a <=5 unresolved founder queue, and deferred counts', () => {
+    const data = projectionResponse()
+    assert.equal(data.weekly_report!.questions.length, 6)
+    assert.deepEqual(data.weekly_report!.questions.map((q) => q.number), [1, 2, 3, 4, 5, 6])
+
+    const queue = deriveFounderQueue(data)
+    assert.equal(queue.items.length, 2)
+    assert.equal(queue.cap, 5)
+    assert.equal(queue.deferredCount, 2)
+
+    // Cap holds even when a producer sends more than five unresolved questions.
+    const many = projectionResponse({
+      founder_questions: Array.from({ length: 8 }, (_, i) => ({
+        question_id: `fq-${i + 1}`, raised_by_metric: 'pr.clean_merge_at_merge',
+        question_ref: `bead:fq-${i + 1}`, options_ref: null, recommendation_ref: null,
+        consequential: true, status: 'unresolved',
+      })),
+      founder_questions_deferred_count: 0,
+    })
+    const capped = deriveFounderQueue(many)
+    assert.equal(capped.items.length, 5)
+    assert.equal(capped.deferredCount, 3)
+  })
+
+  it('derives coverage banners and reports unavailable behavioral sources', () => {
+    const data = projectionResponse()
+    const banners = deriveCoverageBanners(data)
+    assert.equal(banners.some((b) => b.source === 'coverage' && b.reason === 'repos_not_covered'), true)
+    assert.equal(banners.some((b) => b.source === 'behavioral_findings:transcripts'), true)
+
+    assert.deepEqual(behavioralUnavailableSources(data.behavioral_findings), ['transcripts'])
+
+    // Without producer banners, the model still surfaces missing sections + pending first pass.
+    const derived = deriveCoverageBanners(projectionResponse({ coverage_banners: undefined, weekly_report: null }))
+    assert.equal(derived.some((b) => b.source === 'weekly_report'), true)
+    assert.equal(derived.some((b) => b.source === 'first_pass' && b.reason === 'pending'), true)
+    // Never coerces an incomplete coverage / null weekly report into healthy zero.
+    const legacy = projectionResponse({ coverage_banners: undefined, coverage: undefined, behavioral_findings: null, pairing: null })
+    const legacyBanners = deriveCoverageBanners(legacy)
+    assert.equal(legacyBanners.some((b) => b.source === 'behavioral_findings'), true)
+    assert.equal(legacyBanners.some((b) => b.source === 'pairing'), true)
+  })
+
+  it('formats pairing turns/time per harness role without inventing zero for unknown counts', () => {
+    const pairing = projectionResponse().pairing
+    const lead = pairingRole(pairing, 'lead')
+    const agy = pairingRole(pairing, 'agy')
+    const worker = pairingRole(pairing, 'worker')
+    assert.equal(formatTurns(lead?.turns_total ?? null), '210')
+    assert.equal(formatTurns(agy?.turns_total ?? null), '—')
+    assert.equal(formatTurns(null), '—')
+    assert.equal(formatPairingRole(lead), '210 turns · 24.0h')
+    assert.match(formatPairingRole(agy), /^turns unknown · /)
+    assert.match(formatPairingRole(worker), /^1,120 turns · /)
+    assert.equal(formatPairingRole(null), '—')
+  })
+
+  it('renders coverage banners, weekly report, founder queue, behavioral findings, and pairing in FleetEvalsView', () => {
+    const srcRoot = path.resolve(import.meta.dirname, '../src')
+    const view = readFileSync(path.join(srcRoot, 'views/FleetEvalsView.tsx'), 'utf8')
+    assert.match(view, /evals-coverage-banners/)
+    assert.match(view, /evals-coverage-banner/)
+    assert.match(view, /evals-weekly-report/)
+    assert.match(view, /Weekly 6-Question Evaluation Report/)
+    assert.match(view, /evals-founder-queue/)
+    assert.match(view, /Unresolved Founder Judgment Questions/)
+    assert.match(view, /evals-behavioral-findings/)
+    assert.match(view, /Host-Local Behavioral Findings/)
+    assert.match(view, /evals-pairing/)
+    assert.match(view, /Paired Orchestration Efficiency/)
+    assert.match(view, /formatMetricValue/)
+    assert.match(view, /deriveFounderQueue/)
+    assert.match(view, /deriveCoverageBanners/)
+    // No hex colors anywhere in the view.
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(view), false)
   })
 })

@@ -87,3 +87,56 @@ If you use the optional Magpie adapter (or emit compatible daily JSONL files nam
 - **Prompt cache hit rate (%)** and average output tokens per turn.
 
 Routing telemetry is strictly read-only and never required for core Beads or Ledger evals.
+
+## Versioned Projection (`summary.json` schema v2)
+
+Alongside the legacy v1 `summary.json` (same `windows` layout as above), Amaryl reads a
+**versioned projection** (`schema_version: 2`) that carries the multi-repo weekly report,
+founder question queue, host-local behavioral findings, paired orchestration efficiency,
+and explicit repo coverage. v1 documents keep their historical "absent means 0" defaults;
+v2 documents are **null-preserving** — any unknown or pending fact stays `null` and is
+excluded from rate denominators instead of being coerced to `0` / `0.0` / `false`.
+
+### Null-preservation rules
+
+| Fact | Legacy v1 behavior | Versioned projection v2 |
+| --- | --- | --- |
+| `first_pass_clean` (ledger rows) | derived from `merged` + zero review/rework/CI counters | `null` unless review, rework **and** CI evidence are all known (never derived without CI evidence) |
+| `lead_review_rounds`, `rework_commits`, `ci_red_runs`, `regressions_7d` (ledger rows) | absent = `0` | absent/`null` = unknown; a `null` always stays `null` |
+| `regressions_7d` | absent = `0` | known only when reported or `regressions_7d_finalized: true`; otherwise pending |
+| Worker `first_pass_pct`, `ci_fail_rate`, `regressions_7d`, `rework_tax_avg`, latency fields | absent = `0` / derived | `null` when no evidence; pending counts (`first_pass_pending`, `ci_pending`, `regressions_pending`) surface on every worker row |
+| Summary `worker_first_pass_pct` | denominator = merged | denominator = merged minus pending outcomes (`first_pass_pending`) |
+
+Ledger rows opt into the versioned semantics per row via `schema_version: 2` (the shape
+`yolo-eval` emits); mixed documents may contain both legacy and versioned rows.
+
+### Optional projection sections (tolerant, all optional)
+
+Each section lives at the top level of a v2 `summary.json` (v1 documents may also carry
+them). Missing sections are never silently treated as zero — they appear as coverage
+banners.
+
+| Key | Shape |
+| --- | --- |
+| `weekly_report` | `fleet-weekly-report/v1` (or `/v2`): six `questions` numbered 1..6 (`evidence_metric_ids`, `answer_ref`, optional `answer`), `metric_rows` (`metric_id`, `product`, `kind: rate\|event`, `n`, `numerator`, `denominator`, `verdict: improved\|regressed\|no_change\|insufficient_n\|unavailable`, optional `missing_cohort`, `missing_count`, `population`, `comparison_mode`), `founder_questions` (max 5, `status: unresolved`), `founder_questions_cap: 5`, `founder_questions_deferred_count`. Unavailable rate rows keep `0/0` with `verdict: "unavailable"` (never `0.0`); questions missing from the payload are exposed as unanswered slots. |
+| `behavioral_findings` | `dx-behavioral-scan/1` summary: `complete`, `sources[]` (`kind`, `available`, `scanned`), `warnings`, `validation` (`ok`, `cases`, `mismatches`), `findings[]` (`scanner`, `polarity`, `value`). Amaryl reduces findings to content-free per-scanner counts (negatives flag on `true`, positives flag on absent behavior); transcript refs (`sha256:`), explanations, and raw metadata never leave the owning host. |
+| `pairing` | `sessions.{lead,agy,worker}` each with `sessions`, `turns_total`, `duration_s_total`, optional `unknown_event_count`. Turns/time across the paired lead + agy + worker harnesses, never dollars; any unknown count stays `null`. |
+| `coverage` | `repos_declared`, `repos_covered`, `pending_unknown`, `repos[]` (`repo`, `pr_count`/`prs`, `covered`, `pending_unknown`, `reason`). Amaryl derives coverage banners from data — repo names are never hard-coded. |
+| `sources` / `warnings` | Optional projection-level diagnostics, surfaced verbatim as strings. |
+
+### Snapshot additions (`/api/evals`)
+
+Every snapshot includes (null/empty when the producer does not supply them):
+
+- `coverage_banners[]` — `{source, reason, detail}` for unconfigured routing/ledger,
+  summary fallbacks, missing projection sections, unavailable behavioral sources,
+  uncovered repos, and pending first-pass outcomes.
+- `weekly_report` — normalized six-question report (or `null`).
+- `founder_questions`, `founder_questions_cap`, `founder_questions_deferred_count`.
+- `behavioral_findings` — content-free scanner counts + source coverage (or `null`).
+- `pairing` — paired turns/time by harness role (or `null`).
+- `coverage` — normalized repo coverage (or `null`); `projection_warnings[]`.
+
+The four `sources.ledger` / `sources.summary` / `sources.routing` keys keep their existing
+shape; `sources.summary` additionally reports `projection_sections` availability via the
+top-level snapshot keys above.
