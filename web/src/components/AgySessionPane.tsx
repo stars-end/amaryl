@@ -29,6 +29,7 @@ import type {
 } from '../types'
 import { AgyStar } from '../shell/Emblem'
 import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
+import { PaneRoleBadge, PaneSlotControls } from '../sessions/PaneChromeBits'
 import {
   formatAgyWaitingBanner,
   resolveAgySessionStatus,
@@ -934,11 +935,11 @@ export const AgySessionPane = memo(function AgySessionPane({
         {/* Pane Toolbar */}
         <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 max-md:px-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <PaneRoleBadge badge={chrome?.badge} />
             <span
-              className="agy-bar__title inline-flex items-center gap-1.5 text-xs font-semibold text-foreground"
+              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground"
               title={`${label} · native ACP`}
             >
-              <AgyStar size={12} className="shrink-0 text-[var(--color-accent-ink)]" />
               <span className="max-w-36 truncate">{chrome?.name || label}</span>
             </span>
 
@@ -1055,6 +1056,7 @@ export const AgySessionPane = memo(function AgySessionPane({
             </Button>
             {chrome && (
               <span className="flex items-center gap-0.5 max-md:hidden">
+                {chrome.slotControls && <PaneSlotControls controls={chrome.slotControls} />}
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button

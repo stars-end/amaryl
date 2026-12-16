@@ -3394,9 +3394,14 @@ async function checkUltrawideQuad(browser) {
       if (width === 3440 && (await page.locator('[data-testid="inbox-rail-tab-feed"]').count()) !== 1) fail(`${tag}: Feed tab missing`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-row-${width}.png`) })
 
-      // 2x2 toggle works and persists across a reload.
-      await page.locator('[data-testid="quad-preset-toggle"]').click()
+      // Explicit segmented switcher: 4x1 | 2x2 | 2x1, each with its glyph and the active choice highlighted.
+      const switcher = page.locator('[data-testid="layout-switcher"]')
+      if ((await switcher.count()) !== 1) fail(`${tag}: layout switcher missing in four-slot mode`)
+      if ((await switcher.locator('[role="radio"]:checked, [role="radio"][aria-checked="true"]').getAttribute('data-testid')) !== 'layout-4x1') fail(`${tag}: 4x1 not highlighted`)
+      // 2x2 works and persists across a reload.
+      await page.locator('[data-testid="layout-2x2"]').click()
       await page.waitForTimeout(300)
+      if ((await page.locator('[data-testid="layout-2x2"]').getAttribute('aria-checked')) !== 'true') fail(`${tag}: 2x2 not highlighted after click`)
       const gridArr = await page.locator(GRID).getAttribute('data-arrangement')
       if (gridArr !== 'grid') fail(`${tag}: 2x2 toggle did not switch to grid (${gridArr})`)
       const gridBoxes = await page.locator('[data-testid="quad-grid"] > .am-quad-cell').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: r.width } }))
@@ -3411,12 +3416,13 @@ async function checkUltrawideQuad(browser) {
       if ((await shell.getAttribute('data-slots')) !== '4') fail(`${tag}: four-slot layout did not persist across reload`)
       if ((await page.evaluate(() => JSON.parse(localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').preset)) !== 'grid') fail(`${tag}: preset not in the v3 document`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-grid-${width}.png`) })
-      // Back to four across, then collapse to two panes.
-      await page.locator('[data-testid="quad-preset-toggle"]').click()
+      // Back to four across via the explicit 4x1, then collapse to two panes via 2x1.
+      await page.locator('[data-testid="layout-4x1"]').click()
       await page.waitForTimeout(200)
-      if ((await page.locator(GRID).getAttribute('data-arrangement')) !== 'row') fail(`${tag}: toggle back to row failed`)
-      await page.locator('[data-testid="quad-close"]').click()
+      if ((await page.locator(GRID).getAttribute('data-arrangement')) !== 'row') fail(`${tag}: switching back to 4x1 failed`)
+      await page.locator('[data-testid="layout-2x1"]').click()
       await page.waitForTimeout(300)
+      if ((await switcher.count()) !== 0) fail(`${tag}: layout switcher still rendered after 2x1`)
       if ((await page.locator(GRID).count()) !== 0) fail(`${tag}: quad grid still rendered after close`)
       if ((await shell.getAttribute('data-slots')) !== '2') fail(`${tag}: closing four-slot layout should leave two panes`)
     } else {

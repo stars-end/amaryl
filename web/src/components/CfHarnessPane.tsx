@@ -38,6 +38,7 @@ import {
 } from '../api'
 import type { CfHarnessEvent, CfHarnessMetrics, CfHarnessSnippet, CfHarnessSnapshot } from '../types'
 import { PaneChromeContext } from '../sessions/paneMeta'
+import { PaneRoleBadge, PaneSlotControls } from '../sessions/PaneChromeBits'
 import { useTranscriptSize } from '../hooks/transcriptSize'
 import { TranscriptSizeToggle } from './sessionViewPrimitives'
 import { formatPT } from '../utils/time'
@@ -585,7 +586,9 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
                 </TooltipTrigger>
                 <TooltipContent>Reload snapshot</TooltipContent>
               </Tooltip>
-              {chrome?.showSplitControls && (
+              {chrome?.badge && <PaneRoleBadge badge={chrome.badge} />}
+            {chrome?.slotControls && <PaneSlotControls controls={chrome.slotControls} />}
+            {chrome?.showSplitControls && (
                 <>
                   <Tooltip>
                     <TooltipTrigger asChild>

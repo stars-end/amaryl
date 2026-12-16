@@ -1,5 +1,5 @@
 // The build stamps CACHE with a hash of the bundle (see vite.config.ts).
-const CACHE = 'amaryl-shell-024f88b9bb';
+const CACHE = 'amaryl-shell-d9d43d85ff';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

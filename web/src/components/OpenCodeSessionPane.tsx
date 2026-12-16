@@ -37,6 +37,7 @@ import {
 } from '../api'
 import type { OpenCodeMessage } from '../types'
 import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
+import { PaneRoleBadge, PaneSlotControls } from '../sessions/PaneChromeBits'
 import { useOpenCodeSessionStream } from '../hooks/useOpenCodeSessionStream'
 import { evaluateOpenCodePermission, resolveSteppedPermissionIndex } from '../hooks/permissionGuard'
 import { useTranscriptSize } from '../hooks/transcriptSize'
@@ -815,8 +816,9 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
         {/* Pane Toolbar */}
         <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 max-md:px-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <PaneRoleBadge badge={chrome?.badge} />
             <span
-              className="agy-bar__title inline-flex items-center gap-1.5 text-xs font-semibold text-foreground"
+              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground"
               title={`${displayName} · OpenCode (${server || 'local'})`}
             >
               <span className={cn('sb-dot', isWorking ? 'sb-dot--live' : 'sb-dot--idle')} aria-hidden />
@@ -876,6 +878,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             )}
             {chrome && (
               <span className="flex items-center gap-0.5 max-md:hidden">
+                {chrome.slotControls && <PaneSlotControls controls={chrome.slotControls} />}
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button

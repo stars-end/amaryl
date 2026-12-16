@@ -23,8 +23,12 @@ import {
   collapseFourSlots,
   togglePreset as togglePresetSlot,
   setPinned,
+  slotIsPinned,
   replaceSlotIndex,
+  replaceLeftPair as replaceLeftPairSlots,
+  applyLayoutChoice,
   MAX_SLOTS,
+  type LayoutChoice,
   type PanePreset,
   type PaneSlot,
   type SlotsLayout,
@@ -128,6 +132,8 @@ export interface Panes {
   /** Open / close the four-slot layout. Closing keeps slots 2-3 for next time. */
   toggleQuad: () => void
   togglePreset: () => void
+  /** Explicit 2x1 | 4x1 | 2x2 segmented layout control. */
+  setLayoutChoice: (choice: LayoutChoice) => void
   pin: (index: number, pinned: boolean) => void
   /** Tell the model a slot is focused or scrolled so auto ranking leaves it alone. */
   lockSlot: (index: number, locked: boolean) => void
@@ -228,10 +234,28 @@ export function usePanes(
   const setVisible = useCallback((n: 1 | 2 | 4) => setLayout((cur) => (cur.visible === n ? cur : { ...cur, visible: n })), [])
   /** Reset to a single slot 0 and clear the rest, as the old `setPanes({left, right: EMPTY})` did. */
   const resetTo = useCallback(
-    (side: PaneSide, slot: PaneSlot, visible: 1 | 2) =>
-      replaceSlots([side === 'left' ? slot : emptySlot(0), side === 'right' ? slot : emptySlot(1)], visible),
-    [replaceSlots],
+    (side: PaneSide, slot: PaneSlot, visible: 1 | 2) => {
+      const left = side === 'left' ? slot : emptySlot(0)
+      const right = side === 'right' ? slot : emptySlot(1)
+      setLayout((cur) =>
+        cur.visible === 4
+          ? replaceLeftPairSlots(cur, left, right, visible)
+          : { ...keepWidths(cur), version: 3, slots: padSlots([left, right]), visible },
+      )
+    },
+    [],
   )
+  /**
+   * Linked left-pair switch: in four-slot mode only Slots 0 + 1 change; Slots 2 + 3,
+   * `visible: 4`, the 2x2 preset and saved widths stay exactly as the user left them.
+   */
+  const setLeftPair = useCallback((left: PaneSlot, right: PaneSlot, visible: 1 | 2) => {
+    setLayout((cur) =>
+      cur.visible === 4
+        ? replaceLeftPairSlots(cur, left, right, visible)
+        : { ...keepWidths(cur), version: 3, slots: padSlots([left, right]), visible },
+    )
+  }, [])
 
   const saveLeadWorkspace = useCallback((leadName: string, patch: Partial<LeadWorkspace>) => {
     if (!leadName) return
@@ -339,7 +363,7 @@ export function usePanes(
         const leftTarget = saved?.leftTarget?.startsWith('worker:') ? saved.leftTarget : web.target_name
         const leftUrl = leftTarget === web.target_name ? targetPaneUrl(web) : (saved?.leftUrl ?? targetPaneUrl(web))
         const leftLabel = leftTarget === web.target_name ? undefined : saved?.leftLabel
-        replaceSlots([make(leftTarget, leftUrl, leftLabel), make(targetName, agyUrl, opts?.label)], 2)
+        setLeftPair(make(leftTarget, leftUrl, leftLabel), make(targetName, agyUrl, opts?.label), 2)
         saveLeadWorkspace(web.target_name, { leftTarget, leftUrl, leftLabel, showAgy: true })
         setNotice('')
         return
@@ -353,7 +377,7 @@ export function usePanes(
         const saved = owner ? workspacesRef.current[owner.target_name] : undefined
         const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? paneCount === 2)
         const right = wantAgy && peer ? make(peer.target_name, targetPaneUrl(peer)) : emptySlot(1)
-        replaceSlots([make(targetName, resolved, opts?.label), right], wantAgy && peer ? 2 : 1)
+        setLeftPair(make(targetName, resolved, opts?.label), right, wantAgy && peer ? 2 : 1)
         if (owner) {
           saveLeadWorkspace(owner.target_name, {
             leftTarget: targetName,
@@ -379,8 +403,9 @@ export function usePanes(
       }
       const saved = workspacesRef.current[targetName]
       const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? true)
-      replaceSlots(
-        [make(targetName, leadUrl, opts?.label), wantAgy && peer ? make(peer.target_name, targetPaneUrl(peer)) : emptySlot(1)],
+      setLeftPair(
+        make(targetName, leadUrl, opts?.label),
+        wantAgy && peer ? make(peer.target_name, targetPaneUrl(peer)) : emptySlot(1),
         wantAgy && peer ? 2 : 1,
       )
       saveLeadWorkspace(targetName, { leftTarget: targetName, leftUrl: leadUrl, leftLabel: undefined, showAgy: wantAgy })
@@ -390,7 +415,7 @@ export function usePanes(
           : `${opts?.label || targetLabel(targetName)} has no browser route.`,
       )
     },
-    [model, open, paneCount, resetTo, replaceSlots, saveLeadWorkspace, setSlot, make],
+    [model, open, paneCount, resetTo, setLeftPair, saveLeadWorkspace, setSlot, make],
   )
 
   const closeRight = useCallback(() => {
@@ -467,6 +492,10 @@ export function usePanes(
   }, [defaultQuadSlots])
 
   const togglePresetAction = useCallback(() => setLayout((cur) => togglePresetSlot(cur)), [])
+  const setLayoutChoice = useCallback(
+    (choice: LayoutChoice) => setLayout((cur) => applyLayoutChoice(cur, choice, defaultQuadSlots)),
+    [defaultQuadSlots],
+  )
 
   const pin = useCallback((index: number, pinned: boolean) => setLayout((cur) => setPinned(cur, index, pinned)), [])
 
@@ -516,7 +545,7 @@ export function usePanes(
     const now = Date.now()
     const candidates = attentionCandidates(model, unreadRef.set)
     // A focused (active) or scrolled-up slot is the user's: auto ranking never swaps it.
-    const slots = layout.slots.map((s, index) => ({ index, current: s.targetName, pinned: Boolean(s.pinned), locked: locked.includes(index) || index === activeIndex }))
+    const slots = layout.slots.map((s, index) => ({ index, current: s.targetName, pinned: Boolean(s.pinned), locked: locked.includes(index) || index === activeIndex || slotIsPinned(s) }))
     const free = slots.filter((s) => s.index >= 2)
     const decision = decideSwaps({ slots: free, candidates, state: hysteresisRef.current, now })
     hysteresisRef.current = decision.state
@@ -526,7 +555,8 @@ export function usePanes(
       for (const sw of decision.swaps) {
         const t = model.byName.get(sw.targetName)
         if (!t) continue
-        next = replaceSlotIndex(next, sw.index, makeSlot(t.target_name, targetPaneUrl(t)))
+        const swapped = makeSlot(t.target_name, targetPaneUrl(t))
+        next = replaceSlotIndex(next, sw.index, { ...swapped, auto: true })
       }
       return next
     })
@@ -626,6 +656,7 @@ export function usePanes(
     preset: layout.preset ?? 'row',
     toggleQuad,
     togglePreset: togglePresetAction,
+    setLayoutChoice,
     pin,
     lockSlot,
     lockedSlots: locked,

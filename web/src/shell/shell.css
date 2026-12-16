@@ -95,6 +95,45 @@
 .oc-glyph[data-tone='emerald'] { color: var(--color-live); }
 .oc-glyph[data-tone='amber'] { color: var(--color-attn); }
 
+/* Role/product pane header (4-column ultrawide): bold data-derived badge, per-tone accent, lead vs watch grouping. */
+.am-pane-frame {
+  --am-pane-accent: var(--color-accent-ink);
+  --am-pane-accent-soft: color-mix(in srgb, var(--color-accent-ink) 10%, transparent);
+  box-shadow: inset 0 2px 0 0 var(--am-pane-accent-soft);
+  transition: box-shadow 120ms ease;
+}
+.am-pane-frame[data-tone='emerald'] { --am-pane-accent: var(--color-live); }
+.am-pane-frame[data-tone='amber'] { --am-pane-accent: var(--color-attn); }
+.am-pane-frame[data-harness='agy'] { --am-pane-accent-soft: color-mix(in srgb, var(--am-pane-accent) 14%, transparent); }
+.am-pane-frame[data-harness='cf'] { --am-pane-accent: var(--color-attn); }
+.am-pane-frame[data-active='true'] {
+  box-shadow:
+    inset 0 2px 0 0 var(--am-pane-accent),
+    inset 0 0 0 1px color-mix(in srgb, var(--am-pane-accent) 45%, transparent);
+}
+.am-role-badge {
+  --am-badge-ink: var(--color-accent-ink);
+  --am-badge-bg: color-mix(in srgb, var(--color-accent-ink) 10%, transparent);
+  --am-badge-line: color-mix(in srgb, var(--color-accent-ink) 30%, transparent);
+  color: var(--am-badge-ink);
+  background: var(--am-badge-bg);
+  border-color: var(--am-badge-line);
+}
+.am-role-badge[data-tone='emerald'] { --am-badge-ink: var(--color-live); }
+.am-role-badge[data-tone='amber'] { --am-badge-ink: var(--color-attn); }
+.am-role-badge[data-tone='slate'] { --am-badge-ink: var(--color-ink-2); --am-badge-bg: var(--color-chip); --am-badge-line: var(--color-line-card); }
+.am-role-badge__dot { background: currentColor; }
+.am-role-badge[data-harness='agy'] { border-style: solid; }
+.am-role-badge[data-harness='cf'] { --am-badge-ink: var(--color-attn); }
+.am-role-badge[data-harness='opencode'] { font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: 0; }
+
+/* Lead pair (Slots 1+2) reads as one group; watch panes (Slots 3+4) sit apart with a recessed background. */
+.am-quad-grid[data-arrangement='row'] .am-quad-cell[data-slot-group='watch'] { background: var(--surface-rail); }
+.am-quad-grid[data-arrangement='row'] .am-quad-cell:nth-child(3) { border-left: 2px solid var(--color-line-pane); }
+.am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3),
+.am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(4) { background: var(--surface-rail); }
+.am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3) { border-top: 2px solid var(--color-line-pane); }
+
 @media (max-width: 767px) {
   .am-desktop-only,
   .oc-divider,
