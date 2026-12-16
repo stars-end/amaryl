@@ -439,7 +439,11 @@ async def _run_test_slow_consumer_drops_queue_and_resyncs_snapshot() -> None:
         assert "event: snapshot" in first
         # Advance to the subscription wait without consuming further frames.
         pending = asyncio.create_task(gen.__anext__())
-        await server.wait_until(lambda: server.active_streams == 1, timeout=3.0)
+        await server.wait_until(
+            lambda: server.active_streams == 1
+            and sum(len(ch.subscribers) for ch in hub._channels.values()) == 1,
+            timeout=3.0,
+        )
         for i in range(10):
             server.broadcast(_text_delta("ses_slow", f"DROP_{i}", ordinal=i))
         # Overflow drops the stale queue and yields a fresh snapshot resync.
