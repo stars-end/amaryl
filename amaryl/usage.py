@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -179,6 +180,241 @@ def _sanitize_error(exc_or_msg: Any, limit: int = 120) -> str:
     return text[:limit]
 
 
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_ACCOUNT_TOKEN_RE = re.compile(
+    r"(?i)\b(?:account|acct|api[_-]?key|key|user|email|sub)\s*[:=]?\s+[A-Za-z0-9_.@-]{3,}"
+)
+# Standalone secret-shaped tokens (sk-..., acct-..., key-...) that survive the labelled pattern.
+_SECRET_TOKEN_RE = re.compile(r"(?i)\b(?:sk|acct|key|token)[-_][A-Za-z0-9_-]{4,}\b")
+_SPAN_RE = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo)\s*$",
+    re.I,
+)
+_UNIT_SECONDS = {
+    "s": 1.0, "sec": 1.0, "secs": 1.0, "second": 1.0, "seconds": 1.0,
+    "m": 60.0, "min": 60.0, "mins": 60.0, "minute": 60.0, "minutes": 60.0,
+    "h": 3600.0, "hr": 3600.0, "hrs": 3600.0, "hour": 3600.0, "hours": 3600.0,
+    "d": 86400.0, "day": 86400.0, "days": 86400.0,
+    "w": 604800.0, "wk": 604800.0, "wks": 604800.0, "week": 604800.0, "weeks": 604800.0,
+    "mo": 2592000.0, "mos": 2592000.0, "month": 2592000.0, "months": 2592000.0,
+}
+_KNOWN_WINDOW_SPANS = {
+    "5h": 5 * 3600.0,
+    "5 hours": 5 * 3600.0,
+    "7d": 7 * 86400.0,
+    "7 days": 7 * 86400.0,
+    "weekly": 7 * 86400.0,
+    "day": 86400.0,
+    "daily": 86400.0,
+    "month": 30 * 86400.0,
+    "monthly": 30 * 86400.0,
+}
+
+
+def _sanitize_public_text(raw: Any, *, limit: int = 120) -> str:
+    """Collapse whitespace and strip emails / account-key tokens from free text before it leaves the host."""
+    text = str(raw or "").replace("\n", " ").strip()
+    text = _EMAIL_RE.sub("[redacted]", text)
+    text = _ACCOUNT_TOKEN_RE.sub("[redacted]", text)
+    text = _SECRET_TOKEN_RE.sub("[redacted]", text)
+    return text[:limit]
+
+
+def _sanitize_public_identifier(raw: Any, *, limit: int = 64) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = _EMAIL_RE.sub("", text).strip()
+    if "@" in text:
+        return ""
+    return text[:limit]
+
+
+def parse_span_seconds(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val <= 0:
+            return None
+        if val > 1_000_000:
+            val /= 1000.0
+        return val
+    if isinstance(raw, dict):
+        for key in ("span", "duration", "seconds", "window", "value"):
+            if key in raw:
+                parsed = parse_span_seconds(raw.get(key))
+                if parsed is not None:
+                    return parsed
+        return None
+    text = str(raw).strip().lower()
+    if not text:
+        return None
+    alias = {"weekly": 7 * 86400.0, "daily": 86400.0, "monthly": 30 * 86400.0}
+    if text in alias:
+        return alias[text]
+    match = _SPAN_RE.match(text)
+    if not match:
+        return None
+    amount = float(match.group(1))
+    mult = _UNIT_SECONDS.get(match.group(2).lower())
+    if mult is None or amount <= 0:
+        return None
+    return amount * mult
+
+
+def _quota_window_span_seconds(
+    quota: dict[str, Any],
+    raw_windows: list[Any],
+    win_index: int,
+    window_name: str,
+    window: dict[str, Any],
+) -> float | None:
+    direct = parse_span_seconds(window.get("span"))
+    if direct is not None:
+        return direct
+    candidates: list[tuple[str, Any]] = []
+    for source in (window.get("spans"), quota.get("spans")):
+        if isinstance(source, list):
+            for item in source:
+                candidates.append(("", item))
+        elif isinstance(source, dict):
+            for key, item in source.items():
+                candidates.append((str(key), item))
+    wname = window_name.strip().lower()
+    wid = str(window.get("id") or "").strip().lower()
+    positional: list[float | None] = []
+    for key, item in candidates:
+        name = ""
+        span_val: Any = item
+        if isinstance(item, dict):
+            name = str(item.get("name") or item.get("label") or item.get("id") or item.get("window") or "").strip()
+            span_val = item.get("span")
+            if span_val is None:
+                span_val = item.get("duration")
+            if span_val is None:
+                span_val = item.get("seconds")
+        parsed = parse_span_seconds(span_val)
+        positional.append(parsed)
+        names = {n.strip().lower() for n in (key, name, wname, wid) if n and n.strip()}
+        if parsed is not None and (wname in names or wid in names):
+            return parsed
+    if len(positional) == len(raw_windows) and 0 <= win_index < len(positional):
+        if positional[win_index] is not None:
+            return positional[win_index]
+    return _KNOWN_WINDOW_SPANS.get(wname)
+
+
+def _compute_burn_pace(
+    used_pct: float,
+    resets_at: datetime | None,
+    span_seconds: float | None,
+    now: datetime,
+) -> float | None:
+    if resets_at is None or span_seconds is None or span_seconds <= 0:
+        return None
+    elapsed_fraction = 1.0 - (resets_at - now).total_seconds() / span_seconds
+    if elapsed_fraction <= 0:
+        return None
+    elapsed_fraction = min(1.0, elapsed_fraction)
+    elapsed_pct = elapsed_fraction * 100.0
+    if elapsed_pct <= 0:
+        return None
+    return round(used_pct / elapsed_pct, 2)
+
+
+def _read_limit_notices(gateway_dir: Path, *, now: datetime) -> list[dict[str, Any]]:
+    path = gateway_dir / "limit-notices.json"
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return []
+    entries: list[Any] = []
+    if isinstance(raw, list):
+        entries = raw
+    elif isinstance(raw, dict):
+        found = False
+        for key in ("notices", "limits", "lockouts", "items", "entries"):
+            val = raw.get(key)
+            if isinstance(val, list):
+                entries = val
+                found = True
+                break
+            if isinstance(val, dict):
+                entries = list(val.values())
+                found = True
+                break
+        if not found:
+            if any(k in raw for k in ("provider", "provider_id", "model", "why", "reason", "status", "until")):
+                entries = [raw]
+            else:
+                entries = [v for v in raw.values() if isinstance(v, dict)]
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str, str]] = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("active") is False:
+            continue
+        status = _sanitize_public_text(
+            entry.get("status") if entry.get("status") is not None else entry.get("state"),
+            limit=40,
+        )
+        if status.lower() in {"inactive", "resolved", "cleared", "expired", "ok", "none", "closed"}:
+            continue
+        until_raw = (
+            entry.get("until")
+            if entry.get("until") is not None
+            else (
+                entry.get("expires_at")
+                if entry.get("expires_at") is not None
+                else (entry.get("expiry") if entry.get("expiry") is not None else entry.get("expires"))
+            )
+        )
+        until_dt = _parse_any_ts(until_raw) if until_raw is not None else None
+        if until_dt is not None and until_dt <= now:
+            continue
+        provider = _sanitize_public_identifier(entry.get("provider") or entry.get("provider_id"), limit=64)
+        raw_provider = str(entry.get("provider") or entry.get("provider_id") or "").strip()
+        raw_model = str(entry.get("model") or entry.get("served") or "").strip()
+        if "@" in raw_provider or "@" in raw_model:
+            continue
+        model = _sanitize_public_identifier(raw_model, limit=80)
+        if not provider and not model:
+            continue
+        why_raw = entry.get("why")
+        if why_raw is None:
+            why_raw = entry.get("reason")
+        if why_raw is None:
+            why_raw = entry.get("message")
+        if why_raw is None:
+            why_raw = entry.get("error")
+        if why_raw is None:
+            why_raw = "quota lockout"
+        why = _sanitize_public_text(why_raw, limit=160)
+        if not status:
+            code = entry.get("code") if entry.get("code") is not None else entry.get("status_code")
+            status = _sanitize_public_text(code, limit=16) if code is not None else "active"
+        if until_dt is not None:
+            until = until_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            until = _sanitize_public_text(until_raw, limit=40) if until_raw is not None else ""
+        row = {
+            "provider": provider,
+            "model": model,
+            "why": why,
+            "status": status,
+            "until": until,
+        }
+        key = (provider, model, why, status, until)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    out.sort(key=lambda item: (item["provider"], item["model"], item["why"]))
+    return out
+
+
 def read_gateway_usage(
     gateway_dir: Path,
     *,
@@ -189,8 +425,17 @@ def read_gateway_usage(
 ) -> dict[str, Any]:
     """Read active local quota-gateway provider quotas from disk (PII/emails stripped, % left normalized)."""
     clean_label = (label or "Gateway").strip() or "Gateway"
+    ref_now = now or datetime.now(timezone.utc)
     if not gateway_dir.is_dir():
-        return {"available": False, "label": clean_label, "gateway_alive": False, "version": "", "providers": []}
+        return {
+            "available": False,
+            "label": clean_label,
+            "gateway_alive": False,
+            "version": "",
+            "providers": [],
+            "limit_notices": [],
+            "burn_pace": None,
+        }
 
     gateway_alive = False
     version = ""
@@ -204,6 +449,7 @@ def read_gateway_usage(
         except (OSError, json.JSONDecodeError):
             pass
 
+    limit_notices = _read_limit_notices(gateway_dir, now=ref_now)
     quotas_path = gateway_dir / "quotas.json"
     if not quotas_path.is_file():
         return {
@@ -212,6 +458,8 @@ def read_gateway_usage(
             "gateway_alive": gateway_alive,
             "version": version,
             "providers": [],
+            "limit_notices": limit_notices,
+            "burn_pace": None,
         }
 
     try:
@@ -223,6 +471,8 @@ def read_gateway_usage(
             "gateway_alive": gateway_alive,
             "version": version,
             "providers": [],
+            "limit_notices": limit_notices,
+            "burn_pace": None,
         }
     if not isinstance(raw, dict):
         return {
@@ -231,9 +481,10 @@ def read_gateway_usage(
             "gateway_alive": gateway_alive,
             "version": version,
             "providers": [],
+            "limit_notices": limit_notices,
+            "burn_pace": None,
         }
 
-    ref_now = now or datetime.now(timezone.utc)
     cutoff = ref_now - timedelta(hours=max(1, stale_hours))
     primary_set = {p.strip().lower() for p in (primary_providers or []) if p.strip()}
 
@@ -256,7 +507,7 @@ def read_gateway_usage(
             continue
 
         windows: list[dict[str, Any]] = []
-        for w in raw_windows:
+        for win_idx, w in enumerate(raw_windows):
             if not isinstance(w, dict):
                 continue
             if w.get("text") or w.get("aside"):
@@ -272,12 +523,16 @@ def read_gateway_usage(
             wid, wlabel = _WINDOW_LABEL_MAP.get(lower, (lower[:12], wname[:12]))
             used_pct = _clamp_pct(float(w["used"]))
             left_pct = 100 - used_pct
+            resets_dt = _parse_iso(w.get("resetsAt"))
+            span_seconds = _quota_window_span_seconds(quota, raw_windows, win_idx, wname, w)
+            pace = _compute_burn_pace(used_pct, resets_dt, span_seconds, ref_now)
             win_out: dict[str, Any] = {
                 "id": wid,
                 "label": wlabel,
                 "left_pct": left_pct,
                 "used_pct": used_pct,
                 "resets_at": _clean_reset(w.get("resetsAt")),
+                "pace": pace,
             }
             if w.get("display") and isinstance(w.get("display"), str):
                 win_out["display"] = w["display"][:60]
@@ -316,12 +571,15 @@ def read_gateway_usage(
             ),
         )
     ]
+    paces = [w["pace"] for p in providers for w in p["windows"] if w.get("pace") is not None]
     return {
         "available": bool(providers or gateway_alive),
         "label": clean_label,
         "gateway_alive": gateway_alive,
         "version": version,
         "providers": providers,
+        "limit_notices": limit_notices,
+        "burn_pace": max(paces) if paces else None,
     }
 
 
@@ -600,6 +858,29 @@ def _read_jsonl_tail_rows(path: Path, *, max_bytes: int = _POOL_TAIL_BYTES) -> l
     return list(rows)
 
 
+def _pool_sample_occupancy(row: dict[str, Any]) -> float | None:
+    """Occupancy fraction (0..1) for a `pool_sample` row, or None when the row carries no ratio."""
+    for pct_key in ("occupancy_pct", "util_pct", "used_pct", "utilization"):
+        val = row.get(pct_key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return min(1.0, max(0.0, float(val) / (100.0 if float(val) > 1.0 else 1.0)))
+    for frac_key in ("occupancy", "util"):
+        val = row.get(frac_key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return min(1.0, max(0.0, float(val)))
+    used = row.get("active_workers")
+    cap = row.get("capacity")
+    if used is None:
+        used = row.get("workers_active")
+    if cap is None:
+        cap = row.get("remote_capacity")
+    if cap is None:
+        cap = row.get("max_workers")
+    if isinstance(used, (int, float)) and isinstance(cap, (int, float)) and not isinstance(used, bool) and not isinstance(cap, bool) and cap > 0:
+        return min(1.0, max(0.0, float(used) / float(cap)))
+    return None
+
+
 def _overlap_hours(start: datetime, end: datetime, win_start: datetime, win_end: datetime) -> float:
     lo = max(start, win_start)
     hi = min(end, win_end)
@@ -645,6 +926,11 @@ def read_colab_usage(
         "remote_capacity": 0,
         "max_capacity": 0,
         "updated_at": "",
+        "pool_samples_24h": 0,
+        "pct_time_high_util": None,
+        "pool_saturated_24h": 0,
+        "pool_full_24h": 0,
+        "allocation_refused_24h": 0,
     }
     if not has_hosts and not has_sessions:
         return out
@@ -721,6 +1007,11 @@ def read_colab_usage(
         out["available"] = True
 
     cu_samples: list[tuple[datetime, float]] = []
+    pool_samples = 0
+    pool_high = 0
+    pool_saturated = 0
+    pool_full = 0
+    alloc_refused = 0
     for row in rows:
         ev_dt = _parse_any_ts(row.get("ts") or row.get("at") or row.get("timestamp"))
         if ev_dt is None or ev_dt < cutoff or ev_dt > ref_now:
@@ -729,10 +1020,30 @@ def read_colab_usage(
         if isinstance(cu_raw, (int, float)) and not isinstance(cu_raw, bool):
             cu_samples.append((ev_dt, float(cu_raw)))
         kind = str(row.get("kind") or row.get("event") or "").strip().lower()
+        if kind == "pool_sample":
+            pool_samples += 1
+            occ = _pool_sample_occupancy(row)
+            if occ is not None and occ >= 0.8:
+                pool_high += 1
+        elif kind == "pool_saturated":
+            pool_saturated += 1
+            msg = str(row.get("message") or row.get("reason") or row.get("detail") or "").strip().lower()
+            if "pool_full" in msg or str(row.get("code") or "").strip().lower() == "pool_full":
+                pool_full += 1
+        elif kind == "auto_boot_error":
+            msg = str(row.get("message") or row.get("error") or row.get("reason") or "")
+            if "Allocation refused" in msg:
+                alloc_refused += 1
         uptime_raw = row.get("uptime_min")
         if kind == "vm_stop" and isinstance(uptime_raw, (int, float)) and not isinstance(uptime_raw, bool) and uptime_raw > 0:
             start_dt = ev_dt - timedelta(minutes=float(uptime_raw))
             active_hours_24h += _overlap_hours(start_dt, ev_dt, cutoff, ref_now)
+
+    out["pool_samples_24h"] = pool_samples
+    out["pct_time_high_util"] = round(100.0 * pool_high / pool_samples, 1) if pool_samples else None
+    out["pool_saturated_24h"] = pool_saturated
+    out["pool_full_24h"] = pool_full
+    out["allocation_refused_24h"] = alloc_refused
 
     if out["cu_balance"] is not None and hosts_updated_dt is not None and cutoff <= hosts_updated_dt <= ref_now:
         if not cu_samples or hosts_updated_dt > max(t for t, _ in cu_samples):
@@ -1313,6 +1624,31 @@ def build_logins_summary(
     }
 
 
+def _demo_capacity(*, now_iso: str | None = None) -> dict[str, Any]:
+    """Synthetic 24h Capacity & Concurrency fixture for demo mode."""
+    return {
+        "window": "24h",
+        "available": True,
+        "configured": True,
+        "files_scanned": 1,
+        "providers": [
+            {"provider": "claude", "peak_inflight": 5, "rate_limit_429_count": 2, "upstream_error_count": 1, "pace": 0.83},
+            {"provider": "openai", "peak_inflight": 3, "rate_limit_429_count": 6, "upstream_error_count": 0, "pace": 1.42},
+            {"provider": "gemini", "peak_inflight": 2, "rate_limit_429_count": 0, "upstream_error_count": 0, "pace": 0.66},
+        ],
+        "lockouts": [
+            {
+                "provider": "openai",
+                "model": "gpt-demo",
+                "why": "quota lockout: 429 rate limit",
+                "status": "active",
+                "until": now_iso or "",
+            }
+        ],
+        "burn_pace": 1.42,
+    }
+
+
 def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1328,6 +1664,16 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
             "label": gateway_label or "Gateway",
             "gateway_alive": True,
             "version": "0.1.demo",
+            "burn_pace": 1.42,
+            "limit_notices": [
+                {
+                    "provider": "openai",
+                    "model": "gpt-demo",
+                    "why": "quota lockout: 429 rate limit",
+                    "status": "active",
+                    "until": r5h,
+                }
+            ],
             "providers": [
                 {
                     "id": "claude",
@@ -1335,8 +1681,8 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                     "primary": True,
                     "updated_at": now_iso,
                     "windows": [
-                        {"id": "5h", "label": "5h", "left_pct": 73, "used_pct": 27, "resets_at": r5h},
-                        {"id": "7d", "label": "7d", "left_pct": 79, "used_pct": 21, "resets_at": r7d},
+                        {"id": "5h", "label": "5h", "left_pct": 73, "used_pct": 27, "resets_at": r5h, "pace": 0.83},
+                        {"id": "7d", "label": "7d", "left_pct": 79, "used_pct": 21, "resets_at": r7d, "pace": 0.58},
                     ],
                 },
                 {
@@ -1345,8 +1691,8 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                     "primary": True,
                     "updated_at": now_iso,
                     "windows": [
-                        {"id": "5h", "label": "5h", "left_pct": 96, "used_pct": 4, "resets_at": r5h},
-                        {"id": "7d", "label": "7d", "left_pct": 22, "used_pct": 78, "resets_at": r7d},
+                        {"id": "5h", "label": "5h", "left_pct": 96, "used_pct": 4, "resets_at": r5h, "pace": 0.21},
+                        {"id": "7d", "label": "7d", "left_pct": 22, "used_pct": 78, "resets_at": r7d, "pace": 1.42},
                     ],
                 },
                 {
@@ -1355,7 +1701,7 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                     "primary": True,
                     "updated_at": now_iso,
                     "windows": [
-                        {"id": "5h", "label": "5h", "left_pct": 79, "used_pct": 21, "resets_at": r5h},
+                        {"id": "5h", "label": "5h", "left_pct": 79, "used_pct": 21, "resets_at": r5h, "pace": 0.66},
                     ],
                 },
                 {
@@ -1364,8 +1710,8 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                     "primary": False,
                     "updated_at": now_iso,
                     "windows": [
-                        {"id": "5h", "label": "5h", "left_pct": 100, "used_pct": 0, "resets_at": r5h},
-                        {"id": "7d", "label": "7d", "left_pct": 98, "used_pct": 2, "resets_at": r7d},
+                        {"id": "5h", "label": "5h", "left_pct": 100, "used_pct": 0, "resets_at": r5h, "pace": 0.0},
+                        {"id": "7d", "label": "7d", "left_pct": 98, "used_pct": 2, "resets_at": r7d, "pace": 0.11},
                     ],
                 },
             ],
@@ -1445,6 +1791,11 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                 "remote_capacity": 4,
                 "max_capacity": 12,
                 "updated_at": now_iso,
+                "pool_samples_24h": 288,
+                "pct_time_high_util": 12.5,
+                "pool_saturated_24h": 3,
+                "pool_full_24h": 1,
+                "allocation_refused_24h": 1,
             },
             "cloudflare": {
                 "available": True,
@@ -1494,6 +1845,7 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                 {"id": "gw:openai", "label": "OpenAI", "account": "active", "healthy": True, "status": "healthy", "detail": ""},
             ],
         },
+        "capacity": _demo_capacity(now_iso=r5h),
     }
 
 
@@ -1514,10 +1866,13 @@ class UsageTracker:
         *,
         http_client: httpx.Client | None = None,
         active_account_getter: Callable[[], str] | None = None,
+        capacity_getter: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
         self.cfg = cfg
         self._http_client = http_client
         self._active_account_getter = active_account_getter
+        # Reuses the EvalsTracker 120s routing cache so routing logs are never scanned twice.
+        self._capacity_getter = capacity_getter
         self._lock = threading.Lock()
         self._gateway_mtime: tuple[float, float] = (-1.0, -1.0)
         self._gateway_cache: dict[str, Any] = {
@@ -1526,6 +1881,8 @@ class UsageTracker:
             "gateway_alive": False,
             "version": "",
             "providers": [],
+            "limit_notices": [],
+            "burn_pace": None,
         }
         self._agy_slot = _SwrSlot(
             data={
@@ -1571,6 +1928,8 @@ class UsageTracker:
                 "gateway_alive": False,
                 "version": "",
                 "providers": [],
+                "limit_notices": [],
+                "burn_pace": None,
             }
         q_mtime = 0.0
         g_mtime = 0.0
@@ -1991,4 +2350,38 @@ class UsageTracker:
                 "sailbox": sailbox,
             },
             "logins": logins,
+            "capacity": self._get_capacity(),
+        }
+
+    def _empty_capacity(self) -> dict[str, Any]:
+        return {
+            "window": "24h",
+            "available": False,
+            "configured": False,
+            "files_scanned": 0,
+            "providers": [],
+            "lockouts": [],
+            "burn_pace": None,
+        }
+
+    def _get_capacity(self) -> dict[str, Any]:
+        """24h routing capacity summary from the shared evals cache (never rescans routing logs)."""
+        base = self._empty_capacity()
+        if self.cfg.demo:
+            return _demo_capacity(now_iso=None)
+        try:
+            routing = self._capacity_getter() if self._capacity_getter is not None else None
+        except Exception:  # noqa: BLE001 - capacity card must never break the usage snapshot
+            routing = None
+        if not isinstance(routing, dict):
+            return base
+        providers = [p for p in (routing.get("providers") or []) if isinstance(p, dict)]
+        return {
+            "window": "24h",
+            "available": bool(providers),
+            "configured": bool(routing.get("configured")),
+            "files_scanned": int(routing.get("files_scanned") or 0),
+            "providers": providers,
+            "lockouts": list(self._gateway_cache.get("limit_notices") or []),
+            "burn_pace": self._gateway_cache.get("burn_pace"),
         }

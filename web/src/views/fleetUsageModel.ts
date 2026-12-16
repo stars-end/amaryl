@@ -7,6 +7,7 @@ import type {
   ComputeSailboxUsage,
   LoginStatusItem,
   LoginsSummary,
+  UsageLimitNotice,
   UsageResponse,
 } from '../types.ts'
 
@@ -354,4 +355,141 @@ export function formatAgyAccountSummary(account: AgyAccountQuota): AgyAccountSum
     tone,
     detailText: detailParts.join(' · ') || 'Signed in',
   }
+}
+
+export type CapacityHint = 'Scale up' | 'Healthy' | 'Concurrency limited' | 'Quota pace high'
+
+export interface CapacityPoolModel {
+  pctHigh: number | null
+  saturated: number
+  poolFull: number
+  allocRefused: number
+  samples: number
+  tone: QuotaTone
+  text: string
+}
+
+export interface CapacityPaceModel {
+  pace: number | null
+  tone: QuotaTone
+  text: string
+}
+
+export interface CapacityProviderRowModel {
+  provider: string
+  peakInflight: number
+  rateLimited: number
+  upstreamErrors: number
+  pace: number | null
+  tone: QuotaTone
+}
+
+export interface CapacityCardModel {
+  hint: CapacityHint
+  tone: QuotaTone
+  pool: CapacityPoolModel
+  providers: CapacityProviderRowModel[]
+  lockoutCount: number
+  lockouts: UsageLimitNotice[]
+  pace: CapacityPaceModel
+  hasData: boolean
+}
+
+const PACE_HIGH = 1.25
+const PACE_WARN = 1.0
+const POOL_HIGH_UTIL_RISK = 30
+const POOL_HIGH_UTIL_WARN = 10
+
+function finiteOrNull(val: unknown): number | null {
+  return typeof val === 'number' && Number.isFinite(val) ? val : null
+}
+
+export function capacityPoolModel(colab?: ComputeColabQuota | null): CapacityPoolModel {
+  const pctHigh = finiteOrNull(colab?.pct_time_high_util)
+  const samples = finiteOrNull(colab?.pool_samples_24h) ?? 0
+  const saturated = finiteOrNull(colab?.pool_saturated_24h) ?? 0
+  const poolFull = finiteOrNull(colab?.pool_full_24h) ?? 0
+  const allocRefused = finiteOrNull(colab?.allocation_refused_24h) ?? 0
+  if (pctHigh === null || samples === 0) {
+    return {
+      pctHigh: null,
+      saturated,
+      poolFull,
+      allocRefused,
+      samples,
+      tone: saturated > 0 || allocRefused > 0 ? 'attn' : 'muted',
+      text: samples === 0 ? 'No pool samples' : 'No occupancy samples',
+    }
+  }
+  const tone: QuotaTone = pctHigh >= POOL_HIGH_UTIL_RISK ? 'risk' : pctHigh >= POOL_HIGH_UTIL_WARN ? 'attn' : 'live'
+  return {
+    pctHigh,
+    saturated,
+    poolFull,
+    allocRefused,
+    samples,
+    tone,
+    text: `${pctHigh.toFixed(pctHigh >= 20 ? 0 : 1)}% time >=80% full`,
+  }
+}
+
+export function capacityPaceTone(pace: number): QuotaTone {
+  if (pace >= PACE_HIGH) return 'risk'
+  if (pace >= PACE_WARN) return 'attn'
+  return 'live'
+}
+
+export function capacityPaceModel(pace: number | null | undefined): CapacityPaceModel {
+  const val = finiteOrNull(pace)
+  if (val === null) return { pace: null, tone: 'muted', text: 'pace n/a' }
+  return { pace: val, tone: capacityPaceTone(val), text: `${val.toFixed(2)}x pace` }
+}
+
+export function buildCapacityCardModel(usage: UsageResponse | null | undefined): CapacityCardModel {
+  const cap = usage?.capacity
+  const pool = capacityPoolModel(usage?.compute?.colab)
+  const providersRaw = Array.isArray(cap?.providers) ? cap!.providers : []
+  const providers: CapacityProviderRowModel[] = providersRaw
+    .filter((p) => p && typeof p.provider === 'string' && p.provider.trim() !== '')
+    .map((p) => {
+      const rateLimited = finiteOrNull(p.rate_limit_429_count) ?? 0
+      const upstreamErrors = finiteOrNull(p.upstream_error_count) ?? 0
+      const pace = finiteOrNull(p.pace)
+      const tone: QuotaTone = rateLimited > 0 ? 'attn' : upstreamErrors > 0 ? 'attn' : 'live'
+      return {
+        provider: p.provider,
+        peakInflight: finiteOrNull(p.peak_inflight) ?? 0,
+        rateLimited,
+        upstreamErrors,
+        pace,
+        tone,
+      }
+    })
+  const lockouts = (Array.isArray(cap?.lockouts) ? cap!.lockouts : []).filter(
+    (l) => l && typeof l.provider === 'string' && !l.provider.includes('@') && !l.why.includes('@'),
+  )
+  const pace = capacityPaceModel(finiteOrNull(cap?.burn_pace) ?? providers.reduce<number | null>((acc, p) => {
+    if (p.pace === null) return acc
+    return acc === null ? p.pace : Math.max(acc, p.pace)
+  }, null))
+  const poolPressure = pool.tone === 'risk' || pool.allocRefused > 0 || pool.poolFull > 0
+  const concurrencyLimited =
+    providers.some((p) => p.rateLimited > 0) || lockouts.length > 0 || pool.saturated > 0 || pool.tone === 'attn'
+  const quotaPaceHigh = pace.tone === 'risk' || (pace.tone === 'attn' && !concurrencyLimited)
+  const hasData =
+    providers.length > 0 || lockouts.length > 0 || pool.samples > 0 || pool.saturated > 0 || pace.pace !== null
+  let hint: CapacityHint
+  if (!hasData) hint = 'Healthy'
+  else if (poolPressure) hint = 'Scale up'
+  else if (quotaPaceHigh) hint = 'Quota pace high'
+  else if (concurrencyLimited) hint = 'Concurrency limited'
+  else hint = 'Healthy'
+  const tone: QuotaTone = !hasData
+    ? 'muted'
+    : hint === 'Scale up' || hint === 'Quota pace high'
+      ? pace.tone === 'attn' && hint === 'Quota pace high' ? 'attn' : 'risk'
+      : hint === 'Concurrency limited'
+        ? 'attn'
+        : 'live'
+  return { hint, tone, pool, providers, lockoutCount: lockouts.length, lockouts, pace, hasData }
 }

@@ -1,4 +1,4 @@
-import { Box, Cloud, Cpu, Gauge, KeyRound, Server } from 'lucide-react'
+import { Activity, Box, Cloud, Cpu, Gauge, KeyRound, Server } from 'lucide-react'
 import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
 import { ListSkeleton } from '../components/issues/EmptyState'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +11,8 @@ import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
 import type { AgyAccountsResponse, UsageProvider, UsageResponse } from '../types'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import {
+  buildCapacityCardModel,
+  capacityPaceTone,
   cloudflareTone,
   colabBarPct,
   colabTone,
@@ -152,6 +154,7 @@ export function FleetUsageView({
       (sb?.reason && sb.reason !== 'key_not_configured' && sb.reason !== 'disabled'),
   )
   const loginsSummary = summarizeLogins(data?.logins)
+  const capacity = buildCapacityCardModel(data)
 
   const memTone = hostResourceTone(host?.memory?.used_pct ?? 0, Boolean(host?.memory?.available))
   const cpuTone = hostResourceTone(host?.cpu?.used_pct ?? 0, Boolean(host?.cpu?.available))
@@ -584,7 +587,87 @@ export function FleetUsageView({
             </Card>
             )}
 
-            {/* 5. LLM Quotas (5h / 7d) & Full Logins */}
+            {/* 5. Capacity & Concurrency (24h): pool saturation, per-provider in-flight/429s, lockouts, burn pace */}
+            <Card data-card="capacity" aria-labelledby="usage-capacity-title" data-testid="capacity-card">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border py-2.5">
+                <div className="flex items-center gap-2">
+                  <Activity size={13} className="text-muted-foreground" />
+                  <CardTitle id="usage-capacity-title">Capacity &amp; Concurrency (24h)</CardTitle>
+                </div>
+                <Badge variant={toneToBadgeVariant(capacity.tone)}>{capacity.hint}</Badge>
+              </CardHeader>
+
+              <CardContent className="flex flex-col gap-3 pt-3">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                    <span className="text-[11px] text-muted-foreground">Pool &gt;=80% full</span>
+                    <span className={cn('font-mono text-xs font-semibold tabular-nums', toneTextClass(capacity.pool.tone))}>
+                      {capacity.pool.pctHigh === null ? '—' : `${capacity.pool.pctHigh.toFixed(capacity.pool.pctHigh >= 20 ? 0 : 1)}%`}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                    <span className="text-[11px] text-muted-foreground">Saturated / full</span>
+                    <span className={cn('font-mono text-xs font-semibold tabular-nums', toneTextClass(capacity.pool.saturated > 0 ? 'attn' : 'live'))}>
+                      {capacity.pool.saturated} / {capacity.pool.poolFull}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
+                    <span className="text-[11px] text-muted-foreground">Alloc refused</span>
+                    <span className={cn('font-mono text-xs font-semibold tabular-nums', toneTextClass(capacity.pool.allocRefused > 0 ? 'risk' : 'live'))}>
+                      {capacity.pool.allocRefused}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">Provider in-flight &amp; limits</span>
+                    <Badge variant={toneToBadgeVariant(capacity.pace.tone)}>{capacity.pace.text}</Badge>
+                  </div>
+                  {capacity.providers.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No routing telemetry in the last 24h.</p>
+                  ) : (
+                    <div className="flex flex-col gap-1" data-testid="capacity-providers">
+                      {capacity.providers.slice(0, 6).map((p) => (
+                        <div key={p.provider} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
+                          <span className="truncate text-xs font-medium text-foreground">{p.provider}</span>
+                          <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                            <span className="text-muted-foreground">peak {p.peakInflight}</span>
+                            <span className={toneTextClass(p.rateLimited > 0 ? 'attn' : undefined)}>{p.rateLimited}x429</span>
+                            {p.upstreamErrors > 0 && <span className="text-destructive">{p.upstreamErrors} err</span>}
+                            {p.pace !== null && <span className={toneTextClass(capacityPaceTone(p.pace))}>{p.pace.toFixed(2)}x</span>}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">Active lockouts</span>
+                  {capacity.lockouts.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">None active.</p>
+                  ) : (
+                    <div className="flex flex-col gap-1" data-testid="capacity-lockouts">
+                      {capacity.lockouts.slice(0, 4).map((l) => (
+                        <div key={`${l.provider}:${l.model}:${l.why}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
+                          <span className="truncate text-xs text-foreground">
+                            <span className="font-medium">{l.provider}</span>
+                            {l.model && <span className="text-muted-foreground"> · {l.model}</span>}
+                            <span className="text-muted-foreground"> — {l.why}</span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                            {l.until ? formatResetCountdown(l.until) : l.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* 6. LLM Quotas (5h / 7d) & Full Logins */}
             <Card className="lg:col-span-2 min-wide:col-span-3! min-ultra:col-span-4!" data-card="llm-logins" aria-labelledby="usage-llm-title">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
                 <div className="flex items-center gap-2">

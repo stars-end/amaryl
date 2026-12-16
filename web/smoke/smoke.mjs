@@ -1015,6 +1015,17 @@ async function checkAgyAccountSwitcher(browser) {
     await page.goto(`${BASE}/#/fleet?tab=usage`)
     await page.waitForLoadState('networkidle')
     await page.locator('[data-card="llm-logins"]').waitFor({ state: 'visible', timeout: 10000 })
+    // Capacity & Concurrency (24h) card: demo fixture renders pool saturation, per-provider rows, lockouts, pace, hint.
+    const capacityCard = page.locator('[data-card="capacity"]')
+    await capacityCard.waitFor({ state: 'visible', timeout: 10000 })
+    const capacityText = (await capacityCard.innerText()).replace(/\s+/g, ' ')
+    for (const needle of ['Capacity & Concurrency (24h)', 'Pool >=80% full', '12.5%', 'Saturated / full', 'Alloc refused', 'peak 5', '2x429', '1.42x pace', 'ACTIVE LOCKOUTS']) {
+      if (!capacityText.includes(needle)) fail(`capacity-card: missing "${needle}" in ${capacityText.slice(0, 200)}`)
+    }
+    if ((await page.locator('[data-testid="capacity-providers"] > *').count()) < 2) fail('capacity-card: expected per-provider rows')
+    if ((await page.locator('[data-testid="capacity-lockouts"] > *').count()) !== 1) fail('capacity-card: expected 1 demo lockout row')
+    if ((await capacityCard.innerText()).includes('@')) fail('capacity-card: lockout row leaked an email address')
+    if ((await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1))) fail('capacity-card: horizontal overflow')
     if ((await page.locator('[data-testid="agy-account-switcher"]').count()) !== 0) {
       fail('agy-account-unconfigured: switcher should be hidden when <= 1 account configured')
     }

@@ -700,6 +700,7 @@ export interface UsageWindow {
   used_pct: number
   resets_at?: string
   display?: string
+  pace?: number | null
 }
 
 export interface UsageProvider {
@@ -765,6 +766,11 @@ export interface ComputeColabQuota {
   remote_capacity: number
   max_capacity: number
   updated_at?: string
+  pool_samples_24h?: number
+  pct_time_high_util?: number | null
+  pool_saturated_24h?: number
+  pool_full_24h?: number
+  allocation_refused_24h?: number
 }
 
 export interface ComputeCloudflareUsage {
@@ -856,6 +862,8 @@ export interface UsageResponse {
     gateway_alive: boolean
     version: string
     providers: UsageProvider[]
+    limit_notices?: UsageLimitNotice[]
+    burn_pace?: number | null
   }
   agy: {
     available: boolean
@@ -873,6 +881,33 @@ export interface UsageResponse {
     sailbox: ComputeSailboxUsage
   }
   logins?: LoginsSummary
+  capacity?: CapacitySummary
+}
+
+export interface UsageLimitNotice {
+  provider: string
+  model: string
+  why: string
+  status: string
+  until: string
+}
+
+export interface CapacityProviderRow {
+  provider: string
+  peak_inflight: number
+  rate_limit_429_count: number
+  upstream_error_count: number
+  pace: number | null
+}
+
+export interface CapacitySummary {
+  window: string
+  available: boolean
+  configured: boolean
+  files_scanned: number
+  providers: CapacityProviderRow[]
+  lockouts: UsageLimitNotice[]
+  burn_pace: number | null
 }
 
 export interface HostStatusResponse {

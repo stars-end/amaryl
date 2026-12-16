@@ -536,8 +536,19 @@ def create_app(
     agy_manager = create_agy_manager(cfg)
     cf_harness = CfHarnessProxy(cfg, client=cf_harness_client)
     demo_oc_store = DemoOpenCodeStore() if cfg.demo else None
-    usage_tracker = UsageTracker(cfg, active_account_getter=lambda: agy_manager.active_account_id)
     evals_tracker = EvalsTracker(cfg)
+
+    def _cached_routing_capacity() -> dict[str, Any] | None:
+        # Served from the EvalsTracker 120s TTL cache so routing logs are scanned once.
+        snap = evals_tracker.snapshot(window="24h")
+        cap = snap.get("capacity")
+        return cap if isinstance(cap, dict) else None
+
+    usage_tracker = UsageTracker(
+        cfg,
+        active_account_getter=lambda: agy_manager.active_account_id,
+        capacity_getter=_cached_routing_capacity,
+    )
     host_status_tracker = HostStatusTracker(cfg, active_account_getter=lambda: agy_manager.active_account_id)
     scopes_tracker = ScopesTracker(cfg)
     oc_client = httpx.AsyncClient(

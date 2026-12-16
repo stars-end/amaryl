@@ -518,6 +518,32 @@ def _iter_jsonl_lines(path: Path):
         return
 
 
+def _try_provider_name(try_obj: Mapping[str, Any], fallback: str) -> str:
+    for key in ("provider", "id", "name"):
+        raw = try_obj.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()[:64]
+    return fallback.strip()[:64]
+
+
+def _sweep_peak_inflight(intervals: Sequence[tuple[float, float]]) -> int:
+    events: list[tuple[float, int]] = []
+    for start, end in intervals:
+        if end <= start:
+            continue
+        events.append((start, 1))
+        events.append((end, -1))
+    # Release before acquire at identical timestamps so half-open intervals don't overlap.
+    events.sort(key=lambda item: (item[0], item[1]))
+    current = 0
+    peak = 0
+    for _, delta in events:
+        current += delta
+        if current > peak:
+            peak = current
+    return peak
+
+
 def _collect_routing_telemetry(
     routing_dir: Path,
     *,
@@ -540,6 +566,13 @@ def _collect_routing_telemetry(
     total_calls = 0
     total_errors = 0
     total_cost_usd = 0.0
+
+    # Per-provider capacity pressure aggregated during the same single routing pass.
+    provider_intervals: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    provider_429_count: dict[str, int] = defaultdict(int)
+    provider_upstream_errors: dict[str, int] = defaultdict(int)
+    provider_latest_pace: dict[str, tuple[float, float]] = {}
+    capacity_providers: set[str] = set()
 
     for fpath in files:
         for row in _iter_jsonl_lines(fpath):
@@ -665,6 +698,96 @@ def _collect_routing_telemetry(
                     if dec_ms >= 50.0:
                         global_stream_tps.append(tps)
 
+            # --- Capacity & concurrency pressure for this routing call (same single pass) ---
+            raw_tries = [t for t in tries_list if isinstance(t, Mapping)] if isinstance(tries_list, list) else []
+            if raw_tries:
+                try_rows: list[Mapping[str, Any]] = raw_tries
+            else:
+                try_rows = [row]
+            parsed_start: list[datetime | None] = []
+            try_durations: list[float] = []
+            for t in try_rows:
+                st_val = t.get("start") or t.get("started_at") or t.get("at") or t.get("time")
+                parsed_start.append(_parse_timestamp(st_val))
+                dur = _to_float(
+                    t.get("ms")
+                    if t.get("ms") is not None
+                    else (t.get("duration_ms") if t.get("duration_ms") is not None else t.get("dur_ms"))
+                )
+                try_durations.append(max(0.0, dur) if dur is not None else 0.0)
+
+            has_explicit_starts = any(dt is not None for dt in parsed_start)
+            cursor = ts_dt - timedelta(milliseconds=sum(try_durations))
+            window_end = now_utc + timedelta(minutes=5)
+            for idx, t in enumerate(try_rows):
+                t_provider = _try_provider_name(t, provider)
+                if not t_provider:
+                    continue
+                capacity_providers.add(t_provider)
+                t_status = _to_int(t.get("status"), 0)
+                t_code = _to_int(
+                    t.get("code")
+                    if t.get("code") is not None
+                    else (t.get("status_code") if t.get("status_code") is not None else t.get("error_code")),
+                    0,
+                )
+                t_has_err = bool(str(t.get("error") or t.get("err") or "").strip())
+                if t_status == 429 or t_code == 1302:
+                    provider_429_count[t_provider] += 1
+                if t_status >= 500 or (t_status == 0 and t_has_err and t_code not in (429, 1302)):
+                    provider_upstream_errors[t_provider] += 1
+
+                ms = try_durations[idx]
+                if has_explicit_starts:
+                    start_dt = parsed_start[idx]
+                    if start_dt is not None:
+                        end_dt = start_dt + timedelta(milliseconds=ms)
+                    elif ms > 0:
+                        end_dt = ts_dt
+                        start_dt = end_dt - timedelta(milliseconds=ms)
+                    else:
+                        start_dt = ts_dt
+                        end_dt = ts_dt
+                else:
+                    start_dt = cursor
+                    end_dt = cursor + timedelta(milliseconds=ms)
+                if not has_explicit_starts:
+                    cursor = end_dt
+
+                if start_dt is not None and end_dt > start_dt:
+                    lo_dt = max(start_dt, cutoff_utc)
+                    hi_dt = min(end_dt, window_end)
+                    if hi_dt > lo_dt:
+                        provider_intervals[t_provider].append((lo_dt.timestamp(), hi_dt.timestamp()))
+
+            order_rows = row.get("order")
+            if isinstance(order_rows, list):
+                ts_epoch = ts_dt.timestamp()
+                for item in order_rows:
+                    if not isinstance(item, Mapping):
+                        continue
+                    o_provider = _try_provider_name(item, "")
+                    if not o_provider:
+                        continue
+                    pace_val = _to_float(item.get("pace"))
+                    if pace_val is None or pace_val < 0:
+                        continue
+                    capacity_providers.add(o_provider)
+                    prev_pace = provider_latest_pace.get(o_provider)
+                    if prev_pace is None or ts_epoch >= prev_pace[0]:
+                        provider_latest_pace[o_provider] = (ts_epoch, round(pace_val, 2))
+
+    provider_capacity_rows: list[dict[str, Any]] = []
+    for prov in sorted(capacity_providers):
+        pace_entry = provider_latest_pace.get(prov)
+        provider_capacity_rows.append({
+            "provider": prov,
+            "peak_inflight": _sweep_peak_inflight(provider_intervals.get(prov, [])),
+            "rate_limit_429_count": int(provider_429_count.get(prov, 0)),
+            "upstream_error_count": int(provider_upstream_errors.get(prov, 0)),
+            "pace": pace_entry[1] if pace_entry is not None else None,
+        })
+
     overall_rows = [acc.to_dict(bucket_grid) for acc in overall_acc.values()]
     overall_rows.sort(key=lambda x: (-x["calls"], x["provider"], x["model"]))
 
@@ -686,6 +809,7 @@ def _collect_routing_telemetry(
         "median_decode_tps": median_tps,
         "overall": overall_rows,
         "by_role": by_role_rows,
+        "provider_capacity": provider_capacity_rows,
     }
 
 
@@ -2172,6 +2296,12 @@ def build_evals_snapshot(
                 "files_scanned": routing_data["files_scanned"],
             },
         },
+        "capacity": {
+            "window": win,
+            "configured": routing_data["configured"],
+            "files_scanned": routing_data["files_scanned"],
+            "providers": routing_data["provider_capacity"],
+        },
         "summary": summary,
         "workers": workers,
         "workers_by_repo": workers_by_repo,
@@ -2421,6 +2551,27 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
         "workers": workers,
         "workers_by_repo": [r for w in workers for r in w["by_repo"]],
         "leads": leads,
+        "capacity": {
+            "window": window,
+            "configured": True,
+            "files_scanned": len(bucket_grid),
+            "providers": [
+                {
+                    "provider": "provider-a",
+                    "peak_inflight": 4,
+                    "rate_limit_429_count": 1,
+                    "upstream_error_count": 0,
+                    "pace": 0.82,
+                },
+                {
+                    "provider": "provider-b",
+                    "peak_inflight": 2,
+                    "rate_limit_429_count": 0,
+                    "upstream_error_count": 1,
+                    "pace": 1.15,
+                },
+            ],
+        },
         "telemetry": {
             "overall": overall,
             "by_role": by_role,
