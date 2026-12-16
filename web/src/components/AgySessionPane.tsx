@@ -128,7 +128,9 @@ export const AgySessionPane = memo(function AgySessionPane({
   const [clearingCarryover, setClearingCarryover] = useState(false)
   const [carryoverCollapsed, setCarryoverCollapsed] = useState(false)
   const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_MESSAGES)
-  const [showJumpLatest, setShowJumpLatest] = useState(false)
+  // Seeded from the session-keyed store: a pane re-mounted for a scrolled-up session shows
+  // the jump pill immediately, before its first scroll event.
+  const [showJumpLatest, setShowJumpLatest] = useState(() => !sessionStore.scroll(target).stickToBottom)
 
   const paneRef = useRef<HTMLDivElement>(null)
   const feedRef = useRef<HTMLDivElement>(null)
@@ -246,7 +248,8 @@ export const AgySessionPane = memo(function AgySessionPane({
     setCitePopup(null)
     setClearingCarryover(false)
     setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
-    savedScrollTopRef.current = 0
+    // Scroll position is session-keyed state (sessionStore), not pane-local state: it is
+    // deliberately NOT zeroed here, so a move/swap that re-mounts the pane restores it.
     composerRef.current?.clearAttachmentsAndCitations()
   }, [target, reloadKey])
 

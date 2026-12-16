@@ -133,7 +133,10 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const [permCollapsed, setPermCollapsed] = useState(false)
   const [copiedPermId, setCopiedPermId] = useState('')
   const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_MESSAGES)
-  const [showJumpLatest, setShowJumpLatest] = useState(false)
+  // Seeded from the session-keyed store: a pane re-mounted for a scrolled-up session shows
+  // the jump pill immediately, before its first scroll event.
+  const targetKey = `${sessionId}:${server}`
+  const [showJumpLatest, setShowJumpLatest] = useState(() => !sessionStore.scroll(targetKey).stickToBottom)
 
   const paneRef = useRef<HTMLDivElement>(null)
   const feedRef = useRef<HTMLDivElement>(null)
@@ -146,7 +149,6 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const scrollRafRef = useRef<number | null>(null)
   const visibleCountRef = useRef(visibleCount)
   visibleCountRef.current = visibleCount
-  const targetKey = `${sessionId}:${server}`
   // Scroll position is session state (keyed by session, not slot): a slot move never loses it.
   const stickBottom = useRef(sessionStore.scroll(targetKey).stickToBottom)
   const savedScrollTopRef = useRef(sessionStore.scroll(targetKey).scrollTop)
@@ -256,7 +258,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
     setPermCollapsed(false)
     setCopiedPermId('')
     setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
-    savedScrollTopRef.current = 0
+    // Scroll position is session-keyed state (sessionStore), not pane-local state: it is
+    // deliberately NOT zeroed here, so a move/swap that re-mounts the pane restores it.
     composerRef.current?.clearAttachmentsAndCitations()
   }, [targetKey, reloadKey])
 
