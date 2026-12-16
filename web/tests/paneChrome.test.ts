@@ -1,0 +1,316 @@
+/**
+ * Pane chrome: 28px container-query headers, the overflow menu, Open peer placement, the
+ * slimmed desktop toolbar, and the Cmd+K / Cmd+J wiring. Pure helpers are exercised
+ * directly; the markup is pinned by source assertions so a regression cannot slip in
+ * through a refactor of the components.
+ */
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+import { applyOpenPeer, initialSlotState, isVisible, peerSlotFor, planOpenPeer, slotOfSession, type OpenedSession } from '../src/sessions/slotReducer.ts'
+import { defaultLayout, makeSlot, type SlotsLayout } from '../src/sessions/paneSlots.ts'
+import { paneMenuItems } from '../src/sessions/paneMenu.ts'
+import { attentionStops, buildRepoGroups, nextAttentionStop, REPO_HUE_PALETTE, type RepoGroup } from '../src/shell/sidebarRepoModel.ts'
+import { paneIdentity } from '../src/sessions/paneIdentity.ts'
+import type { LeadRow, ReviewTarget, WorkerSession } from '../src/types.ts'
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
+
+const S = (sessionId: string): OpenedSession => ({ sessionId, url: `agy-acp://${sessionId}` })
+
+function layout(slots: string[], visible: 1 | 2 | 4): SlotsLayout {
+  const padded = [...slots, '', '', ''].slice(0, 4).map((n) => (n ? makeSlot(n, `agy-acp://${n}`) : makeSlot('', null)))
+  return { ...defaultLayout(), slots: padded, visible }
+}
+
+describe('repo contrast: pane and sidebar share one chroma, below amber', () => {
+  const css = read('../src/shell/shell.css')
+  const chroma = (sel: string) => {
+    const m = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{[^}]*--repo-c: ([\\d.]+);`).exec(css)
+    assert.ok(m, `${sel} should set --repo-c`)
+    return Number(m[1])
+  }
+  it('pins the repo chroma to 0.12-0.14 in both the pane frame and the sidebar', () => {
+    const pane = chroma('.am-pane-frame')
+    const side = chroma('.sb-row')
+    for (const c of [pane, side]) assert.ok(c >= 0.12 && c <= 0.14, `repo chroma ${c} outside 0.12-0.14`)
+    assert.equal(pane, side, 'sidebar and panes must use the same repo chroma')
+  })
+  it('the repo chroma is below the needs-you amber, which stays the most saturated colour', () => {
+    // --color-attn #f3bd60 in OKLCH (sRGB -> linear -> LMS -> OKLab).
+    const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    const [r, g, b] = [0xf3, 0xbd, 0x60].map((v) => lin(v / 255))
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    const a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    const bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    const amberC = Math.hypot(a, bb)
+    assert.ok(amberC > 0.12 && amberC < 0.14, `amber chroma sanity (${amberC.toFixed(4)})`)
+    assert.ok(chroma('.am-pane-frame') < amberC, 'repo chroma must stay under amber')
+    // No pane rule may use the amber token: amber belongs to needs-you only.
+    const paneBlock = css.slice(css.indexOf('/* Role/product pane header'), css.indexOf('/* 28px pane headers'))
+    assert.doesNotMatch(paneBlock, /--color-attn|--attn-bg|--attn-border/)
+  })
+  it('every pane carries a 3px repo-hue top bar and a 12-16% tinted header strip', () => {
+    const before = css.match(/\.am-pane-frame::before \{[^}]*\}/)?.[0] ?? ''
+    assert.match(before, /height: 3px;/)
+    assert.match(before, /background: oklch\([\d.]+ var\(--repo-c\) var\(--repo-h\)\);/)
+    const strip = css.match(/\.am-pane-frame \.am-pane-hd \{[^}]*\}/)?.[0] ?? ''
+    const alpha = Number(/var\(--repo-h\) \/ ([\d.]+)\)/.exec(strip)?.[1])
+    assert.ok(alpha >= 0.12 && alpha <= 0.16, `header strip tint ${alpha} outside 12-16%`)
+  })
+  it('the active pane gets a 2px bright ring and full-strength header text; inactive headers are dimmed', () => {
+    const active = css.match(/\.am-pane-frame\[data-active='true'\] \{[^}]*\}/)?.[0] ?? ''
+    assert.match(active, /0 0 0 2px oklch\([\d.]+ var\(--repo-c\) var\(--repo-h\)\)/)
+    assert.match(css, /\.am-pane-frame \.am-pane-hd__title,[\s\S]*?\{ color: var\(--color-ink-3\); \}/)
+    assert.match(css, /\.am-pane-frame\[data-active='true'\] \.am-pane-hd__title,[\s\S]*?\{ color: var\(--color-ink-2\); \}/)
+    assert.match(css, /\.am-pane-frame \.am-role-badge \{ opacity: 0\.\d+; \}/)
+    assert.match(css, /\.am-pane-frame\[data-active='true'\] \.am-role-badge \{ opacity: 1; \}/)
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.am-pane-frame \{ transition: none; \}/)
+  })
+  it('the pane frame is bound to the same repo hue as its sidebar group', () => {
+    const canvas = read('../src/sessions/SessionCanvas.tsx')
+    assert.match(canvas, /'--repo-h': Math\.round\(d\.identity\.repoHue\) \} as CSSProperties/)
+    // The hue is an inline custom property only (no data-repo-h attribute, as in the sidebar).
+    assert.doesNotMatch(canvas, /data-repo-h=/)
+    // Hue is positional in the sidebar (palette by group order); the pane reads the group's hue.
+    const groups = buildRepoGroups({
+      web: [
+        { target_name: 'alpha:oc', repo: 'greenfield', directory: '/x/greenfield' },
+        { target_name: 'beta:oc', repo: 'harborview', directory: '/x/harborview' },
+      ] as unknown as ReviewTarget[],
+      loneAgy: [],
+      cfHarness: [],
+      remotePoolGroups: [],
+      agyPeer: () => undefined,
+      leadRow: (n: string) => ({ repo: n.split(':')[0] === 'alpha' ? 'greenfield' : 'harborview' }),
+      config: { repos: ['harborview', 'greenfield'] },
+    })
+    const repoHues = Object.fromEntries(groups.map((g) => [g.repo, g.hue]))
+    assert.equal(repoHues.harborview, REPO_HUE_PALETTE[0], 'first configured repo takes the first palette hue')
+    assert.equal(repoHues.greenfield, REPO_HUE_PALETTE[1])
+    const id = paneIdentity({ targetName: 'alpha:oc', lead: { repo: 'greenfield' }, repoHues })
+    assert.equal(id.repo, 'greenfield')
+    assert.equal(id.repoHue, REPO_HUE_PALETTE[1], 'the pane wears its sidebar group hue')
+    const cf = paneIdentity({ targetName: 'greenfield-cf', url: 'cf-harness://x', repoHues })
+    assert.equal(cf.repo, 'greenfield', 'CF companions share their repo hue')
+    assert.equal(cf.repoHue, id.repoHue)
+    const over = buildRepoGroups({
+      web: [{ target_name: 'alpha:oc', directory: '/x/greenfield' }] as unknown as ReviewTarget[],
+      loneAgy: [], cfHarness: [], remotePoolGroups: [], agyPeer: () => undefined, leadRow: () => undefined,
+      config: { repos: { greenfield: { color: 'red' } } },
+    })
+    assert.equal(over[0].hue, 25, 'config colour override flows through the group to the pane')
+    const overHues = Object.fromEntries(over.map((g) => [g.repo, g.hue]))
+    const t = { target_name: 'alpha:oc', directory: '/x/greenfield', delivery_mode: 'web', app: 'opencode' } as unknown as ReviewTarget
+    assert.equal(paneIdentity({ targetName: 'alpha:oc', target: t, repoHues: overHues }).repoHue, 25)
+    assert.equal(paneIdentity({ targetName: 'nope', repoHues: {} }).repoHue, REPO_HUE_PALETTE[0], 'a repo in no group takes the first palette hue')
+  })
+})
+
+describe('pane header layout', () => {
+  it('is 28px tall and the pane frame is the size container', () => {
+    const css = read('../src/shell/shell.css')
+    assert.match(css, /\.am-pane-frame \{ container-type: inline-size; container-name: am-pane; \}/)
+    assert.match(css, /\.am-pane-hd \{ height: 28px; min-height: 28px;/)
+  })
+  it('has @container breakpoints at 400px (meta gone) and 280px (title gone, badge dot only)', () => {
+    const css = read('../src/shell/shell.css')
+    assert.match(css, /@container am-pane \(max-width: 400px\)/)
+    assert.match(css, /@container am-pane \(max-width: 280px\)/)
+    const wide = css.slice(css.indexOf('@container am-pane (max-width: 400px)'), css.indexOf('@container am-pane (max-width: 280px)'))
+    const narrow = css.slice(css.indexOf('@container am-pane (max-width: 280px)'))
+    assert.match(wide, /\.am-pane-hd__meta \{ display: none; \}/)
+    assert.match(narrow, /\.am-pane-hd__title \{ display: none; \}/)
+    assert.match(narrow, /\.am-role-badge__label \{ display: none; \}/)
+  })
+  it('every pane surface uses the 28px header class (common header, OpenCode, agy, CF)', () => {
+    for (const f of ['../src/sessions/SessionCanvas.tsx', '../src/components/OpenCodeSessionPane.tsx', '../src/components/AgySessionPane.tsx', '../src/components/CfHarnessPane.tsx']) {
+      const src = read(f)
+      assert.match(src, /className="[^"]*\bam-pane-hd\b[^"]*\bh-7\b[^"]*shrink-0/, f)
+      assert.doesNotMatch(src, /min-h-10 shrink-0/, `${f}: old 40px header`)
+    }
+  })
+})
+
+describe('removed controls', () => {
+  it('desktop toolbar is 36px and holds only the layout switcher, Cmd+K search and the Inbox toggle', () => {
+    const src = read('../src/sessions/SessionCanvas.tsx')
+    assert.match(src, /className="am-toolbar grid h-9 shrink-0/)
+    assert.match(read('../src/shell/shell.css'), /\.am-toolbar \{ height: 36px; \}/)
+    const header = src.slice(src.indexOf('<header'), src.indexOf('</header>'))
+    assert.doesNotMatch(header, /Sessions<\/span>/, 'no "Sessions" title')
+    assert.doesNotMatch(header, /<LeadSwitch/, 'no OpenCode|agy|Both switch')
+    assert.doesNotMatch(header, /aria-label="Toggle split"/)
+    assert.doesNotMatch(header, /data-testid="quad-open"/)
+    assert.match(header, /<LayoutSwitcher value=\{layoutChoice\} onChange=\{panes\.setLayoutChoice\} \/>/)
+    assert.match(header, /data-testid="toolbar-search"/)
+    assert.match(header, /onToggleFeed/)
+  })
+  it('no per-slot dropdown remains; pane actions come from the overflow menu', () => {
+    for (const f of ['../src/sessions/SessionCanvas.tsx', '../src/components/OpenCodeSessionPane.tsx', '../src/components/AgySessionPane.tsx', '../src/components/CfHarnessPane.tsx']) {
+      assert.doesNotMatch(read(f), /PaneSlotControls|slot-switcher|slotControls/, f)
+    }
+    assert.doesNotMatch(read('../src/sessions/PaneChromeBits.tsx'), /export function PaneSlotControls/)
+  })
+  it('LeadSwitch stays in the phone bar only', () => {
+    const src = read('../src/sessions/SessionCanvas.tsx')
+    const uses = src.match(/<LeadSwitch/g) ?? []
+    assert.equal(uses.length, 1)
+    const phoneBar = src.slice(src.indexOf('aria-label="Session controls"'), src.indexOf('aria-label="Session controls"') + 1600)
+    assert.match(phoneBar, /<LeadSwitch/, 'the one remaining LeadSwitch is in the phone bar')
+  })
+  it('the dead agy-only path is gone while agy_only_leads still parses', () => {
+    const rail = read('../src/shell/sidebarRailModel.ts')
+    assert.doesNotMatch(rail, /configuredAgyOnly|agyOnly\b|isConfiguredAgyOnlyLead|agyOnlyOpenCodeFallbacks/)
+    assert.match(rail, /agy_only_leads: cleanList\(raw\?\.agy_only_leads\)/)
+    assert.match(read('../src/types.ts'), /agy_only_leads: string\[\]/)
+  })
+})
+
+describe('Open peer placement', () => {
+  it('lands in the first empty visible slot, never the active slot', () => {
+    const st = initialSlotState(layout(['alpha:oc', '', '', ''], 4))
+    const plan = planOpenPeer(st, 0, [S('alpha:agy')])
+    assert.deepEqual(plan, { kind: 'open', slot: 1, session: S('alpha:agy') })
+    assert.equal(peerSlotFor(st, 0), 1)
+    // Active is slot 3 (filled, last): an empty slot to its left wins, but never slot 3 itself.
+    const st2 = initialSlotState(layout(['', '', '', 'x'], 4))
+    assert.equal(peerSlotFor({ ...st2, active: 3 }, 3), 0)
+  })
+  it('with one slot on screen (desktop) the pair becomes a split: the lead stays, the peer takes slot 2', () => {
+    // The reducer alone has no second slot to offer, so the canvas grows the layout first.
+    const canvas = read('../src/sessions/SessionCanvas.tsx')
+    assert.match(canvas, /const single = panes\.layout\.visible === 1 && !isPhone/)
+    assert.match(canvas, /panes\.setLayoutChoice\('2x1'\)\n\s+panes\.place\(1, plan\.session\.sessionId, plan\.session\.url\)/)
+    // Once grown, slot 2 is empty and adjacent: the peer lands there and the lead keeps slot 1.
+    const grown = initialSlotState(layout(['alpha:oc', '', '', ''], 2))
+    assert.deepEqual(planOpenPeer(grown, 0, [S('alpha:agy')]), { kind: 'open', slot: 1, session: S('alpha:agy') })
+    const after = applyOpenPeer(grown, planOpenPeer(grown, 0, [S('alpha:agy')]), 1)
+    assert.equal(after.layout.slots[0].targetName, 'alpha:oc')
+    assert.equal(after.layout.slots[1].targetName, 'alpha:agy')
+    assert.equal(after.active, 1)
+  })
+  it('falls back to the adjacent right slot when nothing is empty', () => {
+    const st = initialSlotState(layout(['a', 'b', '', ''], 2))
+    assert.equal(peerSlotFor(st, 0), 1)
+    assert.equal(peerSlotFor(st, 1), 0, 'wraps past the right edge, still never the active slot')
+    const four = initialSlotState(layout(['a', 'b', 'c', 'd'], 4))
+    assert.equal(peerSlotFor(four, 1), 2)
+    assert.equal(peerSlotFor(four, 3), 0)
+  })
+  it('never names a hidden slot', () => {
+    const st = initialSlotState(layout(['a', '', 'hidden', 'hidden'], 2))
+    assert.equal(peerSlotFor(st, 0), 1)
+    assert.equal(peerSlotFor(st, 1), 0)
+    const maxed = { ...initialSlotState(layout(['a', 'b', 'c', 'd'], 4)), maximized: 2 }
+    assert.equal(peerSlotFor(maxed, 2), 2, 'maximized: nothing else is visible, the pane keeps its slot')
+  })
+  it('a peer already visible is a focus, and applying the plan keeps every invariant', () => {
+    const st = initialSlotState(layout(['alpha:oc', 'alpha:agy', '', ''], 2))
+    const plan = planOpenPeer(st, 0, [S('alpha:agy')])
+    assert.equal(plan.kind, 'focus')
+    if (plan.kind === 'focus') assert.equal(applyOpenPeer(st, plan, 10).active, 1)
+  })
+  it('opening into an empty slot adds no back entry; a replace in the adjacent slot does', () => {
+    const empty = initialSlotState(layout(['a', '', '', ''], 4))
+    const p1 = planOpenPeer(empty, 0, [S('b')])
+    if (p1.kind !== 'open') throw new Error('expected open')
+    const afterEmpty = applyOpenPeer(empty, p1, 1)
+    assert.equal(slotOfSession(afterEmpty.layout, 'b'), 1)
+    assert.equal(afterEmpty.back[1].length, 0)
+    assert.equal(afterEmpty.undo, null)
+    const full = initialSlotState(layout(['a', 'old'], 2))
+    const p2 = planOpenPeer(full, 0, [S('b')])
+    if (p2.kind !== 'open') throw new Error('expected open')
+    const afterReplace = applyOpenPeer(full, p2, 1)
+    assert.equal(slotOfSession(afterReplace.layout, 'old'), -1)
+    assert.equal(afterReplace.back[1].at(-1)?.sessionId, 'old')
+    assert.equal(afterReplace.active, 1)
+    assert.ok(isVisible(afterReplace, afterReplace.active))
+  })
+  it('more than one peer yields a picker that names the destination slot; none yields nothing', () => {
+    const st = initialSlotState(layout(['a', '', '', ''], 2))
+    const plan = planOpenPeer(st, 0, [S('p1'), S('p2')])
+    assert.deepEqual(plan, { kind: 'picker', slot: 1, sessions: [S('p1'), S('p2')] })
+    assert.deepEqual(planOpenPeer(st, 0, []), { kind: 'none' })
+    assert.equal(applyOpenPeer(st, { kind: 'none' }), st)
+  })
+})
+
+describe('overflow menu', () => {
+  it('lists the pane actions in order and omits the ones a pane cannot do', () => {
+    const all = paneMenuItems({ onOpenPeer: () => {}, onHandoff: () => {}, onDiscuss: () => {}, onMoveTo: () => {}, onCopyId: () => {}, onToggleMaximize: () => {}, onClose: () => {}, slotCount: 4, slot: 1 })
+    assert.deepEqual(all.map((i) => i.label), ['Open peer', 'Handoff', 'Discuss with agy', 'Move to slot', 'Copy session ID', 'Maximize pane', 'Close'])
+    assert.equal(paneMenuItems({ onToggleMaximize: () => {}, maximized: true, slotCount: 2, slot: 0 }).at(-1)?.label, 'Restore split')
+    assert.deepEqual(paneMenuItems({ onToggleMaximize: () => {}, slotCount: 1, slot: 0 }), [], 'a single-pane layout has nothing to maximize')
+    const move = all.find((i) => i.id === 'move')
+    assert.equal(move?.children?.length, 4)
+    assert.equal(move?.children?.[1].disabled, true, 'the current slot is disabled')
+    assert.deepEqual(paneMenuItems({ onCopyId: () => {}, slot: 0 }).map((i) => i.label), ['Copy session ID'])
+    assert.deepEqual(paneMenuItems(null), [])
+  })
+})
+
+describe('Cmd+K lists the moved actions', () => {
+  it('the palette exposes the six pane actions for the active slot', () => {
+    const src = read('../src/App.tsx')
+    for (const label of ['Open peer', 'Handoff', 'Discuss with agy', 'Move to slot', 'Copy session ID', 'Close']) {
+      assert.match(src, new RegExp(`id: 'pane:[a-z-]+',\\s*group: 'Actions',\\s*label: '${label}'`), label)
+    }
+    assert.match(src, /const activeSlot = panes\.slots\[panes\.activeSlot\]/)
+    assert.match(src, /if \(mod && !e\.shiftKey && key === 'j'\) \{\n[\s\S]*?jumpNextAttention\(\)/)
+  })
+})
+
+describe('Cmd+J attention navigation', () => {
+  const oc = (name: string, extra: Partial<ReviewTarget> = {}): ReviewTarget => ({ target_name: `${name}:oc`, window_label: name, block_id: `oc-${name}`, app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', ...extra })
+  const agy = (name: string, extra: Partial<ReviewTarget> = {}): ReviewTarget => ({ target_name: `${name}:agy`, window_label: name, block_id: `agy-${name}`, app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp', ...extra })
+  const worker = (id: string, extra: Partial<WorkerSession> = {}): WorkerSession => ({ session_id: id, bead: 'bd-x', title: id, active: false, session_url: `https://board.example/session/${id}`, ...extra })
+
+  function groups(targets: { web: ReviewTarget[]; agy: ReviewTarget[]; unread: string[] }): RepoGroup[] {
+    const peers = new Map(targets.agy.map((a) => [a.window_label, a]))
+    return buildRepoGroups({
+      web: targets.web,
+      loneAgy: [],
+      cfHarness: [],
+      remotePoolGroups: [],
+      agyPeer: (name) => peers.get(name.split(':')[0]),
+      leadRow: (name) => ({ slug: name, lead: name, repo: name.split(':')[0], state: 'idle', receipt_age: '1m', active_workers_estimate: false, stale_workers: 0, is_stale: false, current: null }) as unknown as LeadRow,
+      unreadTargets: new Set(targets.unread),
+    })
+  }
+
+  it('orders needs-you before unread and keeps sidebar order within a tier', () => {
+    const g = groups({
+      web: [oc('a', { needs_attention: 'question' }), oc('b'), oc('c', { workers: [worker('w1', { needs_attention: 'permission' })] })],
+      agy: [agy('a'), agy('b')],
+      unread: ['b:agy', 'b:oc'],
+    })
+    const stops = attentionStops(g)
+    assert.deepEqual(stops.map((s) => [s.targetName, s.attention]), [
+      ['a:oc', 'needs-you'],
+      ['worker:w1', 'needs-you'],
+      ['b:agy', 'unread'],
+      ['b:oc', 'unread'],
+    ])
+  })
+  it('advances to the next stop and wraps; starts at the first needs-you when the current pane is not a stop', () => {
+    const g = groups({ web: [oc('a', { needs_attention: 'question' }), oc('b')], agy: [agy('a'), agy('b', { state: 'idle' })], unread: ['b:agy'] })
+    assert.equal(nextAttentionStop(g, null)?.targetName, 'a:oc')
+    assert.equal(nextAttentionStop(g, 'a:oc')?.targetName, 'b:agy')
+    assert.equal(nextAttentionStop(g, 'b:agy')?.targetName, 'a:oc', 'wraps')
+    assert.equal(nextAttentionStop(g, 'elsewhere')?.targetName, 'a:oc')
+    assert.equal(nextAttentionStop(groups({ web: [oc('a')], agy: [], unread: [] }), 'a:oc'), null)
+  })
+  it('is bound to mod+J ahead of the bare j list key and reuses the sidebar repo groups', () => {
+    const src = read('../src/App.tsx')
+    const mod = src.indexOf("if (mod && !e.shiftKey && key === 'j')")
+    const bare = src.indexOf("if (e.key === 'j' || e.key === 'ArrowDown')")
+    assert.ok(mod > 0 && mod < bare)
+    assert.match(src, /const stop = nextAttentionStop\(repoGroups, current\)/)
+    assert.match(src, /buildRepoGroups\(\{\s*web: model\.web,[\s\S]*?unreadTargets: notifications\.unreadTargets,/)
+  })
+})

@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url'
 import {
   DEFAULT_SIDEBAR_CONFIG,
   buildSidebarRailModel,
-  isConfiguredAgyOnlyLead,
   normalizeSidebarConfig,
 } from '../src/shell/sidebarRailModel.ts'
 import { isAgy, leadBase } from '../src/sessions/labels.ts'
@@ -118,7 +117,7 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     assert.equal(rail.moreHasWorking, true)
   })
 
-  it('partitions 17-row fleet into ordered 3 primary chairs + agy_only_leads + collapsed More', () => {
+  it('partitions 17-row fleet into ordered 3 primary chairs + collapsed More', () => {
     const leads: LeadRow[] = [
       {
         lead: 'CoS',
@@ -216,29 +215,27 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
       ['cos', 'alpha-app', 'beta-app'],
     )
 
-    // cos defaults to single-pane agy full-width, while cos:oc stays reachable via fallback in More
+    // `agy_only_leads` is parsed for compatibility and ignored: a lead with a web surface opens it,
+    // exactly like any other repo; nothing is parked in More on its behalf.
     const cosChair = rail.primaryLeads[0]
-    assert.equal(cosChair.agyOnly, true)
-    assert.equal(cosChair.configuredAgyOnly, true)
-    assert.equal(cosChair.defaultOpenTarget, 'cos:agy')
-    assert.deepEqual(rail.agyOnlyOpenCodeFallbacks.map((t) => t.target_name), ['cos:oc'])
+    assert.equal(cosChair.web?.target_name, 'cos:oc')
+    assert.equal(cosChair.defaultOpenTarget, 'cos:oc')
 
     // alpha-app & beta-app default to their OpenCode + agy paired workspace
-    assert.equal(rail.primaryLeads[1].agyOnly, false)
     assert.equal(rail.primaryLeads[1].defaultOpenTarget, 'alpha-app:oc')
     assert.equal(rail.primaryLeads[1].totalWorkers, 2)
     assert.equal(rail.primaryLeads[1].activeWorkers.length, 2)
     assert.equal(rail.primaryLeads[2].defaultOpenTarget, 'beta-app:oc')
 
-    // Secondary leads (gamma-platform, delta-ops), cos OpenCode fallback, and cos · CF live inside More
+    // Secondary leads (gamma-platform, delta-ops) and cos · CF live inside More
     assert.deepEqual(
       rail.secondaryLeads.map((c) => c.label),
       ['gamma-platform', 'delta-ops'],
     )
-    assert.equal(rail.moreCount, 4)
+    assert.equal(rail.moreCount, 3)
     assert.equal(rail.moreHasWorking, true) // gamma-platform is working
 
-    // Also verify agy-only promotion when a primary lead ONLY has an agy session (no cos:oc)
+    // Also verify promotion when a primary lead ONLY has an agy session (no cos:oc): it opens that agy
     const railAgyOnly = buildSidebarRailModel({
       web: [beta, alpha],
       loneAgy: [cosAgy],
@@ -254,15 +251,14 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     })
     assert.deepEqual(railAgyOnly.primaryLeads.map((c) => c.label), ['cos', 'alpha-app', 'beta-app'])
     assert.equal(railAgyOnly.primaryLeads[0].defaultOpenTarget, 'cos:agy')
-    assert.equal(railAgyOnly.primaryLeads[0].agyOnly, true)
+    assert.equal(railAgyOnly.primaryLeads[0].web, undefined)
     assert.equal(railAgyOnly.secondaryAgy.length, 0)
   })
 
-  it('respects collapse_secondary_sections=false and matches agy_only_leads by alias/base', () => {
+  it('respects collapse_secondary_sections=false (agy_only_leads still parses, is ignored)', () => {
     const cos = ocTarget('cos:oc'.replace(':oc', ''), { target_name: 'cos:oc', window_label: 'cos' })
     const cosAgy = agyTarget('cos')
-    assert.equal(isConfiguredAgyOnlyLead(cos, ['cos'], undefined, cosAgy), true)
-    assert.equal(isConfiguredAgyOnlyLead(cos, ['alpha-app'], undefined, cosAgy), false)
+    assert.deepEqual(normalizeSidebarConfig({ agy_only_leads: ['cos'] }).agy_only_leads, ['cos'])
     assert.equal(isAgy(cosAgy), true)
 
     const lone = agyTarget('platform-ops')
@@ -293,8 +289,7 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     assert.equal(rail.uncollapsedCfHarness.length, 1)
     assert.equal(rail.secondaryAgy.length, 0)
     assert.equal(rail.secondaryCfHarness.length, 0)
-    // Only cos OpenCode fallback remains in More
-    assert.equal(rail.moreCount, 1)
+    assert.equal(rail.moreCount, 0)
   })
 
   it('wires the repo-grouped flat tree: no More fold, no agy pill, repo header is the only collapsible control', () => {

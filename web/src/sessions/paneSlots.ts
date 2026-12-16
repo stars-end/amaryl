@@ -301,14 +301,20 @@ export function togglePreset(layout: SlotsLayout): SlotsLayout {
   return { ...layout, preset: layout.preset === 'grid' ? undefined : 'grid' }
 }
 
-export type LayoutChoice = '2x1' | '4x1' | '2x2'
+export type LayoutChoice = '1' | '2x1' | '4x1' | '2x2'
 
-/** Explicit 2x1 | 4x1 | 2x2 switcher transitions. Re-entering four slots restores/keeps Slots 2 + 3. */
+/** Every choice the segmented layout switcher shows, left to right. */
+export const LAYOUT_CHOICES: readonly LayoutChoice[] = ['1', '2x1', '4x1', '2x2']
+
+/** Explicit 1 | 2x1 | 4x1 | 2x2 switcher transitions. Re-entering four slots restores/keeps Slots 2 + 3. */
 export function applyLayoutChoice(
   layout: SlotsLayout,
   choice: LayoutChoice,
   fill: () => PaneSlot[] = () => [],
 ): SlotsLayout {
+  if (choice === '1') {
+    return layout.visible === 1 ? layout : { ...layout, visible: 1 }
+  }
   if (choice === '2x1') {
     if (layout.visible === 4) return collapseFourSlots(layout)
     if (layout.visible === 1) return { ...layout, visible: 2 }

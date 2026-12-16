@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Bell,
   BellOff,
@@ -6,11 +6,9 @@ import {
   ChevronDown,
   ChevronLeft,
   Cloud,
-  Columns2,
   Copy,
-  Maximize2,
-  Minimize2,
   RefreshCw,
+  Search,
   Terminal,
   X,
 } from 'lucide-react'
@@ -25,6 +23,7 @@ import {
   isAgy,
   isCfHarness,
   isLive,
+  leadBase,
   paneProblem,
   targetLabel,
   targetPaneUrl,
@@ -34,16 +33,16 @@ import {
   type PaneState,
   type SessionModel,
 } from './model'
-import { LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, type LayoutChoice } from './paneSlots'
+import { LAYOUT_CHOICES, LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, MAX_SLOTS, type LayoutChoice } from './paneSlots'
 import { planQuad } from './quadLayout'
 import type { Panes } from './usePanes'
 import { LeadSwitch, leadPair } from './LeadSwitch'
-import { PaneChromeContext, PaneMetaContext, type HandoffDraft, type PaneChrome, type SlotSwitcherOption } from './paneMeta'
+import { PaneChromeContext, PaneMetaContext, type HandoffDraft, type PaneChrome } from './paneMeta'
 import { createSlotMetaStore } from './paneMetaStore'
+import type { OpenedSession } from './slotReducer'
 import { paneIdentity } from './paneIdentity'
-import { LayoutGlyph, PaneRoleBadge, PaneSlotControls, SlotUsageMeter } from './PaneChromeBits'
-
-const LAYOUT_CHOICES: readonly LayoutChoice[] = ['2x1', '4x1', '2x2']
+import { buildRepoGroups } from '../shell/sidebarRepoModel'
+import { LayoutGlyph, PaneOverflowMenu, PaneRoleBadge, SlotUsageMeter } from './PaneChromeBits'
 
 /**
  * Test-only mount probe. Lives inside each quad cell, which is keyed by the
@@ -59,7 +58,7 @@ function MountProbe({ slot }: { slot: number }) {
   return null
 }
 
-/** Explicit segmented pill: 2x1 | 4x1 | 2x2, each with its geometric glyph. */
+/** Explicit segmented pill: 1 | 2x1 | 4x1 | 2x2, each with its geometric glyph. */
 function LayoutSwitcher({
   value,
   onChange,
@@ -131,6 +130,12 @@ interface Props {
   registerRefresher?: (fn: () => Promise<void>) => () => void
   /** Offered at ultrawide: open the four-slot layout. */
   onQuadToggle?: () => void
+  /** Open the Cmd+K palette. */
+  onSearch?: () => void
+  /** "Discuss with agy" for a pane's lead: opens the agy discussion for that repo. */
+  onDiscuss?: (targetName: string) => void
+  /** Copy a session id to the clipboard. */
+  onCopyId?: (id: string) => void
 }
 
 // OpenCode switches to its phone layout below 768px; keep the conversation pane above that in Split.
@@ -165,7 +170,9 @@ export function SessionCanvas({
   refreshing = false,
   onRefresh,
   registerRefresher,
-  onQuadToggle,
+  onSearch,
+  onDiscuss,
+  onCopyId,
 }: Props) {
   // Per-slot metadata lives outside SessionCanvas state: token/usage ticks wake only
   // the tiny meter subscribed to their own slot, never the whole four-pane canvas.
@@ -177,6 +184,21 @@ export function SessionCanvas({
   const { paneCount, activePane, maximized } = panes
   const activeIndex = panes.activeSlot
   const maximizedSlot = panes.maximizedSlot
+  // Repo hue is positional (palette by sidebar group order): the panes read it off the same groups.
+  const repoHues = useMemo(() => {
+    const out: Record<string, number> = {}
+    const groups = buildRepoGroups({
+      web: model.web,
+      loneAgy: model.loneAgy,
+      cfHarness: model.cfHarness,
+      remotePoolGroups: model.remotePoolGroups,
+      agyPeer: model.agyPeer,
+      leadRow: model.leadRow,
+      config: model.sidebar,
+    })
+    for (const g of groups) out[g.repo] = g.hue
+    return out
+  }, [model])
 
   useEffect(() => {
     const el = canvasRef.current
@@ -207,7 +229,7 @@ export function SessionCanvas({
   const quadOn = Boolean(quadPlan && !isPhone)
   const quad = quadOn && quadPlan ? quadPlan : null
   const layoutChoice: LayoutChoice =
-    panes.layout.visible !== 4 ? '2x1' : panes.preset === 'grid' ? '2x2' : '4x1'
+    panes.layout.visible === 1 ? '1' : panes.layout.visible === 2 ? '2x1' : panes.preset === 'grid' ? '2x2' : '4x1'
 
   // Which slots are on screen comes from the slots model; the route visibility
   // and phone rules are layered on top here.
@@ -245,6 +267,7 @@ export function SessionCanvas({
       lead: leadRow ? ({ repo: (leadRow as { repo?: string }).repo, role: (leadRow as { role?: string }).role, tone: (leadRow as { tone?: string }).tone } as const) : null,
       url: pane.url,
       tone: vis.tone,
+      repoHues,
     })
     return {
       pane,
@@ -265,46 +288,85 @@ export function SessionCanvas({
     }
   }
 
-  // Stable choices for the compact Slot 2 + 3 watch-pane switcher; derived from the model only.
-  const slotSwitchOptions = useMemo<SlotSwitcherOption[]>(() => {
-    const seen = new Set<string>()
-    const out: SlotSwitcherOption[] = []
-    for (const t of model.all) {
-      const name = t.target_name
-      if (!name || seen.has(name)) continue
-      const url = t.session_url || targetPaneUrl(t)
-      if (!url) continue
-      seen.add(name)
-      out.push({ targetName: name, label: targetLabel(name), url })
+  // Per-slot chrome/callback identities are memoized so sibling panes keep referential
+  // equality and do not re-render when another slot's state or metadata ticks.
+  // More than one peer: a small picker names which one to open (and where).
+  const [peerPicker, setPeerPicker] = useState<{ from: number; slot: number; grow: boolean; sessions: readonly OpenedSession[] } | null>(null)
+
+  // Open peer: the peers of the pane's lead (its agy buddy, or the web side of an agy pane),
+  // planned through the same reducer rules as a click. A peer already on screen is a focus.
+  const openPeer = useCallback((index: number) => {
+    const slot = panes.slots[index]
+    if (!slot?.targetName) return
+    const target = model.byName.get(slot.targetName)
+    if (!target) return
+    const names: string[] = []
+    if (isAgy(target)) {
+      const web = model.webPeer(target.target_name)
+      if (web) names.push(web.target_name)
+      const cf = model.cfHarness.filter((t) => leadBase(t.target_name) === leadBase(target.target_name))
+      names.push(...cf.map((t) => t.target_name))
+    } else {
+      const peer = model.agyPeer(target.target_name)
+      if (peer) names.push(peer.target_name)
+      const cf = model.cfHarness.filter((t) => leadBase(t.target_name) === leadBase(target.target_name))
+      names.push(...cf.map((t) => t.target_name))
     }
-    return out
-  }, [model])
+    const uniq = [...new Set(names.filter((n) => n !== slot.targetName))]
+    const sessions = uniq.map((n) => ({ sessionId: n, url: targetPaneUrl(model.byName.get(n)) }))
+    // One slot on screen: there is no second slot to fill, so the pair becomes a split (2x1) and the
+    // peer takes slot 2. The lead never leaves the slot the user is reading. On the phone the layout
+    // stays one slot, so the peer simply opens there (the phone has only ever shown one pane).
+    const single = panes.layout.visible === 1 && !isPhone
+    const plan = panes.planPeer(index, sessions)
+    if (plan.kind === 'focus') panes.setActiveIndex(plan.slot)
+    else if (plan.kind === 'open') {
+      if (single) {
+        // Grow first, then place: after `2x1` slot 2 exists and is empty, so the peer lands beside the lead.
+        panes.setLayoutChoice('2x1')
+        panes.place(1, plan.session.sessionId, plan.session.url)
+      } else if (isPhone && panes.layout.visible === 1) panes.open(plan.session.sessionId, plan.session.url)
+      else panes.place(plan.slot, plan.session.sessionId, plan.session.url)
+    } else if (plan.kind === 'picker') setPeerPicker({ from: index, slot: single ? 1 : plan.slot, grow: single, sessions: plan.sessions })
+  }, [model, panes, isPhone])
+
+  const slotSelectHandlers = useMemo(
+    () => [0, 1, 2, 3].map((index) => (name: string, url: string | null) => panes.openSlot(index, name, url)),
+    [panes.openSlot],
+  )
 
   // Per-slot chrome/callback identities are memoized so sibling panes keep referential
   // equality and do not re-render when another slot's state or metadata ticks.
   const slotChromes = useMemo<PaneChrome[]>(() => {
     const out: PaneChrome[] = []
-    for (let index = 0; index < 4; index += 1) {
+    for (let index = 0; index < MAX_SLOTS; index += 1) {
       const d = describe(index)
-      const slot = panes.slots[index]
       out.push({
         name: d.name,
         badge: d.identity,
-        showSplitControls: paneCount === 2,
+        showSplitControls: false,
         maximized: maximizedSlot === index,
         onReload: () => panes.reloadSlot(index),
         onToggleMaximize: () => panes.setMaximizedSlot(index),
-        onClose: index === 1 && paneCount === 2 && panes.layout.visible !== 4 ? panes.closeRight : undefined,
+        onClose: index > 0 ? () => panes.closeSlot(index) : undefined,
         onHandoff,
-        slotControls:
-          index >= 2
-            ? {
-                index,
-                currentTarget: slot?.targetName ?? '',
-                options: slotSwitchOptions,
-                onSelect: (name, url) => panes.openSlot(index, name, url),
-              }
-            : undefined,
+        // `menu.onHandoff` is filled in by the pane that owns the transcript (it builds the summary).
+        menu: {
+          slot: index,
+          slotCount: panes.layout.visible,
+          onOpenPeer: () => openPeer(index),
+          onDiscuss: d.target ? () => onDiscuss?.(d.target!.target_name) : undefined,
+          onMoveTo: (to: number) => {
+            const slot = panes.slots[index]
+            if (slot?.targetName && to !== index) panes.place(to, slot.targetName, slot.url, slot.label)
+          },
+          onCopyId: d.target ? () => onCopyId?.(d.target!.session_id || d.target!.target_name) : undefined,
+          onToggleMaximize: () => panes.setMaximizedSlot(index),
+          maximized: maximizedSlot === index,
+          // In the two-pane split the right slot's Close collapses the split (as the old header X did);
+          // in a four-slot layout it only empties that slot.
+          onClose: index === 1 && panes.layout.visible !== 4 ? panes.closeRight : index > 0 ? () => panes.closeSlot(index) : undefined,
+        },
       })
     }
     return out
@@ -312,20 +374,17 @@ export function SessionCanvas({
     model,
     panes.slots,
     panes.layout.visible,
-    paneCount,
     maximizedSlot,
     panes.reloadSlot,
     panes.setMaximizedSlot,
+    panes.closeSlot,
     panes.closeRight,
-    panes.openSlot,
+    panes.place,
+    openPeer,
     onHandoff,
-    slotSwitchOptions,
+    onDiscuss,
+    onCopyId,
   ])
-
-  const slotSelectHandlers = useMemo(
-    () => [0, 1, 2, 3].map((index) => (name: string, url: string | null) => panes.openSlot(index, name, url)),
-    [panes.openSlot],
-  )
 
   const glyph = (d: ReturnType<typeof describe>) =>
     d.cfHarness ? (
@@ -369,40 +428,40 @@ export function SessionCanvas({
         data-acp-merged={mergedAcp || undefined}
         data-harness={d.identity.harness}
         data-tone={d.identity.tone}
+        style={{ '--repo-h': Math.round(d.identity.repoHue) } as CSSProperties}
         data-active={panes.layout.visible > 1 && activeIndex === index}
         data-flash={panes.flashSlot === index || undefined}
         onFocusCapture={() => panes.setActiveIndex(index)}
         onPointerDownCapture={() => panes.setActiveIndex(index)}
       >
         {!mergedAcp && (
-          <div className="am-pane-toolbar am-pane-header flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border px-3 pl-4 max-md:hidden">
-            <div className="flex min-w-0 items-center gap-2">
-              <PaneRoleBadge badge={d.identity} />
-              <span className="truncate text-[11px] font-normal text-muted-foreground" title={d.name}>
+          <div className="am-pane-toolbar am-pane-hd flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border px-2 pl-3 max-md:hidden">
+            <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
+              <PaneRoleBadge badge={d.identity} className="am-pane-hd__badge" />
+              <span className="am-pane-hd__title truncate text-[11px] font-normal text-muted-foreground" title={d.name}>
                 {d.name || 'No session'}
               </span>
               {d.live && d.agy && <Badge variant="secondary">{d.target?.state}</Badge>}
+              {d.acp && <SlotUsageMeter store={metaStore} slot={index} />}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="am-pane-hd__tail flex shrink-0 items-center gap-1">
               {!d.agy && !d.cfHarness && d.needsAttention && (
                 <Badge variant="attn" title={d.attentionSummary || `Waiting on ${d.needsAttention}`}>
                   {d.needsAttention === 'permission' ? 'Needs permission' : 'Needs input'}
                 </Badge>
               )}
               {!d.agy && !d.cfHarness && d.updatedAt && (
-                <Badge variant="outline" className="font-mono text-[10px]" title={formatPTTooltip(d.updatedAt) || undefined}>
+                <Badge variant="outline" className="am-pane-hd__meta font-mono text-[10px]" title={formatPTTooltip(d.updatedAt) || undefined}>
                   Last msg {formatPT(d.updatedAt)}
                 </Badge>
               )}
-              {index >= 2 && <PaneSlotControls controls={chrome.slotControls} />}
-              {d.acp && <SlotUsageMeter store={metaStore} slot={index} />}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="size-6"
+                    className="am-pane-hd__btn size-6"
                     aria-label={`Reload ${d.name}`}
                     onClick={() => panes.reloadSlot(index)}
                   >
@@ -411,42 +470,7 @@ export function SessionCanvas({
                 </TooltipTrigger>
                 <TooltipContent>Reload</TooltipContent>
               </Tooltip>
-              {paneCount === 1 && index < 2 ? null : (
-                <>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        aria-label={maximizedSlot === index ? 'Restore split' : 'Maximize pane'}
-                        onClick={() => panes.setMaximizedSlot(index)}
-                      >
-                        {maximizedSlot === index ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{maximizedSlot === index ? 'Restore (Esc)' : 'Maximize (⌘⇧M)'}</TooltipContent>
-                  </Tooltip>
-                  {index > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-6"
-                          aria-label={index >= 2 ? 'Close slot' : 'Close right pane'}
-                          onClick={index >= 2 ? () => panes.closeSlot(index) : panes.closeRight}
-                        >
-                          <X size={13} />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>{index >= 2 ? 'Close slot' : 'Close (⌘\)'}</TooltipContent>
-                    </Tooltip>
-                  )}
-                </>
-              )}
+              <PaneOverflowMenu menu={chrome.menu} name={d.name} />
             </div>
           </div>
         )}
@@ -502,13 +526,6 @@ export function SessionCanvas({
   const phoneName = pair ? targetLabel(pair.web.target_name) : active.name
   const leftName = pair ? targetLabel(pair.web.target_name) : describe('left').name
   const bead = model.leadRow(pair ? pair.web.target_name : panes.panes.left.targetName)?.current?.id
-  const mismatchedAgy = Boolean(
-    paneCount === 2 &&
-      pair &&
-      panes.panes.right.targetName &&
-      panes.panes.right.targetName !== pair.agy.target_name,
-  )
-
   return (
     <TooltipProvider>
       <section
@@ -522,8 +539,9 @@ export function SessionCanvas({
         aria-label="Sessions"
       >
         <header
-          className="grid h-11 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border bg-card px-4 max-md:hidden"
+          className="am-toolbar grid h-9 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border bg-card px-3 max-md:hidden"
           aria-label="Session"
+          data-testid="session-toolbar"
         >
           <div className="flex min-w-0 items-center gap-2">
             {returnOrigin && onReturnBack && (
@@ -545,10 +563,6 @@ export function SessionCanvas({
                 </span>
               </>
             )}
-            <span className="text-xs text-muted-foreground">Sessions</span>
-            <span className="text-xs text-muted-foreground/50" aria-hidden>
-              /
-            </span>
             {workerOwner ? (
               <>
                 <Button
@@ -570,7 +584,7 @@ export function SessionCanvas({
                 </span>
               </>
             ) : (
-              <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
+              <span className="am-toolbar__lead flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
                 <span className="truncate">{leftName || 'No session'}</span>
                 {bead && (
                   <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
@@ -581,62 +595,26 @@ export function SessionCanvas({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            {quadOn ? (
-              <LayoutSwitcher value={layoutChoice} onChange={panes.setLayoutChoice} />
-            ) : (
-              panes.layout.visible !== 4 &&
-              onQuadToggle && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-7"
-                      data-testid="quad-open"
-                      aria-label="Open four-slot layout"
-                      onClick={onQuadToggle}
-                    >
-                      <Columns2 size={13} />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Four slots</TooltipContent>
-                </Tooltip>
-              )
-            )}
-            {pair ? (
-              <LeadSwitch model={model} panes={panes} allowBoth unreadTargets={unreadTargets} />
-            ) : (
-              panes.panes.left.targetName && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-7"
-                      aria-label="Toggle split"
-                      onClick={panes.toggleSplit}
-                    >
-                      <Columns2 size={13} />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{paneCount === 2 ? 'Close split (⌘\\)' : 'Split (⌘\\)'}</TooltipContent>
-                </Tooltip>
-              )
-            )}
-            {mismatchedAgy && pair && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-6 text-[11px]"
-                title={`Re-link right pane to ${targetLabel(pair.agy.target_name)}`}
-                onClick={() => panes.place(1, pair.agy.target_name)}
-              >
-                Sync {targetLabel(pair.agy.target_name)}
-              </Button>
+          {/* Only the layout switcher and the Cmd+K search live in the middle; everything else moved to pane menus. */}
+          <div className="flex items-center gap-1.5">
+            <LayoutSwitcher value={layoutChoice} onChange={panes.setLayoutChoice} />
+            {onSearch && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-6"
+                    data-testid="toolbar-search"
+                    aria-label="Search (Cmd+K)"
+                    onClick={onSearch}
+                  >
+                    <Search size={13} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Search (⌘K)</TooltipContent>
+              </Tooltip>
             )}
           </div>
 
@@ -658,7 +636,7 @@ export function SessionCanvas({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className={cn('size-7', notificationsEnabled && 'text-[var(--color-accent-ink)]')}
+                      className={cn('size-6', notificationsEnabled && 'text-[var(--color-accent-ink)]')}
                       data-enabled={notificationsEnabled || undefined}
                       aria-label={
                         notificationsEnabled
@@ -679,12 +657,15 @@ export function SessionCanvas({
                 </Tooltip>
               )
             )}
+            {/* Inbox toggle: the Feed / needs-you pill. */}
             {onToggleFeed ? (
               needsCount > 0 ? (
                 <button
                   type="button"
                   className="oc-decisions inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--risk-border)] bg-[var(--risk-bg)] px-2.5 text-[11px] font-medium text-destructive transition-colors hover:bg-[var(--risk-bg)]/80"
                   title="Toggle Feedbar (⌘I)"
+                  aria-label="Inbox"
+                  data-testid="toolbar-inbox"
                   onClick={onToggleFeed}
                 >
                   <span className="sb-dot sb-dot--risk" aria-hidden />
@@ -757,7 +738,7 @@ export function SessionCanvas({
               </span>
               <ChevronDown size={14} className="shrink-0 text-muted-foreground" aria-hidden />
             </button>
-            {pair && <LeadSwitch model={model} panes={panes} allowBoth={false} unreadTargets={unreadTargets} />}
+            {pair && <LeadSwitch model={model} panes={panes} allowBoth unreadTargets={unreadTargets} />}
             {webPush && <PushNotificationBell webPush={webPush} variant="phone" />}
             <RefreshButton
               variant="phone"
@@ -823,7 +804,6 @@ export function SessionCanvas({
               style={{ gridTemplateColumns: quad.columns }}
             >
               {quad.visible.map((i) => (
-                // Source order is slot order; the grid's column count decides row vs 2x2.
                 // Keyed by the session in the slot (never the index): a swap re-parents the
                 // same mounted pane, so its scroll position and drafts survive.
                 <div
@@ -869,6 +849,40 @@ export function SessionCanvas({
           </PanelGroup>
           )}
         </div>
+        {peerPicker && (
+          <div
+            className="fixed inset-0 z-40 flex items-start justify-center bg-background/40 pt-[14vh]"
+            role="dialog"
+            aria-label="Open peer"
+            data-testid="peer-picker"
+            onClick={() => setPeerPicker(null)}
+          >
+            <div
+              className="w-full max-w-xs rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-[var(--shadow-popover)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <p className="px-2 py-1.5 text-[11px] text-muted-foreground">Open peer in slot {peerPicker.slot + 1}</p>
+              {peerPicker.sessions.map((sess) => (
+                <Button
+                  key={sess.sessionId}
+                  type="button"
+                  variant="ghost"
+                  className="w-full justify-start text-xs"
+                  onClick={() => {
+                    if (peerPicker.grow) panes.setLayoutChoice('2x1')
+                    panes.place(peerPicker.slot, sess.sessionId, sess.url)
+                    setPeerPicker(null)
+                  }}
+                >
+                  {targetLabel(sess.sessionId)}
+                </Button>
+              ))}
+              <Button type="button" variant="ghost" className="w-full justify-start text-xs text-muted-foreground" onClick={() => setPeerPicker(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
       </section>
     </TooltipProvider>
   )

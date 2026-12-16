@@ -14,13 +14,10 @@ import {
   ChevronRight,
   Cloud,
   Code2,
-  Maximize2,
-  Minimize2,
   Play,
   RefreshCw,
   ShieldAlert,
   Sparkles,
-  X,
   Zap,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -38,7 +35,7 @@ import {
 } from '../api'
 import type { CfHarnessEvent, CfHarnessMetrics, CfHarnessSnippet, CfHarnessSnapshot } from '../types'
 import { PaneChromeContext } from '../sessions/paneMeta'
-import { PaneRoleBadge, PaneSlotControls } from '../sessions/PaneChromeBits'
+import { PaneOverflowMenu, PaneRoleBadge } from '../sessions/PaneChromeBits'
 import { useTranscriptSize } from '../hooks/transcriptSize'
 import { TranscriptSizeToggle } from './sessionViewPrimitives'
 import { formatPT } from '../utils/time'
@@ -520,16 +517,17 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
         data-conn={conn}
         data-transcript-size={transcriptSize}
       >
-        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <Cloud size={13} className="text-[var(--color-accent-ink)]" aria-hidden />
+        <div className="am-pane-hd am-pane-hd--cf flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3">
+          <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
+            <PaneRoleBadge badge={chrome?.badge} className="am-pane-hd__badge" />
+            <span className="am-pane-hd__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground">
+              <Cloud size={13} className="shrink-0 text-[var(--color-accent-ink)]" aria-hidden />
               <span className="truncate">{displayName}</span>
             </span>
-            <Badge variant="outline" className="hidden sm:inline-flex">
+            <Badge variant="outline" className="am-pane-hd__meta hidden sm:inline-flex">
               Cloudflare Native · Read-Only · 0 Host RAM
             </Badge>
-            <Badge variant={statusVariant} className="gap-1.5" role="status">
+            <Badge variant={statusVariant} className="am-pane-hd__meta gap-1.5" role="status">
               <span
                 className={cn(
                   'size-1.5 rounded-full',
@@ -545,36 +543,38 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
               />
               <span>{statusText}</span>
             </Badge>
-            <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
+            <span className="am-pane-hd__meta inline-flex">
+              <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="am-pane-hd__tail flex items-center gap-1.5">
             <Button
               type="button"
               variant="secondary"
               size="sm"
-              className="h-6 px-2 text-[11px]"
+              className="am-pane-hd__meta h-6 px-2 text-[11px]"
               disabled={conn === 'disabled'}
               aria-expanded={snippetsOpen}
               onClick={() => setSnippetsOpen((v) => !v)}
               title="Re-run promoted deterministic snippets at 0 LLM tokens"
             >
               <Zap size={11} aria-hidden />
-              <span>Saved Snippets (0-token)</span>
+              <span className="am-pane-hd__snippets">Saved Snippets (0-token)</span>
               <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
                 {snippets.length}
               </Badge>
               {snippetsOpen ? <ChevronDown size={11} aria-hidden /> : <ChevronRight size={11} aria-hidden />}
             </Button>
 
-            <div className="flex items-center gap-0.5">
+            <div className="am-pane-hd__tail flex items-center gap-0.5">
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="size-6"
+                    className="am-pane-hd__btn size-6"
                     aria-label={`Reload ${displayName}`}
                     onClick={() => {
                       if (chrome?.onReload) chrome.onReload()
@@ -586,44 +586,7 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
                 </TooltipTrigger>
                 <TooltipContent>Reload snapshot</TooltipContent>
               </Tooltip>
-              {chrome?.badge && <PaneRoleBadge badge={chrome.badge} />}
-            {chrome?.slotControls && <PaneSlotControls controls={chrome.slotControls} />}
-            {chrome?.showSplitControls && (
-                <>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        aria-label={chrome.maximized ? 'Restore split' : 'Maximize pane'}
-                        onClick={chrome.onToggleMaximize}
-                      >
-                        {chrome.maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{chrome.maximized ? 'Restore (Esc)' : 'Maximize (⌘⇧M)'}</TooltipContent>
-                  </Tooltip>
-                  {chrome.onClose && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-6"
-                          aria-label="Close right pane"
-                          onClick={chrome.onClose}
-                        >
-                          <X size={13} />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Close (⌘\)</TooltipContent>
-                    </Tooltip>
-                  )}
-                </>
-              )}
+              <PaneOverflowMenu menu={chrome?.menu} name={displayName} />
             </div>
           </div>
         </div>

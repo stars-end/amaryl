@@ -85,7 +85,7 @@ export type SlotAction =
   | { type: 'back'; slot?: number; now?: number }
   /** Cmd+W: empty a slot (default: the active slot). */
   | { type: 'close'; slot?: number }
-  /** Layout switch: 2x1, 4x1 or 2x2. */
+  /** Layout switch: 1, 2x1, 4x1 or 2x2. */
   | { type: 'layout'; choice: LayoutChoice; fill?: readonly OpenedSession[] }
   /** A pane received focus (pointer or keyboard). */
   | { type: 'focus'; slot: number }
@@ -315,6 +315,65 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
       return state.undo ? { ...state, undo: null } : state
     }
   }
+}
+
+// ---- Open peer ------------------------------------------------------------------
+// "Open peer" from a pane header or the palette: put a peer session of the pane on
+// screen without ever evicting the pane the user is looking at. No placement rule of
+// its own: the decision is a slot index, and the caller dispatches the same
+// `open` / `place` actions every other open goes through.
+
+/** What "Open peer" decided, given the layout and the pane it was invoked from. */
+export type OpenPeerPlan =
+  /** The peer is already on screen: just focus it (`focus`). */
+  | { kind: 'focus'; slot: number; session: OpenedSession }
+  /** Exactly one candidate: open it (`open`, reducer click rules) into a slot that is not `from`. */
+  | { kind: 'open'; slot: number; session: OpenedSession }
+  /** Several candidates: ask the user which one (`place` once chosen, same slot rule as `open`). */
+  | { kind: 'picker'; slot: number; sessions: readonly OpenedSession[] }
+  | { kind: 'none' }
+
+/**
+ * The slot a peer of the pane in `from` should land in: the first empty visible slot
+ * (scanning right from `from`, wrapping), else the slot adjacent to the right of `from`
+ * when that is visible, else the first visible slot that is not `from`. Never `from`,
+ * never a hidden slot. Pure.
+ */
+export function peerSlotFor(state: SlotState, from: number): number {
+  const vis = visibleIndices(state.layout, state.maximized).filter((i) => i !== from)
+  if (vis.length === 0) return from
+  const ordered = [...vis.filter((i) => i > from), ...vis.filter((i) => i < from)]
+  const empty = ordered.find((i) => !state.layout.slots[i]?.targetName)
+  if (empty != null) return empty
+  return ordered.includes(from + 1) ? from + 1 : ordered[0]
+}
+
+/**
+ * Plan "Open peer" for the pane in slot `from` given the candidate peer `sessions`.
+ * A peer already visible is a focus (the user can see it; flashing it is enough).
+ */
+export function planOpenPeer(state: SlotState, from: number, sessions: readonly OpenedSession[]): OpenPeerPlan {
+  if (sessions.length === 0) return { kind: 'none' }
+  const visiblePeer = sessions.find((s) => {
+    const at = slotOfSession(state.layout, s.sessionId)
+    return at >= 0 && isVisible(state, at)
+  })
+  if (visiblePeer) return { kind: 'focus', slot: slotOfSession(state.layout, visiblePeer.sessionId), session: visiblePeer }
+  const slot = peerSlotFor(state, from)
+  if (sessions.length === 1) return { kind: 'open', slot, session: sessions[0] }
+  return { kind: 'picker', slot, sessions }
+}
+
+/** Apply an `OpenPeerPlan`. The picker is the caller's job; the plan only names the slot. */
+export function applyOpenPeer(state: SlotState, plan: OpenPeerPlan, now = 0): SlotState {
+  if (plan.kind === 'focus') return { ...state, active: plan.slot, undo: null, flash: { slot: plan.slot, tick: now } }
+  if (plan.kind === 'open') {
+    // The plan names a visible slot that is not the invoking pane; the replace rule does the rest
+    // (no duplicate anywhere, back-stack entry when it displaced something, the slot becomes active).
+    const cur = state.layout.slots[plan.slot]
+    return replaceInSlot(cur?.targetName ? state : { ...state, undo: null }, plan.slot, plan.session, now)
+  }
+  return state
 }
 
 /** True while the undo toast is still within its 4s window. */

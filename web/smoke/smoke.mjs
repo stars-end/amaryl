@@ -40,6 +40,37 @@ const hash = (h) => async (p) => {
   await p.keyboard.press('Escape')
   await p.evaluate((v) => { window.location.hash = v }, h)
 }
+/**
+ * Both-mode on the new chrome (spec section 3): the OpenCode lead is in slot 1 and its agy buddy joins
+ * through the lead pane's overflow menu ("Open peer"), which lands in the first empty slot (slot 2).
+ * The toolbar lead switch is gone, so this is the one desktop path to the side-by-side pair.
+ */
+async function ensureBoth(page) {
+  const menu = page.locator('[data-pane-slot="0"] [data-testid="pane-menu"]')
+  await menu.waitFor({ state: 'visible', timeout: 8000 })
+  // Already side by side? (a re-click of the same lead leaves the pair untouched)
+  const rightAgy = await page.locator('[data-pane-slot="1"] [data-testid="agy-native-pane"]').count()
+  if (rightAgy > 0 && (await page.locator('.oc-session').getAttribute('data-pane-count')) === '2') return
+  await menu.click()
+  await page.locator('[data-testid="pane-menu-content"]:visible [data-testid="pane-menu-open-peer"]').click()
+  await page
+    .locator('[data-pane-slot="1"] [data-testid="agy-native-pane"], [data-pane-slot="1"] .agy-feed')
+    .first()
+    .waitFor({ state: 'visible', timeout: 8000 })
+    .catch(async (e) => {
+      const slots = await page.evaluate(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').slots?.map((x) => x.targetName))
+      const picker = await page.locator('[data-testid="peer-picker"]').count()
+      throw new Error(`${e.message.split('\n')[0]} (slots=${JSON.stringify(slots)} peer-picker=${picker})`)
+    })
+  await page.waitForTimeout(200)
+}
+
+/** Pane overflow menu: "Maximize pane" (also Cmd+Shift+M) for the pane in slot `slot`. */
+async function paneMenuAction(page, slot, row) {
+  await page.locator(`[data-pane-slot="${slot}"] [data-testid="pane-menu"]`).click()
+  await page.locator('[data-testid="pane-menu-content"]:visible [data-testid="pane-menu-' + row + '"]').click()
+}
+
 const screens = [
   ['home', hash('#/')],
   ['needs', hash('#/needs')],
@@ -241,7 +272,7 @@ async function checkCompactSidebarRail(browser) {
 
   // 2. Configured repos: config order wins, repos.<name>.color overrides the palette hue (fixed palette by order,
   //    never a name hash), and every repo is an ordinary single-agy repo. A sidebar click is one reducer open:
-  //    the lead lands in slot 1 alone; the agy buddy joins via the LeadSwitch ("Both").
+  //    the lead lands in slot 1 alone; the agy buddy joins via the lead pane's "Open peer".
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -321,8 +352,8 @@ async function checkCompactSidebarRail(browser) {
     if (agyBadgeNone !== 0) fail('repo-rail-configured: a single click must not auto-open the agy buddy')
     const cfInCos = await page.locator('[data-repo-group="cos"] .sb-node[data-leaf-kind="cf"]').count()
     if (cfInCos !== 1) fail(`repo-rail-configured: CF companion should sit in the cos group (got ${cfInCos})`)
-    // The agy buddy joins through the LeadSwitch ("Both"), not by a sidebar click.
-    await page.locator('header[aria-label="Session"]').getByRole('radio', { name: 'Both' }).click()
+    // The agy buddy joins through the lead pane's overflow menu ("Open peer"), not by a sidebar click.
+    await ensureBoth(page)
     await page.waitForTimeout(300)
     const paneCount = await page.locator('.oc-session').getAttribute('data-pane-count')
     if (paneCount !== '2') fail(`repo-rail-configured: expected OpenCode + agy split (data-pane-count="2") after Both, got ${paneCount}`)
@@ -330,7 +361,7 @@ async function checkCompactSidebarRail(browser) {
     await agyBadge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: agy leaf should carry a solid slot badge after Both'))
 
     // Hidden slot: maximize one pane so slot 2 is hidden by the layout; the agy leaf badge turns dotted.
-    await page.locator('[aria-label="Maximize pane"]').first().click()
+    await paneMenuAction(page, 0, 'maximize')
     await page.waitForTimeout(400)
     const dotted = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] .sb-slot-badge--dotted')
     if ((await dotted.count()) !== 1) fail('repo-rail-configured: agy leaf in a hidden slot should show a dotted badge')
@@ -535,19 +566,14 @@ async function checkAgyScrollSwitch(browser) {
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
   // Rows are grouped by repo now; address the two agy targets by key rather than by index.
-  // A sidebar click is one open (bd-v8glc.1.6): a lead row + "Both" is the path that puts its agy buddy in
-  // the right pane, so the A -> B -> A switches below go through the lead rows.
+  // Open target A's pair (lead in slot 1, buddy in slot 2); the A -> B -> A switches below replace slot 2
+  // through the agy rows, which is what this check measures.
   const rowA = page.locator('[data-key="session-a:oc"] .am-row__open')
-  const rowBLed = page.locator('[data-key="session-c:oc"] .am-row__open')
   const rowB = page.locator('[data-key="session-c:agy"] .am-row__open')
   await rowB.waitFor({ state: 'visible', timeout: 10000 })
 
   const ensureBothMode = async () => {
-    const bothBtn = page.getByRole('radio', { name: 'Both' })
-    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
-      await bothBtn.click()
-    }
+    await ensureBoth(page)
   }
 
   const activeFeed = () => page.locator('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
@@ -593,11 +619,12 @@ async function checkAgyScrollSwitch(browser) {
     fail('agy-scroll-switch: unexpected ↓ Latest visible on initial target A')
   }
 
-  // 2. Switch target A -> target B -> target A while pinned at bottom. A sidebar click is one open, so the
-  //    lead row (not the agy row) is what brings its buddy along through "Both".
-  await rowBLed.click()
-  await page.waitForTimeout(300)
-  await ensureBothMode()
+  // 2. Switch target A -> target B -> target A while pinned at bottom. The agy rows are the targets this
+  //    check measures (the right-hand agy feed); make slot 2 the active slot first, so each click replaces it.
+  const rowAAgy = page.locator('[data-key="session-a:agy"] .am-row__open')
+  await page.locator('[data-pane-slot="1"] .am-pane-hd').first().click({ position: { x: 24, y: 14 } })
+  await page.waitForTimeout(200)
+  await rowB.click()
   await page.waitForTimeout(500)
   await waitTargetTurns('session-c')
   await page.waitForTimeout(250)
@@ -607,8 +634,7 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: target B not at bottom (dist=${atB.dist})`)
   }
 
-  await rowA.click()
-  await ensureBothMode()
+  await rowAAgy.click()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(350)
 
@@ -639,13 +665,11 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: expected manual scrollTop near 400, got ${scrolledUpA.scrollTop}`)
   }
 
-  await rowBLed.click()
-  await ensureBothMode()
+  await rowB.click()
   await waitTargetTurns('session-c')
   await page.waitForTimeout(250)
 
-  await rowA.click()
-  await ensureBothMode()
+  await rowAAgy.click()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(350)
 
@@ -713,12 +737,11 @@ async function checkAgyLongTranscriptStreamStability(browser) {
 
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
-  const rows = page.locator('[data-session-row]')
-  await rows.first().waitFor({ state: 'visible', timeout: 10000 })
-  await rows.first().click()
-  const bothBtn = page.getByRole('radio', { name: 'Both' })
-  await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-  if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+  // The lead row, then its buddy through the lead pane's "Open peer": the pair this check measures.
+  const row = page.locator('[data-key="session-a:oc"] .am-row__open')
+  await row.waitFor({ state: 'visible', timeout: 10000 })
+  await row.click()
+  await ensureBoth(page)
 
   const feed = page.locator('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
   await feed.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 10000 })
@@ -1400,11 +1423,7 @@ async function checkAgyAccountCarryover(browser) {
     await page.goto(`${coBase}/#/s`)
     await page.waitForLoadState('networkidle')
     await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
-    const bothBtn = page.getByRole('radio', { name: 'Both' })
-    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
-      await bothBtn.click()
-    }
+    await ensureBoth(page)
     const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
     await rightPanel.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 8000 })
 
@@ -1617,11 +1636,7 @@ async function checkTopRightRefreshFlow(browser) {
     await rowC.click()
     await page.waitForTimeout(150)
     await rowA.click()
-    const bothBtn = page.getByRole('radio', { name: 'Both' })
-    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
-      await bothBtn.click()
-    }
+    await ensureBoth(page)
     const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
     const composer = rightPanel.locator('textarea.agy-composer__input')
     await composer.waitFor({ state: 'visible', timeout: 8000 })
@@ -2169,9 +2184,7 @@ async function checkTranscriptReadability(browser) {
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
     await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
-    const bothBtn = page.getByRole('radio', { name: 'Both' })
-    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+    await ensureBoth(page)
 
     const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
     const agyPane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
@@ -2391,9 +2404,7 @@ async function checkUnicodeChallengeAndPinnedErrorBanner(browser) {
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
     await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
-    const bothBtn = page.getByRole('radio', { name: 'Both' })
-    await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+    await ensureBoth(page)
 
     const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
     const agyPane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
@@ -2891,9 +2902,7 @@ async function checkRichChatBlocksFlow(browser) {
     let pane
     if (width >= 1200) {
       await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
-      const bothBtn = page.getByRole('radio', { name: 'Both' })
-      await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-      if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+      await ensureBoth(page)
       pane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
     } else {
       await page.locator('.oc-phone-bar [role="radio"]', { hasText: 'agy' }).click()
@@ -3613,7 +3622,9 @@ async function checkUltrawideQuad(browser) {
       if ((await page.locator(GRID).getAttribute('data-arrangement')) !== 'row') fail(`${tag}: switching back to 4x1 failed`)
       await page.locator('[data-testid="layout-2x1"]').click()
       await page.waitForTimeout(300)
-      if ((await switcher.count()) !== 0) fail(`${tag}: layout switcher still rendered after 2x1`)
+      // The switcher lives in the toolbar for good (spec section 1): 2x1 keeps it, with 2x1 checked.
+      if ((await switcher.count()) !== 1) fail(`${tag}: layout switcher missing after 2x1`)
+      if ((await page.locator('[data-testid="layout-2x1"]').getAttribute('aria-checked')) !== 'true') fail(`${tag}: 2x1 not highlighted after click`)
       if ((await page.locator(GRID).count()) !== 0) fail(`${tag}: quad grid still rendered after close`)
       if ((await shell.getAttribute('data-slots')) !== '2') fail(`${tag}: closing four-slot layout should leave two panes`)
     } else {

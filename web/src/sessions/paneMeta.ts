@@ -41,6 +41,38 @@ export interface PaneChrome {
   onHandoff?: (draft: HandoffDraft) => void
   /** Watch-pane (slots 2+3) compact session switcher + pin control. */
   slotControls?: PaneSlotControls | null
+  /** The overflow ("⋯") menu: every pane action that is not the title lives here. */
+  menu?: PaneMenu | null
+}
+
+/** One row of the pane overflow menu. `disabled` rows stay visible so the menu has a stable shape. */
+export interface PaneMenuItem {
+  id: string
+  label: string
+  /** Hint shown right-aligned (the shortcut, or the destination). */
+  hint?: string
+  disabled?: boolean
+  /** Sub-choices; rendered as a sub-menu. */
+  children?: Array<{ label: string; disabled?: boolean; onSelect: () => void }>
+  onSelect?: () => void
+}
+
+/** What the overflow menu can do. Every entry is optional: a pane without a peer simply omits `onOpenPeer`. */
+export interface PaneMenu {
+  onOpenPeer?: () => void
+  onHandoff?: () => void
+  onDiscuss?: () => void
+  /** Move this pane's session to slot `index` (0-based). Grown slots are listed by the caller. */
+  onMoveTo?: (index: number) => void
+  onCopyId?: () => void
+  /** Toggle maximize / restore for this pane (also Cmd+Shift+M). */
+  onToggleMaximize?: () => void
+  maximized?: boolean
+  onClose?: () => void
+  /** How many slots "Move to slot" offers; defaults to the visible count. */
+  slotCount?: number
+  /** The slot this pane is in, so the menu can mark it. */
+  slot?: number
 }
 
 export interface QueuedAutoSubmit {

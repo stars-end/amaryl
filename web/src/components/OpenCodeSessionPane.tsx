@@ -7,10 +7,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Maximize2,
   MessageSquarePlus,
   MessagesSquare,
-  Minimize2,
   Quote,
   RefreshCw,
   Send,
@@ -37,7 +35,7 @@ import {
 } from '../api'
 import type { OpenCodeMessage } from '../types'
 import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
-import { PaneRoleBadge, PaneSlotControls } from '../sessions/PaneChromeBits'
+import { PaneOverflowMenu, PaneRoleBadge } from '../sessions/PaneChromeBits'
 import { sessionStore } from '../sessions/sessionStore'
 import { useOpenCodeSessionStream } from '../hooks/useOpenCodeSessionStream'
 import { evaluateOpenCodePermission, resolveSteppedPermissionIndex } from '../hooks/permissionGuard'
@@ -824,11 +822,11 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
         data-transcript-size={transcriptSize}
       >
         {/* Pane Toolbar */}
-        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 max-md:px-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <PaneRoleBadge badge={chrome?.badge} />
+        <div className="am-pane-hd am-pane-hd--oc flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3 max-md:px-2">
+          <div className="am-pane-hd__lead flex min-w-0 items-center gap-1.5">
+            <PaneRoleBadge badge={chrome?.badge} className="am-pane-hd__badge" />
             <span
-              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground"
+              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground am-pane-hd__title"
               title={`${displayName} · OpenCode (${server || 'local'})`}
             >
               <span className={cn('sb-dot', isWorking ? 'sb-dot--live' : 'sb-dot--idle')} aria-hidden />
@@ -836,13 +834,13 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             </span>
 
             {serverBadge && (
-              <Badge variant="outline" className="font-mono text-[10px]" title={`Remote pool worker host: ${serverBadge}`}>
+              <Badge variant="outline" className="am-pane-hd__meta font-mono text-[10px]" title={`Remote pool worker host: ${serverBadge}`}>
                 {serverBadge}
               </Badge>
             )}
 
             {snap?.model && (
-              <Badge variant="secondary" className="max-w-44 truncate font-mono text-[10px]" title={`Model: ${snap.model}`}>
+              <Badge variant="secondary" className="am-pane-hd__meta max-w-44 truncate font-mono text-[10px]" title={`Model: ${snap.model}`}>
                 {snap.model}
               </Badge>
             )}
@@ -850,9 +848,9 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             <Select value={noiseMode} onValueChange={(v) => onChangeNoise(v as AgyNoiseMode)}>
               <SelectTrigger
                 aria-label="Activity detail level"
-                className="h-6 w-auto gap-1 rounded-sm px-2 text-[11px]"
+                className="am-pane-hd__meta am-pane-hd__view h-6 w-auto gap-1 rounded-sm px-2 text-[11px]"
               >
-                <span className="text-muted-foreground">View</span>
+                <span className="am-pane-hd__viewlabel text-muted-foreground">View</span>
                 <SelectValue>{AGY_NOISE_LABELS[noiseMode]}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -863,14 +861,16 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
               </SelectContent>
             </Select>
 
-            <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
+            <span className="am-pane-hd__meta inline-flex">
+              <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="am-pane-hd__tail flex items-center gap-1.5">
             {(tokenText || costText) && (
               <Badge
                 variant="outline"
-                className="gap-1.5 font-mono text-[10px]"
+                className="am-pane-hd__meta gap-1.5 font-mono text-[10px]"
                 title="Context window used and session cost"
               >
                 {tokenText && (
@@ -887,15 +887,14 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
               </Badge>
             )}
             {chrome && (
-              <span className="flex items-center gap-0.5 max-md:hidden">
-                {chrome.slotControls && <PaneSlotControls controls={chrome.slotControls} />}
+              <span className="am-pane-hd__tail flex items-center gap-0.5 max-md:hidden">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="size-6"
+                      className="am-pane-hd__btn size-6"
                       aria-label={`Reload ${displayName}`}
                       onClick={chrome.onReload}
                     >
@@ -904,40 +903,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
                   </TooltipTrigger>
                   <TooltipContent>Reload</TooltipContent>
                 </Tooltip>
-                {chrome.showSplitControls && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        aria-label={chrome.maximized ? 'Restore split' : 'Maximize pane'}
-                        onClick={chrome.onToggleMaximize}
-                      >
-                        {chrome.maximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{chrome.maximized ? 'Restore (Esc)' : 'Maximize (⌘⇧M)'}</TooltipContent>
-                  </Tooltip>
-                )}
-                {chrome.onClose && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        aria-label="Close right pane"
-                        onClick={chrome.onClose}
-                      >
-                        <X size={12} />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Close (⌘\)</TooltipContent>
-                  </Tooltip>
-                )}
+                <PaneOverflowMenu menu={chrome.menu} name={displayName} />
               </span>
             )}
           </div>

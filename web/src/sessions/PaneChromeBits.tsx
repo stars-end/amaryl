@@ -1,6 +1,10 @@
+import { MoreHorizontal } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Progress } from '@/components/ui/progress'
 import { cn } from '@/lib/utils'
-import { useSlotPaneMeta, type PaneSlotControls } from './paneMeta'
+import { useSlotPaneMeta, type PaneMenu } from './paneMeta'
+import { paneMenuItems } from './paneMenu'
 import type { SlotMetaStore } from './paneMetaStore'
 import type { PaneIdentity } from './paneIdentity'
 
@@ -18,44 +22,56 @@ export function PaneRoleBadge({ badge, className }: { badge?: PaneIdentity; clas
       title={badge.role ? `${badge.label} · ${badge.role}` : badge.label}
     >
       <span className="am-role-badge__dot size-1.5 shrink-0 rounded-full" aria-hidden />
-      <span className="truncate">{badge.label}</span>
+      <span className="am-role-badge__label truncate">{badge.label}</span>
     </span>
   )
 }
 
-/** Compact watch-pane session switcher. */
-export function PaneSlotControls({ controls }: { controls?: PaneSlotControls | null }) {
-  if (!controls) return null
-  const { index, options, currentTarget, onSelect } = controls
-  const shown = options.some((o) => o.targetName === currentTarget)
-    ? options
-    : currentTarget
-      ? [{ targetName: currentTarget, label: currentTarget, url: null }, ...options]
-      : options
+/**
+ * Pane actions live in one overflow menu; the header itself keeps only the badge and the
+ * title. The 28px header is a size container, so the trigger hides its label below 280px.
+ */
+export function PaneOverflowMenu({ menu, name }: { menu?: PaneMenu | null; name: string }) {
+  const items = paneMenuItems(menu)
+  if (items.length === 0) return null
   return (
-    <span
-      className="inline-flex min-w-0 shrink-0 items-center gap-0.5"
-      data-slot-controls={index}
-      data-testid={`slot-controls-${index}`}
-    >
-      <select
-        aria-label={`Switch session in slot ${index + 1}`}
-        data-testid={`slot-switcher-${index}`}
-        className="h-6 max-w-32 min-w-0 cursor-pointer rounded-sm border border-border bg-muted px-1.5 font-mono text-[10px] text-foreground outline-none hover:bg-accent focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--color-accent-border)]"
-        value={currentTarget}
-        onChange={(event) => {
-          const next = shown.find((o) => o.targetName === event.target.value)
-          if (next) onSelect(next.targetName, next.url)
-        }}
-      >
-        {!currentTarget && <option value="">Empty slot</option>}
-        {shown.map((o) => (
-          <option key={o.targetName} value={o.targetName}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </span>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-6 am-pane-hd__more"
+          aria-label={`Pane actions for ${name || 'session'}`}
+          data-testid="pane-menu"
+        >
+          <MoreHorizontal size={14} />
+        </Button>
+      </DropdownMenuTrigger>
+      {/* Radix returns focus to the trigger on close, and the pane frame's focus capture would make the
+          invoking pane active again, undoing "the opened slot becomes active". Keep focus where the action put it. */}
+      <DropdownMenuContent align="end" data-testid="pane-menu-content" className="min-w-48" onCloseAutoFocus={(e) => e.preventDefault()}>
+        {items.map((item) =>
+          item.children ? (
+            <DropdownMenuSub key={item.id}>
+              <DropdownMenuSubTrigger className="text-xs">{item.label}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                {item.children.map((c) => (
+                  <DropdownMenuItem key={c.label} disabled={c.disabled} className="text-xs" onSelect={c.onSelect}>
+                    {c.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <DropdownMenuItem key={item.id} disabled={item.disabled} className="text-xs" onSelect={item.onSelect} data-testid={`pane-menu-${item.id}`}>
+              {item.label}
+              {item.hint && <span className="ml-auto pl-4 font-mono text-[10px] text-muted-foreground">{item.hint}</span>}
+            </DropdownMenuItem>
+          ),
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -78,12 +94,14 @@ export function SlotUsageMeter({ store, slot }: { store: SlotMetaStore; slot: nu
   )
 }
 
-type LayoutChoice = '2x1' | '4x1' | '2x2'
+type LayoutChoice = '1' | '2x1' | '4x1' | '2x2'
 
-/** Clear geometric glyph matching the 2x1 | 4x1 | 2x2 segmented control. */
+/** Clear geometric glyph matching the 1 | 2x1 | 4x1 | 2x2 segmented control. */
 export function LayoutGlyph({ choice }: { choice: LayoutChoice }) {
   const rects =
-    choice === '2x1'
+    choice === '1'
+      ? [{ x: 1, y: 2, w: 12, h: 10 }]
+      : choice === '2x1'
       ? [
           { x: 1, y: 2, w: 5, h: 10 },
           { x: 8, y: 2, w: 5, h: 10 },

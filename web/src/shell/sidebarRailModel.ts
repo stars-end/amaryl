@@ -63,10 +63,7 @@ export interface SidebarLeadChair {
   label: string
   web?: ReviewTarget
   agy?: ReviewTarget
-  /** Explicitly configured in agy_only_leads. */
-  configuredAgyOnly: boolean
-  /** True when lead defaults to opening single-pane agy (explicit config or agy-only lead without web). */
-  agyOnly: boolean
+  /** The target a sidebar click opens: the lead itself, or its agy when the lead has no web surface. */
   defaultOpenTarget: string
   isWorking: boolean
   needsAttention: boolean
@@ -84,8 +81,6 @@ export interface SidebarRailModel {
   config: SidebarConfig
   primaryLeads: SidebarLeadChair[]
   secondaryLeads: SidebarLeadChair[]
-  /** OpenCode sessions for agy-only primary leads, accessible inside More. */
-  agyOnlyOpenCodeFallbacks: ReviewTarget[]
   primaryRemoteGroups: ReviewTarget[]
   secondaryRemoteGroups: ReviewTarget[]
   /** Active/selected/unread ad-hoc agy sessions kept visible above More. */
@@ -158,16 +153,6 @@ export function matchConfiguredLeadIndex(keys: Set<string>, configuredList: stri
   return -1
 }
 
-export function isConfiguredAgyOnlyLead(
-  target: ReviewTarget,
-  agyOnlyLeads: string[],
-  leadRow?: LeadRow,
-  agyPeer?: ReviewTarget,
-): boolean {
-  if (agyOnlyLeads.length === 0) return false
-  return matchConfiguredLeadIndex(collectLeadMatchKeys(target, leadRow, agyPeer), agyOnlyLeads) >= 0
-}
-
 export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRailModel {
   const config = normalizeSidebarConfig(input.config)
   const unreadAgy = input.unreadAgy ?? new Set<string>()
@@ -181,11 +166,6 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
   const buildChair = (web: ReviewTarget | undefined, agy: ReviewTarget | undefined): SidebarLeadChair => {
     const primary = web || agy!
     const key = primary.target_name
-    const row = input.leadRow(key) || (agy ? input.leadRow(agy.target_name) : undefined)
-    const keys = collectLeadMatchKeys(primary, row, agy)
-    const configuredAgyOnly =
-      config.agy_only_leads.length > 0 && matchConfiguredLeadIndex(keys, config.agy_only_leads) >= 0
-    const agyOnly = configuredAgyOnly || (!web && Boolean(agy))
     const workers = web ? visibleWorkers(web) : []
     const attentionWorkers = workers.filter(workerNeedsSurface)
     const activeWorkers = workers.filter((w) => Boolean(w.active) || workerNeedsSurface(w))
@@ -201,14 +181,14 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
         (agy && isLive(agy.state)) ||
         activeWorkers.some((w) => Boolean(w.active)),
     )
-    const defaultOpenTarget = agyOnly && agy ? agy.target_name : key
+    // The legacy agy-only config key is parsed for compatibility and ignored: a lead with no web
+    // surface still opens its agy, but that is a property of the lead, not of the config.
+    const defaultOpenTarget = !web && agy ? agy.target_name : key
     return {
       key,
       label: leadBase(key),
       web,
       agy,
-      configuredAgyOnly,
-      agyOnly,
       defaultOpenTarget,
       isWorking,
       needsAttention,
@@ -254,13 +234,6 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
     primaryLeads = matched.map((m) => m.chair)
   }
 
-  const agyOnlyOpenCodeFallbacks: ReviewTarget[] = []
-  for (const chair of primaryLeads) {
-    if (chair.configuredAgyOnly && chair.web?.session_url) {
-      agyOnlyOpenCodeFallbacks.push(chair.web)
-    }
-  }
-
   const remainingLoneAgy = input.loneAgy.filter((t) => !promotedLoneAgy.has(t.target_name))
   const primaryRemoteGroups = config.primary_leads.length === 0 ? input.remotePoolGroups : []
   const secondaryRemoteGroups = config.primary_leads.length === 0 ? [] : input.remotePoolGroups
@@ -293,21 +266,18 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
 
   const moreCount =
     secondaryLeads.length +
-    agyOnlyOpenCodeFallbacks.length +
     secondaryRemoteGroups.length +
     secondaryCfHarness.length +
     secondaryAgy.length
 
   const moreHasWorking =
     secondaryLeads.some((c) => c.isWorking) ||
-    agyOnlyOpenCodeFallbacks.some((t) => isLive(t.state)) ||
     secondaryRemoteGroups.some((g) => visibleWorkers(g).some((w) => Boolean(w.active))) ||
     secondaryCfHarness.some((t) => isLive(t.state)) ||
     secondaryAgy.some((t) => isLive(t.state))
 
   const moreHasUnread =
     secondaryLeads.some((c) => c.agyUnread || c.webUnread || c.hasUnreadWorker || c.needsAttention) ||
-    agyOnlyOpenCodeFallbacks.some((t) => unreadTargets.has(t.target_name)) ||
     secondaryRemoteGroups.some((g) => visibleWorkers(g).some((w) => unreadTargets.has(`worker:${w.session_id}`))) ||
     secondaryAgy.some(
       (t) =>
@@ -321,7 +291,6 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
     config,
     primaryLeads,
     secondaryLeads,
-    agyOnlyOpenCodeFallbacks,
     primaryRemoteGroups,
     secondaryRemoteGroups,
     visibleAdhocAgy,

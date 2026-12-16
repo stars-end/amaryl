@@ -1,6 +1,7 @@
 /**
  * `npm run e2e`: start the synthetic fixture backend, run the Sessions
- * behavioural gate against the built `amaryl/web_dist`, stop the backend.
+ * behavioural gates (wave S stability, then pane chrome / toolbar) against the
+ * built `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
  */
@@ -35,11 +36,15 @@ if (!healthy) {
   process.exit(2)
 }
 
-const run = spawn(process.execPath, [path.join(HERE, 'sessions.e2e.mjs')], {
-  env: { ...process.env, FIXTURE_URL: BASE, ...(SHOTS ? { SHOTS_DIR: SHOTS } : {}) },
-  stdio: 'inherit',
-})
-
-const code = await new Promise((resolve) => run.on('exit', (c) => resolve(c ?? 1)))
+let code = 0
+for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs']) {
+  console.log(`\n== ${spec} ==`)
+  const run = spawn(process.execPath, [path.join(HERE, spec)], {
+    env: { ...process.env, FIXTURE_URL: BASE, ...(SHOTS ? { SHOTS_DIR: SHOTS } : {}) },
+    stdio: 'inherit',
+  })
+  const c = await new Promise((resolve) => run.on('exit', (r) => resolve(r ?? 1)))
+  if (c !== 0) code = c
+}
 server.kill()
 process.exit(code)

@@ -11,6 +11,7 @@
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
  *   POST /__fixture/reset                          clear streamed state
+ *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  */
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -27,6 +28,9 @@ export const REPOS = ['lumen-park', 'quill-ferry', 'orchid-bay', 'sable-ridge']
 
 const now = () => new Date().toISOString()
 
+/** Targets marked needs-you through the control endpoint (cleared by /__fixture/needs-you with no target). */
+const needsYou = new Set()
+
 function targets() {
   const out = []
   for (const repo of REPOS) {
@@ -41,6 +45,7 @@ function targets() {
       session_url: `/session/ses_${repo.replace(/-/g, '_')}`,
       directory: `/fixtures/${repo}`,
       session_title: `${repo} lead`,
+      ...(needsYou.has(`${repo}:oc`) ? { needs_attention: true } : {}),
       updated_at: now(),
     })
     out.push({
@@ -290,6 +295,12 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/state') {
       return json(res, Object.fromEntries([...streams].map(([k, v]) => [k, { chunks: v.chunks, clients: v.clients.size, messages: v.messages.length }])))
+    }
+    if (p === '/__fixture/needs-you') {
+      const target = url.searchParams.get('target') || ''
+      if (target) needsYou.add(decodeURIComponent(target))
+      else needsYou.clear()
+      return json(res, { ok: true, needs_you: [...needsYou] })
     }
     if (p === '/__fixture/reset') {
       for (const s of streams.values()) for (const c of s.clients) c.end()

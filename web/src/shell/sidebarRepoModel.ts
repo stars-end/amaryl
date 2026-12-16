@@ -239,7 +239,7 @@ export interface RepoGroupsInput {
  * last path segment of `directory`, else the lead base name. Never a lookup
  * table of known repos.
  */
-export function repoOfTarget(t: ReviewTarget | undefined, row?: LeadRow, fallback = ''): string {
+export function repoOfTarget(t: ReviewTarget | undefined, row?: { repo?: string | null } | null, fallback = ''): string {
   const fromRow = String(row?.repo || '').trim()
   if (fromRow) return fromRow
   const dir = String(t?.directory || '').trim()
@@ -349,4 +349,56 @@ export function buildRepoGroups(input: RepoGroupsInput): RepoGroup[] {
 /** Inbox rollup: how many needs-you leaves across groups (one per leaf, not per repo). */
 export function rollupNeedsYou(groups: RepoGroup[]): number {
   return groups.reduce((n, g) => n + g.needsYou, 0)
+}
+
+// ---- Cmd+J: next attention ---------------------------------------------------
+
+/** One session Cmd+J can jump to, in the order the sidebar shows it. */
+export interface AttentionStop {
+  /** The session to open (target name). */
+  targetName: string
+  attention: Attention
+  /** `worker:<id>` rows open by worker key; everything else is a lead/agy target. */
+  worker?: boolean
+}
+
+/**
+ * Every session the sidebar lists that wants attention (unread or needs-you), as an
+ * ordered list: sidebar order within each tier, needs-you first. Idle and working rows
+ * are skipped: Cmd+J is for things waiting on the user, not for browsing.
+ */
+export function attentionStops(groups: readonly RepoGroup[]): AttentionStop[] {
+  const needsYou: AttentionStop[] = []
+  const unread: AttentionStop[] = []
+  for (const g of groups) {
+    for (const leaf of g.leaves) {
+      if (leaf.kind === 'agy' || leaf.kind === 'opencode' || leaf.kind === 'cf') {
+        if (leaf.attention === 'needs-you') needsYou.push({ targetName: leaf.target.target_name, attention: leaf.attention })
+        else if (leaf.attention === 'unread') unread.push({ targetName: leaf.target.target_name, attention: leaf.attention })
+      } else if (leaf.kind === 'workers') {
+        for (const w of leaf.workers) {
+          if (w.attention === 'needs-you') needsYou.push({ targetName: workerKey(w.worker), attention: w.attention, worker: true })
+          else if (w.attention === 'unread') unread.push({ targetName: workerKey(w.worker), attention: w.attention, worker: true })
+        }
+      }
+    }
+  }
+  return [...needsYou, ...unread]
+}
+
+/**
+ * The stop after `current` (wrapping to the first). `current` is the session on screen
+ * now; when it is not itself a stop the first needs-you stop is next. Null when nothing
+ * wants attention.
+ */
+export function nextAttentionStop(groups: readonly RepoGroup[], current: string | null | undefined): AttentionStop | null {
+  const stops = attentionStops(groups)
+  if (stops.length === 0) return null
+  if (!current) return stops[0]
+  const idx = stops.findIndex((s) => s.targetName === current)
+  if (idx < 0) {
+    // Not on a stop: the first stop after the current session's sidebar position, else the first.
+    return stops[0]
+  }
+  return stops[(idx + 1) % stops.length]
 }

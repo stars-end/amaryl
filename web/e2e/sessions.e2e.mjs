@@ -10,7 +10,8 @@
  *   1. every repo swatch on screen has a distinct computed colour;
  *   2. with slot 3 active, streaming + auto-scroll in slot 1 leaves slot 3
  *      active and slots 3-4 mounted exactly once;
- *   3. swapping agy <-> OpenCode moves every column width by < 2px;
+ *   3. swapping agy <-> OpenCode through the pane overflow menu keeps every column
+ *      width within 2px;
  *   4. clicking an already-open sidebar row changes no slot.
  *
  * Also writes PNGs (3440x1440 4x1, 1440x900 2x1, 390x844 phone) to SHOTS_DIR
@@ -138,35 +139,48 @@ const slotState = (page) =>
   await ctx.close()
 }
 
+/** Pane overflow menu: "Move to slot N" for the pane in slot `from` (both 0-based). */
+async function moveToSlot(page, from, to) {
+  await page.locator(`[data-pane-slot="${from}"] [data-testid="pane-menu"]`).click()
+  const content = page.locator('[data-testid="pane-menu-content"]:visible').last()
+  await content.waitFor({ timeout: 5000 })
+  await content.getByRole('menuitem', { name: 'Move to slot' }).hover()
+  await page.getByRole('menuitem', { name: `Slot ${to + 1}`, exact: true }).click()
+}
+
 // ---- 3. agy <-> OpenCode swap keeps every column width within 2px --------------
+// The toolbar lead switch is gone (spec section 3): the user swaps through the pane overflow menu.
+// The agy buddy (slot 2) parks in slot 4, the OpenCode lead (slot 1) moves to slot 2, the buddy
+// takes slot 1. Every step is one reducer `place`; nothing else may move.
 {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
   await openQuad(page)
-  // Slot 1 holds the agy buddy, so the header offers the LeadSwitch with agy checked; "Both" exchanges
-  // slot 1 -> OpenCode and slot 2 -> agy (two reducer `place`s). That is the agy <-> OpenCode swap.
   const before = await slotState(page)
   if (before.widths.length !== 4 || before.widths.some((w) => !(w > 0))) fail(`swap: quad columns not measured (${before.widths.join('/')})`)
   if (before.slots[0] !== 'lumen-park:agy' || before.slots[1] !== 'lumen-park:oc') fail(`swap: unexpected starting pair (${before.slots[0]} / ${before.slots[1]})`)
-  const both = page.locator('header[aria-label="Session"]').getByRole('radio', { name: 'Both' })
-  if (!(await both.count())) fail('swap: LeadSwitch "Both" is not offered')
-  else {
-    await both.click()
-    await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[0].targetName === 'lumen-park:oc', null, { timeout: 5000 })
-    await page.waitForTimeout(600)
-    const after = await slotState(page)
-    const t0 = after.slots[0]
-    const t1 = after.slots[1]
-    if (t0 !== 'lumen-park:oc' || t1 !== 'lumen-park:agy') fail(`swap: slots 1/2 did not exchange (${t0} / ${t1})`)
-    else log(`slots 1/2 exchanged agy <-> OpenCode (${t0} / ${t1})`)
-    if (after.visible !== 4) fail(`swap: layout left the four-slot preset (visible=${after.visible})`)
-    if (after.visible === 4 && after.widths.length === 4) {
-      let worst = 0
-      for (let i = 0; i < 4; i += 1) worst = Math.max(worst, Math.abs(after.widths[i] - before.widths[i]))
-      if (worst >= 2) fail(`swap: a column moved ${worst.toFixed(2)}px (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
-      else log(`every column width held within 2px across the swap (worst ${worst.toFixed(2)}px; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
-    }
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'sessions-4x1-3440x1440.png') })
+  if ((await page.locator('header[aria-label="Session"] [aria-label="Show"]').count()) > 0) fail('swap: a lead switch is still in the toolbar')
+  const expect = (slot, name) => page.waitForFunction(([k, v]) => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[k]?.targetName === v, [slot, name], { timeout: 5000 })
+  await moveToSlot(page, 1, 3)
+  await expect(3, 'lumen-park:oc')
+  await moveToSlot(page, 0, 1)
+  await expect(1, 'lumen-park:agy')
+  await moveToSlot(page, 3, 0)
+  await expect(0, 'lumen-park:oc')
+  await page.waitForTimeout(600)
+  const after = await slotState(page)
+  const t0 = after.slots[0]
+  const t1 = after.slots[1]
+  if (t0 !== 'lumen-park:oc' || t1 !== 'lumen-park:agy') fail(`swap: slots 1/2 did not exchange (${t0} / ${t1})`)
+  else log(`slots 1/2 exchanged agy <-> OpenCode (${t0} / ${t1})`)
+  if (after.slots[2] !== before.slots[2] || after.slots[3] !== '') fail(`swap: slots 3/4 changed (${after.slots.join(',')})`)
+  if (after.visible !== 4) fail(`swap: layout left the four-slot preset (visible=${after.visible})`)
+  if (after.visible === 4 && after.widths.length === 4) {
+    let worst = 0
+    for (let i = 0; i < 4; i += 1) worst = Math.max(worst, Math.abs(after.widths[i] - before.widths[i]))
+    if (worst >= 2) fail(`swap: a column moved ${worst.toFixed(2)}px (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
+    else log(`every column width held within 2px across the swap (worst ${worst.toFixed(2)}px; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
   }
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'sessions-4x1-3440x1440.png') })
   await ctx.close()
 }
 
@@ -195,8 +209,10 @@ if (SHOTS) {
     await page.goto(`${BASE}/#/s`)
     await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 })
     await page.locator('[data-key="lumen-park:oc"]').click()
-    await page.locator('[role="radio"][aria-checked="true"]:near(:text("OpenCode"))').first().waitFor({ timeout: 15000 })
-    await page.locator('header[aria-label="Session"]').getByRole('radio', { name: 'Both' }).click()
+    await page.locator('[data-pane-slot="0"] .am-pane-hd').first().waitFor({ timeout: 15000 })
+    // The buddy joins through the pane's overflow menu ("Open peer"), into the first empty slot.
+    await page.locator('[data-pane-slot="0"] [data-testid="pane-menu"]').click()
+    await page.locator('[data-testid="pane-menu-content"]:visible [data-testid="pane-menu-open-peer"]').click()
     await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[1]?.targetName === 'lumen-park:agy', null, { timeout: 15000 })
     await page.waitForTimeout(800)
     await page.screenshot({ path: path.join(SHOTS, 'sessions-2x1-1440x900.png') })

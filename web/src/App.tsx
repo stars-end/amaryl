@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Home, Inbox, Layers, MessagesSquare, Plus, RefreshCw, RotateCcw, Sparkles, SquarePen, Terminal, Users } from 'lucide-react'
+import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useUiTelemetry } from './hooks/useUiTelemetry'
@@ -21,7 +21,7 @@ import {
   ReviewDialog,
   type ReviewTargetRef,
 } from './dialogs/ActionDialogs'
-import { isAgy, isLive, targetLabel, useSessionModel, visibleWorkers, workerKey, type PaneSide } from './sessions/model'
+import { isAgy, isLive, targetLabel, useSessionModel, visibleWorkers, workerKey, targetPaneUrl, type PaneSide } from './sessions/model'
 import { ComposerContext, type ComposerContextBridge, type HandoffDraft, type QueuedAutoSubmit, type QueuedDraft } from './sessions/paneMeta'
 import { SessionCanvas } from './sessions/SessionCanvas'
 import { leadPair } from './sessions/LeadSwitch'
@@ -35,6 +35,7 @@ import { RefreshButton } from './shell/RefreshButton'
 import { buildSignalFeed } from './shell/feedModel'
 import { Sidebar } from './shell/Sidebar'
 import { buildSidebarRailModel, normalizeSidebarConfig } from './shell/sidebarRailModel'
+import { nextAttentionStop, buildRepoGroups } from './shell/sidebarRepoModel'
 import { TabBar } from './shell/TabBar'
 import './shell/shell.css'
 import { FleetView } from './views/FleetView'
@@ -1299,6 +1300,35 @@ export function App() {
     ],
   )
 
+  // Cmd+J: the same repo groups the sidebar draws, read as an attention order (needs-you before unread).
+  const repoGroups = useMemo(
+    () =>
+      buildRepoGroups({
+        web: model.web,
+        loneAgy: model.loneAgy,
+        cfHarness: model.cfHarness,
+        remotePoolGroups: model.remotePoolGroups,
+        agyPeer: model.agyPeer,
+        leadRow: model.leadRow,
+        config: model.sidebar,
+        unreadAgy: notifications.unreadAgy,
+        unreadTargets: notifications.unreadTargets,
+      }),
+    [model, notifications.unreadAgy, notifications.unreadTargets],
+  )
+  const jumpNextAttention = useCallback(() => {
+    const current = panes.slots[panes.activeSlot]?.targetName || null
+    const stop = nextAttentionStop(repoGroups, current)
+    if (!stop) {
+      showToast('Nothing needs you')
+      return
+    }
+    if (stop.worker) {
+      const found = model.findWorker(stop.targetName)
+      openSession(stop.targetName, 'left', found ? model.workerLabel(found.worker) : undefined, found?.worker.session_url)
+    } else openSession(stop.targetName, 'left')
+  }, [repoGroups, panes.slots, panes.activeSlot, model, openSession, showToast])
+
   const totalAttentionCount = needs.length + notifications.unacknowledgedCount
   const hasUnreadFeed = notifications.unreadUnmutedAgy.size > 0 || notifications.unacknowledgedCount > 0
 
@@ -1857,6 +1887,12 @@ export function App() {
         toggleAgy()
         return
       }
+      if (mod && !e.shiftKey && key === 'j') {
+        // Cmd+J: next session that needs you or has unread, wrapping. Checked before the bare `j` list key.
+        e.preventDefault()
+        jumpNextAttention()
+        return
+      }
       // Slot model shortcuts: everything below is a reducer action.
       if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session') {
         // Cmd+1..4: focus slot N. Browser tab switching only applies without a canvas.
@@ -1995,7 +2031,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast])
+  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention])
 
   // ---- palette ----
   const paletteItems = useMemo<PaletteItem[]>(() => {
@@ -2106,8 +2142,72 @@ export function App() {
     )
     if (restartable)
       items.push({ id: 'act:restart-opencode', group: 'Actions', label: 'Restart OpenCode', sub: opencodeDown ? 'Not answering' : 'Stops running turns', keywords: 'reboot server', icon: <RotateCcw size={14} />, run: () => setRestartOpen(true) })
+
+    // Pane actions for the active slot: the same rows the header overflow menu shows.
+    const activeSlot = panes.slots[panes.activeSlot]
+    if (activeSlot?.targetName) {
+      const name = activeSlot.label || targetLabel(activeSlot.targetName)
+      const target = model.byName.get(activeSlot.targetName)
+      const peerName = target ? (isAgy(target) ? model.webPeer(target.target_name)?.target_name : model.agyPeer(target.target_name)?.target_name) : undefined
+      const peers = peerName && peerName !== activeSlot.targetName ? [peerName] : []
+      const sessionId = target?.session_id || activeSlot.targetName
+      const pane: PaletteItem[] = []
+      if (peers.length > 0) {
+        pane.push({
+          id: 'pane:open-peer',
+          group: 'Actions',
+          label: 'Open peer',
+          sub: targetLabel(peers[0]),
+          keywords: `pane ${name} split buddy`,
+          icon: <Columns2 size={14} />,
+          run: () => {
+            const plan = panes.planPeer(panes.activeSlot, peers.map((n) => ({ sessionId: n, url: targetPaneUrl(model.byName.get(n)) })))
+            if (plan.kind === 'focus') panes.setActiveIndex(plan.slot)
+            else if (plan.kind === 'open') panes.place(plan.slot, plan.session.sessionId, plan.session.url)
+          },
+        })
+      }
+      if (isAgy(target)) {
+        pane.push({
+          id: 'pane:handoff',
+          group: 'Actions',
+          label: 'Handoff',
+          sub: name,
+          keywords: `pane ${name} neon summary`,
+          icon: <Share2 size={14} />,
+          run: () => setAgyTaskOpen(true),
+        })
+      }
+      pane.push({
+        id: 'pane:discuss',
+        group: 'Actions',
+        label: 'Discuss with agy',
+        sub: name,
+        keywords: `pane ${name} agy repo`,
+        icon: <Sparkles size={14} />,
+        run: () => {
+          const repo = resolveRepoShortNameForItem({ repo: '', lead: activeSlot.targetName, products: scopes?.products, leads: board?.leads })
+          openDiscussion({ role: 'agy', repo, leadName: activeSlot.targetName, chips: [] })
+        },
+      })
+      pane.push({
+        id: 'pane:move',
+        group: 'Actions',
+        label: 'Move to slot',
+        sub: 'Next slot',
+        keywords: `pane ${name} place`,
+        icon: <LayoutGrid size={14} />,
+        run: () => {
+          const to = (panes.activeSlot + 1) % Math.max(2, panes.layout.visible)
+          if (to !== panes.activeSlot) panes.place(to, activeSlot.targetName, activeSlot.url, activeSlot.label)
+        },
+      })
+      pane.push({ id: 'pane:copy-id', group: 'Actions', label: 'Copy session ID', sub: sessionId, keywords: `pane ${name} clipboard`, icon: <Copy size={14} />, run: () => copyId(sessionId) })
+      pane.push({ id: 'pane:close', group: 'Actions', label: 'Close', sub: name, keywords: `pane ${name} close slot`, icon: <X size={14} />, run: () => panes.close() })
+      items.push(...pane)
+    }
     return items
-  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown])
+  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads])
 
   // ---- render ----
   const loading = !board && !loadError
@@ -2540,7 +2640,12 @@ export function App() {
               refreshing={globalRefreshing}
               onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
               registerRefresher={registerPaneRefresher}
-              onQuadToggle={isUltra && !isPhone ? panes.toggleQuad : undefined}
+              onSearch={openSearch}
+              onDiscuss={(targetName) => {
+                const repo = resolveRepoShortNameForItem({ repo: '', lead: targetName, products: scopes?.products, leads: board?.leads })
+                openDiscussion({ role: 'agy', repo, leadName: targetName, chips: [] })
+              }}
+              onCopyId={copyId}
               onHandoff={(draft) => {
                 setHandoffDraft(draft)
                 setAgyTaskOpen(true)

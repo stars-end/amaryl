@@ -95,37 +95,88 @@
 .oc-glyph[data-tone='emerald'] { color: var(--color-live); }
 .oc-glyph[data-tone='amber'] { color: var(--color-attn); }
 
-/* Role/product pane header (4-column ultrawide): bold data-derived badge, per-tone accent, lead vs watch grouping. */
+/* Role/product pane header (4-column ultrawide): bold data-derived repo pill, 3px repo-hue top bar,
+   tinted header strip, bright ring on the active pane.
+   --repo-c is the one repo chroma (0.12): inside the 0.12-0.14 band and strictly below the needs-you
+   amber token (#f3bd60 = OKLCH C 0.127), so amber stays the most saturated colour on screen. Pinned in
+   tests/paneChrome.test.ts. Harness remains shape + font; never a colour. */
 .am-pane-frame {
-  --am-pane-accent: var(--color-accent-ink);
-  --am-pane-accent-soft: color-mix(in srgb, var(--color-accent-ink) 10%, transparent);
-  box-shadow: inset 0 2px 0 0 var(--am-pane-accent-soft);
+  --repo-c: 0.12;
+  --repo-h: 260;
+  --am-pane-accent: oklch(0.78 var(--repo-c) var(--repo-h));
+  --am-pane-accent-soft: oklch(0.78 var(--repo-c) var(--repo-h) / 0.14);
+  box-shadow: inset 0 0 0 1px oklch(0.78 var(--repo-c) var(--repo-h) / 0.35);
   transition: box-shadow 120ms ease;
 }
-.am-pane-frame[data-tone='emerald'] { --am-pane-accent: var(--color-live); }
-.am-pane-frame[data-tone='amber'] { --am-pane-accent: var(--color-attn); }
-.am-pane-frame[data-harness='agy'] { --am-pane-accent-soft: color-mix(in srgb, var(--am-pane-accent) 14%, transparent); }
-.am-pane-frame[data-harness='cf'] { --am-pane-accent: var(--color-attn); }
-.am-pane-frame[data-active='true'] {
-  box-shadow:
-    inset 0 2px 0 0 var(--am-pane-accent),
-    inset 0 0 0 1px color-mix(in srgb, var(--am-pane-accent) 45%, transparent);
+.am-pane-frame::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: oklch(0.78 var(--repo-c) var(--repo-h));
+  pointer-events: none;
 }
+/* Header strip: 12-16% repo tint (oklch alpha 0.14). */
+.am-pane-frame .am-pane-hd {
+  background: oklch(0.78 var(--repo-c) var(--repo-h) / 0.14);
+  border-bottom-color: oklch(0.78 var(--repo-c) var(--repo-h) / 0.25);
+}
+/* Inactive panes: dimmed header text and bar. */
+.am-pane-frame .am-pane-hd__title,
+.am-pane-frame .am-pane-hd__meta,
+.am-pane-frame .am-pane-hd__viewlabel,
+.am-pane-frame .am-pane-hd__thinklabel,
+.am-pane-frame .am-pane-hd__snippets { color: var(--color-ink-3); }
+.am-pane-frame .am-role-badge { opacity: 0.72; }
+.am-pane-frame[data-active='true'] { box-shadow: inset 0 0 0 1px oklch(0.78 var(--repo-c) var(--repo-h) / 0.35), 0 0 0 2px oklch(0.85 var(--repo-c) var(--repo-h)); }
+.am-pane-frame[data-active='true']::before { background: oklch(0.85 var(--repo-c) var(--repo-h)); }
+.am-pane-frame[data-active='true'] .am-pane-hd__title,
+.am-pane-frame[data-active='true'] .am-pane-hd__meta,
+.am-pane-frame[data-active='true'] .am-pane-hd__viewlabel,
+.am-pane-frame[data-active='true'] .am-pane-hd__thinklabel,
+.am-pane-frame[data-active='true'] .am-pane-hd__snippets { color: var(--color-ink-2); }
+.am-pane-frame[data-active='true'] .am-role-badge { opacity: 1; }
+/* Repo pill: bold, repo hue at the shared chroma. */
 .am-role-badge {
-  --am-badge-ink: var(--color-accent-ink);
-  --am-badge-bg: color-mix(in srgb, var(--color-accent-ink) 10%, transparent);
-  --am-badge-line: color-mix(in srgb, var(--color-accent-ink) 30%, transparent);
+  --am-badge-ink: oklch(0.82 var(--repo-c) var(--repo-h));
+  --am-badge-bg: oklch(0.3 0.09 var(--repo-h));
+  --am-badge-line: oklch(0.78 var(--repo-c) var(--repo-h) / 0.55);
   color: var(--am-badge-ink);
   background: var(--am-badge-bg);
   border-color: var(--am-badge-line);
 }
-.am-role-badge[data-tone='emerald'] { --am-badge-ink: var(--color-live); }
-.am-role-badge[data-tone='amber'] { --am-badge-ink: var(--color-attn); }
-.am-role-badge[data-tone='slate'] { --am-badge-ink: var(--color-ink-2); --am-badge-bg: var(--color-chip); --am-badge-line: var(--color-line-card); }
 .am-role-badge__dot { background: currentColor; }
 .am-role-badge[data-harness='agy'] { border-style: solid; }
-.am-role-badge[data-harness='cf'] { --am-badge-ink: var(--color-attn); }
+.am-role-badge[data-harness='cf'] { border-style: dashed; }
 .am-role-badge[data-harness='opencode'] { font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: 0; }
+
+/* 28px pane headers (desktop only; phone keeps its wrapping header). Each pane frame is a size
+   container, so the header sheds chrome by the pane's own width (not the viewport): full at >400px,
+   titles only at <=400px, badge dot only at <=280px. */
+@media (min-width: 768px) {
+  .am-pane-frame { container-type: inline-size; container-name: am-pane; }
+  .am-pane-hd { height: 28px; min-height: 28px; overflow: hidden; }
+  .am-pane-hd__lead { flex: 1 1 auto; overflow: hidden; }
+  .am-pane-hd__title { max-width: 100%; }
+  .am-role-badge.am-pane-hd__badge { height: 22px; }
+  @container am-pane (max-width: 400px) {
+    .am-pane-hd .am-pane-hd__meta { display: none; }
+    .am-pane-hd__snippets { display: none; }
+    .am-role-badge.am-pane-hd__badge { max-width: 120px; }
+  }
+  @container am-pane (max-width: 280px) {
+    .am-role-badge.am-pane-hd__badge { max-width: none; padding: 0 5px; }
+    .am-role-badge.am-pane-hd__badge .am-role-badge__label { display: none; }
+    .am-pane-hd__title { display: none; }
+  }
+}
+@media (max-width: 767px) {
+  /* The panes carry `h-7`; undo it so the phone header can wrap and grow like before. */
+  .am-pane-hd.am-pane-hd { height: auto; min-height: 40px; flex-wrap: wrap; padding-top: 6px; padding-bottom: 6px; }
+  .am-pane-hd__lead { flex-wrap: wrap; }
+}
+/* The desktop toolbar above the panes: 36px, no title, layout switcher + search in the middle. */
+.am-toolbar { height: 36px; }
 
 /* Lead pair (Slots 1+2) reads as one group; watch panes (Slots 3+4) sit apart with a recessed background. */
 .am-quad-grid[data-arrangement='row'] .am-quad-cell[data-slot-group='watch'] { background: var(--surface-rail); }
@@ -158,21 +209,24 @@
 }
 
 /* ---- Repo-grouped sidebar visual language ----------------------------------
-   repo     : muted OKLCH hue from `--repo-h` (set inline per group from a fixed palette by configured order)
+   repo     : OKLCH hue from `--repo-h` (set inline per group from a fixed palette by configured order) at the
+              shared repo chroma (--repo-c, 0.12) so a repo reads the same colour here and in its panes
    harness  : shape + font, never colour
    active   : brightness of the repo hue (not a second hue)
    attention: idle / working / unread / needs-you; amber is reserved for needs-you only */
+.sb-repo,
+.sb-row { --repo-c: 0.12; --repo-h: 260; }
 .sb-repo__swatch {
   width: 8px;
   height: 8px;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: oklch(0.72 0.07 var(--repo-h));
+  background: oklch(0.72 var(--repo-c) var(--repo-h));
   box-shadow: inset 0 0 0 1px oklch(0.82 0.05 var(--repo-h) / 0.6);
 }
 .sb-repo__rail .sb-repo__swatch { width: 12px; height: 12px; }
 
-/* Harness = shape + font. Colour follows the repo hue at low chroma. */
+/* Harness = shape + font. Colour follows the repo hue at the shared chroma. */
 .sb-harness {
   width: 10px;
   height: 10px;
@@ -189,9 +243,9 @@
 
 /* Active = brighter. Selected rows lift the repo hue; the active slot lifts it further. */
 .sb-row--selected { --repo-l: 0.78; }
-.sb-row--selected .sb-harness { background: oklch(0.62 0.11 var(--repo-h)); border-color: oklch(0.86 0.06 var(--repo-h)); }
-.sb-row--active { box-shadow: inset 2px 0 0 oklch(0.86 0.1 var(--repo-h)); }
-.sb-row--active .sb-harness { background: oklch(0.8 0.12 var(--repo-h)); }
+.sb-row--selected .sb-harness { background: oklch(0.62 var(--repo-c) var(--repo-h)); border-color: oklch(0.86 0.06 var(--repo-h)); }
+.sb-row--active { box-shadow: inset 2px 0 0 oklch(0.86 var(--repo-c) var(--repo-h)); }
+.sb-row--active .sb-harness { background: oklch(0.8 var(--repo-c) var(--repo-h)); }
 
 /* Attention. Amber (--color-attn) appears only under [data-needs-you]. */
 .sb-row[data-attention='working'] .sb-harness { box-shadow: 0 0 0 2px oklch(0.72 0.07 var(--repo-h) / 0.25); }
@@ -224,6 +278,7 @@
 .sb-pulse { animation: sb-pulse 1.6s ease-in-out infinite; }
 @keyframes sb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
+  .am-pane-frame { transition: none; }
   .sb-pulse { animation: none; }
   .sb-repo__leaves { transition: none; }
 }

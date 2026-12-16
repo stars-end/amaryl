@@ -58,7 +58,7 @@ describe('the linked left-pair rule and pins are gone (one active slot, one redu
   })
 })
 
-describe('explicit 2x1 | 4x1 | 2x2 layout switcher', () => {
+describe('explicit 1 | 2x1 | 4x1 | 2x2 layout switcher', () => {
   const fill = () => [slot('gamma', URLS.cf), slot('delta', URLS.acp)]
 
   it('2x1 -> 4x1 opens four in a row and fills the watch slots', () => {
@@ -92,6 +92,15 @@ describe('explicit 2x1 | 4x1 | 2x2 layout switcher', () => {
     assert.equal(row.preset, undefined)
   })
 
+  it("'1' collapses to a single pane and keeps slot 1 for the next split", () => {
+    const two: SlotsLayout = { visible: 2, slots: [slot('a', URLS.leadA), slot('b', URLS.agyA)] }
+    const one = applyLayoutChoice(two, '1', fill)
+    assert.equal(one.visible, 1)
+    assert.deepEqual(one.slots, two.slots, 'right slot retained')
+    assert.equal(applyLayoutChoice(one, '1', fill), one)
+    assert.equal(applyLayoutChoice(applyLayoutChoice(four(), '4x1', fill), '1', fill).visible, 1)
+  })
+
   it('re-selecting the active choice is a no-op', () => {
     const grid = applyLayoutChoice(four(), '2x2', fill)
     assert.equal(applyLayoutChoice(grid, '2x2', fill), grid)
@@ -102,9 +111,10 @@ describe('explicit 2x1 | 4x1 | 2x2 layout switcher', () => {
   it('SessionCanvas renders a labelled segmented radiogroup with a glyph per choice', () => {
     const src = readFileSync(new URL('../src/sessions/SessionCanvas.tsx', import.meta.url), 'utf8')
     assert.match(src, /role="radiogroup"[^>]*aria-label="Pane layout"/)
-    assert.match(src, /\['2x1', '4x1', '2x2'\]/)
+    assert.match(src, /LAYOUT_CHOICES\.map\(\(choice\) =>/)
     assert.match(src, /<LayoutSwitcher value=\{layoutChoice\} onChange=\{panes\.setLayoutChoice\} \/>/)
-    assert.match(src, /panes\.layout\.visible !== 4 \? '2x1' : panes\.preset === 'grid' \? '2x2' : '4x1'/)
+    assert.match(src, /panes\.layout\.visible === 1 \? '1' : panes\.layout\.visible === 2 \? '2x1' : panes\.preset === 'grid' \? '2x2' : '4x1'/)
+    assert.match(readFileSync(new URL('../src/sessions/paneSlots.ts', import.meta.url), 'utf8'), /LAYOUT_CHOICES: readonly LayoutChoice\[\] = \['1', '2x1', '4x1', '2x2'\]/)
   })
 })
 
@@ -199,12 +209,12 @@ describe('pane header identity is derived from session/product data', () => {
     assert.match(canvas, /data-slot-group=\{index < 2 \? 'lead' : 'watch'\}/)
     const oc = readFileSync(new URL('../src/components/OpenCodeSessionPane.tsx', import.meta.url), 'utf8')
     // `.agy-bar__title` stays as the stable smoke/test hook, now on the demoted subtitle.
-    const demoted = /<PaneRoleBadge badge=\{chrome\?\.badge\} \/>\s*\n\s*<span\s*\n\s*className="agy-bar__title inline-flex min-w-0 items-center gap-1\.5 text-\[11px\] font-normal text-muted-foreground"/
+    const demoted = /<PaneRoleBadge badge=\{chrome\?\.badge\}(?: className="am-pane-hd__badge")? \/>\s*\n\s*<span\s*\n\s*className="agy-bar__title inline-flex min-w-0 items-center gap-1\.5 text-\[11px\] font-normal text-muted-foreground(?: am-pane-hd__title)?"/
     assert.match(oc, demoted)
-    assert.match(oc, /\{chrome\.slotControls && <PaneSlotControls controls=\{chrome\.slotControls\} \/>\}/)
+    assert.match(oc, /<PaneOverflowMenu menu=\{chrome\.menu\} name=\{displayName\} \/>/)
     const agy = readFileSync(new URL('../src/components/AgySessionPane.tsx', import.meta.url), 'utf8')
-    assert.match(agy, /<PaneRoleBadge badge=\{chrome\?\.badge\} \/>/)
+    assert.match(agy, /<PaneRoleBadge badge=\{chrome\?\.badge\}(?: className="am-pane-hd__badge")? \/>/)
     assert.match(agy, demoted)
-    assert.match(agy, /\{chrome\.slotControls && <PaneSlotControls controls=\{chrome\.slotControls\} \/>\}/)
+    assert.match(agy, /<PaneOverflowMenu menu=\{menuChrome\?\.menu\} name=\{label\} \/>/)
   })
 })

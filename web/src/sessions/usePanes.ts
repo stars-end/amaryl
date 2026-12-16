@@ -23,10 +23,12 @@ import {
   FLASH_MS,
   initialSlotState,
   isVisible,
+  planOpenPeer,
   previewOpen,
   slots,
   UNDO_MS,
   type OpenedSession,
+  type OpenPeerPlan,
   type OpenPreview,
   type SlotAction,
   type SlotState,
@@ -114,6 +116,8 @@ export interface Panes {
   onScreen: (side: PaneSide) => boolean
   /** True when slot `index` is on screen (any preset). */
   onScreenSlot: (index: number) => boolean
+  /** Dry run for "Open peer" from slot `index`: the slot a peer lands in (never `from`), or a picker. */
+  planPeer: (from: number, sessions: readonly OpenedSession[]) => OpenPeerPlan
 }
 
 /**
@@ -407,6 +411,7 @@ export function usePanes(
   }, [dispatch])
 
   const preview = useCallback((sessionId: string) => previewOpen(stateRef.current, sessionId), [])
+  const planPeer = useCallback((from: number, sessions: readonly OpenedSession[]) => planOpenPeer(stateRef.current, from, sessions), [])
 
   return {
     layout,
@@ -447,6 +452,7 @@ export function usePanes(
     undo: state.undo,
     flashSlot: state.flash?.slot ?? null,
     previewOpen: preview,
+    planPeer,
   }
 }
 

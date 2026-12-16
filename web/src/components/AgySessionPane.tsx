@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, Maximize2, MessageSquarePlus, Minimize2, Quote, RefreshCw, Send, Share2, X } from 'lucide-react'
+import { ArrowDown, MessageSquarePlus, Quote, RefreshCw, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -29,7 +29,7 @@ import type {
 } from '../types'
 import { AgyStar } from '../shell/Emblem'
 import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
-import { PaneRoleBadge, PaneSlotControls } from '../sessions/PaneChromeBits'
+import { PaneOverflowMenu, PaneRoleBadge } from '../sessions/PaneChromeBits'
 import { sessionStore } from '../sessions/sessionStore'
 import {
   formatAgyWaitingBanner,
@@ -955,6 +955,11 @@ export const AgySessionPane = memo(function AgySessionPane({
     })
   }, [snap, chrome, label])
 
+  // The header menu's "Handoff" row is this pane's: only it can build the portable summary.
+  const menuChrome = useMemo(
+    () => (chrome && chrome.onHandoff && messages.length > 0 ? { ...chrome, menu: { ...chrome.menu, onHandoff: onHandoffClick } } : chrome),
+    [chrome, onHandoffClick, messages.length],
+  )
   const virtualItems = virtualizer.getVirtualItems()
 
   return (
@@ -967,11 +972,11 @@ export const AgySessionPane = memo(function AgySessionPane({
         data-transcript-size={transcriptSize}
       >
         {/* Pane Toolbar */}
-        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 max-md:px-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <PaneRoleBadge badge={chrome?.badge} />
+        <div className="am-pane-hd am-pane-hd--agy flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3 max-md:px-2">
+          <div className="am-pane-hd__lead flex min-w-0 items-center gap-1.5">
+            <PaneRoleBadge badge={chrome?.badge} className="am-pane-hd__badge" />
             <span
-              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground"
+              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground am-pane-hd__title"
               title={`${label} · native ACP`}
             >
               <span className="max-w-36 truncate">{chrome?.name || label}</span>
@@ -984,7 +989,7 @@ export const AgySessionPane = memo(function AgySessionPane({
               >
                 <SelectTrigger
                   aria-label="Model"
-                  className="h-6 w-auto max-w-36 gap-1 rounded-sm px-2 text-[11px]"
+                  className="am-pane-hd__meta am-pane-hd__model h-6 w-auto max-w-36 gap-1 rounded-sm px-2 text-[11px]"
                 >
                   <SelectValue placeholder="Model">{optName(modelOpt)}</SelectValue>
                 </SelectTrigger>
@@ -1005,9 +1010,9 @@ export const AgySessionPane = memo(function AgySessionPane({
               >
                 <SelectTrigger
                   aria-label="Thinking level"
-                  className="h-6 w-auto gap-1 rounded-sm px-2 text-[11px]"
+                  className="am-pane-hd__meta am-pane-hd__think h-6 w-auto gap-1 rounded-sm px-2 text-[11px]"
                 >
-                  <span className="text-muted-foreground">Think</span>
+                  <span className="am-pane-hd__thinklabel text-muted-foreground">Think</span>
                   <SelectValue>{thinkingName}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -1023,9 +1028,9 @@ export const AgySessionPane = memo(function AgySessionPane({
             <Select value={noiseMode} onValueChange={(v) => onChangeNoise(v as AgyNoiseMode)}>
               <SelectTrigger
                 aria-label="Activity detail level"
-                className="h-6 w-auto gap-1 rounded-sm px-2 text-[11px]"
+                className="am-pane-hd__meta am-pane-hd__view h-6 w-auto gap-1 rounded-sm px-2 text-[11px]"
               >
-                <span className="text-muted-foreground">View</span>
+                <span className="am-pane-hd__viewlabel text-muted-foreground">View</span>
                 <SelectValue>{AGY_NOISE_LABELS[noiseMode]}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -1036,14 +1041,16 @@ export const AgySessionPane = memo(function AgySessionPane({
               </SelectContent>
             </Select>
 
-            <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
+            <span className="am-pane-hd__meta inline-flex">
+              <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="am-pane-hd__tail flex items-center gap-1.5">
             {tokenText && (
               <Badge
                 variant="outline"
-                className="hidden gap-1.5 font-mono text-[10px] sm:inline-flex"
+                className="am-pane-hd__meta hidden gap-1.5 font-mono text-[10px] sm:inline-flex"
                 title="Context window used"
               >
                 <Progress
@@ -1053,19 +1060,6 @@ export const AgySessionPane = memo(function AgySessionPane({
                 />
                 <span>{tokenText}</span>
               </Badge>
-            )}
-            {chrome?.onHandoff && messages.length > 0 && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-[11px]"
-                onClick={onHandoffClick}
-                title="Portable handoff: carry a budgeted summary into a fresh Neon task or different model"
-              >
-                <Share2 size={11} aria-hidden />
-                <span>Hand off</span>
-              </Button>
             )}
             <Button
               type="button"
@@ -1089,15 +1083,14 @@ export const AgySessionPane = memo(function AgySessionPane({
               + New
             </Button>
             {chrome && (
-              <span className="flex items-center gap-0.5 max-md:hidden">
-                {chrome.slotControls && <PaneSlotControls controls={chrome.slotControls} />}
+              <span className="am-pane-hd__tail flex items-center gap-0.5 max-md:hidden">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="size-6"
+                      className="am-pane-hd__btn size-6"
                       aria-label={`Reload ${label}`}
                       onClick={chrome.onReload}
                     >
@@ -1106,40 +1099,7 @@ export const AgySessionPane = memo(function AgySessionPane({
                   </TooltipTrigger>
                   <TooltipContent>Reload</TooltipContent>
                 </Tooltip>
-                {chrome.showSplitControls && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        aria-label={chrome.maximized ? 'Restore split' : 'Maximize pane'}
-                        onClick={chrome.onToggleMaximize}
-                      >
-                        {chrome.maximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{chrome.maximized ? 'Restore (Esc)' : 'Maximize (⌘⇧M)'}</TooltipContent>
-                  </Tooltip>
-                )}
-                {chrome.onClose && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        aria-label="Close right pane"
-                        onClick={chrome.onClose}
-                      >
-                        <X size={12} />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Close (⌘\)</TooltipContent>
-                  </Tooltip>
-                )}
+                <PaneOverflowMenu menu={menuChrome?.menu} name={label} />
               </span>
             )}
           </div>
