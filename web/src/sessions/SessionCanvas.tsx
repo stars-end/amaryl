@@ -33,6 +33,7 @@ import {
   type PaneSide,
   type SessionModel,
 } from './model'
+import { LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY } from './paneSlots'
 import type { Panes } from './usePanes'
 import { LeadSwitch, leadPair } from './LeadSwitch'
 import { PaneChromeContext, PaneMetaContext, type HandoffDraft, type PaneChrome, type PaneMeta } from './paneMeta'
@@ -131,6 +132,9 @@ export function SessionCanvas({
     return () => ro.disconnect()
   }, [])
 
+  // Column widths come from the slots model (migrated from the v2 panel autosave).
+  const defaultSizes: [number, number] =
+    panes.layout.sizes && panes.layout.sizes.length === 2 ? [panes.layout.sizes[0], panes.layout.sizes[1]] : [65, 35]
   const overlay = !isPhone && paneCount === 2 && !maximized && canvasWidth > 0 && canvasWidth < OPENCODE_MIN_PX + AGY_MIN_PX
   const rightMin =
     paneCount === 2 && !isPhone && !overlay && canvasWidth > 0
@@ -141,10 +145,9 @@ export function SessionCanvas({
       ? Math.min(70, Math.max(30, Math.ceil((OPENCODE_MIN_PX / canvasWidth) * 100)))
       : 30
 
-  const onScreen = (side: PaneSide) =>
-    visible &&
-    (maximized ? maximized === side : side === 'left' || paneCount === 2) &&
-    (!isPhone || side === activePane)
+  // Which slots are on screen comes from the slots model; the route visibility
+  // and phone rules are layered on top here.
+  const onScreen = (side: PaneSide) => visible && panes.onScreen(side) && (!isPhone || side === activePane)
 
   useEffect(() => {
     const right = rightRef.current
@@ -635,13 +638,18 @@ export function SessionCanvas({
             )
           )}
 
-          <PanelGroup className="oc-panel-group min-h-0 flex-1" direction="horizontal" autoSaveId="amaryl-cockpit-v4">
+          <PanelGroup
+            className="oc-panel-group min-h-0 flex-1"
+            direction="horizontal"
+            autoSaveId={PANELS_AUTOSAVE_KEY}
+            storage={panes.panelStorage}
+          >
             <Panel
               className="oc-panel oc-panel--left min-h-0 min-w-0"
               id="oc-left"
               order={1}
               minSize={paneCount === 2 && !isPhone ? leftMin : 30}
-              defaultSize={65}
+              defaultSize={defaultSizes[0]}
             >
               {renderPane('left')}
             </Panel>
@@ -654,7 +662,7 @@ export function SessionCanvas({
               collapsible
               collapsedSize={0}
               minSize={rightMin}
-              defaultSize={35}
+              defaultSize={defaultSizes[1]}
             >
               {renderPane('right')}
             </Panel>

@@ -1,10 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isAgy, isCfHarness, paneProblem, targetLabel, targetPaneUrl, type PaneSide, type PaneState, type SessionModel } from './model'
+import {
+  SIDES,
+  LEGACY_LAYOUT_KEY,
+  LEGACY_PANELS_AUTOSAVE_KEY,
+  LEGACY_PANES_KEY,
+  emptySlot,
+  indexOf,
+  migrateLayout,
+  panelStorageFor,
+  saveLayout,
+  sizesFromPanelAutosave,
+  sideOf,
+  slotAt,
+  slotKind,
+  closeRightSlot,
+  splitPick,
+  toggleMaximizedSlot,
+  slotIndexVisible,
+  makeSlot,
+  withSlot,
+  type PaneSlot,
+  type SlotsLayout,
+} from './paneSlots.ts'
+import {
+  isAgy,
+  isCfHarness,
+  paneProblem,
+  targetLabel,
+  targetPaneUrl,
+  type PaneSide,
+  type PaneState,
+  type SessionModel,
+} from './model'
 
-const PANES_KEY = 'amaryl.cockpit.panes.v2'
-const LAYOUT_KEY = 'amaryl.cockpit.layout.v2'
 const WORKSPACES_KEY = 'amaryl.workspaces.v1'
-const EMPTY: PaneState = { targetName: '', url: null }
+
+/** Carry the user's column widths across a full slot replacement. */
+function keepWidths(cur: SlotsLayout): Pick<SlotsLayout, 'sizes' | 'panels'> {
+  return { ...(cur.sizes ? { sizes: cur.sizes } : {}), ...(cur.panels ? { panels: cur.panels } : {}) }
+}
 
 export interface LeadWorkspace {
   leftTarget: string
@@ -19,15 +53,6 @@ function load<T>(key: string, fallback: T, clean: (raw: unknown) => T): T {
     return raw ? clean(JSON.parse(raw)) : fallback
   } catch {
     return fallback
-  }
-}
-
-const cleanPane = (p: unknown): PaneState => {
-  const v = (p ?? {}) as Partial<PaneState>
-  return {
-    targetName: typeof v.targetName === 'string' ? v.targetName : '',
-    url: typeof v.url === 'string' ? v.url : null,
-    ...(typeof v.label === 'string' && v.label ? { label: v.label } : {}),
   }
 }
 
@@ -55,6 +80,8 @@ export interface Panes {
   maximized: PaneSide | null
   reloadKeys: Record<PaneSide, number>
   notice: string
+  /** Toggle maximize for a side; restores the split when that side is already maximized. */
+  toggleMaximized: (side: PaneSide) => void
   open: (side: PaneSide, targetName: string, url?: string | null, label?: string) => void
   /** Atomic Per-Lead Workspace switch: keeps Lead <-> agy buddy paired cleanly. */
   openWorkspace: (
@@ -68,43 +95,48 @@ export interface Panes {
   reload: (side: PaneSide) => void
   clearNotice: () => void
   badge: (key: string) => 'L' | 'R' | null
+  /** Ordered slots (v3). left === slots[0], right === slots[1] below 2200px and on phone. */
+  layout: SlotsLayout
+  slots: readonly PaneSlot[]
+  /** Storage adapter for the PanelGroup: column widths live in the v3 document. */
+  panelStorage: { getItem(name: string): string | null; setItem(name: string, value: string): void }
+  activeSlot: number
+  maximizedSlot: number | null
+  /** True when this side is on screen. */
+  onScreen: (side: PaneSide) => boolean
 }
 
 export function usePanes(model: SessionModel, targetsAvailable: boolean | null): Panes {
-  const [panes, setPanes] = useState<Record<PaneSide, PaneState>>(() =>
-    load(PANES_KEY, { left: EMPTY, right: EMPTY }, (raw) => {
-      const v = (raw ?? {}) as Record<string, unknown>
-      return { left: cleanPane(v.left), right: cleanPane(v.right) }
-    }),
-  )
-  const [paneCount, setPaneCount] = useState<1 | 2>(() =>
-    load(LAYOUT_KEY, 1 as 1 | 2, (raw) => ((raw as { paneCount?: number })?.paneCount === 2 ? 2 : 1)),
-  )
+  // ---- Slots model (v3) -------------------------------------------------------
+  // `layout` is the single source of truth: an ordered list of slots plus how
+  // many are visible. `left`/`right` are aliases of slot 0 / slot 1 below.
+  const [layout, setLayout] = useState<SlotsLayout>(() => migrateLayout((k) => window.localStorage.getItem(k)).layout)
   const [workspaces, setWorkspaces] = useState<Record<string, LeadWorkspace>>(() =>
     load(WORKSPACES_KEY, {}, cleanWorkspaces),
   )
-  const [activePane, setActivePane] = useState<PaneSide>('left')
-  const [maximized, setMaximized] = useState<PaneSide | null>(null)
-  const [reloadKeys, setReloadKeys] = useState<Record<PaneSide, number>>({ left: 0, right: 0 })
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [maximizedIndex, setMaximizedIndex] = useState<number | null>(null)
+  const [reloadKeys, setReloadKeys] = useState<number[]>(SIDES.map(() => 0))
   const [notice, setNotice] = useState('')
   const seededRef = useRef(false)
   const workspacesRef = useRef(workspaces)
   workspacesRef.current = workspaces
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(PANES_KEY, JSON.stringify(panes))
+      saveLayout((k, v) => window.localStorage.setItem(k, v), layout)
+      // Legacy keys are consumed into v3 on first load; drop them so they never resurrect.
+      // The PanelGroup now reads/writes widths through `panelStorage` (v3 only).
+      for (const k of [LEGACY_PANES_KEY, LEGACY_LAYOUT_KEY, LEGACY_PANELS_AUTOSAVE_KEY]) {
+        if (window.localStorage.getItem(k) != null) window.localStorage.removeItem(k)
+      }
     } catch {
       /* storage full or blocked */
     }
-  }, [panes])
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LAYOUT_KEY, JSON.stringify({ paneCount }))
-    } catch {
-      /* storage full or blocked */
-    }
-  }, [paneCount])
+  }, [layout])
+
   useEffect(() => {
     try {
       window.localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaces))
@@ -112,6 +144,40 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
       /* storage full or blocked */
     }
   }, [workspaces])
+
+  // ---- Derived aliases --------------------------------------------------------
+  const paneCount: 1 | 2 = layout.visible
+  const activePane: PaneSide = sideOf(activeIndex)
+  const maximized: PaneSide | null = maximizedIndex == null ? null : sideOf(maximizedIndex)
+  const toState = (slot: PaneSlot): PaneState => ({
+    targetName: slot.targetName,
+    url: slot.url,
+    ...(slot.label ? { label: slot.label } : {}),
+  })
+  const panes: Record<PaneSide, PaneState> = {
+    left: toState(slotAt(layout, 'left')),
+    right: toState(slotAt(layout, 'right')),
+  }
+  const setActivePane = useCallback((side: PaneSide) => setActiveIndex(indexOf(side)), [])
+  const setMaximized = useCallback((side: PaneSide | null) => setMaximizedIndex(side ? indexOf(side) : null), [])
+  const toggleMaximized = useCallback(
+    (side: PaneSide) => setMaximizedIndex((cur) => toggleMaximizedSlot(cur, indexOf(side))),
+    [],
+  )
+
+  const setSlot = useCallback((side: PaneSide, slot: PaneSlot) => setLayout((cur) => withSlot(cur, side, slot)), [])
+  const make = makeSlot
+  /** Replace the whole slot list but keep the user's column widths (sizes/panels). */
+  const replaceSlots = useCallback((slots: PaneSlot[], visible: 1 | 2) => {
+    setLayout((cur) => ({ ...keepWidths(cur), version: 3, slots, visible }))
+  }, [])
+  const setVisible = useCallback((n: 1 | 2) => setLayout((cur) => (cur.visible === n ? cur : { ...cur, visible: n })), [])
+  /** Reset to a single slot 0 and clear the rest, as the old `setPanes({left, right: EMPTY})` did. */
+  const resetTo = useCallback(
+    (side: PaneSide, slot: PaneSlot, visible: 1 | 2) =>
+      replaceSlots([side === 'left' ? slot : emptySlot(0), side === 'right' ? slot : emptySlot(1)], visible),
+    [replaceSlots],
+  )
 
   const saveLeadWorkspace = useCallback((leadName: string, patch: Partial<LeadWorkspace>) => {
     if (!leadName) return
@@ -139,31 +205,32 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
     (side: PaneSide, targetName: string, url?: string | null, label?: string) => {
       const target = model.byName.get(targetName)
       const resolved = url ?? targetPaneUrl(target)
-      setMaximized(null)
-      setPanes((cur) => {
-        const next = { ...cur, [side]: { targetName, url: resolved, ...(label ? { label } : {}) } }
-        const owner = ownerLeadOf(next.left.targetName)
+      setMaximizedIndex(null)
+      setLayout((cur) => {
+        const slot: PaneSlot = { kind: slotKind(targetName, resolved), targetName, url: resolved, ...(label ? { label } : {}) }
+        const next = withSlot(cur, side, slot)
+        const owner = ownerLeadOf(next.slots[0].targetName)
         if (owner) {
           const peer = model.agyPeer(owner)
-          const rightIsPeer = Boolean(peer && next.right.targetName === peer.target_name)
+          const rightIsPeer = Boolean(peer && next.slots[1]?.targetName === peer.target_name)
           saveLeadWorkspace(owner, {
-            leftTarget: next.left.targetName,
-            leftUrl: next.left.url,
-            leftLabel: next.left.label,
+            leftTarget: next.slots[0].targetName,
+            leftUrl: next.slots[0].url,
+            leftLabel: next.slots[0].label,
             ...(side === 'right' ? { showAgy: rightIsPeer } : {}),
           })
         }
         return next
       })
       setActivePane(side)
-      if (side === 'right') setPaneCount(2)
+      if (side === 'right') setVisible(2)
       setNotice(
         !targetName || resolved || paneProblem(target, targetName, label, model.pinCommand)
           ? ''
           : `${label || targetLabel(targetName)} has no browser route.`,
       )
     },
-    [model, ownerLeadOf, saveLeadWorkspace],
+    [model, ownerLeadOf, saveLeadWorkspace, setActivePane, setVisible],
   )
 
   const openWorkspace = useCallback(
@@ -181,18 +248,16 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
 
       const target = model.byName.get(targetName)
       const isWorker = targetName.startsWith('worker:')
-      setMaximized(null)
+      setMaximizedIndex(null)
 
       // 1. Standalone ad-hoc Neon sub-task (not paired with any lead): clean full-width workspace
       if (target && isAgy(target) && !model.webPeer(targetName)) {
         const resolved = opts?.url ?? targetPaneUrl(target)
-        setPanes({ left: { targetName, url: resolved, ...(opts?.label ? { label: opts.label } : {}) }, right: EMPTY })
-        setPaneCount(1)
-        setActivePane('left')
+        resetTo('left', make(targetName, resolved, opts?.label), 1)
         setNotice(
           !resolved && !paneProblem(target, targetName, opts?.label, model.pinCommand)
             ? `${opts?.label || targetLabel(targetName)} has no browser route.`
-            : '',
+            : ''
         )
         return
       }
@@ -200,15 +265,7 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
       // 1b. Cloudflare Native read-only companion: open in Left pane (Shift+click opens on Right for side-by-side comparison)
       if (target && isCfHarness(target)) {
         const resolved = opts?.url ?? targetPaneUrl(target)
-        setPanes((cur) => ({
-          ...cur,
-          left: {
-            targetName,
-            url: resolved,
-            ...(opts?.label || target.session_title ? { label: opts?.label || target.session_title } : {}),
-          },
-        }))
-        setActivePane('left')
+        setSlot('left', make(targetName, resolved, opts?.label || target.session_title || undefined))
         setNotice('')
         return
       }
@@ -220,9 +277,7 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
         const agyUrl = opts?.url ?? targetPaneUrl(target)
         const agyOnly = model.isAgyOnly(targetName) || (web ? model.isAgyOnly(web.target_name) : false)
         if (isPhone || !web || (agyOnly && !opts?.forceAgy)) {
-          setPanes({ left: { targetName, url: agyUrl, ...(opts?.label ? { label: opts.label } : {}) }, right: EMPTY })
-          setPaneCount(1)
-          setActivePane('left')
+          resetTo('left', make(targetName, agyUrl, opts?.label), 1)
           setNotice('')
           return
         }
@@ -230,12 +285,7 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
         const leftTarget = saved?.leftTarget?.startsWith('worker:') ? saved.leftTarget : web.target_name
         const leftUrl = leftTarget === web.target_name ? targetPaneUrl(web) : (saved?.leftUrl ?? targetPaneUrl(web))
         const leftLabel = leftTarget === web.target_name ? undefined : saved?.leftLabel
-        setPanes({
-          left: { targetName: leftTarget, url: leftUrl, ...(leftLabel ? { label: leftLabel } : {}) },
-          right: { targetName, url: agyUrl, ...(opts?.label ? { label: opts.label } : {}) },
-        })
-        setPaneCount(2)
-        setActivePane('right')
+        replaceSlots([make(leftTarget, leftUrl, leftLabel), make(targetName, agyUrl, opts?.label)], 2)
         saveLeadWorkspace(web.target_name, { leftTarget, leftUrl, leftLabel, showAgy: true })
         setNotice('')
         return
@@ -248,12 +298,8 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
         const peer = owner ? model.agyPeer(owner.target_name) : undefined
         const saved = owner ? workspacesRef.current[owner.target_name] : undefined
         const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? paneCount === 2)
-        setPanes({
-          left: { targetName, url: resolved, ...(opts?.label ? { label: opts.label } : {}) },
-          right: wantAgy && peer ? { targetName: peer.target_name, url: targetPaneUrl(peer) } : EMPTY,
-        })
-        setPaneCount(wantAgy && peer ? 2 : 1)
-        setActivePane('left')
+        const right = wantAgy && peer ? make(peer.target_name, targetPaneUrl(peer)) : emptySlot(1)
+        replaceSlots([make(targetName, resolved, opts?.label), right], wantAgy && peer ? 2 : 1)
         if (owner) {
           saveLeadWorkspace(owner.target_name, {
             leftTarget: targetName,
@@ -272,21 +318,17 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
       const peer = model.agyPeer(targetName)
       if (model.isAgyOnly(targetName) && peer && !opts?.preferWeb && !opts?.forceAgy) {
         const agyUrl = targetPaneUrl(peer)
-        setPanes({ left: { targetName: peer.target_name, url: agyUrl }, right: EMPTY })
-        setPaneCount(1)
-        setActivePane('left')
+        resetTo('left', make(peer.target_name, agyUrl), 1)
         saveLeadWorkspace(targetName, { leftTarget: peer.target_name, leftUrl: agyUrl, leftLabel: undefined, showAgy: false })
         setNotice('')
         return
       }
       const saved = workspacesRef.current[targetName]
       const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? true)
-      setPanes({
-        left: { targetName, url: leadUrl, ...(opts?.label ? { label: opts.label } : {}) },
-        right: wantAgy && peer ? { targetName: peer.target_name, url: targetPaneUrl(peer) } : EMPTY,
-      })
-      setPaneCount(wantAgy && peer ? 2 : 1)
-      setActivePane('left')
+      replaceSlots(
+        [make(targetName, leadUrl, opts?.label), wantAgy && peer ? make(peer.target_name, targetPaneUrl(peer)) : emptySlot(1)],
+        wantAgy && peer ? 2 : 1,
+      )
       saveLeadWorkspace(targetName, { leftTarget: targetName, leftUrl: leadUrl, leftLabel: undefined, showAgy: wantAgy })
       setNotice(
         !targetName || leadUrl || paneProblem(target, targetName, opts?.label, model.pinCommand)
@@ -294,65 +336,59 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
           : `${opts?.label || targetLabel(targetName)} has no browser route.`,
       )
     },
-    [model, open, paneCount, saveLeadWorkspace],
+    [model, open, paneCount, resetTo, replaceSlots, saveLeadWorkspace, setSlot, make],
   )
 
   const closeRight = useCallback(() => {
-    setMaximized(null)
-    setPaneCount(1)
-    setActivePane('left')
-    const owner = ownerLeadOf(panes.left.targetName)
+    setMaximizedIndex(null)
+    setLayout((cur) => closeRightSlot(cur))
+    setActiveIndex(0)
+    const owner = ownerLeadOf(layout.slots[0].targetName)
     if (owner) saveLeadWorkspace(owner, { showAgy: false })
-  }, [ownerLeadOf, panes.left.targetName, saveLeadWorkspace])
+  }, [layout, ownerLeadOf, saveLeadWorkspace])
 
   const toggleSplit = useCallback(() => {
-    setMaximized(null)
-    const owner = ownerLeadOf(panes.left.targetName)
+    setMaximizedIndex(null)
+    const owner = ownerLeadOf(layout.slots[0].targetName)
     if (paneCount === 2) {
-      setPaneCount(1)
-      setActivePane('left')
+      setVisible(1)
+      setActiveIndex(0)
       if (owner) saveLeadWorkspace(owner, { showAgy: false })
       return
     }
-    setPanes((p) => {
-      const left = p.left.targetName
-      const leftTarget = model.byName.get(left)
-      if (leftTarget && isAgy(leftTarget)) {
-        const web = model.webPeer(left)
-        if (web) {
-          return {
-            left: { targetName: web.target_name, url: targetPaneUrl(web) },
-            right: { targetName: left, url: targetPaneUrl(leftTarget) },
-          }
-        }
-      }
-      const leadKey = owner || left
-      const peer = model.agyPeer(leadKey)
-      const pick = peer || model.cfHarness[0] || model.web.find((t) => t.target_name !== left) || model.agy[0]
-      if (!pick) return p
-      return { ...p, right: { targetName: pick.target_name, url: targetPaneUrl(pick) } }
+    const picked = splitPick({
+      slot0: layout.slots[0],
+      webPeer: (name) => model.webPeer(name),
+      agyPeer: (lead) => model.agyPeer(lead),
+      ownerLead: owner,
+      cfHarness: model.cfHarness,
+      web: model.web,
+      agy: model.agy,
+      urlOf: (name) => targetPaneUrl(model.byName.get(name)),
+      isAgy: (name) => isAgy(model.byName.get(name)),
     })
-    setPaneCount(2)
+    if (!picked) return
+    replaceSlots([...picked.slots], 2)
     if (owner) saveLeadWorkspace(owner, { showAgy: true })
-  }, [paneCount, model, ownerLeadOf, panes.left.targetName, saveLeadWorkspace])
+  }, [paneCount, model, ownerLeadOf, layout, saveLeadWorkspace, setVisible, replaceSlots])
 
   // Seed Left once sessions load, heal moved URLs, and auto-realign any stale cross-lead right pane on boot.
   useEffect(() => {
     if (model.web.length === 0 && !model.defaultTarget) return
-    setPanes((cur) => {
+    setLayout((cur) => {
       let changed = false
-      const next = { ...cur }
-      for (const side of ['left', 'right'] as const) {
-        const p = next[side]
+      const next = { ...cur, slots: cur.slots.map((s) => ({ ...s })) }
+      for (let i = 0; i < next.slots.length; i += 1) {
+        const p = next.slots[i]
         if (!p.targetName) {
-          if (side === 'left' && !seededRef.current) {
+          if (i === 0 && !seededRef.current) {
             const pick = model.defaultTarget || model.defaultWeb || model.web[0]
             if (pick) {
-              next.left = { targetName: pick.target_name, url: targetPaneUrl(pick) }
+              next.slots[0] = { kind: slotKind(pick.target_name, targetPaneUrl(pick)), targetName: pick.target_name, url: targetPaneUrl(pick) }
               if (!isAgy(pick) && !model.isAgyOnly(pick.target_name)) {
                 const peer = model.agyPeer(pick.target_name)
-                if (peer && !next.right.targetName) {
-                  next.right = { targetName: peer.target_name, url: targetPaneUrl(peer) }
+                if (peer && !next.slots[1]?.targetName) {
+                  next.slots[1] = { kind: 'agy', targetName: peer.target_name, url: targetPaneUrl(peer) }
                 }
               }
               changed = true
@@ -364,7 +400,7 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
           const found = model.findWorker(p.targetName)
           const wUrl = found?.worker.session_url || null
           if (wUrl && p.url !== wUrl) {
-            next[side] = { ...p, url: wUrl }
+            next.slots[i] = { ...p, url: wUrl }
             changed = true
           }
           continue
@@ -372,10 +408,10 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
         const exact = model.byName.get(p.targetName)
         const url = targetPaneUrl(exact)
         if (exact && url && p.url !== url) {
-          next[side] = { ...p, url }
+          next.slots[i] = { ...p, url }
           changed = true
         } else if (!exact && targetsAvailable && !p.url) {
-          next[side] = EMPTY
+          next.slots[i] = emptySlot(i)
           changed = true
         }
       }
@@ -384,23 +420,43 @@ export function usePanes(model: SessionModel, targetsAvailable: boolean | null):
     })
   }, [model, targetsAvailable])
 
-  const reload = useCallback((side: PaneSide) => setReloadKeys((k) => ({ ...k, [side]: k[side] + 1 })), [])
+  const reload = useCallback((side: PaneSide) => setReloadKeys((k) => k.map((n, i) => (i === indexOf(side) ? n + 1 : n))), [])
   const clearNotice = useCallback(() => setNotice(''), [])
   const badge = useCallback(
     (key: string): 'L' | 'R' | null => {
-      if (panes.left.targetName === key) return 'L'
-      if (paneCount === 2 && panes.right.targetName === key) return 'R'
+      if (layout.slots[0].targetName === key) return 'L'
+      if (layout.visible === 2 && layout.slots[1]?.targetName === key) return 'R'
       return null
     },
-    [panes, paneCount],
+    [layout],
   )
 
+  // react-resizable-panels persists `{ [panelKey]: { expandToSizes, layout } }`.
+  // Route that document through the slots model so widths are part of v3 and
+  // migrate with it; the library's own localStorage key is never written.
+  const panelStorage = useRef(
+    panelStorageFor(
+      () => layoutRef.current.panels,
+      (doc) => {
+        const sizes = sizesFromPanelAutosave(doc)
+        setLayout((cur) => ({ ...cur, panels: doc, ...(sizes ? { sizes } : {}) }))
+      },
+    ),
+  ).current
+
   return {
+    layout,
+    slots: layout.slots,
+    panelStorage,
     panes,
     paneCount,
     activePane,
     maximized,
-    reloadKeys,
+    reloadKeys: { left: reloadKeys[0], right: reloadKeys[1] },
+    activeSlot: activeIndex,
+    maximizedSlot: maximizedIndex,
+    onScreen: (side: PaneSide) => slotIndexVisible(layout, indexOf(side), maximizedIndex),
+    toggleMaximized,
     notice,
     open,
     openWorkspace,
