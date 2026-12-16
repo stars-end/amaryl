@@ -838,7 +838,7 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
                 {
                     "target_name": "session-a:oc", "window_label": "session-a", "block_id": "demo-oc", "app": "opencode", "state": "idle", "delivery_mode": "opencode-http",
                     **demo_url("ses_demo_a"),
-                    **({"workers": [{"session_id": "ses_demo_w1", "bead": "demo-104", "title": "Atlas retry budget", "active": True, **demo_url("ses_demo_w1")}]} if base else {}),
+                    **({"workers": [{"session_id": "ses_demo_w1", "bead": "demo-104", "title": "Atlas retry budget", "active": True, "needs_attention": "permission", **demo_url("ses_demo_w1")}]} if base else {}),
                 },
                 *([{"target_name": "session-c:oc", "window_label": "session-c", "block_id": "demo-oc-b", "app": "opencode", "state": "working", "delivery_mode": "opencode-http", **demo_url("ses_demo_b")}] if base else []),
                 {"target_name": "session-a:agy", "window_label": "session-a", "block_id": "demo-agy", "app": "antigravity", "state": "idle", "delivery_mode": "rex-send-idle"},

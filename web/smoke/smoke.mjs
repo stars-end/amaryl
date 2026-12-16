@@ -2955,8 +2955,9 @@ async function checkUltrawideFeedDock(browser) {
   }
 }
 
-// Tall sidebars (bd-l0134.5): running workers auto-expand, one-line host+worker summary above Quota,
-// and a user collapse that survives both a data refresh and a reload. Short viewports stay compact.
+// Tall sidebars (bd-l0134.8): healthy workers stay collapsed behind an attention-aware chip,
+// Model quality (24h) + Quota & pool macro gauges replace the compact cards, and an explicit
+// toggle survives both a data refresh and a reload. Short viewports stay compact.
 async function checkTallSidebar(browser) {
   const SUMMARY = '[data-testid="sidebar-summary"]'
   const USAGE = '.am-sidebar section.border-t'
@@ -3000,45 +3001,84 @@ async function checkTallSidebar(browser) {
     await page.waitForLoadState('networkidle')
     await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
 
-    // Running worker auto-expands under its lead.
-    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: running worker not auto-expanded`))
+    // Routine healthy workers stay collapsed on tall viewports (bd-l0134.8); only
+    // errored / stalled / needs-attention workers surface, highlighted amber.
     const chip = page.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]')
-    if ((await chip.getAttribute('aria-expanded')) !== 'true') fail(`${tag}: worker chip should be aria-expanded=true on tall viewport`)
+    await chip.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 0) fail(`${tag}: healthy workers should stay collapsed on tall viewport`)
+    if ((await chip.getAttribute('aria-expanded')) !== 'false') fail(`${tag}: worker chip should be aria-expanded=false by default on tall viewport`)
+    const attn = page.locator('[data-testid="workers-attention-session-a"] [data-attention="true"]')
+    await attn.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: needs-attention worker not surfaced`))
+    if ((await chip.getAttribute('data-attention')) !== 'true') fail(`${tag}: chip should flag attention`)
+    const attnColor = await attn.first().evaluate((el) => getComputedStyle(el).color)
+    if (!/rgb\(/.test(attnColor)) fail(`${tag}: attention row colour unreadable`)
     // Settled / More stay collapsed unless active.
     const more = page.locator('[data-testid="sidebar-more-toggle"]')
     if ((await more.count()) && (await more.getAttribute('aria-expanded')) !== 'false') fail(`${tag}: More should stay collapsed on tall viewport`)
 
-    // One-line host + worker summary sits directly above the Quota card.
-    const summary = page.locator(SUMMARY)
-    if ((await summary.count()) !== 1) fail(`${tag}: expected 1 host/worker summary, got ${await summary.count()}`)
-    else {
-      const text = (await summary.innerText()).trim()
-      if (!/RAM/.test(text) || !/workers? running|no workers/.test(text)) fail(`${tag}: summary text unexpected: ${text}`)
-      if (text.includes('\n')) fail(`${tag}: summary must be one line`)
-      const sBox = await summary.boundingBox()
-      const uBox = await page.locator('.am-sidebar section.border-t').first().boundingBox()
-      if (!sBox || !uBox || sBox.y + sBox.height > uBox.y + 1) fail(`${tag}: summary not above Quota card`)
+    // Macro gauges: Model quality (24h) above Quota & pool, both clickable into Fleet.
+    const mq = page.locator('[data-testid="sidebar-model-quality"]')
+    const qp = page.locator('[data-testid="sidebar-quota-pool"]')
+    await mq.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: Model quality card missing`))
+    await qp.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: Quota & pool card missing`))
+    if ((await page.locator('.am-sidebar section.border-t').count()) !== 0) fail(`${tag}: compact UsageCard should be replaced on tall viewport`)
+    if ((await page.locator(SUMMARY).count()) !== 0) fail(`${tag}: host summary line should be replaced by Quota & pool card`)
+    {
+      const rows = page.locator('[data-testid="model-quality-row"]')
+      const n = await rows.count()
+      if (n < 1 || n > 4) fail(`${tag}: expected 1-4 model quality rows, got ${n}`)
+      for (let i = 0; i < n; i++) {
+        const box = await rows.nth(i).boundingBox()
+        if (box && box.height > 26) fail(`${tag}: model quality row ${i} taller than one line (${box.height.toFixed(0)}px)`)
+      }
+      const prov = page.locator('[data-testid="quota-provider-row"]')
+      const provCount = await prov.count()
+      if (provCount < 2) fail(`${tag}: expected bars for every active provider, got ${provCount}`)
+      const lockoutBadge = page.locator('[data-testid="sidebar-quota-pool"] [data-testid="quota-lockout-badge"]')
+      await lockoutBadge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: active limit notice should show lockout badge`))
+      if ((await lockoutBadge.innerText()).trim() !== 'Lockout') fail(`${tag}: lockout badge text unexpected`)
+      for (const t of ['quota-colab', 'quota-slots', 'quota-host']) {
+        const n = await page.locator(`[data-testid="${t}"]`).count()
+        if (n !== 1) fail(`${tag}: ${t} row missing (${n})`)
+      }
       if ((await page.locator('[data-testid="sidebar-slot-map"]').count()) !== 0) fail(`${tag}: slot map shown with fewer than 3 tiles`)
+      const mBox = await mq.boundingBox()
+      const qBox = await qp.boundingBox()
+      if (!mBox || !qBox || mBox.y + mBox.height > qBox.y + 1) fail(`${tag}: Model quality must sit above Quota & pool`)
     }
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `tall-sessions-${width}.png`) })
 
-    // User collapse survives a data refresh ...
+    await mq.click()
+    await page.waitForFunction(() => /#\/fleet\?tab=evals/.test(location.hash), null, { timeout: 5000 }).catch(() => fail(`${tag}: Model quality click should open Fleet > Model Evals`))
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await qp.waitFor({ state: 'visible', timeout: 10000 })
+    await qp.click()
+    await page.waitForFunction(() => /#\/fleet\?tab=usage/.test(location.hash), null, { timeout: 5000 }).catch(() => fail(`${tag}: Quota & pool click should open Fleet > Usage & Quotas`))
+    await page.goto(`${BASE}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
+
+    // Explicit expand persists across a data refresh ...
     await chip.click()
-    await page.locator('[data-testid="workers-list-session-a"]').waitFor({ state: 'detached', timeout: 5000 })
-    if ((await page.evaluate(() => localStorage.getItem('amaryl.sidebar.workers.expanded.v1'))) === null) fail(`${tag}: collapse not persisted`)
+    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.evaluate(() => localStorage.getItem('amaryl.sidebar.workers.expanded.v1'))) === null) fail(`${tag}: expand not persisted`)
     await page.locator('[data-testid="top-refresh-btn"]:visible').first().click()
     await page.waitForTimeout(2500)
-    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 0) fail(`${tag}: collapsed workers re-expanded after data refresh`)
+    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 1) fail(`${tag}: explicit expand lost after data refresh`)
+    if ((await page.locator('[data-testid="workers-attention-session-a"]').count()) !== 0) fail(`${tag}: attention rows should not duplicate expanded worker list`)
     // ... and a reload.
     await page.reload({ waitUntil: 'networkidle' })
     await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
     await page.waitForTimeout(800)
-    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 0) fail(`${tag}: collapsed workers re-expanded after reload`)
-    if ((await chip.getAttribute('aria-expanded')) !== 'false') fail(`${tag}: chip should stay collapsed after reload (user pref wins)`)
-    if ((await page.locator(SUMMARY).count()) !== 1) fail(`${tag}: summary missing after reload`)
-    // Re-expanding also persists.
+    if ((await page.locator('[data-testid="workers-list-session-a"] .sb-child').count()) < 1) fail(`${tag}: explicit expand lost after reload`)
+    if ((await chip.getAttribute('aria-expanded')) !== 'true') fail(`${tag}: chip should stay expanded after reload (user pref wins)`)
+    if ((await page.locator('[data-testid="sidebar-model-quality"]').count()) !== 1) fail(`${tag}: Model quality card missing after reload`)
+    if ((await page.locator('[data-testid="sidebar-quota-pool"]').count()) !== 1) fail(`${tag}: Quota & pool card missing after reload`)
+    // Collapsing again also persists.
     await chip.click()
-    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('[data-testid="workers-list-session-a"]').waitFor({ state: 'detached', timeout: 5000 })
+    if ((await page.locator('[data-testid="workers-attention-session-a"] .sb-child').count()) < 1) fail(`${tag}: attention worker should resurface after collapsing`)
     await ctx.close()
   }
 }

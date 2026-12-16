@@ -1,6 +1,25 @@
 import { isLive, leadBase, visibleWorkers } from '../sessions/labels.ts'
 import { ULTRA_PX, WIDE_PX } from '../lib/feedDock.ts'
-import type { LeadRow, ReviewTarget, SidebarConfig, UsageResponse, WorkerSession } from '../types'
+import {
+  activeLimitNotices,
+  colabBarPct,
+  colabTone,
+  formatCompactCount,
+  hostResourceTone,
+  llmQuotaTone,
+  type QuotaTone,
+} from '../views/fleetUsageModel.ts'
+import type {
+  EvalsResponse,
+  EvalsTelemetryRow,
+  LeadRow,
+  ReviewTarget,
+  SidebarConfig,
+  UsageLimitNotice,
+  UsageProvider,
+  UsageResponse,
+  WorkerSession,
+} from '../types'
 
 export const DEFAULT_SIDEBAR_CONFIG: SidebarConfig = {
   primary_leads: [],
@@ -21,6 +40,22 @@ export function normalizeSidebarConfig(raw?: Partial<SidebarConfig> | null): Sid
   }
 }
 
+/** Why a worker should surface even when routine workers stay collapsed. */
+export function workerAttentionReason(w: WorkerSession): string {
+  if (w.needs_attention) {
+    if (w.needs_attention === 'permission') return 'perm'
+    if (w.needs_attention === 'question') return 'input'
+    return String(w.needs_attention)
+  }
+  const state = String(w.worker_state || '').toLowerCase()
+  if (state === 'stalled' || state === 'failed' || state === 'error') return state
+  return ''
+}
+
+export function workerNeedsSurface(w: WorkerSession): boolean {
+  return Boolean(workerAttentionReason(w))
+}
+
 export interface SidebarLeadChair {
   key: string
   label: string
@@ -38,6 +73,8 @@ export interface SidebarLeadChair {
   hasUnreadWorker: boolean
   activeWorkers: WorkerSession[]
   idleWorkers: WorkerSession[]
+  /** Errored, stalled or needs-attention workers that surface even when routine workers are collapsed. */
+  attentionWorkers: WorkerSession[]
   totalWorkers: number
 }
 
@@ -148,13 +185,14 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
       config.agy_only_leads.length > 0 && matchConfiguredLeadIndex(keys, config.agy_only_leads) >= 0
     const agyOnly = configuredAgyOnly || (!web && Boolean(agy))
     const workers = web ? visibleWorkers(web) : []
-    const activeWorkers = workers.filter((w) => Boolean(w.active) || Boolean(w.needs_attention))
-    const idleWorkers = workers.filter((w) => !w.active && !w.needs_attention)
+    const attentionWorkers = workers.filter(workerNeedsSurface)
+    const activeWorkers = workers.filter((w) => Boolean(w.active) || workerNeedsSurface(w))
+    const idleWorkers = workers.filter((w) => !w.active && !workerNeedsSurface(w))
     const agyUnread = Boolean(agy && (unreadAgy.has(agy.target_name) || unreadTargets.has(agy.target_name)))
     const webUnread = Boolean(web && unreadTargets.has(web.target_name))
     const hasUnreadWorker = workers.some((w) => unreadTargets.has(`worker:${w.session_id}`))
     const needsAttention = Boolean(
-      web?.needs_attention || agy?.needs_attention || workers.some((w) => Boolean(w.needs_attention)),
+      web?.needs_attention || agy?.needs_attention || workers.some(workerNeedsSurface),
     )
     const isWorking = Boolean(
       (web && isLive(web.state)) ||
@@ -177,6 +215,7 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
       hasUnreadWorker,
       activeWorkers,
       idleWorkers,
+      attentionWorkers,
       totalWorkers: workers.length,
     }
   }
@@ -369,7 +408,9 @@ export function saveWorkerExpandPrefs(
  * Whether a lead's worker section renders expanded.
  *
  * An explicit user toggle always wins (and is persisted across reloads). With no
- * explicit choice, tall viewports auto-expand only leads that have running workers.
+ * explicit choice, routine workers stay tucked behind the compact count chip on
+ * tall viewports too (bd-l0134.8); only errored/stalled/needs-attention workers
+ * surface separately (see `workerNeedsSurface`).
  */
 export function workersExpandedFor(
   leadKey: string,
@@ -377,9 +418,11 @@ export function workersExpandedFor(
   runningWorkers: number,
   prefs: WorkerExpandPrefs,
 ): boolean {
+  void tall
+  void runningWorkers
   const explicit = prefs[leadKey]
   if (typeof explicit === 'boolean') return explicit
-  return tall && runningWorkers > 0
+  return false
 }
 
 export interface SidebarHostWorkerSummary {
@@ -554,4 +597,352 @@ export function buildSlotTiles(
       running: Boolean(source.active) || source.state === 'working',
     }
   })
+}
+
+// --- Tall-sidebar macro gauges: Model quality (24h) + Quota & pool (bd-l0134.8) ---
+
+export type SidebarGaugeTone = QuotaTone
+
+export interface SidebarModelQualityRow {
+  id: string
+  label: string
+  provider: string
+  role: string
+  metricText: string
+  metricKind: 'first-pass' | 'error-rate'
+  tone: SidebarGaugeTone
+  title: string
+  regressions: number
+  errorRate: number
+}
+
+function workerScorecardFor(
+  evals: EvalsResponse,
+  provider: string,
+  model: string,
+): EvalsResponse['workers'][number] | undefined {
+  const full = provider ? `${provider}/${model}` : model
+  return (evals.workers ?? []).find((w) => {
+    const candidate = String(w.model || '')
+    return candidate === full || candidate === model || (Boolean(model) && candidate.endsWith(`/${model}`))
+  })
+}
+
+function telemetryRole(row: EvalsTelemetryRow): string {
+  const roles = row.roles && row.roles.length > 0 ? row.roles : [row.role]
+  if (roles.includes('worker')) return 'worker'
+  if (roles.includes('lead')) return 'lead'
+  if (row.role && row.role !== 'all') return String(row.role)
+  return 'model'
+}
+
+function modelQualityRowFromTelemetry(
+  evals: EvalsResponse,
+  row: EvalsTelemetryRow,
+): SidebarModelQualityRow {
+  const provider = String(row.provider || '').trim()
+  const model = String(row.model || '').trim() || 'model'
+  const scorecard = workerScorecardFor(evals, provider, model)
+  const firstPass = typeof scorecard?.first_pass_pct === 'number' && Number.isFinite(scorecard.first_pass_pct)
+    ? scorecard.first_pass_pct
+    : null
+  const regressions = typeof scorecard?.regressions_7d === 'number' ? scorecard.regressions_7d : 0
+  const canary = String(scorecard?.canary_verdict || '').toUpperCase()
+  const errorRate = typeof row.error_rate === 'number' && Number.isFinite(row.error_rate) ? row.error_rate : 0
+  const highError = errorRate >= 0.02
+  const regression = regressions > 0 || canary === 'FAIL' || canary === 'WARN'
+  const lowFirstPass = firstPass !== null && firstPass < 80
+  const tone: SidebarGaugeTone = regression || highError || lowFirstPass ? 'attn' : firstPass !== null ? 'live' : 'muted'
+  const metricKind: 'first-pass' | 'error-rate' = firstPass !== null ? 'first-pass' : 'error-rate'
+  const metricText =
+    firstPass !== null ? `${firstPass.toFixed(0)}% pass` : `${(errorRate * 100).toFixed(1)}% err`
+  const title = [
+    provider ? `${provider}/${model}` : model,
+    telemetryRole(row),
+    `${formatCompactCount(row.calls || 0)} calls`,
+    `${(errorRate * 100).toFixed(1)}% error`,
+    firstPass !== null ? `${firstPass.toFixed(0)}% first-pass` : '',
+    regression ? 'regression flag' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return {
+    id: `${provider}/${model}`,
+    label: model,
+    provider,
+    role: telemetryRole(row),
+    metricText,
+    metricKind,
+    tone,
+    title,
+    regressions,
+    errorRate,
+  }
+}
+
+/**
+ * Up to `limit` glanceable model-quality rows for the tall sidebar micro-card.
+ * Reads the existing `/api/evals` payload (24h window is requested by the card).
+ */
+export function buildModelQualityRows(
+  evals: EvalsResponse | null | undefined,
+  limit = 4,
+): SidebarModelQualityRow[] {
+  if (!evals) return []
+  const overall = evals.telemetry?.overall ?? []
+  const rows: SidebarModelQualityRow[] = []
+  const seen = new Set<string>()
+  const sorted = [...overall].sort((a, b) => (b.calls || 0) - (a.calls || 0))
+  for (const row of sorted) {
+    const item = modelQualityRowFromTelemetry(evals, row)
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    rows.push(item)
+    if (rows.length >= limit) break
+  }
+  if (rows.length === 0) {
+    // Telemetry may be empty while worker scorecards exist; surface those generically.
+    for (const w of [...(evals.workers ?? [])].sort((a, b) => (b.beads || 0) - (a.beads || 0))) {
+      const full = String(w.model || '')
+      const slash = full.indexOf('/')
+      const provider = slash > 0 ? full.slice(0, slash) : ''
+      const model = slash > 0 ? full.slice(slash + 1) : full
+      if (!model) continue
+      const id = `${provider}/${model}`
+      if (seen.has(id)) continue
+      seen.add(id)
+      const firstPass = typeof w.first_pass_pct === 'number' && Number.isFinite(w.first_pass_pct) ? w.first_pass_pct : null
+      const regressions = typeof w.regressions_7d === 'number' ? w.regressions_7d : 0
+      const canary = String(w.canary_verdict || '').toUpperCase()
+      const regression = regressions > 0 || canary === 'FAIL' || canary === 'WARN'
+      const tone: SidebarGaugeTone = regression || (firstPass !== null && firstPass < 80) ? 'attn' : firstPass !== null ? 'live' : 'muted'
+      rows.push({
+        id,
+        label: model,
+        provider,
+        role: 'worker',
+        metricText: firstPass !== null ? `${firstPass.toFixed(0)}% pass` : '—',
+        metricKind: firstPass !== null ? 'first-pass' : 'error-rate',
+        tone,
+        title: [full, 'worker', firstPass !== null ? `${firstPass.toFixed(0)}% first-pass` : '', regression ? 'regression flag' : '']
+          .filter(Boolean)
+          .join(' · '),
+        regressions,
+        errorRate: 0,
+      })
+      if (rows.length >= limit) break
+    }
+  }
+  return rows
+}
+
+/** The Model quality card hides when eval telemetry is unconfigured or empty. */
+export function modelQualityVisible(evals: EvalsResponse | null | undefined): boolean {
+  if (!evals) return false
+  const ledgerConfigured = Boolean(evals.sources?.ledger?.configured)
+  const routingConfigured = Boolean(evals.sources?.routing?.configured)
+  if (!ledgerConfigured && !routingConfigured) return false
+  return buildModelQualityRows(evals, 1).length > 0
+}
+
+export interface SidebarQuotaWindow {
+  id: string
+  label: string
+  leftPct: number
+  tone: SidebarGaugeTone
+}
+
+export interface SidebarQuotaProviderRow {
+  key: string
+  source: 'gateway' | 'agy'
+  label: string
+  windows: SidebarQuotaWindow[]
+  windowsText: string
+  tightestPct: number
+  tone: SidebarGaugeTone
+  title: string
+}
+
+export function quotaLeftPctTone(leftPct: number): SidebarGaugeTone {
+  if (!Number.isFinite(leftPct)) return 'muted'
+  return llmQuotaTone(leftPct)
+}
+
+function quotaProviderRow(
+  source: 'gateway' | 'agy',
+  index: number,
+  provider: UsageProvider,
+): SidebarQuotaProviderRow | null {
+  const windows = (provider.windows ?? []).filter((w) => typeof w.left_pct === 'number' && Number.isFinite(w.left_pct))
+  if (windows.length === 0) return null
+  const label = String(provider.label || provider.id || 'Provider').trim() || 'Provider'
+  const mapped: SidebarQuotaWindow[] = windows.map((w) => {
+    const leftPct = Math.max(0, Math.min(100, w.left_pct))
+    return {
+      id: String(w.id || w.label || 'window'),
+      label: String(w.label || w.id || 'window'),
+      leftPct,
+      tone: quotaLeftPctTone(leftPct),
+    }
+  })
+  const tightest = mapped.reduce((low, cur) => (cur.leftPct < low.leftPct ? cur : low), mapped[0])
+  const windowsText = mapped.map((w) => `${w.label} ${Math.round(w.leftPct)}%`).join(' · ')
+  return {
+    key: `${source}:${provider.id || index}`,
+    source,
+    label,
+    windows: mapped,
+    windowsText,
+    tightestPct: tightest.leftPct,
+    tone: tightest.tone,
+    title: `${label} — ${windowsText}`,
+  }
+}
+
+/**
+ * Every active provider from `/api/usage`, rendered generically from the payload.
+ * No provider ids or labels are hard-coded.
+ */
+export function buildQuotaProviderRows(usage: UsageResponse | null | undefined): SidebarQuotaProviderRow[] {
+  if (!usage) return []
+  const rows: SidebarQuotaProviderRow[] = []
+  const seen = new Set<string>()
+  const add = (source: 'gateway' | 'agy', providers: UsageProvider[] | undefined) => {
+    ;(providers ?? []).forEach((p, index) => {
+      const row = quotaProviderRow(source, index, p)
+      if (!row || seen.has(row.key)) return
+      seen.add(row.key)
+      rows.push(row)
+    })
+  }
+  add('gateway', usage.gateway?.providers)
+  add('agy', usage.agy?.groups)
+  return rows
+}
+
+export interface SidebarQuotaLockouts {
+  count: number
+  labels: string[]
+}
+
+function lockoutLabelFor(notice: UsageLimitNotice): string {
+  const provider = notice.provider.trim()
+  const model = notice.model.trim()
+  if (provider && model) return `${provider}/${model}`
+  return provider || model
+}
+
+/**
+ * Active quota lockouts from the `/api/usage` payload's `gateway.limit_notices`
+ * list (falling back to `capacity.lockouts`). Older payloads without either
+ * field gracefully yield zero lockouts, so the badge stays hidden.
+ */
+export function extractQuotaLockouts(
+  usage: UsageResponse | null | undefined,
+  nowMs = Date.now(),
+): SidebarQuotaLockouts {
+  if (!usage) return { count: 0, labels: [] }
+  const notices = usage.gateway?.limit_notices?.length
+    ? usage.gateway.limit_notices
+    : usage.capacity?.lockouts
+  const active = activeLimitNotices(notices, nowMs)
+  const labels: string[] = []
+  for (const notice of active) {
+    const label = lockoutLabelFor(notice)
+    if (label && !labels.includes(label)) labels.push(label)
+  }
+  return { count: active.length, labels }
+}
+
+export interface SidebarPoolMetrics {
+  host: {
+    label: string
+    available: boolean
+    memoryPct: number | null
+    memoryText: string
+    memoryTone: SidebarGaugeTone
+    cpuPct: number | null
+    cpuText: string
+    cpuTone: SidebarGaugeTone
+  }
+  colab: {
+    available: boolean
+    cuText: string
+    cuPct: number
+    cuTone: SidebarGaugeTone
+    slotsActive: number
+    slotsMax: number
+    slotsText: string
+    slotsPct: number
+    slotsTone: SidebarGaugeTone
+  }
+}
+
+/** Host RAM/CPU + Colab CU + active/max worker slots from `/api/usage`. */
+export function buildQuotaPoolMetrics(usage: UsageResponse | null | undefined): SidebarPoolMetrics {
+  const host = usage?.compute?.host
+  const hostLabel = String(host?.label || 'Host').trim() || 'Host'
+  const memAvailable = Boolean(host?.memory?.available) && typeof host?.memory?.used_pct === 'number'
+  const memoryPct = memAvailable ? Math.max(0, Math.min(100, Math.round(host!.memory.used_pct))) : null
+  const memoryTone: SidebarGaugeTone = memoryPct === null ? 'muted' : hostResourceTone(memoryPct, true)
+  const memoryText =
+    memoryPct === null
+      ? 'n/a'
+      : `${memoryPct}%${typeof host?.memory?.free_gb === 'number' ? ` · ${host.memory.free_gb.toFixed(0)}G free` : ''}`
+  const cpuAvailable = Boolean(host?.cpu?.available) && typeof host?.cpu?.used_pct === 'number'
+  const cpuPct = cpuAvailable ? Math.max(0, Math.min(100, Math.round(host!.cpu.used_pct))) : null
+  const cpuTone: SidebarGaugeTone = cpuPct === null ? 'muted' : hostResourceTone(cpuPct, true)
+  const cpuText =
+    cpuPct === null
+      ? 'n/a'
+      : `${cpuPct}%${typeof host?.cpu?.cores === 'number' && host.cpu.cores > 0 ? ` · ${host.cpu.cores} cores` : ''}`
+
+  const colab = usage?.compute?.colab
+  const colabAvailable = Boolean(colab?.available)
+  const cuBalance = typeof colab?.cu_balance === 'number' && Number.isFinite(colab.cu_balance) ? colab.cu_balance : null
+  const cuText = !colabAvailable || cuBalance === null ? 'Not set' : `${Math.round(cuBalance)} CU`
+  const cuTone: SidebarGaugeTone = !colabAvailable
+    ? 'muted'
+    : cuBalance === null
+      ? 'muted'
+      : colabTone(cuBalance, colab?.cu_floor, true)
+  const cuPct = colabAvailable && cuBalance !== null ? colabBarPct(cuBalance, colab?.cu_floor) : 0
+  const slotsActive = colabAvailable && typeof colab?.remote_active_workers === 'number' ? colab.remote_active_workers : 0
+  const slotsMax =
+    colabAvailable && typeof (colab?.remote_capacity || colab?.max_capacity) === 'number'
+      ? Number(colab?.remote_capacity || colab?.max_capacity)
+      : 0
+  const slotsPct = slotsMax > 0 ? Math.max(4, Math.min(100, Math.round((slotsActive / slotsMax) * 100))) : 0
+  const slotsTone: SidebarGaugeTone = !colabAvailable || slotsMax <= 0
+    ? 'muted'
+    : slotsActive >= slotsMax
+      ? 'risk'
+      : slotsActive / slotsMax >= 0.8
+        ? 'attn'
+        : 'live'
+  const slotsText = colabAvailable ? `${slotsActive} / ${slotsMax} slots` : 'n/a'
+
+  return {
+    host: {
+      label: hostLabel,
+      available: Boolean(host?.available),
+      memoryPct,
+      memoryText,
+      memoryTone,
+      cpuPct,
+      cpuText,
+      cpuTone,
+    },
+    colab: {
+      available: colabAvailable,
+      cuText,
+      cuPct,
+      cuTone,
+      slotsActive,
+      slotsMax,
+      slotsText,
+      slotsPct,
+      slotsTone,
+    },
+  }
 }

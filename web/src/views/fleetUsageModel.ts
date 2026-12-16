@@ -120,6 +120,41 @@ export function llmQuotaTone(leftPct: number): QuotaTone {
   return 'live'
 }
 
+const INACTIVE_LOCKOUT_STATUSES = new Set(['inactive', 'resolved', 'cleared', 'expired', 'ok', 'none', 'closed'])
+
+/**
+ * Active, PII-safe quota lockouts from a `limit_notices` / `capacity.lockouts`
+ * list. Expired `until` values and inactive statuses are dropped; entries that
+ * leak an email address are never rendered.
+ */
+export function activeLimitNotices(
+  notices: UsageLimitNotice[] | null | undefined,
+  nowMs = Date.now(),
+): UsageLimitNotice[] {
+  const out: UsageLimitNotice[] = []
+  const seen = new Set<string>()
+  for (const notice of notices ?? []) {
+    if (!notice || typeof notice !== 'object') continue
+    const provider = typeof notice.provider === 'string' ? notice.provider.trim() : ''
+    const model = typeof notice.model === 'string' ? notice.model.trim() : ''
+    const why = typeof notice.why === 'string' ? notice.why.trim() : ''
+    const status = typeof notice.status === 'string' ? notice.status.trim() : ''
+    const until = typeof notice.until === 'string' ? notice.until.trim() : ''
+    if (!provider && !model) continue
+    if ([provider, model, why].some((v) => v.includes('@'))) continue
+    if (status.toLowerCase() && INACTIVE_LOCKOUT_STATUSES.has(status.toLowerCase())) continue
+    if (until) {
+      const ts = Date.parse(until)
+      if (Number.isFinite(ts) && ts <= nowMs) continue
+    }
+    const key = `${provider}|${model}|${why}|${status}|${until}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ provider, model, why, status, until })
+  }
+  return out
+}
+
 function buildHostBar(host?: ComputeHostResources | null): MicroBarModel {
   const shortLabel = host?.label?.trim()
   const label = shortLabel && shortLabel.toLowerCase() !== 'host' ? `${shortLabel} RAM` : 'Host RAM'
@@ -465,9 +500,7 @@ export function buildCapacityCardModel(usage: UsageResponse | null | undefined):
         tone,
       }
     })
-  const lockouts = (Array.isArray(cap?.lockouts) ? cap!.lockouts : []).filter(
-    (l) => l && typeof l.provider === 'string' && !l.provider.includes('@') && !l.why.includes('@'),
-  )
+  const lockouts = activeLimitNotices(cap?.lockouts)
   const pace = capacityPaceModel(finiteOrNull(cap?.burn_pace) ?? providers.reduce<number | null>((acc, p) => {
     if (p.pace === null) return acc
     return acc === null ? p.pace : Math.max(acc, p.pace)

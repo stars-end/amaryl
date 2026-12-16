@@ -249,7 +249,8 @@
       "remote": false,
       "repo": "acme-app",
       "parent_target": "session-a:oc",
-      "session_url": "/server/local/session/ses_demo_w1"
+      "session_url": "/server/local/session/ses_demo_w1",
+      "needs_attention": "permission"
     },
     {
       "session_id": "ses_demo_w2",

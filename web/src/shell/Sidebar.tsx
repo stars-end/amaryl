@@ -43,6 +43,8 @@ import { parseHash } from '../app/route'
 import { Emblem } from './Emblem'
 import { HostStatusPopover } from './HostStatusPopover'
 import { UsageCard } from './UsageCard'
+import { ModelQualityCard } from './ModelQualityCard'
+import { QuotaPoolCard } from './QuotaPoolCard'
 import { formatPT } from '../utils/time'
 import {
   SLOT_MAP_MIN_TILES,
@@ -52,7 +54,7 @@ import {
   collectSlotSources,
   loadWorkerExpandPrefs,
   saveWorkerExpandPrefs,
-  summarizeHostWorkers,
+  workerAttentionReason,
   workersExpandedFor,
   type SidebarLeadChair,
   type SidebarRailModel,
@@ -313,6 +315,7 @@ export function Sidebar(props: SidebarProps) {
     selectedOverride?: boolean
     agy?: boolean
     mutedRow?: boolean
+    attention?: boolean
     extra?: ReactNode
   }) => {
     const depth = opts.depth || 0
@@ -327,10 +330,12 @@ export function Sidebar(props: SidebarProps) {
             ? 'bg-sidebar-accent text-sidebar-accent-foreground'
             : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground',
           opts.mutedRow && !isSelected && 'opacity-70',
+          opts.attention && !isSelected && 'bg-[var(--attn-bg)] text-[var(--color-attn)]',
         )}
         data-depth={depth}
         data-agy={opts.agy || undefined}
         data-muted={opts.mutedRow || undefined}
+        data-attention={opts.attention || undefined}
         data-selected={isSelected}
         title={opts.title}
         onClick={(e) => opts.onOpen(e.shiftKey ? 'right' : 'left')}
@@ -403,7 +408,8 @@ export function Sidebar(props: SidebarProps) {
   const renderWorkerRow = (w: WorkerSession, depth: number, mutedRow = false) => {
     const wKey = workerKey(w)
     const workerPt = formatPT(w.updated_at)
-    const workerAttn = Boolean(w.needs_attention)
+    const attentionReason = workerAttentionReason(w)
+    const workerAttn = Boolean(attentionReason)
     const workerUnread = Boolean(!w.active && props.unreadTargets?.has(wKey))
     const unseenRef = !w.active ? props.unseenTurnRefs?.get(wKey) : undefined
     const hostTag = workerHostTag(w)
@@ -414,8 +420,9 @@ export function Sidebar(props: SidebarProps) {
       label: workerName,
       depth,
       mutedRow,
+      attention: workerAttn,
       dot: <span className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(tone))} />,
-      title: `${w.title || workerName} · ${workerAttn ? `needs ${w.needs_attention}` : w.active ? 'running' : workerUnread ? 'finished turn' : 'recent'}${hostTag ? ` · ${hostTag}` : ''}${workerPt ? ` · ${workerPt}` : ''}`,
+      title: `${w.title || workerName} · ${workerAttn ? `needs ${attentionReason}` : w.active ? 'running' : workerUnread ? 'finished turn' : 'recent'}${hostTag ? ` · ${hostTag}` : ''}${workerPt ? ` · ${workerPt}` : ''}`,
       extra:
         hostTag || workerAttn || unseenRef ? (
           <>
@@ -427,7 +434,7 @@ export function Sidebar(props: SidebarProps) {
             )}
             {workerAttn && (
               <Badge variant="attn" className="px-1 py-0 text-[10px]">
-                {w.needs_attention === 'permission' ? 'perm' : 'input'}
+                {attentionReason}
               </Badge>
             )}
           </>
@@ -459,6 +466,7 @@ export function Sidebar(props: SidebarProps) {
     const pt = formatPT(primary.updated_at || agy?.updated_at)
     const leadAttn = chair.needsAttention
     const workersExpanded = workersExpandedFor(chair.key, tallSidebar, chair.activeWorkers.length, workerPrefs)
+    const attentionWorkers = tallSidebar && !workersExpanded ? chair.attentionWorkers : []
     const showIdleWorkers = Boolean(idleWorkersExpanded[chair.key])
     const agyPt = formatPT(agy?.updated_at)
     const agyWorking = Boolean(agy && isLive(agy.state))
@@ -502,14 +510,17 @@ export function Sidebar(props: SidebarProps) {
         <button
           type="button"
           className={cn(
-            'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted px-1 font-mono text-[10.5px] tabular-nums text-muted-foreground transition-colors hover:border-input hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-            chair.activeWorkers.length > 0 && 'text-foreground',
+            'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm border px-1 font-mono text-[10.5px] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            chair.attentionWorkers.length > 0
+              ? 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-[var(--color-attn)] hover:border-input'
+              : 'border-border bg-muted text-muted-foreground hover:border-input hover:bg-accent hover:text-foreground',
           )}
           data-testid="worker-expand-chip"
-          data-running={chair.activeWorkers.length > 0 ? 'true' : undefined}
+          data-running={chair.activeWorkers.some((w) => Boolean(w.active)) ? 'true' : undefined}
+          data-attention={chair.attentionWorkers.length > 0 ? 'true' : undefined}
           aria-expanded={workersExpanded}
           aria-label={`${workersExpanded ? 'Collapse' : 'Expand'} ${chair.totalWorkers} ${chair.totalWorkers === 1 ? 'worker' : 'workers'} for ${chair.label}`}
-          title={`${chair.activeWorkers.length} running · ${chair.idleWorkers.length} idle`}
+          title={`${chair.attentionWorkers.length} need attention · ${chair.activeWorkers.length} running · ${chair.idleWorkers.length} idle`}
           onClick={(e) => {
             e.stopPropagation()
             toggleWorkers(chair.key, workersExpanded)
@@ -520,7 +531,9 @@ export function Sidebar(props: SidebarProps) {
             className={cn('transition-transform', workersExpanded && 'rotate-90')}
             data-open={workersExpanded || undefined}
           />
-          {chair.activeWorkers.length > 0 && <span className={cn('size-1.5 rounded-full', statusDotClass('live'))} aria-hidden />}
+          {chair.attentionWorkers.length > 0 && (
+            <span className={cn('size-1.5 rounded-full', statusDotClass('attn'))} aria-hidden />
+          )}
           <span>{chair.totalWorkers}</span>
         </button>
       ) : null
@@ -570,6 +583,11 @@ export function Sidebar(props: SidebarProps) {
           menu,
           onOpen: (side) => props.onOpenSession(chair.defaultOpenTarget, side, chair.label),
         })}
+        {attentionWorkers.length > 0 && (
+          <div className="flex flex-col gap-0.5" data-testid={`workers-attention-${chair.label}`}>
+            {attentionWorkers.map((w) => renderWorkerRow(w, 1))}
+          </div>
+        )}
         {workersExpanded && chair.totalWorkers > 0 && (
           <div className="flex flex-col gap-0.5" data-testid={`workers-list-${chair.label}`}>
             {chair.activeWorkers.map((w) => renderWorkerRow(w, 1))}
@@ -765,24 +783,15 @@ export function Sidebar(props: SidebarProps) {
     (name) => model.byName.get(name)?.session_title || targetLabel(name),
   )
   const showSlotMap = slotMapTier && slotTiles.length >= SLOT_MAP_MIN_TILES
-  const hostSummary = tallSidebar ? summarizeHostWorkers(props.usage, rail) : null
-
-  const summaryNode = tallSidebar && hostSummary ? (
-    <div
-      className="flex shrink-0 items-center gap-1.5 border-t border-sidebar-border px-2.5 py-1.5 text-[10.5px] text-muted-foreground"
-      data-testid="sidebar-summary"
-      data-running-workers={hostSummary.runningWorkers}
-      data-total-workers={hostSummary.totalWorkers}
-      title={hostSummary.detail}
-    >
-      <span
-        className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(hostSummary.runningWorkers > 0 ? 'live' : 'idle'))}
-        aria-hidden
-      />
-      <span className="min-w-0 truncate" data-testid="host-worker-summary">
-        {hostSummary.text}
-      </span>
-    </div>
+  const tallDesktopSidebar = tallSidebar && variant === 'side'
+  const modelQualityNode = tallDesktopSidebar ? (
+    <ModelQualityCard onOpenModelEvals={() => props.onNavigate({ name: 'fleet', tab: 'evals' })} />
+  ) : null
+  const quotaPoolNode = tallDesktopSidebar ? (
+    <QuotaPoolCard
+      usage={props.usage}
+      onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })}
+    />
   ) : null
 
   const slotMapNode = showSlotMap ? (
@@ -1165,7 +1174,6 @@ export function Sidebar(props: SidebarProps) {
           {variant === 'sheet' && (
             <>
               {slotMapNode}
-              {summaryNode}
               <UsageCard
                 usage={props.usage}
                 refreshing={props.usageRefreshing}
@@ -1186,17 +1194,23 @@ export function Sidebar(props: SidebarProps) {
         {variant === 'side' && (
           <>
             {slotMapNode}
-            {summaryNode}
-            <UsageCard
-              usage={props.usage}
-              refreshing={props.usageRefreshing}
-              onRefresh={props.onRefreshUsage}
-              agyAccounts={props.agyAccounts}
-              switchingAgyAccount={props.switchingAgyAccount}
-              agySwitchError={props.agySwitchError}
-              onSwitchAgyAccount={props.onSwitchAgyAccount}
-              onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })}
-            />
+            {tallDesktopSidebar ? (
+              <>
+                {modelQualityNode}
+                {quotaPoolNode}
+              </>
+            ) : (
+              <UsageCard
+                usage={props.usage}
+                refreshing={props.usageRefreshing}
+                onRefresh={props.onRefreshUsage}
+                agyAccounts={props.agyAccounts}
+                switchingAgyAccount={props.switchingAgyAccount}
+                agySwitchError={props.agySwitchError}
+                onSwitchAgyAccount={props.onSwitchAgyAccount}
+                onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })}
+              />
+            )}
           </>
         )}
 

@@ -75,8 +75,8 @@ describe('tall sidebar breakpoints', () => {
 })
 
 describe('worker expansion prefs', () => {
-  it('auto-expands running workers only when tall, never idle-only leads', () => {
-    assert.equal(workersExpandedFor('a:oc', true, 2, {}), true)
+  it('keeps routine healthy workers collapsed by default on tall and short viewports', () => {
+    assert.equal(workersExpandedFor('a:oc', true, 2, {}), false)
     assert.equal(workersExpandedFor('a:oc', true, 0, {}), false)
     assert.equal(workersExpandedFor('a:oc', false, 2, {}), false)
   })
