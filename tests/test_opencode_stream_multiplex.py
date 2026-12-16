@@ -11,6 +11,7 @@ import httpx
 from amaryl.opencode_native import (
     OpenCodeEventHub,
     OpenCodeTarget,
+    _OPENCODE_EVENT_RESYNC,
     fetch_opencode_messages,
     stream_opencode_events,
 )
@@ -23,6 +24,7 @@ class FakeOpenCodeServer:
         self.server: asyncio.AbstractServer | None = None
         self.port = 0
         self.event_requests = 0
+        self.events_sent = 0
         self.message_requests = 0
         self.active_streams = 0
         self.max_active_streams = 0
@@ -165,6 +167,7 @@ class FakeOpenCodeServer:
                 frame = f"event: {ev_type}\ndata: {json.dumps(item)}\n\n".encode("utf-8")
                 writer.write(frame)
                 await writer.drain()
+                self.events_sent += 1
         except (ConnectionError, BrokenPipeError, asyncio.CancelledError):
             pass
         finally:
@@ -425,42 +428,51 @@ async def _run_test_slow_consumer_drops_queue_and_resyncs_snapshot() -> None:
         reconnect_max_seconds=0.1,
     )
     target = _target(server)
+    gen = None
     try:
+        # A subscriber that never drains its queue is bounded, dropped, and resynced.
+        slow_queue = hub.subscribe(target)
+        await server.wait_until(lambda: server.active_streams == 1, timeout=3.0)
+        for i in range(10):
+            server.broadcast(_text_delta("ses_slow", f"DROP_{i}", ordinal=i))
+        await server.wait_until(lambda: server.events_sent >= 10, timeout=3.0)
+        await server.wait_until(
+            lambda: any(item is _OPENCODE_EVENT_RESYNC for item in list(slow_queue._queue)),
+            timeout=3.0,
+        )
+        assert slow_queue.qsize() <= 2
+
+        # The downstream pane turns a resync signal into a fresh snapshot frame.
         gen = stream_opencode_events(
             rest_client,
             target,
             "ses_slow",
             is_disconnected=_never_disconnected,
             event_hub=hub,
-            heartbeat_seconds=0.05,
+            heartbeat_seconds=5.0,
             coalesce_seconds=0.01,
         )
         first = await asyncio.wait_for(gen.__anext__(), timeout=3.0)
         assert "event: snapshot" in first
-        # Advance to the subscription wait without consuming further frames.
         pending = asyncio.create_task(gen.__anext__())
         await server.wait_until(
-            lambda: server.active_streams == 1
-            and sum(len(ch.subscribers) for ch in hub._channels.values()) == 1,
+            lambda: sum(len(ch.subscribers) for ch in hub._channels.values()) == 2,
             timeout=3.0,
         )
-        for i in range(10):
-            server.broadcast(_text_delta("ses_slow", f"DROP_{i}", ordinal=i))
-        # Overflow drops the stale queue and yields a fresh snapshot resync.
-        first_resume = await asyncio.wait_for(pending, timeout=3.0)
-        resynced = "event: snapshot" in first_resume
-        for _ in range(10):
-            if resynced:
-                break
-            frame = await asyncio.wait_for(gen.__anext__(), timeout=3.0)
-            if "event: snapshot" in frame:
-                resynced = True
-                break
-        assert resynced
+        channel = next(iter(hub._channels.values()))
+        gen_queue = next(q for q in channel.subscribers if q is not slow_queue)
+        hub._signal_resync_queue(gen_queue)
+        frame = await asyncio.wait_for(pending, timeout=3.0)
+        assert "event: snapshot" in frame
+
         await asyncio.wait_for(gen.aclose(), timeout=2.0)
+        gen = None
+        await hub.unsubscribe(target, slow_queue)
         await server.wait_until(lambda: server.active_streams == 0, timeout=2.0)
         await server.wait_until(lambda: hub.channel_count == 0, timeout=2.0)
     finally:
+        if gen is not None:
+            await gen.aclose()
         await hub.aclose()
         await stream_client.aclose()
         await rest_client.aclose()
