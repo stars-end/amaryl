@@ -181,6 +181,10 @@ class BoardConfig:
     sidebar_primary_leads: list[str] = field(default_factory=list)
     sidebar_agy_only_leads: list[str] = field(default_factory=list)
     sidebar_collapse_secondary_sections: bool = True
+    # Stable repo-group order for the sidebar; empty means first-seen order. */
+    sidebar_repos: list[str] = field(default_factory=list)
+    # Optional per-repo colour override (any CSS colour; resolved to an OKLCH hue in the web client). */
+    sidebar_repo_colors: dict[str, str] = field(default_factory=dict)
     pair_desktop_cli: str = ""
     pair_launcher_cli: str = ""
     pair_rex_session: str = "founder"
@@ -418,7 +422,17 @@ class BoardConfig:
             "primary_leads": list(self.sidebar_primary_leads),
             "agy_only_leads": list(self.sidebar_agy_only_leads),
             "collapse_secondary_sections": bool(self.sidebar_collapse_secondary_sections),
+            "repos": self._sidebar_repos_dict(),
         }
+
+    def _sidebar_repos_dict(self) -> dict[str, Any]:
+        # Emitted as a table so key order is the group order and each repo may carry a colour.
+        out: dict[str, Any] = {}
+        for name in self.sidebar_repos:
+            out[name] = {"color": self.sidebar_repo_colors.get(name, "")} if self.sidebar_repo_colors.get(name) else {}
+        for name, color in self.sidebar_repo_colors.items():
+            out.setdefault(name, {"color": color})
+        return out
 
     def bd_env(self, write: bool = False) -> dict[str, str]:
         """Environment for one bd call. Only a board write carries the board token."""
@@ -443,6 +457,24 @@ def _parse_list(val: Any) -> list[str]:
     if isinstance(val, str):
         return [part.strip() for part in val.split(",") if part.strip()]
     return []
+
+
+def _parse_sidebar_repos(cfg: BoardConfig, raw: Any) -> None:
+    """`[sidebar] repos`: a list of names, or a table `{ name = { color = "..." } }` (key order = group order)."""
+    names: list[str] = []
+    colors: dict[str, str] = {}
+    if isinstance(raw, list):
+        names = _parse_list(raw)
+    elif isinstance(raw, dict):
+        for name, value in raw.items():
+            clean = str(name).strip()
+            if not clean:
+                continue
+            names.append(clean)
+            if isinstance(value, dict) and str(value.get("color") or "").strip():
+                colors[clean] = str(value["color"]).strip()
+    cfg.sidebar_repos = names
+    cfg.sidebar_repo_colors = colors
 
 
 def _parse_pair_target(key: str, raw: Any) -> PairTargetConfig:
@@ -747,6 +779,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.sidebar_collapse_secondary_sections = bool(sidebar["collapse_secondary_sections"])
     elif "collapse_secondary_sections" in web:
         cfg.sidebar_collapse_secondary_sections = bool(web["collapse_secondary_sections"])
+    _parse_sidebar_repos(cfg, sidebar.get("repos"))
 
     if pair.get("server"):
         raise ValueError("pair.server is not supported; use pair.desktop_cli")
@@ -1264,6 +1297,7 @@ def _apply_demo_presentation(cfg: BoardConfig, data: dict[str, Any]) -> BoardCon
         cfg.sidebar_collapse_secondary_sections = bool(sidebar["collapse_secondary_sections"])
     elif "collapse_secondary_sections" in web:
         cfg.sidebar_collapse_secondary_sections = bool(web["collapse_secondary_sections"])
+    _parse_sidebar_repos(cfg, sidebar.get("repos"))
     if os.environ.get("AMARYL_SIDEBAR_PRIMARY_LEADS"):
         cfg.sidebar_primary_leads = _parse_list(os.environ["AMARYL_SIDEBAR_PRIMARY_LEADS"])
     if os.environ.get("AMARYL_SIDEBAR_AGY_ONLY_LEADS"):

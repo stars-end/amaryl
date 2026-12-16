@@ -33,6 +33,8 @@ import {
   type UndoToast,
 } from './slotReducer.ts'
 import { sessionStore, type SessionStore } from './sessionStore.ts'
+import { planWorkspace, type WorkspacePlan } from './workspacePlan.ts'
+export { planWorkspace, type WorkspacePlan }
 import { decideSwaps, emptyHysteresis, rankByAttention, type AttentionCandidate } from './attentionRanking'
 import {
   isAgy,
@@ -132,6 +134,8 @@ export interface Panes {
   flashSlot: number | null
   /** Dry run for the hover preview: what slot would this session open into? */
   previewOpen: (sessionId: string) => OpenPreview
+  /** Dry run of the sidebar click rules: which slot the clicked row lands in, and what else moves. */
+  previewWorkspace: (targetName: string, isPhone?: boolean, side?: PaneSide) => WorkspacePlan
   /** Session-keyed store: drafts, scroll and stream state survive slot moves. */
   sessions: SessionStore
   /** Ordered slots (v3). left === slots[0], right === slots[1]. */
@@ -306,23 +310,19 @@ export function usePanes(
 
   const openWorkspace = useCallback(
     (targetName: string, opts?: WorkspaceOpts) => {
-      const side = opts?.side ?? 'left'
-      const isPhone = Boolean(opts?.isPhone)
-      // Explicit Shift+click is a placement: the user named the slot, so it goes to slot 1.
-      if (side === 'right' && !isPhone) {
+      const target = model.byName.get(targetName)
+      dispatch({ type: 'maximize', slot: null })
+
+      const plan = planWorkspace(model, targetName, opts, workspacesRef.current[targetName], paneCount, targetPaneUrl)
+      if (plan.explicitRight) {
         place(1, targetName, opts?.url, opts?.label)
         return
       }
 
-      const target = model.byName.get(targetName)
-      const isWorker = targetName.startsWith('worker:')
-      dispatch({ type: 'maximize', slot: null })
-
       /**
-       * Place a resolved workspace pair through the reducer: the lead surface in
-       * slot 0, its agy buddy in slot 1 (or slot 1 emptied for a single-pane
-       * workspace). Each slot is a plain replace with its own back entry, so
-       * Cmd+[ on either slot restores what the workspace replaced.
+       * Place the planned pair through the reducer: each slot is a plain replace
+       * with its own back entry, so Cmd+[ on either slot restores what the
+       * workspace replaced.
        */
       const placePair = (left: OpenedSession, right: OpenedSession | null, visible: 1 | 2) => {
         const now = Date.now()
@@ -335,91 +335,39 @@ export function usePanes(
         if (visible === 2 && cur === 1) dispatch({ type: 'layout', choice: '2x1' })
         else if (visible === 1 && cur === 2) dispatch({ type: 'close', slot: 1 })
       }
-      const session = (name: string, url: string | null, label?: string): OpenedSession => ({ sessionId: name, url, ...(label ? { label } : {}) })
+      placePair(plan.left, plan.right, plan.visible)
 
-      // 1. Standalone ad-hoc Neon sub-task (not paired with any lead): clean full-width workspace
-      if (target && isAgy(target) && !model.webPeer(targetName)) {
-        const resolved = opts?.url ?? targetPaneUrl(target)
-        placePair(session(targetName, resolved, opts?.label), null, 1)
-        setNotice(
-          !resolved && !paneProblem(target, targetName, opts?.label, model.pinCommand)
-            ? `${opts?.label || targetLabel(targetName)} has no browser route.`
-            : '',
-        )
-        return
+      const owner = targetName.startsWith('worker:') ? model.workerLead(targetName)?.target_name : undefined
+      if (owner) {
+        saveLeadWorkspace(owner, {
+          leftTarget: targetName,
+          leftUrl: opts?.url ?? null,
+          leftLabel: opts?.label,
+          showAgy: plan.visible === 2,
+        })
+      } else if (target && (isAgy(target) ? model.webPeer(targetName) : !isAgy(target) && !isCfHarness(target))) {
+        const leadName = isAgy(target) ? model.webPeer(targetName)!.target_name : targetName
+        saveLeadWorkspace(leadName, {
+          leftTarget: plan.left.sessionId,
+          leftUrl: plan.left.url,
+          leftLabel: plan.left.label,
+          showAgy: plan.visible === 2,
+        })
       }
-
-      // 1b. Cloudflare Native read-only companion: open in Left pane (Shift+click opens on Right for side-by-side comparison)
-      if (target && isCfHarness(target)) {
-        const resolved = opts?.url ?? targetPaneUrl(target)
-        placePair(session(targetName, resolved, opts?.label || target.session_title || undefined), null, 1)
-        setNotice('')
-        return
-      }
-
-      // 2. Paired agy buddy under a lead: open its Lead (left) + agy buddy (right) atomically
-      //    (unless single-pane phone, no web peer, or lead is configured in agy_only_leads without forceAgy).
-      if (target && isAgy(target)) {
-        const web = model.webPeer(targetName)
-        const agyUrl = opts?.url ?? targetPaneUrl(target)
-        const agyOnly = model.isAgyOnly(targetName) || (web ? model.isAgyOnly(web.target_name) : false)
-        if (isPhone || !web || (agyOnly && !opts?.forceAgy)) {
-          placePair(session(targetName, agyUrl, opts?.label), null, 1)
-          setNotice('')
-          return
-        }
-        const saved = workspacesRef.current[web.target_name]
-        const leftTarget = saved?.leftTarget?.startsWith('worker:') ? saved.leftTarget : web.target_name
-        const leftUrl = leftTarget === web.target_name ? targetPaneUrl(web) : (saved?.leftUrl ?? targetPaneUrl(web))
-        const leftLabel = leftTarget === web.target_name ? undefined : saved?.leftLabel
-        placePair(session(leftTarget, leftUrl, leftLabel), session(targetName, agyUrl, opts?.label), 2)
-        saveLeadWorkspace(web.target_name, { leftTarget, leftUrl, leftLabel, showAgy: true })
-        setNotice('')
-        return
-      }
-
-      // 3. Worker under a lead: open worker on Left, keep its owner lead's paired agy synced on Right
-      if (isWorker) {
-        const owner = model.workerLead(targetName)
-        const resolved = opts?.url ?? null
-        const peer = owner ? model.agyPeer(owner.target_name) : undefined
-        const saved = owner ? workspacesRef.current[owner.target_name] : undefined
-        const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? paneCount === 2)
-        placePair(session(targetName, resolved, opts?.label), wantAgy && peer ? session(peer.target_name, targetPaneUrl(peer)) : null, wantAgy ? 2 : 1)
-        if (owner) {
-          saveLeadWorkspace(owner.target_name, {
-            leftTarget: targetName,
-            leftUrl: resolved,
-            leftLabel: opts?.label,
-            showAgy: wantAgy,
-          })
-        }
-        setNotice('')
-        return
-      }
-
-      // 4. Lead workspace (OpenCode): swap ENTIRE workspace atomically to this lead + its paired agy,
-      //    unless configured in agy_only_leads (default single-pane agy full-width unless preferWeb or forceAgy).
-      const leadUrl = opts?.url ?? targetPaneUrl(target)
-      const peer = model.agyPeer(targetName)
-      if (model.isAgyOnly(targetName) && peer && !opts?.preferWeb && !opts?.forceAgy) {
-        const agyUrl = targetPaneUrl(peer)
-        placePair(session(peer.target_name, agyUrl), null, 1)
-        saveLeadWorkspace(targetName, { leftTarget: peer.target_name, leftUrl: agyUrl, leftLabel: undefined, showAgy: false })
-        setNotice('')
-        return
-      }
-      const saved = workspacesRef.current[targetName]
-      const wantAgy = !isPhone && Boolean(peer) && (opts?.forceAgy ?? saved?.showAgy ?? true)
-      placePair(session(targetName, leadUrl, opts?.label), wantAgy && peer ? session(peer.target_name, targetPaneUrl(peer)) : null, wantAgy ? 2 : 1)
-      saveLeadWorkspace(targetName, { leftTarget: targetName, leftUrl: leadUrl, leftLabel: undefined, showAgy: wantAgy })
       setNotice(
-        !targetName || leadUrl || paneProblem(target, targetName, opts?.label, model.pinCommand)
+        !targetName || (plan.slot === 0 ? plan.left.url : plan.right?.url) || paneProblem(target, targetName, opts?.label, model.pinCommand)
           ? ''
           : `${opts?.label || targetLabel(targetName)} has no browser route.`,
       )
     },
-    [model, open, paneCount, saveLeadWorkspace, dispatch],
+    [model, place, paneCount, saveLeadWorkspace, dispatch],
+  )
+
+  /** Dry run for the hover ghost: the slot the clicked session would land in. Reads live state, never mutates. */
+  const previewWorkspace = useCallback(
+    (targetName: string, isPhone = false, side: PaneSide = 'left'): WorkspacePlan =>
+      planWorkspace(model, targetName, { side, isPhone }, workspacesRef.current[targetName], paneCount, targetPaneUrl),
+    [model, paneCount],
   )
 
   const back = useCallback((slot?: number) => dispatch({ type: 'back', slot, now: Date.now() }), [dispatch])
@@ -539,7 +487,7 @@ export function usePanes(
             if (pick) {
               next[0] = makeSlot(pick.target_name, targetPaneUrl(pick))
               // The paired agy buddy joins slot 1 only when a split is already on screen.
-              if (!isAgy(pick) && !model.isAgyOnly(pick.target_name) && cur.visible >= 2) {
+              if (!isAgy(pick) && cur.visible >= 2) {
                 const peer = model.agyPeer(pick.target_name)
                 if (peer && !next[1]?.targetName) next[1] = makeSlot(peer.target_name, targetPaneUrl(peer))
               }
@@ -651,6 +599,7 @@ export function usePanes(
     undo: state.undo,
     flashSlot: state.flash?.slot ?? null,
     previewOpen: preview,
+    previewWorkspace,
   }
 }
 

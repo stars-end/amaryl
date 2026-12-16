@@ -368,8 +368,16 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.match(hook, /const \[state, setState\] = useState<SlotState>/)
     assert.match(hook, /const dispatch = useCallback\(\(action: SlotAction\) => setState\(\(cur\) => slots\(cur, action\)\), \[\]\)/)
     assert.match(hook, /if \(cur\.visible === 4 \|\| cur\.visible === 2\) \{\s*dispatch\(\{ type: 'layout', choice: '2x1' \}\)/)
-    assert.match(hook, /if \(isPhone \|\| !web \|\| \(agyOnly && !opts\?\.forceAgy\)\) \{\s*placePair\([^\n]*, null, 1\)/)
-    assert.match(hook, /const wantAgy = !isPhone && Boolean\(peer\)/)
+    // The click rules live in the pure planWorkspace (shared with the hover ghost); the hook places its pair.
+    const planSrc = readFileSync(new URL('../src/sessions/workspacePlan.ts', import.meta.url), 'utf8')
+    assert.match(planSrc, /if \(isPhone \|\| !web\) return \{ left: session\(targetName, agyUrl, opts\?\.label\), right: null, visible: 1, slot: 0/)
+    assert.match(hook, /placePair\(plan\.left, plan\.right, plan\.visible\)/)
+    assert.match(hook, /previewWorkspace = useCallback\(/)
+    // The hook imports the plan instead of keeping a private copy of the rules.
+    assert.match(hook, /import \{ planWorkspace, type WorkspacePlan \} from '\.\/workspacePlan\.ts'/)
+    // No agy_only special case: every repo is an ordinary single-agy repo.
+    assert.doesNotMatch(hook, /isAgyOnly|agyOnly/)
+    assert.match(planSrc, /const wantAgy = !isPhone && Boolean\(peer\)/)
     // Pins, the separate target index and the linked left-pair rule are gone.
     assert.doesNotMatch(hook, /replaceLeftPair|setPinned|slotIsPinned|lockSlot|lockedSlots/)
     assert.doesNotMatch(readFileSync(new URL('../src/sessions/paneSlots.ts', import.meta.url), 'utf8'), /export function (replaceLeftPair|setPinned|slotIsPinned)/)

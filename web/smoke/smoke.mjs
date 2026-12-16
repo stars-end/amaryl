@@ -143,123 +143,148 @@ async function run(browser, width, height) {
   await ctx.close()
 }
 
-// Verify compact 3-tier sidebar rail, worker expand chip, and More toggle on desktop & phone.
+// Verify the 220px repo-grouped flat sidebar: repo headers are the only collapsible control, leaves are
+// agy > OpenCode > one workers row, slot badges are solid/dotted from the layout, the hover ghost matches the
+// reducer, amber appears only for needs-you, and the collapse survives a reload. Desktop & phone.
 async function checkCompactSidebarRail(browser) {
-  // 1. Desktop compact rail (demo default) + persistence of More fold
+  const stubRoute = (ctx) =>
+    ctx.route(`${STUB}/**`, (route) => {
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
+    })
+  // 1. Desktop demo default: three repos (one per lead), no expanded children on boot, width 220.
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
-    page.on('pageerror', (e) => fail(`compact-rail-desktop: page error ${e.message}`))
+    page.on('pageerror', (e) => fail(`repo-rail-desktop: page error ${e.message}`))
     page.on('console', (m) => {
-      if (m.type() === 'error') fail(`compact-rail-desktop: console error ${m.text()}`)
+      if (m.type() === 'error') fail(`repo-rail-desktop: console error ${m.text()}`)
     })
-    await ctx.route(`${STUB}/**`, (route) => {
-      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
-    })
-
+    await stubRoute(ctx)
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-lead-chair]').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
 
-    // No duplicate ↳ agy child rows or expanded worker rows on boot
-    const initialChildCount = await page.locator('.sb-child').count()
-    if (initialChildCount !== 0) {
-      fail(`compact-rail-desktop: expected 0 expanded child rows by default, got ${initialChildCount}`)
+    const width = await page.locator('.am-sidebar').evaluate((el) => el.getBoundingClientRect().width)
+    if (Math.round(width) !== 220) fail(`repo-rail-desktop: sidebar should be 220px, got ${width}`)
+    if ((await page.locator('.sb-child').count()) !== 0) fail('repo-rail-desktop: no child rows expected')
+    const groups = await page.locator('[data-repo-group]').evaluateAll((els) => els.map((el) => el.getAttribute('data-repo-group')))
+    // session-a, session-c, the lone session-b, and the ad-hoc Neon sub-task bucket.
+    if (groups.length !== 4) fail(`repo-rail-desktop: expected 4 repo groups in demo, got ${JSON.stringify(groups)}`)
+    // Only the repo header is collapsible: exactly one repo toggle per group and nothing else toggles leaves.
+    for (const g of groups) {
+      const n = await page.locator(`[data-repo-group="${g}"] [data-testid="repo-toggle"]`).count()
+      if (n !== 1) fail(`repo-rail-desktop: ${g} should have exactly one repo toggle, got ${n}`)
     }
-    const leadCount = await page.locator('[data-lead-chair]').count()
-    if (leadCount !== 2) {
-      fail(`compact-rail-desktop: expected 2 demo lead chairs, got ${leadCount}`)
+    if ((await page.locator('[data-testid="sidebar-more-toggle"], [data-testid="worker-expand-chip"], [data-testid="lead-agy-pill"]').count()) !== 0) {
+      fail('repo-rail-desktop: old More / worker chip / agy pill controls should be gone')
     }
-
-    // Inline agy pill present on session-a
-    const agyPill = page.locator('[data-lead-chair="session-a"] [data-testid="lead-agy-pill"]')
-    await agyPill.waitFor({ state: 'visible', timeout: 5000 })
-
-    // Worker expand chip collapsed by default, toggles inline workers
-    const workerChip = page.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]')
-    await workerChip.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await workerChip.getAttribute('aria-expanded')) !== 'false') {
-      fail('compact-rail-desktop: worker expand chip should start collapsed')
-    }
-    if ((await workerChip.innerText()).trim() !== '1') {
-      fail(`compact-rail-desktop: expected worker chip count "1", got ${(await workerChip.innerText()).trim()}`)
-    }
-    await workerChip.click()
-    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
-    if ((await workerChip.getAttribute('aria-expanded')) !== 'true') {
-      fail('compact-rail-desktop: worker expand chip should have aria-expanded=true after click')
-    }
-    await workerChip.click()
-    await page.locator('[data-testid="workers-list-session-a"]').waitFor({ state: 'detached', timeout: 5000 })
-
-    // More toggle starts collapsed with (1) and working green dot, expands to show session-b · agy, and persists
-    const moreToggle = page.locator('[data-testid="sidebar-more-toggle"]')
-    await moreToggle.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await moreToggle.getAttribute('aria-expanded')) !== 'false') {
-      fail('compact-rail-desktop: More toggle should start collapsed')
-    }
-    if ((await moreToggle.locator('.sb-dot--live').count()) !== 1) {
-      fail('compact-rail-desktop: More toggle should show live dot for hidden working session-b:agy')
-    }
-    await moreToggle.click()
-    await page.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'visible', timeout: 5000 })
-    const moreText = await page.locator('[data-testid="sidebar-more-list"]').innerText()
-    if (!moreText.includes('session-b')) {
-      fail(`compact-rail-desktop: expected session-b in More list, got ${moreText}`)
+    // Leaf order: agy, then OpenCode, then one workers row. The repo name is never repeated on a leaf.
+    const a = page.locator('[data-repo-group="${groups[0]}"]')
+    const kinds = await page.locator(`[data-repo-group="${groups[0]}"] [data-leaf-kind]`).evaluateAll((els) => els.map((el) => el.getAttribute('data-leaf-kind')))
+    if (JSON.stringify(kinds) !== JSON.stringify(['agy', 'opencode', 'workers'])) fail(`repo-rail-desktop: leaf order ${JSON.stringify(kinds)}`)
+    // (Demo sessions carry no repo, so the group is named after the lead; a leaf is never *just* the repo name.)
+    const repoName = groups[0]
+    for (const txt of await page.locator(`[data-repo-group="${repoName}"] .sb-row`).allInnerTexts()) {
+      if (txt.trim() === repoName) fail(`repo-rail-desktop: leaf row is only the repo name: ${txt}`)
     }
 
+    // Slot badge: the demo worker needs attention (permission) so its leaf is needs-you + amber; the lead is on screen.
+    const needsYou = page.locator('[data-repo-group] .sb-row[data-needs-you="true"]')
+    if ((await needsYou.count()) < 1) fail('repo-rail-desktop: expected a needs-you worker leaf')
+    const attnColor = await needsYou.first().evaluate((el) => getComputedStyle(el).color)
+    const amber = await page.evaluate(() => {
+      const probe = document.createElement('span')
+      probe.style.color = 'var(--color-attn)'
+      document.body.appendChild(probe)
+      const c = getComputedStyle(probe).color
+      probe.remove()
+      return c
+    })
+    if (attnColor !== amber) fail(`repo-rail-desktop: needs-you row should be amber (${amber}), got ${attnColor}`)
+    // No other attention state is amber.
+    for (const sel of ['[data-attention="working"]', '[data-attention="unread"]', '[data-attention="idle"]']) {
+      const n = await page.locator(`.sb-row${sel}`).evaluateAll((els, amber) => els.filter((el) => getComputedStyle(el).color === amber).length, amber)
+      if (n !== 0) fail(`repo-rail-desktop: ${sel} row should not be amber`)
+    }
+    // Inbox count badge is amber because something needs the founder.
+    const inbox = page.locator('[data-testid="inbox-count"]')
+    if ((await inbox.count()) === 1) {
+      const c = await inbox.evaluate((el) => getComputedStyle(el).color)
+      if (c !== amber && (await inbox.getAttribute('data-needs-you')) == null) fail(`repo-rail-desktop: inbox badge should be amber, got ${c}`)
+    }
+
+    // Hover a leaf: the ghost `->N` names the slot the reducer will open into; after the click the badge is solid in that slot.
+    const agyRow = page.locator(`[data-repo-group="${groups[0]}"] .sb-row[data-harness="agy"]`)
+    await agyRow.hover()
+    const ghost = page.locator('[data-testid="slot-preview"]')
+    await ghost.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('repo-rail-desktop: hover ghost missing'))
+    const ghostSlot = Number(await ghost.getAttribute('data-slot'))
+    if (!/^->\d$/.test((await ghost.innerText()).trim())) fail(`repo-rail-desktop: ghost text should be ->N, got ${await ghost.innerText()}`)
+    await agyRow.click()
+    await page.waitForTimeout(300)
+    const solid = page.locator(`.sb-row[data-key="${groups[0]}:agy"] [data-testid="slot-badge"][data-on-screen]`)
+    await solid.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-desktop: clicked agy row should show a solid slot badge'))
+    if (Number(await solid.getAttribute('data-slot')) !== ghostSlot) fail(`repo-rail-desktop: badge slot ${await solid.getAttribute('data-slot')} != ghost ${ghostSlot}`)
+
+    // Collapse a repo: leaves go away, header keeps its state across a reload, the group is still listed.
+    const toggle = page.locator(`[data-repo-group="${groups[2]}"] [data-testid="repo-toggle"]`)
+    await toggle.click()
+    if ((await page.locator(`[data-repo-group="${groups[2]}"] .sb-row`).count()) !== 0) fail('repo-rail-desktop: collapsed repo should hide its leaves')
+    if ((await page.locator(`[data-repo-group="${groups[2]}"]`).getAttribute('data-open')) !== null) fail('repo-rail-desktop: collapsed group should not be data-open')
     await page.reload({ waitUntil: 'networkidle' })
-    await page.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'visible', timeout: 5000 })
-    await page.locator('[data-testid="sidebar-more-toggle"]').click()
-    await page.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'detached', timeout: 5000 })
+    await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
+    if ((await page.locator(`[data-repo-group="${groups[2]}"] .sb-row`).count()) !== 0) fail('repo-rail-desktop: repo collapse should persist across reload')
+    await page.locator(`[data-repo-group="${groups[2]}"] [data-testid="repo-toggle"]`).click()
+    if ((await page.locator(`[data-repo-group="${groups[2]}"] .sb-row`).count()) === 0) fail('repo-rail-desktop: re-opening a repo should restore its leaves')
     await ctx.close()
   }
 
-  // 2. Desktop configured 3-chair + agy_only_leads routing check
+  // 2. Configured repos: config order wins, repos.<name>.color overrides the hue, and every repo is an ordinary
+  //    single-agy repo (clicking the lead opens OpenCode + agy, data-pane-count=2, even for a legacy agy_only_leads entry).
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
-    page.on('pageerror', (e) => fail(`compact-rail-3chair: page error ${e.message}`))
+    page.on('pageerror', (e) => fail(`repo-rail-configured: page error ${e.message}`))
     page.on('console', (m) => {
-      if (m.type() === 'error') fail(`compact-rail-3chair: console error ${m.text()}`)
+      if (m.type() === 'error') fail(`repo-rail-configured: console error ${m.text()}`)
     })
-    await ctx.route(`${STUB}/**`, (route) => {
-      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
-    })
+    await stubRoute(ctx)
     const sidebarCfg = {
       primary_leads: ['cos', 'alpha-app', 'beta-app'],
       agy_only_leads: ['cos'],
       collapse_secondary_sections: true,
+      repos: { 'alpha-app': { color: '#ff0000' }, cos: {}, 'beta-app': {} },
     }
     await ctx.route('**/api/health', async (route) => {
       const res = await route.fetch()
       const data = await res.json()
-      await route.fulfill({
-        status: res.status(),
-        contentType: 'application/json',
-        body: JSON.stringify({ ...data, sidebar: sidebarCfg }),
-      })
+      await route.fulfill({ status: res.status(), contentType: 'application/json', body: JSON.stringify({ ...data, sidebar: sidebarCfg }) })
     })
+    const ocRow = (name, extra = {}) => ({ target_name: `${name}:oc`, window_label: name, block_id: `oc-${name}`, app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: `ses_${name}`, session_url: `${STUB}/session/ses_${name}`, ...extra })
+    const agyRowOf = (name) => ({ target_name: `${name}:agy`, window_label: name, block_id: `acp-${name}`, app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' })
     const customTargets = [
-      { target_name: 'gamma-platform:oc', window_label: 'gamma-platform', block_id: 'oc-g', app: 'opencode', state: 'working', delivery_mode: 'opencode-http', session_id: 'ses_g', session_url: `${STUB}/session/ses_g` },
-      { target_name: 'beta-app:oc', window_label: 'beta-app', block_id: 'oc-b', app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: 'ses_b', session_url: `${STUB}/session/ses_b` },
-      { target_name: 'alpha-app:oc', window_label: 'alpha-app', block_id: 'oc-a', app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: 'ses_a', session_url: `${STUB}/session/ses_a`, workers: [{ session_id: 'ses_aw1', bead: 'bd-11', title: 'worker bd-11', active: true, session_url: `${STUB}/session/ses_aw1` }] },
-      { target_name: 'alpha-app:agy', window_label: 'alpha-app', block_id: 'acp-a', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
-      { target_name: 'cos:oc', window_label: 'cos', block_id: 'oc-cos', app: 'opencode', state: 'idle', delivery_mode: 'opencode-http', session_id: 'ses_cos', session_url: `${STUB}/session/ses_cos` },
-      { target_name: 'cos:agy', window_label: 'cos', block_id: 'acp-cos', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
+      ocRow('gamma-platform'),
+      ocRow('beta-app'),
+      ocRow('alpha-app', { workers: [{ session_id: 'ses_aw1', bead: 'bd-11', title: 'worker bd-11', active: true, session_url: `${STUB}/session/ses_aw1` }] }),
+      agyRowOf('alpha-app'),
+      ocRow('cos'),
+      agyRowOf('cos'),
       { target_name: 'cos-cf', window_label: 'cos-cf', block_id: 'cf-cos', app: 'cf-harness', state: 'idle', delivery_mode: 'cf-harness', session_title: 'cos · CF' },
     ]
-    const patch3Chair = async (route) => {
+    const leads = ['cos', 'alpha-app', 'beta-app', 'gamma-platform'].map((slug, i) => ({ lead: slug, slug, state: 'idle', receipt_age: '', active_workers_estimate: false, stale_workers: 0, is_stale: false, repo: slug === 'gamma-platform' ? 'gamma' : slug, order: i }))
+    const patch = async (route) => {
       const res = await route.fetch()
       const data = await res.json()
-      await route.fulfill({
-        status: res.status(),
-        contentType: 'application/json',
-        body: JSON.stringify({ ...data, sidebar: sidebarCfg, targets: customTargets }),
-      })
+      await route.fulfill({ status: res.status(), contentType: 'application/json', body: JSON.stringify({ ...data, sidebar: sidebarCfg, targets: customTargets }) })
     }
-    await ctx.route('**/api/sessions', patch3Chair)
-    await ctx.route('**/api/review-targets', patch3Chair)
+    await ctx.route('**/api/sessions', patch)
+    await ctx.route('**/api/review-targets', patch)
+    const boardPatch = async (route) => {
+      const res = await route.fetch()
+      const data = await res.json()
+      await route.fulfill({ status: res.status(), contentType: 'application/json', body: JSON.stringify({ ...data, leads: [...(data.leads || []).filter((l) => !leads.some((x) => x.slug === l.slug)), ...leads] }) })
+    }
+    await ctx.route('**/api/board', boardPatch)
     await ctx.route('**/api/agy/sessions/**', (route) => {
       const url = new URL(route.request().url())
       const snap = buildLongAgySnapshot('cos:agy', 'sid-cos', 'cos · agy')
@@ -271,65 +296,73 @@ async function checkCompactSidebarRail(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-lead-chair="cos"]').waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('[data-repo-group="cos"]').waitFor({ state: 'visible', timeout: 10000 })
 
-    const topChairNames = await page.locator('.sb-section--leads > .sb-tree > .sb-node[data-lead-chair]').evaluateAll(
-      (els) => els.map((el) => el.getAttribute('data-lead-chair')),
-    )
-    if (JSON.stringify(topChairNames) !== JSON.stringify(['cos', 'alpha-app', 'beta-app'])) {
-      fail(`compact-rail-3chair: expected ordered 3 chairs [cos, alpha-app, beta-app], got ${JSON.stringify(topChairNames)}`)
-    }
+    // Config order: alpha-app, cos, beta-app first; gamma follows in first-seen order.
+    const names = await page.locator('[data-repo-group]').evaluateAll((els) => els.map((el) => el.getAttribute('data-repo-group')))
+    if (JSON.stringify(names.slice(0, 3)) !== JSON.stringify(['alpha-app', 'cos', 'beta-app'])) fail(`repo-rail-configured: expected config order [alpha-app, cos, beta-app], got ${JSON.stringify(names)}`)
+    if (!names.includes('gamma')) fail(`repo-rail-configured: gamma repo missing: ${JSON.stringify(names)}`)
+    // Colour override: alpha-app's --repo-h is the red override (0), the others come from the hash.
+    const hues = await page.locator('[data-repo-group]').evaluateAll((els) => Object.fromEntries(els.map((el) => [el.getAttribute('data-repo-group'), Number(el.getAttribute('data-repo-h'))])))
+    if (hues['alpha-app'] !== 0) fail(`repo-rail-configured: alpha-app hue override not applied (${hues['alpha-app']})`)
+    if (hues.cos === hues['beta-app']) fail('repo-rail-configured: two repos hashed to the same hue')
 
-    // Clicking agy_only_leads 'cos' opens single-pane agy full-width (data-pane-count=1, no OpenCode+agy split)
-    await page.locator('[data-lead-chair="cos"] .am-row__open').click()
-    await page.waitForTimeout(200)
+    // Clicking the cos lead (a legacy agy_only_leads entry) is an ordinary single-agy repo: OpenCode + agy split.
+    await page.locator('[data-repo-group="cos"] .sb-row[data-harness="opencode"] .am-row__open').click()
+    await page.waitForTimeout(300)
     const paneCount = await page.locator('.oc-session').getAttribute('data-pane-count')
-    if (paneCount !== '1') {
-      fail(`compact-rail-3chair: expected single-pane agy (data-pane-count="1") for cos, got ${paneCount}`)
-    }
-    await page.locator('.oc-panel--left .agy-feed').waitFor({ state: 'visible', timeout: 5000 })
+    if (paneCount !== '2') fail(`repo-rail-configured: expected OpenCode + agy split (data-pane-count="2") for cos, got ${paneCount}`)
+    // The agy leaf in the same repo is now in slot 2 with a solid badge; the CF companion rides in the same group.
+    const agyBadge = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] [data-testid="slot-badge"][data-on-screen]')
+    await agyBadge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: agy leaf should carry a solid slot badge'))
+    const cfInCos = await page.locator('[data-repo-group="cos"] .sb-node[data-leaf-kind="cf"]').count()
+    if (cfInCos !== 1) fail(`repo-rail-configured: CF companion should sit in the cos group (got ${cfInCos})`)
 
-    // Expanding More reveals gamma-platform, cos · OpenCode fallback, and cos · CF
-    await page.locator('[data-testid="sidebar-more-toggle"]').click()
-    const moreBody = await page.locator('[data-testid="sidebar-more-list"]').innerText()
-    if (!moreBody.includes('gamma-platform') || !moreBody.includes('cos · OpenCode') || !moreBody.includes('cos · CF')) {
-      fail(`compact-rail-3chair: unexpected More drawer contents: ${moreBody}`)
-    }
+    // Hidden slot: maximize one pane so slot 2 is hidden by the layout; the agy leaf badge turns dotted.
+    await page.locator('[aria-label="Maximize pane"]').first().click()
+    await page.waitForTimeout(400)
+    const dotted = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] .sb-slot-badge--dotted')
+    if ((await dotted.count()) !== 1) fail('repo-rail-configured: agy leaf in a hidden slot should show a dotted badge')
+    // Hovering it previews the workspace click: lead -> 1, agy -> 2 (the slot the reducer lands it in).
+    await page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"]').hover()
+    const ghost2 = page.locator('[data-testid="slot-preview"]')
+    await ghost2.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('repo-rail-configured: hover ghost missing on hidden-slot leaf'))
+    if ((await ghost2.getAttribute('data-slot')) !== '1') fail(`repo-rail-configured: hidden-slot agy leaf should preview slot 2, got ${await ghost2.getAttribute('data-slot')}`)
+    if ((await ghost2.innerText()).trim() !== '->2') fail(`repo-rail-configured: ghost text should be ->2, got ${await ghost2.innerText()}`)
+    await page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] .am-row__open').click()
+    await page.waitForTimeout(400)
+    const solid2 = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] [data-testid="slot-badge"][data-on-screen]')
+    await solid2.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: clicked hidden-slot agy row should show a solid badge'))
+    if ((await solid2.getAttribute('data-slot')) !== (await ghost2.getAttribute('data-slot'))) fail('repo-rail-configured: badge slot should match the ghost')
     await ctx.close()
   }
 
-  // 3. Phone sheet compact rail check (390x844)
+  // 3. Phone sheet: same repo tree, no hover ghost, repo header still the only collapsible control.
   {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
-    page.on('pageerror', (e) => fail(`compact-rail-phone: page error ${e.message}`))
+    page.on('pageerror', (e) => fail(`repo-rail-phone: page error ${e.message}`))
     page.on('console', (m) => {
-      if (m.type() === 'error') fail(`compact-rail-phone: console error ${m.text()}`)
+      if (m.type() === 'error') fail(`repo-rail-phone: console error ${m.text()}`)
     })
-    await ctx.route(`${STUB}/**`, (route) => {
-      route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="background:#0b0c0e;color:#a0a3aa">OpenCode stub</body>' })
-    })
-
+    await stubRoute(ctx)
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
     await page.locator('.oc-phone-bar__title').click()
     const sheet = page.locator('.am-sheet')
     await sheet.waitFor({ state: 'visible', timeout: 5000 })
-    await sheet.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]').click()
-    await sheet.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
-    await sheet.locator('[data-testid="sidebar-more-toggle"]').click()
-    await sheet.locator('[data-testid="sidebar-more-list"]').waitFor({ state: 'visible', timeout: 5000 })
-    const moreText = await sheet.locator('[data-testid="sidebar-more-list"]').innerText()
-    if (!moreText.includes('session-b')) {
-      fail(`compact-rail-phone: expected session-b in phone sheet More list, got ${moreText}`)
-    }
+    await sheet.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 5000 })
+    const n = await sheet.locator('[data-repo-group]').count()
+    if (n < 3) fail(`repo-rail-phone: expected the demo repo groups, got ${n}`)
+    await sheet.locator('[data-repo-group] [data-testid="repo-toggle"]').first().click()
+    if ((await sheet.locator('[data-repo-group]').first().locator('.sb-row').count()) !== 0) fail('repo-rail-phone: collapsed repo should hide its leaves')
     await ctx.close()
   }
 }
 
 // Switch between two OpenCode sessions and back natively: zero iframes mounted and 0 stub loads.
 async function checkNativeOpenCodeKept(page, loads) {
-  const rows = page.locator('[data-session-row]')
+  const rows = page.locator('.sb-row[data-key$=":oc"] .am-row__open')
   const count = await rows.count()
   if (count < 2) {
     fail(`sessions: expected at least 2 session rows, found ${count}`)
@@ -490,8 +523,10 @@ async function checkAgyScrollSwitch(browser) {
 
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
-  const rows = page.locator('[data-session-row]')
-  await rows.nth(1).waitFor({ state: 'visible', timeout: 10000 })
+  // Rows are grouped by repo now; address the two agy targets by key rather than by index.
+  const rowA = page.locator('[data-key="session-a:agy"] .am-row__open')
+  const rowB = page.locator('[data-key="session-c:agy"] .am-row__open')
+  await rowB.waitFor({ state: 'visible', timeout: 10000 })
 
   const ensureBothMode = async () => {
     const bothBtn = page.getByRole('radio', { name: 'Both' })
@@ -528,7 +563,7 @@ async function checkAgyScrollSwitch(browser) {
     }))
 
   // 1. Open target A in Both split mode and verify pinned at bottom
-  await rows.nth(0).click()
+  await rowA.click()
   await ensureBothMode()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(250)
@@ -545,7 +580,7 @@ async function checkAgyScrollSwitch(browser) {
   }
 
   // 2. Switch target A -> target B -> target A while pinned at bottom
-  await rows.nth(1).click()
+  await rowB.click()
   await ensureBothMode()
   await waitTargetTurns('session-c')
   await page.waitForTimeout(250)
@@ -555,7 +590,7 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: target B not at bottom (dist=${atB.dist})`)
   }
 
-  await rows.nth(0).click()
+  await rowA.click()
   await ensureBothMode()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(350)
@@ -587,12 +622,12 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: expected manual scrollTop near 400, got ${scrolledUpA.scrollTop}`)
   }
 
-  await rows.nth(1).click()
+  await rowB.click()
   await ensureBothMode()
   await waitTargetTurns('session-c')
   await page.waitForTimeout(250)
 
-  await rows.nth(0).click()
+  await rowA.click()
   await ensureBothMode()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(350)
@@ -797,11 +832,13 @@ async function checkOpenCodeInstantTabSwitch(browser) {
 
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
-  const rows = page.locator('[data-session-row]')
-  await rows.nth(5).waitFor({ state: 'visible', timeout: 10000 })
+  // Rows are grouped by repo; address OpenCode leads by key rather than by index.
+  const rowKey = (key) => page.locator(`.sb-row[data-key="${key}"] .am-row__open`)
+  const ocKeys = ['session-a:oc', 'session Arnold'.slice(0,0) + 'session-c:oc', 'session-d:oc', 'session-e:oc', 'session-f:oc', 'session-g:oc']
+  await rowKey(ocKeys[5]).waitFor({ state: 'visible', timeout: 10000 })
 
   // 1. Open A -> renders native pane with 0 iframes and preserves composer draft
-  await rows.nth(0).click()
+  await rowKey(ocKeys[0]).click()
   await waitVisibleNative('ses_demo_a')
   await activeNativePane().locator('textarea[data-composer="opencode"]').fill('Draft stays safe on switch')
 
@@ -815,7 +852,7 @@ async function checkOpenCodeInstantTabSwitch(browser) {
   //    so exactly one native pane is mounted per slot, never a keep-alive pile.
   const expectedIds = ['ses_demo_a', 'ses_demo_b', 'ses_demo_d', 'ses_demo_e', 'ses_demo_f', 'ses_demo_g']
   for (let i = 1; i < expectedIds.length; i++) {
-    await rows.nth(i).click()
+    await rowKey(ocKeys[i]).click()
     await waitVisibleNative(expectedIds[i])
   }
 
@@ -834,7 +871,7 @@ async function checkOpenCodeInstantTabSwitch(browser) {
     [2, 'ses_demo_d'],
     [0, 'ses_demo_a'],
   ]) {
-    await rows.nth(idx).click()
+    await rowKey(ocKeys[idx]).click()
     await waitVisibleNative(sid)
   }
   const keptDraft = await activeNativePane().locator('textarea[data-composer="opencode"]').inputValue()
@@ -842,19 +879,15 @@ async function checkOpenCodeInstantTabSwitch(browser) {
     fail(`opencode-tab-switch: lost unsent draft on tab A switch back: ${keptDraft}`)
   }
 
-  // 4. Visit exited target (ProblemPane) inside More fold and return to A: deck hides, A comes back with its draft
-  const moreToggle = page.locator('[data-testid="sidebar-more-toggle"]')
-  if ((await moreToggle.getAttribute('aria-expanded')) !== 'true') {
-    await moreToggle.click()
-  }
-  const exitedRow = page.locator('[data-testid="sidebar-more-list"] .am-row', { hasText: 'session-z' })
+  // 4. Visit the exited target (ProblemPane) from its repo leaf and return to A: deck hides, A comes back with its draft
+  const exitedRow = page.locator('.sb-row[data-key="session-z:agy"]')
   await exitedRow.waitFor({ state: 'visible', timeout: 5000 })
-  await exitedRow.click()
+  await exitedRow.locator('.am-row__open').click()
   await page.locator('.oc-panel--left .am-problem').waitFor({ state: 'visible', timeout: 5000 })
   if (await page.locator('.oc-panel--left .oc-pane__deck').isVisible()) {
     fail('opencode-tab-switch: expected .oc-pane__deck hidden while ProblemPane is shown')
   }
-  await rows.nth(0).click()
+  await rowKey(ocKeys[0]).click()
   await waitVisibleNative('ses_demo_a')
   const afterExitedDraft = await activeNativePane().locator('textarea[data-composer="opencode"]').inputValue()
   if (afterExitedDraft !== 'Draft stays safe on switch') {
@@ -902,7 +935,7 @@ async function checkOpenCodeNativePane(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-session-row]').first().click()
+    await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
 
     const pane = page.locator('.oc-panel--left [data-testid="opencode-native-pane"]')
     await pane.waitFor({ state: 'visible', timeout: 8000 })
@@ -927,10 +960,10 @@ async function checkOpenCodeNativePane(browser) {
       { timeout: 8000 },
     )
 
-    // Expand workers under session-a and approve pending permission on ses_demo_w1
-    const workerChip = page.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]')
-    await workerChip.click()
-    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().click()
+    // The demo worker under session-a needs a permission: it is its own needs-you leaf. Open it and approve.
+    const workerLeaf = page.locator('.sb-row[data-key="worker:ses_demo_w1"][data-needs-you="true"]')
+    await workerLeaf.waitFor({ state: 'visible', timeout: 5000 })
+    await workerLeaf.locator('.am-row__open').click()
 
     const workerPane = page.locator('.oc-panel--left [data-testid="opencode-native-pane"][data-session-id="ses_demo_w1"]')
     await workerPane.waitFor({ state: 'visible', timeout: 8000 })
@@ -943,7 +976,7 @@ async function checkOpenCodeNativePane(browser) {
     await permBanner.waitFor({ state: 'detached', timeout: 5000 })
 
     // Switch to working lead session-c (ses_demo_b) and interrupt with Stop button
-    const leadC = page.locator('[data-lead-chair="session-c"] [data-session-row]').first()
+    const leadC = page.locator('.sb-row[data-key="session-c:oc"] .am-row__open')
     await leadC.waitFor({ state: 'visible', timeout: 5000 })
     await leadC.click()
 
@@ -971,7 +1004,7 @@ async function checkOpenCodeNativePane(browser) {
     await page.locator('.oc-phone-bar__title').click()
     const sheet = page.locator('.am-sheet')
     await sheet.waitFor({ state: 'visible', timeout: 5000 })
-    await sheet.locator('[data-lead-chair="session-a"] [data-session-row]').first().click()
+    await sheet.locator('.sb-row[data-key="session-a:oc"] .am-row__open').first().click()
     const phonePane = page.locator('[data-testid="opencode-native-pane"]')
     await phonePane.waitFor({ state: 'visible', timeout: 8000 })
     if ((await page.locator('iframe').count()) !== 0) {
@@ -1205,7 +1238,7 @@ async function checkAgyAccountCarryover(browser) {
     // 1. Open session-a in Both mode so agy pane renders on Primary with 2 demo messages
     await page.goto(`${coBase}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-session-row]').first().click()
+    await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
     const bothBtn = page.getByRole('radio', { name: 'Both' })
     await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
     if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
@@ -1417,11 +1450,12 @@ async function checkTopRightRefreshFlow(browser) {
     await page.evaluate(() => {
       window.location.hash = '#/s'
     })
-    const rows = page.locator('[data-session-row]')
-    await rows.nth(1).waitFor({ state: 'visible', timeout: 8000 })
-    await rows.nth(1).click()
+    const rowC = page.locator('.sb-row[data-key="session-c:oc"] .am-row__open')
+    const rowA = page.locator('.sb-row[data-key="session-a:oc"] .am-row__open')
+    await rowC.waitFor({ state: 'visible', timeout: 8000 })
+    await rowC.click()
     await page.waitForTimeout(150)
-    await rows.nth(0).click()
+    await rowA.click()
     const bothBtn = page.getByRole('radio', { name: 'Both' })
     await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
     if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
@@ -1973,7 +2007,7 @@ async function checkTranscriptReadability(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-session-row]').first().click()
+    await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
     const bothBtn = page.getByRole('radio', { name: 'Both' })
     await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
     if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
@@ -2075,7 +2109,7 @@ async function checkUnicodeChallengeAndPinnedErrorBanner(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-session-row]').first().click()
+    await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
     const ocPane = page.locator('.oc-panel--left [data-testid="opencode-native-pane"]')
     await ocPane.waitFor({ state: 'visible', timeout: 8000 })
 
@@ -2195,7 +2229,7 @@ async function checkUnicodeChallengeAndPinnedErrorBanner(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-session-row]').first().click()
+    await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
     const bothBtn = page.getByRole('radio', { name: 'Both' })
     await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
     if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
@@ -2674,7 +2708,7 @@ async function checkRichChatBlocksFlow(browser) {
     await page.waitForLoadState('networkidle')
     let pane
     if (width >= 1200) {
-      await page.locator('[data-session-row]').first().click()
+      await page.locator('.sb-row[data-harness="opencode"] .am-row__open').first().click()
       const bothBtn = page.getByRole('radio', { name: 'Both' })
       await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
       if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
@@ -3109,7 +3143,7 @@ async function checkTallSidebar(browser) {
   const SUMMARY = '[data-testid="sidebar-summary"]'
   const USAGE = '.am-sidebar section.border-t'
   const assertUnchanged = async (page, label) => {
-    await page.locator('[data-lead-chair]').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
     if ((await page.locator('[data-tall-sidebar="true"]').count()) !== 0) fail(`tall-${label}: sidebar marked tall below 950px`)
     if ((await page.locator(SUMMARY).count()) !== 0) fail(`tall-${label}: host/worker summary rendered below 950px`)
     if ((await page.locator('.sb-child').count()) !== 0) fail(`tall-${label}: workers auto-expanded below 950px`)
@@ -3146,22 +3180,16 @@ async function checkTallSidebar(browser) {
     })
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
 
-    // Routine healthy workers stay collapsed on tall viewports (bd-l0134.8); only
-    // errored / stalled / needs-attention workers surface, highlighted amber.
-    const chip = page.locator('[data-lead-chair="session-a"] [data-testid="worker-expand-chip"]')
-    await chip.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 0) fail(`${tag}: healthy workers should stay collapsed on tall viewport`)
-    if ((await chip.getAttribute('aria-expanded')) !== 'false') fail(`${tag}: worker chip should be aria-expanded=false by default on tall viewport`)
-    const attn = page.locator('[data-testid="workers-attention-session-a"] [data-attention="true"]')
+    // Workers stay collapsed behind one summary row on tall viewports too; only needs-you workers surface, in amber.
+    const collapsed = page.locator('.sb-row[data-leaf-kind], [data-leaf-kind="workers"] .sb-row').first()
+    await page.locator('[data-leaf-kind="workers"]').first().waitFor({ state: 'visible', timeout: 5000 })
+    const attn = page.locator('.sb-row[data-needs-you="true"]')
     await attn.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: needs-attention worker not surfaced`))
-    if ((await chip.getAttribute('data-attention')) !== 'true') fail(`${tag}: chip should flag attention`)
     const attnColor = await attn.first().evaluate((el) => getComputedStyle(el).color)
     if (!/rgb\(/.test(attnColor)) fail(`${tag}: attention row colour unreadable`)
-    // Settled / More stay collapsed unless active.
-    const more = page.locator('[data-testid="sidebar-more-toggle"]')
-    if ((await more.count()) && (await more.getAttribute('aria-expanded')) !== 'false') fail(`${tag}: More should stay collapsed on tall viewport`)
+    void collapsed
 
     // Macro gauges: Model quality (24h) above Quota & pool, both clickable into Fleet.
     const mq = page.locator('[data-testid="sidebar-model-quality"]')
@@ -3207,28 +3235,25 @@ async function checkTallSidebar(browser) {
     await page.waitForFunction(() => /#\/fleet\?tab=usage/.test(location.hash), null, { timeout: 5000 }).catch(() => fail(`${tag}: Quota & pool click should open Fleet > Usage & Quotas`))
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
 
-    // Explicit expand persists across a data refresh ...
-    await chip.click()
-    await page.locator('[data-testid="workers-list-session-a"] .sb-child').first().waitFor({ state: 'visible', timeout: 5000 })
-    if ((await page.evaluate(() => localStorage.getItem('amaryl.sidebar.workers.expanded.v1'))) === null) fail(`${tag}: expand not persisted`)
+    // A collapsed repo persists across a data refresh ...
+    const repoName = await page.locator('[data-repo-group]').first().getAttribute('data-repo-group')
+    await page.locator('[data-repo-group]').first().locator('[data-testid="repo-toggle"]').click()
+    if ((await page.evaluate(() => localStorage.getItem('amaryl.sidebar.repos.collapsed.v1'))) === null) fail(`${tag}: repo collapse not persisted`)
     await page.locator('[data-testid="top-refresh-btn"]:visible').first().click()
     await page.waitForTimeout(2500)
-    if ((await page.locator('[data-testid="workers-list-session-a"]').count()) !== 1) fail(`${tag}: explicit expand lost after data refresh`)
-    if ((await page.locator('[data-testid="workers-attention-session-a"]').count()) !== 0) fail(`${tag}: attention rows should not duplicate expanded worker list`)
+    if ((await page.locator(`[data-repo-group="${repoName}"] .sb-row`).count()) !== 0) fail(`${tag}: repo collapse lost after data refresh`)
     // ... and a reload.
     await page.reload({ waitUntil: 'networkidle' })
-    await page.locator('[data-lead-chair="session-a"]').waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
     await page.waitForTimeout(800)
-    if ((await page.locator('[data-testid="workers-list-session-a"] .sb-child').count()) < 1) fail(`${tag}: explicit expand lost after reload`)
-    if ((await chip.getAttribute('aria-expanded')) !== 'true') fail(`${tag}: chip should stay expanded after reload (user pref wins)`)
+    if ((await page.locator(`[data-repo-group="${repoName}"] .sb-row`).count()) !== 0) fail(`${tag}: repo collapse lost after reload`)
     if ((await page.locator('[data-testid="sidebar-model-quality"]').count()) !== 1) fail(`${tag}: Model quality card missing after reload`)
     if ((await page.locator('[data-testid="sidebar-quota-pool"]').count()) !== 1) fail(`${tag}: Quota & pool card missing after reload`)
-    // Collapsing again also persists.
-    await chip.click()
-    await page.locator('[data-testid="workers-list-session-a"]').waitFor({ state: 'detached', timeout: 5000 })
-    if ((await page.locator('[data-testid="workers-attention-session-a"] .sb-child').count()) < 1) fail(`${tag}: attention worker should resurface after collapsing`)
+    // Re-opening restores the leaves.
+    await page.locator(`[data-repo-group="${repoName}"] [data-testid="repo-toggle"]`).click()
+    if ((await page.locator(`[data-repo-group="${repoName}"] .sb-row`).count()) < 1) fail(`${tag}: re-opening a repo should restore its leaves`)
     await ctx.close()
   }
 }
@@ -3390,7 +3415,7 @@ async function checkUltrawideQuad(browser) {
       if (rows.size !== 2 || new Set(gridBoxes.filter((b) => b.y === [...rows][0]).map((b) => b.x)).size !== 2) fail(`${tag}: 2x2 not a 2x2: ${JSON.stringify(gridBoxes)}`)
       for (const b of gridBoxes) if (b.w < 380) fail(`${tag}: 2x2 agy pane under 380px: ${JSON.stringify(b)}`)
       await page.reload({ waitUntil: 'networkidle' })
-      await page.locator('[data-lead-chair]').first().waitFor({ state: 'visible', timeout: 10000 })
+      await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
       await page.waitForTimeout(600)
       const after = await page.locator(GRID).getAttribute('data-arrangement').catch(() => null)
       if (after !== 'grid') fail(`${tag}: 2x2 preset did not persist across reload (${after})`)
@@ -3421,7 +3446,7 @@ async function checkUltrawideQuad(browser) {
       // Force the mixed case: open the OpenCode lead in slot 0. Four columns then need 780+380*3 = 1920,
       // so a canvas narrower than that must fall back to 2x2 with every pane at or above its minimum.
       await page.evaluate(() => { window.location.hash = '#/s' })
-      await page.locator('[data-lead-chair="lead-a"] .am-row__open').click()
+      await page.locator('.sb-row[data-key="lead-a:oc"] .am-row__open').click()
       await page.waitForTimeout(600)
       await page.locator('[data-testid="quad-open"]').click().catch(() => {})
       await page.waitForTimeout(600)

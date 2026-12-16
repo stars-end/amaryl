@@ -32,11 +32,13 @@ export function normalizeSidebarConfig(raw?: Partial<SidebarConfig> | null): Sid
     Array.isArray(vals)
       ? vals.map((v) => String(v || '').trim()).filter(Boolean)
       : []
+  const repos = raw?.repos
   return {
     primary_leads: cleanList(raw?.primary_leads),
     agy_only_leads: cleanList(raw?.agy_only_leads),
     collapse_secondary_sections:
       typeof raw?.collapse_secondary_sections === 'boolean' ? raw.collapse_secondary_sections : true,
+    ...(Array.isArray(repos) || (repos && typeof repos === 'object') ? { repos } : {}),
   }
 }
 

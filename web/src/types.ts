@@ -167,8 +167,11 @@ export interface SoftAlert {
 
 export interface SidebarConfig {
   primary_leads: string[]
+  /** Parsed for backward compatibility; no longer changes behaviour (every repo is a single-agy repo). */
   agy_only_leads: string[]
   collapse_secondary_sections: boolean
+  /** Repo group order; a list of names or a table keyed by repo name with an optional `color`. */
+  repos?: string[] | Record<string, { color?: string } | undefined>
 }
 
 export interface HealthResponse {

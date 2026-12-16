@@ -197,6 +197,7 @@ collapse_secondary_sections = false
             "primary_leads": ["cos", "alpha-app", "beta-app"],
             "agy_only_leads": ["cos"],
             "collapse_secondary_sections": False,
+            "repos": {},
         }
         rt = client.get("/api/review-targets")
         assert rt.status_code == 200
@@ -210,6 +211,29 @@ collapse_secondary_sections = false
     assert env_cfg.sidebar_primary_leads == ["cos", "platform"]
     assert env_cfg.sidebar_agy_only_leads == ["cos", "platform"]
     assert env_cfg.sidebar_collapse_secondary_sections is True
+
+    # [sidebar.repos] is a table: key order is group order, `color` is an optional per-repo override.
+    repos_path = tmp_path / "repos.toml"
+    repos_path.write_text(
+        """
+[sidebar.repos.beta-app]
+color = "#6ea8fe"
+
+[sidebar.repos.alpha-app]
+
+[sidebar.repos.cos]
+""",
+        encoding="utf-8",
+    )
+    repos_cfg = load_config(repos_path)
+    assert repos_cfg.sidebar_repos == ["beta-app", "alpha-app", "cos"]
+    assert repos_cfg.sidebar_repo_colors == {"beta-app": "#6ea8fe"}
+    assert repos_cfg.sidebar_dict()["repos"] == {"beta-app": {"color": "#6ea8fe"}, "alpha-app": {}, "cos": {}}
+    # A plain list is order only.
+    list_path = tmp_path / "repos-list.toml"
+    list_path.write_text('[sidebar]\nrepos = ["zeta", "alpha"]\n', encoding="utf-8")
+    list_cfg = load_config(list_path)
+    assert list_cfg.sidebar_repos == ["zeta", "alpha"] and list_cfg.sidebar_dict()["repos"] == {"zeta": {}, "alpha": {}}
 
 
 def test_load_config_tolerates_legacy_proxy_and_session_keys(tmp_path: Path) -> None:

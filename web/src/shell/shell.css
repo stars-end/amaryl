@@ -156,3 +156,76 @@
 @keyframes am-refresh-spin {
   to { transform: rotate(360deg); }
 }
+
+/* ---- Repo-grouped sidebar visual language ----------------------------------
+   repo     : muted OKLCH hue from `--repo-h` (set per group from the repo-name hash or config)
+   harness  : shape + font, never colour
+   active   : brightness of the repo hue (not a second hue)
+   attention: idle / working / unread / needs-you; amber is reserved for needs-you only */
+.sb-repo,
+.sb-row { --repo-h: 260; }
+.sb-repo__swatch {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: oklch(0.72 0.07 var(--repo-h));
+  box-shadow: inset 0 0 0 1px oklch(0.82 0.05 var(--repo-h) / 0.6);
+}
+.sb-repo__rail .sb-repo__swatch { width: 12px; height: 12px; }
+
+/* Harness = shape + font. Colour follows the repo hue at low chroma. */
+.sb-harness {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  display: inline-block;
+  border: 1px solid oklch(0.78 0.06 var(--repo-h));
+  background: oklch(0.3 0.04 var(--repo-h));
+}
+.sb-harness--pill { border-radius: 999px; }
+.sb-harness--square { border-radius: 2px; }
+.sb-harness--bars { border: 0; background: repeating-linear-gradient(to bottom, oklch(0.78 0.06 var(--repo-h)) 0 2px, transparent 2px 4px); }
+.sb-harness--diamond { border-radius: 2px; transform: rotate(45deg) scale(0.85); }
+.sb-font--mono { font-family: var(--font-mono, ui-monospace, monospace); }
+
+/* Active = brighter. Selected rows lift the repo hue; the active slot lifts it further. */
+.sb-row--selected { --repo-l: 0.78; }
+.sb-row--selected .sb-harness { background: oklch(0.62 0.11 var(--repo-h)); border-color: oklch(0.86 0.06 var(--repo-h)); }
+.sb-row--active { box-shadow: inset 2px 0 0 oklch(0.86 0.1 var(--repo-h)); }
+.sb-row--active .sb-harness { background: oklch(0.8 0.12 var(--repo-h)); }
+
+/* Attention. Amber (--color-attn) appears only under [data-needs-you]. */
+.sb-row[data-attention='working'] .sb-harness { box-shadow: 0 0 0 2px oklch(0.72 0.07 var(--repo-h) / 0.25); }
+.sb-row[data-attention='unread'] .sb-harness { border-style: double; border-width: 3px; }
+.sb-row--needs-you { background: var(--attn-bg); color: var(--color-attn); }
+.sb-row--needs-you.sb-row--selected { background: color-mix(in oklch, var(--attn-bg) 70%, var(--sidebar-accent)); color: var(--sidebar-accent-foreground); }
+.sb-repo[data-needs-you='true'] > .sb-repo__header { color: var(--color-attn); }
+.sb-count--needs-you {
+  background: var(--attn-bg);
+  color: var(--color-attn);
+  border-color: var(--attn-border);
+}
+.sb-count--needs-you:not([data-needs-you]) { background: transparent; color: inherit; border-color: var(--color-line-card); }
+
+/* Slot badges: solid when on screen, dotted when the layout hides that slot. */
+.sb-slot-badge {
+  min-width: 14px;
+  height: 14px;
+  line-height: 12px;
+  text-align: center;
+  border-radius: 3px;
+  border: 1px solid oklch(0.78 0.06 var(--repo-h) / 0.6);
+  color: var(--color-ink-2);
+}
+.sb-slot-badge--solid { background: oklch(0.3 0.04 var(--repo-h)); }
+.sb-slot-badge--dotted { border-style: dotted; background: transparent; color: var(--color-ink-4); }
+.sb-ghost { opacity: 0.75; }
+
+/* One pulse, used only for the reconnecting dot; honours prefers-reduced-motion. */
+.sb-pulse { animation: sb-pulse 1.6s ease-in-out infinite; }
+@keyframes sb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .sb-pulse { animation: none; }
+  .sb-repo__leaves { transition: none; }
+}

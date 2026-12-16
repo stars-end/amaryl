@@ -123,10 +123,18 @@ pin_lead_command = ""
 # Optional ordered list of primary lead names or base names kept at the top level of the Leads rail.
 # When empty (default), all discovered leads appear at the top level; others tuck under "More".
 primary_leads = []
-# Optional lead names or base names (e.g. ["cos"]) that open their agy session full-width by default.
+# Accepted for backward compatibility; it no longer changes behaviour. Every repo is an ordinary
+# single-agy repo: the repo's agy session and its OpenCode session are two leaf rows.
 agy_only_leads = []
 # Collapse non-primary leads, shadow/CF harness targets, and secondary agy threads under a "More" fold.
 collapse_secondary_sections = true
+# Sidebar repo groups in this order (unlisted repos follow in first-seen order). Either a list,
+# or a table whose key order is the group order and whose `color` (any CSS colour) overrides the
+# muted hue derived from the repo name:
+# repos = ["atlas", "helios"]
+# [sidebar.repos.helios]
+# color = "#6ea8fe"
+repos = []
 
 [agy]
 # Enable native Antigravity CLI ACP sessions.

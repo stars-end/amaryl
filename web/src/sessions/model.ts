@@ -11,12 +11,7 @@ import {
   workerHostTag,
   workerKey,
 } from './labels.ts'
-import {
-  DEFAULT_SIDEBAR_CONFIG,
-  isConfiguredAgyOnlyLead,
-  matchConfiguredLeadIndex,
-  normalizeSidebarConfig,
-} from '../shell/sidebarRailModel.ts'
+import { DEFAULT_SIDEBAR_CONFIG, normalizeSidebarConfig } from '../shell/sidebarRailModel.ts'
 import type { LeadRow, ReviewTarget, SidebarConfig, WorkerSession } from '../types'
 
 export { isAgy, isCfHarness, isLive, leadBase, targetLabel, visibleWorkers, workerHostTag, workerKey }
@@ -39,12 +34,11 @@ function hashTone(seed: string): string {
   return DEFAULT_TONES[h % DEFAULT_TONES.length]
 }
 
-export function leadVisual(name: string, lead?: Pick<LeadRow, 'glyph' | 'tone' | 'role'> | null): LeadVisualMeta {
+export function leadVisual(name: string, lead?: Pick<LeadRow, 'glyph' | 'tone'> | null): LeadVisualMeta {
   const base = leadBase(name)
   const glyph = (lead?.glyph || base[0] || '•').slice(0, 2).toUpperCase()
   const tone =
-    lead?.tone ||
-    (lead?.role === 'coordinator' ? 'slate' : name.endsWith(':agy') ? 'teal' : hashTone(base || name))
+    lead?.tone || (name.endsWith(':agy') ? 'teal' : hashTone(base || name))
   return { glyph, tone }
 }
 
@@ -119,12 +113,10 @@ export interface SessionModel {
   remotePoolGroups: ReviewTarget[]
   /** Preferred default web session from runtime config/roster, or first ordered web session. */
   defaultWeb: ReviewTarget | undefined
-  /** Preferred default initial target respecting primary_leads and agy_only_leads. */
+  /** Preferred default initial target respecting primary_leads. */
   defaultTarget: ReviewTarget | undefined
   /** Normalized sidebar rail configuration. */
   sidebar: SidebarConfig
-  /** True when target belongs to configured agy_only_leads. */
-  isAgyOnly: (targetName: string) => boolean
   /** Optional configured command template for unpinned lead guidance. */
   pinCommand: string
   byName: Map<string, ReviewTarget>
@@ -288,34 +280,12 @@ export function useSessionModel(
         .map((cand) => web.find((t) => t.target_name === cand || leadBase(t.target_name) === leadBase(cand)))
         .find(Boolean) || web[0]
 
-    const isAgyOnly = (name: string): boolean => {
-      if (!name || sidebar.agy_only_leads.length === 0) return false
-      const target = byName.get(name)
-      if (!target) {
-        return matchConfiguredLeadIndex(
-          new Set([name.trim().toLowerCase(), leadBase(name).trim().toLowerCase()]),
-          sidebar.agy_only_leads,
-        ) >= 0
-      }
-      const peer = isAgy(target) ? webPeer(target.target_name) : agyPeer(target.target_name)
-      const row = leadRow(target.target_name) || (peer ? leadRow(peer.target_name) : undefined)
-      return isConfiguredAgyOnlyLead(target, sidebar.agy_only_leads, row, peer)
-    }
-
-    const defaultCandidateTarget =
+    // `agy_only_leads` is accepted in config for compatibility and ignored: every repo is an
+    // ordinary single-agy repo, so the default target is always the lead's OpenCode session.
+    const defaultTarget: ReviewTarget | undefined =
       defaultCandidates
-        .map((cand) => {
-          const w = web.find((t) => t.target_name === cand || leadBase(t.target_name) === leadBase(cand))
-          if (w) return w
-          return loneAgy.find((t) => t.target_name === cand || leadBase(t.target_name) === leadBase(cand))
-        })
+        .map((cand) => web.find((t) => t.target_name === cand || leadBase(t.target_name) === leadBase(cand)))
         .find(Boolean) || defaultWeb
-
-    const defaultTarget =
-      defaultCandidateTarget && isAgyOnly(defaultCandidateTarget.target_name)
-        ? (isAgy(defaultCandidateTarget) ? defaultCandidateTarget : agyPeer(defaultCandidateTarget.target_name)) ||
-          defaultCandidateTarget
-        : defaultCandidateTarget
 
     const visual = (name: string) => leadVisual(name, leadRow(name))
 
@@ -354,7 +324,6 @@ export function useSessionModel(
       defaultWeb,
       defaultTarget,
       sidebar,
-      isAgyOnly,
       pinCommand,
       byName,
       visual,
