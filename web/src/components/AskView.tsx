@@ -271,6 +271,10 @@ export function AskView({
     return (detailMatches && detail?.ask) || item
   }, [item, detail, detailMatches])
   const choices = useMemo(() => buildChoices(ask), [ask])
+  const recChoiceKey =
+    ask.options && ask.rec_index != null && ask.rec_index >= 0 && ask.rec_index < ask.options.length
+      ? `opt:${ask.rec_index}`
+      : null
   const choice = choices.find((c) => c.key === choiceKey) || null
 
   const step = useMemo(
@@ -293,6 +297,10 @@ export function AskView({
     if (item?.draft) {
       setChoiceKey('other')
       setNote(item.draft)
+    } else if (recChoiceKey) {
+      // Preselect the owner's recommendation when the card opens (design §4).
+      setChoiceKey(recChoiceKey)
+      setNote('')
     } else {
       setChoiceKey(null)
       setNote('')
@@ -526,41 +534,6 @@ export function AskView({
               </Button>
             </div>
           )}
-          {onDiscussAgy && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onDiscussAgy(item)}
-              title={`Discuss with ${discussRepoLabel || 'cos'} · agy`}
-              className="border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
-            >
-              <Sparkles className="size-3 shrink-0" />
-              <span className="hidden sm:inline">Discuss with {discussRepoLabel || 'cos'} · agy</span>
-              <span className="sm:hidden">agy</span>
-            </Button>
-          )}
-          {onMarkNotNeeded && canMarkNotNeeded(item.id, notNeeded === 'busy') && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={notNeeded !== 'idle'}
-              onClick={() => {
-                setNotNeeded('busy')
-                onMarkNotNeeded(item.id)
-                  .then(() => setNotNeeded('done'))
-                  .catch(() => setNotNeeded('idle'))
-              }}
-              title="Label this ask or push as not needed. Does not answer, nudge or change the gate."
-              data-testid="ask-not-needed"
-              aria-label="Mark as not needed"
-              className={notNeeded === 'done' ? 'text-[var(--color-live)]' : undefined}
-            >
-              {notNeeded === 'done' ? <Check className="size-3.5" /> : <XCircle className="size-3.5" />}
-              <span className="hidden @2xl:inline">{notNeeded === 'done' ? 'Not needed' : 'Not needed'}</span>
-            </Button>
-          )}
           <Button
             type="button"
             variant="ghost"
@@ -596,10 +569,6 @@ export function AskView({
               <Button type="button" variant="ghost" size="sm" onClick={() => onOpenPark(item)} title="Park (p)">
                 <PauseCircle className="size-3.5" />
                 <span className="hidden @2xl:inline">Park</span>
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => onOpenDefer(item)} title="Defer (z)">
-                <Clock className="size-3.5" />
-                <span className="hidden @2xl:inline">Defer</span>
               </Button>
               {onDismissAsk && item.urgency === 'stale' && (
                 <Button
@@ -781,18 +750,32 @@ export function AskView({
             <div className="flex items-start gap-2.5 rounded-md border border-[var(--color-live)]/25 bg-[var(--live-bg)] px-3 py-2.5 text-[13px] leading-relaxed">
               <Sparkles className="mt-0.5 size-4 shrink-0 text-[var(--color-live)]" />
               <div>
-                <span className="font-medium text-foreground">Owner recommends: </span>
-                <span className="text-foreground">{ask.rec}</span>
-                {ask.rec_why && <p className="mt-1 text-xs text-muted-foreground">{ask.rec_why}</p>}
+                <div className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Recommendation · asking owner {item.owner_label || item.owner || 'owner'}
+                </div>
+                <span className="font-medium text-foreground">{ask.rec}</span>
+                {ask.rec_why && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {item.owner_label || item.owner || 'Owner'}: {ask.rec_why}
+                  </p>
+                )}
               </div>
             </div>
           )}
 
-          {evidence.length > 0 && (
+          {(evidence.length > 0 || !isWaiting) && (
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-muted-foreground">Evidence</div>
               <div className="flex flex-wrap gap-1.5">
                 {evidence.map((ev) => renderEvidenceItem(ev, optionalLinkTemplate))}
+                <button
+                  type="button"
+                  onClick={() => onOpenDetail(item.id)}
+                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:border-input hover:bg-accent"
+                >
+                  <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">Full Bead · {item.id}</span>
+                </button>
               </div>
             </div>
           )}
@@ -916,22 +899,80 @@ export function AskView({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-3">
+                <div data-testid="ask-actions" className="flex flex-col gap-2 border-t border-border pt-3 max-sm:sticky max-sm:bottom-0 max-sm:z-10 max-sm:-mx-1 max-sm:rounded-lg max-sm:bg-card max-sm:px-1 max-sm:pb-1">
+                  <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2">
+                    {ask.ask_source !== 'none' && (
+                      <Button
+                        type="submit"
+                        size="lg"
+                        disabled={!canSend}
+                        data-testid="ask-approve"
+                        className="max-sm:min-h-11"
+                      >
+                        <span>{submitting ? 'Sending…' : 'Approve and send'}</span>
+                        <kbd className="hidden font-mono text-[11px] opacity-75 sm:inline">{SUBMIT_HINT}</kbd>
+                      </Button>
+                    )}
+                    {onDiscussAgy && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="lg"
+                        data-testid="ask-discuss"
+                        onClick={() => onDiscussAgy(item)}
+                        title={`Discuss with ${discussRepoLabel || 'cos'} · agy`}
+                        className="max-sm:min-h-11 border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
+                      >
+                        <Sparkles className="size-3.5 shrink-0" />
+                        <span>Discuss with {discussRepoLabel || 'cos'} · agy</span>
+                      </Button>
+                    )}
+                    {onMarkNotNeeded && canMarkNotNeeded(item.id, notNeeded === 'busy') && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="lg"
+                        disabled={notNeeded !== 'idle'}
+                        data-testid="ask-not-needed"
+                        onClick={() => {
+                          setNotNeeded('busy')
+                          onMarkNotNeeded(item.id)
+                            .then(() => setNotNeeded('done'))
+                            .catch(() => setNotNeeded('idle'))
+                        }}
+                        title="Label this ask or push as not needed. Does not answer, nudge or change the gate."
+                        className={cn('max-sm:min-h-11', notNeeded === 'done' && 'text-[var(--color-live)]')}
+                      >
+                        {notNeeded === 'done' ? <Check className="size-3.5" /> : <XCircle className="size-3.5" />}
+                        <span>Not needed</span>
+                      </Button>
+                    )}
+                    {item.needs_you && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="lg"
+                        data-testid="ask-defer"
+                        onClick={() => onOpenDefer(item)}
+                        title="Defer (z)"
+                        className="max-sm:min-h-11"
+                      >
+                        <Clock className="size-3.5" />
+                        <span>Defer</span>
+                      </Button>
+                    )}
+                  </div>
                   <p className="min-w-0 text-xs leading-snug text-muted-foreground">
-                    {!choice
-                      ? 'Choose a decision to continue.'
-                      : needsNote(choice) && !note.trim()
-                        ? 'Write your answer to continue.'
-                        : needsConfirm
-                          ? 'You will review this before it is sent.'
-                          : `Sends to ${item.owner || 'the owner'} and records it on ${item.id}.`}
+                    {ask.ask_source === 'none'
+                      ? 'No question was written, so only Discuss, Not needed or Defer are offered.'
+                      : !choice
+                        ? 'Choose a decision to continue.'
+                        : needsNote(choice) && !note.trim()
+                          ? 'Write your answer to continue.'
+                          : needsConfirm
+                            ? 'You will review this before it is sent.'
+                            : `Sends to ${item.owner || 'the owner'} and records it on ${item.id}.`}
                   </p>
-                  <Button type="submit" size="lg" disabled={!canSend}>
-                    <span>
-                      {submitting ? 'Sending…' : needsConfirm ? 'Review decision' : 'Send decision'}
-                    </span>
-                    <kbd className="hidden font-mono text-[11px] opacity-75 sm:inline">{SUBMIT_HINT}</kbd>
-                  </Button>
                 </div>
               </form>
             </>

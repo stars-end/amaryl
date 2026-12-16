@@ -123,3 +123,148 @@ def test_answer_resolves_a_human_gate(store) -> None:
     code, data = run("--answer", gate["id"], "--body", "Approved")
     assert code == 0 and data["ok"] and "gate" in data["message"].lower(), data
     assert str(show(gate["id"])["status"]).lower() == "closed"
+
+
+def _fake_queue(monkeypatch, needs, waiting=None):
+    from amaryl import rexapi
+    from amaryl.config import BoardConfig
+
+    cfg = BoardConfig(demo=False, needs_label="needs-me", answered_label="answered")
+    monkeypatch.setattr(rexapi, "load_fast_queues", lambda _cfg: {
+        "needs": needs,
+        "focus_now": [],
+        "queue_source_state": "complete",
+    })
+    monkeypatch.setattr(rexapi, "load_ask_comments", lambda _cfg, _issue: [])
+    monkeypatch.setattr(rexapi, "load_waiting", lambda _cfg: list(waiting or []))
+    monkeypatch.setattr(rexapi, "_requested", lambda _cfg: [])
+    return rexapi.queue_items(cfg)
+
+
+def test_queue_buckets_sort_by_wait_since_and_tags(monkeypatch) -> None:
+    """Priority = Red Zone, PROD-marked permission, or blocks active work; each
+    bucket sorts oldest gate `created_at` first and carries one quiet tag."""
+    needs = [
+        {
+            "id": "gate-rz",
+            "title": "Approve the spend ceiling?",
+            "status": "open",
+            "created_at": "2026-01-03T00:00:00Z",
+            "updated_at": "2026-01-10T00:00:00Z",
+            "metadata": {"ask": "Approve the spend ceiling?", "red_zone": "spend cap"},
+        },
+        {
+            "id": "gate-active",
+            "title": "Ship the release?",
+            "status": "open",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-09T00:00:00Z",
+            "_blocked_work": [
+                {"id": "work-1", "status": "in_progress", "assignee": "owner", "metadata": {"repo": "r"}},
+            ],
+            "metadata": {"ask": "Approve the release?"},
+        },
+        {
+            "id": "gate-prod",
+            "title": "Run the migration?",
+            "status": "open",
+            "created_at": "2026-01-02T00:00:00Z",
+            "updated_at": "2026-01-08T00:00:00Z",
+            "_blocked_work": [
+                {"id": "work-2", "status": "open", "assignee": "", "metadata": {"class": "prod"}},
+            ],
+            "metadata": {"ask": "Approve the migration?"},
+        },
+        {
+            "id": "ask-plain",
+            "title": "Pick a window",
+            "status": "open",
+            "assignee": "",
+            "created_at": "2026-01-05T00:00:00Z",
+            "updated_at": "2026-01-05T00:00:00Z",
+            "metadata": {"ask": "Which window?", "options": "Tuesday|Friday", "rec": "Tuesday"},
+        },
+        {
+            "id": "ask-older",
+            "title": "Rename the flag",
+            "status": "open",
+            "assignee": "",
+            "created_at": "2025-12-31T00:00:00Z",
+            "updated_at": "2026-01-11T00:00:00Z",
+            "metadata": {"ask": "Rename the flag?"},
+        },
+    ]
+    queue = _fake_queue(monkeypatch, needs)
+    needs_items = [i for i in queue["items"] if i.get("needs_you")]
+    assert [i["id"] for i in needs_items] == [
+        "gate-active", "gate-prod", "gate-rz", "ask-older", "ask-plain",
+    ]
+    by_id = {i["id"]: i for i in needs_items}
+    assert [by_id[k]["bucket"] for k in ("gate-active", "gate-prod", "gate-rz", "ask-plain", "ask-older")] == [
+        "priority", "priority", "priority", "other", "other",
+    ]
+    assert by_id["gate-rz"]["tag"] == "Red Zone"
+    assert by_id["gate-prod"]["tag"] == "PROD"
+    assert by_id["gate-active"]["tag"] == "blocks 1"
+    assert by_id["ask-plain"]["tag"] == ""
+    # The wait clock is the gate's created_at, never updated_at.
+    assert by_id["gate-rz"]["wait_since"] == "2026-01-03T00:00:00Z"
+    assert by_id["gate-active"]["wait_since"] == "2026-01-01T00:00:00Z"
+    assert by_id["gate-rz"]["age"] and by_id["gate-rz"]["age"] != ""
+
+
+def test_wait_since_ignores_owner_comment_updates(monkeypatch) -> None:
+    base = {
+        "id": "gate-1",
+        "title": "Approve the release?",
+        "status": "open",
+        "created_at": "2026-01-02T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+        "metadata": {"ask": "Approve the release?"},
+    }
+    before = {i["id"]: i for i in _fake_queue(monkeypatch, [dict(base)])["items"]}["gate-1"]
+    commented = dict(base, updated_at="2026-01-09T12:34:56Z")
+    after = {i["id"]: i for i in _fake_queue(monkeypatch, [commented])["items"]}["gate-1"]
+    assert before["wait_since"] == after["wait_since"] == "2026-01-02T00:00:00Z"
+    assert before["bucket"] == after["bucket"] == "other"
+
+
+def test_wait_since_falls_back_to_updated_at(monkeypatch) -> None:
+    issue = {
+        "id": "ask-967",
+        "title": "Pick a window",
+        "status": "open",
+        "assignee": "",
+        "updated_at": "2026-01-04T00:00:00Z",
+        "metadata": {"ask": "Which window?"},
+    }
+    item = {i["id"]: i for i in _fake_queue(monkeypatch, [issue])["items"]}["ask-967"]
+    assert item["wait_since"] == "2026-01-04T00:00:00Z"
+
+
+def test_demo_queue_carries_inbox_fields() -> None:
+    from amaryl import rexapi
+    from amaryl.config import BoardConfig
+
+    queue = rexapi.queue_items(BoardConfig(demo=True))
+    needs = [i for i in queue["items"] if i.get("needs_you")]
+    assert needs, "demo needs-you queue should not be empty"
+    for item in needs:
+        assert item["bucket"] in {"priority", "other"}
+        assert item["wait_since"]
+        assert isinstance(item["tag"], str)
+        assert item["tag"] in {"Red Zone", "PROD", ""} or item["tag"].startswith("blocks ")
+
+
+def test_founder_asks_keeps_blocked_metadata_for_prod_detection() -> None:
+    from amaryl import backend
+    from amaryl.config import BoardConfig
+
+    cfg = BoardConfig(demo=False)
+    gate = {"id": "gate-1", "title": "Approve deploy?", "status": "open", "await_type": "human",
+            "created_at": "2026-01-01T00:00:00Z", "metadata": {"ask": "Approve deploy?"}}
+    dependencies = {"gate-1": [{"id": "work-1", "title": "Deploy", "status": "in_progress",
+                                 "metadata": {"class": "prod"}}]}
+    rows = backend._founder_asks(cfg, [gate], [], [], dependencies)
+    (row,) = [r for r in rows if r["id"] == "gate-1"]
+    assert row["_blocked_work"][0]["metadata"] == {"class": "prod"}

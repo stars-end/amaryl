@@ -69,7 +69,21 @@ import {
 import { useWebPush } from './hooks/useWebPush'
 import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
 import { describeNotNeeded } from './lib/notNeededModel'
-import { initialFeedState, isFeedDocked, loadFeedPrefs, saveFeedClosed, saveFeedPinned, ULTRA_QUERY, WIDE_QUERY } from './lib/feedDock'
+import {
+  clampRailWidth,
+  initialFeedState,
+  isFeedDocked,
+  loadFeedPrefs,
+  loadRailPrefs,
+  resolveRailTab,
+  saveFeedClosed,
+  saveFeedPinned,
+  saveRailPrefs,
+  ULTRA_QUERY,
+  WIDE_QUERY,
+  type RailPrefs,
+} from './lib/feedDock'
+import { InboxRail } from './shell/InboxRail'
 import { formatPT } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
@@ -773,7 +787,17 @@ export function App() {
   const [feedInit] = useState(() => initialFeedState(feedPrefs, isUltra))
   const [feedOpen, setFeedOpen] = useState(feedInit.open)
   const [feedPinned, setFeedPinned] = useState(feedInit.pinned)
-  const feedDocked = isFeedDocked(feedPinned, isWide)
+  // Wide (1800-2199) keeps the legacy docked Feed; at ultra the one tabbed rail
+  // replaces it, so the Feed never becomes a second rail beside the Inbox.
+  const feedDocked = !isUltra && isFeedDocked(feedPinned, isWide)
+  const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
+  const updateRailPrefs = useCallback((next: RailPrefs) => {
+    setRailPrefs(next)
+    saveRailPrefs(next)
+  }, [])
+  const railTab = resolveRailTab(railPrefs, needs.length)
+  const railOpen = isUltra && feedOpen
+  const homeRailInset = railOpen ? clampRailWidth(railPrefs.width) : 0
   const setFeedPinnedPersisted = useCallback((pinned: boolean) => {
     setFeedPinned(pinned)
     saveFeedPinned(pinned)
@@ -782,18 +806,24 @@ export function App() {
   }, [])
   const closeFeed = useCallback(() => {
     setFeedOpen(false)
-    if (feedDocked) saveFeedClosed(true)
-  }, [feedDocked])
+    if (isUltra || feedDocked) saveFeedClosed(true)
+  }, [isUltra, feedDocked])
+  const unpinInboxRail = useCallback(() => {
+    setFeedPinned(false)
+    saveFeedPinned(false)
+    setFeedOpen(false)
+    saveFeedClosed(true)
+  }, [])
   // Every open/close entry point (⌘I, "d", Feed button, palette) goes through here so an explicit
   // close of the docked rail is remembered and wins over the ultra default on the next load.
   const toggleFeed = useCallback(() => {
     if (feedOpen) {
-      if (feedDocked) saveFeedClosed(true)
+      if (isUltra || feedDocked) saveFeedClosed(true)
     } else {
       saveFeedClosed(false)
     }
     setFeedOpen(!feedOpen)
-  }, [feedOpen, feedDocked])
+  }, [feedOpen, feedDocked, isUltra])
   const [overdue, setOverdue] = useState<TelemetryOverdueRoute[]>([])
   const triageCount = (board?.triage || []).filter((t) => t.triage_kind === 'blocked' || t.triage_kind === 'stalled').length
   const telemetry = useUiTelemetry({
@@ -801,7 +831,7 @@ export function App() {
     demo: !!queue?.demo,
     panes,
     badges: { home: needs.length, issues: triageCount },
-    feedDocked,
+    feedDocked: railOpen || feedDocked,
     wide: isWide,
     ultra: isUltra,
     tiles: panes.maximized ? 1 : panes.layout.visible,
@@ -2184,6 +2214,7 @@ export function App() {
         recentFeed={recentFeed}
         unreadFeed={hasUnreadFeed}
         onToggleFeed={() => toggleFeed()}
+        railInsetPx={homeRailInset}
         overdue={overdue}
         onResolveAlert={handleResolveAlert}
         onApproveRecommendation={answer}
@@ -2324,11 +2355,12 @@ export function App() {
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
 
   // One FeedDrawer, two homes: a docked column beside <main> at wide+, otherwise the overlay/sheet below.
-  const feedNode = (docked: boolean) => (
+  const feedNode = (docked: boolean, embedded = false) => (
     <FeedDrawer
       open={feedOpen}
       pinned={feedPinned}
       docked={docked}
+      embedded={embedded}
       passkey={passkey}
       needs={needs}
       alerts={alerts}
@@ -2470,6 +2502,24 @@ export function App() {
       </main>
 
       {feedDocked && feedNode(true)}
+      {railOpen && (
+        <InboxRail
+          prefs={railPrefs}
+          tab={railTab}
+          needs={needs}
+          waiting={waiting}
+          products={scopes?.products}
+          leads={board?.leads}
+          selectedId={selectedItem?.id ?? null}
+          onSelect={(id) => openAsk(id)}
+          onDiscussAgy={discussDecisionAgy}
+          ask={askView}
+          feed={feedNode(false, true)}
+          onPrefsChange={updateRailPrefs}
+          onClose={closeFeed}
+          onTogglePin={unpinInboxRail}
+        />
+      )}
       {isPhone && sheetOpen && (
         <div
           className="am-sheet fixed inset-0 z-60 flex bg-sidebar pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] md:hidden"
@@ -2570,7 +2620,7 @@ export function App() {
           showToast(`Started ${snap.label}.`)
         }}
       />
-      {!feedDocked && feedNode(false)}
+      {!isUltra && !feedDocked && feedNode(false)}
       {pairOpen && <PairLauncher onClose={() => setPairOpen(false)} onStarted={showToast} />}
       <IssueDetailModal
         issueId={detailId}

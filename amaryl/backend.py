@@ -405,7 +405,8 @@ def _founder_asks(cfg: BoardConfig, gates, human, extra, dependencies):
         if str(gate["id"]) in dependencies:
             result["_blocked_work"] = [
                 {"id": str(row["id"]), "title": clean(row.get("title"), 120),
-                 "status": row.get("status"), "assignee": row.get("assignee"), "priority": row.get("priority")}
+                 "status": row.get("status"), "assignee": row.get("assignee"), "priority": row.get("priority"),
+                 "metadata": row.get("metadata") if isinstance(row.get("metadata"), dict) else {}}
                 for row in dependencies[str(gate["id"])] if row.get("id")
             ]
         marked.append(result)

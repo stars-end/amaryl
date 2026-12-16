@@ -41,6 +41,7 @@ from .backend import (
     dedupe_by_id,
     load_fast_queues,
     load_state,
+    parse_time,
     priority_sort_key,
     validate_bead_id,
 )
@@ -67,6 +68,101 @@ def _requested(cfg: BoardConfig) -> list[dict[str, Any]]:
     return sorted(dedupe_by_id(rows), key=lambda i: (priority_sort_key(i), str(i.get("id"))))
 
 
+_PROD_MARKER_RE = re.compile(r"(^|[^a-z0-9])(prod|production|spend|spend_usd|public)([^a-z0-9]|$)", re.IGNORECASE)
+# Ask copy is owner-authored content and must never decide Priority membership (design §3.1).
+_NON_MARKER_META_KEYS = frozenset({
+    "ask", "rec", "options", "evidence", "draft", "title", "description",
+    "ask_headline", "ask_context", "rec_why", "answer", "comment",
+})
+
+
+def _marker_truthy(value: Any) -> bool:
+    if value is None or value is False:
+        return False
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() not in {"", "0", "false", "no", "none", "off"}
+    if isinstance(value, (list, tuple, dict)):
+        return bool(value)
+    return True
+
+
+def _metadata_has_prod_marker(meta: Any) -> bool:
+    """A blocked item's Beads metadata carries a prod/spend/public marker."""
+    if not isinstance(meta, dict):
+        return False
+    for raw_key, value in meta.items():
+        key = str(raw_key or "").strip()
+        if not key or key.lower() in _NON_MARKER_META_KEYS:
+            continue
+        if _PROD_MARKER_RE.search(key) and _marker_truthy(value):
+            return True
+        if isinstance(value, str):
+            if value.strip().lower() in _NON_MARKER_META_KEYS:
+                continue
+            if _PROD_MARKER_RE.search(value) and _marker_truthy(value):
+                return True
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, str) and _PROD_MARKER_RE.search(item) and _marker_truthy(item):
+                    return True
+    return False
+
+
+def _blocked_work_active_count(blocked_work: Any) -> int:
+    if not isinstance(blocked_work, list):
+        return 0
+    return sum(
+        1 for b in blocked_work
+        if isinstance(b, dict) and str(b.get("status") or "open").strip().lower() not in {"closed", "deferred"}
+    )
+
+
+def _blocked_has_prod_marker(blocked_work: Any) -> bool:
+    if not isinstance(blocked_work, list):
+        return False
+    return any(
+        isinstance(b, dict) and _metadata_has_prod_marker(b.get("metadata") or {})
+        for b in blocked_work
+    )
+
+
+def inbox_bucket(fields: dict[str, Any] | None, urgency: str, blocked_work: Any) -> str:
+    """Priority: Red Zone, PROD/spend/public permission, or blocks active work."""
+    fields = fields or {}
+    if str(fields.get("red_zone") or "").strip():
+        return "priority"
+    if fields.get("ask_kind") == "permission" and _blocked_has_prod_marker(blocked_work):
+        return "priority"
+    if urgency == "blocking_active":
+        return "priority"
+    return "other"
+
+
+def inbox_tag(fields: dict[str, Any] | None, urgency: str, blocked_work: Any, bucket: str) -> str:
+    """One quiet, content-free row tag: Red Zone, PROD, blocks N, or empty."""
+    fields = fields or {}
+    if str(fields.get("red_zone") or "").strip():
+        return "Red Zone"
+    if fields.get("ask_kind") == "permission" and _blocked_has_prod_marker(blocked_work):
+        return "PROD"
+    if bucket == "priority" and urgency == "blocking_active":
+        count = _blocked_work_active_count(blocked_work)
+        return f"blocks {count if count > 0 else 1}"
+    return ""
+
+
+def wait_since_for(issue: dict[str, Any]) -> str:
+    """Gate `created_at` (fallback `updated_at`): an owner comment never resets the wait clock."""
+    return str(issue.get("created_at") or issue.get("updated_at") or "")
+
+
+def _wait_sort_key(item: dict[str, Any], index: int) -> tuple[int, bool, float, int]:
+    dt = parse_time(item.get("wait_since"))
+    return (0 if item.get("bucket") == "priority" else 1, dt is None, dt.timestamp() if dt else 0.0, index)
+
+
 def queue_items(cfg: BoardConfig) -> dict[str, Any]:
     """NEEDS YOU first, then answered asks waiting on their owner, then FOCUS and
     the requested-by lane, each Bead once."""
@@ -78,7 +174,8 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
     counts: dict[str, int] = {}
 
     counts["NEEDS YOU"] = len(fast["needs"])
-    for issue in fast["needs"]:
+    needs_rows: list[tuple[int, dict[str, Any] | None]] = []
+    for order, issue in enumerate(fast["needs"]):
         iid = str(issue.get("id") or "")
         if not iid or iid in seen:
             continue
@@ -87,13 +184,18 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
         blocked_work = issue.get("_blocked_work") or []
         urgency = classify_ask_urgency(issue)
         meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
-        items.append({
+        bucket = inbox_bucket(fields, urgency, blocked_work)
+        wait_since = wait_since_for(issue)
+        items_row = {
             "id": iid,
             "title": iid,
             "subtitle": f"NEEDS YOU · {clean(fields['ask_headline'], 90)}",
             "detail": "Red Zone" if fields["red_zone"] else f"P{issue.get('priority', '?')}",
-            "age": age_text(issue.get("updated_at"), age_ref),
+            "age": age_text(wait_since, age_ref),
             "updated_at": str(issue.get("updated_at") or ""),
+            "wait_since": wait_since,
+            "bucket": bucket,
+            "tag": inbox_tag(fields, urgency, blocked_work, bucket),
             "repo": _repo_from_metadata_or_labels(issue, limit=48),
             "lead": clean(meta.get("lead") or issue.get("assignee") or "", 48),
             "icon": "star",
@@ -119,7 +221,10 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
                     "draft",
                 )
             },
-        })
+        }
+        needs_rows.append((order, items_row))
+    needs_rows.sort(key=lambda pair: _wait_sort_key(pair[1], pair[0]))
+    items.extend(row for _, row in needs_rows if row is not None)
 
     waiting = load_waiting(cfg)
     counts["WAITING"] = len(waiting)

@@ -141,6 +141,8 @@ interface HomeViewProps {
   recentFeed?: FeedItem[]
   unreadFeed?: boolean
   onToggleFeed?: () => void
+  /** Width of the open ultrawide right rail, shrinking the Home scopes cap only while open. */
+  railInsetPx?: number
   /** Overdue / stale-unread route nudges from local telemetry (max 3 shown). */
   overdue?: TelemetryOverdueRoute[]
   onResolveAlert?: (key: string) => Promise<boolean> | void
@@ -236,6 +238,7 @@ export function HomeView({
   loading,
   unreadFeed,
   onToggleFeed,
+  railInsetPx = 0,
   overdue,
   onResolveAlert,
   onApproveRecommendation,
@@ -260,6 +263,7 @@ export function HomeView({
   const leads = board?.leads ?? []
   const products = scopes?.products ?? []
   const pulse = scopes?.pulse
+  const railInset = railInsetPx > 0 ? { maxWidth: Math.max(1224, 2040 - railInsetPx) } : undefined
 
   const [expandedTracks, setExpandedTracks] = useState<Set<string>>(() => new Set())
   const [overflowProducts, setOverflowProducts] = useState<Set<string>>(() => new Set())
@@ -1518,7 +1522,10 @@ export function HomeView({
           className="sticky top-0 z-15 flex min-h-11 shrink-0 items-center border-b border-border bg-card"
           aria-label="Workspace pulse"
         >
-          <div className={cn('mx-auto flex w-full items-center justify-between gap-2 px-7 py-1.5 max-sm:px-3', HOME_HEADER_CAP)}>
+          <div
+            className={cn('mx-auto flex w-full items-center justify-between gap-2 px-7 py-1.5 max-sm:px-3', HOME_HEADER_CAP)}
+            style={railInset}
+          >
             <div className="flex min-w-0 flex-1 items-center gap-3 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:pr-6 max-sm:[scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_0,black_calc(100%-24px),transparent_100%)]">
               <div className="am-desktop-only flex shrink-0 items-baseline gap-2">
                 <h1 className="m-0 text-[13px] font-semibold text-foreground">Home</h1>
@@ -1706,7 +1713,11 @@ export function HomeView({
             selecting && 'pb-24',
           )}
         >
-          <div className={cn('mx-auto flex flex-col gap-3.5', HOME_CONTENT_CAP)} data-testid="home-content">
+          <div
+            className={cn('mx-auto flex flex-col gap-3.5', HOME_CONTENT_CAP)}
+            style={railInset}
+            data-testid="home-content"
+          >
             {demoBanner}
             {overdue && overdue.length > 0 && (
               <OverdueNudges overdue={overdue} variant="home" onOpen={(item) => onNavigate(parseHash(overdueHash(item)))} />

@@ -53,6 +53,8 @@ interface Props {
   pinned: boolean
   /** At wide and above the pinned Feed docks as a flex column in the App shell (no fixed overlay). */
   docked?: boolean
+  /** Rendered inside the ultrawide Inbox | Feed rail instead of its own aside/sheet. */
+  embedded?: boolean
   passkey: boolean
   needs: QueueItem[]
   alerts?: SoftAlert[]
@@ -269,7 +271,7 @@ function InlineAskCard({
 }
 
 export function FeedDrawer(props: Props) {
-  const { open, pinned, docked = false, needs, alerts = [], waiting, holds, recent, quotaAlerts, products = [], leads = [], onClose, onTogglePin } = props
+  const { open, pinned, docked = false, embedded = false, needs, alerts = [], waiting, holds, recent, quotaAlerts, products = [], leads = [], onClose, onTogglePin } = props
   const [expandedAsk, setExpandedAsk] = useState<string | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [opsOpen, setOpsOpen] = useState(false)
@@ -825,6 +827,15 @@ export function FeedDrawer(props: Props) {
       </section>
     </div>
   )
+
+  // The ultrawide rail renders the same Feed content under its Feed tab.
+  if (embedded) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3" data-testid="inbox-rail-feed">
+        {bodyContent}
+      </div>
+    )
+  }
 
   // Pinned desktop mode. Below wide it is a fixed overlay on the right that does not block
   // clicks on the main canvas. At wide and above (docked) it is a static column in the App

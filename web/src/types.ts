@@ -17,6 +17,7 @@ export interface BlockedWorkItem {
   status: string
   assignee: string
   priority?: number | null
+  metadata?: Record<string, unknown>
 }
 
 export interface AskComment {
@@ -53,6 +54,13 @@ export interface QueueItem {
   detail: string
   age?: string
   updated_at?: string
+  /** Gate created_at (fallback updated_at): wait clock, never reset by owner comments. */
+  wait_since?: string
+  created_at?: string
+  /** Decision inbox bucket computed per poll from Beads fields only. */
+  bucket?: 'priority' | 'other'
+  /** One quiet, content-free row tag: Red Zone, PROD, blocks N, or empty. */
+  tag?: string
   repo?: string
   lead?: string
   urgency?: 'blocking_active' | 'blocking_open' | 'stale'

@@ -1,13 +1,12 @@
-import type { ReactNode } from 'react'
-import { MessageSquare } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { DeliveryTag } from '../components/Delivery'
 import { RefreshButton } from '../shell/RefreshButton'
 import type { LeadRow, ProductScope, QueueItem } from '../types'
 import { resolveRepoShortNameForItem } from './homeScopesModel'
-import { askContext } from './HomeView'
+import { inboxRowAge, inboxRowHeadline, inboxTagOf, partitionInbox } from '../lib/inboxModel'
 
 interface Props {
   needs: QueueItem[]
@@ -25,6 +24,243 @@ interface Props {
   onRefresh?: (shiftKey: boolean) => void
 }
 
+export function InboxRowContent({
+  item,
+  selectedId,
+  tone,
+}: {
+  item: QueueItem
+  selectedId: string | null
+  tone: 'risk' | 'muted'
+}) {
+  const isSelected = item.id === selectedId
+  const tag = tone === 'risk' ? inboxTagOf(item) : ''
+  const age = tone === 'risk' ? inboxRowAge(item) : item.detail || item.age || ''
+
+  return (
+    <span
+      className={cn(
+        'flex min-w-0 flex-1 flex-col gap-0.5',
+        isSelected && 'text-foreground',
+      )}
+    >
+      <span className="line-clamp-2 text-[12.5px] font-medium leading-4.5 text-foreground">
+        {inboxRowHeadline(item)}
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+        {tag && <span className="shrink-0 truncate">{tag}</span>}
+        {tag && age && <span aria-hidden>·</span>}
+        {age && (
+          <span className="shrink-0 font-mono tabular-nums" data-testid="inbox-row-age">
+            {age}
+          </span>
+        )}
+      </span>
+    </span>
+  )
+}
+
+export function InboxRow({
+  item,
+  selectedId,
+  onSelect,
+  tone,
+  repoTitle,
+}: {
+  item: QueueItem
+  selectedId: string | null
+  onSelect: (id: string) => void
+  tone: 'risk' | 'muted'
+  repoTitle?: string
+}) {
+  const isRed = tone === 'risk' && Boolean(item.red_zone)
+  const isSelected = item.id === selectedId
+  return (
+    <div
+      className={cn(
+        'mb-1 flex flex-col rounded-lg border border-transparent transition-colors',
+        isRed && 'border-[var(--risk-border)] bg-[var(--risk-bg)]',
+        isSelected && !isRed && 'border-input bg-muted',
+        isSelected && isRed && 'border-destructive/60',
+        !isSelected && !isRed && 'hover:border-border hover:bg-accent/40',
+      )}
+      data-red={isRed ? 'true' : undefined}
+      data-selected={isSelected ? 'true' : undefined}
+      data-bucket={tone === 'risk' ? item.bucket || 'other' : 'answered'}
+      data-tag={tone === 'risk' ? inboxTagOf(item) || undefined : undefined}
+      data-testid="inbox-row"
+      data-id={item.id}
+    >
+      <button
+        type="button"
+        className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        data-red={isRed ? 'true' : undefined}
+        aria-current={isSelected ? 'true' : undefined}
+        title={repoTitle}
+        onClick={() => onSelect(item.id)}
+      >
+        <span
+          className={cn(
+            'mt-1.5 size-1.5 shrink-0 rounded-full',
+            tone === 'risk' ? 'bg-destructive' : 'bg-muted-foreground/60',
+          )}
+          aria-hidden
+        />
+        <InboxRowContent item={item} selectedId={selectedId} tone={tone} />
+      </button>
+      {tone === 'muted' && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2.5 pb-2 pl-6 text-[11px] text-muted-foreground">
+          {item.answer && <span className="truncate text-foreground/80">You answered: {item.answer}</span>}
+          <DeliveryTag delivery={item.delivery} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+export interface InboxListProps {
+  needs: QueueItem[]
+  waiting: QueueItem[]
+  products?: ProductScope[]
+  leads?: LeadRow[]
+  selectedId: string | null
+  onSelect: (id: string) => void
+  onDiscussAgy?: (item: QueueItem) => void
+  className?: string
+  showRefresh?: boolean
+  refreshing?: boolean
+  onRefresh?: (shiftKey: boolean) => void
+}
+
+/** The three buckets (Priority, Everything else, collapsed Answered), shared by the
+ * desktop split and the ultrawide rail's Inbox tab. */
+export function InboxList({
+  needs,
+  waiting,
+  products = [],
+  leads = [],
+  selectedId,
+  onSelect,
+  onDiscussAgy,
+  className,
+  showRefresh = false,
+  refreshing = false,
+  onRefresh,
+}: InboxListProps) {
+  const [answeredOpen, setAnsweredOpen] = useState(false)
+  const { priority, other } = partitionInbox(needs, waiting)
+  const repoTitleFor = (item: QueueItem) => {
+    if (!onDiscussAgy) return undefined
+    const repoLabel = resolveRepoShortNameForItem({
+      repo: item.repo,
+      lead: item.lead || item.owner,
+      beadId: item.blocked_work?.[0]?.id || item.id,
+      products,
+      leads,
+    })
+    return `Discuss with ${repoLabel} · agy`
+  }
+
+  return (
+    <nav
+      className={cn('am-needs__list min-h-0 overflow-y-auto bg-card p-3', className)}
+      aria-label="Asks"
+    >
+      <div className="flex items-center gap-2 px-2 pb-2">
+        <h1 className="text-sm font-bold tracking-tight text-foreground">Needs you</h1>
+        <Badge variant="outline" className="text-[10.5px]">
+          {needs.length}
+        </Badge>
+        {showRefresh && onRefresh && (
+          <RefreshButton className="am-desktop-only ml-auto" refreshing={refreshing} onRefresh={onRefresh} />
+        )}
+      </div>
+      {needs.length === 0 ? (
+        <p className="px-2 py-1 text-[13px] text-muted-foreground">Nothing needs your decision.</p>
+      ) : (
+        <>
+          {priority.length > 0 && (
+            <section aria-label="Priority" data-testid="inbox-priority">
+              <div className="flex items-center gap-2 px-2 pb-1.5 pt-2">
+                <h2 className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Priority
+                </h2>
+                <Badge variant="outline" className="text-[10.5px]">
+                  {priority.length}
+                </Badge>
+              </div>
+              {priority.map((i) => (
+                <InboxRow
+                  key={i.id}
+                  item={i}
+                  selectedId={selectedId}
+                  onSelect={onSelect}
+                  tone="risk"
+                  repoTitle={repoTitleFor(i)}
+                />
+              ))}
+            </section>
+          )}
+          {other.length > 0 && (
+            <section aria-label="Everything else" data-testid="inbox-other">
+              <div className="flex items-center gap-2 px-2 pb-1.5 pt-3">
+                <h2 className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Everything else
+                </h2>
+                <Badge variant="outline" className="text-[10.5px]">
+                  {other.length}
+                </Badge>
+              </div>
+              {other.map((i) => (
+                <InboxRow
+                  key={i.id}
+                  item={i}
+                  selectedId={selectedId}
+                  onSelect={onSelect}
+                  tone="risk"
+                  repoTitle={repoTitleFor(i)}
+                />
+              ))}
+            </section>
+          )}
+        </>
+      )}
+      {waiting.length > 0 && (
+        <section aria-label="Answered" data-testid="inbox-answered" className="mt-3">
+          <button
+            type="button"
+            className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 py-1.5 text-left hover:bg-accent/40"
+            aria-expanded={answeredOpen}
+            onClick={() => setAnsweredOpen((v) => !v)}
+          >
+            {answeredOpen ? (
+              <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden />
+            ) : (
+              <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />
+            )}
+            <span className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+              Answered
+            </span>
+            <Badge variant="outline" className="text-[10.5px]">
+              {waiting.length}
+            </Badge>
+          </button>
+          {answeredOpen &&
+            waiting.map((i) => (
+              <InboxRow
+                key={i.id}
+                item={i}
+                selectedId={selectedId}
+                onSelect={onSelect}
+                tone="muted"
+              />
+            ))}
+        </section>
+      )}
+    </nav>
+  )
+}
+
 export function NeedsView({
   needs,
   waiting,
@@ -39,134 +275,29 @@ export function NeedsView({
   refreshing = false,
   onRefresh,
 }: Props) {
-  const row = (item: QueueItem, tone: 'risk' | 'muted') => {
-    const repoLabel = resolveRepoShortNameForItem({
-      repo: item.repo,
-      lead: item.lead || item.owner,
-      beadId: item.blocked_work?.[0]?.id || item.id,
-      products,
-      leads,
-    })
-    const isRed = tone === 'risk' && Boolean(item.red_zone)
-    const isSelected = item.id === selectedId
-
-    return (
-      <div
-        key={item.id}
-        className={cn(
-          'mb-1 flex flex-col rounded-lg border border-transparent transition-colors',
-          isRed && 'border-[var(--risk-border)] bg-[var(--risk-bg)]',
-          isSelected && !isRed && 'border-input bg-muted',
-          isSelected && isRed && 'border-destructive/60',
-          !isSelected && !isRed && 'hover:border-border hover:bg-accent/40',
-        )}
-        data-red={isRed ? 'true' : undefined}
-        data-selected={isSelected ? 'true' : undefined}
-      >
-        <button
-          type="button"
-          className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          data-red={isRed ? 'true' : undefined}
-          aria-current={isSelected ? 'true' : undefined}
-          onClick={() => onSelect(item.id)}
-        >
-          <span
-            className={cn(
-              'mt-1.5 size-1.5 shrink-0 rounded-full',
-              tone === 'risk' ? 'bg-destructive' : 'bg-muted-foreground/60',
-            )}
-            aria-hidden
-          />
-          <span className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className="truncate text-[12.5px] font-medium leading-4.5 text-foreground">
-              {tone === 'risk'
-                ? item.ask_headline || item.ask || item.title
-                : item.ask_title || item.blocked_title || item.title}
-            </span>
-            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-4 text-muted-foreground">
-              {isRed && (
-                <Badge variant="risk" className="px-1.5 py-0 text-[10px]">
-                  Red Zone
-                </Badge>
-              )}
-              {tone === 'muted' && item.answer && (
-                <span className="truncate text-foreground/80">You answered: {item.answer}</span>
-              )}
-              {tone === 'muted' && <DeliveryTag delivery={item.delivery} />}
-              {tone === 'risk'
-                ? askContext(item) && <span className="truncate">{askContext(item)}</span>
-                : item.owner_label && item.owner_label !== 'No owner' && <span className="truncate">{item.owner_label}</span>}
-              <span className="shrink-0 font-mono tabular-nums">
-                {tone === 'risk' ? item.age : item.detail || item.age}
-              </span>
-            </span>
-          </span>
-        </button>
-
-        {tone === 'risk' && onDiscussAgy && (
-          <div className="flex items-center justify-end px-2.5 pb-2 pl-6">
-            <Button
-              type="button"
-              variant="subtle"
-              size="sm"
-              className="h-6 max-sm:min-h-9 border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] px-2 text-[11px] text-[var(--color-accent-ink)] hover:border-[var(--color-accent-border)] hover:bg-[var(--accent-bg)] hover:text-foreground"
-              onClick={() => onDiscussAgy(item)}
-              title={`Open ${repoLabel} · agy with this decision attached`}
-            >
-              <MessageSquare size={11} aria-hidden />
-              <span>Discuss with {repoLabel} · agy</span>
-            </Button>
-          </div>
-        )}
-      </div>
-    )
-  }
-
   return (
     <div
       className={cn(
         'grid h-full min-h-0',
-        showList && showAsk ? 'grid-cols-[300px_minmax(0,1fr)]' : 'grid-cols-1',
+        showList && showAsk ? 'grid-cols-[340px_minmax(0,1fr)]' : 'grid-cols-1',
       )}
       data-list={showList}
       data-ask={showAsk}
     >
       {showList && (
-        <nav
-          className={cn(
-            'am-needs__list min-h-0 overflow-y-auto bg-card p-3',
-            showAsk && 'border-r border-border',
-          )}
-          aria-label="Asks"
-        >
-          <div className="flex items-center gap-2 px-2 pb-2">
-            <h1 className="text-sm font-bold tracking-tight text-foreground">Needs you</h1>
-            <Badge variant="outline" className="text-[10.5px]">
-              {needs.length}
-            </Badge>
-            {!showAsk && onRefresh && (
-              <RefreshButton className="am-desktop-only ml-auto" refreshing={refreshing} onRefresh={onRefresh} />
-            )}
-          </div>
-          {needs.length === 0 ? (
-            <p className="px-2 py-1 text-[13px] text-muted-foreground">Nothing needs your decision.</p>
-          ) : (
-            needs.map((i) => row(i, 'risk'))
-          )}
-          {waiting.length > 0 && (
-            <>
-              <div className="mt-4 flex items-center gap-2 px-2 pb-2">
-                <h2 className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Answered, waiting on agents
-                </h2>
-                <Badge variant="outline" className="text-[10.5px]">
-                  {waiting.length}
-                </Badge>
-              </div>
-              {waiting.map((i) => row(i, 'muted'))}
-            </>
-          )}
-        </nav>
+        <InboxList
+          needs={needs}
+          waiting={waiting}
+          products={products}
+          leads={leads}
+          selectedId={selectedId}
+          onSelect={onSelect}
+          onDiscussAgy={onDiscussAgy}
+          className={showAsk ? 'border-r border-border' : undefined}
+          showRefresh={!showAsk}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+        />
       )}
       {showAsk && <div className="h-full min-h-0 min-w-0 overflow-hidden">{ask}</div>}
     </div>

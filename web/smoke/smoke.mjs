@@ -2803,7 +2803,10 @@ async function checkUltrawideFeedDock(browser) {
     const homeCap = await maxWidthPx(page, '[data-testid="home-content"]')
     const fleetCap = await maxWidthPx(page, '[data-testid="fleet-content"]')
     if (label === 'home') {
-      assertNear(homeCap, ultra ? 2040 : 1680, `density-${width} home: expected content cap ${ultra ? 2040 : 1680}px, got ${homeCap}`)
+      // The open ultrawide Inbox | Feed rail shrinks the Home cap by exactly its width.
+      const railW = await page.locator(RAIL).evaluate((el) => el.getBoundingClientRect().width).catch(() => 0)
+      const expectedHome = ultra ? 2040 - Math.round(railW) : 1680
+      assertNear(homeCap, expectedHome, `density-${width} home: expected content cap ${expectedHome}px, got ${homeCap}`)
       const cols = await gridColumns(page, '[data-testid="home-scope-grid"]')
       if (cols !== 3) fail(`density-${width} home: expected 3 scope columns, got ${cols}`)
       const card = page.locator('[data-testid="home-decision-card"]').first()
@@ -2951,6 +2954,108 @@ async function checkUltrawideFeedDock(browser) {
     await page.waitForTimeout(300)
     await assertDensity(page, 1920, 'fleet-evals')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'ultrawide-home-pinned-1920.png') })
+    await ctx.close()
+  }
+}
+
+// Decision inbox (bd-hdmub.2): Priority and Everything else buckets with one quiet tag and a wait age,
+// the #/needs split on desktop, list-then-detail on a 390px phone, and the tabbed ultrawide rail
+// (Inbox default with open asks, remembered tab, vertical split, one rail, no horizontal overflow).
+async function checkDecisionInbox(browser) {
+  const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
+  const noOverflow = async (page, tag) => {
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail(`${tag}: horizontal overflow`)
+  }
+  const assertBuckets = async (page, tag, root = null) => {
+    const scope = root ? page.locator(root) : page
+    const priority = scope.locator('[data-testid="inbox-priority"]')
+    const other = scope.locator('[data-testid="inbox-other"]')
+    await priority.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: Priority bucket missing`))
+    const rows = scope.locator('[data-testid="inbox-priority"] [data-testid="inbox-row"]')
+    const n = await rows.count()
+    if (n === 0) fail(`${tag}: no Priority rows`)
+    const tags = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-tag')))
+    for (const t of tags) if (!/^(Red Zone|PROD|blocks \d+)$/.test(t || '')) fail(`${tag}: bad Priority tag ${JSON.stringify(t)}`)
+    const ages = await rows.evaluateAll((els) => els.map((el) => el.querySelector('[data-testid="inbox-row-age"]')?.textContent?.trim()))
+    for (const a of ages) if (!a) fail(`${tag}: Priority row without wait age`)
+    const text = await priority.innerText()
+    if (/\b\d+(\.\d+)?\s*\/.\s*\d+\b/.test(text) || /\bscore\b/i.test(text)) fail(`${tag}: numeric score leaked into the inbox list`)
+    const pr = await priority.boundingBox()
+    if ((await other.count()) > 0) {
+      const ob = await other.boundingBox()
+      if (pr && ob && (ob.y < pr.y + pr.height - 2 || Math.abs(ob.x - pr.x) > 2)) fail(`${tag}: buckets not stacked`)
+    }
+  }
+
+  // Desktop split #/needs.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`inbox-1440: page error ${e.message}`))
+    await page.goto(`${BASE}/#/needs`)
+    await page.waitForLoadState('networkidle')
+    await assertBuckets(page, 'inbox-1440')
+    const grid = await page.locator('.am-needs__list').first().evaluate((el) => getComputedStyle(el.parentElement).gridTemplateColumns)
+    if (!/^340px\s/.test(grid.trim())) fail(`inbox-1440: expected 340px list column, got ${grid}`)
+    await page.locator('[data-testid="inbox-priority"] [data-testid="inbox-row"]').first().click()
+    await page.waitForTimeout(300)
+    for (const name of [/^Approve/, /^Not needed/, /^Defer/]) {
+      if ((await page.getByRole('button', { name }).count()) < 1) fail(`inbox-1440: card action ${name} missing`)
+    }
+    if ((await page.getByRole('button', { name: /^Discuss with .* · agy$/ }).count()) < 1) fail('inbox-1440: card action Discuss missing')
+    await noOverflow(page, 'inbox-1440')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-1440.png') })
+    await ctx.close()
+  }
+
+  // Phone: list, then detail via the existing route.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => fail(`inbox-390: page error ${e.message}`))
+    await page.goto(`${BASE}/#/needs`)
+    await page.waitForLoadState('networkidle')
+    await assertBuckets(page, 'inbox-390')
+    await noOverflow(page, 'inbox-390-list')
+    if ((await page.locator('[data-testid="ask-stepper"]').count()) > 0) fail('inbox-390: detail shown before a row is tapped')
+    await page.locator('[data-testid="inbox-priority"] [data-testid="inbox-row"]').first().click()
+    await page.waitForTimeout(400)
+    if ((await page.locator('[data-testid="ask-stepper"]').count()) !== 1) fail('inbox-390: detail did not open after tapping a row')
+    await noOverflow(page, 'inbox-390-detail')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-390.png') })
+    await ctx.close()
+  }
+
+  // Ultrawide tabbed rail.
+  for (const [width, height] of [[3440, 1440], [2560, 1440]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const tag = `inbox-rail-${width}`
+    page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
+    await page.goto(`${BASE}/#/needs`)
+    await page.waitForLoadState('networkidle')
+    if ((await page.locator(RAIL).count()) !== 1) fail(`${tag}: expected exactly one rail`)
+    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'inbox') fail(`${tag}: Inbox not default with open asks`)
+    const box = await page.locator(RAIL).boundingBox()
+    if (!box || box.width < 440 || box.width > 481 || Math.abs(box.x + box.width - width) > 1) fail(`${tag}: rail not 440-480px flush right: ${JSON.stringify(box)}`)
+    await assertBuckets(page, tag, '[data-testid="inbox-rail"]')
+    const list = await page.locator('[data-testid="inbox-rail-list"]').boundingBox()
+    const detail = await page.locator('[data-testid="inbox-rail-detail"]').boundingBox()
+    if (!list || !detail || detail.y < list.y + list.height - 2) fail(`${tag}: Inbox tab is not list above card`)
+    if (list && Math.abs(list.height / (list.height + detail.height) - 0.5) > 0.05) fail(`${tag}: split not near 50/50 by default`)
+    await page.locator('[data-testid="inbox-rail-tab-feed"]').click()
+    await page.waitForTimeout(300)
+    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'feed') fail(`${tag}: Feed tab did not switch`)
+    if ((await page.locator('[data-testid="inbox-rail-feed"]').count()) !== 1) fail(`${tag}: Feed content missing under Feed tab`)
+    if ((await page.locator('aside[aria-label="Decisions and recent activity"]').count()) !== 1) fail(`${tag}: more than one rail`)
+    if ((await page.evaluate(() => localStorage.getItem('amaryl.inbox.rail.v1'))) === null) fail(`${tag}: tab choice not stored under amaryl.inbox.rail.v1`)
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.waitForTimeout(500)
+    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'feed') fail(`${tag}: tab choice not remembered after reload`)
+    await page.locator('[data-testid="inbox-rail-tab-inbox"]').click()
+    await page.waitForTimeout(200)
+    await noOverflow(page, tag)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-rail-${width}.png`) })
     await ctx.close()
   }
 }
@@ -3221,6 +3326,10 @@ async function checkUltrawideQuad(browser) {
       const names = await panes.evaluateAll((els) => els.map((el) => el.firstElementChild?.getAttribute('data-pane-slot')))
       if (JSON.stringify(names) !== JSON.stringify(['0', '1', '2', '3'])) fail(`${tag}: slots out of order: ${JSON.stringify(names)}`)
       await noOverflow(page, tag)
+      // bd-hdmub.2: exactly one rail, tabs Inbox | Feed, Inbox default while asks are open.
+      const railTab = await page.locator(RAIL).getAttribute('data-tab')
+      if (width === 3440 && railTab !== 'inbox') fail(`${tag}: rail should open on Inbox with open asks, got ${railTab}`)
+      if (width === 3440 && (await page.locator('[data-testid="inbox-rail-tab-feed"]').count()) !== 1) fail(`${tag}: Feed tab missing`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-row-${width}.png`) })
 
       // 2x2 toggle works and persists across a reload.
@@ -3337,6 +3446,7 @@ try {
   await step('checkUltrawideFeedDock', () => checkUltrawideFeedDock(browser))
   await step('checkUltrawideDensityBaseline', () => checkUltrawideDensityBaseline(browser))
   await step('checkUltrawideQuad', () => checkUltrawideQuad(browser))
+  await step('checkDecisionInbox', () => checkDecisionInbox(browser))
   await step('checkTallSidebar', () => checkTallSidebar(browser))
   await browser.close()
   console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')
