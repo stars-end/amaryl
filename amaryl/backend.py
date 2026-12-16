@@ -1307,9 +1307,9 @@ def _gate_blocked_map_with_state(
     if cfg.demo:
         raw = load_demo_raw()
         by_id = {str(i.get("id")): i for i in raw.get("issues") or [] if i.get("id")}
-        # Demo fixture links demo-g1 -> demo-101 when present
+        # Each demo gate lists the issues it blocks in its `blocks` field.
         return {
-            str(g["id"]): ([by_id["demo-101"]] if str(g.get("id")) == "demo-g1" and "demo-101" in by_id else [])
+            str(g["id"]): [by_id[str(i)] for i in (g.get("blocks") or []) if str(i) in by_id]
             for g in gates
             if g.get("id")
         }, True

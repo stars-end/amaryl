@@ -38,6 +38,15 @@ export interface DecisionContext {
   blocks?: number
   ci?: string
   reversibility?: 'reversible' | 'irreversible' | ''
+  /** PR B receipt strip: target environment, spend cap meter, irreversible callout. */
+  target_env?: string
+  spend_cap?: number | null
+  spend_used?: number | null
+  /** PR B diff-impact bar for the linked PR. Absent/None means no bar. */
+  pr_additions?: number | null
+  pr_deletions?: number | null
+  pr_files?: number | null
+  key_hunk?: string
 }
 
 /** Optional per-option consequence and short tags keyed by exact option label. */
@@ -53,6 +62,8 @@ export interface EvidenceItem {
   text: string
   href?: string
   caption?: string
+  /** For an image: which side of the Before/After screenshot compare it belongs to. */
+  role?: 'before' | 'after'
 }
 
 export type AskFields = Pick<

@@ -3,37 +3,7 @@ import { Code2, Workflow } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
-let mermaidPromise: Promise<typeof import('mermaid').default> | null = null
-let mermaidInitialized = false
-
-async function loadMermaid() {
-  if (!mermaidPromise) {
-    mermaidPromise = import('mermaid').then((m) => m.default)
-  }
-  const mermaid = await mermaidPromise
-  if (!mermaidInitialized) {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: 'base',
-      themeVariables: {
-        darkMode: true,
-        background: '#111015',
-        primaryColor: '#29232d',
-        primaryTextColor: '#f4f2f4',
-        primaryBorderColor: '#8835df',
-        lineColor: '#96909b',
-        secondaryColor: '#222026',
-        tertiaryColor: '#141116',
-        textColor: '#f4f2f4',
-        fontFamily: 'Inter, system-ui, sans-serif',
-        fontSize: '13px',
-      },
-    })
-    mermaidInitialized = true
-  }
-  return mermaid
-}
+import { loadMermaid } from './mermaidLoader'
 
 export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
   const rawId = useId()

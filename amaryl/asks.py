@@ -153,6 +153,13 @@ def _evidence_item(kind: str, content: str) -> dict[str, str]:
         if not label:
             label = href or raw
         return {"kind": "pr", "text": clean(label, 90), "href": href, "caption": ""}
+    role = ""
+    if kind == "image":
+        # `image before <url>` / `image after <url>` tag a screenshot for the Before/After compare.
+        role_match = re.match(r"^(before|after)\s+(?=\S)", raw, re.IGNORECASE)
+        if role_match:
+            role = role_match.group(1).lower()
+            raw = raw[role_match.end():].strip()
     if kind in {"image", "link"}:
         parts = [part.strip() for part in raw.split("|") if part.strip()]
         href = ""
@@ -172,6 +179,7 @@ def _evidence_item(kind: str, content: str) -> dict[str, str]:
             "text": clean(text, 160),
             "href": href,
             "caption": clean(caption, 160) if kind == "image" else "",
+            **({"role": role} if role else {}),
         }
     if kind == "spend":
         return {"kind": "spend", "text": clean(raw, 160), "href": "", "caption": ""}
@@ -401,6 +409,64 @@ def _pr_context(
     return (f"#{number}" if number else ""), url
 
 
+_MONEY_RE = re.compile(r"([$\u20ac\u00a3])\s?(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s?(usd|eur|gbp)", re.IGNORECASE)
+
+
+def _money_number(raw: Any) -> float | None:
+    """A plain number, or the first amount in `$400` / `400 usd`; None when absent."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw) if raw >= 0 else None
+    text = str(raw).strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return float(text)
+    match = _MONEY_RE.search(text)
+    if match:
+        return float(match.group(2) or match.group(3))
+    return None
+
+
+def _spend_cap(
+    sources: list[dict[str, Any]], evidence_items: list[dict[str, str]] | None
+) -> tuple[float | None, float | None]:
+    """Spend cap and amount already committed, from Beads metadata or a spend evidence line."""
+    cap = _money_number(_first_meta(sources, "spend_cap", "cost_cap"))
+    used = _money_number(_first_meta(sources, "spend_used", "cost_used", "spend_so_far"))
+    if cap is None:
+        for item in evidence_items or []:
+            if not isinstance(item, dict) or item.get("kind") != "spend":
+                continue
+            text = str(item.get("text") or "")
+            cap_match = re.search(r"\bcap\b\s*[:=]?\s*(\$?\s?\d+(?:\.\d+)?)", text, re.IGNORECASE)
+            used_match = re.search(r"\b(?:used|spent|so far)\b\s*[:=]?\s*(\$?\s?\d+(?:\.\d+)?)", text, re.IGNORECASE)
+            if cap_match:
+                cap = _money_number(cap_match.group(1).replace("$", ""))
+            if used_match:
+                used = _money_number(used_match.group(1).replace("$", ""))
+            break
+    return (cap, used)
+
+
+def _key_hunk(raw: Any) -> str:
+    """A short unified-diff excerpt; line breaks are kept, each line is trimmed to 160 chars."""
+    if not isinstance(raw, str):
+        return ""
+    lines = [" ".join(line.split()) for line in raw.strip().splitlines()]
+    lines = [line for line in lines if line][:24]
+    return "\n".join(line[:160] for line in lines)
+
+
+def _non_negative_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
 def decision_context(
     issue: dict[str, Any],
     blocked_work: Any = None,
@@ -444,7 +510,20 @@ def decision_context(
         for row in rows
         if str(row.get("status") or "open").strip().lower() not in {"closed", "deferred"}
     )
+    target_env = clean(str(_first_meta(sources, "target_env", "environment", "env") or ""), 24)
+    spend_cap, spend_used = _spend_cap(sources, evidence_items)
+    additions = _non_negative_int(_first_meta(sources, "pr_additions", "additions"))
+    deletions = _non_negative_int(_first_meta(sources, "pr_deletions", "deletions"))
+    changed_files = _non_negative_int(_first_meta(sources, "pr_files", "files_changed"))
+    key_hunk = _key_hunk(_first_meta(sources, "pr_key_hunk", "key_hunk"))
     return {
+        "target_env": target_env,
+        "spend_cap": spend_cap,
+        "spend_used": spend_used,
+        "pr_additions": additions,
+        "pr_deletions": deletions,
+        "pr_files": changed_files,
+        "key_hunk": key_hunk,
         "repo": repo,
         "epic": epic,
         "epic_title": epic_title,

@@ -3003,9 +3003,24 @@ async function checkDecisionInbox(browser) {
     }
     if ((await scope.locator('[data-testid="ask-option-consequence"]').count()) < 1) fail(`${tag}: option consequence missing`)
     if ((await scope.locator('[data-testid="ask-option-tag"]').count()) < 1) fail(`${tag}: option tags missing`)
-    for (const kind of ['image', 'mermaid', 'pr', 'spend']) {
+    for (const kind of ['pr', 'spend']) {
       if ((await scope.locator(`[data-evidence-kind="${kind}"]`).count()) < 1) fail(`${tag}: typed evidence ${kind} missing`)
     }
+    // bd-hdmub.4.2: demo-g1 carries the Before/After screenshot compare and the PR diff-impact bar.
+    const compare = scope.locator('[data-testid="ask-screenshot-compare"]')
+    await compare.waitFor({ state: 'visible', timeout: 6000 }).catch(() => fail(`${tag}: screenshot compare missing`))
+    const imgs = scope.locator('[data-testid="ask-screenshot-compare"] img')
+    if ((await imgs.count()) !== 2) fail(`${tag}: expected 2 comparison screenshots, got ${await imgs.count()}`)
+    for (const img of await imgs.all()) {
+      const src = await img.getAttribute('src')
+      if (!/^https:\/\//.test(src || '')) fail(`${tag}: screenshot not loaded from https: ${JSON.stringify(src)}`)
+      if ((await img.getAttribute('loading')) !== 'lazy') fail(`${tag}: screenshot not lazy-loaded`)
+      if ((await img.getAttribute('referrerpolicy')) !== 'no-referrer') fail(`${tag}: screenshot sends a referrer`)
+    }
+    const diff = scope.locator('[data-testid="ask-diff-impact"]')
+    await diff.waitFor({ state: 'visible', timeout: 6000 }).catch(() => fail(`${tag}: diff-impact bar missing`))
+    if (!(await diff.innerText()).includes('+84')) fail(`${tag}: diff-impact additions missing`)
+    if (!(await diff.innerText()).includes('-19')) fail(`${tag}: diff-impact deletions missing`)
     if ((await page.getByRole('button', { name: /^Approve/ }).count()) < 1) fail(`${tag}: Approve action missing`)
     await noOverflow(page, tag)
   }
@@ -3013,6 +3028,7 @@ async function checkDecisionInbox(browser) {
   // Desktop split #/needs.
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    await ctx.route('https://example.com/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }))
     const page = await ctx.newPage()
     page.on('pageerror', (e) => fail(`inbox-1440: page error ${e.message}`))
     await page.goto(`${BASE}/#/needs`)
@@ -3052,6 +3068,7 @@ async function checkDecisionInbox(browser) {
   // Phone: list, then detail via the existing route.
   {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
+    await ctx.route('https://example.com/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }))
     const page = await ctx.newPage()
     page.on('pageerror', (e) => fail(`inbox-390: page error ${e.message}`))
     await page.goto(`${BASE}/#/needs`)
@@ -3070,6 +3087,7 @@ async function checkDecisionInbox(browser) {
   // Ultrawide tabbed rail.
   for (const [width, height] of [[3440, 1440], [2560, 1440]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    await ctx.route('https://example.com/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }))
     const page = await ctx.newPage()
     const tag = `inbox-rail-${width}`
     page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
@@ -3321,6 +3339,7 @@ async function checkUltrawideQuad(browser) {
 
   for (const [width, height] of [[3440, 1440], [2560, 1440], [2200, 1440]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    await ctx.route('https://example.com/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }))
     const page = await ctx.newPage()
     const tag = `quad-${width}`
     page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
@@ -3437,6 +3456,7 @@ async function checkUltrawideQuad(browser) {
   // Below ultrawide the four-pane default never opens: 1440x900 and 390x844 keep their layout.
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    await ctx.route('https://example.com/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }))
     const page = await ctx.newPage()
     const tag = `quad-unchanged-${width}`
     page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
@@ -3454,6 +3474,163 @@ async function checkUltrawideQuad(browser) {
     if (slots === '4') fail(`${tag}: four visible slots below ultrawide`)
     if ((await page.locator('[data-testid="quad-open"]').count()) !== 0) fail(`${tag}: four-slot toggle offered below ultrawide`)
     if (width === 390 && (await page.locator('.oc-panel-group').count()) !== 1) fail(`${tag}: phone split path changed`)
+    await ctx.close()
+  }
+}
+
+// Decision card PR B (bd-hdmub.4.2): screenshot compare, Mermaid + diff-impact
+// bar, receipt strip and option cards. One demo ask per block; each ask is
+// opened at phone, desktop and ultrawide (split and tabbed rail) with zero
+// horizontal overflow. Image requests to example.com are stubbed locally.
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+async function checkDecisionVisualBlocks(browser) {
+  const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
+  const noOverflow = async (page, tag) => {
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail(`${tag}: horizontal overflow`)
+  }
+  const stubImages = async (ctx) => {
+    await ctx.route('https://example.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }),
+    )
+  }
+  const scopeOf = (page, width) =>
+    width >= 2200 ? page.locator('[data-testid="inbox-rail-detail"]') : page.locator('body')
+
+  const openAsk = async (page, width, id) => {
+    if (width < 768) {
+      await page.goto(`${BASE}/#/needs/${id}`)
+    } else if (width >= 2200) {
+      await page.goto(`${BASE}/#/needs`)
+      await page.locator('[data-testid="inbox-rail"]').waitFor({ state: 'visible', timeout: 8000 })
+      const tab = page.locator('[data-testid="inbox-rail-tab-inbox"]')
+      if (tab.count() > 0 && (await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'inbox') {
+        await tab.click()
+      }
+      await page.locator(`[data-testid="inbox-rail-list"] [data-id="${id}"] button`).click()
+    } else {
+      await page.goto(`${BASE}/#/needs`)
+      await page.locator(`[data-id="${id}"] button`).first().click()
+    }
+    await page.waitForTimeout(500)
+  }
+
+  const assertBlocks = async (page, width, tag) => {
+    const scope = scopeOf(page, width)
+    // demo-g1: Before/After screenshot compare, lightbox opens and closes.
+    await openAsk(page, width, 'demo-g1')
+    const compare = scope.locator('[data-testid="ask-screenshot-compare"]')
+    await compare.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: screenshot compare missing`))
+    const shotButtons = scope.locator('[data-testid="ask-screenshot-before"], [data-testid="ask-screenshot-after"]')
+    if ((await shotButtons.count()) !== 2) fail(`${tag}: expected 2 screenshot buttons`)
+    const imgs = scope.locator('[data-testid="ask-screenshot-compare"] img')
+    for (const img of await imgs.all()) {
+      if (!/^https:\/\//.test((await img.getAttribute('src')) || '')) fail(`${tag}: screenshot src not https: ${JSON.stringify(await img.evaluate((e) => ({ src: e.getAttribute('src'), html: e.outerHTML.slice(0, 200) })))}`)
+      if ((await img.getAttribute('loading')) !== 'lazy') fail(`${tag}: screenshot not lazy`)
+      if ((await img.getAttribute('referrerpolicy')) !== 'no-referrer') fail(`${tag}: screenshot sends referrer`)
+    }
+    await scope.locator('[data-testid="ask-screenshot-before"]').click()
+    const lightbox = page.locator('[data-testid="ask-screenshot-lightbox"]')
+    await lightbox.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: screenshot lightbox did not open`))
+    if (lightbox.count() === 1 && (await lightbox.locator('img').count()) !== 1) fail(`${tag}: lightbox has no image`)
+    await page.keyboard.press('Escape')
+    await lightbox.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${tag}: screenshot lightbox did not close`))
+    await noOverflow(page, `${tag}-g1`)
+
+    // demo-g2: receipt strip (Red Zone, target env, spend cap meter, irreversible).
+    await openAsk(page, width, 'demo-g2')
+    const receipt = scope.locator('[data-testid="ask-receipt-strip"]')
+    await receipt.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: receipt strip missing`))
+    const receiptText = await receipt.innerText()
+    for (const needle of ['production', 'irreversible', '$120', '$400']) {
+      if (!receiptText.toLowerCase().includes(needle.toLowerCase())) fail(`${tag}: receipt missing ${needle}: ${JSON.stringify(receiptText)}`)
+    }
+    const meter = receipt.locator('[role="meter"]')
+    if ((await meter.count()) !== 1) fail(`${tag}: spend cap meter missing`)
+    else if ((await meter.getAttribute('aria-valuenow')) !== '30') fail(`${tag}: spend cap meter should be 30%, got ${await meter.getAttribute('aria-valuenow')}`)
+    if ((await scope.locator('[data-testid="ask-screenshot-compare"]').count()) > 0) fail(`${tag}: screenshot block shown without screenshot data`)
+    await noOverflow(page, `${tag}-g2`)
+
+    // demo-g3: Mermaid SVG (sanitized, no script/foreignObject/on* handlers) + diff-impact bar + key hunk.
+    await openAsk(page, width, 'demo-g3')
+    const mermaid = scope.locator('[data-testid="ask-mermaid"]')
+    await mermaid.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: mermaid block missing`))
+    const svgWrap = scope.locator('[data-testid="ask-mermaid-svg"]')
+    await svgWrap.waitFor({ state: 'visible', timeout: 10000 }).catch(() => fail(`${tag}: mermaid SVG did not render`))
+    if (await svgWrap.count()) {
+      const svg = svgWrap.locator('svg').first()
+      if ((await svg.count()) === 0) fail(`${tag}: mermaid wrapper has no svg`)
+      const unsafe = await svgWrap.evaluate((el) => {
+        const bad = []
+        if (el.querySelector('script, foreignObject, iframe, object, embed')) bad.push('script-like element')
+        for (const node of el.querySelectorAll('*')) {
+          for (const attr of Array.from(node.attributes)) {
+            const name = attr.name.toLowerCase()
+            if (name.startsWith('on')) bad.push(name)
+            if ((name === 'href' || name === 'xlink:href') && /^(javascript|data:text)/i.test(attr.value.trim())) bad.push(`${name}=${attr.value}`)
+          }
+        }
+        return bad
+      })
+      if (unsafe.length) fail(`${tag}: mermaid SVG not sanitized: ${JSON.stringify(unsafe)}`)
+    }
+    const diff = scope.locator('[data-testid="ask-diff-impact"]')
+    await diff.waitFor({ state: 'visible', timeout: 6000 }).catch(() => fail(`${tag}: diagram-ask diff bar missing`))
+    const diffText = await diff.innerText()
+    for (const needle of ['+212', '-37', '9 files', 'CI passing']) {
+      if (!diffText.includes(needle)) fail(`${tag}: diff bar missing ${needle}: ${JSON.stringify(diffText)}`)
+    }
+    if ((await scope.locator('[data-testid="ask-diff-hunk"]').count()) > 0) fail(`${tag}: key hunk should start collapsed`)
+    await diff.getByRole('button', { name: /Key hunk/ }).click()
+    await scope.locator('[data-testid="ask-diff-hunk"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: key hunk did not expand`))
+    if (!(await scope.locator('[data-testid="ask-diff-hunk"]').innerText()).includes('cursor guard')) fail(`${tag}: key hunk text missing`)
+    await noOverflow(page, `${tag}-g3`)
+
+    // demo-g4: side-by-side option cards, recommendation preselected, tags + consequences, stacked on phone.
+    await openAsk(page, width, 'demo-g4')
+    const cards = scope.locator('[data-testid="ask-option-cards"]')
+    await cards.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: option cards missing`))
+    const items = cards.locator('[data-testid="ask-option-card"]')
+    if ((await items.count()) !== 3) fail(`${tag}: expected 3 option cards, got ${await items.count()}`)
+    if ((await cards.locator('[data-testid="ask-option-consequence"]').count()) < 3) fail(`${tag}: option consequence subtitles missing`)
+    if ((await cards.locator('[data-testid="ask-option-tag"]').count()) < 3) fail(`${tag}: option tags missing`)
+    const checked = cards.locator('[role="radio"][aria-checked="true"]')
+    if ((await checked.count()) !== 1) fail(`${tag}: exactly one option card should be preselected`)
+    if (!(await checked.first().innerText()).includes('02:00')) fail(`${tag}: recommendation not preselected`)
+    const boxes = await items.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width) } }))
+    if (width < 768) {
+      for (let i = 1; i < boxes.length; i++) if (boxes[i].y <= boxes[i - 1].y) fail(`${tag}: option cards should stack on phone: ${JSON.stringify(boxes)}`)
+    } else if (width >= 768) {
+      if (new Set(boxes.map((b) => b.x)).size < 2 && new Set(boxes.map((b) => b.y)).size < 3) fail(`${tag}: option cards not side by side at ${width}px: ${JSON.stringify(boxes)}`)
+    }
+    // Keyboard reachable: focusing the card group's buttons works and Enter selects.
+    await items.nth(1).focus()
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(100)
+    if ((await items.nth(1).getAttribute('aria-checked')) !== 'true') fail(`${tag}: Enter did not select the focused option card`)
+    if ((await scope.locator('[data-testid="ask-option-other"] [role="radio"]').count()) < 2) fail(`${tag}: other choices missing under option cards`)
+    await noOverflow(page, `${tag}-g4`)
+  }
+
+  for (const [width, height] of [[390, 844], [1440, 900], [2560, 1440]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    await stubImages(ctx)
+    const page = await ctx.newPage()
+    const tag = `blocks-${width}`
+    page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
+    page.on('console', (m) => { if (m.type() === 'error') fail(`${tag}: console error ${m.text()}`) })
+    await assertBlocks(page, width, tag)
+    if (width >= 2200) {
+      if ((await page.locator(RAIL).count()) !== 1) fail(`${tag}: expected the tabbed rail at ultrawide`)
+      if ((await page.locator(RAIL).getAttribute('data-tab')) !== 'inbox') fail(`${tag}: rail not on Inbox tab`)
+      if ((await page.locator('[data-testid="inbox-rail-detail"] [data-testid="ask-option-cards"]').count()) !== 1) fail(`${tag}: blocks not inside the tabbed rail`)
+    } else {
+      if ((await page.locator(RAIL).count()) !== 0) fail(`${tag}: unexpected docked rail below ultrawide`)
+    }
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `blocks-${width}.png`) })
     await ctx.close()
   }
 }
@@ -3490,6 +3667,7 @@ try {
   await step('checkUltrawideDensityBaseline', () => checkUltrawideDensityBaseline(browser))
   await step('checkUltrawideQuad', () => checkUltrawideQuad(browser))
   await step('checkDecisionInbox', () => checkDecisionInbox(browser))
+  await step('checkDecisionVisualBlocks', () => checkDecisionVisualBlocks(browser))
   await step('checkTallSidebar', () => checkTallSidebar(browser))
   await browser.close()
   console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')

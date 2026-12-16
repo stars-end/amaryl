@@ -52,6 +52,20 @@ import {
   type LastViewChange,
 } from '../lib/decisionCardModel'
 import type { EvidenceItem } from '../types'
+import {
+  diffImpactFor,
+  mermaidEvidenceFor,
+  optionCardsFor,
+  receiptFor,
+  screenshotCompareFor,
+} from '../lib/decisionBlocks'
+import {
+  DiffImpactBlock,
+  MermaidEvidenceBlock,
+  OptionCardsBlock,
+  ReceiptStripBlock,
+  ScreenshotCompareBlock,
+} from './decision-blocks/DecisionBlocks'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -567,6 +581,17 @@ export function AskView({
   const contextPills = buildContextPills(ask.decision_context)
   const hasBeforeAfter = Boolean((ask.ask_before || '').trim() || (ask.ask_after || '').trim())
   const isWaiting = !item.needs_you && item.section === 'WAITING'
+  // PR B visual blocks: each is null/empty when the ask carries no data for it.
+  const screenshots = screenshotCompareFor(evidenceItems)
+  const mermaidCode = mermaidEvidenceFor(evidenceItems)
+  const diffImpact = diffImpactFor(ask.decision_context)
+  const receipt = receiptFor({ redZone: ask.red_zone, context: ask.decision_context })
+  const optionCards = optionCardsFor({
+    options: ask.options,
+    details: ask.option_details,
+    recIndex: ask.rec_index,
+  })
+  const showOptionCards = !isWaiting && optionCards.length > 0
   const isConsequential = Boolean(ask.red_zone) || ask.ask_kind === 'permission'
   const recordedAnswer = item.answer || (detailMatches ? detail?.answer?.text : '') || ''
   const description = typeof issueObj.description === 'string' ? issueObj.description.trim() : ''
@@ -651,6 +676,70 @@ export function AskView({
     else void send(false)
   }
   requestSendRef.current = requestSend
+
+  const otherChoices = choices.filter((c) => c.kind !== 'option')
+  const renderChoice = (c: Choice, idx: number) => {
+    const selected = c.key === choiceKey
+    const detail = c.kind === 'option' ? optionDetailFor(ask.option_details, c.label) : null
+    return (
+      <button
+        key={c.key}
+        type="button"
+        role="radio"
+        aria-checked={selected}
+        onClick={() => setChoiceKey(c.key)}
+        className={cn(
+          'flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 text-left text-[13px] transition-colors max-sm:min-h-11',
+          selected
+            ? 'border-[var(--color-accent-border)] bg-accent text-foreground'
+            : 'border-border bg-card text-foreground hover:border-input hover:bg-accent/50',
+        )}
+      >
+        <span
+          aria-hidden
+          className={cn(
+            'flex size-4 shrink-0 items-center justify-center rounded-full border',
+            selected ? 'border-primary bg-primary' : 'border-input bg-transparent',
+          )}
+        >
+          {selected && <span className="size-1.5 rounded-full bg-primary-foreground" />}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block break-words font-medium leading-snug">{c.label}</span>
+          {c.hint && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
+          {detail && (
+            <span className="mt-1 block min-w-0 space-y-1">
+              {detail.consequence && (
+                <span
+                  data-testid="ask-option-consequence"
+                  className="block break-words text-xs leading-snug text-muted-foreground"
+                >
+                  {detail.consequence}
+                </span>
+              )}
+              {detail.tags && detail.tags.length > 0 && (
+                <span className="flex flex-wrap gap-1">
+                  {detail.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      data-testid="ask-option-tag"
+                      className="inline-flex max-w-full truncate rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </span>
+              )}
+            </span>
+          )}
+        </span>
+        {c.recommended && <Badge variant="accent">Recommended</Badge>}
+        {idx < 4 && (
+          <kbd className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">{idx + 1}</kbd>
+        )}
+      </button>
+    )
+  }
 
   const statusChip = isWaiting ? (
     <Badge variant={item.stale ? 'risk' : 'live'} className="gap-1.5">
@@ -967,13 +1056,15 @@ export function AskView({
             )}
           </section>
 
-          {ask.red_zone && (
-            <div className="flex items-start gap-2.5 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-3 py-2.5 text-[13px] leading-relaxed">
-              <ShieldAlert className="mt-0.5 size-4 shrink-0 text-[var(--color-attn)]" />
-              <div>
-                <span className="font-medium text-foreground">Why only you can decide. </span>
-                <span className="text-muted-foreground">{ask.red_zone}</span>
-              </div>
+          {receipt && (
+            <div className="space-y-1.5">
+              <ReceiptStripBlock receipt={receipt} />
+              {receipt.redZone && (
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Why only you can decide: this is a Red Zone ask. The first answer wins and the owner acts on it as
+                  soon as it is delivered.
+                </p>
+              )}
             </div>
           )}
 
@@ -1044,11 +1135,26 @@ export function AskView({
             </div>
           )}
 
+          {screenshots && <ScreenshotCompareBlock compare={screenshots} />}
+
+          {(mermaidCode || diffImpact) && (
+            <div className="space-y-2">
+              {mermaidCode && <MermaidEvidenceBlock code={mermaidCode} />}
+              {diffImpact && <DiffImpactBlock impact={diffImpact} />}
+            </div>
+          )}
+
           {(evidenceItems.length > 0 || !isWaiting) && (
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-muted-foreground">Evidence</div>
               <div className="flex min-w-0 flex-wrap gap-1.5">
-                {evidenceItems.map((ev, idx) => renderTypedEvidence(ev, idx, optionalLinkTemplate))}
+                {evidenceItems
+                  .filter(
+                    (ev) =>
+                      !(ev.kind === 'mermaid' && mermaidCode) &&
+                      !(ev.kind === 'image' && screenshots && (ev.role === 'before' || ev.role === 'after')),
+                  )
+                  .map((ev, idx) => renderTypedEvidence(ev, idx, optionalLinkTemplate))}
                 <button
                   type="button"
                   onClick={() => onOpenDetail(item.id)}
@@ -1115,74 +1221,25 @@ export function AskView({
                     <span className="font-medium">Your decision</span>
                     <span className="hidden @2xl:inline">Keys 1–{Math.min(choices.length, 4)}</span>
                   </div>
-                  <div className="grid gap-1.5 @[620px]:grid-cols-2">
-                    {choices.map((c, idx) => {
-                      const selected = c.key === choiceKey
-                      const detail = c.kind === 'option' ? optionDetailFor(ask.option_details, c.label) : null
-                      return (
-                        <button
-                          key={c.key}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          onClick={() => setChoiceKey(c.key)}
-                          className={cn(
-                            'flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 text-left text-[13px] transition-colors max-sm:min-h-11',
-                            selected
-                              ? 'border-[var(--color-accent-border)] bg-accent text-foreground'
-                              : 'border-border bg-card text-foreground hover:border-input hover:bg-accent/50',
-                          )}
-                        >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              'flex size-4 shrink-0 items-center justify-center rounded-full border',
-                              selected
-                                ? 'border-primary bg-primary'
-                                : 'border-input bg-transparent',
-                            )}
-                          >
-                            {selected && <span className="size-1.5 rounded-full bg-primary-foreground" />}
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block break-words font-medium leading-snug">{c.label}</span>
-                            {c.hint && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
-                            {detail && (
-                              <span className="mt-1 block min-w-0 space-y-1">
-                                {detail.consequence && (
-                                  <span
-                                    data-testid="ask-option-consequence"
-                                    className="block break-words text-xs leading-snug text-muted-foreground"
-                                  >
-                                    {detail.consequence}
-                                  </span>
-                                )}
-                                {detail.tags && detail.tags.length > 0 && (
-                                  <span className="flex flex-wrap gap-1">
-                                    {detail.tags.map((tag) => (
-                                      <span
-                                        key={tag}
-                                        data-testid="ask-option-tag"
-                                        className="inline-flex max-w-full truncate rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                                      >
-                                        {tag}
-                                      </span>
-                                    ))}
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                          </span>
-                          {c.recommended && <Badge variant="accent">Recommended</Badge>}
-                          {idx < 4 && (
-                            <kbd className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">
-                              {idx + 1}
-                            </kbd>
-                          )}
-                        </button>
-                      )
-                    })}
-                  </div>
+                  {showOptionCards ? (
+                    <div className="space-y-1.5">
+                      <OptionCardsBlock
+                        cards={optionCards}
+                        selectedKey={choiceKey}
+                        onSelect={(idx) => setChoiceKey(`opt:${idx}`)}
+                        labelId={groupLabelId}
+                      />
+                      {otherChoices.length > 0 && (
+                        <div className="grid gap-1.5 @[620px]:grid-cols-2" data-testid="ask-option-other">
+                          {otherChoices.map((c) => renderChoice(c, choices.indexOf(c)))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid gap-1.5 @[620px]:grid-cols-2">
+                      {choices.map((c, idx) => renderChoice(c, idx))}
+                    </div>
+                  )}
                 </div>
 
                 <div>

@@ -353,3 +353,71 @@ Rules:
   (shared logic with the stale guard) and, when it differs — for example after
   a Discuss turn updated the Bead — the card shows a `Changed since your last
   view` highlight with the previous → live revisions.
+
+## 10. Decision card PR B: visual blocks
+
+PR B adds four visual blocks on the same AskView, using the PR A contract and
+the queue item. Each block renders only when its data exists; an ask without
+the fields renders no extra chrome. Everything stays deterministic and derived
+from Beads fields and owner-authored ask text only; no external tool (no
+Plannotator) and no network fetch on the server.
+
+### 10.1 Data additions
+
+`ask_fields()` / `decision_context` expose these additional keys (all optional,
+empty/`None` when absent):
+
+| Key | Source | Used by |
+|---|---|---|
+| `evidence_items[].role` (`before` / `after`) | image evidence line prefixed `before ` or `after `, e.g. `evidence: image before https://…/a.png | caption` | Before/After screenshot compare |
+| `decision_context.pr_additions` | ask/blocked metadata `pr_additions` (alias `additions`) | diff-impact bar |
+| `decision_context.pr_deletions` | ask/blocked metadata `pr_deletions` (alias `deletions`) | diff-impact bar |
+| `decision_context.pr_files` | ask/blocked metadata `pr_files` (alias `files_changed`) | diff-impact bar |
+| `decision_context.key_hunk` | ask/blocked metadata `pr_key_hunk` (alias `key_hunk`); up to 24 lines, line breaks kept | collapsible key hunk |
+| `decision_context.target_env` | ask/blocked metadata `target_env` (aliases `environment`, `env`) | receipt strip |
+| `decision_context.spend_cap` / `spend_used` | ask/blocked metadata `spend_cap`/`spend_used` (aliases `cost_cap`, `cost_used`, `spend_so_far`); else parsed from a `spend` evidence line (`cap $400`, `used $120`) | spend cap meter |
+| `decision_context.reversibility` | existing PR A field | irreversible callout |
+
+Numbers must be non-negative; junk values are ignored rather than rendered.
+The diff-impact bar needs `pr` plus at least one of additions/deletions/files;
+the hunk comes only from Beads metadata (the server never calls GitHub).
+
+### 10.2 Blocks
+
+- **Before/After screenshot compare** — renders when image evidence has both
+  a `before` and an `after` role with a safe source. Images load only from
+  `https:` URLs (Amaryl has no attachment route today, so relative paths,
+  `http:`, `data:`, `javascript:`, `blob:`, `file:` and protocol-relative URLs
+  are all refused), are `loading="lazy"` with `referrerPolicy="no-referrer"`,
+  and open a lightbox dialog on click. A broken load falls back to the caption
+  text.
+- **Mermaid diagram + diff-impact bar** — the first non-empty `mermaid`
+  evidence renders from the same lazy `mermaid` chunk the chat renderer uses
+  (`securityLevel: 'strict'`), and the SVG is stripped again before insertion
+  (no script/foreignObject elements, no `on*` handlers, no unsafe URLs). An
+  oversized or failed diagram falls back to its escaped source text. The
+  diff-impact bar shows `+N/-M`, files and CI for a linked PR with a collapsed
+  key hunk when the server provided one.
+- **Receipt strip** — renders when `red_zone`, `target_env`, `spend_cap` or
+  `reversibility: irreversible` is present: the Red Zone reason, target
+  environment badge, Irreversible callout, and a spend cap meter
+  (`spend_used / spend_cap`, clamped 0–100%). It replaces the PR A Red Zone
+  callout; the "why only you can decide" note stays under it.
+- **Option cards** — when at least two listed options have a consequence or
+  tags, the options render side by side with the consequence subtitle and
+  tags, the recommendation preselected; phone widths stack them. "Need more
+  information" and "Something else" stay as the compact choices underneath.
+  Every card is a real button in the radiogroup (keyboard reachable; the
+  existing `1`–`4` keys still pick).
+
+### 10.3 Demo fixtures
+
+One demo ask per block: `demo-g1` (screenshot compare + PR diff), `demo-g2`
+(Red Zone / production / spend cap / irreversible receipt), `demo-g3`
+(Mermaid diagram + diff-impact bar with key hunk), `demo-g4` (option cards
+with consequence subtitles and tags).
+
+*Check:* `web/tests/decisionBlocks.test.ts` for each block's render and
+fallback; `tests/test_decision_card.py` for the new fields; smoke at
+`390×844`, `1440×900` and `2560×1440` in `#/needs` split and the tabbed rail
+with every block visible and zero horizontal overflow.

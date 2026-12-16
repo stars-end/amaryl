@@ -101,6 +101,14 @@ def test_absent_block_has_no_empty_chrome_and_legacy_evidence_is_typed() -> None
         "blocks": 0,
         "ci": "",
         "reversibility": "",
+        # PR B: receipt strip and diff-impact bar; absent means no chrome.
+        "target_env": "",
+        "spend_cap": None,
+        "spend_used": None,
+        "pr_additions": None,
+        "pr_deletions": None,
+        "pr_files": None,
+        "key_hunk": "",
     }
     kinds = [row["kind"] for row in fields["evidence_items"]]
     assert kinds == ["pr", "image", "spend", "link", "text"]
@@ -152,3 +160,88 @@ def test_queue_items_carry_card_fields_for_demo_gate() -> None:
 
 def test_split_structured_block_absent_is_identity() -> None:
     assert split_structured_block("Just a question") == ("Just a question", [])
+
+
+def test_image_evidence_role_tags_before_and_after_screenshots() -> None:
+    issue = _issue(
+        "Ship it?\n[decision]\n"
+        "evidence: image before https://example.com/before.png | old form\n"
+        "evidence: image after https://example.com/after.png\n"
+        "evidence: image https://example.com/plain.png\n"
+        "[/decision]",
+    )
+    rows = ask_fields(CFG, issue, [])["evidence_items"]
+    assert [row.get("role") for row in rows] == ["before", "after", None]
+    assert rows[0]["href"] == "https://example.com/before.png"
+    assert rows[0]["caption"] == "old form"
+    assert "role" not in rows[2]
+
+
+def test_decision_context_receipt_and_diff_impact() -> None:
+    issue = _issue(
+        "Ship it?",
+        {
+            "pr": "#412",
+            "ci": "green",
+            "reversible": False,
+            "target_env": "production",
+            "spend_cap": 400,
+            "spend_used": 120.5,
+            "pr_additions": 84,
+            "pr_deletions": 19,
+            "pr_files": 6,
+            "pr_key_hunk": "- old\n+ new",
+        },
+    )
+    ctx = decision_context(issue)
+    assert ctx["target_env"] == "production"
+    assert (ctx["spend_cap"], ctx["spend_used"]) == (400.0, 120.5)
+    assert (ctx["pr_additions"], ctx["pr_deletions"], ctx["pr_files"]) == (84, 19, 6)
+    assert ctx["key_hunk"] == "- old\n+ new"
+    assert ctx["reversibility"] == "irreversible"
+    # Negative or junk numbers are ignored rather than rendered.
+    junk = decision_context(_issue("x", {"pr_additions": -3, "pr_files": "many"}))
+    assert (junk["pr_additions"], junk["pr_files"]) == (None, None)
+
+
+def test_spend_cap_from_evidence_line_when_metadata_is_absent() -> None:
+    issue = _issue("Ship it?\n[decision]\nevidence: spend cap $400, used $120 so far\n[/decision]")
+    ctx = ask_fields(CFG, issue, [])["decision_context"]
+    assert (ctx["spend_cap"], ctx["spend_used"]) == (400.0, 120.0)
+
+
+def test_demo_fixtures_carry_one_ask_per_visual_block() -> None:
+    """PR B demo fixtures: an ask for the screenshot compare, the receipt, the diagram+diff, the option cards."""
+    from amaryl import rexapi
+
+    queue = rexapi.queue_items(BoardConfig(demo=True))
+    asks = {item["id"]: item for item in queue["items"] if item.get("needs_you")}
+    assert {"demo-g1", "demo-g2", "demo-g3", "demo-g4"} <= set(asks)
+
+    g1 = asks["demo-g1"]
+    images = [row for row in g1["evidence_items"] if row["kind"] == "image"]
+    assert [row.get("role") for row in images] == ["before", "after"]
+    assert all(str(row["href"]).startswith("https://") for row in images)
+    assert g1["decision_context"]["pr_additions"] == 84
+    assert g1["decision_context"]["pr_deletions"] == 19
+    assert g1["decision_context"]["pr_files"] == 6
+    assert g1["decision_context"]["key_hunk"].startswith("@@")
+
+    g2 = asks["demo-g2"]
+    assert g2["red_zone"]
+    assert g2["decision_context"]["target_env"] == "production"
+    assert g2["decision_context"]["spend_cap"] == 400.0
+    assert g2["decision_context"]["spend_used"] == 120.0
+    assert g2["decision_context"]["reversibility"] == "irreversible"
+
+    g3 = asks["demo-g3"]
+    assert any(row["kind"] == "mermaid" and "flowchart" in row["text"] for row in g3["evidence_items"])
+    assert g3["decision_context"]["pr"] == "#931"
+    assert g3["decision_context"]["ci"] == "passing"
+    assert g3["decision_context"]["pr_additions"] == 212
+    assert g3["decision_context"]["key_hunk"]
+
+    g4 = asks["demo-g4"]
+    assert len(g4["options"]) == 3
+    assert all(row["consequence"] and row["tags"] for row in g4["option_details"])
+    assert g4["rec_index"] == 0

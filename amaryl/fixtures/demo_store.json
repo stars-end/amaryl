@@ -11,13 +11,87 @@
       "age_minutes": 14,
       "description": "Human gate blocking Helios v2 public key rollout until burst quota tier is approved.",
       "metadata": {
-        "ask": "Approve 120 req/min default burst tier for Helios v2 public keys?\n[decision]\nbefore: 60 req/min conservative cap shared by every Helios v2 key\nafter: 120 req/min default burst with a per-key override\noption: Approve 120 req/min with per-key override => Lower p99 latency for bulk callers | tags: recommended, fast\noption: Keep conservative 60 req/min => Protects shared capacity | tags: safe\noption: Hold until load test finishes => Delays public rollout by one day | tags: delay\nevidence: spend 2 engineer-days to tune per-key override\nevidence: mermaid flowchart LR; Gate --> APIGateway --> Keys\nevidence: image https://example.com/helios/burst.png | burst tier comparison\nevidence: pr PR #412\n[/decision]",
+        "ask": "Approve 120 req/min default burst tier for Helios v2 public keys?\n[decision]\nbefore: 60 req/min conservative cap shared by every Helios v2 key\nafter: 120 req/min default burst with a per-key override\noption: Approve 120 req/min with per-key override => Lower p99 latency for bulk callers | tags: recommended, fast\noption: Keep conservative 60 req/min => Protects shared capacity | tags: safe\noption: Hold until load test finishes => Delays public rollout by one day | tags: delay\nevidence: spend 2 engineer-days to tune per-key override\nevidence: mermaid flowchart LR; Gate --> APIGateway --> Keys\nevidence: image before https://example.com/helios/before.png | 60 req/min shared cap\nevidence: image after https://example.com/helios/after.png | 120 req/min per-key override\nevidence: pr PR #412\n[/decision]",
         "rec": "Approve 120 req/min with per-key override",
         "options": "Approve 120 req/min with per-key override|Keep conservative 60 req/min|Hold until load test finishes",
         "repo": "helios",
         "epic": "Helios API v2 launch",
         "pr": "#412",
         "ci": "green",
+        "reversible": true,
+        "pr_url": "https://github.com/example/helios/pull/412",
+        "pr_additions": 84,
+        "pr_deletions": 19,
+        "pr_files": 6,
+        "pr_key_hunk": "@@ -41,7 +41,9 @@ func (k *Key) Limit() int\n-\treturn sharedBurstLimit\n+\tif k.Override > 0 {\n+\t\treturn k.Override\n+\t}\n+\treturn sharedBurstLimit"
+      }
+    },
+    {
+      "id": "demo-g2",
+      "title": "Release Helios v2 to production with the new burst tier?",
+      "status": "open",
+      "priority": 1,
+      "issue_type": "gate",
+      "await_type": "human",
+      "blocks": ["demo-104"],
+      "age_minutes": 95,
+      "description": "Human gate blocking the Helios v2 production release.",
+      "metadata": {
+        "ask": "Release Helios v2 to production with the new burst tier?\n[decision]\nbefore: v1 serves every public key from the stable cluster\nafter: v2 serves public keys from production after a one-way key migration\nevidence: spend cap $400, used $120 so far\n[/decision]",
+        "rec": "Release Friday 09:00 UTC behind the kill switch",
+        "options": "Release Friday 09:00 UTC behind the kill switch|Hold until the soak finishes|Release without the kill switch",
+        "repo": "helios",
+        "epic": "Helios API v2 launch",
+        "pr": "#418",
+        "pr_url": "https://github.com/example/helios/pull/418",
+        "ci": "pending",
+        "reversible": false,
+        "target_env": "production",
+        "spend_cap": 400,
+        "spend_used": 120,
+        "red_zone": "Production release; a one-way key migration cannot be rolled back."
+      }
+    },
+    {
+      "id": "demo-g3",
+      "title": "Merge the Atlas checkpoint replay guard before the nightly?",
+      "status": "open",
+      "priority": 2,
+      "issue_type": "gate",
+      "await_type": "human",
+      "blocks": [],
+      "age_minutes": 150,
+      "description": "Human gate before the Atlas nightly: merge the checkpoint replay guard.",
+      "metadata": {
+        "ask": "Merge the Atlas checkpoint replay guard before the nightly?\n[decision]\nevidence: mermaid flowchart LR; Wal[wal offset] --> Cursor{idempotent cursor?}; Cursor -->|new| Replay[replay segment]; Cursor -->|seen| Skip[skip duplicate]\nevidence: pr https://github.com/example/atlas/pull/931 | replay guard\n[/decision]",
+        "rec": "Merge #931",
+        "options": "Merge #931|Wait for the recovery test|Close #931",
+        "repo": "atlas",
+        "pr": "#931",
+        "pr_url": "https://github.com/example/atlas/pull/931",
+        "ci": "green",
+        "reversible": true,
+        "pr_additions": 212,
+        "pr_deletions": 37,
+        "pr_files": 9,
+        "pr_key_hunk": "@@ -140,6 +140,10 @@ def replay(segment):\n     if wal_offset == last_offset:\n-        apply(segment)\n+        return  # idempotent cursor guard\n+    apply(segment)\n+    last_offset = wal_offset"
+      }
+    },
+    {
+      "id": "demo-g4",
+      "title": "Cut over the Vega read replica to the new indexer?",
+      "status": "open",
+      "priority": 2,
+      "issue_type": "gate",
+      "await_type": "human",
+      "blocks": [],
+      "age_minutes": 70,
+      "description": "Human gate blocking the Vega indexer cutover.",
+      "metadata": {
+        "ask": "Cut over the Vega read replica to the new indexer?\n[decision]\noption: Cut over at 02:00 => Five minutes of stale reads; no data loss | tags: fast, night window\noption: Cut over now => Users see stale reads for five minutes | tags: fast, visible\noption: Keep the old indexer => No change; the replica stays on the slow path | tags: safe\n[/decision]",
+        "rec": "Cut over at 02:00",
+        "options": "Cut over at 02:00|Cut over now|Keep the old indexer",
+        "repo": "vega",
         "reversible": true
       }
     }
