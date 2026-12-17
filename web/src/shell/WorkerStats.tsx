@@ -15,8 +15,14 @@ export interface WorkerStatsProps {
   onOpenUsage: () => void
 }
 
-const ROW = 'flex h-5 min-w-0 items-center gap-1.5 px-2 text-[10.5px] text-muted-foreground'
-const KEY = 'w-14 shrink-0 font-semibold tracking-wider uppercase'
+/**
+ * One stats row is a single flex line, like the SLOTS row: a label on the left (a fixed key, or the
+ * repo dot + name taking the free width and truncating with an ellipsis) and a value on the right that
+ * never shrinks, wraps or moves; its digits are tabular so the values line up down the column.
+ */
+const ROW = 'flex h-5 min-w-0 shrink-0 items-center gap-1.5 overflow-hidden px-2 text-[10.5px] whitespace-nowrap text-muted-foreground'
+const KEY = 'shrink-0 font-semibold tracking-wider uppercase'
+const VALUE = 'shrink-0 font-mono tabular-nums text-foreground'
 
 export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps) {
   const hasAny = Boolean(model.slotsText) || model.perRepo.length > 0 || Boolean(pool.host.available) || pool.colab.available
@@ -27,24 +33,24 @@ export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps
       {model.slotsText && (
         <div className={ROW} data-stat="slots-row" title="Remote worker slots in use (from /api/usage)">
           <span className={KEY}>Slots</span>
-          <span className="min-w-0 truncate font-mono tabular-nums text-foreground" data-stat="slots">
+          <span className={cn(VALUE, 'ml-auto')} data-stat="slots">
             {model.slotsText}
           </span>
         </div>
       )}
       {model.perRepo.map((r) => (
         <div className={ROW} key={r.repo} data-stat="repo-count" data-repo={r.repo} title={`${r.running} running in ${r.repo}`}>
-          <span className={cn(KEY, 'font-mono normal-case tracking-normal')} data-stat="repo-running">
-            {r.running} running
-          </span>
           <span className="sb-repo__swatch shrink-0" style={{ '--repo-h': Math.round(model.running.find((w) => w.repo === r.repo)?.repoHue ?? 260) } as CSSProperties} aria-hidden />
           <span className="min-w-0 flex-1 truncate">{r.repo}</span>
+          <span className={VALUE} data-stat="repo-running">
+            {r.running}
+          </span>
         </div>
       ))}
       {tall && pool.host.available && (pool.host.memoryPct !== null || pool.host.cpuPct !== null) && (
         <div className={ROW} title={pool.host.label}>
           <span className={KEY}>Host</span>
-          <span className="min-w-0 truncate font-mono tabular-nums" data-stat="host">
+          <span className={cn(VALUE, 'ml-auto min-w-0 truncate')} data-stat="host">
             {pool.host.label}
             {pool.host.memoryPct !== null ? ` · RAM ${pool.host.memoryText}` : ''}
             {pool.host.cpuPct !== null ? ` · CPU ${pool.host.cpuText}` : ''}
@@ -59,7 +65,7 @@ export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps
           onClick={onOpenUsage}
         >
           <span className={KEY}>CU</span>
-          <span className="min-w-0 truncate font-mono tabular-nums" data-stat="cu">
+          <span className={cn(VALUE, 'ml-auto min-w-0 truncate')} data-stat="cu">
             {pool.colab.cuText}
           </span>
         </button>

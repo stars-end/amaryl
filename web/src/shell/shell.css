@@ -216,6 +216,10 @@
    attention: idle / working / unread / needs-you; amber is reserved for needs-you only */
 .sb-repo,
 .sb-row { --repo-c: 0.12; --repo-h: 260; }
+/* The leads tree is gone: the repo dot's own carriers (worker rows, the collapsed rail's repo buttons) set
+   the same two variables themselves, or `oklch(.72 var(--repo-c) var(--repo-h))` is invalid and paints nothing. */
+.sb-worker,
+.sb-repo__rail { --repo-c: 0.12; --repo-h: 260; }
 .sb-repo__swatch {
   width: 8px;
   height: 8px;
@@ -282,6 +286,11 @@
 .sb-worker { min-height: 30px; }
 .sb-worker .sb-repo__swatch { width: 8px; height: 8px; }
 .sb-worker__pill { max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The title is one inline line inside a block that clips it: bead id and task text flow as one run, so the
+   ellipsis lands wherever the text is cut, always before the pill. (A flex container cannot do this: its
+   children become blocks and wrap instead.) */
+.sb-worker__title { display: block; line-height: 16px; }
+.sb-worker__title > span { display: inline; }
 .sb-worker--failed { color: var(--color-ink-2); }
 .sb-worker--failed .sb-repo__swatch { background: var(--color-ink-4); box-shadow: none; }
 .sb-worker--recent { opacity: 0.8; }

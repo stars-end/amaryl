@@ -77,7 +77,8 @@ function WorkerRow({
       <span className={cn('sb-repo__swatch shrink-0', needsYou && 'sb-worker__dot--needs-you')} data-worker-dot aria-hidden />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-1">
-          <span className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate text-[12px] font-medium text-inherit" data-worker-label>
+          {/* One line: the bead id and the task title truncate together with an ellipsis before the pill. */}
+          <span className="sb-worker__title min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[12px] font-medium text-inherit" data-worker-label>
             {/* Bead id, then the task title when the board knows one (else the label already is the id). */}
             {row.bead && <span className="sb-worker__bead mr-1 font-mono text-[10.5px] text-muted-foreground">{row.bead}</span>}
             {row.label !== row.bead && <span>{row.label}</span>}
