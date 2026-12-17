@@ -6,7 +6,9 @@
 /**
  * Mermaid's `base` theme, read from the scheme tokens on :root so a diagram follows the active
  * scheme (no literal colour here; the tokens live in src/schemes/). Mermaid needs resolved
- * strings, so the tokens are read once per initialise.
+ * strings and bakes them into the config at `initialize`, so the theme is re-read whenever the
+ * root's `data-scheme` changed since the last load: diagrams rendered after a scheme switch get
+ * the new colours (the ones already on screen keep the old palette until they re-render).
  */
 export function mermaidThemeVariables(root?: HTMLElement | null): Record<string, string | boolean> {
   const el = root ?? (typeof document !== 'undefined' ? document.documentElement : null)
@@ -31,13 +33,27 @@ export function mermaidThemeVariables(root?: HTMLElement | null): Record<string,
 
 let mermaidPromise: Promise<typeof import('mermaid').default> | null = null
 let mermaidInitialized = false
+let mermaidScheme = ''
+/** The scheme the theme was last read from: '' when not yet initialised. */
+export const mermaidThemeScheme = () => mermaidScheme
+/** Swap the lazy import for a stand-in and forget the last initialisation (tests only). */
+export function resetMermaidThemeForTest(fake?: unknown): void {
+  if (fake) mermaidPromise = Promise.resolve(fake as typeof import('mermaid').default)
+  mermaidInitialized = false
+  mermaidScheme = ''
+}
+
+/** The active scheme, from the root attribute (the default scheme is the one without one). */
+const currentScheme = (root?: HTMLElement | null): string =>
+  (root ?? (typeof document !== 'undefined' ? document.documentElement : null))?.dataset.scheme ?? ''
 
 export async function loadMermaid() {
   if (!mermaidPromise) {
     mermaidPromise = import('mermaid').then((m) => m.default)
   }
   const mermaid = await mermaidPromise
-  if (!mermaidInitialized) {
+  const scheme = currentScheme()
+  if (!mermaidInitialized || scheme !== mermaidScheme) {
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
@@ -45,6 +61,7 @@ export async function loadMermaid() {
       themeVariables: mermaidThemeVariables(),
     })
     mermaidInitialized = true
+    mermaidScheme = scheme
   }
   return mermaid
 }

@@ -35,6 +35,7 @@ const log = (msg) => console.log(`  ok ${msg}`)
 const schemesSrc = readFileSync(new URL('../src/lib/schemes.ts', import.meta.url), 'utf8')
 const between = (re) => re.exec(schemesSrc)?.[1]
 const SCHEMES = /\[([^\]]+)\] as const/.exec(schemesSrc)[1].replace(/['\s]/g, '').split(',')
+const DEFAULT_SCHEME = /DEFAULT_SCHEME: SchemeName = '([\w-]+)'/.exec(schemesSrc)[1]
 const HEADER_DELTA = Number(/\bHEADER_DELTA = ([\d.]+)/.exec(schemesSrc)[1])
 const PANES = [
   { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
@@ -222,7 +223,7 @@ await gate('1. Four adjacent 4x1 headers are distinct in every scheme', async ()
 
 await gate('2. The active pane frame is visible', async () => {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
-  await openQuad(page, { scheme: 'calm', paneTint: 'subtle' })
+  await openQuad(page, null)
   // Activate slot 2 (an even column) with a real pointer press, then read the frame's painted ring.
   await page.locator('[data-pane-slot="1"] .am-pane-hd').first().click({ position: { x: 24, y: 14 }, timeout: 5000 })
   await page.waitForFunction(() => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === '1', null, { timeout: 5000 })
@@ -256,7 +257,7 @@ await gate('2. The active pane frame is visible', async () => {
     if (la < brightestInactive + 24) fail(`active frame: the active edge rgb(${active.px.r},${active.px.g},${active.px.b}) is not clearly brighter than inactive edges ${inactive.map((p) => `rgb(${p.px.r},${p.px.g},${p.px.b})`).join(' ')}`)
     else log(`active frame: the active pane's edge rgb(${active.px.r},${active.px.g},${active.px.b}) stands out from inactive edges (luminance ${la.toFixed(0)} vs ${brightestInactive.toFixed(0)})`)
   }
-  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-calm-active-3440x1440.png') })
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-catppuccin-active-3440x1440.png') })
   await ctx.close()
 })
 
@@ -265,8 +266,8 @@ await gate('3. Appearance settings persist per device and change what is painted
   await openQuad(page, null)
   const root = () => page.evaluate(() => ({ ...document.documentElement.dataset }))
   let ds = await root()
-  if (ds.scheme !== 'calm' || ds.paneTint !== 'subtle') fail(`appearance: defaults are ${ds.scheme}/${ds.paneTint} (expected calm/subtle)`)
-  else log('appearance: defaults are calm / subtle')
+  if (ds.scheme !== DEFAULT_SCHEME || ds.paneTint !== 'subtle') fail(`appearance: defaults are ${ds.scheme}/${ds.paneTint} (expected ${DEFAULT_SCHEME}/subtle)`)
+  else log(`appearance: defaults are ${DEFAULT_SCHEME} / subtle`)
 
   // The Shortcuts dialog is where the Appearance section lives; open it with "?".
   await page.keyboard.press('Shift+?')
@@ -294,6 +295,17 @@ await gate('3. Appearance settings persist per device and change what is painted
   if (ds.scheme !== 'midnight' || ds.paneTint !== 'off') fail(`appearance: after a reload the choice is ${ds.scheme}/${ds.paneTint} (did not persist)`)
   else log('appearance: the choice survives a reload')
 
+
+  // Pre-paint: the inline script in <head> applies the stored scheme before the bundle runs, so a
+  // device on a non-default scheme never paints the default first. Block every script src to hold
+  // the page before hydration; the root must already carry the stored choice.
+  await page.route(/\/src\/.*\.tsx?(\?|$)|\/assets\/.*\.js$/, (route) => route.abort())
+  await page.goto(`${BASE}/#/s`, { waitUntil: 'domcontentloaded' })
+  const pre = await page.evaluate(() => ({ ...document.documentElement.dataset }))
+  await page.unroute(/\/src\/.*\.tsx?(\?|$)|\/assets\/.*\.js$/)
+  if (pre.scheme !== 'midnight' || pre.paneTint !== 'off') fail(`pre-paint: before hydration the root is ${pre.scheme}/${pre.paneTint} (expected midnight/off)`)
+  else log('pre-paint: the stored scheme is on the root before any app script runs')
+
   // A different device (fresh storage) sees the default.
   const other = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
   openContexts.add(other)
@@ -302,7 +314,7 @@ await gate('3. Appearance settings persist per device and change what is painted
   await p2.goto(`${BASE}/#/s`)
   await p2.locator('.am-nav').waitFor({ timeout: 15000 })
   const ds2 = await p2.evaluate(() => ({ ...document.documentElement.dataset }))
-  if (ds2.scheme !== 'calm' || ds2.paneTint !== 'subtle') fail(`appearance: a fresh device starts at ${ds2.scheme}/${ds2.paneTint} (expected the default)`)
+  if (ds2.scheme !== DEFAULT_SCHEME || ds2.paneTint !== 'subtle') fail(`appearance: a fresh device starts at ${ds2.scheme}/${ds2.paneTint} (expected the default ${DEFAULT_SCHEME}/subtle)`)
   else log('appearance: a fresh device starts at the default')
 
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-appearance-1440x900.png') })

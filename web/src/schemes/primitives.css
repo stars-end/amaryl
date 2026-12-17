@@ -9,9 +9,44 @@
      inks      --accent, --accent-hover, --attention, --live, --danger
      shape     --tint-strength (header tint alpha), --divider-strength (header underline alpha), --divider-w (px)
 
-   `calm` is the original Obsidian-plum palette, so the default scheme changes nothing.
-   Every scheme must pass tests/schemeContrast.test.ts (WCAG AA on tinted pane backgrounds). */
+   The default scheme shares the `:root` block (currently `catppuccin`). Every scheme must pass
+   tests/schemeContrast.test.ts (WCAG AA on tinted pane backgrounds). */
+
+/* Catppuccin (the default).
+   Palette: Catppuccin Mocha, (c) Catppuccin contributors, MIT Licence
+   (https://github.com/catppuccin/catppuccin). Names in comments are the palette's own; a comment
+   marked "blend" is a step between two palette colours (the palette has five surfaces, the app
+   needs six plus a few role fills). Repo dots keep their own hue (it is data); needs-you stays on
+   the amber shared with every scheme because its chroma (0.13) must stay above the repo chroma. */
 :root,
+[data-scheme='catppuccin'] {
+  --s0: #11111b; /* crust */
+  --s1: #1e1e2e; /* base */
+  --s2: #262637; /* blend: base -> surface0 */
+  --s3: #2b2b3c; /* blend: base -> surface0 */
+  --s4: #313244; /* surface0 */
+  --s5: #45475a; /* surface1 */
+
+  --t1: #cdd6f4; /* text */
+  --t2: #a6adc8; /* subtext0 */
+  --t3: #9399b2; /* overlay2 */
+  --t4: #6c7086; /* overlay0 */
+
+  --line: #313244; /* surface0 */
+  --line-strong: #45475a; /* surface1 */
+
+  --c-accent: #cba6f7; /* mauve */
+  --c-accent-hover: #f5c2e7; /* pink */
+  --c-attention: #f3bd60; /* needs-you amber, shared with the other schemes */
+  --c-live: #a6e3a1; /* green */
+  --c-danger: #f38ba8; /* red */
+
+  --tint-strength: 0.14;
+  --divider-strength: 0.25;
+  --divider-w: 1px;
+}
+
+/* Calm: the original Obsidian-plum palette, the app's look before the scheme layer. */
 [data-scheme='calm'] {
   --s0: #09080b;
   --s1: #0e0b0f;

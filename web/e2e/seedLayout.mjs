@@ -67,13 +67,12 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
   // The persisted document is the source of truth and must be the seed once the app has loaded its
   // sessions (the app re-saves its layout then; anything else means the seed was lost).
   await page.waitForFunction(
-    `(() => {
-      const cur = ${READ_SLOTS_EXPR}
-      const doc = ${JSON.stringify({ visible: doc.visible, slots: doc.slots.map((s) => s.targetName ?? '') })}
+    ({ read, doc }) => {
+      const cur = (0, eval)(read)
       if (!cur || cur.visible !== doc.visible) return false
-      return doc.slots.every((name, i) => (cur.slots[i]?.targetName ?? '') === name)
-    })()`,
-    null,
+      return doc.slots.every((s, i) => (cur.slots[i]?.targetName ?? '') === (s.targetName ?? ''))
+    },
+    { read: READ_SLOTS_EXPR, doc },
     { timeout: 15000 },
   )
   const filled = want.filter(Boolean).length
