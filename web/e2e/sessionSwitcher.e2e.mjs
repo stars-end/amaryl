@@ -390,17 +390,66 @@ const triggerGeometry = (el) =>
     return { slot: el.getAttribute('data-slot'), x: r.x, right: r.right, w: r.width, overlaps, inside, text: (el.textContent || '').trim(), dot: Boolean(has('am-switcher__dot')), pill: has('am-switcher__pill')?.text ?? '', label: has('am-switcher__repo')?.text ?? '' }
   })()
 
-/** Colour as [r, g, b, alpha] from a computed `rgb()`/`oklch()` background (resolved through a 1px canvas). */
+/** Alpha of a computed background colour (rgb/oklch), resolved through a 1px canvas. */
 const bgAlpha = (el) =>
   (() => {
-    const cs = getComputedStyle(el)
     const c = document.createElement('canvas')
     c.width = c.height = 1
     const g = c.getContext('2d')
-    g.fillStyle = cs.backgroundColor
+    g.fillStyle = getComputedStyle(el).backgroundColor
     g.fillRect(0, 0, 1, 1)
-    const [r, gg, b, a] = g.getImageData(0, 0, 1, 1).data
-    return { r, g: gg, b, a: a / 255, raw: cs.backgroundColor }
+    return { alpha: g.getImageData(0, 0, 1, 1).data[3] / 255, raw: getComputedStyle(el).backgroundColor }
+  })()
+
+/** The phone switcher surface: how many lists are visible, and where the visible one sits against its trigger. */
+const phoneSurface = (page) =>
+  page.evaluate(
+    ({ listSel, trigSel }) => {
+      const shown = (el) => Boolean(el) && el.getClientRects().length > 0
+      const lists = [...document.querySelectorAll(listSel)].filter(shown)
+      const box = (el) => {
+        const b = el.getBoundingClientRect()
+        return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, w: b.width, h: b.height }
+      }
+      const triggers = [...document.querySelectorAll(trigSel)].filter(shown)
+      const trigger = triggers[0] ? box(triggers[0]) : null
+      const list = lists[0] ? box(lists[0]) : null
+      const topIsList = Boolean(list && document.elementFromPoint(list.x + list.w / 2, list.y + 8)?.closest(listSel))
+      return {
+        visibleLists: lists.length,
+        visibleTriggers: triggers.length,
+        trigger,
+        list,
+        topIsList,
+        vh: innerHeight,
+      }
+    },
+    { listSel: LIST, trigSel: TRIGGER },
+  )
+
+/** How a switcher trigger sits in its header: whether it paints past its own box, and which header siblings it meets. */
+const headerOverlaps = (el) =>
+  (() => {
+    const header = el.closest('.am-pane-hd')
+    const slot = el.getAttribute('data-slot')
+    if (!header) return { slot, overlaps: ['no .am-pane-hd ancestor'] }
+    const t = el.getBoundingClientRect()
+    const hits = []
+    // A trigger shrunk below its content (scrollWidth > its box) paints its dot, label, pill and caret right
+    // through the next header element, whatever its own box says.
+    if (el.scrollWidth > el.clientWidth + 1) hits.push(`trigger paints ${el.scrollWidth - el.clientWidth}px past its ${el.clientWidth.toFixed(0)}px box`)
+    const shown = (x) => x.getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
+    for (const other of header.querySelectorAll('*')) {
+      if (other === el || el.contains(other) || !shown(other)) continue
+      // Named header elements only (title, badge, meter, actions): a container counts once, by its own box.
+      const cls = String(other.className.baseVal ?? other.className)
+      if (!/am-pane-hd__title|agy-bar__title|am-role-badge|am-pane-hd__btn|am-pane-hd__meta|am-pane-hd__snippets/.test(cls)) continue
+      const o = other.getBoundingClientRect()
+      const overlapX = Math.min(t.right, o.right) - Math.max(t.x, o.x)
+      const overlapY = Math.min(t.bottom, o.bottom) - Math.max(t.y, o.y)
+      if (overlapX > 0.5 && overlapY > 0.5) hits.push(`${cls.split(' ')[0]}`)
+    }
+    return { slot, overlaps: [...new Set(hits)] }
   })()
 
 await gate('8. The dropdown surface is opaque and anchored; triggers never overlap; the phone trigger names the session', async () => {
@@ -483,7 +532,7 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
   // Desktop 2x1 at 1440x900: slot number, repo dot, label, pill, roll-up badge and caret never overlap.
   {
     const { ctx, page } = await newPage({ width: 1440, height: 900 })
-    await openSessions(page, { visible: 2, slots: [AGY('lumen-park'), OC('lumen-park')] })
+    await openSessions(page, { visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')] })
     const triggers = page.locator('[data-pane-slot] [data-testid="session-switcher"]')
     const n = await triggers.count()
     const bad = []
@@ -493,6 +542,15 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
     }
     if (bad.length > 0) fail(`triggers(1440x900): children overlap: ${bad.join(' | ')}`)
     else log(`triggers(1440x900): ${n} triggers, no overlapping children (slot number, dot, label, pill, badge, caret)`)
+    // The review named slot 2 at this layout: the trigger may shrink, but its box may never sit on top of the
+    // header's title, badge, meter or actions. The layout is [OC, agy] so slot 2 carries the agy trigger.
+    const collide = []
+    for (let i = 0; i < n; i++) {
+      const o = await triggers.nth(i).evaluate(headerOverlaps)
+      if (o.overlaps.length > 0) collide.push(`slot ${o.slot}: ${o.overlaps.join(', ')}`)
+    }
+    if (collide.length > 0) fail(`triggers(1440x900, [OC, agy]): a switcher overlaps header siblings: ${collide.join(' | ')}`)
+    else log(`triggers(1440x900, [OC, agy]): ${n} triggers, none overlaps the title, badge or actions`)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-2x1-1440x900.png') })
     await ctx.close()
   }
@@ -507,10 +565,29 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
     if (g.pill !== 'OC') fail(`phone trigger: harness pill is ${JSON.stringify(g.pill)}, expected "OC"`)
     if (g.overlaps.length > 0 || !g.inside) fail(`phone trigger: children overlap: ${g.overlaps.join('; ')}`)
     if (g.dot && /lumen-park/.test(g.label) && g.pill === 'OC' && !g.overlaps.length && g.inside) log(`phone trigger: dot + ${JSON.stringify(g.label)} + ${g.pill} pill, no overlap`)
+    // The dot sits outside any pane frame, so nothing sets --repo-c for it: the fill must fall back, or the
+    // dot is hollow (an invalid oklch() paints nothing).
+    const dot = await trigger.locator('.am-switcher__dot').first().evaluate(bgAlpha)
+    if (dot.alpha < 0.95) fail(`phone trigger: repo dot is not filled (alpha ${dot.alpha.toFixed(2)}, ${dot.raw})`)
+    else log(`phone trigger: repo dot is filled (${dot.raw}, alpha ${dot.alpha.toFixed(2)})`)
     await trigger.click()
     const list = page.locator(`${LIST}:visible`).last()
     await list.waitFor({ timeout: 5000 })
     await page.waitForTimeout(400)
+    // Exactly one list is open, and it hangs below the phone trigger, never at the viewport's origin over the bar.
+    const surface = await phoneSurface(page)
+    if (surface.visibleLists !== 1) fail(`phone list: ${surface.visibleLists} lists are visible (expected exactly one)`)
+    else if (surface.visibleTriggers !== 1) fail(`phone list: ${surface.visibleTriggers} triggers are visible (expected exactly one)`)
+    else log('phone list: exactly one listbox and one trigger are visible')
+    if (surface.list && surface.trigger) {
+      const gap = surface.list.y - surface.trigger.bottom
+      if (gap < -2) fail(`phone list: top ${surface.list.y.toFixed(1)} is above the trigger's bottom ${surface.trigger.bottom.toFixed(1)} (anchored at the viewport origin, not the trigger)`)
+      else log(`phone list: hangs ${gap.toFixed(1)}px below the trigger (trigger bottom ${surface.trigger.bottom.toFixed(1)}, list top ${surface.list.y.toFixed(1)})`)
+      if (!surface.topIsList) fail('phone list: something paints over the open list (top bar on top of it)')
+    }
+    // One list, one search field with focus.
+    const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
+    if (focused !== 'session-switcher-search') fail(`phone list: focus is on ${JSON.stringify(focused)}, expected the list's search field`)
     const geo = await page.evaluate(
       ({ listSel, trigSel }) => {
         const list = [...document.querySelectorAll(listSel)].find((x) => x.getClientRects().length > 0)
