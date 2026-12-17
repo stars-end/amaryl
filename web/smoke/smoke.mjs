@@ -404,8 +404,10 @@ async function checkCompactSidebarRail(browser) {
    await badge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: the worker should carry a solid slot badge after the click'))
    if ((await badge.getAttribute('data-slot')) !== '0') fail(`repo-rail-configured: the worker should land in slot 1, got ${await badge.getAttribute('data-slot')}`)
    const doc = await page.evaluate(READ_SLOTS_EXPR)
-   if (doc.slots?.[0]?.targetName !== 'worker:ses_aw1') fail(`repo-rail-configured: the worker must land in slot 1: ${JSON.stringify(doc.slots)}`)
+   const filledAfter = doc.slots?.filter((x) => x && x.targetName).length ?? 0
+  if (doc.slots?.[0]?.targetName !== 'worker:ses_aw1') fail(`repo-rail-configured: the worker must land in slot 1: ${JSON.stringify(doc.slots)}`)
   // Nothing else moved: the click opened one slot (the board here lists no fresh-start pair).
+  if (doc.slots?.filter((x) => x && x.targetName).length !== 1) fail(`repo-rail-configured: one click must open exactly one slot: ${JSON.stringify(doc.slots)}`)
     await ctx.close()
   }
 

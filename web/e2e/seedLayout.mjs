@@ -77,6 +77,12 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
   )
   const filled = want.filter(Boolean).length
   await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot] .oc-pane__deck').length >= n, filled, { timeout: 15000 })
+  // The session list must have built the model before a gate acts on it: "Open peer" resolves
+  // the pane's peer through that model and does nothing while it is still loading. On desktop
+  // the sidebar's Active Workers section is the visible signal (one row: the fixture has a
+  // running worker); the phone has no sidebar, so there the column header above is the signal.
+  const sideBar = await page.locator('.am-sidebar[data-variant="side"] [data-testid="active-workers"]').evaluate((el) => el.getClientRects().length > 0).catch(() => false)
+  if (sideBar) await page.waitForFunction(() => document.querySelectorAll('[data-testid="active-workers"] [data-worker-row]').length > 0, null, { timeout: 15000 })
   // Every seeded lead/agy column shows its session in its header dropdown (the first polls reconcile;
   // this settles). A worker column's header carries no session name (`worker:` keys are not lead
   // sessions), so for those the persisted document and the mounted pane are the readiness signal.
