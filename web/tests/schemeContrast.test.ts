@@ -4,6 +4,7 @@
  *
  *   body and header text >= 4.5:1 on the tinted header and the washed pane body
  *   muted text (title, meta) >= 3:1
+ *   text on a filled accent control (buttons, pills, badges; rest and hover fill) >= 4.5:1
  *   every neighbouring pair of 4x1 headers clears an OKLCH delta
  *
  * Also pins the token layer: every scheme defines the full primitive set, and `calm` is the
@@ -94,6 +95,29 @@ describe('WCAG contrast on tinted panes', () => {
   }
 })
 
+describe('filled accent controls are readable', () => {
+  const tokens = readFileSync(new URL('../src/tokens.css', import.meta.url), 'utf8')
+  it('the foreground of a filled accent control is the scheme on-accent ink, in both shadcn names', () => {
+    // Button (default), Badge and Checkbox all paint `bg-primary text-primary-foreground`; the
+    // selection highlight and inputs use `selection:bg-primary selection:text-primary-foreground`.
+    assert.match(tokens, /--primary-foreground:\s*var\(--c-on-accent\);/)
+    assert.match(tokens, /--color-primary-foreground:\s*var\(--primary-foreground\);/)
+  })
+  for (const name of SCHEMES) {
+    const s = parsed[name]
+    it(`${name}: on-accent text >= 4.5:1 on the accent fill and on its hover fill`, () => {
+      // Without the token, the ink is whatever --primary-foreground paints, so the failure names the ratio.
+      const ink = '--c-on-accent' in s ? '--c-on-accent' : /--primary-foreground:\s*var\((--[\w-]+)\)/.exec(tokens)?.[1]
+      assert.ok(ink, `${name} declares neither --c-on-accent nor a --primary-foreground ink`)
+      const on = hexToRgb(s[ink])
+      for (const fill of ['--c-accent', '--c-accent-hover']) {
+        const c = contrast(on, hexToRgb(s[fill]))
+        assert.ok(c >= 4.5, `${name} ${ink} ${s[ink]} on ${fill} ${s[fill]} ${c.toFixed(2)}:1 < 4.5`)
+      }
+    })
+  }
+})
+
 describe('adjacent 4x1 headers are distinguishable', () => {
   const oklchDelta = (A: Oklch, B: Oklch) => {
     const dh = ((((A.h - B.h) % 360) + 540) % 360) - 180
@@ -150,7 +174,7 @@ const REQUIRED = [
   '--s0', '--s1', '--s2', '--s3', '--s4', '--s5',
   '--t1', '--t2', '--t3', '--t4',
   '--line', '--line-strong',
-  '--c-accent', '--c-accent-hover', '--c-attention', '--c-live', '--c-danger', '--c-info',
+  '--c-accent', '--c-accent-hover', '--c-on-accent', '--c-attention', '--c-live', '--c-danger', '--c-info',
   '--tint-strength', '--divider-strength', '--divider-w',
   '--line-pane', '--surface-sidebar',
 ]
