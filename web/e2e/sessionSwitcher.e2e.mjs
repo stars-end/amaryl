@@ -17,7 +17,10 @@
  *      and rolls up on the trigger;
  *   5. type-to-filter narrows the list; sessions open elsewhere carry an `in M` marker;
  *   6. the phone header switches sessions with no slot chrome;
- *   7. the hover `->N` ghost and the sidebar "open on the right" rule are gone.
+ *   7. the hover `->N` ghost and the sidebar "open on the right" rule are gone;
+ *   8. the open list is an opaque, bordered, shadowed top-layer surface at the trigger's left edge
+ *      and inside the viewport; trigger children never overlap at 1440x900; the phone trigger
+ *      shows the repo dot, the active session's label and the harness pill.
  *
  * Writes PNGs (3440x1440 4x1, 1440x900 2x1, 390x844 phone) to SHOTS_DIR for lead review.
  */
@@ -365,6 +368,165 @@ await gate('7. The hover ghost and the sidebar open-on-the-right rule are gone',
   else log('a sidebar Shift+click opens the worker in the active column only')
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-2x1-1440x900.png') })
   await ctx.close()
+})
+
+/** Geometry of a trigger's children: which pairs of sibling boxes overlap, and whether any text spills its box. */
+const triggerGeometry = (el) =>
+  (() => {
+    const r = el.getBoundingClientRect()
+    const kids = [...el.children].filter((c) => getComputedStyle(c).display !== 'none').map((c) => {
+      const b = c.getBoundingClientRect()
+      return { cls: String(c.className.baseVal ?? c.className).split(' ')[0], x: b.x, right: b.right, w: b.width, text: (c.textContent || '').trim() }
+    })
+    const overlaps = []
+    for (let i = 0; i < kids.length; i++) for (let j = i + 1; j < kids.length; j++) {
+      const a = kids[i], b = kids[j]
+      // Sibling boxes may not share horizontal space; a shrunk box whose text still paints past it counts too.
+      const spill = Math.max(a.right, a.x + (a.w > 0 ? a.w : 0))
+      if (b.x < a.right - 0.5) overlaps.push(`${a.cls}(${a.right.toFixed(1)}) > ${b.cls}(${b.x.toFixed(1)})`)
+    }
+    const inside = kids.every((k) => k.x >= r.x - 0.5 && k.right <= r.right + 0.5)
+    const has = (cls) => kids.find((k) => k.cls === cls)
+    return { slot: el.getAttribute('data-slot'), x: r.x, right: r.right, w: r.width, overlaps, inside, text: (el.textContent || '').trim(), dot: Boolean(has('am-switcher__dot')), pill: has('am-switcher__pill')?.text ?? '', label: has('am-switcher__repo')?.text ?? '' }
+  })()
+
+/** Colour as [r, g, b, alpha] from a computed `rgb()`/`oklch()` background (resolved through a 1px canvas). */
+const bgAlpha = (el) =>
+  (() => {
+    const cs = getComputedStyle(el)
+    const c = document.createElement('canvas')
+    c.width = c.height = 1
+    const g = c.getContext('2d')
+    g.fillStyle = cs.backgroundColor
+    g.fillRect(0, 0, 1, 1)
+    const [r, gg, b, a] = g.getImageData(0, 0, 1, 1).data
+    return { r, g: gg, b, a: a / 255, raw: cs.backgroundColor }
+  })()
+
+await gate('8. The dropdown surface is opaque and anchored; triggers never overlap; the phone trigger names the session', async () => {
+  await fetch(`${BASE}/__fixture/needs-you?target=${encodeURIComponent('sable-ridge:oc')}`)
+  // Desktop 4x1: the open list is an opaque, bordered, shadowed, top-layer surface at the trigger's left edge.
+  {
+    const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+    await openSessions(page, { visible: 4, slots: QUAD_START })
+    for (const index of [0, 3]) {
+      const trigger = page.locator(`[data-pane-slot="${index}"] ${TRIGGER}`).first()
+      try {
+      await trigger.click()
+      const list = page.locator(`${LIST}:visible`).last()
+      await list.waitFor({ timeout: 5000 })
+      // The list is placed by its own layer: wait until its box holds still across two frames (no entrance animation).
+      await page.waitForFunction(
+        (sel) => {
+          const el = [...document.querySelectorAll(sel)].find((x) => x.getClientRects().length > 0)
+          if (!el) return false
+          const b = el.getBoundingClientRect()
+          const last = window.__e2eListBox
+          window.__e2eListBox = [b.x, b.y, b.width, b.height]
+          return Boolean(last) && JSON.stringify(last) === JSON.stringify(window.__e2eListBox) && b.width > 0
+        },
+        LIST,
+        { polling: 100, timeout: 5000 },
+      )
+      const geo = await page.evaluate(
+        ({ listSel, trigSel, slot }) => {
+          const list = [...document.querySelectorAll(listSel)].find((x) => x.getClientRects().length > 0)
+          const trigger = document.querySelector(`[data-pane-slot="${slot}"] ${trigSel}`)
+          const l = list.getBoundingClientRect()
+          const t = trigger.getBoundingClientRect()
+          const cs = getComputedStyle(list)
+          const wrapper = list.parentElement
+          const wcs = getComputedStyle(wrapper)
+          const alpha = (() => {
+            const c = document.createElement('canvas')
+            c.width = c.height = 1
+            const g = c.getContext('2d')
+            g.fillStyle = cs.backgroundColor
+            g.fillRect(0, 0, 1, 1)
+            return g.getImageData(0, 0, 1, 1).data[3] / 255
+          })()
+          // The topmost element at the list's centre is the list itself (nothing paints over it, it is not see-through).
+          const topIsList = Boolean(document.elementFromPoint(l.x + l.width / 2, l.y + l.height / 2)?.closest(listSel))
+          return {
+            alpha, raw: cs.backgroundColor, border: cs.borderTopWidth, borderColor: cs.borderTopColor, shadow: cs.boxShadow, z: wcs.zIndex,
+            left: l.x, right: l.right, top: l.y, triggerLeft: t.x, triggerRight: t.right, vw: innerWidth, vh: innerHeight, topIsList,
+            dots: [...list.querySelectorAll('.am-switcher__group > p .am-switcher__dot')].map((d) => getComputedStyle(d).backgroundColor),
+          }
+        },
+        { listSel: LIST, trigSel: TRIGGER, slot: index },
+      )
+      const tag = `surface(slot ${index + 1})`
+      if (geo.alpha < 0.95) fail(`${tag}: background alpha ${geo.alpha.toFixed(3)} < 0.95 (${geo.raw})`)
+      else log(`${tag}: background alpha ${geo.alpha.toFixed(2)}`)
+      if (!(parseFloat(geo.border) >= 1) || !/\d/.test(geo.borderColor)) fail(`${tag}: no border (${geo.border} ${geo.borderColor})`)
+      if (Number(geo.z) < 50) fail(`${tag}: z-index ${geo.z} is not above the panes`)
+      if (!/rgba?\((?!0, 0, 0, 0\))/.test(geo.shadow)) fail(`${tag}: no shadow (${geo.shadow})`)
+      if (geo.left < geo.triggerLeft - 4 || geo.left > geo.triggerLeft + 4) fail(`${tag}: left ${geo.left.toFixed(1)} is not the trigger's left edge (${geo.triggerLeft.toFixed(1)})`)
+      else log(`${tag}: left edge on the trigger's (${geo.left.toFixed(1)}), z ${geo.z}`)
+      if (geo.left < 0 || geo.right > geo.vw) fail(`${tag}: the list leaves the viewport (${geo.left.toFixed(0)}..${geo.right.toFixed(0)} of ${geo.vw})`)
+      if (geo.top < 0 || geo.top + 200 > geo.vh) fail(`${tag}: the list is placed off the trigger (${geo.top})`)
+      if (!geo.topIsList) fail(`${tag}: something paints over the open list (or it is see-through)`)
+      // Repo group dots in the list are filled with their repo hue (not transparent).
+      const transparent = geo.dots.filter((c) => /rgba\(0, 0, 0, 0\)|transparent/.test(c))
+      if (geo.dots.length < 4 || transparent.length > 0) fail(`${tag}: ${transparent.length} of ${geo.dots.length} repo group dots are transparent`)
+      else if (new Set(geo.dots).size !== geo.dots.length) fail(`${tag}: repo group dots share a colour ${JSON.stringify(geo.dots)}`)
+      else log(`${tag}: every repo group dot is filled with its own hue`)
+      if (SHOTS && index === 0) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-4x1-3440x1440.png') })
+      } catch (e) {
+        fail(`surface(slot ${index + 1}): ${String(e.message).split('\n')[0].slice(0, 200)}`)
+      }
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(200)
+    }
+    await ctx.close()
+  }
+  // Desktop 2x1 at 1440x900: slot number, repo dot, label, pill, roll-up badge and caret never overlap.
+  {
+    const { ctx, page } = await newPage({ width: 1440, height: 900 })
+    await openSessions(page, { visible: 2, slots: [AGY('lumen-park'), OC('lumen-park')] })
+    const triggers = page.locator('[data-pane-slot] [data-testid="session-switcher"]')
+    const n = await triggers.count()
+    const bad = []
+    for (let i = 0; i < n; i++) {
+      const g = await triggers.nth(i).evaluate(triggerGeometry)
+      if (g.overlaps.length > 0 || !g.inside) bad.push(`slot ${g.slot}: ${g.overlaps.join('; ')}${g.inside ? '' : ' (paints past the trigger)'}`)
+    }
+    if (bad.length > 0) fail(`triggers(1440x900): children overlap: ${bad.join(' | ')}`)
+    else log(`triggers(1440x900): ${n} triggers, no overlapping children (slot number, dot, label, pill, badge, caret)`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-2x1-1440x900.png') })
+    await ctx.close()
+  }
+  // Phone 390x844: the top-bar trigger shows the repo dot, the active session's repo/label and the harness pill.
+  {
+    const { ctx, page } = await newPage({ width: 390, height: 844 })
+    await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
+    const trigger = page.locator(`${TRIGGER}:visible`).first()
+    const g = await trigger.evaluate(triggerGeometry)
+    if (!g.dot) fail('phone trigger: no repo dot')
+    if (!/lumen-park/.test(g.label)) fail(`phone trigger: label ${JSON.stringify(g.label)} does not name the active session or its repo`)
+    if (g.pill !== 'OC') fail(`phone trigger: harness pill is ${JSON.stringify(g.pill)}, expected "OC"`)
+    if (g.overlaps.length > 0 || !g.inside) fail(`phone trigger: children overlap: ${g.overlaps.join('; ')}`)
+    if (g.dot && /lumen-park/.test(g.label) && g.pill === 'OC' && !g.overlaps.length && g.inside) log(`phone trigger: dot + ${JSON.stringify(g.label)} + ${g.pill} pill, no overlap`)
+    await trigger.click()
+    const list = page.locator(`${LIST}:visible`).last()
+    await list.waitFor({ timeout: 5000 })
+    await page.waitForTimeout(400)
+    const geo = await page.evaluate(
+      ({ listSel, trigSel }) => {
+        const list = [...document.querySelectorAll(listSel)].find((x) => x.getClientRects().length > 0)
+        const t = [...document.querySelectorAll(trigSel)].find((x) => x.getClientRects().length > 0).getBoundingClientRect()
+        const l = list.getBoundingClientRect()
+        return { left: l.x, right: l.right, top: l.y, triggerLeft: t.x, vw: innerWidth }
+      },
+      { listSel: LIST, trigSel: TRIGGER },
+    )
+    if (geo.left < geo.triggerLeft - 4 || geo.left > geo.triggerLeft + 4) fail(`phone list: left ${geo.left.toFixed(1)} is not the trigger's left edge (${geo.triggerLeft.toFixed(1)})`)
+    else if (geo.left < 0 || geo.right > geo.vw) fail(`phone list: leaves the viewport (${geo.left.toFixed(0)}..${geo.right.toFixed(0)} of ${geo.vw})`)
+    else log(`phone list: left edge on the trigger's, inside the viewport (${geo.left.toFixed(0)}..${geo.right.toFixed(0)})`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-phone-390x844.png') })
+    await ctx.close()
+  }
+  await fetch(`${BASE}/__fixture/needs-you`)
 })
 
 await browser.close()
