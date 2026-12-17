@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils'
 import { enrollPasskey, exportTelemetry, restartOpencode, submitAnswer, submitIntent, submitNudge, submitParkOrDefer, submitReviewRequest, wipeTelemetry } from '../api'
 import { ModalDialog } from '../components/ModalDialog'
 import { detectStaleRevision } from '../hooks/staleRevisionGuard'
+import { SCHEMES, TINT_LEVELS, type PaneTint, type SchemeName } from '../lib/schemes'
+import type { Appearance } from '../hooks/appearance'
 import type { InternalsInfo, LeadRow, QueueItem, TelemetryStatus } from '../types'
 
 type Result = { status: number; data: Record<string, unknown> }
@@ -752,6 +754,71 @@ function TelemetrySection({
   )
 }
 
+/** Colour scheme and pane tint, saved on this device. Segmented buttons, one group per choice. */
+function AppearanceSection({
+  scheme,
+  paneTint,
+  onChange,
+}: {
+  scheme: string
+  paneTint: string
+  onChange: (patch: { scheme?: SchemeName; paneTint?: PaneTint }) => void
+}): ReactNode {
+  const legend = 'm-0 text-xs font-medium text-foreground'
+  const group = 'flex flex-wrap items-center gap-1'
+  const segment = (on: boolean) =>
+    cn(
+      'cursor-pointer rounded-sm border px-2 py-1 text-[11px] transition-colors',
+      on
+        ? 'border-[var(--color-accent-border)] bg-[var(--accent-ink-bg)] font-medium text-foreground'
+        : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
+    )
+  return (
+    <section className="flex flex-col gap-2 rounded-md border border-border bg-muted px-2.5 py-2 text-xs" aria-label="Appearance" data-testid="appearance-section">
+      <span className={legend}>Appearance</span>
+      <div className={group} role="radiogroup" aria-label="Colour scheme">
+        {SCHEMES.map((name) => (
+          <button
+            key={name}
+            type="button"
+            role="radio"
+            aria-checked={scheme === name}
+            data-swatch={name}
+            className={segment(scheme === name)}
+            onClick={() => onChange({ scheme: name })}
+          >
+            {SCHEME_LABELS[name]}
+          </button>
+        ))}
+      </div>
+      <div className={group} role="radiogroup" aria-label="Pane tint">
+        {TINT_LEVELS.map((level) => (
+          <button
+            key={level.id}
+            type="button"
+            role="radio"
+            aria-checked={paneTint === level.id}
+            className={segment(paneTint === level.id)}
+            onClick={() => onChange({ paneTint: level.id })}
+          >
+            {TINT_LABELS[level.id]}
+          </button>
+        ))}
+      </div>
+      <p className="m-0 text-[11px] text-muted-foreground">Saved on this device.</p>
+    </section>
+  )
+}
+
+const SCHEME_LABELS: Record<string, string> = {
+  calm: 'Calm',
+  vivid: 'Vivid',
+  midnight: 'Midnight',
+  'high-contrast': 'High contrast',
+}
+
+const TINT_LABELS: Record<string, string> = { off: 'Off', subtle: 'Subtle', strong: 'Strong' }
+
 export function HelpDialog({
   open,
   onClose,
@@ -759,6 +826,8 @@ export function HelpDialog({
   demo,
   authMode,
   telemetry,
+  appearance,
+  onAppearanceChange,
 }: {
   open: boolean
   onClose: () => void
@@ -766,6 +835,8 @@ export function HelpDialog({
   demo: boolean
   authMode: string
   telemetry?: { status: TelemetryStatus | null; onWiped?: () => void }
+  appearance?: Appearance
+  onAppearanceChange?: (patch: Partial<Appearance>) => void
 }) {
   return (
     <ModalDialog open={open} size="lg" title="Shortcuts" subtitle="Keys work when focus is in Amaryl, not inside an OpenCode session. Every action also has a button." onClose={onClose}>
@@ -790,6 +861,9 @@ export function HelpDialog({
           {internals && ` · asks every ${internals.refresh_seconds ?? 15}s, board every ${internals.full_refresh_seconds ?? 60}s · ${internals.timezone || 'UTC'}`}
         </p>
         {open && <p className="m-0 font-mono text-[11px] text-muted-foreground tabular-nums">{screenFacts()}</p>}
+        {appearance && onAppearanceChange && (
+          <AppearanceSection scheme={appearance.scheme} paneTint={appearance.paneTint} onChange={onAppearanceChange} />
+        )}
         {telemetry && <TelemetrySection status={telemetry.status} onWiped={telemetry.onWiped} />}
       </div>
     </ModalDialog>

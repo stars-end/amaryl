@@ -124,7 +124,18 @@
 .am-pane-frame .am-pane-hd__thinklabel,
 .am-pane-frame .am-pane-hd__snippets { color: var(--pane-title-ink); }
 .am-pane-frame .am-role-badge { opacity: 0.72; }
-.am-pane-frame[data-active='true'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pane-tint) 35%, transparent), 0 0 0 var(--pane-active-ring-w) var(--pane-active-ring); }
+.am-pane-frame[data-active='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: var(--pane-active-ring-w) solid var(--pane-active-ring);
+  pointer-events: none;
+  z-index: 5;
+}
+/* Active header: the underline takes the bright tint. The strip keeps the same tint as its
+   neighbours (a stronger one cancelled the elevation step that keeps columns apart); the ring
+   and the underline are what mark the focused column. */
+.am-pane-frame[data-active='true'] .am-pane-hd { border-bottom-color: var(--pane-divider-active); }
 .am-pane-frame[data-active='true']::before { background: var(--pane-tint-bright); }
 .am-pane-frame[data-active='true'] .am-pane-hd__title,
 .am-pane-frame[data-active='true'] .am-pane-hd__meta,
@@ -143,7 +154,7 @@
 .am-role-badge[data-harness='cf'] { border-style: dashed; }
 .am-role-badge[data-harness='opencode'] { font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: 0; }
 
-/* 28px pane headers (desktop only; phone keeps its wrapping header). Each pane frame is a size
+/* Pane headers (28px, 38px in the four-column row; desktop only, phone keeps its wrapping header). Each pane frame is a size
    container, so the header sheds chrome by the pane's own width (not the viewport): full at >400px,
    titles only at <=400px, badge dot only at <=280px. */
 @media (min-width: 768px) {
@@ -173,7 +184,9 @@
 
 /* Lead pair (Slots 1+2) reads as one group; watch panes (Slots 3+4) sit apart with a recessed background. */
 .am-quad-grid[data-arrangement='row'] .am-quad-cell[data-slot-group='watch'] { background: var(--surface-rail); }
-.am-quad-grid[data-arrangement='row'] .am-quad-cell:nth-child(3) { border-left: calc(var(--divider-w) * 2) solid var(--pane-divider); }
+/* Between the lead pair and the watch pair: a crisp hairline of the pane tint, the one place the
+   group boundary needs more than the flat column divider. */
+.am-quad-grid[data-arrangement='row'] .am-quad-cell[data-slot-group='watch'] { border-left: var(--divider-w) solid var(--line-strong); }
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3),
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(4) { background: var(--surface-rail); }
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3) { border-top: calc(var(--divider-w) * 2) solid var(--pane-divider); }

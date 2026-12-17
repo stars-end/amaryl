@@ -181,16 +181,6 @@
   --transcript-line-height: 1.65;
   --transcript-user-bg: color-mix(in srgb, var(--color-accent) 11%, var(--color-reply));
   --transcript-user-border: color-mix(in srgb, var(--color-accent-border) 38%, var(--color-line-3));
-
-  /* Pane chrome, the colours components paint with. Derived from the scheme primitives plus the
-     per-pane --repo-h hue (set inline); --pane-* is what shell.css reads. */
-  --pane-header-h: 28px;
-  --pane-header-ink: var(--t3);
-  --pane-header-ink-active: var(--t2);
-  --pane-title-ink: var(--t3);
-  --pane-divider: var(--line-pane);
-  --pane-active-ring: var(--t1);
-  --pane-active-ring-w: 2px;
 }
 
 :root[data-transcript-size='s'],

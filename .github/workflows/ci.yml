@@ -93,6 +93,44 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sessions-e2e-shots
-          path: e2e-shots/
+          path: |
+            e2e-shots/sessions-*.png
+            e2e-shots/pane-chrome-*.png
+            e2e-shots/sidebar-*.png
           if-no-files-found: ignore
           retention-days: 14
+      # One artifact per colour scheme, named by scheme: the 3440x1440 review PNG plus
+      # 1440x900 and 390x844, from the schemes gate.
+      - name: Calm screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-calm
+          path: e2e-shots/scheme-calm-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Vivid screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-vivid
+          path: e2e-shots/scheme-vivid-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Midnight screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-midnight
+          path: e2e-shots/scheme-midnight-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: High-contrast screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-high-contrast
+          path: e2e-shots/scheme-high-contrast-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+

@@ -44,7 +44,7 @@ describe('repo contrast: pane and sidebar share one chroma, below amber', () => 
     assert.ok(amberC > 0.12 && amberC < 0.14, `amber chroma sanity (${amberC.toFixed(4)})`)
     assert.ok(chroma(':root') < amberC, 'repo chroma must stay under amber')
     // No pane rule may use the amber token: amber belongs to needs-you only.
-    const paneBlock = css.slice(css.indexOf('/* Role/product pane header'), css.indexOf('/* 28px pane headers'))
+    const paneBlock = css.slice(css.indexOf('/* Role/product pane header'), css.indexOf('/* Pane headers'))
     assert.doesNotMatch(paneBlock, /--color-attn|--attn-bg|--attn-border|--c-attention/)
   })
   it('every pane carries a 3px repo-hue top bar and a 12-16% tinted header strip, both from pane tokens', () => {
@@ -60,9 +60,12 @@ describe('repo contrast: pane and sidebar share one chroma, below amber', () => 
       assert.ok(a >= 0.12 && a <= 0.16, `${name} header strip tint ${a} outside 12-16%`)
     }
   })
-  it('the active pane gets a 2px bright ring and full-strength header text; inactive headers are dimmed', () => {
-    const active = css.match(/\.am-pane-frame\[data-active='true'\] \{[^}]*\}/)?.[0] ?? ''
-    assert.match(active, /0 0 0 var\(--pane-active-ring-w\) var\(--pane-active-ring\)/)
+  it('the active pane gets a 2px bright ring overlay (clipped or covered otherwise) and full-strength header text; inactive headers are dimmed', () => {
+    // An overlay inside the frame: the quad cells clip an outward ring, and the pane body paints
+    // over an inset box-shadow, so neither of those ever showed.
+    const active = css.match(/\.am-pane-frame\[data-active='true'\]::after \{[^}]*\}/)?.[0] ?? ''
+    assert.match(active, /border: var\(--pane-active-ring-w\) solid var\(--pane-active-ring\);/)
+    assert.match(active, /pointer-events: none;/)
     assert.match(css, /\.am-pane-frame \.am-pane-hd__title,[\s\S]*?\{ color: var\(--pane-title-ink\); \}/)
     assert.match(css, /\.am-pane-frame\[data-active='true'\] \.am-pane-hd__title,[\s\S]*?\{ color: var\(--pane-title-ink-active\); \}/)
     assert.match(css, /\.am-pane-frame \.am-role-badge \{ opacity: 0\.\d+; \}/)
@@ -110,11 +113,17 @@ describe('repo contrast: pane and sidebar share one chroma, below amber', () => 
 })
 
 describe('pane header layout', () => {
-  it('is 28px tall and the pane frame is the size container', () => {
+  it('is 28px tall, 38px in the four-column row, and the pane frame is the size container', () => {
     const css = read('../src/shell/shell.css')
     assert.match(css, /\.am-pane-frame \{ container-type: inline-size; container-name: am-pane; \}/)
     assert.match(css, /\.am-pane-hd \{ height: var\(--pane-header-h\); min-height: var\(--pane-header-h\);/)
     assert.match(read('../src/schemes/pane.css'), /--pane-header-h: 28px;/)
+    // The ultrawide row: 36-40px through the token, and every other column one surface step higher.
+    const paneCss = read('../src/schemes/pane.css')
+    const wide = /\.am-quad-grid\[data-arrangement='row'\] \.am-pane-frame \{ --pane-header-h: (\d+)px; \}/.exec(paneCss)
+    assert.ok(wide, 'the four-column row should raise the header through the token')
+    assert.ok(Number(wide[1]) >= 36 && Number(wide[1]) <= 40, `row header ${wide[1]}px outside 36-40`)
+    assert.match(paneCss, /\.am-quad-grid\[data-arrangement='row'\] \.am-quad-cell:nth-child\(even\) \.am-pane-frame \{ --pane-base: var\(--s2\); \}/)
   })
   it('has @container breakpoints at 400px (meta gone) and 280px (title gone, badge dot only)', () => {
     const css = read('../src/shell/shell.css')

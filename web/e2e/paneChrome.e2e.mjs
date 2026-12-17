@@ -7,7 +7,7 @@
  *   node e2e/paneChrome.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
  * Gates:
- *   1. every pane header is 28px, and lays out at the three container tiers
+ *   1. every pane header is 38px in the four-column row (28px elsewhere), and lays out at the three container tiers
  *      (> 400px: badge + title + meta; <= 400px: no meta; <= 280px: title gone);
  *   2. the desktop toolbar is 36px and holds only the layout switcher, the
  *      Cmd+K search and the Inbox toggle (no lead switch, no split, no per-slot dropdown);
@@ -148,10 +148,11 @@ await gate('1. Header heights and the three container tiers', async () => {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
   await openSessions(page, { visible: 4, slots: [AGY('lumen-park'), OC('lumen-park'), AGY('quill-ferry'), AGY('orchid-bay')] })
   const wide = (await headerTier(page)).filter((t) => t.h > 0)
-  if (wide.length !== 4) fail(`header: ${wide.length} of 4 panes render the 28px header (.am-pane-hd)`)
+  if (wide.length !== 4) fail(`header: ${wide.length} of 4 panes render the pane header (.am-pane-hd)`)
   else {
-    if (wide.some((t) => t.h !== 28)) fail(`header height: ${wide.map((t) => t.h).join('/')} (expected four 28px headers)`)
-    else log('every pane header is 28px at 4x1')
+    // The four-column row is the ultrawide band: 36-40px headers (38px in every scheme).
+    if (wide.some((t) => t.h < 36 || t.h > 40)) fail(`header height: ${wide.map((t) => t.h).join('/')} (expected four 36-40px headers in the row)`)
+    else log(`every pane header is ${wide[0].h}px at 4x1 (36-40px band)`)
     if (wide.some((t) => t.w <= 400)) fail(`header tiers: 4x1 at 3440px did not reach the wide tier (${wide.map((t) => t.w).join('/')})`)
     else if (wide.some((t) => t.title === 'none' || t.label === 'none' || t.meta === 'none')) fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
     else log(`wide tier (> 400px): badge, title and meta shown (${wide.map((t) => t.w).join('/')}px)`)
