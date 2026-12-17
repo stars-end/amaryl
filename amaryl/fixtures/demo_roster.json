@@ -1,11 +1,11 @@
 {
   "leads": [
     {
-      "slug": "aria-cos",
-      "lead": "Aria CoS",
+      "slug": "aria-lumen",
+      "lead": "Aria Lumen",
       "role": "coordinator",
-      "labels": ["cos", "triage"],
-      "sessions": ["agent:aria-cos"],
+      "labels": ["lumen-park", "triage"],
+      "sessions": ["agent:aria-lumen"],
       "paused": false
     },
     {

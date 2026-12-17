@@ -180,7 +180,7 @@ def test_review_request_acp_respects_force_flag_and_records_bead_comment() -> No
         # Compute real payload hash via server helper
         from amaryl.web.security import payload_sha256
 
-        body_hash = payload_sha256({"target": "cos:agy", "prompt": "check", "force": False})
+        body_hash = payload_sha256({"target": "lumen-park:agy", "prompt": "check", "force": False})
         chal = client.post(
             "/api/auth/challenge",
             json={"action": "review_request", "issue_id": "bd-99", "payload_sha256": body_hash},
@@ -189,7 +189,7 @@ def test_review_request_acp_respects_force_flag_and_records_bead_comment() -> No
             "/api/review-request",
             json={
                 "issue_id": "bd-99",
-                "target": "cos:agy",
+                "target": "lumen-park:agy",
                 "prompt": "check",
                 "force": False,
                 "challenge_id": chal["challenge_id"],

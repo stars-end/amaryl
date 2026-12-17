@@ -314,10 +314,10 @@ async function checkCompactSidebarRail(browser) {
     })
     await stubRoute(ctx)
     const sidebarCfg = {
-      primary_leads: ['cos', 'alpha-app', 'beta-app'],
-      agy_only_leads: ['cos'],
+      primary_leads: ['lumen-park', 'alpha-app', 'beta-app'],
+      agy_only_leads: ['lumen-park'],
       collapse_secondary_sections: true,
-      repos: { 'alpha-app': { color: '#ff0000' }, cos: {}, 'beta-app': {} },
+      repos: { 'alpha-app': { color: '#ff0000' }, 'lumen-park': {}, 'beta-app': {} },
     }
     await ctx.route('**/api/health', async (route) => {
       const res = await route.fetch()
@@ -331,11 +331,11 @@ async function checkCompactSidebarRail(browser) {
       ocRow('beta-app'),
       ocRow('alpha-app', { workers: [{ session_id: 'ses_aw1', bead: 'bd-11', title: 'worker bd-11', active: true, session_url: `${STUB}/session/ses_aw1`, updated_at: new Date().toISOString() }] }),
       agyRowOf('alpha-app'),
-      ocRow('cos'),
-      agyRowOf('cos'),
-      { target_name: 'cos-cf', window_label: 'cos-cf', block_id: 'cf-cos', app: 'cf-harness', state: 'idle', delivery_mode: 'cf-harness', session_title: 'cos · CF' },
+      ocRow('lumen-park'),
+      agyRowOf('lumen-park'),
+      { target_name: 'lumen-park-cf', window_label: 'lumen-park-cf', block_id: 'cf-lumen-park', app: 'cf-harness', state: 'idle', delivery_mode: 'cf-harness', session_title: 'lumen-park · CF' },
     ]
-    const leads = ['cos', 'alpha-app', 'beta-app', 'gamma-platform'].map((slug, i) => ({ lead: slug, slug, state: 'idle', receipt_age: '', active_workers_estimate: false, stale_workers: 0, is_stale: false, repo: slug === 'gamma-platform' ? 'gamma' : slug, order: i }))
+    const leads = ['lumen-park', 'alpha-app', 'beta-app', 'gamma-platform'].map((slug, i) => ({ lead: slug, slug, state: 'idle', receipt_age: '', active_workers_estimate: false, stale_workers: 0, is_stale: false, repo: slug === 'gamma-platform' ? 'gamma' : slug, order: i }))
     const patch = async (route) => {
       const res = await route.fetch()
       const data = await res.json()
@@ -346,12 +346,12 @@ async function checkCompactSidebarRail(browser) {
     const boardPatch = async (route) => {
       const res = await route.fetch()
       const data = await res.json()
-      await route.fulfill({ status: res.status(), contentType: 'application/json', body: JSON.stringify({ ...data, leads: [...(data.leads || []).filter((l) => !['alpha-app', 'beta-app', 'cos', 'gamma-platform', 'cos-cf'].includes(l.slug ?? l.lead)), ...leads] }) })
+      await route.fulfill({ status: res.status(), contentType: 'application/json', body: JSON.stringify({ ...data, leads: [...(data.leads || []).filter((l) => !['alpha-app', 'beta-app', 'lumen-park', 'gamma-platform', 'lumen-park-cf'].includes(l.slug ?? l.lead)), ...leads] }) })
     }
     await ctx.route('**/api/board', boardPatch)
     await ctx.route('**/api/agy/sessions/**', (route) => {
       const url = new URL(route.request().url())
-      const snap = buildLongAgySnapshot('cos:agy', 'sid-cos', 'cos · agy')
+      const snap = buildLongAgySnapshot('lumen-park:agy', 'sid-lumen-park', 'lumen-park · agy')
       if (url.pathname.endsWith('/events')) {
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n` })
       }
@@ -362,14 +362,14 @@ async function checkCompactSidebarRail(browser) {
     await page.waitForLoadState('networkidle')
     await page.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 10000 })
 
-    // Config order alpha-app, cos, beta-app, then gamma in first-seen order still decides the palette: the
+    // Config order alpha-app, lumen-park, beta-app, then gamma in first-seen order still decides the palette: the
     // collapsed rail draws one repo dot per repo in that order, no two share a hue, and alpha-app's red
     // override (hue 0) lands on its worker's dot.
     await page.getByRole('button', { name: 'Collapse sidebar' }).click()
     const rail = page.locator('.am-sidebar[data-open="false"]')
     await rail.waitFor({ state: 'visible', timeout: 5000 })
     const railHues = await rail.locator('.sb-repo__swatch').evaluateAll((els) => els.map((el) => Number(getComputedStyle(el).getPropertyValue('--repo-h'))))
-    if (railHues.length !== 4) fail(`repo-rail-configured: expected 4 repo dots on the rail (alpha-app, cos, beta-app, gamma), got ${JSON.stringify(railHues)}`)
+    if (railHues.length !== 4) fail(`repo-rail-configured: expected 4 repo dots on the rail (alpha-app, lumen-park, beta-app, gamma), got ${JSON.stringify(railHues)}`)
     if (railHues[0] !== 0) fail(`repo-rail-configured: alpha-app (first configured) hue override not applied (${JSON.stringify(railHues)})`)
     if (new Set(railHues).size !== railHues.length) fail(`repo-rail-configured: hue collision ${JSON.stringify(railHues)}`)
     if ((await page.locator('[data-repo-h]').count()) !== 0) fail('repo-rail-configured: data-repo-h attribute should be gone (--repo-h is inline)')

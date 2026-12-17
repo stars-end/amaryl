@@ -6,6 +6,15 @@ Supply optional org-specific denylist terms at runtime via:
   - AUDIT_BLOCKLIST="term1,term2,..." (comma-separated, case-insensitive)
   - AUDIT_BLOCKLIST_FILE=/path/to/local-denylist.txt (one term per line)
 
+Real lead/agent target names (the private repo/person slugs that name live sessions)
+are matched by shape, so the names themselves never need to appear in this tree:
+  - AUDIT_TARGET_BLOCKLIST="slug1,slug2,..." (comma-separated, case-insensitive)
+  - AUDIT_TARGET_BLOCKLIST_FILE=/path/to/local-target-denylist.txt (one term per line)
+A term flags any lead/agent target token built from it: `<term>:agy`, `<term>:oc`,
+`<term>-cf`, `lead-<term>`, `<term>-<suffix>:agy`, `agent:<term>`, and so on.
+Bundled build output under amaryl/web_dist is treated as source: it is scanned
+for these tokens too, so a name that survives only in a compiled bundle still fails.
+
 Exits 0 ONLY when zero findings appear.
 """
 
@@ -38,23 +47,48 @@ BASE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+# Target-shaped token built from a base slug: `base:agy`, `base-cf`, `agent:base`, `lead-base`,
+# `base-worker:oc`. The base itself may carry hyphens; the token must not be a longer slug
+# (the term `nova` must not flag `nova-city:agy`; `nova_event` is not a target) and must not be part of a path/protocol/host segment.
+TARGET_TOKEN_TMPL = (
+    r"(?<![A-Za-z0-9_./:@-])"
+    r"(?:"
+    r"(?:lead-)?(?:agent:)?(?:{term})(?:-[a-z0-9]+)*?(?::(?:agy|oc|cf)\b|-cf\b)"
+    r"|(?:lead-|agent:)(?:{term})\b"
+    r")"
+)
+
+
+def _load_terms(*env_names: str) -> list[str]:
+    """Comma-separated env terms plus optional `<NAME>_FILE` line-per-term files."""
+    terms: list[str] = []
+    for name in env_names:
+        raw = os.environ.get(name, "").strip()
+        if raw:
+            terms.extend(t.strip() for t in raw.split(",") if t.strip())
+        raw_file = os.environ.get(f"{name}_FILE", "").strip()
+        if raw_file:
+            p = Path(raw_file).expanduser()
+            if p.exists():
+                for line in p.read_text(encoding="utf-8").splitlines():
+                    t = line.strip()
+                    if t and not t.startswith("#"):
+                        terms.append(t)
+    return terms
+
+
+def target_token_pattern(term: str) -> re.Pattern[str]:
+    return re.compile(TARGET_TOKEN_TMPL.format(term=re.escape(term)), re.I)
+
+
 def load_patterns() -> list[tuple[str, re.Pattern[str]]]:
     patterns = list(BASE_PATTERNS)
-    terms: list[str] = []
-    raw_env = os.environ.get("AUDIT_BLOCKLIST", "").strip()
-    if raw_env:
-        terms.extend(t.strip() for t in raw_env.split(",") if t.strip())
-    raw_file = os.environ.get("AUDIT_BLOCKLIST_FILE", "").strip()
-    if raw_file:
-        p = Path(raw_file).expanduser()
-        if p.exists():
-            for line in p.read_text(encoding="utf-8").splitlines():
-                t = line.strip()
-                if t and not t.startswith("#"):
-                    terms.append(t)
+    terms = _load_terms("AUDIT_BLOCKLIST")
     if terms:
         joined = "|".join(re.escape(t) for t in terms)
         patterns.append(("custom-blocklist", re.compile(rf"(?:{joined})", re.I)))
+    for term in _load_terms("AUDIT_TARGET_BLOCKLIST"):
+        patterns.append(("real-agent-target", target_token_pattern(term)))
     return patterns
 
 
@@ -93,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     findings: list[str] = []
     for path in candidate_files():
         rel = path.relative_to(ROOT)
+        # amaryl/web_dist is a committed build artifact: scan it like any other tracked text so a
+        # real target name that survives only in a compiled bundle is still caught.
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pyc"}:
             continue
         try:

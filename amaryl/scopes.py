@@ -671,8 +671,8 @@ def _resolve_product_targets(
         cand = f"{repo}:agy"
         if cand in target_names or not target_names:
             agy_target = cand
-        elif "cos:agy" in target_names:
-            agy_target = "cos:agy"
+        elif "lumen-park:agy" in target_names:
+            agy_target = "lumen-park:agy"
         else:
             agy_target = cand
 

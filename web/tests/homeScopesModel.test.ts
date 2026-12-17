@@ -193,7 +193,7 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     assert.equal(parseTrackDeepLink('invalid', [p]), null)
   })
 
-  it('resolves agy and lead session targets accurately with cos:agy fallback', () => {
+  it('resolves agy and lead session targets accurately with lumen-park:agy fallback', () => {
     const products = [
       makeProduct({
         repo: 'acme-app',
@@ -210,7 +210,7 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
       { target_name: 'alpha:agy', window_label: 'alpha', block_id: 'b2', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
       { target_name: 'beta:oc', window_label: 'beta', block_id: 'b3', app: 'opencode', state: 'idle' },
       { target_name: 'beta:agy', window_label: 'beta', block_id: 'b4', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
-      { target_name: 'cos:agy', window_label: 'cos', block_id: 'b5', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
+      { target_name: 'lumen-park:agy', window_label: 'lumen-park', block_id: 'b5', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
     ]
 
     assert.deepEqual(
@@ -227,7 +227,7 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     )
     assert.deepEqual(
       resolveScopeChatTarget({ role: 'agy', repo: 'unknown-repo', products, targets, leads }),
-      { targetName: 'cos:agy', displayLabel: 'cos · agy' },
+      { targetName: 'lumen-park:agy', displayLabel: 'lumen-park · agy' },
     )
     assert.equal(
       resolveRepoShortNameForItem({ beadId: 'alpha-e1', products, leads }),

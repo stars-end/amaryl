@@ -70,13 +70,13 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     const adhocActive = agyTarget('adhoc-1', { adhoc: true, state: 'working' })
     const adhocIdle = agyTarget('adhoc-2', { adhoc: true, state: 'idle' })
     const cf = {
-      target_name: 'cos-cf',
-      window_label: 'cos-cf',
-      block_id: 'cf:cos-cf',
+      target_name: 'lumen-park-cf',
+      window_label: 'lumen-park-cf',
+      block_id: 'cf:lumen-park-cf',
       app: 'cf-harness',
       state: 'idle',
       delivery_mode: 'cf-harness',
-      session_title: 'cos · CF',
+      session_title: 'lumen-park · CF',
     } as ReviewTarget
 
     const web = [alpha, beta]
@@ -112,7 +112,7 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     // Active ad-hoc session stays visible; non-adhoc lone agy, idle ad-hoc, and cfHarness fold into More
     assert.deepEqual(rail.visibleAdhocAgy.map((t) => t.target_name), ['adhoc-1:agy'])
     assert.deepEqual(rail.secondaryAgy.map((t) => t.target_name), ['platform-helper:agy', 'adhoc-2:agy'])
-    assert.deepEqual(rail.secondaryCfHarness.map((t) => t.target_name), ['cos-cf'])
+    assert.deepEqual(rail.secondaryCfHarness.map((t) => t.target_name), ['lumen-park-cf'])
     assert.equal(rail.moreCount, 3)
     assert.equal(rail.moreHasWorking, true)
   })
@@ -120,8 +120,8 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
   it('partitions 17-row fleet into ordered 3 primary chairs + collapsed More', () => {
     const leads: LeadRow[] = [
       {
-        lead: 'CoS',
-        slug: 'cos',
+        lead: 'Lumen Park',
+        slug: 'lumen-park',
         state: 'idle',
         receipt_age: '1m',
         active_workers_estimate: false,
@@ -162,7 +162,7 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
       },
     ]
 
-    // Discovered in arbitrary order; cos has both cos:oc and cos:agy
+    // Discovered in arbitrary order; lumen-park has both lumen-park:oc and lumen-park:agy
     const gamma = ocTarget('gamma-platform', { state: 'working' })
     const beta = ocTarget('beta-app')
     const alpha = ocTarget('alpha-app', {
@@ -171,24 +171,24 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
         { session_id: 'ses_a2', bead: 'bd-2', title: 'worker bd-2', active: true, session_url: 'https://board.example/session/ses_a2' },
       ],
     })
-    const cosOc = ocTarget('cos')
-    const cosAgy = agyTarget('cos', { state: 'idle' })
+    const lumenOc = ocTarget('lumen-park')
+    const lumenAgy = agyTarget('lumen-park', { state: 'idle' })
     const alphaAgy = agyTarget('alpha-app', { state: 'idle' })
     const betaAgy = agyTarget('beta-app', { state: 'idle' })
     const gammaAgy = agyTarget('gamma-platform', { state: 'idle' })
     const delta = ocTarget('delta-ops')
     const cf = {
-      target_name: 'cos-cf',
-      window_label: 'cos-cf',
-      block_id: 'cf:cos-cf',
+      target_name: 'lumen-park-cf',
+      window_label: 'lumen-park-cf',
+      block_id: 'cf:lumen-park-cf',
       app: 'cf-harness',
       state: 'idle',
       delivery_mode: 'cf-harness',
-      session_title: 'cos · CF',
+      session_title: 'lumen-park · CF',
     } as ReviewTarget
 
     const agyMap = new Map([
-      [cosOc.target_name, cosAgy],
+      [lumenOc.target_name, lumenAgy],
       [alpha.target_name, alphaAgy],
       [beta.target_name, betaAgy],
       [gamma.target_name, gammaAgy],
@@ -196,15 +196,15 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     const leadMap = new Map(leads.map((l) => [l.slug, l]))
 
     const rail = buildSidebarRailModel({
-      web: [gamma, beta, delta, alpha, cosOc],
+      web: [gamma, beta, delta, alpha, lumenOc],
       loneAgy: [],
       cfHarness: [cf],
       remotePoolGroups: [],
       agyPeer: (name) => agyMap.get(name),
       leadRow: (name) => leadMap.get(leadBase(name)),
       config: normalizeSidebarConfig({
-        primary_leads: ['cos', 'alpha-app', 'beta-app'],
-        agy_only_leads: ['cos'],
+        primary_leads: ['lumen-park', 'alpha-app', 'beta-app'],
+        agy_only_leads: ['lumen-park'],
         collapse_secondary_sections: true,
       }),
     })
@@ -212,14 +212,14 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     // Exact 3 primary chairs in configured order
     assert.deepEqual(
       rail.primaryLeads.map((c) => c.label),
-      ['cos', 'alpha-app', 'beta-app'],
+      ['lumen-park', 'alpha-app', 'beta-app'],
     )
 
     // `agy_only_leads` is parsed for compatibility and ignored: a lead with a web surface opens it,
     // exactly like any other repo; nothing is parked in More on its behalf.
-    const cosChair = rail.primaryLeads[0]
-    assert.equal(cosChair.web?.target_name, 'cos:oc')
-    assert.equal(cosChair.defaultOpenTarget, 'cos:oc')
+    const lumenChair = rail.primaryLeads[0]
+    assert.equal(lumenChair.web?.target_name, 'lumen-park:oc')
+    assert.equal(lumenChair.defaultOpenTarget, 'lumen-park:oc')
 
     // alpha-app & beta-app default to their OpenCode + agy paired workspace
     assert.equal(rail.primaryLeads[1].defaultOpenTarget, 'alpha-app:oc')
@@ -227,7 +227,7 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     assert.equal(rail.primaryLeads[1].activeWorkers.length, 2)
     assert.equal(rail.primaryLeads[2].defaultOpenTarget, 'beta-app:oc')
 
-    // Secondary leads (gamma-platform, delta-ops) and cos · CF live inside More
+    // Secondary leads (gamma-platform, delta-ops) and lumen-park · CF live inside More
     assert.deepEqual(
       rail.secondaryLeads.map((c) => c.label),
       ['gamma-platform', 'delta-ops'],
@@ -235,52 +235,52 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     assert.equal(rail.moreCount, 3)
     assert.equal(rail.moreHasWorking, true) // gamma-platform is working
 
-    // Also verify promotion when a primary lead ONLY has an agy session (no cos:oc): it opens that agy
+    // Also verify promotion when a primary lead ONLY has an agy session (no lumen-park:oc): it opens that agy
     const railAgyOnly = buildSidebarRailModel({
       web: [beta, alpha],
-      loneAgy: [cosAgy],
+      loneAgy: [lumenAgy],
       cfHarness: [],
       remotePoolGroups: [],
       agyPeer: (name) => agyMap.get(name),
       leadRow: (name) => leadMap.get(leadBase(name)),
       config: {
-        primary_leads: ['cos', 'alpha-app', 'beta-app'],
-        agy_only_leads: ['cos'],
+        primary_leads: ['lumen-park', 'alpha-app', 'beta-app'],
+        agy_only_leads: ['lumen-park'],
         collapse_secondary_sections: true,
       },
     })
-    assert.deepEqual(railAgyOnly.primaryLeads.map((c) => c.label), ['cos', 'alpha-app', 'beta-app'])
-    assert.equal(railAgyOnly.primaryLeads[0].defaultOpenTarget, 'cos:agy')
+    assert.deepEqual(railAgyOnly.primaryLeads.map((c) => c.label), ['lumen-park', 'alpha-app', 'beta-app'])
+    assert.equal(railAgyOnly.primaryLeads[0].defaultOpenTarget, 'lumen-park:agy')
     assert.equal(railAgyOnly.primaryLeads[0].web, undefined)
     assert.equal(railAgyOnly.secondaryAgy.length, 0)
   })
 
   it('respects collapse_secondary_sections=false (agy_only_leads still parses, is ignored)', () => {
-    const cos = ocTarget('cos:oc'.replace(':oc', ''), { target_name: 'cos:oc', window_label: 'cos' })
-    const cosAgy = agyTarget('cos')
-    assert.deepEqual(normalizeSidebarConfig({ agy_only_leads: ['cos'] }).agy_only_leads, ['cos'])
-    assert.equal(isAgy(cosAgy), true)
+    const lumen = ocTarget('lumen-park:oc'.replace(':oc', ''), { target_name: 'lumen-park:oc', window_label: 'lumen-park' })
+    const lumenAgy = agyTarget('lumen-park')
+    assert.deepEqual(normalizeSidebarConfig({ agy_only_leads: ['lumen-park'] }).agy_only_leads, ['lumen-park'])
+    assert.equal(isAgy(lumenAgy), true)
 
     const lone = agyTarget('platform-ops')
     const cf = {
-      target_name: 'cos-cf',
-      window_label: 'cos-cf',
-      block_id: 'cf:cos-cf',
+      target_name: 'lumen-park-cf',
+      window_label: 'lumen-park-cf',
+      block_id: 'cf:lumen-park-cf',
       app: 'cf-harness',
       state: 'idle',
       delivery_mode: 'cf-harness',
     } as ReviewTarget
 
     const rail = buildSidebarRailModel({
-      web: [cos],
+      web: [lumen],
       loneAgy: [lone],
       cfHarness: [cf],
       remotePoolGroups: [],
-      agyPeer: () => cosAgy,
+      agyPeer: () => lumenAgy,
       leadRow: () => undefined,
       config: {
         primary_leads: [],
-        agy_only_leads: ['cos'],
+        agy_only_leads: ['lumen-park'],
         collapse_secondary_sections: false,
       },
     })

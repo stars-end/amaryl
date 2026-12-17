@@ -218,11 +218,11 @@ stale_hours = 36
 # AMARYL_CF_HARNESS_LABEL, AMARYL_CF_HARNESS_BEARER_TOKEN_FILE, AMARYL_CF_HARNESS_TARGETS_JSON.
 enabled = false
 
-# [cf_harness.targets.cos-cf]
-# url = "https://cf-cos.example.com"
-# label = "cos · CF"
-# bearer_token_file = "~/.config/amaryl/cf-cos-token"
-# session_id = "cos-default"
+# [cf_harness.targets.lumen-park-cf]
+# url = "https://cf-lumen-park.example.com"
+# label = "lumen-park · CF"
+# bearer_token_file = "~/.config/amaryl/cf-lumen-park-token"
+# session_id = "default-session"
 # read_only = true
 
 [automations]

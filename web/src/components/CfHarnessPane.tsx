@@ -658,7 +658,7 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
               <strong className="text-sm text-foreground">Cloudflare Native Read-Only Companion</strong>
               <span>
                 Runs isolated Code Mode scripts in Cloudflare Dynamic Workers with zero host RAM impact.
-                Open alongside local cos in split-pane mode to compare turns, tokens, and latency.
+                Open alongside the local lead in split-pane mode to compare turns, tokens, and latency.
               </span>
             </div>
           ) : (

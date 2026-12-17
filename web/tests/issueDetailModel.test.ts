@@ -66,7 +66,7 @@ describe('issueDetailModel (bd-wyf4q)', () => {
         peer_reviews: [
           {
             verdict: 'HOLD',
-            reviewer: 'cos:agy',
+            reviewer: 'lumen-park:agy',
             summary: 'Missing regression test',
             blockers: ['Add test for zero-capacity drain'],
             notes: [],

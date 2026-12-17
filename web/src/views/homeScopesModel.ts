@@ -331,7 +331,7 @@ export function parseTrackDeepLink(
 /**
  * Resolve a repo/lead string to a live `agy` or `lead` session target.
  * Order: explicit product scope target -> exact `<repo>:agy` / `<repo>:oc` in targets
- * -> matching Board lead -> `cos:agy` -> first available agy/web target.
+ * -> matching Board lead -> `lumen-park:agy` -> first available agy/web target.
  */
 export function resolveScopeChatTarget(opts: {
   role: 'agy' | 'lead'
@@ -398,11 +398,11 @@ export function resolveScopeChatTarget(opts: {
   }
 
   if (role === 'agy') {
-    const cosAgy = desiredTargets.find((t) => norm(t.target_name) === 'cos:agy' || norm(leadBase(t.target_name)) === 'cos')
-    if (cosAgy) {
+    const fallbackAgy = desiredTargets.find((t) => norm(t.target_name) === 'lumen-park:agy' || norm(leadBase(t.target_name)) === 'lumen-park')
+    if (fallbackAgy) {
       return {
-        targetName: cosAgy.target_name,
-        displayLabel: 'cos · agy',
+        targetName: fallbackAgy.target_name,
+        displayLabel: 'lumen-park · agy',
       }
     }
   }
@@ -453,7 +453,7 @@ export function resolveRepoShortNameForItem(opts: {
     if (lr?.repo) return lr.repo
     return cleanLead
   }
-  return cleanRepo || 'cos'
+  return cleanRepo || 'lumen-park'
 }
 
 /** Resolve human-readable product name for a repo slug, falling back to the slug itself. */

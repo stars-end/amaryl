@@ -1,7 +1,7 @@
 """Optional configuration loader for amaryl (zero config works on stock bd 1.3.4).
 
 Unknown sections and keys are ignored, so a config written for an earlier
-release (for example one with a [cos] section or [rex] draft_prompt) still loads.
+release (for example one with a [legacy-harness] section or [rex] draft_prompt) still loads.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ class CfHarnessTargetConfig:
     url: str
     label: str
     bearer_token_file: Path | None = None
-    session_id: str = "cos-default"
+    session_id: str = "default-session"
     read_only: bool = True
 
 
@@ -581,7 +581,7 @@ def _parse_cf_harness_target(key: str, raw: Any) -> CfHarnessTargetConfig:
     label = str(raw.get("label") or clean_key).strip()[:80] or clean_key
     raw_token_file = str(raw.get("bearer_token_file") or "").strip()
     token_file = _expand(raw_token_file) if raw_token_file else None
-    session_id = str(raw.get("session_id") or "cos-default").strip() or "cos-default"
+    session_id = str(raw.get("session_id") or "default-session").strip() or "default-session"
     if not CF_HARNESS_SESSION_ID_RE.fullmatch(session_id):
         raise ValueError(f"cf_harness.targets.{clean_key}: invalid session_id")
     read_only = bool(raw.get("read_only", True))
@@ -1165,7 +1165,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
             merged_targets[parsed_t.key] = parsed_t
         cfg.cf_harness_targets = merged_targets
     env_cf_url = (os.environ.get("AMARYL_CF_HARNESS_URL") or "").strip()
-    env_cf_target = (os.environ.get("AMARYL_CF_HARNESS_TARGET") or "cos-cf").strip()
+    env_cf_target = (os.environ.get("AMARYL_CF_HARNESS_TARGET") or "lumen-park-cf").strip()
     env_cf_label = (os.environ.get("AMARYL_CF_HARNESS_LABEL") or "").strip()
     env_cf_token = (os.environ.get("AMARYL_CF_HARNESS_BEARER_TOKEN_FILE") or "").strip()
     env_cf_session = (os.environ.get("AMARYL_CF_HARNESS_SESSION_ID") or "").strip()
@@ -1179,7 +1179,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
                 env_cf_token
                 or (str(existing.bearer_token_file) if existing and existing.bearer_token_file else "")
             ),
-            "session_id": env_cf_session or (existing.session_id if existing else "cos-default"),
+            "session_id": env_cf_session or (existing.session_id if existing else "default-session"),
             "read_only": _parse_env_bool(env_cf_ro) if env_cf_ro is not None else (existing.read_only if existing else True),
         }
         parsed_env_t = _parse_cf_harness_target(env_cf_target, raw_env_target)

@@ -118,7 +118,7 @@
       ],
       "comments": [
         {
-          "author": "agent:aria-cos",
+          "author": "agent:aria-lumen",
           "age_minutes": 18,
           "text": "Triage complete: load test at 200 req/min showed p99=42ms. Recommend approving 120 req/min with per-key override."
         }

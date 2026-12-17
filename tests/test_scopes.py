@@ -986,7 +986,7 @@ def test_expired_claim_in_progress_not_counted_as_working_or_active(
             "status": "in_progress",
             "issue_type": "task",
             "parent": "e-coord",
-            "assignee": "cos:agy:host-a",  # non-worker coordinator
+            "assignee": "lumen-park:agy:host-a",  # non-worker coordinator
             "updated_at": _iso(2),
             "metadata": {"repo": "acme-app"},
         },

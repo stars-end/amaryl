@@ -40,7 +40,7 @@ def test_gate_ask_fields_reach_the_rex_queue(store) -> None:
     item = next(i for i in queue["items"] if i["id"] == gate)
     assert item["needs_you"] and item["ask"].startswith("Raise the cache")
     assert item["options"] == ["Yes, 2 GB", "No, keep 1 GB", "Ask again after load test"]
-    assert item["rec_index"] == 0, "cos sees the same recommended option as the board"
+    assert item["rec_index"] == 0, "lumen-park sees the same recommended option as the board"
     assert item["evidence"] == ["https://github.com/o/r/pull/1", "https://ci/run/2"]
     assert item["red_zone"] == "PROD setting" and item["detail"] == "Red Zone"
 

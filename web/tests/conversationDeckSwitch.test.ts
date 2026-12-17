@@ -26,7 +26,7 @@ describe('ConversationDeck native URL parsing and idle TTL', () => {
     })
     assert.equal(parseOpenCodeSessionUrl('agy-acp://session-a%3Aagy'), null)
     assert.equal(parseOpenCodeSessionUrl('rex-terminal://session-b%3Aagy'), null)
-    assert.equal(parseOpenCodeSessionUrl('cf-harness://cos%3Acf'), null)
+    assert.equal(parseOpenCodeSessionUrl('cf-harness://lumen-park%3Acf'), null)
     assert.equal(parseOpenCodeSessionUrl(null), null)
     assert.equal(parseOpenCodeSessionUrl(''), null)
   })

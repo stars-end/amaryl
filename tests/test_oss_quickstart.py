@@ -391,8 +391,8 @@ agy_alias = "atlas-core:agy"
 aliases = ["atlas"]
 
 [sidebar]
-primary_leads = ["cos"]
-agy_only_leads = ["cos"]
+primary_leads = ["lumen-park"]
+agy_only_leads = ["lumen-park"]
 [agy]
 enabled = false
 sessions_file = "{tmp}/agy-sessions.json"
@@ -462,7 +462,7 @@ def test_demo_ignores_real_store_scopes_agy_opencode_push_and_worker_settings(tm
     assert cfg.automations_runs_file is None
     assert cfg.web_session_server == "" and cfg.web_session_pins_file is None
     # Presentation-only keys that shape labels/layout of synthetic rows are honored.
-    assert cfg.sidebar_primary_leads == ["cos"] and cfg.sidebar_agy_only_leads == ["cos"]
+    assert cfg.sidebar_primary_leads == ["lumen-park"] and cfg.sidebar_agy_only_leads == ["lumen-park"]
     assert set(cfg.web_leads) == {"atlas-core"}
     assert cfg.web_default_lead == "atlas-core"
     assert cfg.agy_default_account == "primary" and set(cfg.agy_accounts) == {"primary"}

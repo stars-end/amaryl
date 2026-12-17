@@ -58,7 +58,7 @@ def _make_mock_worker_client(
             return httpx.Response(
                 200,
                 json={
-                    "session_id": request.headers.get("x-cos-session-id", "cos-default"),
+                    "session_id": request.headers.get("x-cos-session-id", "default-session"),
                     "read_only": True,
                     "runtime": "cloudflare-native",
                     "storage_class": "plain-durable-object-sqlite-10gb",
@@ -146,16 +146,16 @@ def test_cf_harness_disabled_by_default_and_zero_behavior_change(tmp_path: Path,
 [cf_harness]
 enabled = false
 
-[cf_harness.targets.cos-cf]
-url = "https://cf-cos.example.com"
-label = "cos · CF"
+[cf_harness.targets.lumen-park-cf]
+url = "https://cf-lumen-park.example.com"
+label = "lumen-park · CF"
 read_only = true
 """,
         encoding="utf-8",
     )
     cfg = load_config(cfg_path)
     assert cfg.cf_harness_enabled is False
-    assert "cos-cf" in cfg.cf_harness_targets
+    assert "lumen-park-cf" in cfg.cf_harness_targets
     cfg.demo = True  # exercise the app against the synthetic store
 
     app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
@@ -172,11 +172,11 @@ read_only = true
             assert "cf-harness" not in modes
 
         # Fail-closed 404 on every proxy endpoint when disabled
-        assert client.get("/api/cf-harness/cos-cf/snapshot").status_code == 404
-        assert client.post("/api/cf-harness/cos-cf/prompt", json={"prompt": "hi"}).status_code == 404
-        assert client.get("/api/cf-harness/cos-cf/snippets").status_code == 404
-        assert client.post("/api/cf-harness/cos-cf/snippets/run", json={"name": "inbox-summary"}).status_code == 404
-        assert client.get("/api/cf-harness/cos-cf/events").status_code == 404
+        assert client.get("/api/cf-harness/lumen-park-cf/snapshot").status_code == 404
+        assert client.post("/api/cf-harness/lumen-park-cf/prompt", json={"prompt": "hi"}).status_code == 404
+        assert client.get("/api/cf-harness/lumen-park-cf/snippets").status_code == 404
+        assert client.post("/api/cf-harness/lumen-park-cf/snippets/run", json={"name": "inbox-summary"}).status_code == 404
+        assert client.get("/api/cf-harness/lumen-park-cf/events").status_code == 404
 
 
 def test_cf_harness_config_env_overrides_and_validation(tmp_path: Path, monkeypatch) -> None:
@@ -185,19 +185,19 @@ def test_cf_harness_config_env_overrides_and_validation(tmp_path: Path, monkeypa
 
     monkeypatch.setenv("AMARYL_CF_HARNESS_ENABLED", "true")
     monkeypatch.setenv("AMARYL_CF_HARNESS_URL", "https://worker.example.org/")
-    monkeypatch.setenv("AMARYL_CF_HARNESS_TARGET", "cos-edge")
+    monkeypatch.setenv("AMARYL_CF_HARNESS_TARGET", "edge-target")
     monkeypatch.setenv("AMARYL_CF_HARNESS_LABEL", "Edge Companion")
     monkeypatch.setenv("AMARYL_CF_HARNESS_BEARER_TOKEN_FILE", str(token_file))
-    monkeypatch.setenv("AMARYL_CF_HARNESS_SESSION_ID", "cos-shadow-1")
+    monkeypatch.setenv("AMARYL_CF_HARNESS_SESSION_ID", "shadow-session-1")
 
     cfg = load_config(tmp_path / "missing.toml")
     assert cfg.cf_harness_enabled is True
-    assert "cos-edge" in cfg.cf_harness_targets
-    target = cfg.cf_harness_targets["cos-edge"]
+    assert "edge-target" in cfg.cf_harness_targets
+    target = cfg.cf_harness_targets["edge-target"]
     assert target.url == "https://worker.example.org"
     assert target.label == "Edge Companion"
     assert target.bearer_token_file == token_file
-    assert target.session_id == "cos-shadow-1"
+    assert target.session_id == "shadow-session-1"
     assert target.read_only is True
 
     # Reject non-http(s) URL scheme (SSRF guard)
@@ -210,18 +210,18 @@ def test_cf_harness_config_env_overrides_and_validation(tmp_path: Path, monkeypa
 
 def test_cf_harness_proxy_contract_auth_injection_and_no_secret_leak(tmp_path: Path) -> None:
     token_secret = "cf-test-bearer-9999"
-    token_file = tmp_path / "cf-cos-token"
+    token_file = tmp_path / "cf-lumen-park-token"
     token_file.write_text(f"{token_secret}\n", encoding="utf-8")
 
     cfg = load_config(tmp_path / "empty.toml", demo=True)
     cfg.cf_harness_enabled = True
     cfg.cf_harness_targets = {
-        "cos-cf": CfHarnessTargetConfig(
-            key="cos-cf",
-            url="https://cf-cos.example.com",
-            label="cos · CF",
+        "lumen-park-cf": CfHarnessTargetConfig(
+            key="lumen-park-cf",
+            url="https://cf-lumen-park.example.com",
+            label="lumen-park · CF",
             bearer_token_file=token_file,
-            session_id="cos-default",
+            session_id="default-session",
             read_only=True,
         )
     }
@@ -256,11 +256,11 @@ def test_cf_harness_proxy_contract_auth_injection_and_no_secret_leak(tmp_path: P
         assert token_secret not in t_raw
         assert str(token_file) not in t_raw
         assert "bearer_token_file" not in t_raw
-        assert "cf-cos.example.com" not in t_raw
+        assert "cf-lumen-park.example.com" not in t_raw
         t_data = t_resp.json()
         assert t_data["enabled"] is True
         assert len(t_data["targets"]) == 1
-        assert t_data["targets"][0]["target_name"] == "cos-cf"
+        assert t_data["targets"][0]["target_name"] == "lumen-park-cf"
         assert t_data["targets"][0]["read_only"] is True
 
         for path in ("/api/sessions", "/api/review-targets"):
@@ -269,17 +269,17 @@ def test_cf_harness_proxy_contract_auth_injection_and_no_secret_leak(tmp_path: P
             assert token_secret not in s_resp.text
             assert str(token_file) not in s_resp.text
             by_name = {row["target_name"]: row for row in s_resp.json()["targets"]}
-            assert "cos-cf" in by_name
-            assert by_name["cos-cf"]["delivery_mode"] == "cf-harness"
-            assert by_name["cos-cf"]["app"] == "cf-harness"
-            assert by_name["cos-cf"]["read_only"] is True
+            assert "lumen-park-cf" in by_name
+            assert by_name["lumen-park-cf"]["delivery_mode"] == "cf-harness"
+            assert by_name["lumen-park-cf"]["app"] == "cf-harness"
+            assert by_name["lumen-park-cf"]["read_only"] is True
 
         # 2. Fail-closed unknown target returns 404
         assert client.get("/api/cf-harness/does-not-exist/snapshot").status_code == 404
         assert client.post("/api/cf-harness/does-not-exist/prompt", json={"prompt": "test"}).status_code == 404
 
         # 3. Snapshot proxy injects Authorization: Bearer server-side and forwards after_seq
-        snap = client.get("/api/cf-harness/cos-cf/snapshot?after_seq=1&limit=50")
+        snap = client.get("/api/cf-harness/lumen-park-cf/snapshot?after_seq=1&limit=50")
         assert snap.status_code == 200
         snap_body = snap.json()
         assert snap_body["runtime"] == "cloudflare-native"
@@ -288,12 +288,12 @@ def test_cf_harness_proxy_contract_auth_injection_and_no_secret_leak(tmp_path: P
         assert snap_body["events"][0]["seq"] == 2
         assert token_secret not in snap.text
         assert recorded[-1]["headers"]["authorization"] == f"Bearer {token_secret}"
-        assert recorded[-1]["headers"]["x-cos-session-id"] == "cos-default"
+        assert recorded[-1]["headers"]["x-cos-session-id"] == "default-session"
         assert recorded[-1]["params"]["after_seq"] == "1"
 
         # 4. Prompt proxy forwards prompt + mode and returns metrics
         p_resp = client.post(
-            "/api/cf-harness/cos-cf/prompt",
+            "/api/cf-harness/lumen-park-cf/prompt",
             json={"prompt": "Summarize open asks", "mode": "llm-codemode"},
         )
         assert p_resp.status_code == 200
@@ -305,11 +305,11 @@ def test_cf_harness_proxy_contract_auth_injection_and_no_secret_leak(tmp_path: P
         assert recorded[-1]["json"]["prompt"] == "Summarize open asks"
 
         # 5. Snippets list + 0-token cached snippet run
-        sn_list = client.get("/api/cf-harness/cos-cf/snippets")
+        sn_list = client.get("/api/cf-harness/lumen-park-cf/snippets")
         assert sn_list.status_code == 200
         assert sn_list.json()["snippets"][0]["name"] == "inbox-summary"
 
-        sn_run = client.post("/api/cf-harness/cos-cf/snippets/run", json={"name": "inbox-summary"})
+        sn_run = client.post("/api/cf-harness/lumen-park-cf/snippets/run", json={"name": "inbox-summary"})
         assert sn_run.status_code == 200
         sn_data = sn_run.json()
         assert sn_data["metrics"]["turns"] == 0
@@ -324,12 +324,12 @@ def test_cf_harness_enforces_tailscale_auth_and_fails_closed_on_missing_token_fi
     cfg.web_allowed_node_keys = ["nodekey:allowed-founder"]
     cfg.cf_harness_enabled = True
     cfg.cf_harness_targets = {
-        "cos-cf": CfHarnessTargetConfig(
-            key="cos-cf",
-            url="https://cf-cos.example.com",
-            label="cos · CF",
+        "lumen-park-cf": CfHarnessTargetConfig(
+            key="lumen-park-cf",
+            url="https://cf-lumen-park.example.com",
+            label="lumen-park · CF",
             bearer_token_file=missing_token,
-            session_id="cos-default",
+            session_id="default-session",
             read_only=True,
         )
     }
@@ -346,7 +346,7 @@ def test_cf_harness_enforces_tailscale_auth_and_fails_closed_on_missing_token_fi
         assert denied.status_code == 403
 
         # Allowed node hits missing bearer_token_file -> 503 without leaking filesystem path
-        failed = client.get("/api/cf-harness/cos-cf/snapshot", headers={"X-Forwarded-For": "198.51.100.10"})
+        failed = client.get("/api/cf-harness/lumen-park-cf/snapshot", headers={"X-Forwarded-For": "198.51.100.10"})
         assert failed.status_code == 503
         assert str(missing_token) not in failed.text
         assert "missing-token-secret-name" not in failed.text
@@ -369,12 +369,12 @@ async def test_cf_harness_sse_stream_emits_snapshot_and_incremental_events(tmp_p
     cfg = load_config(tmp_path / "empty.toml", demo=True)
     cfg.cf_harness_enabled = True
     cfg.cf_harness_targets = {
-        "cos-cf": CfHarnessTargetConfig(
-            key="cos-cf",
-            url="https://cf-cos.example.com",
-            label="cos · CF",
+        "lumen-park-cf": CfHarnessTargetConfig(
+            key="lumen-park-cf",
+            url="https://cf-lumen-park.example.com",
+            label="lumen-park · CF",
             bearer_token_file=None,
-            session_id="cos-default",
+            session_id="default-session",
             read_only=True,
         )
     }
@@ -385,7 +385,7 @@ async def test_cf_harness_sse_stream_emits_snapshot_and_incremental_events(tmp_p
     async def is_disconnected() -> bool:
         return len(frames) >= 2
 
-    gen = proxy.stream_events("cos-cf", after_seq=0, is_disconnected=is_disconnected)
+    gen = proxy.stream_events("lumen-park-cf", after_seq=0, is_disconnected=is_disconnected)
     try:
         first = await anext(gen)
         frames.append(first)

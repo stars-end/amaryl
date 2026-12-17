@@ -99,6 +99,144 @@ def test_audit_public_tree_blocklist_and_working_tree_mode(monkeypatch) -> None:
     assert "another-private-host" not in hits[0]  # never echoes the leaked term
 
 
+def _load_audit_module(name: str):
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "audit_public_tree.py"
+    spec = importlib.util.spec_from_file_location(name, script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _real_slug() -> str:
+    """A stand-in for a private repo slug, assembled at runtime so the literal never sits in the tree."""
+    return "-".join(("private", "repo"))
+
+
+def test_audit_rejects_real_agent_target_names(tmp_path: Path, monkeypatch) -> None:
+    mod = _load_audit_module("audit_public_tree_targets")
+    slug = _real_slug()
+    monkeypatch.setenv("AUDIT_TARGET_BLOCKLIST", slug.upper())  # case-insensitive
+    patterns = mod.load_patterns()
+
+    # The pre-fix smoke-fixture shape: an agy target, its snapshot builder and the CF companion row.
+    leaky = "\n".join(
+        [
+            "      // repo group header (bare slug, not a target token)",
+            f"      {{ target_name: '{slug}:agy', window_label: '{slug}', block_id: 'acp-{slug}', app: 'antigravity' }}",
+            f"      await page.locator('[data-repo-group=\"{slug}\"]').waitFor({{ state: 'visible' }})",
+            f"      const snap = buildLongAgySnapshot('{slug}:agy', 'sid-{slug}', '{slug} · agy')",
+            f"      {{ target_name: '{slug}-cf', window_label: '{slug}-cf', session_title: '{slug} · CF' }}",
+        ]
+    )
+    hits = mod.scan_text("web/smoke/smoke.mjs", leaky, patterns)
+    assert [h.split(":")[1] for h in hits] == ["2", "4", "5"], hits
+    assert all("[real-agent-target]" in h for h in hits)
+    assert slug not in "".join(hits)  # never echoes the leaked name
+
+    # Other lead/agent target spellings fail too.
+    for line in (
+        f"assignee: '{slug}:oc'",
+        f"lead = 'lead-{slug}'",
+        f"reviewer: 'agent:{slug}'",
+        f"target_name: '{slug}-worker:agy'",
+        f"window_label: '{slug}-edge:agy'",
+    ):
+        assert mod.scan_text("x.py", line, patterns), line
+
+    # Synthetic fixture names, the bare slug outside a target token, upstream API protocol paths
+    # (``/api/<slug>/snapshot``), and header names are NOT target names and must stay clean.
+    for clean in (
+        "ocRow('lumen-park')",
+        "target_name: 'lumen-park:agy'",
+        "lead: 'lead-ops'",
+        f"const repo = chips[0].repo || '{slug}'",
+        f"'/api/{slug}/snapshot'",
+        f"'x-{slug}-session-id'",
+        f"'https://cf-{slug}.example.com'",
+        f"'{slug}_event'",
+        f"'slug': 'aria-{slug}'",
+        f"target_name: 'x{slug}:agy'",
+        f"target_name: '{slug}mos:agy'",
+    ):
+        assert mod.scan_text("x.ts", clean, patterns) == [], clean
+
+    # Terms can also arrive via a file (one per line, `#` comments ignored).
+    monkeypatch.delenv("AUDIT_TARGET_BLOCKLIST")
+    deny = tmp_path / "targets.txt"
+    deny.write_text(f"# private targets\n{slug}\n\nother-private\n", encoding="utf-8")
+    monkeypatch.setenv("AUDIT_TARGET_BLOCKLIST_FILE", str(deny))
+    assert mod.scan_text("x.ts", "t = 'other-private:agy'", mod.load_patterns())
+    assert mod.scan_text("x.ts", f"t = '{slug}:agy'", mod.load_patterns())
+
+
+def test_audit_public_tree_fails_repo_with_real_agent_target_and_passes_synthetic(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """End to end: the audit exit code flips on a real target name and stays 0 for a synthetic one."""
+    import subprocess
+
+    mod = _load_audit_module("audit_public_tree_targets_repo")
+    slug = _real_slug()
+
+    repo = tmp_path / "repo"
+    (repo / "web" / "smoke").mkdir(parents=True)
+    (repo / "web" / "smoke" / "smoke.mjs").write_text(
+        "const agy = (name) => ({ target_name: `${name}:agy` })\n", encoding="utf-8"
+    )
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": "/usr/bin:/bin:/usr/local/bin",
+                "GIT_AUTHOR_NAME": "Amaryl contributors",
+                "GIT_AUTHOR_EMAIL": "contributors@example.com",
+                "GIT_COMMITTER_NAME": "Amaryl contributors",
+                "GIT_COMMITTER_EMAIL": "contributors@example.com",
+            },
+        )
+
+    git("init", "-b", "main")
+    git("add", ".")
+    git("commit", "-m", "clean fixture")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.delenv("AUDIT_BLOCKLIST", raising=False)
+    monkeypatch.delenv("AUDIT_BLOCKLIST_FILE", raising=False)
+    monkeypatch.delenv("AUDIT_TARGET_BLOCKLIST_FILE", raising=False)
+
+    # Synthetic fixture: passes with the real target denylist active.
+    monkeypatch.setenv("AUDIT_TARGET_BLOCKLIST", slug)
+    assert mod.main(["--working-tree"]) == 0
+
+    # A real lead/agent target name committed to tracked source: fails, without echoing the name.
+    (repo / "web" / "smoke" / "smoke.mjs").write_text(
+        f"const snap = buildLongAgySnapshot('{slug}:agy', 'sid-x', '{slug} · agy')\n", encoding="utf-8"
+    )
+    git("add", ".")
+    git("commit", "-m", "leaky fixture")
+    assert mod.main(["--working-tree"]) == 1
+    assert mod.main([]) == 1  # history scan catches it too
+
+    # web_dist build output is tracked source for this purpose: a name only in the bundle still fails.
+    (repo / "web" / "smoke" / "smoke.mjs").write_text("const agy = () => null\n", encoding="utf-8")
+    (repo / "amaryl" / "web_dist" / "assets").mkdir(parents=True)
+    (repo / "amaryl" / "web_dist" / "assets" / "index-abc.js").write_text(
+        f'const snap=buildLongAgySnapshot("{slug}:agy","sid-x");', encoding="utf-8"
+    )
+    git("add", ".")
+    git("commit", "-m", "bundle leak")
+    assert mod.main(["--working-tree"]) == 1
+
+    # Without the denylist configured the audit behaves exactly as before.
+    monkeypatch.delenv("AUDIT_TARGET_BLOCKLIST")
+    assert mod.main(["--working-tree"]) == 0
+
+
 def test_audit_public_tree_scopes_default_history_to_head_and_supports_all_refs(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -177,16 +315,16 @@ def test_sidebar_config_parsing_and_health_exposure(tmp_path: Path, monkeypatch:
     cfg_path.write_text(
         """
 [sidebar]
-primary_leads = ["cos", "alpha-app", "beta-app"]
-agy_only_leads = ["cos"]
+primary_leads = ["lumen-park", "alpha-app", "beta-app"]
+agy_only_leads = ["lumen-park"]
 collapse_secondary_sections = false
 """,
         encoding="utf-8",
     )
     cfg = load_config(cfg_path)
     cfg.demo = True  # exercise the app against the synthetic store
-    assert cfg.sidebar_primary_leads == ["cos", "alpha-app", "beta-app"]
-    assert cfg.sidebar_agy_only_leads == ["cos"]
+    assert cfg.sidebar_primary_leads == ["lumen-park", "alpha-app", "beta-app"]
+    assert cfg.sidebar_agy_only_leads == ["lumen-park"]
     assert cfg.sidebar_collapse_secondary_sections is False
 
     app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
@@ -194,8 +332,8 @@ collapse_secondary_sections = false
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json()["sidebar"] == {
-            "primary_leads": ["cos", "alpha-app", "beta-app"],
-            "agy_only_leads": ["cos"],
+            "primary_leads": ["lumen-park", "alpha-app", "beta-app"],
+            "agy_only_leads": ["lumen-park"],
             "collapse_secondary_sections": False,
             "repos": {},
         }
@@ -204,12 +342,12 @@ collapse_secondary_sections = false
         assert rt.json()["sidebar"] == health.json()["sidebar"]
 
     # Env overrides take precedence
-    monkeypatch.setenv("AMARYL_SIDEBAR_PRIMARY_LEADS", "cos,platform")
-    monkeypatch.setenv("AMARYL_SIDEBAR_AGY_ONLY_LEADS", "cos,platform")
+    monkeypatch.setenv("AMARYL_SIDEBAR_PRIMARY_LEADS", "lumen-park,platform")
+    monkeypatch.setenv("AMARYL_SIDEBAR_AGY_ONLY_LEADS", "lumen-park,platform")
     monkeypatch.setenv("AMARYL_SIDEBAR_COLLAPSE_SECONDARY_SECTIONS", "true")
     env_cfg = load_config(cfg_path)
-    assert env_cfg.sidebar_primary_leads == ["cos", "platform"]
-    assert env_cfg.sidebar_agy_only_leads == ["cos", "platform"]
+    assert env_cfg.sidebar_primary_leads == ["lumen-park", "platform"]
+    assert env_cfg.sidebar_agy_only_leads == ["lumen-park", "platform"]
     assert env_cfg.sidebar_collapse_secondary_sections is True
 
     # [sidebar.repos] is a table: key order is group order, `color` is an optional per-repo override.
@@ -221,14 +359,14 @@ color = "#6ea8fe"
 
 [sidebar.repos.alpha-app]
 
-[sidebar.repos.cos]
+[sidebar.repos.lumen-park]
 """,
         encoding="utf-8",
     )
     repos_cfg = load_config(repos_path)
-    assert repos_cfg.sidebar_repos == ["beta-app", "alpha-app", "cos"]
+    assert repos_cfg.sidebar_repos == ["beta-app", "alpha-app", "lumen-park"]
     assert repos_cfg.sidebar_repo_colors == {"beta-app": "#6ea8fe"}
-    assert repos_cfg.sidebar_dict()["repos"] == {"beta-app": {"color": "#6ea8fe"}, "alpha-app": {}, "cos": {}}
+    assert repos_cfg.sidebar_dict()["repos"] == {"beta-app": {"color": "#6ea8fe"}, "alpha-app": {}, "lumen-park": {}}
     # A plain list is order only.
     list_path = tmp_path / "repos-list.toml"
     list_path.write_text('[sidebar]\nrepos = ["zeta", "alpha"]\n', encoding="utf-8")

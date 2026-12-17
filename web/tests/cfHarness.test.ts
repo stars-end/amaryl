@@ -32,12 +32,12 @@ describe('CF_HARNESS_PREFIX routing and native pane protocol (bd-894jh.9)', () =
   it('resolves and parses cf-harness:// pane URLs safely with URI encoding', () => {
     assert.equal(CF_HARNESS_PROTOCOL_PREFIX, 'cf-harness://')
     const url = resolveCfHarnessPaneUrl({
-      target_name: 'cos:cf',
+      target_name: 'lumen-park:cf',
       delivery_mode: 'cf-harness',
     })
-    assert.equal(url, 'cf-harness://cos%3Acf')
+    assert.equal(url, 'cf-harness://lumen-park%3Acf')
     assert.equal(isCfHarnessUrl(url), true)
-    assert.equal(parseCfHarnessTarget(url), 'cos:cf')
+    assert.equal(parseCfHarnessTarget(url), 'lumen-park:cf')
 
     assert.equal(
       resolveCfHarnessPaneUrl({ target_name: 'lead-a', delivery_mode: 'agy-acp' }),
@@ -50,9 +50,9 @@ describe('CF_HARNESS_PREFIX routing and native pane protocol (bd-894jh.9)', () =
 
 describe('cf-harness event merging, run grouping, and shadow-comparison metrics (bd-894jh.9)', () => {
   const baseSnapshot: CfHarnessSnapshot = {
-    target_name: 'cos-cf',
-    label: 'cos · CF',
-    session_id: 'cos-default',
+    target_name: 'lumen-park-cf',
+    label: 'lumen-park · CF',
+    session_id: 'lumen-park-default',
     read_only: true,
     runtime: 'cloudflare-native',
     storage_class: 'plain-durable-object-sqlite-10gb',

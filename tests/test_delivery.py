@@ -76,7 +76,7 @@ def test_a_config_from_an_earlier_release_still_loads(tmp_path: Path, monkeypatc
         '[board]\ntitle = "Old"\nfast_refresh_seconds = 45\n'
         '[rex]\nrex_bin = "/x/rex"\ndraft_prompt = true\nsession_name = "founder"\nstate_dir = "~/st"\n'
         '[comments]\ndiscussion_template = "D {body}"\n'
-        '[cos]\ndirectory = "/x/cos"\nopencode_bin = "/x/opencode"\nreply = true\n',
+        '[legacy-harness]\ndirectory = "/x/legacy-harness"\nopencode_bin = "/x/opencode"\nreply = true\n',
         encoding="utf-8",
     )
     cfg = load_config(old)
@@ -84,7 +84,7 @@ def test_a_config_from_an_earlier_release_still_loads(tmp_path: Path, monkeypatc
     assert cfg.refresh_seconds == 30
     assert cfg.delivery_command == "answer-deliver"
     assert cfg.credential_file == Path.home() / ".config/amaryl/board-token"
-    assert not hasattr(cfg, "cos_directory") and not hasattr(cfg, "draft_prompt")
+    assert not hasattr(cfg, "legacy_harness_directory") and not hasattr(cfg, "draft_prompt")
 
     new = tmp_path / "new.toml"
     new.write_text('[board]\nrefresh_seconds = 10\ncredential_file = "~/tok"\n[delivery]\ncommand = "deliver --quiet"\n',
