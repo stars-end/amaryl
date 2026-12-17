@@ -71,10 +71,12 @@ async function openQuad(page, appearance) {
   await page.locator('[data-testid="sidebar-workers"]').waitFor({ timeout: 15000 })
   await page.evaluate(
     ({ slots, appearance }) => {
-      window.localStorage.setItem(
-        'amaryl.cockpit.slots.v3',
-        JSON.stringify({ version: 3, visible: 4, preset: 'row', slots }),
-      )
+      // One layout per viewport tier: the four-in-a-row layout is written to the profile of the
+      // tier this window is in, since the app restores that profile (and defaults the others).
+      const tier = window.innerWidth >= 2200 ? 'ultrawide' : window.innerWidth >= 1024 ? 'laptop' : 'phone'
+      window.localStorage.removeItem('amaryl.cockpit.slots.v3')
+      const doc = { version: 1, profiles: { [tier]: { version: 3, visible: 4, preset: 'row', slots } } }
+      window.localStorage.setItem('amaryl.cockpit.profiles.v1', JSON.stringify(doc))
       // Only set the preference when asked, so the "persisted across reload" gate starts clean.
       if (appearance) window.localStorage.setItem('amaryl:appearance', JSON.stringify(appearance))
       else window.localStorage.removeItem('amaryl:appearance')

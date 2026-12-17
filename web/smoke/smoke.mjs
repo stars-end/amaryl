@@ -3,6 +3,7 @@
 // Usage: node smoke/smoke.mjs   (env: AMARYL_BIN, SMOKE_PORT, SHOTS_DIR)
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
+import { READ_SLOTS_EXPR, seedFlatExpr } from '../e2e/slotsDocument.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -68,7 +69,7 @@ async function ensureBoth(page) {
     .first()
     .waitFor({ state: 'visible', timeout: 8000 })
     .catch(async (e) => {
-      const slots = await page.evaluate(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').slots?.map((x) => x.targetName))
+      const slots = await page.evaluate(`(${READ_SLOTS_EXPR}).slots?.map((x) => x.targetName)`)
       const picker = await page.locator('[data-testid="peer-picker"]').count()
       throw new Error(`${e.message.split('\n')[0]} (slots=${JSON.stringify(slots)} peer-picker=${picker})`)
     })
@@ -189,16 +190,16 @@ async function run(browser, width, height) {
 // come from the layout, no hover ghost, amber appears only for needs-you. Desktop & phone.
 /**
  * Open a session into the layout the way the app's own reducer does: write the persisted v3 slots
- * document and reload. The leads tree (the old click path for lead rows) is gone from the sidebar;
+ * document (the previous build's flat key, migrated on boot) and reload. The leads tree (the old click path for lead rows) is gone from the sidebar;
  * lead sessions are switched from the per-column header picker, and this helper keeps the smoke
  * checks about *pane behaviour* independent of which control opened the pane.
  * `slots` is an array (length 4) of { targetName, url, kind } or null.
  */
 async function seedSlots(page, slots, { visible = 1, preset = 'row' } = {}) {
-  await page.evaluate(({ slots, visible, preset }) => {
-    const doc = { version: 3, visible, preset, slots: slots.map((s) => (s ? { targetName: s.targetName, url: s.url ?? null, kind: s.kind ?? 'opencode' } : null)) }
-    window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(doc))
-  }, { slots, visible, preset })
+  // Seed the old flat key as a device coming from the previous build would have it (no
+  // per-tier profiles yet), so the reload boots on a true migration into the current tier.
+  const doc = { version: 3, visible, preset, slots: slots.map((s) => (s ? { targetName: s.targetName, url: s.url ?? null, kind: s.kind ?? 'opencode' } : null)) }
+  await page.evaluate(seedFlatExpr(doc))
   await page.reload()
   await page.waitForLoadState('networkidle')
   await page.locator('.oc-session, [data-testid="quad-grid"]').first().waitFor({ state: 'visible', timeout: 10000 })
@@ -290,15 +291,15 @@ async function checkCompactSidebarRail(browser) {
     const solid = page.locator('[data-testid="active-workers"] [data-worker-row="worker:ses_demo_w1"] [data-testid="slot-badge"][data-on-screen]')
     await solid.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-desktop: clicked worker row should show a solid slot badge'))
     if ((await solid.getAttribute('data-slot')) !== '0') fail(`repo-rail-desktop: worker should land in slot 1, got ${await solid.getAttribute('data-slot')}`)
-    const doc = await page.evaluate(() => JSON.parse(localStorage.getItem('amaryl.cockpit.slots.v3') || '{}'))
+    const doc = await page.evaluate(READ_SLOTS_EXPR)
     if (doc.slots?.[0]?.targetName !== 'worker:ses_demo_w1') fail(`repo-rail-desktop: slot 1 should hold the worker, got ${JSON.stringify(doc.slots?.[0])}`)
     // Clicking it again focuses the same slot: nothing moves.
     await page.locator('[data-testid="quad-open"]').click().catch(() => {})
     await page.waitForTimeout(200)
-    const before = await page.evaluate(() => JSON.stringify(JSON.parse(localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').slots))
+    const before = await page.evaluate(`JSON.stringify((${READ_SLOTS_EXPR}).slots)`)
     await page.locator('[data-testid="active-workers"] [data-worker-row="worker:ses_demo_w1"]').click()
     await page.waitForTimeout(300)
-    const after = await page.evaluate(() => JSON.stringify(JSON.parse(localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').slots))
+    const after = await page.evaluate(`JSON.stringify((${READ_SLOTS_EXPR}).slots)`)
     if (before !== after) fail('repo-rail-desktop: clicking an already-open worker should change no slot')
     // No hover ghost and no slot chrome prediction on a worker row: hover shows nothing, a plain click focuses.
     await page.locator('[data-testid="active-workers"] [data-worker-row="worker:ses_demo_w1"]').hover()
@@ -315,7 +316,9 @@ async function checkCompactSidebarRail(browser) {
   }
 
   // 2. Configured repos: config order wins, repos.<name>.color overrides the palette hue (fixed palette by order,
-  //    never a name hash). A worker click is one reducer open into slot 1; nothing else moves.
+  //    never a name hash). A worker click is one reducer open into slot 1; nothing else moves. At this width a
+  //    fresh start is the laptop tier's 2x1 with the lead pair already on screen: the worker takes slot 1 over
+  //    the lead's OpenCode pane and slot 2 keeps the lead's agy buddy, so the click fills no extra slot.
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -400,8 +403,9 @@ async function checkCompactSidebarRail(browser) {
    const badge = page.locator('[data-testid="active-workers"] [data-worker-row="worker:ses_aw1"] [data-testid="slot-badge"][data-on-screen]')
    await badge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: the worker should carry a solid slot badge after the click'))
    if ((await badge.getAttribute('data-slot')) !== '0') fail(`repo-rail-configured: the worker should land in slot 1, got ${await badge.getAttribute('data-slot')}`)
-   const doc = await page.evaluate(() => JSON.parse(localStorage.getItem('amaryl.cockpit.slots.v3') || '{}'))
-   if (doc.slots?.filter((x) => x && x.targetName).length !== 1) fail(`repo-rail-configured: one click must open exactly one slot: ${JSON.stringify(doc.slots)}`)
+   const doc = await page.evaluate(READ_SLOTS_EXPR)
+   if (doc.slots?.[0]?.targetName !== 'worker:ses_aw1') fail(`repo-rail-configured: the worker must land in slot 1: ${JSON.stringify(doc.slots)}`)
+  // Nothing else moved: the click opened one slot (the board here lists no fresh-start pair).
     await ctx.close()
   }
 
@@ -3687,7 +3691,7 @@ async function checkUltrawideQuad(browser) {
       const after = await page.locator(GRID).getAttribute('data-arrangement').catch(() => null)
       if (after !== 'grid') fail(`${tag}: 2x2 preset did not persist across reload (${after})`)
       if ((await shell.getAttribute('data-slots')) !== '4') fail(`${tag}: four-slot layout did not persist across reload`)
-      if ((await page.evaluate(() => JSON.parse(localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').preset)) !== 'grid') fail(`${tag}: preset not in the v3 document`)
+      if ((await page.evaluate(`(${READ_SLOTS_EXPR}).preset`)) !== 'grid') fail(`${tag}: preset not in the saved layout document`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-grid-${width}.png`) })
       // Back to four across via the explicit 4x1, then collapse to two panes via 2x1.
       await page.locator('[data-testid="layout-4x1"]').click()

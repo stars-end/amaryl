@@ -330,12 +330,19 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
   })
 
   it('repo group dots in the portalled list carry the repo chroma (filled, never transparent)', () => {
-    assert.match(shellCss, /\.am-switcher__list \{ --repo-c: 0\.12; \}/)
+    // The chroma is the scheme's one repo chroma (src/schemes/pane.css, declared at :root), which the
+    // portalled list inherits: the shell no longer keeps a copy of the number.
+    assert.match(read('../src/schemes/pane.css'), /:root \{[^}]*--repo-c: 0\.12;/s)
+    assert.doesNotMatch(shellCss, /\.am-switcher__list \{ --repo-c:/)
   })
 
-  it('a dot outside any repo-hued frame (the phone trigger) still fills: the chroma falls back', () => {
-    // `oklch(0.72 var(--repo-c) …)` with no --repo-c is invalid and paints nothing (a hollow dot).
-    assert.match(shellCss, /\.am-switcher__dot \{ background: oklch\(0\.72 var\(--repo-c, 0\.12\) var\(--repo-h\)\)/)
+  it('a dot outside any repo-hued frame (the phone trigger) still fills: the chroma comes from the scheme', () => {
+    // The dot's colour is a scheme token built from the shared repo chroma and the inline hue, so it
+    // is valid with no pane frame setting --repo-c (a hollow dot before).
+    assert.match(shellCss, /\.am-switcher__dot \{ background: var\(--repo-dot\); box-shadow: inset 0 0 0 1px var\(--repo-dot-ring\); \}/)
+    const paneCss = read('../src/schemes/pane.css')
+    assert.match(paneCss, /--repo-dot: oklch\(0\.72 var\(--repo-c\) var\(--repo-h\)\);/)
+    assert.match(paneCss, /--repo-dot-ring: oklch\(0\.82 0\.05 var\(--repo-h\) \/ 0\.6\);/)
   })
 
   it('the trigger never shrinks below its content; the pane title hides first in a narrow pane', () => {

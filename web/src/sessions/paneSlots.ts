@@ -71,6 +71,18 @@ export function slotKind(_targetName: string, url: string | null): SlotKind {
   return 'opencode'
 }
 
+/**
+ * True when `url` is one of the app's own pane routes: an OpenCode session path
+ * or a native agy protocol. These are the addresses the session model derives
+ * itself, so the model's list is their authority: when a saved target with such
+ * a URL drops out of the list, the session is gone. Any other address (one the
+ * user typed, or an outside link) is not the list's to judge and is kept.
+ */
+export function isModelUrl(url: string | null | undefined): boolean {
+  if (!url) return false
+  return url.startsWith('/session/') || AGY_PROTOCOLS.some((p) => url.startsWith(p))
+}
+
 /** An empty slot has no surface; its kind is the neutral default until something is placed in it. */
 export const emptySlot = (_index: number): PaneSlot => ({ kind: 'opencode', targetName: '', url: null })
 
@@ -302,6 +314,8 @@ export function togglePreset(layout: SlotsLayout): SlotsLayout {
 }
 
 export type LayoutChoice = '1' | '2x1' | '4x1' | '2x2'
+/** A layout choice, plus the one internal verb: fill an empty four-wide layout. */
+export type LayoutAction = LayoutChoice | 'fill-empty'
 
 /** Every choice the segmented layout switcher shows, left to right. */
 export const LAYOUT_CHOICES: readonly LayoutChoice[] = ['1', '2x1', '4x1', '2x2']
@@ -309,7 +323,7 @@ export const LAYOUT_CHOICES: readonly LayoutChoice[] = ['1', '2x1', '4x1', '2x2'
 /** Explicit 1 | 2x1 | 4x1 | 2x2 switcher transitions. Re-entering four slots restores/keeps Slots 2 + 3. */
 export function applyLayoutChoice(
   layout: SlotsLayout,
-  choice: LayoutChoice,
+  choice: LayoutAction,
   fill: () => PaneSlot[] = () => [],
 ): SlotsLayout {
   if (choice === '1') {
@@ -322,6 +336,12 @@ export function applyLayoutChoice(
   }
   if (choice === '4x1') {
     if (layout.visible === 4) return layout.preset === 'grid' ? { ...layout, preset: undefined } : layout
+    return withFourSlots({ ...layout, preset: undefined }, fill())
+  }
+  // fill-empty: a four-wide layout with nothing open takes the given sessions (the ultrawide
+  // fresh start). A layout with anything already open, or fewer than four slots, is left alone.
+  if (choice === 'fill-empty') {
+    if (layout.visible !== 4 || layout.slots.some((s) => s.targetName)) return layout
     return withFourSlots({ ...layout, preset: undefined }, fill())
   }
   if (layout.visible === 4) return layout.preset === 'grid' ? layout : { ...layout, preset: 'grid' }
