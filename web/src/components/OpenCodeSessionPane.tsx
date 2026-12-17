@@ -35,7 +35,8 @@ import {
 } from '../api'
 import type { OpenCodeMessage } from '../types'
 import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
-import { PaneOverflowMenu, PaneRoleBadge } from '../sessions/PaneChromeBits'
+import { PaneSessionSwitcher } from '../sessions/PaneSessionSwitcher'
+import { PaneOverflowMenu } from '../sessions/PaneChromeBits'
 import { sessionStore } from '../sessions/sessionStore'
 import { useOpenCodeSessionStream } from '../hooks/useOpenCodeSessionStream'
 import { evaluateOpenCodePermission, resolveSteppedPermissionIndex } from '../hooks/permissionGuard'
@@ -824,7 +825,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
         {/* Pane Toolbar */}
         <div className="am-pane-hd am-pane-hd--oc flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3 max-md:px-2">
           <div className="am-pane-hd__lead flex min-w-0 items-center gap-1.5">
-            <PaneRoleBadge badge={chrome?.badge} className="am-pane-hd__badge" />
+            <PaneSessionSwitcher slot={chrome?.menu?.slot ?? 0} />
             <span
               className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground am-pane-hd__title"
               title={`${displayName} · OpenCode (${server || 'local'})`}

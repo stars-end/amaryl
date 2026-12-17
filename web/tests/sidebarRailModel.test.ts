@@ -321,7 +321,6 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
   it('tracks webUnread/worker unread in SidebarRailModel and wires turn-seen hover checkmark, TabBar badge, and active-pane suppression contracts (bd-z77oi)', () => {
     const sidebarSrc = readFileSync(fileURLToPath(new URL('../src/shell/Sidebar.tsx', import.meta.url)), 'utf-8')
     const tabBarSrc = readFileSync(fileURLToPath(new URL('../src/shell/TabBar.tsx', import.meta.url)), 'utf-8')
-    const leadSwitchSrc = readFileSync(fileURLToPath(new URL('../src/sessions/LeadSwitch.tsx', import.meta.url)), 'utf-8')
     const notifHookSrc = readFileSync(fileURLToPath(new URL('../src/hooks/useSessionNotifications.ts', import.meta.url)), 'utf-8')
     const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8')
 
@@ -364,9 +363,11 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     // UI contracts: 1-click hover checkmark, mobile TabBar unread badge, LeadSwitch unread cue, no auto-mark on visit
     // Mark-turn-seen moved out of the sidebar with the leads tree; it lives in the pane chrome.
     assert.doesNotMatch(sidebarSrc, /mark-turn-seen/)
+    assert.equal(/slot-preview|previewText|hoverKey|previewOpen/.test(sidebarSrc), false, 'no hover ghost in the Sidebar')
     assert.match(tabBarSrc, /tabbar-sessions-unread/)
     assert.match(tabBarSrc, /unreadSessionsCount/)
-    assert.match(leadSwitchSrc, /unreadTargets/)
+    // The header dropdown (the one switcher) badges the same unread sets.
+    assert.match(readFileSync(fileURLToPath(new URL('../src/sessions/sessionSwitcherModel.ts', import.meta.url)), 'utf-8'), /unreadTargets/)
     assert.match(notifHookSrc, /loadPendingTurnAlerts/)
     assert.equal(appSrc.includes('markAgySeen'), false)
     assert.match(appSrc, /loadTurnSeenMap/)

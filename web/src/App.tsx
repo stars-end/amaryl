@@ -24,7 +24,6 @@ import {
 import { isAgy, isLive, targetLabel, useSessionModel, visibleWorkers, workerKey, targetPaneUrl, type PaneSide } from './sessions/model'
 import { ComposerContext, type ComposerContextBridge, type HandoffDraft, type QueuedAutoSubmit, type QueuedDraft } from './sessions/paneMeta'
 import { SessionCanvas } from './sessions/SessionCanvas'
-import { leadPair } from './sessions/LeadSwitch'
 import { usePanes } from './sessions/usePanes'
 import { Palette, type PaletteItem } from './shell/Palette'
 import { Emblem } from './shell/Emblem'
@@ -884,15 +883,14 @@ export function App() {
 
   /**
    * Every open from outside the canvas (sidebar, Home, Fleet, Feed, palette,
-   * notifications) is one reducer action. `right` is the only explicit
-   * placement (palette Shift+Enter, Shift+click): it puts the session in slot
-   * 1. Anything else goes through `open`, whose click rules never move a
-   * session that is already on screen.
+   * notifications) is one reducer action: focus the session when it is already
+   * open, else open it in the active column (the first empty one when there is
+   * one). Explicit placement belongs to the per-column header dropdown only.
    */
   const openSession = useCallback(
     (
       name: string,
-      side: PaneSide = 'left',
+      _side?: PaneSide,
       label?: string,
       url?: string | null,
       opts?: { preserveReturnOrigin?: boolean },
@@ -909,12 +907,11 @@ export function App() {
       if (!opts?.preserveReturnOrigin) {
         setSessionReturnOrigin(null)
       }
-      if (side === 'right' && !isPhone) panes.place(1, name, resolvedUrl, resolvedLabel)
-      else panes.open(name, resolvedUrl, resolvedLabel)
+      panes.open(name, resolvedUrl, resolvedLabel)
       navigate({ name: 'session' })
       setSheetOpen(false)
     },
-    [panes, navigate, isPhone, model],
+    [panes, navigate, model],
   )
 
   const captureReturnOrigin = useCallback(() => {
@@ -1467,9 +1464,12 @@ export function App() {
       navigate({ name: 'session' })
       return
     }
+    // The lead on screen and its two surfaces: the OpenCode conversation and the paired agy buddy.
     const leftName = panes.panes.left.targetName
-    const leftTarget = model.byName.get(leftName)
-    const pair = leadPair(model, panes)
+    const leftTarget = leftName.startsWith('worker:') ? model.workerLead(leftName) : model.byName.get(leftName)
+    const web = leftTarget && isAgy(leftTarget) ? model.webPeer(leftTarget.target_name) : leftTarget
+    const agyPeer = leftTarget ? (isAgy(leftTarget) ? leftTarget : model.agyPeer(leftTarget.target_name)) : undefined
+    const pair = web && agyPeer ? { web, agy: agyPeer } : null
     if (pair) {
       // Left is a web lead (or its worker): show it with its agy buddy in slot 1.
       panes.place(1, pair.agy.target_name)
@@ -2627,11 +2627,12 @@ export function App() {
               onHome={() => navigate({ name: 'home' })}
               returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
               onReturnBack={returnFromSession}
-              onOpenSessions={() => setSheetOpen(true)}
               needsCount={needs.length}
               alertsCount={blockerAlertsCount}
               unreadFeed={hasUnreadFeed}
               unreadTargets={notifications.unreadTargets}
+              unreadAgy={notifications.unreadAgy}
+              onOpenSessions={() => setSheetOpen(true)}
               onToggleFeed={() => toggleFeed()}
               onNeeds={() => navigate({ name: 'needs' })}
               notificationsEnabled={notifications.browserEnabled}

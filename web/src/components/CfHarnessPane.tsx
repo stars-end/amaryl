@@ -35,7 +35,8 @@ import {
 } from '../api'
 import type { CfHarnessEvent, CfHarnessMetrics, CfHarnessSnippet, CfHarnessSnapshot } from '../types'
 import { PaneChromeContext } from '../sessions/paneMeta'
-import { PaneOverflowMenu, PaneRoleBadge } from '../sessions/PaneChromeBits'
+import { PaneSessionSwitcher } from '../sessions/PaneSessionSwitcher'
+import { PaneOverflowMenu } from '../sessions/PaneChromeBits'
 import { useTranscriptSize } from '../hooks/transcriptSize'
 import { TranscriptSizeToggle } from './sessionViewPrimitives'
 import { formatPT } from '../utils/time'
@@ -519,7 +520,7 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
       >
         <div className="am-pane-hd am-pane-hd--cf flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3">
           <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
-            <PaneRoleBadge badge={chrome?.badge} className="am-pane-hd__badge" />
+            <PaneSessionSwitcher slot={chrome?.menu?.slot ?? 0} />
             <span className="am-pane-hd__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground">
               <Cloud size={13} className="shrink-0 text-[var(--color-accent-ink)]" aria-hidden />
               <span className="truncate">{displayName}</span>

@@ -17,7 +17,7 @@ import {
 } from '../src/shell/sidebarRepoModel.ts'
 import { AMBER_ATTENTION, ATTENTION_LABEL, usesAmber } from '../src/shell/sidebarVisual.ts'
 import fc from 'fast-check'
-import { initialSlotState, previewOpen, slots, isVisible, slotOfSession, type SlotState } from '../src/sessions/slotReducer.ts'
+import { initialSlotState, slots, isVisible, slotOfSession, type SlotState } from '../src/sessions/slotReducer.ts'
 import { defaultLayout, makeSlot, MAX_SLOTS, type SlotsLayout } from '../src/sessions/paneSlots.ts'
 import type { SessionModel } from '../src/sessions/model.ts'
 import type { LeadRow, ReviewTarget, SidebarConfig, WorkerSession } from '../src/types.ts'
@@ -217,10 +217,9 @@ describe('repo grouping: stable config order, leaf order agy > OpenCode > one wo
   })
 })
 
-describe('hover preview always agrees with the reducer (ghost vs previewOpen vs slots(open) vs badge)', () => {
+describe('the open rule always agrees with the reducer (no hover ghost: a click focuses or opens)', () => {
   const fc = fastCheck
   const names = ['a:oc', 'b:oc', 'c:agy', 'd:agy', 'e:oc']
-  const sessionOf = (slot: ReturnType<typeof makeSlot>) => (slot.targetName ? { sessionId: slot.targetName, url: slot.url ?? null } : null)
   const filled = (layout: SlotsLayout) => layout.slots.filter((s) => Boolean(s.targetName)).length
 
   /** Random padded layout with 0..4 filled slots and a visible count of 1, 2 or 4. */
@@ -231,17 +230,17 @@ describe('hover preview always agrees with the reducer (ghost vs previewOpen vs 
       fc.boolean(),
     )
     .map(([vis, ids]) => {
-      const slots = Array.from({ length: MAX_SLOTS }, (_, i) => makeSlot('', null))
+      const slotsArr = Array.from({ length: MAX_SLOTS }, (_, i) => makeSlot('', null))
       vis[1].forEach((slotIndex, k) => {
-        if (ids[k]) slots[slotIndex] = makeSlot(ids[k], null)
+        if (ids[k]) slotsArr[slotIndex] = makeSlot(ids[k], null)
       })
       // Sessions may also sit in hidden slots; place any leftovers there.
       let hidden = [0, 1, 2, 3].filter((i) => !vis[1].includes(i))
       for (let k = vis[1].length; k < ids.length; k += 1) {
         const slotIndex = hidden.shift()
-        if (slotIndex != null) slots[slotIndex] = makeSlot(ids[k], null)
+        if (slotIndex != null) slotsArr[slotIndex] = makeSlot(ids[k], null)
       }
-      return { ...defaultLayout(), visible: vis[0] as 1 | 2 | 4, slots }
+      return { ...defaultLayout(), visible: vis[0] as 1 | 2 | 4, slots: slotsArr }
     })
   const stateArb: fc.Arbitrary<SlotState> = fc.tuple(layoutArb, fc.option(fc.nat(3), { nil: null } as const)).chain(([layout, max]) =>
     fc.constant(fromLayout(layout, max)),
@@ -252,38 +251,38 @@ describe('hover preview always agrees with the reducer (ghost vs previewOpen vs 
     return { ...base, maximized }
   }
 
-  it('table: every preview kind lands the session in the previewed slot on click', () => {
-    const cases: Array<{ label: string; layout: SlotsLayout; maximized?: number | null; id: string; kind: string; slot: number }> = [
-      { label: 'visible, split, already on screen', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, id: 'b:oc', kind: 'focus', slot: 1 },
-      { label: 'hidden by single layout', layout: { ...defaultLayout(), visible: 1, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, id: 'b:oc', kind: 'swap', slot: 0 },
-      { label: 'empty visible slot', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('', null), makeSlot('', null), makeSlot('', null)] }, id: 'z', kind: 'empty', slot: 1 },
-      { label: 'replace when full', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, id: 'z', kind: 'replace', slot: 0 },
-      { label: 'maximized hides the other slot', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, maximized: 0, id: 'b:oc', kind: 'swap', slot: 0 },
+  it('table: a click focuses an open session and lands a new one in the column the rule names', () => {
+    const cases: Array<{ label: string; layout: SlotsLayout; maximized?: number | null; id: string; slot: number; moved: boolean }> = [
+      { label: 'visible, split, already on screen', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, id: 'b:oc', kind: 'focus' as never, slot: 1, moved: false },
+      { label: 'hidden by single layout: traded into the active column', layout: { ...defaultLayout(), visible: 1, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, id: 'b:oc', slot: 0, moved: true },
+      { label: 'empty visible slot', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('', null), makeSlot('', null), makeSlot('', null)] }, id: 'z', slot: 1, moved: true },
+      { label: 'replace when full', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, id: 'z', slot: 0, moved: true },
+      { label: 'maximized hides the other slot: the maximized column is replaced', layout: { ...defaultLayout(), visible: 2, slots: [makeSlot('a:oc', null), makeSlot('b:oc', null), makeSlot('', null), makeSlot('', null)] }, maximized: 0, id: 'z', slot: 0, moved: true },
     ]
     for (const c of cases) {
       const state = fromLayout(c.layout, c.maximized ?? null)
-      const p = previewOpen(state, c.id)
-      assert.equal(p.kind, c.kind, c.label)
-      assert.equal(p.slot, c.slot, c.label)
       const next = slots(state, { type: 'open', session: { sessionId: c.id, url: null }, now: 1 })
-      assert.equal(next.layout.slots[p.slot].targetName, c.id, `${c.label}: reducer must land in the previewed slot`)
+      assert.equal(next.layout.slots[c.slot].targetName, c.id, `${c.label}: reducer must land in slot ${c.slot}`)
+      if (!c.moved) assert.deepEqual(next.layout.slots, state.layout.slots, `${c.label}: an open session never moves`)
     }
   })
 
-  it('property: the ghost slot is exactly the slot the reducer opens into, and a focus keeps the layout', () => {
+  it('property: an open session is focused (never moved); a new one lands on screen and never duplicates', () => {
     fc.assert(
       fc.property(stateArb, fc.constantFrom(...names, 'fresh'), (state, id) => {
-        const p = previewOpen(state, id)
+        const at = slotOfSession(state.layout, id)
         const next = slots(state, { type: 'open', session: { sessionId: id, url: null }, now: 1 })
-        assert.equal(next.layout.slots[p.slot].targetName, id)
-        if (p.kind === 'focus') {
-          assert.equal(next.active, p.slot)
-          assert.deepEqual(next.layout.slots, state.layout.slots)
+        if (at >= 0 && isVisible(state, at)) {
+          assert.deepEqual(next.layout.slots, state.layout.slots, 'a session on screen never moves')
+          assert.equal(next.active, at)
+        } else {
+          assert.equal(slotOfSession(next.layout, id), slotOfSession(next.layout, id), 'exactly one column holds it')
+          assert.equal(next.layout.slots.filter((s) => s.targetName === id).length, 1)
+          assert.equal(isVisible(next, slotOfSession(next.layout, id)), true, 'the session lands on screen')
+          const emptyOnScreen = state.layout.slots.some((s, i) => isVisible(state, i) && !s.targetName)
+          if (at < 0 && emptyOnScreen) assert.equal(filled(next.layout), filled(state.layout) + 1, 'an empty on-screen column was used')
+          else assert.equal(filled(next.layout), filled(state.layout), 'a full screen replaces; a hidden-slot click trades')
         }
-        if (p.kind === 'empty') assert.equal(filled(next.layout), filled(state.layout) + 1)
-        if (p.kind === 'replace' || p.kind === 'swap') assert.equal(filled(next.layout), filled(state.layout))
-        // Every preview names a slot that is on screen now.
-        assert.equal(isVisible(state, p.slot), true)
       }),
       { numRuns: 500 },
     )

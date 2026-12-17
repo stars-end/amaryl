@@ -8,7 +8,7 @@
  *
  * Gates:
  *   1. every pane header is 28px, and lays out at the three container tiers
- *      (> 400px: badge + title + meta; <= 400px: no meta; <= 280px: title gone);
+ *      (> 400px: dropdown + title + meta; <= 400px: no meta; <= 280px: title gone, dropdown `[N] ● ▾`);
  *   2. the desktop toolbar is 36px and holds only the layout switcher, the
  *      Cmd+K search and the Inbox toggle (no lead switch, no split, no per-slot dropdown);
  *   3. "Open peer" from slot 1 lands in the first empty slot, never the active one;
@@ -141,6 +141,8 @@ const headerTier = (page) =>
       meta: getComputedStyle(el.querySelector('.am-pane-hd__meta') || el).display,
       title: getComputedStyle(el.querySelector('.am-pane-hd__title') || el).display,
       label: getComputedStyle(el.querySelector('.am-role-badge__label') || el).display,
+      // The header dropdown is the session identity now: its repo name is the "label" of the trigger.
+      switcherLabel: getComputedStyle(el.querySelector('.am-switcher__repo') || el).display,
     })),
   )
 
@@ -153,7 +155,7 @@ await gate('1. Header heights and the three container tiers', async () => {
     if (wide.some((t) => t.h !== 28)) fail(`header height: ${wide.map((t) => t.h).join('/')} (expected four 28px headers)`)
     else log('every pane header is 28px at 4x1')
     if (wide.some((t) => t.w <= 400)) fail(`header tiers: 4x1 at 3440px did not reach the wide tier (${wide.map((t) => t.w).join('/')})`)
-    else if (wide.some((t) => t.title === 'none' || t.label === 'none' || t.meta === 'none')) fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
+    else if (wide.some((t) => t.title === 'none' || t.label === 'none' || t.meta === 'none' || t.switcherLabel === 'none')) fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
     else log(`wide tier (> 400px): badge, title and meta shown (${wide.map((t) => t.w).join('/')}px)`)
   }
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'pane-chrome-4x1-3440x1440.png') })
@@ -167,7 +169,7 @@ await gate('1. Header heights and the three container tiers', async () => {
   await page.waitForTimeout(500)
   const mid = (await headerTier(page)).filter((t) => t.w <= 400 && t.w > 280)
   if (mid.length === 0) fail('header tiers: no 2x2 column landed in the 280-400px band')
-  else if (mid.some((t) => t.meta !== 'none' || t.title === 'none' || t.label === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
+  else if (mid.some((t) => t.meta !== 'none' || t.title === 'none' || t.label === 'none' || t.switcherLabel === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
   else log(`middle tier (<= 400px): meta gone, badge and title kept (${mid.map((t) => t.w).join('/')}px)`)
 
   // 4x1 at 1100px: four columns of roughly 250px, the narrow tier.
@@ -177,8 +179,8 @@ await gate('1. Header heights and the three container tiers', async () => {
   await page.waitForTimeout(500)
   const narrow = (await headerTier(page)).filter((t) => t.w <= 280)
   if (narrow.length === 0) fail('header tiers: 4x1 at 1100px did not reach the narrow tier')
-  else if (narrow.some((t) => t.title !== 'none' || t.label !== 'none')) fail(`header tiers: narrow tier wrong ${JSON.stringify(narrow)}`)
-  else log(`narrow tier (<= 280px): title gone, badge dot only (${narrow.map((t) => t.w).join('/')}px)`)
+  else if (narrow.some((t) => t.title !== 'none' || t.switcherLabel !== 'none')) fail(`header tiers: narrow tier wrong ${JSON.stringify(narrow)}`)
+  else log(`narrow tier (<= 280px): title gone, dropdown down to [N] ● ▾ (${narrow.map((t) => t.w).join('/')}px)`)
   await ctx.close()
 })
 await gate('2. The 36px toolbar holds only the switcher, Cmd+K and Inbox', async () => {

@@ -163,10 +163,13 @@
     .am-pane-hd .am-pane-hd__meta { display: none; }
     .am-pane-hd__snippets { display: none; }
     .am-role-badge.am-pane-hd__badge { max-width: 120px; }
+    .am-switcher__repo { max-width: 120px; }
   }
   @container am-pane (max-width: 280px) {
     .am-role-badge.am-pane-hd__badge { max-width: none; padding: 0 5px; }
     .am-role-badge.am-pane-hd__badge .am-role-badge__label { display: none; }
+    /* Narrow column: the dropdown trigger keeps `[N] ● ▾` (column, repo hue, affordance); names are in the list. */
+    .am-switcher__repo, .am-switcher__pill { display: none; }
     .am-pane-hd__title { display: none; }
   }
 }
@@ -184,6 +187,27 @@
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3),
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(4) { background: var(--surface-rail); }
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3) { border-top: 2px solid var(--color-line-pane); }
+
+/* Per-column session dropdown: the one lead/session switcher. The trigger names the slot,
+   the repo (its hue dot) and the harness in text. Amber is needs-you only. */
+.am-switcher__dot { background: oklch(0.72 var(--repo-c) var(--repo-h)); box-shadow: inset 0 0 0 1px oklch(0.82 0.05 var(--repo-h) / 0.6); }
+.am-switcher__pill[data-harness-pill='agy'] { font-family: var(--font-sans, inherit); letter-spacing: 0.02em; }
+.am-switcher__pill[data-harness-pill='OC'] { font-family: var(--font-mono, ui-monospace, monospace); }
+.am-switcher__needs { background: var(--attn-bg); color: var(--color-attn); border: 1px solid var(--attn-border); }
+.am-switcher[data-needs-you='1'] .am-switcher__n { color: var(--color-attn); }
+.am-switcher__row[aria-selected='true'] .am-switcher__in,
+.am-switcher__row[aria-selected='true'] { font-weight: 600; }
+.am-switcher__row[data-needs-you='true'] .am-switcher__label { color: var(--color-attn); }
+.am-switcher--phone .am-switcher { min-height: 36px; }
+.am-switcher--phone .am-switcher__repo { font-size: 13px; }
+.am-switcher--phone .am-switcher__pill { display: none; }
+/* The pane header hides overflow (28px box): the trigger may shrink, never push the actions out. */
+.am-pane-frame .am-pane-hd__lead .am-switcher { flex: 0 1 auto; }
+.am-pane-frame .am-pane-hd__lead { gap: 6px; }
+@media (max-width: 767px) {
+  .am-pane-frame .am-pane-hd .am-switcher { display: none; }
+  .am-pane-frame .am-pane-hd__lead .am-role-badge { display: inline-flex; }
+}
 
 @media (max-width: 767px) {
   .am-desktop-only,
@@ -276,7 +300,6 @@
 }
 .sb-slot-badge--solid { background: oklch(0.3 0.04 var(--repo-h)); }
 .sb-slot-badge--dotted { border-style: dotted; background: transparent; color: var(--color-ink-4); }
-.sb-ghost { opacity: 0.75; }
 
 /* The sidebar is a fixed-width column: nothing may paint past its right edge. */
 .am-sidebar { overflow-x: hidden; }

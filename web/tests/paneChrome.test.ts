@@ -155,12 +155,15 @@ describe('removed controls', () => {
     }
     assert.doesNotMatch(read('../src/sessions/PaneChromeBits.tsx'), /export function PaneSlotControls/)
   })
-  it('LeadSwitch stays in the phone bar only', () => {
+  it('the OpenCode|agy|Both switch is gone; the per-column dropdown is the one switcher (phone included)', () => {
     const src = read('../src/sessions/SessionCanvas.tsx')
-    const uses = src.match(/<LeadSwitch/g) ?? []
-    assert.equal(uses.length, 1)
+    assert.doesNotMatch(src, /<LeadSwitch/, 'no OpenCode|agy|Both switch anywhere')
+    assert.match(src, /<PaneSessionSwitcher slot=\{index\} \/>/, 'every column header leads with the dropdown')
     const phoneBar = src.slice(src.indexOf('aria-label="Session controls"'), src.indexOf('aria-label="Session controls"') + 1600)
-    assert.match(phoneBar, /<LeadSwitch/, 'the one remaining LeadSwitch is in the phone bar')
+    assert.match(phoneBar, /<PhoneSessionSwitcher \/>/, 'the phone header title is the same dropdown')
+    for (const f of ['../src/components/OpenCodeSessionPane.tsx', '../src/components/AgySessionPane.tsx', '../src/components/CfHarnessPane.tsx']) {
+      assert.match(read(f), /<PaneSessionSwitcher slot=\{chrome\?\.menu\?\.slot \?\? 0\} \/>/, f)
+    }
   })
   it('the dead agy-only path is gone while agy_only_leads still parses', () => {
     const rail = read('../src/shell/sidebarRailModel.ts')

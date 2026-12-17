@@ -285,7 +285,7 @@ export function Sidebar(props: SidebarProps) {
                     data-attention={g.attention}
                     data-needs-you={isNeedsYou(g.attention) || undefined}
                     aria-label={g.repo}
-                    onClick={(e) => openTarget && props.onOpenSession(openTarget, e.shiftKey ? 'right' : 'left', g.repo)}
+                    onClick={() => openTarget && props.onOpenSession(openTarget, 'left', g.repo)}
                   >
                     <span className="sb-repo__swatch" aria-hidden />
                     {g.attention === 'working' ? (

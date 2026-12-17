@@ -24,12 +24,10 @@ import {
   initialSlotState,
   isVisible,
   planOpenPeer,
-  previewOpen,
   slots,
   UNDO_MS,
   type OpenedSession,
   type OpenPeerPlan,
-  type OpenPreview,
   type SlotAction,
   type SlotState,
   type UndoToast,
@@ -63,11 +61,17 @@ export interface Panes {
   slotReloadKeys: readonly number[]
   notice: string
   /**
-   * Every sidebar click / palette open. One reducer action: the click rules
-   * pick the slot (focus when already on screen, else the first empty visible
-   * slot, else the active slot). An already-open session never moves.
+   * Every sidebar click / palette open. One reducer action: focus when the
+   * session is already open, else the first empty visible slot, else the
+   * active slot. An already-open session never moves.
    */
   open: (targetName: string, url?: string | null, label?: string) => void
+  /**
+   * The per-column dropdown: show `session` in slot `index`. A session open in
+   * another column trades places with it; an unopened one replaces only this
+   * column (Cmd+[ restores).
+   */
+  switchIn: (index: number, targetName: string, url?: string | null, label?: string) => void
   /** Cmd+Shift+N: place a session in a slot. */
   place: (slot: number, targetName: string, url?: string | null, label?: string) => void
   /** Cmd+[ : undo the last replace in a slot (default: the active slot). */
@@ -92,8 +96,6 @@ export interface Panes {
   undo: UndoToast | null
   /** The slot whose 400ms ring flash is live, or null. */
   flashSlot: number | null
-  /** Dry run for the hover preview: what slot would this session open into? */
-  previewOpen: (sessionId: string) => OpenPreview
   /** Session-keyed store: drafts, scroll and stream state survive slot moves. */
   sessions: SessionStore
   /** Ordered slots (v3). left === slots[0], right === slots[1]. */
@@ -312,6 +314,13 @@ export function usePanes(
     (index: number, targetName: string, url?: string | null, label?: string) => place(index, targetName, url, label),
     [place],
   )
+  const switchIn = useCallback(
+    (index: number, targetName: string, url?: string | null, label?: string) => {
+      dispatch({ type: 'maximize', slot: null })
+      dispatch({ type: 'switch', slot: index, session: resolveSession(targetName, url, label), now: Date.now() })
+    },
+    [dispatch, resolveSession],
+  )
   const setActiveIndex = useCallback((slot: number) => dispatch({ type: 'focus', slot }), [dispatch])
   const setMaximizedSlot = useCallback((slot: number | null) => dispatch({ type: 'maximize', slot }), [dispatch])
 
@@ -410,7 +419,6 @@ export function usePanes(
     else dispatch({ type: 'close', slot: 1 })
   }, [dispatch])
 
-  const preview = useCallback((sessionId: string) => previewOpen(stateRef.current, sessionId), [])
   const planPeer = useCallback((from: number, sessions: readonly OpenedSession[]) => planOpenPeer(stateRef.current, from, sessions), [])
 
   return {
@@ -434,6 +442,7 @@ export function usePanes(
     onScreenSlot,
     notice,
     open,
+    switchIn,
     place,
     back,
     close,
@@ -451,7 +460,6 @@ export function usePanes(
     badge,
     undo: state.undo,
     flashSlot: state.flash?.slot ?? null,
-    previewOpen: preview,
     planPeer,
   }
 }

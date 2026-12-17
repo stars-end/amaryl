@@ -1,0 +1,164 @@
+/**
+ * The per-column session dropdown: the one lead/session switcher on desktop and phone.
+ *
+ * Pure model. Rows come from the same repo groups the sidebar builds (so a repo
+ * keeps its order and hue everywhere), plus what the slot layout already knows
+ * (which column shows what). Nothing here reads storage, the clock or React.
+ *
+ *   group  -> repo name + resolved hue, in sidebar order
+ *   row    -> one session: label, harness pill text, "in M" marker, badges
+ *   rollup -> the quiet badge on the trigger: do any sessions NOT on screen need you,
+ *             or carry an unread update?
+ */
+import { leadBase, workerKey } from './labels.ts'
+import type { SessionModel } from './model.ts'
+import { buildRepoGroups, type RepoGroup, type RepoLeaf } from '../shell/sidebarRepoModel.ts'
+import { slotIndexVisible, type SlotsLayout } from './paneSlots.ts'
+
+/** Harness named in text, never a bare shape: `agy` or `OC`. */
+export type SwitcherHarness = 'agy' | 'opencode' | 'worker' | 'cf'
+
+export const HARNESS_PILL: Record<SwitcherHarness, string> = { agy: 'agy', opencode: 'OC', worker: 'OC', cf: 'CF' }
+
+export interface SwitcherRow {
+  /** Session id: a lead name, a `worker:` key, an agy target. */
+  key: string
+  repo: string
+  hue: number
+  /** One readable name: the session title, else the lead base. Never a raw `:oc` suffix or id. */
+  label: string
+  harness: SwitcherHarness
+  pill: string
+  /** 1-based column number when the session is open on screen; null otherwise. */
+  inSlot: number | null
+  /** Open in a slot the current layout hides (kept, not shown). */
+  hiddenSlot: boolean
+  needsYou: boolean
+  unread: boolean
+  live: boolean
+}
+
+export interface SwitcherGroup {
+  repo: string
+  hue: number
+  rows: SwitcherRow[]
+}
+
+export interface SwitcherList {
+  groups: SwitcherGroup[]
+  /** Every row in display order (groups flattened). */
+  rows: SwitcherRow[]
+}
+
+export interface SwitcherBadgeInput {
+  unreadTargets?: ReadonlySet<string>
+  unreadAgy?: ReadonlySet<string>
+}
+
+/** What the trigger rolls up: only sessions that are NOT on screen count. */
+export interface SwitcherRollup {
+  needsYou: number
+  unread: number
+}
+
+const harnessOf = (leaf: RepoLeaf): SwitcherHarness => (leaf.kind === 'opencode' ? 'opencode' : leaf.kind === 'workers' ? 'worker' : leaf.kind)
+
+/** Label as the sidebar shows it: the session title, else a readable lead name. */
+function labelOf(leaf: RepoLeaf): string {
+  switch (leaf.kind) {
+    case 'agy':
+    case 'opencode':
+    case 'cf':
+      return leaf.target.session_title || leadBase(leaf.target.target_name) || leaf.target.target_name
+    case 'workers':
+      return ''
+  }
+}
+
+/** One dropdown list for the current sessions and layout. Needs-you: needs-you workers surface as their own rows. */
+export function buildSwitcherList(
+  model: Pick<SessionModel, 'web' | 'loneAgy' | 'cfHarness' | 'remotePoolGroups' | 'agyPeer' | 'leadRow' | 'sidebar' | 'workerLabel'>,
+  layout: SlotsLayout,
+  badges: SwitcherBadgeInput = {},
+): SwitcherList {
+  const groupsIn = buildRepoGroups({
+    web: model.web,
+    loneAgy: model.loneAgy,
+    cfHarness: model.cfHarness,
+    remotePoolGroups: model.remotePoolGroups,
+    agyPeer: model.agyPeer,
+    leadRow: model.leadRow,
+    config: model.sidebar,
+    unreadAgy: badges.unreadAgy,
+    unreadTargets: badges.unreadTargets,
+  })
+  const slotOf = (key: string): number => layout.slots.findIndex((s) => s.targetName === key)
+  const groups: SwitcherGroup[] = groupsIn.map((g: RepoGroup) => {
+    const rows: SwitcherRow[] = []
+    for (const leaf of g.leaves) {
+      if (leaf.kind === 'workers') {
+        // Needs-you workers are reachable one by one; the rest stay collapsed under their lead.
+        for (const { worker } of leaf.workers) {
+          if (!worker.needs_attention) continue
+          const key = workerKey(worker)
+          const at = slotOf(key)
+          const harness: SwitcherHarness = 'worker'
+          rows.push({
+            key,
+            repo: g.repo,
+            hue: g.hue,
+            label: model.workerLabel(worker),
+            harness,
+            pill: HARNESS_PILL[harness],
+            inSlot: at >= 0 && slotIndexVisible(layout, at) ? at + 1 : null,
+            hiddenSlot: at >= 0 && !slotIndexVisible(layout, at),
+            needsYou: true,
+            unread: false,
+            live: Boolean(worker.active),
+          })
+        }
+        continue
+      }
+      const at = slotOf(leaf.target.target_name)
+      const visible = at >= 0 && slotIndexVisible(layout, at)
+      const harness = harnessOf(leaf)
+      rows.push({
+        key: leaf.target.target_name,
+        repo: g.repo,
+        hue: g.hue,
+        label: labelOf(leaf),
+        harness,
+        pill: HARNESS_PILL[harness],
+        inSlot: visible ? at + 1 : null,
+        hiddenSlot: at >= 0 && !visible,
+        needsYou: leaf.attention === 'needs-you',
+        unread: leaf.attention === 'unread',
+        live: leaf.attention === 'working',
+      })
+    }
+    return { repo: g.repo, hue: g.hue, rows }
+  })
+  return { groups, rows: groups.flatMap((g) => g.rows) }
+}
+
+/** Case-insensitive filter: every whitespace-separated word must appear in repo, label or pill. */
+export function filterSwitcherRows(rows: readonly SwitcherRow[], query: string): SwitcherRow[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return [...rows]
+  return rows.filter((r) => {
+    const hay = `${r.repo} ${r.label} ${r.pill}`.toLowerCase()
+    return words.every((w) => hay.includes(w))
+  })
+}
+
+/** The quiet trigger badge: count of sessions off screen that need you, or carry an unread update. */
+export function switcherRollup(rows: readonly SwitcherRow[]): SwitcherRollup {
+  let needsYou = 0
+  let unread = 0
+  for (const r of rows) if (r.inSlot === null) {
+    if (r.needsYou) needsYou += 1
+    else if (r.unread) unread += 1
+  }
+  return { needsYou, unread }
+}
+

@@ -47,8 +47,3 @@ export function usesAmber(a: Attention): boolean {
 export function oklch(hue: number, l: number, c = 0.09): string {
   return `oklch(${l} ${c} ${Math.round(hue * 10) / 10})`
 }
-
-/** Hover ghost text: `->N` where N is the 1-based slot the reducer would open into. */
-export function previewText(p: { slot: number }): string {
-  return `->${p.slot + 1}`
-}

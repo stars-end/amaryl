@@ -1,0 +1,286 @@
+/**
+ * The per-column session dropdown: the one lead/session switcher.
+ *
+ *   model    grouped by repo, hue per repo, harness pill text, `in M`, needs-you / unread,
+ *            type-to-filter, the off-screen roll-up;
+ *   reducer  `switch` trades a session open elsewhere with this column, or replaces only
+ *            this column (back stack), and never duplicates or blanks a column.
+ */
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import fc from 'fast-check'
+
+import { buildSwitcherList, filterSwitcherRows, HARNESS_PILL, switcherRollup } from '../src/sessions/sessionSwitcherModel.ts'
+import { initialSlotState, slots, isVisible, slotOfSession, type OpenedSession, type SlotState } from '../src/sessions/slotReducer.ts'
+import { defaultLayout, makeSlot, MAX_SLOTS, type SlotsLayout } from '../src/sessions/paneSlots.ts'
+import { paneMenuItems } from '../src/sessions/paneMenu.ts'
+import type { ReviewTarget } from '../src/types.ts'
+
+function oc(name: string, opts: Partial<ReviewTarget> = {}): ReviewTarget {
+  return {
+    target_name: `${name}:oc`,
+    window_label: name,
+    block_id: `oc-${name}`,
+    app: 'opencode',
+    state: 'idle',
+    delivery_mode: 'opencode-http',
+    session_id: `ses_${name}`,
+    session_url: `https://board.example/session/ses_${name}`,
+    directory: `/x/${name}`,
+    ...opts,
+  }
+}
+function agy(name: string, opts: Partial<ReviewTarget> = {}): ReviewTarget {
+  return {
+    target_name: `${name}:agy`,
+    window_label: name,
+    block_id: `acp-${name}`,
+    app: 'antigravity',
+    state: 'idle',
+    delivery_mode: 'agy-acp',
+    directory: `/x/${name}`,
+    ...opts,
+  }
+}
+
+const web = [oc('alpha'), oc('bravo'), oc('charlie')]
+const lone = [agy('alpha'), agy('bravo'), agy('charlie')]
+const model = {
+  web,
+  loneAgy: lone,
+  cfHarness: [],
+  remotePoolGroups: [],
+  agyPeer: (n: string) => lone.find((t) => t.target_name === `${n.split(':')[0]}:agy`),
+  leadRow: () => undefined,
+  sidebar: { primary_leads: [], agy_only_leads: [], collapse_secondary_sections: false, repos: ['bravo', 'alpha', 'charlie'] } as never,
+  workerLabel: (w: { title: string }) => w.title,
+}
+
+function layout(slots: string[], visible: 1 | 2 | 4): SlotsLayout {
+  const padded = [...slots, '', '', ''].slice(0, 4).map((n) => (n ? makeSlot(n, `u:${n}`) : makeSlot('', null)))
+  return { ...defaultLayout(), slots: padded, visible }
+}
+
+describe('switcher model: grouped by repo, one hue per repo, harness in text', () => {
+  it('groups every session under its repo, repos in configured order, each repo one hue', () => {
+    const list = buildSwitcherList(model, layout(['bravo:oc', ''], 1))
+    assert.deepEqual(list.groups.map((g) => g.repo), ['bravo', 'alpha', 'charlie'], 'configured order, not name order')
+    for (const g of list.groups) {
+      assert.ok(g.rows.length >= 2, `${g.repo} lists its agy and OpenCode sessions`)
+      assert.ok(g.rows.every((r) => r.repo === g.repo && r.hue === g.hue), `${g.repo}: rows wear the group hue`)
+    }
+    const hues = list.groups.map((g) => g.hue)
+    assert.equal(new Set(hues).size, hues.length, 'no two repos share a hue')
+    assert.deepEqual(list.rows, list.groups.flatMap((g) => g.rows))
+  })
+
+  it('names the harness in text (agy / OC), never a bare shape, and never a raw :oc suffix', () => {
+    const list = buildSwitcherList(model, layout([], 1))
+    for (const r of list.rows) {
+      assert.equal(r.pill, HARNESS_PILL[r.harness])
+      assert.ok(r.pill === 'agy' || r.pill === 'OC')
+      assert.doesNotMatch(r.label, /:oc\b|:agy\b|ses_/)
+    }
+  })
+
+  it('marks a session open on screen with its 1-based column and leaves unopened ones unmarked', () => {
+    const list = buildSwitcherList(model, layout(['alpha:agy', 'bravo:oc', 'charlie:agy', ''], 4))
+    const by = Object.fromEntries(list.rows.map((r) => [r.key, r]))
+    assert.equal(by['alpha:agy'].inSlot, 1)
+    assert.equal(by['bravo:oc'].inSlot, 2)
+    assert.equal(by['charlie:agy'].inSlot, 3)
+    assert.equal(by['charlie:oc'].inSlot, null)
+    assert.equal(by['alpha:oc'].hiddenSlot, false)
+  })
+
+  it('a session in a slot the layout hides is not "in M" (it is kept, not shown)', () => {
+    const list = buildSwitcherList(model, layout(['alpha:agy', 'bravo:oc', 'charlie:agy', ''], 2))
+    const by = Object.fromEntries(list.rows.map((r) => [r.key, r]))
+    assert.equal(by['charlie:agy'].inSlot, null)
+    assert.equal(by['charlie:agy'].hiddenSlot, true)
+    assert.equal(by['alpha:agy'].hiddenSlot, false)
+  })
+})
+
+describe('switcher model: needs-you, unread and the off-screen roll-up', () => {
+  const peerOf = (lone: ReviewTarget[]) => (n: string) => lone.find((t) => t.target_name === `${n.split(':')[0]}:agy`)
+
+  it('badges needs-you and unread rows', () => {
+    const m = {
+      ...model,
+      web: [oc('alpha', { needs_attention: true }), oc('bravo')],
+      loneAgy: [agy('alpha'), agy('bravo', { state: 'working' })],
+      agyPeer: peerOf([agy('alpha'), agy('bravo', { state: 'working' })]),
+    }
+    const list = buildSwitcherList(m, layout([], 1), { unreadTargets: new Set(['bravo:oc']) })
+    const by = Object.fromEntries(list.rows.map((r) => [r.key, r]))
+    assert.equal(by['alpha:oc'].needsYou, true)
+    assert.equal(by['bravo:oc'].unread, true)
+    assert.equal(by['bravo:agy'].live, true)
+    assert.equal(by['alpha:agy'].needsYou, false)
+  })
+
+  it('rolls up only what is NOT on screen; what the user can already see stays quiet', () => {
+    const lone = [agy('alpha'), agy('bravo'), agy('charlie')]
+    const m = {
+      ...model,
+      web: [oc('alpha', { needs_attention: true }), oc('bravo', { needs_attention: true }), oc('charlie')],
+      loneAgy: lone,
+      agyPeer: peerOf(lone),
+    }
+    const badges = { unreadTargets: new Set(['charlie:oc']) }
+    // Only alpha:oc is on screen: bravo needs you (off screen), charlie is unread (off screen).
+    const two = buildSwitcherList(m, layout(['alpha:oc', ''], 2), badges)
+    assert.deepEqual(switcherRollup(two.rows), { needsYou: 1, unread: 1 })
+    // Everything on screen: the trigger goes quiet.
+    const four = buildSwitcherList(m, layout(['alpha:oc', 'bravo:oc', 'charlie:oc', ''], 4), badges)
+    assert.deepEqual(switcherRollup(four.rows), { needsYou: 0, unread: 0 })
+    // A needs-you session in a hidden slot still counts: the user cannot see it.
+    const hidden = buildSwitcherList(m, layout(['alpha:oc', 'bravo:oc', 'charlie:oc', ''], 1), badges)
+    assert.deepEqual(switcherRollup(hidden.rows), { needsYou: 1, unread: 1 })
+  })
+})
+
+describe('switcher model: type-to-filter', () => {
+  it('every word must appear in repo, label or pill; an empty query shows all', () => {
+    const list = buildSwitcherList(model, layout([], 1))
+    assert.equal(filterSwitcherRows(list.rows, '').length, list.rows.length)
+    const r = filterSwitcherRows(list.rows, 'ALPHA oc')
+    assert.deepEqual(r.map((x) => x.key), ['alpha:oc'])
+    assert.deepEqual(filterSwitcherRows(list.rows, 'bravo agy').map((x) => x.key), ['bravo:agy'])
+    assert.deepEqual(filterSwitcherRows(list.rows, 'bravo charlie'), [], 'all words must match one row')
+    assert.deepEqual(filterSwitcherRows(list.rows, 'nothing-here'), [])
+  })
+})
+
+// ---- reducer: the `switch` action ------------------------------------------------
+
+const S = (sessionId: string): OpenedSession => ({ sessionId, url: `agy-acp://${sessionId}` })
+const QUAD = ['a:agy', 'b:oc', 'c:agy', 'd:agy']
+
+function quad(): SlotState {
+  let s = initialSlotState(defaultLayout())
+  s = slots(s, { type: 'layout', choice: '4x1', fill: QUAD.map(S) })
+  return s
+}
+const names = (s: SlotState) => s.layout.slots.map((x) => x.targetName)
+const distinct = (s: SlotState) => new Set(names(s).filter(Boolean)).size
+
+describe('switch: a session open in column M trades places with this column', () => {
+  it('swaps the two columns, keeps four distinct sessions, touches no other column, pushes nothing', () => {
+    const s0 = slots(quad(), { type: 'focus', slot: 1 })
+    const s1 = slots(s0, { type: 'switch', slot: 0, session: S('c:agy'), now: 1 })
+    assert.equal(s1.layout.slots[0].targetName, 'c:agy')
+    assert.equal(s1.layout.slots[2].targetName, 'a:agy', 'the displaced session takes the other column')
+    assert.equal(s1.layout.slots[1].targetName, 'b:oc')
+    assert.equal(s1.layout.slots[3].targetName, 'd:agy')
+    assert.equal(distinct(s1), 4)
+    assert.equal(s1.layout.visible, 4, 'the layout preset is untouched')
+    assert.equal(s1.active, 0, 'the picking column is the active one')
+    assert.equal(s1.undo, null, 'a trade is not a replace')
+    // Cmd+[ does nothing: nothing was lost, nothing was pushed.
+    const s2 = slots(s1, { type: 'back', slot: 0, now: 2 })
+    assert.deepEqual(names(s2), names(s1))
+  })
+
+  it('picking the session already in this column only focuses it', () => {
+    const s0 = slots(quad(), { type: 'focus', slot: 3 })
+    const s1 = slots(s0, { type: 'switch', slot: 1, session: S('b:oc'), now: 1 })
+    assert.deepEqual(names(s1), names(s0))
+    assert.equal(s1.active, 1)
+  })
+
+  it('a session in a hidden slot trades into the visible column and keeps the hidden one filled', () => {
+    const s0 = slots(quad(), { type: 'layout', choice: '2x1' }) // c and d hidden
+    const s1 = slots(s0, { type: 'switch', slot: 0, session: S('c:agy'), now: 1 })
+    assert.equal(s1.layout.slots[0].targetName, 'c:agy')
+    assert.equal(s1.layout.slots[2].targetName, 'a:agy')
+    assert.equal(s1.layout.visible, 2)
+    assert.equal(distinct(s1), 4)
+    assert.equal(isVisible(s1, 0), true)
+  })
+
+  it('into an empty column: nothing is displaced, nothing is pushed', () => {
+    const s0 = slots(initialSlotState(defaultLayout()), { type: 'layout', choice: '4x1' })
+    const s1 = slots(s0, { type: 'switch', slot: 2, session: S('x:oc'), now: 1 })
+    assert.equal(s1.layout.slots[2].targetName, 'x:oc')
+    assert.equal(s1.undo, null)
+    assert.equal(s1.back[2].length, 0)
+  })
+})
+
+describe('switch: an unopened session replaces only this column, and Cmd+[ restores', () => {
+  it('replaces exactly the named column; the displaced session goes on its back stack', () => {
+    const s0 = quad()
+    const s1 = slots(s0, { type: 'switch', slot: 1, session: S('z:oc'), now: 1 })
+    assert.equal(s1.layout.slots[1].targetName, 'z:oc')
+    for (const i of [0, 2, 3]) assert.equal(s1.layout.slots[i].targetName, s0.layout.slots[i].targetName, `slot ${i} untouched`)
+    assert.equal(distinct(s1), 4)
+    assert.ok(s1.undo && s1.undo.slot === 1, 'the undo toast names the column')
+    const s2 = slots(s1, { type: 'back', slot: 1, now: 2 })
+    assert.deepEqual(names(s2), names(s0), 'Cmd+[ puts the displaced session back')
+    assert.equal(s2.undo, null)
+  })
+
+  it('on the phone (one column) a replace stays one column and is undoable', () => {
+    const s0 = initialSlotState(layout(['a:agy', ''], 1))
+    const s1 = slots(s0, { type: 'switch', slot: 0, session: S('b:oc'), now: 1 })
+    assert.equal(s1.layout.visible, 1)
+    assert.equal(s1.layout.slots[0].targetName, 'b:oc')
+    const s2 = slots(s1, { type: 'back', slot: 0, now: 2 })
+    assert.equal(s2.layout.slots[0].targetName, 'a:agy')
+  })
+})
+
+describe('switch: properties', () => {
+  const ids = ['a:agy', 'b:oc', 'c:agy', 'd:agy', 'e:oc', 'f:agy']
+  /** Random layout: 1, 2 or 4 visible, any 0..4 of the ids placed anywhere. */
+  const layoutArb: fc.Arbitrary<SlotsLayout> = fc
+    .tuple(fc.constantFrom<1 | 2 | 4>(1, 2, 4), fc.uniqueArray(fc.constantFrom(...ids), { maxLength: 4 }), fc.nat(23))
+    .map(([visible, placed, seed]) => {
+      const slotsArr = Array.from({ length: MAX_SLOTS }, () => makeSlot('', null))
+      placed.forEach((id, k) => {
+        slotsArr[(k + seed) % 4] = makeSlot(id, `u:${id}`)
+      })
+      return { ...defaultLayout(), visible, slots: slotsArr }
+    })
+
+  it('a switch never duplicates a session, never blanks a filled column, and leaves every other column alone', () => {
+    fc.assert(
+      fc.property(layoutArb, fc.nat(3), fc.constantFrom(...ids, 'fresh:oc'), (layoutIn, slot, id) => {
+        const s0 = initialSlotState(layoutIn)
+        const s1 = slots(s0, { type: 'switch', slot, session: S(id), now: 1 })
+        const after = names(s1)
+        assert.equal(new Set(after.filter(Boolean)).size, after.filter(Boolean).length, 'no session in two columns')
+        assert.equal(after[slot], id, 'the picked session is in the picked column')
+        const at = slotOfSession(s0.layout, id)
+        for (let i = 0; i < 4; i += 1) {
+          if (i === slot || i === at) continue
+          assert.equal(after[i], names(s0)[i], `column ${i + 1} untouched`)
+        }
+        if (at >= 0) {
+          // A trade: the same set of sessions, and the other column is filled if it was.
+          assert.deepEqual([...after].sort(), [...names(s0)].sort(), 'a trade loses nothing')
+          assert.equal(s1.undo, null)
+        } else {
+          assert.equal(after.filter(Boolean).length, names(s0).filter(Boolean).length + (names(s0)[slot] ? 0 : 1))
+          assert.equal(s1.back[slot].length, names(s0)[slot] ? 1 : 0, 'a replace pushes the displaced session, an empty column pushes nothing')
+          if (names(s0)[slot]) {
+            // Replace: Cmd+[ restores the column exactly.
+            const s2 = slots(s1, { type: 'back', slot, now: 2 })
+            assert.equal(names(s2)[slot], names(s0)[slot], 'Cmd+[ restores the column')
+          }
+        }
+      }),
+      { numRuns: 600 },
+    )
+  })
+})
+
+describe('the dropdown is the only switcher', () => {
+  it('no pane action offers a slot placement other than the overflow "Move to slot"', () => {
+    // paneMenuItems stays the single source of the pane menu; the dropdown is not a menu row.
+    const items = paneMenuItems({ slot: 0, slotCount: 2 })
+    assert.deepEqual(items, [])
+  })
+})

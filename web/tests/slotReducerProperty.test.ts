@@ -15,7 +15,6 @@ import {
   EMPTY_BACK,
   initialSlotState,
   isVisible,
-  previewOpen,
   slots,
   undoLive,
   type OpenedSession,
@@ -105,19 +104,6 @@ describe('slot reducer invariants (property tests)', () => {
         const regrown = slots(shrunk, { type: 'layout', choice: '4x1' })
         assert.deepEqual(regrown.layout.slots, grown.layout.slots, 'slots survive a shrink/regrow untouched')
         assert.equal(regrown.layout.preset, grown.layout.preset)
-      }),
-      { numRuns: 200 },
-    )
-  })
-
-  it('previewOpen is a faithful dry run of open', () => {
-    fc.assert(
-      fc.property(fc.array(actionArb, { maxLength: 20 }), sessionArb, (before, session) => {
-        const s0 = run(initialSlotState(defaultLayout()), before)
-        const p = previewOpen(s0, session.sessionId)
-        const after = slots(s0, { type: 'open', session, now: 42 })
-        assert.equal(after.layout.slots[p.slot].targetName, session.sessionId, `${p.kind} -> slot ${p.slot}`)
-        assert.equal(after.active, p.slot)
       }),
       { numRuns: 200 },
     )

@@ -11,7 +11,6 @@ import {
   UNDO_MS,
   initialSlotState,
   isVisible,
-  previewOpen,
   slots,
   undoLive,
   type SlotState,
@@ -189,17 +188,31 @@ describe('device-local layout persistence', () => {
   })
 })
 
-describe('dry run for the hover preview', () => {
-  it('reports focus / swap / empty / replace without mutating', () => {
+describe('open rule (sidebar click): focus, else empty, else the active column', () => {
+  it('focuses a session already on screen and never moves it', () => {
     const s = two('a', 'b')
-    assert.deepEqual(previewOpen(s, 'a'), { kind: 'focus', slot: 0 })
-    const wide = slots(s, { type: 'layout', choice: '4x1' })
-    assert.deepEqual(previewOpen(wide, 'new'), { kind: 'empty', slot: 2 })
-    assert.deepEqual(previewOpen(s, 'new'), { kind: 'replace', slot: 0 })
-    const hidden = slots(slots(wide, { type: 'place', slot: 2, session: S('c'), now: 1 }), { type: 'layout', choice: '2x1' })
-    assert.deepEqual(previewOpen(hidden, 'c'), { kind: 'swap', slot: 0 })
-    assert.equal(hidden.layout.slots[2].targetName, 'c', 'untouched')
-    assert.equal(hidden.active, 0)
+    const next = slots(s, { type: 'open', session: S('a'), now: 1 })
+    assert.deepEqual(next.layout.slots.map((x) => x.targetName), ['a', 'b', '', ''])
+    assert.equal(next.active, 0)
+  })
+  it('a session in a hidden slot trades with the active column so it comes on screen', () => {
+    const wide = slots(two('a', 'b'), { type: 'layout', choice: '4x1' })
+    const withC = slots(wide, { type: 'place', slot: 2, session: S('c'), now: 1 })
+    const hidden = slots(withC, { type: 'layout', choice: '2x1' })
+    const next = slots(hidden, { type: 'open', session: S('c'), now: 1 })
+    assert.equal(next.layout.slots[0].targetName, 'c')
+    assert.equal(next.layout.slots[2].targetName, 'a', 'the displaced session takes the hidden slot')
+    assert.equal(next.undo, null)
+  })
+  it('an unopened session fills the first empty visible column, else replaces the active one', () => {
+    const wide = slots(two('a', 'b'), { type: 'layout', choice: '4x1' })
+    const next = slots(wide, { type: 'open', session: S('z'), now: 1 })
+    assert.equal(next.layout.slots[2].targetName, 'z')
+    assert.equal(next.undo, null, 'an empty column displaces nothing')
+    const full = slots(next, { type: 'place', slot: 3, session: S('d'), now: 1 })
+    const active = slots(slots(full, { type: 'focus', slot: 1 }), { type: 'open', session: S('y'), now: 2 })
+    assert.equal(active.layout.slots[1].targetName, 'y', 'the active column is replaced')
+    assert.ok(active.undo && active.undo.slot === 1)
   })
 })
 

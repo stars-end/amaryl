@@ -1,0 +1,174 @@
+/**
+ * The per-column session dropdown: `[N] ● repo · agy|OC ▾` in every pane header, the only
+ * lead/session switcher on desktop (`1 | 2x1 | 4x1 | 2x2`) and phone (`1`).
+ *
+ * One component, rendered by every pane header surface. It reads the list, the
+ * layout and the pick handler from context (SessionCanvas provides them once), so a
+ * streaming tick in one pane never rebuilds another pane's list.
+ *
+ *   - grouped by repo, each repo its own `--repo-h` colour dot, in sidebar order;
+ *   - explicit `agy` / `OC` text pill per row (never a bare shape);
+ *   - needs-you and unread badges on the rows; a quiet roll-up badge on the trigger
+ *     for sessions that are NOT on screen;
+ *   - type-to-filter; an `in M` marker on sessions open in another column;
+ *   - pick: a session open in column M trades places with this column; an unopened
+ *     session replaces only this column (Cmd+[ restores).
+ */
+import { useContext, useMemo, useState, type CSSProperties } from 'react'
+import { ChevronDown, Search } from 'lucide-react'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { cn } from '@/lib/utils'
+import { PaneChromeContext, PaneSessionSwitcherContext } from './paneMeta'
+import { filterSwitcherRows, switcherRollup, type SwitcherRow } from './sessionSwitcherModel'
+import { leadBase } from './labels'
+
+/** Which repo and harness a header trigger names: repo from the sidebar groups, harness from the row. */
+export function triggerIdentity(rows: readonly SwitcherRow[], targetName: string): { repo: string; hue: number | null; pill: string } {
+  const own = rows.find((r) => r.key === targetName)
+  if (own) return { repo: own.repo, hue: own.hue, pill: own.pill }
+  return { repo: leadBase(targetName), hue: null, pill: '' }
+}
+
+export function PaneSessionSwitcher({ slot, phone = false }: { slot: number; phone?: boolean }) {
+  const ctx = useContext(PaneSessionSwitcherContext)
+  const chrome = useContext(PaneChromeContext)
+  const [query, setQuery] = useState('')
+  if (!ctx) return null
+  const targetName = chrome?.targetName ?? ''
+  const { list, open, setOpen, onPick } = ctx
+  const identity = useMemo(() => triggerIdentity(list.rows, targetName), [list, targetName])
+  const rollup = useMemo(() => switcherRollup(list.rows), [list])
+  const shown = useMemo(() => filterSwitcherRows(list.rows, query), [list, query])
+  const current = targetName
+
+  return (
+    <Popover open={open === slot} onOpenChange={(v) => { setQuery(''); setOpen(v ? slot : null) }} modal={false}>
+      <PopoverTrigger
+          type="button"
+          className={cn(
+            'am-switcher inline-flex max-w-full min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
+            phone ? 'h-9 flex-1 px-1 text-[13px]' : 'h-6 px-1 text-[11px]',
+          )}
+          aria-label={`Session in column ${slot + 1}: ${identity.repo || 'none'}. Switch session`}
+          data-testid="session-switcher"
+          data-slot={slot}
+          data-needs-you={rollup.needsYou > 0 ? '1' : undefined}
+          data-unread={rollup.unread > 0 ? '1' : undefined}
+          title="Switch session"
+        >
+          {!phone && (
+            <span className="am-switcher__n font-mono text-[10px] text-muted-foreground tabular-nums" aria-hidden>
+              {slot + 1}
+            </span>
+          )}
+          {identity.hue != null && (
+            <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(identity.hue) } as CSSProperties} aria-hidden />
+          )}
+          <span className="am-switcher__repo am-switcher__label truncate font-semibold">{phone && current ? (list.rows.find((r) => r.key === current)?.label ?? identity.repo) : identity.repo}</span>
+          {identity.pill && (
+            <span className="am-switcher__pill rounded-sm border border-border bg-muted px-1 font-mono text-[10px] font-semibold leading-4" data-harness-pill={identity.pill}>
+              {identity.pill}
+            </span>
+          )}
+          {rollup.needsYou > 0 && (
+            <span className="am-switcher__needs rounded-sm px-1 font-mono text-[10px] font-semibold leading-4" data-testid="switcher-rollup-needs-you" aria-label={`${rollup.needsYou} need you off screen`}>
+              {rollup.needsYou}
+            </span>
+          )}
+          <ChevronDown size={12} className="shrink-0 text-muted-foreground" aria-hidden />
+        </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={4}
+        className={cn('am-switcher__list p-0', phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-72')}
+        data-testid="session-switcher-list"
+        onCloseAutoFocus={(e) => e.preventDefault()}
+        // Focus goes to the search field (it has autoFocus). The pane frame's focus capture must not
+        // see the portalled focus: React bubbles portal events to React ancestors, so the list stops them.
+        onFocusCapture={(e) => e.stopPropagation()}
+        onPointerDownCapture={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-1.5 border-b border-border px-2 py-1.5">
+          <Search size={12} className="shrink-0 text-muted-foreground" aria-hidden />
+          <input
+            type="text"
+            autoFocus
+            className="h-6 w-full border-0 bg-transparent text-[12px] text-foreground outline-none placeholder:text-muted-foreground"
+            placeholder="Filter sessions"
+            aria-label="Filter sessions"
+            data-testid="session-switcher-search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && shown[0]) {
+                e.preventDefault()
+                onPick(slot, shown[0])
+              }
+            }}
+          />
+        </div>
+        <div className="max-h-80 overflow-y-auto p-1" role="listbox" aria-label="Sessions">
+          {shown.length === 0 && <p className="px-2 py-3 text-[11px] text-muted-foreground">No session matches.</p>}
+          {list.groups.map((g) => {
+            const rows = shown.filter((r) => r.repo === g.repo)
+            if (rows.length === 0) return null
+            return (
+              <div key={g.repo} className="am-switcher__group mb-0.5" data-repo-group={g.repo} style={{ '--repo-h': Math.round(g.hue) } as CSSProperties}>
+                <p className="flex items-center gap-1.5 px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <span className="am-switcher__dot size-2 shrink-0 rounded-full" aria-hidden />
+                  <span className="truncate">{g.repo}</span>
+                </p>
+                {rows.map((r) => (
+                  <button
+                    key={r.key}
+                    type="button"
+                    role="option"
+                    aria-selected={r.key === current}
+                    className={cn(
+                      'am-switcher__row flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-1.5 text-left text-[12px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+                      r.key === current && 'bg-accent',
+                    )}
+                    data-testid="session-switcher-row"
+                    data-key={r.key}
+                    data-repo={r.repo}
+                    data-harness={r.harness}
+                    data-needs-you={r.needsYou || undefined}
+                    data-unread={r.unread || undefined}
+                    title={r.label}
+                    onClick={() => onPick(slot, r)}
+                  >
+                    <span className="truncate font-medium">{r.label}</span>
+                    <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+                      {r.live && <span className="sb-dot sb-dot--live" aria-label="working" />}
+                      {r.unread && <span className="sb-dot sb-dot--unread-dot size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-label="unread update" data-testid="switcher-unread" />}
+                      {r.needsYou && (
+                        <span className="rounded-sm border border-[var(--attn-border)] bg-[var(--attn-bg)] px-1 font-mono text-[10px] font-semibold leading-4 text-[var(--color-attn)]" data-testid="switcher-needs-you">
+                          needs you
+                        </span>
+                      )}
+                      <span
+                        className={cn('rounded-sm border px-1 font-mono text-[10px] leading-4', r.harness === 'agy' ? 'border-border bg-card text-foreground' : 'border-transparent bg-muted text-muted-foreground')}
+                        data-harness-pill={r.pill}
+                      >
+                        {r.pill}
+                      </span>
+                      {r.inSlot !== null && (
+                        <span className="rounded-sm bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground" data-testid="switcher-in" data-slot={r.inSlot} aria-label={`open in column ${r.inSlot}`}>
+                          in {r.inSlot}
+                        </span>
+                      )}
+                      {r.hiddenSlot && <span className="font-mono text-[10px] text-muted-foreground" aria-label="open in a hidden slot">hidden</span>}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )
+          })}
+        </div>
+        <p className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">
+          Pick a session open in another column to trade. An unopened one replaces this column (⌘[ undoes).
+        </p>
+      </PopoverContent>
+    </Popover>
+  )
+}

@@ -1,15 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Bell,
   BellOff,
   Check,
-  ChevronDown,
   ChevronLeft,
-  Cloud,
   Copy,
   RefreshCw,
   Search,
   Terminal,
+  PanelLeftOpen,
   X,
 } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
@@ -36,13 +35,14 @@ import {
 import { LAYOUT_CHOICES, LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, MAX_SLOTS, type LayoutChoice } from './paneSlots'
 import { planQuad } from './quadLayout'
 import type { Panes } from './usePanes'
-import { LeadSwitch, leadPair } from './LeadSwitch'
-import { PaneChromeContext, PaneMetaContext, type HandoffDraft, type PaneChrome } from './paneMeta'
+import { PaneSessionSwitcher } from './PaneSessionSwitcher'
+import { buildSwitcherList } from './sessionSwitcherModel'
+import { PaneChromeContext, PaneMetaContext, PaneSessionSwitcherContext, type HandoffDraft, type PaneChrome } from './paneMeta'
 import { createSlotMetaStore } from './paneMetaStore'
 import type { OpenedSession } from './slotReducer'
 import { paneIdentity } from './paneIdentity'
 import { buildRepoGroups } from '../shell/sidebarRepoModel'
-import { LayoutGlyph, PaneOverflowMenu, PaneRoleBadge, SlotUsageMeter } from './PaneChromeBits'
+import { LayoutGlyph, PaneOverflowMenu, SlotUsageMeter } from './PaneChromeBits'
 
 /**
  * Test-only mount probe. Lives inside each quad cell, which is keyed by the
@@ -93,7 +93,6 @@ function LayoutSwitcher({
     </div>
   )
 }
-import { AgyStar } from '../shell/Emblem'
 import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import { RefreshButton } from '../shell/RefreshButton'
@@ -112,11 +111,14 @@ interface Props {
   onHome: () => void
   returnOrigin?: { label: string } | null
   onReturnBack?: () => void
-  onOpenSessions: () => void
+  /** Phone: open the sidebar sheet (repo rail). The header dropdown switches sessions; the sheet lists repos. */
+  onOpenSessions?: () => void
   needsCount?: number
   alertsCount?: number
   unreadFeed?: boolean
   unreadTargets?: Set<string>
+  /** Sessions with an unread agy reply; the header dropdown badges them. */
+  unreadAgy?: Set<string>
   onToggleFeed?: () => void
   onNeeds?: () => void
   onHandoff?: (draft: HandoffDraft) => void
@@ -159,6 +161,7 @@ export function SessionCanvas({
   alertsCount = 0,
   unreadFeed = false,
   unreadTargets,
+  unreadAgy,
   onToggleFeed,
   onNeeds,
   onHandoff,
@@ -293,6 +296,28 @@ export function SessionCanvas({
   // More than one peer: a small picker names which one to open (and where).
   const [peerPicker, setPeerPicker] = useState<{ from: number; slot: number; grow: boolean; sessions: readonly OpenedSession[] } | null>(null)
 
+  // The per-column dropdown (the only session switcher): one list for every header, rebuilt only
+  // when the sessions or the layout change. Badges come from the same unread sets the sidebar uses.
+  const [switcherOpen, setSwitcherOpen] = useState<number | null>(null)
+  const switcherList = useMemo(
+    () => buildSwitcherList(model, panes.layout, { unreadTargets, unreadAgy }),
+    [model, panes.layout, unreadTargets, unreadAgy],
+  )
+  const switcherCtx = useMemo(
+    () => ({
+      list: switcherList,
+      open: switcherOpen,
+      setOpen: setSwitcherOpen,
+      onPick: (slot: number, row: { key: string }) => {
+        setSwitcherOpen(null)
+        const target = model.byName.get(row.key) || model.findWorker(row.key)?.worker
+        const url = target && 'session_url' in target ? target.session_url : null
+        panes.switchIn(slot, row.key, url, model.byName.get(row.key)?.session_title)
+      },
+    }),
+    [switcherList, switcherOpen, panes.switchIn, model],
+  )
+
   // Open peer: the peers of the pane's lead (its agy buddy, or the web side of an agy pane),
   // planned through the same reducer rules as a click. A peer already on screen is a focus.
   const openPeer = useCallback((index: number) => {
@@ -343,6 +368,7 @@ export function SessionCanvas({
       const d = describe(index)
       out.push({
         name: d.name,
+        targetName: d.pane.targetName,
         badge: d.identity,
         showSplitControls: false,
         maximized: maximizedSlot === index,
@@ -386,22 +412,6 @@ export function SessionCanvas({
     onCopyId,
   ])
 
-  const glyph = (d: ReturnType<typeof describe>) =>
-    d.cfHarness ? (
-      <Cloud size={13} className="shrink-0 text-[var(--color-accent-ink)]" aria-hidden />
-    ) : d.acp ? (
-      <AgyStar className="shrink-0 text-[var(--color-accent-ink)]" />
-    ) : d.agy ? (
-      <Terminal size={13} className="shrink-0 text-[var(--color-accent-ink)]" aria-hidden />
-    ) : (
-      <span
-        className={cn('sb-dot', d.live ? 'sb-dot--live' : 'sb-dot--idle')}
-        aria-hidden
-      />
-    )
-
-  const pair = leadPair(model, panes)
-
   const renderPane = (side: PaneSide | number) => {
     const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
     const sideKey: PaneSide = index === 0 ? 'left' : 'right'
@@ -437,7 +447,7 @@ export function SessionCanvas({
         {!mergedAcp && (
           <div className="am-pane-toolbar am-pane-hd flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border px-2 pl-3 max-md:hidden">
             <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
-              <PaneRoleBadge badge={d.identity} className="am-pane-hd__badge" />
+              <PaneSessionSwitcher slot={index} />
               <span className="am-pane-hd__title truncate text-[11px] font-normal text-muted-foreground" title={d.name}>
                 {d.name || 'No session'}
               </span>
@@ -520,14 +530,14 @@ export function SessionCanvas({
     )
   }
 
-  const active = describe(activePane)
   const leftIsWorker = panes.panes.left.targetName.startsWith('worker:')
   const workerOwner = leftIsWorker ? model.workerLead(panes.panes.left.targetName) : undefined
-  const phoneName = pair ? targetLabel(pair.web.target_name) : active.name
-  const leftName = pair ? targetLabel(pair.web.target_name) : describe('left').name
-  const bead = model.leadRow(pair ? pair.web.target_name : panes.panes.left.targetName)?.current?.id
+  const leftName = describe('left').name
+  const bead = model.leadRow(panes.panes.left.targetName)?.current?.id
   return (
     <TooltipProvider>
+     <PaneSessionSwitcherContext.Provider value={switcherCtx}>
+      <ActiveSlotContext.Provider value={activeIndex}>
       <section
         className="oc-shell oc-session flex h-full min-h-0 min-w-0 w-full flex-col bg-background text-foreground"
         data-pane-count={paneCount}
@@ -720,25 +730,23 @@ export function SessionCanvas({
               <ChevronLeft size={18} />
               {returnOrigin && <span className="text-xs">{returnOrigin.label}</span>}
             </Button>
-            <button
-              type="button"
-              className="oc-phone-bar__title flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1 text-left text-foreground active:bg-accent"
-              aria-label={`${phoneName || 'No session'}: switch session`}
-              onClick={onOpenSessions}
-            >
-              {pair ? (
-                <span className="oc-glyph" data-tone={model.visual(pair.web.target_name).tone}>
-                  {model.visual(pair.web.target_name).glyph}
-                </span>
-              ) : (
-                glyph(active)
-              )}
-              <span className="truncate text-[13px] font-semibold text-foreground">
-                {phoneName || 'No session'}
-              </span>
-              <ChevronDown size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-            </button>
-            {pair && <LeadSwitch model={model} panes={panes} allowBoth unreadTargets={unreadTargets} />}
+            {/* The phone header title is the session dropdown: the one switcher, no slot chrome. */}
+            <div className="oc-phone-bar__title flex h-9 min-w-0 flex-1 items-center">
+              <PhoneSessionSwitcher />
+            </div>
+            {onOpenSessions && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9 min-w-9 shrink-0 px-1.5 text-foreground"
+                aria-label="Sessions"
+                data-testid="phone-sessions"
+                onClick={onOpenSessions}
+              >
+                <PanelLeftOpen size={18} />
+              </Button>
+            )}
             {webPush && <PushNotificationBell webPush={webPush} variant="phone" />}
             <RefreshButton
               variant="phone"
@@ -884,9 +892,30 @@ export function SessionCanvas({
           </div>
         )}
       </section>
+      </ActiveSlotContext.Provider>
+     </PaneSessionSwitcherContext.Provider>
     </TooltipProvider>
   )
 }
+
+/**
+ * Phone: a single column, so the header dropdown belongs to the active slot. The same
+ * component as the desktop headers, with a 36px touch trigger and no slot number.
+ */
+function PhoneSessionSwitcher() {
+  const ctx = useContext(PaneSessionSwitcherContext)
+  const [active, setActive] = useState(0)
+  const panes = useContext(ActiveSlotContext)
+  useEffect(() => { if (panes != null) setActive(panes) }, [panes])
+  if (!ctx) return null
+  return (
+    <div className="am-switcher--phone" data-slot-chrome="none">
+      <PaneSessionSwitcher slot={active} phone />
+    </div>
+  )
+}
+
+const ActiveSlotContext = createContext<number | null>(null)
 
 function EmptyCanvas({
   model,

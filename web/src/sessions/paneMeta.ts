@@ -31,6 +31,8 @@ export interface PaneSlotControls {
 
 export interface PaneChrome {
   name?: string
+  /** Session id (target name) this pane shows; the header dropdown names it. */
+  targetName?: string
   /** Role/product badge identity, derived from session/product data. */
   badge?: PaneIdentity
   showSplitControls: boolean
@@ -102,6 +104,17 @@ export interface ComposerContextBridge {
 
 export const PaneMetaContext = createContext<((meta: PaneMeta) => void) | null>(null)
 export const PaneChromeContext = createContext<PaneChrome | null>(null)
+
+/** One session list for every pane header dropdown; provided once by SessionCanvas. */
+export interface SessionSwitcherContextValue {
+  list: ReturnType<typeof import('./sessionSwitcherModel.ts').buildSwitcherList>
+  /** The slot whose dropdown is open, or null. Only one list is open at a time. */
+  open: number | null
+  setOpen: (slot: number | null) => void
+  /** Show `row.key` in slot `slot` (trade with its column, or replace only this one). */
+  onPick: (slot: number, row: { key: string }) => void
+}
+export const PaneSessionSwitcherContext = createContext<SessionSwitcherContextValue | null>(null)
 export const ComposerContext = createContext<ComposerContextBridge | null>(null)
 
 /** Subscribe one tiny meter to a single slot's metadata; siblings never re-render. */

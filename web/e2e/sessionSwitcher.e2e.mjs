@@ -84,7 +84,8 @@ const state = (page) =>
 /** Open Sessions at a fresh origin with the given slots, and wait until every filled pane is mounted. */
 async function openSessions(page, { visible, preset = 'row', slots }) {
   await page.goto(`${BASE}/#/s`)
-  await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 })
+  // The phone has no sidebar on the Sessions route (it is a sheet) and no desktop toolbar.
+  await page.locator('[data-testid="repo-tree"], section[aria-label="Sessions"]').first().waitFor({ timeout: 15000 })
   await page.evaluate(
     ({ visible, preset, slots }) => {
       window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify({ version: 3, visible, preset, slots }))
@@ -92,7 +93,7 @@ async function openSessions(page, { visible, preset = 'row', slots }) {
     { visible, preset, slots: [...slots, EMPTY, EMPTY, EMPTY, EMPTY].slice(0, 4) },
   )
   await page.reload()
-  await page.locator(HEADER).waitFor({ timeout: 15000 })
+  await page.locator(`${HEADER}, section[aria-label="Sessions"]`).first().waitFor({ timeout: 15000 })
   if (visible === 4) await page.locator(`[data-testid="quad-grid"][data-arrangement="${preset === 'grid' ? 'grid' : 'row'}"]`).waitFor({ timeout: 15000 })
   const filled = slots.filter((s) => s.targetName).length
   await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot] .oc-pane__deck').length >= n, filled, { timeout: 15000 })
@@ -174,7 +175,7 @@ await gate('2. Picking a session open in column M swaps the two columns', async 
   const list = await openSwitcher(page, 0)
   const r = await rows(list)
   const marker = r.find((x) => x.key === 'quill-ferry:agy')?.inSlot
-  if (marker !== '2') fail(`swap: quill-ferry:agy should carry "in 3" inside slot 1's list (got ${JSON.stringify(marker)})`)
+  if (marker !== '3') fail(`swap: quill-ferry:agy should carry "in 3" inside column 1's list (got ${JSON.stringify(marker)})`)
   else log('"in 3" marks the session that column 3 already shows')
   await list.locator('[data-testid="session-switcher-row"][data-key="quill-ferry:agy"]').click()
   await page.waitForFunction(
@@ -198,7 +199,7 @@ await gate('2. Picking a session open in column M swaps the two columns', async 
     else log(`every column width held within 2px across the swap (worst ${worst.toFixed(2)}px)`)
   }
   // A swap is a trade, not a replace: nothing is pushed on the back stack.
-  await page.keyboard.press('Meta+[')
+  await page.keyboard.press('Control+Shift+[')
   await page.waitForTimeout(300)
   const undone = await state(page)
   if (undone.slots[0] !== 'quill-ferry:agy') fail(`swap: Cmd+[ undid a swap (it should not) -> ${undone.slots.join(',')}`)
@@ -229,8 +230,7 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   if (new Set(after.slots.filter(Boolean)).size !== 4) fail(`replace: four distinct sessions expected, got ${JSON.stringify(after.slots)}`)
   if ((await page.locator('[data-testid="slot-undo-toast"]').count()) !== 1) fail('replace: no undo toast')
   // Cmd+[ restores the displaced session into the same column.
-  await page.locator('[data-testid="repo-tree"]').click({ position: { x: 4, y: 4 } })
-  await page.keyboard.press('Meta+[')
+  await page.keyboard.press('Control+Shift+[')
   await page.waitForFunction(
     () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === 'lumen-park:oc',
     null,
@@ -301,11 +301,15 @@ await gate('6. The phone header switches sessions with no slot chrome', async ()
   const { ctx, page } = await newPage({ width: 390, height: 844 })
   await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
   // No slot chrome on the phone: no slot numbers, no layout switcher, no desktop toolbar.
-  const chrome = await page.evaluate(() => ({
-    triggers: document.querySelectorAll('[data-testid="layout-switcher"]').length,
-    header: document.querySelectorAll('header[aria-label="Session"]').length,
-    slotNumbers: [...document.querySelectorAll('[data-testid="slot-badge"]')].length,
-  }))
+  const chrome = await page.evaluate(() => {
+    const shown = (el) => Boolean(el) && el.getClientRects().length > 0
+    return {
+      triggers: [...document.querySelectorAll('[data-testid="layout-switcher"]')].filter(shown).length,
+      header: [...document.querySelectorAll('header[aria-label="Session"]')].filter(shown).length,
+      railButton: [...document.querySelectorAll('[data-testid="phone-sessions"]')].filter(shown).length,
+      slotNumbers: [...document.querySelectorAll('[data-testid="slot-badge"], .am-switcher__n')].filter(shown).length,
+    }
+  })
   if (chrome.triggers + chrome.header > 0) fail(`phone: slot chrome present ${JSON.stringify(chrome)}`)
   else log('phone: no layout switcher, no desktop toolbar, no slot numbers')
   // The phone header title is the dropdown.
@@ -335,13 +339,12 @@ await gate('7. The hover ghost and the sidebar open-on-the-right rule are gone',
   await page.waitForTimeout(300)
   if ((await page.locator('[data-testid="slot-preview"]').count()) > 0) fail('ghost: the hover ->N ghost still renders')
   else log('no hover ghost on a sidebar row')
-  if ((await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"] [data-testid="slot-badge"]').getAttribute('data-slot')) !== null) {
-    const b = await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"] [data-testid="slot-badge"]').getAttribute('data-slot')
-    if (b) fail(`ghost: unopened row shows a slot badge (${b})`)
-  }
+  const badge = await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"] [data-testid="slot-badge"]').count()
+  if (badge > 0) fail(`sidebar: an unopened row still shows a slot badge (${badge})`)
   // A plain click opens in the active column; Shift+click no longer forces column 2.
-  await page.locator('[data-pane-slot="0"] .am-pane-hd').first().click({ position: { x: 24, y: 14 } })
-  await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"] .am-row__open').click()
+  // (Activate the pane through its title, not the header's left edge: that is the dropdown trigger now.)
+  await page.locator('[data-pane-slot="0"] .am-pane-hd__title').first().click()
+  await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"] .am-row__open').click({ modifiers: ['Shift'] })
   await page.waitForFunction(
     () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'quill-ferry:agy',
     null,

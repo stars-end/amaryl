@@ -77,10 +77,12 @@ export interface SlotState {
 }
 
 export type SlotAction =
-  /** Sidebar click / palette open: the click rules decide the slot. */
+  /** Sidebar click / palette open: focus when already on screen, else replace the active slot. */
   | { type: 'open'; session: OpenedSession; now?: number }
   /** Put a session in a specific slot (Cmd+Shift+1-4, drag/drop, explicit picker). */
   | { type: 'place'; slot: number; session: OpenedSession; now?: number }
+  /** Per-column dropdown: show `session` in slot `slot` (trade with its column, or replace only this one). */
+  | { type: 'switch'; slot: number; session: OpenedSession; now?: number }
   /** Cmd+[: undo the last replace in a slot (default: the active slot). */
   | { type: 'back'; slot?: number; now?: number }
   /** Cmd+W: empty a slot (default: the active slot). */
@@ -205,42 +207,49 @@ function replaceInSlot(state: SlotState, slot: number, session: OpenedSession, n
   return withActive({ ...state, layout: { ...state.layout, slots }, back, undo, flash: { slot, tick: now } }, slot)
 }
 
-export type OpenPreview = { kind: 'focus'; slot: number } | { kind: 'swap'; slot: number } | { kind: 'empty'; slot: number } | { kind: 'replace'; slot: number }
-
-/**
- * Dry run: what would opening `sessionId` do? Pure; never mutates. The hover
- * ghost preview reads this to outline the destination slot before the click.
- */
-export function previewOpen(state: SlotState, sessionId: string): OpenPreview {
-  const at = slotOfSession(state.layout, sessionId)
-  if (at >= 0) return isVisible(state, at) ? { kind: 'focus', slot: at } : { kind: 'swap', slot: actionActive(state) }
-  const empty = state.layout.slots.findIndex((s, i) => isVisible(state, i) && !s.targetName)
-  return empty >= 0 ? { kind: 'empty', slot: empty } : { kind: 'replace', slot: actionActive(state) }
-}
-
 export function slots(state: SlotState, action: SlotAction): SlotState {
   switch (action.type) {
     case 'open': {
       const now = action.now ?? 0
       const { session } = action
       const at = slotOfSession(state.layout, session.sessionId)
-      const p = previewOpen(state, session.sessionId)
-      // A focus or an open into an empty slot replaces nothing: any earlier toast is spent.
-      if (p.kind === 'focus') return { ...state, active: p.slot, undo: null, flash: { slot: p.slot, tick: now } }
-      if (p.kind === 'swap') {
-        // In a hidden slot: swap it with the active slot. The displaced session is
-        // remembered on the active slot's back stack, like any replace.
-        const target = p.slot
+      // Already on screen: focus it. A session that is on screen never moves.
+      if (at >= 0 && isVisible(state, at)) return { ...state, active: at, undo: null, flash: { slot: at, tick: now } }
+      if (at >= 0) {
+        // In a hidden slot: trade it with the active slot so it comes on screen. The displaced
+        // session moves to the hidden slot (nothing is lost, so nothing is pushed).
+        const target = actionActive(state)
         const displaced = sessionOf(state.layout.slots[target])
         const slotsArr = state.layout.slots.slice()
         slotsArr[target] = toSlot(session)
         slotsArr[at] = displaced ? toSlot(displaced) : emptySlot(at)
-        // A swap loses nothing (the displaced session moves to the hidden slot), so it
-        // is not a replace: nothing is pushed and any earlier toast is spent.
         return withActive({ ...state, layout: { ...state.layout, slots: slotsArr }, undo: null, flash: { slot: target, tick: now } }, target)
       }
-      if (p.kind === 'empty') return replaceInSlot({ ...state, undo: null }, p.slot, session, now)
-      return replaceInSlot(state, p.slot, session, now)
+      const empty = state.layout.slots.findIndex((s, i) => isVisible(state, i) && !s.targetName)
+      if (empty >= 0) return replaceInSlot({ ...state, undo: null }, empty, session, now)
+      return replaceInSlot(state, actionActive(state), session, now)
+    }
+    case 'switch': {
+      // The per-column dropdown: put `session` in slot `slot`, whichever slot it is in today.
+      // Open elsewhere (any slot, also a hidden one): the two columns trade, nothing is lost,
+      // nothing is pushed. Not open: exactly that column is replaced (pushed on its back stack,
+      // so Cmd+[ restores it). The column widths are never touched.
+      const slot = Math.max(0, Math.min(MAX_SLOTS - 1, Math.trunc(Number.isFinite(action.slot) ? action.slot : 0)))
+      const now = action.now ?? 0
+      const { session } = action
+      const at = slotOfSession(state.layout, session.sessionId)
+      const grown = slot < state.layout.visible ? state : { ...state, layout: { ...state.layout, visible: 4 as const }, maximized: null }
+      if (at === slot) return { ...state, active: slot, undo: null, flash: { slot, tick: now } }
+      if (at >= 0) {
+        const slotsArr = state.layout.slots.slice()
+        const displaced = state.layout.slots[slot]
+        slotsArr[slot] = toSlot(session)
+        slotsArr[at] = displaced?.targetName ? displaced : emptySlot(at)
+        return withActive({ ...state, layout: { ...state.layout, slots: slotsArr }, undo: null, flash: { slot, tick: now } }, slot)
+      }
+      const cur = grown.layout.slots[slot]
+      const next = replaceInSlot(cur?.targetName ? grown : { ...grown, undo: null }, slot, session, now)
+      return next.active === slot ? next : { ...next, active: slot }
     }
     case 'place': {
       const slot = Math.max(0, Math.min(MAX_SLOTS - 1, Math.trunc(Number.isFinite(action.slot) ? action.slot : 0)))
