@@ -4,54 +4,54 @@
 
 @theme static {
   /* Grounds: warm obsidian-plum, darkest (page) to lightest (chip). */
-  --color-bg-0: #09080b; /* page */
-  --color-bg-1: #0e0b0f; /* window */
-  --color-bg-2: #111015; /* top bar */
-  --color-bg-3: #141116; /* card */
-  --color-bg-4: #222026; /* active row */
-  --color-bg-5: #29232d; /* chip */
+  --color-bg-0: var(--s0); /* page */
+  --color-bg-1: var(--s1); /* window */
+  --color-bg-2: var(--s2); /* top bar */
+  --color-bg-3: var(--s3); /* card */
+  --color-bg-4: var(--s4); /* active row */
+  --color-bg-5: var(--s5); /* chip */
 
-  --color-sidebar: #161318;
-  --color-tree: #141317;
-  --color-pane-left: #121015;
-  --color-pane-right: #141015;
-  --color-code: #0c090e;
-  --color-reply: #242026;
-  --color-composer: #252028;
-  --color-chip: #29232d;
-  --color-chip-hover: #322b38;
-  --color-status: #252027;
-  --color-diff-del: #e89a9d;
-  --color-diff-add: #a9e5b2;
-  --color-send: #302935;
+  --color-sidebar: var(--surface-sidebar);
+  --color-tree: var(--surface-tree);
+  --color-pane-left: var(--surface-pane-left);
+  --color-pane-right: var(--surface-pane-right);
+  --color-code: var(--surface-code);
+  --color-reply: var(--surface-reply);
+  --color-composer: var(--surface-composer);
+  --color-chip: var(--s5);
+  --color-chip-hover: var(--surface-chip-hover);
+  --color-status: var(--surface-status);
+  --color-diff-del: var(--diff-del);
+  --color-diff-add: var(--diff-add);
+  --color-send: var(--surface-send);
 
   /* Hairlines (1px, solid). */
-  --color-line-1: #28242c; /* rule */
-  --color-line-2: #29252d; /* window */
-  --color-line-3: #39333e; /* card hover */
-  --color-line-sidebar: #252127;
-  --color-line-pane: #2b262e;
-  --color-line-card: #29242b;
+  --color-line-1: var(--line); /* rule */
+  --color-line-2: var(--line-window); /* window */
+  --color-line-3: var(--line-strong); /* card hover */
+  --color-line-sidebar: var(--line-sidebar);
+  --color-line-pane: var(--line-pane);
+  --color-line-card: var(--line-card);
 
   /* Ink: primary, body, muted, dim. */
-  --color-ink-1: #f4f2f4;
-  --color-ink-2: #aaaaaa;
-  --color-ink-3: #96909b;
-  --color-ink-4: #68626d;
+  --color-ink-1: var(--t1);
+  --color-ink-2: var(--t2);
+  --color-ink-3: var(--t3);
+  --color-ink-4: var(--t4);
 
   /* Amethyst: agy, Neon, primary send. */
-  --color-accent: #8835df;
-  --color-accent-border: #9839e8;
-  --color-accent-deep: #8832df;
-  --color-accent-ink: #a571e4;
-  --color-accent-tag: #9b77b4;
-  --color-accent-code: #9264c5;
+  --color-accent: var(--c-accent);
+  --color-accent-border: var(--accent-line-strong);
+  --color-accent-deep: var(--c-accent-hover);
+  --color-accent-ink: var(--c-info);
+  --color-accent-tag: var(--accent-tag);
+  --color-accent-code: var(--accent-code);
 
   /* Semantic color only for real state. */
-  --color-attn: #f3bd60; /* founder attention */
-  --color-live: #28c840; /* running, shipped, added */
-  --color-risk: #f26064; /* blocked, failed, removed */
-  --color-info: #a571e4; /* focus, links: the amethyst eyebrow, no blue */
+  --color-attn: var(--c-attention); /* founder attention */
+  --color-live: var(--c-live); /* running, shipped, added */
+  --color-risk: var(--c-danger); /* blocked, failed, removed */
+  --color-info: var(--c-info); /* focus, links: the amethyst eyebrow, no blue */
 
   --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -94,7 +94,7 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
+  --color-accent: var(--c-accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
@@ -113,87 +113,84 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
 }
 
+/* Semantic layer: every legacy name resolves to a scheme primitive (src/schemes/primitives.css).
+   No literal colour may appear here (scripts/check-colors.mjs). */
 :root {
-  /* Preserve legacy Juice variables alongside @theme inline semantic mappings. */
-  --color-accent: #8835df;
-  --color-sidebar: #161318;
+  /* Legacy Juice names kept for the components that still read them. */
+  --color-accent: var(--c-accent);
 
-  /* Obsidian-plum shadcn/ui semantic token map */
-  --background: #0e0b0f;
-  --foreground: #f4f2f4;
-  --card: #111015;
-  --card-foreground: #f4f2f4;
-  --popover: #141116;
-  --popover-foreground: #f4f2f4;
-  --primary: #8835df;
-  --primary-foreground: #f4f2f4;
-  --secondary: #222026;
-  --secondary-foreground: #f4f2f4;
-  --muted: #141116;
-  --muted-foreground: #96909b;
-  --accent: #29232d;
-  --accent-foreground: #f4f2f4;
-  --destructive: #f26064;
-  --destructive-foreground: #f4f2f4;
-  --border: #28242c;
-  --input: #39333e;
-  --ring: #9839e8;
-  --chart-1: #a571e4;
-  --chart-2: #28c840;
-  --chart-3: #f3bd60;
-  --chart-4: #96909b;
-  --chart-5: #68626d;
+  /* shadcn/ui semantic map */
+  --background: var(--s1);
+  --foreground: var(--t1);
+  --card: var(--s2);
+  --card-foreground: var(--t1);
+  --popover: var(--s3);
+  --popover-foreground: var(--t1);
+  --primary: var(--c-accent);
+  --primary-foreground: var(--t1);
+  --secondary: var(--s4);
+  --secondary-foreground: var(--t1);
+  --muted: var(--s3);
+  --muted-foreground: var(--t3);
+  --accent: var(--s5);
+  --accent-foreground: var(--t1);
+  --destructive: var(--c-danger);
+  --destructive-foreground: var(--t1);
+  --border: var(--line);
+  --input: var(--line-strong);
+  --ring: var(--accent-line-strong);
+  --chart-1: var(--c-info);
+  --chart-2: var(--c-live);
+  --chart-3: var(--c-attention);
+  --chart-4: var(--t3);
+  --chart-5: var(--t4);
   --radius: 8px;
-  --sidebar: #09080b;
-  --sidebar-foreground: #f4f2f4;
-  --sidebar-border: #252127;
-  --sidebar-accent: #29232d;
-  --sidebar-accent-foreground: #f4f2f4;
-  --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.45);
+  --sidebar: var(--s0);
+  --sidebar-foreground: var(--t1);
+  --sidebar-border: var(--line-sidebar);
+  --sidebar-accent: var(--s5);
+  --sidebar-accent-foreground: var(--t1);
+  --shadow-popover: var(--shadow-popover-value);
 
-  --attn-bg: rgb(243 189 96 / 0.14);
-  --attn-border: rgb(243 189 96 / 0.28);
-  --live-bg: rgb(40 200 64 / 0.11);
-  --risk-bg: rgb(242 96 100 / 0.11);
-  --risk-border: rgb(242 96 100 / 0.3);
-  --accent-bg: rgb(136 50 223 / 0.14);
-  --accent-line: rgb(152 57 232 / 0.34);
-  --accent-ink-bg: rgb(165 113 228 / 0.14);
-  --accent-ink-line: rgb(165 113 228 / 0.25);
-  --accent-tag-bg: rgb(155 119 180 / 0.1);
-  --hover-bg: rgb(255 255 255 / 0.035);
+  /* Soft state washes: one ink at a fixed alpha over whatever surface is underneath. */
+  --attn-bg: color-mix(in srgb, var(--c-attention) 14%, transparent);
+  --attn-border: color-mix(in srgb, var(--c-attention) 28%, transparent);
+  --live-bg: color-mix(in srgb, var(--c-live) 11%, transparent);
+  --risk-bg: color-mix(in srgb, var(--c-danger) 11%, transparent);
+  --risk-border: color-mix(in srgb, var(--c-danger) 30%, transparent);
+  --accent-bg: color-mix(in srgb, var(--c-accent) 14%, transparent);
+  --accent-ink-bg: color-mix(in srgb, var(--c-info) 14%, transparent);
+  --accent-ink-line: color-mix(in srgb, var(--c-info) 25%, transparent);
+  --accent-tag-bg: color-mix(in srgb, var(--accent-tag) 10%, transparent);
+  --hover-bg: color-mix(in srgb, var(--t1) 3.5%, transparent);
+  --search-focus-line: color-mix(in srgb, var(--accent-line-strong) 65%, transparent);
+  --scrim: color-mix(in srgb, var(--s0) 72%, transparent);
 
-  /* Shared transcript reading typography & high-contrast markdown palette (OpenCode + Agy) */
+  /* Markdown prose: the prose hues live in src/schemes/surfaces.css; the tints derive here. */
+  --md-h1-border: color-mix(in srgb, var(--md-h1) 24%, transparent);
+  --md-h2-accent: color-mix(in srgb, var(--md-h2) 55%, transparent);
+  --md-code-bg: color-mix(in srgb, var(--md-h2) 11%, transparent);
+  --md-code-border: color-mix(in srgb, var(--md-h2) 24%, transparent);
+  --md-link-underline: color-mix(in srgb, var(--md-h2) 42%, transparent);
+  --md-quote-border: var(--md-h2);
+  --md-quote-bg: color-mix(in srgb, var(--md-h2) 6%, transparent);
+  --md-table-zebra: color-mix(in srgb, var(--t1) 2.5%, transparent);
+
+  /* Shared transcript reading typography (OpenCode + Agy) */
   --transcript-font-size: 15px;
   --transcript-line-height: 1.65;
-  --transcript-ink: #eef0f6;
-  --transcript-strong: #ffffff;
-  --transcript-muted: #c2bcc7;
   --transcript-user-bg: color-mix(in srgb, var(--color-accent) 11%, var(--color-reply));
   --transcript-user-border: color-mix(in srgb, var(--color-accent-border) 38%, var(--color-line-3));
 
-  /* Multi-colored hierarchical markdown headers (WCAG AA+/AAA on dark surfaces) */
-  --md-h1: #f6c177;
-  --md-h1-border: rgb(246 193 119 / 0.24);
-  --md-h2: #7dd3fc;
-  --md-h2-accent: rgb(125 211 252 / 0.55);
-  --md-h3: #c4b5fd;
-  --md-h4: #6ee7b7;
-  --md-h5: #fda4af;
-  --md-h6: #cbd5e1;
-
-  /* Markdown inline code, links, blockquotes, and tables */
-  --md-code-ink: #a5f3fc;
-  --md-code-bg: rgb(125 211 252 / 0.11);
-  --md-code-border: rgb(125 211 252 / 0.24);
-  --md-link: #7dd3fc;
-  --md-link-hover: #bae6fd;
-  --md-link-underline: rgb(125 211 252 / 0.42);
-  --md-quote-border: #7dd3fc;
-  --md-quote-bg: rgb(125 211 252 / 0.06);
-  --md-quote-ink: #d9d6e0;
-  --md-table-head-bg: #1b1720;
-  --md-table-zebra: rgb(255 255 255 / 0.025);
+  /* Pane chrome, the colours components paint with. Derived from the scheme primitives plus the
+     per-pane --repo-h hue (set inline); --pane-* is what shell.css reads. */
+  --pane-header-h: 28px;
+  --pane-header-ink: var(--t3);
+  --pane-header-ink-active: var(--t2);
+  --pane-title-ink: var(--t3);
+  --pane-divider: var(--line-pane);
+  --pane-active-ring: var(--t1);
+  --pane-active-ring-w: 2px;
 }
 
 :root[data-transcript-size='s'],
