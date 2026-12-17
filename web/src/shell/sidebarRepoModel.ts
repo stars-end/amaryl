@@ -8,9 +8,10 @@
  * The repo name is never repeated inside its own group.
  *
  * Nothing here knows a repo or lead name: order comes from config
- * (`sidebar.repos`), colour from a hash of the repo name (overridable by
- * `repos.<name>.color`), and the hover preview is a dry run of the slot
- * reducer so it can never disagree with what a click does.
+ * (`sidebar.repos`), and colour is a fixed palette assigned by that order (the
+ * n-th group gets the n-th palette hue, wrapped), overridable per repo by
+ * `repos.<name>.color`. Two repos never collide on a near-identical hue, and a
+ * repo's colour does not change because a sibling was renamed.
  */
 import { isLive, leadBase, visibleWorkers, workerKey } from '../sessions/labels.ts'
 import { isVisible, slotOfSession, type SlotState } from '../sessions/slotReducer.ts'
@@ -63,28 +64,13 @@ export function normalizeSidebarRepos(raw: unknown): SidebarRepoConfig {
 
 // --- Repo hue -----------------------------------------------------------------
 
-/** FNV-1a 32-bit; stable across runs and platforms. */
-export function hashName(name: string): number {
-  let h = 0x811c9dc5
-  for (let i = 0; i < name.length; i += 1) {
-    h ^= name.charCodeAt(i)
-    h = Math.imul(h, 0x01000193) >>> 0
-  }
-  return h >>> 0
-}
-
 /**
- * Muted hue (0-360) for a repo name. The hash picks one of 24 fixed spokes
- * (15° apart) plus a ±4° jitter, so two repos sit at least ~7° apart unless
- * they land on the same spoke. Deterministic across runs and platforms.
+ * Fixed palette for repo groups, in order: five spokes 72° apart (blue, orange,
+ * pink, green, teal), none in the amber band reserved for needs-you. The n-th
+ * group takes the n-th hue, wrapping around, so no two neighbouring repos read
+ * as one colour and a repo never changes colour because a sibling was renamed.
  */
-export function repoHue(name: string): number {
-  if (!name) return 260
-  const h = hashName(name)
-  const spoke = h % 24
-  const jitter = ((h >>> 5) % 9) - 4
-  return (spoke * 15 + jitter + 360) % 360
-}
+export const REPO_HUE_PALETTE: readonly number[] = [258, 42, 330, 114, 186]
 
 const NAMED_HUES: Record<string, number> = {
   red: 25,
@@ -143,9 +129,15 @@ function hexHue(hex: string): number | null {
   return ((h * 60) + 360) % 360
 }
 
-/** Resolved `--repo-h` for a repo: the override when it parses, else the hash hue. */
-export function resolveRepoHue(name: string, colors: Record<string, string> = {}): number {
-  return parseHue(colors[name] ?? '') ?? repoHue(name)
+/**
+ * Resolved `--repo-h` for a repo at `index` in the configured group order: the
+ * per-repo colour override when it parses, else the palette hue for that index.
+ */
+export function resolveRepoHue(index: number, name: string, colors: Record<string, string> = {}): number {
+  const override = parseHue(colors[name] ?? '')
+  if (override != null) return override
+  const at = ((Math.trunc(index) % REPO_HUE_PALETTE.length) + REPO_HUE_PALETTE.length) % REPO_HUE_PALETTE.length
+  return REPO_HUE_PALETTE[at]
 }
 
 // --- Attention ----------------------------------------------------------------
@@ -221,7 +213,7 @@ export type RepoLeaf =
 export interface RepoGroup {
   repo: string
   hue: number
-  /** Stable within the sidebar, 0-based, in config order. */
+  /** Stable within the sidebar, 0-based, in config order. Also the palette index. */
   index: number
   /** agy rows, then OpenCode rows, then one workers row, then CF companions. */
   leaves: RepoLeaf[]
@@ -277,7 +269,7 @@ export function buildRepoGroups(input: RepoGroupsInput): RepoGroup[] {
       l = []
       leavesOf.set(repo, l)
       workersOf.set(repo, [])
-      groups.set(repo, { repo, hue: resolveRepoHue(repo, colors), index: 0, leaves: l, attention: 'idle', needsYou: 0 })
+      groups.set(repo, { repo, hue: 0, index: 0, leaves: l, attention: 'idle', needsYou: 0 })
     }
     return l
   }
@@ -345,6 +337,7 @@ export function buildRepoGroups(input: RepoGroupsInput): RepoGroup[] {
   out.sort((a, b) => rank(a.repo) - rank(b.repo))
   out.forEach((g, i) => {
     g.index = i
+    g.hue = resolveRepoHue(i, g.repo, colors)
     // Stable within kind: insertion order is kept by Array.prototype.sort.
     g.leaves.sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind])
     g.attention = maxAttention(...g.leaves.map((l) => l.attention))

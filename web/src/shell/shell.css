@@ -158,12 +158,10 @@
 }
 
 /* ---- Repo-grouped sidebar visual language ----------------------------------
-   repo     : muted OKLCH hue from `--repo-h` (set per group from the repo-name hash or config)
+   repo     : muted OKLCH hue from `--repo-h` (set inline per group from a fixed palette by configured order)
    harness  : shape + font, never colour
    active   : brightness of the repo hue (not a second hue)
    attention: idle / working / unread / needs-you; amber is reserved for needs-you only */
-.sb-repo,
-.sb-row { --repo-h: 260; }
 .sb-repo__swatch {
   width: 8px;
   height: 8px;

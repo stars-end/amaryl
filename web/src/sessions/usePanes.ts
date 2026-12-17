@@ -33,12 +33,9 @@ import {
   type UndoToast,
 } from './slotReducer.ts'
 import { sessionStore, type SessionStore } from './sessionStore.ts'
-import { planWorkspace, type WorkspacePlan } from './workspacePlan.ts'
-export { planWorkspace, type WorkspacePlan }
-import { decideSwaps, emptyHysteresis, rankByAttention, type AttentionCandidate } from './attentionRanking'
+import { rankByAttention, type AttentionCandidate } from './attentionRanking'
 import {
   isAgy,
-  isCfHarness,
   paneProblem,
   targetLabel,
   targetPaneUrl,
@@ -47,45 +44,10 @@ import {
   type SessionModel,
 } from './model'
 
-const WORKSPACES_KEY = 'amaryl.workspaces.v1'
-
 /** Pad a short slot list to MAX_SLOTS so positions stay stable. */
 export function padSlots(slots: PaneSlot[]): PaneSlot[] {
   const out = slots.slice()
   while (out.length < MAX_SLOTS) out.push(emptySlot(out.length))
-  return out
-}
-
-export interface LeadWorkspace {
-  leftTarget: string
-  leftUrl: string | null
-  leftLabel?: string
-  showAgy: boolean
-}
-
-function load<T>(key: string, fallback: T, clean: (raw: unknown) => T): T {
-  try {
-    const raw = window.localStorage.getItem(key)
-    return raw ? clean(JSON.parse(raw)) : fallback
-  } catch {
-    return fallback
-  }
-}
-
-function cleanWorkspaces(raw: unknown): Record<string, LeadWorkspace> {
-  if (!raw || typeof raw !== 'object') return {}
-  const out: Record<string, LeadWorkspace> = {}
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!v || typeof v !== 'object') continue
-    const w = v as Partial<LeadWorkspace>
-    if (typeof w.leftTarget !== 'string' || !w.leftTarget) continue
-    out[k] = {
-      leftTarget: w.leftTarget,
-      leftUrl: typeof w.leftUrl === 'string' ? w.leftUrl : null,
-      ...(typeof w.leftLabel === 'string' && w.leftLabel ? { leftLabel: w.leftLabel } : {}),
-      showAgy: Boolean(w.showAgy),
-    }
-  }
   return out
 }
 
@@ -98,16 +60,12 @@ export interface Panes {
   /** Per-slot reload counters (same values as `reloadKeys` for slots 0/1). */
   slotReloadKeys: readonly number[]
   notice: string
-  /** Every sidebar click / palette open. The reducer's click rules pick the slot. */
-  open: (targetName: string, url?: string | null, label?: string) => void
   /**
-   * Lead workspace open. Resolves the pair (lead + agy buddy) the way the
-   * per-lead workspace always did, then places each surface through the reducer.
+   * Every sidebar click / palette open. One reducer action: the click rules
+   * pick the slot (focus when already on screen, else the first empty visible
+   * slot, else the active slot). An already-open session never moves.
    */
-  openWorkspace: (
-    targetName: string,
-    opts?: { side?: PaneSide; isPhone?: boolean; label?: string; url?: string | null; forceAgy?: boolean; preferWeb?: boolean },
-  ) => void
+  open: (targetName: string, url?: string | null, label?: string) => void
   /** Cmd+Shift+N: place a session in a slot. */
   place: (slot: number, targetName: string, url?: string | null, label?: string) => void
   /** Cmd+[ : undo the last replace in a slot (default: the active slot). */
@@ -134,8 +92,6 @@ export interface Panes {
   flashSlot: number | null
   /** Dry run for the hover preview: what slot would this session open into? */
   previewOpen: (sessionId: string) => OpenPreview
-  /** Dry run of the sidebar click rules: which slot the clicked row lands in, and what else moves. */
-  previewWorkspace: (targetName: string, isPhone?: boolean, side?: PaneSide) => WorkspacePlan
   /** Session-keyed store: drafts, scroll and stream state survive slot moves. */
   sessions: SessionStore
   /** Ordered slots (v3). left === slots[0], right === slots[1]. */
@@ -159,8 +115,6 @@ export interface Panes {
   /** True when slot `index` is on screen (any preset). */
   onScreenSlot: (index: number) => boolean
 }
-
-type WorkspaceOpts = { side?: PaneSide; isPhone?: boolean; label?: string; url?: string | null; forceAgy?: boolean; preferWeb?: boolean }
 
 /**
  * The whole slot model is one reducer. `state` is the reducer state; every
@@ -186,15 +140,9 @@ export function usePanes(
       return false
     }
   })
-  const [workspaces, setWorkspaces] = useState<Record<string, LeadWorkspace>>(() =>
-    load(WORKSPACES_KEY, {}, cleanWorkspaces),
-  )
   const [notice, setNotice] = useState('')
-  const hysteresisRef = useRef(emptyHysteresis())
   const seededRef = useRef(false)
   const quadSeededRef = useRef(false)
-  const workspacesRef = useRef(workspaces)
-  workspacesRef.current = workspaces
   const stateRef = useRef(state)
   stateRef.current = state
 
@@ -224,14 +172,6 @@ export function usePanes(
     return () => window.clearTimeout(t)
   }, [state.undo, dispatch])
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaces))
-    } catch {
-      /* storage full or blocked */
-    }
-  }, [workspaces])
-
   // ---- Derived aliases --------------------------------------------------------
   const paneCount: 1 | 2 = layout.visible === 1 ? 1 : 2
   const activePane: PaneSide = sideOf(state.active)
@@ -251,15 +191,7 @@ export function usePanes(
     [dispatch],
   )
 
-  const saveLeadWorkspace = useCallback((leadName: string, patch: Partial<LeadWorkspace>) => {
-    if (!leadName) return
-    setWorkspaces((prev) => {
-      const cur = prev[leadName] || { leftTarget: leadName, leftUrl: null, showAgy: true }
-      return { ...prev, [leadName]: { ...cur, ...patch } }
-    })
-  }, [])
-
-  /** Determine which lead owns the current Left pane (if any). */
+  /** Which lead owns slot 0's session, if any (used by the split toggle to pick its buddy). */
   const ownerLeadOf = useCallback(
     (leftTarget: string): string | null => {
       if (!leftTarget) return null
@@ -306,68 +238,6 @@ export function usePanes(
       dispatch({ type: 'place', slot, session: resolveSession(targetName, url, label), now: Date.now() })
     },
     [dispatch, resolveSession],
-  )
-
-  const openWorkspace = useCallback(
-    (targetName: string, opts?: WorkspaceOpts) => {
-      const target = model.byName.get(targetName)
-      dispatch({ type: 'maximize', slot: null })
-
-      const plan = planWorkspace(model, targetName, opts, workspacesRef.current[targetName], paneCount, targetPaneUrl)
-      if (plan.explicitRight) {
-        place(1, targetName, opts?.url, opts?.label)
-        return
-      }
-
-      /**
-       * Place the planned pair through the reducer: each slot is a plain replace
-       * with its own back entry, so Cmd+[ on either slot restores what the
-       * workspace replaced.
-       */
-      const placePair = (left: OpenedSession, right: OpenedSession | null, visible: 1 | 2) => {
-        const now = Date.now()
-        dispatch({ type: 'place', slot: 0, session: left, now })
-        if (right) dispatch({ type: 'place', slot: 1, session: right, now: now + 1 })
-        else if (stateRef.current.layout.slots[1].targetName) dispatch({ type: 'close', slot: 1 })
-        // A pair is a two-slot layout unless the current one already shows four; then leave it.
-        const cur = stateRef.current.layout.visible
-        if (cur === 4) return
-        if (visible === 2 && cur === 1) dispatch({ type: 'layout', choice: '2x1' })
-        else if (visible === 1 && cur === 2) dispatch({ type: 'close', slot: 1 })
-      }
-      placePair(plan.left, plan.right, plan.visible)
-
-      const owner = targetName.startsWith('worker:') ? model.workerLead(targetName)?.target_name : undefined
-      if (owner) {
-        saveLeadWorkspace(owner, {
-          leftTarget: targetName,
-          leftUrl: opts?.url ?? null,
-          leftLabel: opts?.label,
-          showAgy: plan.visible === 2,
-        })
-      } else if (target && (isAgy(target) ? model.webPeer(targetName) : !isAgy(target) && !isCfHarness(target))) {
-        const leadName = isAgy(target) ? model.webPeer(targetName)!.target_name : targetName
-        saveLeadWorkspace(leadName, {
-          leftTarget: plan.left.sessionId,
-          leftUrl: plan.left.url,
-          leftLabel: plan.left.label,
-          showAgy: plan.visible === 2,
-        })
-      }
-      setNotice(
-        !targetName || (plan.slot === 0 ? plan.left.url : plan.right?.url) || paneProblem(target, targetName, opts?.label, model.pinCommand)
-          ? ''
-          : `${opts?.label || targetLabel(targetName)} has no browser route.`,
-      )
-    },
-    [model, place, paneCount, saveLeadWorkspace, dispatch],
-  )
-
-  /** Dry run for the hover ghost: the slot the clicked session would land in. Reads live state, never mutates. */
-  const previewWorkspace = useCallback(
-    (targetName: string, isPhone = false, side: PaneSide = 'left'): WorkspacePlan =>
-      planWorkspace(model, targetName, { side, isPhone }, workspacesRef.current[targetName], paneCount, targetPaneUrl),
-    [model, paneCount],
   )
 
   const back = useCallback((slot?: number) => dispatch({ type: 'back', slot, now: Date.now() }), [dispatch])
@@ -452,25 +322,6 @@ export function usePanes(
     dispatch({ type: 'layout', choice: '4x1', fill: defaultQuadSlots() })
   }, [isUltra, model, defaultQuadSlots, freshStart, dispatch])
 
-  // Auto ranking: rotate the watch slots 2..3 toward the most urgent sessions. The active
-  // slot is never swapped. Every swap is a reducer action, so the invariants hold.
-  useEffect(() => {
-    if (layout.visible !== 4) return
-    const candidates = attentionCandidates(model, unreadRef.set)
-    const free = [2, 3].filter((i) => i !== state.active)
-    const decision = decideSwaps({
-      slots: free.map((i) => ({ index: i, current: layout.slots[i]?.targetName || '', pinned: false, locked: false })),
-      candidates,
-      state: hysteresisRef.current,
-      now: Date.now(),
-    })
-    hysteresisRef.current = decision.state
-    for (const sw of decision.swaps) {
-      const t = model.byName.get(sw.targetName)
-      if (t) dispatch({ type: 'auto-swap', slot: sw.index, session: resolveSession(t.target_name, targetPaneUrl(t)) })
-    }
-  }, [layout, model, unreadVersion, state.active, dispatch, resolveSession])
-
   // Seed Left once sessions load, heal moved URLs, and drop any session that vanished.
   useEffect(() => {
     if (model.web.length === 0 && !model.defaultTarget) return
@@ -553,9 +404,7 @@ export function usePanes(
     const cur = stateRef.current.layout
     if (cur.visible === 4) dispatch({ type: 'layout', choice: '2x1' })
     else dispatch({ type: 'close', slot: 1 })
-    const owner = ownerLeadOf(cur.slots[0].targetName)
-    if (owner) saveLeadWorkspace(owner, { showAgy: false })
-  }, [dispatch, ownerLeadOf, saveLeadWorkspace])
+  }, [dispatch])
 
   const preview = useCallback((sessionId: string) => previewOpen(stateRef.current, sessionId), [])
 
@@ -580,7 +429,6 @@ export function usePanes(
     onScreenSlot,
     notice,
     open,
-    openWorkspace,
     place,
     back,
     close,
@@ -599,7 +447,6 @@ export function usePanes(
     undo: state.undo,
     flashSlot: state.flash?.slot ?? null,
     previewOpen: preview,
-    previewWorkspace,
   }
 }
 

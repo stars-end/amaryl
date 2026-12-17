@@ -239,8 +239,9 @@ async function checkCompactSidebarRail(browser) {
     await ctx.close()
   }
 
-  // 2. Configured repos: config order wins, repos.<name>.color overrides the hue, and every repo is an ordinary
-  //    single-agy repo (clicking the lead opens OpenCode + agy, data-pane-count=2, even for a legacy agy_only_leads entry).
+  // 2. Configured repos: config order wins, repos.<name>.color overrides the palette hue (fixed palette by order,
+  //    never a name hash), and every repo is an ordinary single-agy repo. A sidebar click is one reducer open:
+  //    the lead lands in slot 1 alone; the agy buddy joins via the LeadSwitch ("Both").
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -302,33 +303,43 @@ async function checkCompactSidebarRail(browser) {
     const names = await page.locator('[data-repo-group]').evaluateAll((els) => els.map((el) => el.getAttribute('data-repo-group')))
     if (JSON.stringify(names.slice(0, 3)) !== JSON.stringify(['alpha-app', 'cos', 'beta-app'])) fail(`repo-rail-configured: expected config order [alpha-app, cos, beta-app], got ${JSON.stringify(names)}`)
     if (!names.includes('gamma')) fail(`repo-rail-configured: gamma repo missing: ${JSON.stringify(names)}`)
-    // Colour override: alpha-app's --repo-h is the red override (0), the others come from the hash.
-    const hues = await page.locator('[data-repo-group]').evaluateAll((els) => Object.fromEntries(els.map((el) => [el.getAttribute('data-repo-group'), Number(el.getAttribute('data-repo-h'))])))
+    // Colour: a fixed palette by configured order (inline --repo-h), so no two repos share a hue; alpha-app's
+    // red override (0) still wins over its palette slot.
+    const hues = await page.locator('[data-repo-group]').evaluateAll((els) => Object.fromEntries(els.map((el) => [el.getAttribute('data-repo-group'), Number(getComputedStyle(el).getPropertyValue('--repo-h'))])))
     if (hues['alpha-app'] !== 0) fail(`repo-rail-configured: alpha-app hue override not applied (${hues['alpha-app']})`)
-    if (hues.cos === hues['beta-app']) fail('repo-rail-configured: two repos hashed to the same hue')
+    if (hues.cos === hues['beta-app']) fail('repo-rail-configured: two repos share a hue')
+    if (new Set(Object.values(hues)).size !== Object.values(hues).length) fail(`repo-rail-configured: hue collision ${JSON.stringify(hues)}`)
+    if ((await page.locator('[data-repo-h]').count()) !== 0) fail('repo-rail-configured: data-repo-h attribute should be gone (--repo-h is inline)')
 
-    // Clicking the cos lead (a legacy agy_only_leads entry) is an ordinary single-agy repo: OpenCode + agy split.
+    // Clicking the cos lead is one reducer open: the lead lands in slot 1, nothing else moves (no auto agy split).
     await page.locator('[data-repo-group="cos"] .sb-row[data-harness="opencode"] .am-row__open').click()
     await page.waitForTimeout(300)
-    const paneCount = await page.locator('.oc-session').getAttribute('data-pane-count')
-    if (paneCount !== '2') fail(`repo-rail-configured: expected OpenCode + agy split (data-pane-count="2") for cos, got ${paneCount}`)
-    // The agy leaf in the same repo is now in slot 2 with a solid badge; the CF companion rides in the same group.
-    const agyBadge = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] [data-testid="slot-badge"][data-on-screen]')
-    await agyBadge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: agy leaf should carry a solid slot badge'))
+    const leadBadge = page.locator('[data-repo-group="cos"] .sb-row[data-harness="opencode"] [data-testid="slot-badge"][data-on-screen]')
+    await leadBadge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: cos lead should carry a solid slot badge'))
+    if ((await leadBadge.getAttribute('data-slot')) !== '0') fail(`repo-rail-configured: cos lead should land in slot 1, got ${await leadBadge.getAttribute('data-slot')}`)
+    const agyBadgeNone = await page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] [data-testid="slot-badge"]').count()
+    if (agyBadgeNone !== 0) fail('repo-rail-configured: a single click must not auto-open the agy buddy')
     const cfInCos = await page.locator('[data-repo-group="cos"] .sb-node[data-leaf-kind="cf"]').count()
     if (cfInCos !== 1) fail(`repo-rail-configured: CF companion should sit in the cos group (got ${cfInCos})`)
+    // The agy buddy joins through the LeadSwitch ("Both"), not by a sidebar click.
+    await page.locator('header[aria-label="Session"]').getByRole('radio', { name: 'Both' }).click()
+    await page.waitForTimeout(300)
+    const paneCount = await page.locator('.oc-session').getAttribute('data-pane-count')
+    if (paneCount !== '2') fail(`repo-rail-configured: expected OpenCode + agy split (data-pane-count="2") after Both, got ${paneCount}`)
+    const agyBadge = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] [data-testid="slot-badge"][data-on-screen]')
+    await agyBadge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: agy leaf should carry a solid slot badge after Both'))
 
     // Hidden slot: maximize one pane so slot 2 is hidden by the layout; the agy leaf badge turns dotted.
     await page.locator('[aria-label="Maximize pane"]').first().click()
     await page.waitForTimeout(400)
     const dotted = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] .sb-slot-badge--dotted')
     if ((await dotted.count()) !== 1) fail('repo-rail-configured: agy leaf in a hidden slot should show a dotted badge')
-    // Hovering it previews the workspace click: lead -> 1, agy -> 2 (the slot the reducer lands it in).
+    // Hovering it previews the reducer click: a hidden slot swaps into the visible (active) slot -> 1.
     await page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"]').hover()
     const ghost2 = page.locator('[data-testid="slot-preview"]')
     await ghost2.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('repo-rail-configured: hover ghost missing on hidden-slot leaf'))
-    if ((await ghost2.getAttribute('data-slot')) !== '1') fail(`repo-rail-configured: hidden-slot agy leaf should preview slot 2, got ${await ghost2.getAttribute('data-slot')}`)
-    if ((await ghost2.innerText()).trim() !== '->2') fail(`repo-rail-configured: ghost text should be ->2, got ${await ghost2.innerText()}`)
+    if ((await ghost2.getAttribute('data-slot')) !== '0') fail(`repo-rail-configured: hidden-slot agy leaf should preview the active slot 1, got ${await ghost2.getAttribute('data-slot')}`)
+    if ((await ghost2.innerText()).trim() !== '->1') fail(`repo-rail-configured: ghost text should be ->1, got ${await ghost2.innerText()}`)
     await page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] .am-row__open').click()
     await page.waitForTimeout(400)
     const solid2 = page.locator('[data-repo-group="cos"] .sb-row[data-harness="agy"] [data-testid="slot-badge"][data-on-screen]')
@@ -524,7 +535,10 @@ async function checkAgyScrollSwitch(browser) {
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
   // Rows are grouped by repo now; address the two agy targets by key rather than by index.
-  const rowA = page.locator('[data-key="session-a:agy"] .am-row__open')
+  // A sidebar click is one open (bd-v8glc.1.6): a lead row + "Both" is the path that puts its agy buddy in
+  // the right pane, so the A -> B -> A switches below go through the lead rows.
+  const rowA = page.locator('[data-key="session-a:oc"] .am-row__open')
+  const rowBLed = page.locator('[data-key="session-c:oc"] .am-row__open')
   const rowB = page.locator('[data-key="session-c:agy"] .am-row__open')
   await rowB.waitFor({ state: 'visible', timeout: 10000 })
 
@@ -579,9 +593,12 @@ async function checkAgyScrollSwitch(browser) {
     fail('agy-scroll-switch: unexpected ↓ Latest visible on initial target A')
   }
 
-  // 2. Switch target A -> target B -> target A while pinned at bottom
-  await rowB.click()
+  // 2. Switch target A -> target B -> target A while pinned at bottom. A sidebar click is one open, so the
+  //    lead row (not the agy row) is what brings its buddy along through "Both".
+  await rowBLed.click()
+  await page.waitForTimeout(300)
   await ensureBothMode()
+  await page.waitForTimeout(500)
   await waitTargetTurns('session-c')
   await page.waitForTimeout(250)
 
@@ -622,7 +639,7 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: expected manual scrollTop near 400, got ${scrolledUpA.scrollTop}`)
   }
 
-  await rowB.click()
+  await rowBLed.click()
   await ensureBothMode()
   await waitTargetTurns('session-c')
   await page.waitForTimeout(250)
@@ -3477,9 +3494,9 @@ async function checkUltrawideDensityBaseline(browser) {
   }
 }
 
-// Ultrawide Sessions (bd-l0134.7): four native agy panes side by side beside the docked Feed, each at least
-// 380px, no horizontal overflow; the 2x2 toggle works and survives a reload; 2200-2560px falls back to 2x2 or
-// two panes and never renders a pane under its minimum. 1440x900 and 390x844 never auto-open four panes.
+// Ultrawide Sessions (bd-l0134.7, bd-v8glc.1.6): four native agy panes side by side beside the docked Feed on
+// equal tracks (no per-harness minimum), no horizontal overflow; the 2x2 toggle works and survives a reload.
+// 2200-2560px keeps the same equal tracks (never fewer panes). 1440x900 and 390x844 never auto-open four panes.
 async function checkUltrawideQuad(browser) {
   const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
   const GRID = '[data-testid="quad-grid"]'
@@ -3550,7 +3567,9 @@ async function checkUltrawideQuad(browser) {
       const agyCount = await panes.evaluateAll((els) => els.filter((el) => el.firstElementChild?.getAttribute('data-agy') === 'true').length)
       if (n !== 4 || agyCount !== 4) fail(`${tag}: expected 4 agy panes, got ${n} slots / ${agyCount} agy`)
       const boxes = await panes.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { x: r.x, w: r.width } }))
-      for (const b of boxes) if (b.w < 380) fail(`${tag}: agy pane under 380px: ${JSON.stringify(b)}`)
+      // Equal tracks: every column is within 1px of every other (no per-harness minimum width).
+      const ws = boxes.map((b) => b.w)
+      if (Math.max(...ws) - Math.min(...ws) > 1) fail(`${tag}: four across should be equal tracks, got ${JSON.stringify(ws)}`)
       const xs = boxes.map((b) => b.x)
       if (JSON.stringify(xs) !== JSON.stringify([...xs].sort((a, b) => a - b)) || new Set(xs).size !== 4) fail(`${tag}: panes not side by side: ${JSON.stringify(boxes)}`)
       const railBox = await page.locator(RAIL).boundingBox()
@@ -3578,7 +3597,8 @@ async function checkUltrawideQuad(browser) {
       const gridBoxes = await page.locator('[data-testid="quad-grid"] > .am-quad-cell').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: r.width } }))
       const rows = new Set(gridBoxes.map((b) => b.y))
       if (rows.size !== 2 || new Set(gridBoxes.filter((b) => b.y === [...rows][0]).map((b) => b.x)).size !== 2) fail(`${tag}: 2x2 not a 2x2: ${JSON.stringify(gridBoxes)}`)
-      for (const b of gridBoxes) if (b.w < 380) fail(`${tag}: 2x2 agy pane under 380px: ${JSON.stringify(b)}`)
+      const gw = gridBoxes.map((b) => b.w)
+      if (Math.max(...gw) - Math.min(...gw) > 1) fail(`${tag}: 2x2 should be equal tracks, got ${JSON.stringify(gw)}`)
       await page.reload({ waitUntil: 'networkidle' })
       await page.locator('[data-repo-group]').first().waitFor({ state: 'visible', timeout: 10000 })
       await page.waitForTimeout(600)
@@ -3597,33 +3617,25 @@ async function checkUltrawideQuad(browser) {
       if ((await page.locator(GRID).count()) !== 0) fail(`${tag}: quad grid still rendered after close`)
       if ((await shell.getAttribute('data-slots')) !== '2') fail(`${tag}: closing four-slot layout should leave two panes`)
     } else {
-      // 2200-2560: a row is only allowed when every column still meets its minimum; otherwise 2x2 or two panes.
-      if (arrangement !== null && arrangement !== 'row' && arrangement !== 'grid' && arrangement !== 'fallback') fail(`${tag}: unexpected arrangement ${arrangement}`)
+      // 2200-2560: four across on equal tracks (the same plan as 3440; nothing falls back).
+      if (arrangement !== 'row') fail(`${tag}: expected four across at ${width}px, got ${arrangement}`)
       const panes = page.locator('[data-testid="quad-grid"] > .am-quad-cell')
       await panes.first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
-      const mins = await panes.evaluateAll((els) => els.map((el) => ({ agy: el.firstElementChild?.getAttribute('data-agy') === 'true', w: el.getBoundingClientRect().width })))
-      for (const m of mins) if (m.w < (m.agy ? 380 : 780) - 1) fail(`${tag}: pane under its minimum at ${width}px (${arrangement}): ${JSON.stringify(m)}`)
-      const canvas = await page.locator('.am-canvas').evaluate((el) => el.getBoundingClientRect().width)
-      const minSum = mins.reduce((a, m) => a + (m.agy ? 380 : 780), 0)
-      if (arrangement === 'row' && minSum > canvas + 1) fail(`${tag}: four across at ${width}px although columns need ${minSum} > ${canvas}`)
-      if (arrangement === 'grid' && minSum <= canvas + 1) fail(`${tag}: fell back to 2x2 at ${width}px although four columns (${minSum}) fit ${canvas}`)
-      console.log(`quad-${width}: arrangement=${arrangement} canvas=${Math.round(canvas)} mins=${JSON.stringify(mins.map((m) => (m.agy ? 380 : 780)))}`)
-      // Force the mixed case: open the OpenCode lead in slot 0. Four columns then need 780+380*3 = 1920,
-      // so a canvas narrower than that must fall back to 2x2 with every pane at or above its minimum.
-      await page.evaluate(() => { window.location.hash = '#/s' })
+      const ws = await panes.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width))
+      if (ws.length !== 4) fail(`${tag}: expected four columns at ${width}px, got ${ws.length}`)
+      else if (Math.max(...ws) - Math.min(...ws) > 1) fail(`${tag}: columns uneven at ${width}px: ${JSON.stringify(ws)}`)
+      // Mixed case: put the OpenCode lead in slot 0; tracks stay equal and the layout stays four across.
       await page.locator('.sb-row[data-key="lead-a:oc"] .am-row__open').click()
       await page.waitForTimeout(600)
-      await page.locator('[data-testid="quad-open"]').click().catch(() => {})
-      await page.waitForTimeout(600)
       const mixedArr = await page.locator(GRID).getAttribute('data-arrangement').catch(() => null)
+      if (mixedArr !== 'row') fail(`${tag}-mixed: mixed OpenCode + agy must stay four across on equal tracks, got ${mixedArr}`)
       const mixed = await page.locator('[data-testid="quad-grid"] > .am-quad-cell').evaluateAll((els) => els.map((el) => ({ agy: el.firstElementChild?.getAttribute('data-agy') === 'true', w: el.getBoundingClientRect().width })))
-      for (const m of mixed) if (m.w < (m.agy ? 380 : 780) - 1) fail(`${tag}: mixed pane under its minimum (${mixedArr}): ${JSON.stringify(m)}`)
-      const mixedSum = mixed.reduce((a, m) => a + (m.agy ? 380 : 780), 0)
-      if (mixedArr === 'row' && mixedSum > canvas + 1) fail(`${tag}: mixed four across at ${width}px although columns need ${mixedSum} > ${canvas}`)
-      if (mixedArr === 'grid' && new Set(mixed.map((m) => Math.round(m.w))).size > 2) fail(`${tag}: 2x2 fallback columns uneven: ${JSON.stringify(mixed)}`)
+      if (!mixed.some((m) => !m.agy)) fail(`${tag}-mixed: OpenCode lead did not land in the quad`)
+      const mw = mixed.map((m) => m.w)
+      if (Math.max(...mw) - Math.min(...mw) > 1) fail(`${tag}-mixed: columns uneven: ${JSON.stringify(mixed)}`)
       await noOverflow(page, `${tag}-mixed`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-mixed-${width}.png`) })
-      console.log(`quad-${width}-mixed: arrangement=${mixedArr} canvas=${Math.round(canvas)} mins=${JSON.stringify(mixed.map((m) => (m.agy ? 380 : 780)))}`)
+      console.log(`quad-${width}-mixed: arrangement=${mixedArr} widths=${JSON.stringify(mw.map((w) => Math.round(w)))}`)
       await noOverflow(page, tag)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-fallback-${width}.png`) })
     }

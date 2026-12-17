@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "smoke": "node smoke/smoke.mjs"
+    "smoke": "node smoke/smoke.mjs",
+    "e2e": "node e2e/run.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

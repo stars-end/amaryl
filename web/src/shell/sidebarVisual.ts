@@ -1,7 +1,7 @@
 /**
  * Sidebar visual language (pure helpers; the CSS lives in shell.css).
  *
- *   repo     → muted OKLCH hue from a hash of the repo name (`--repo-h`), config-overridable
+ *   repo     → muted OKLCH hue from a fixed palette by configured repo order (`--repo-h`), config-overridable
  *   harness  → shape + font (never colour): agy = round pill, OpenCode = mono square, worker = stacked bar
  *   active   → brightness of the repo hue, not a second hue
  *   attention→ idle / working / unread / needs-you; amber is reserved for needs-you only

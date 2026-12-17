@@ -21,9 +21,19 @@ export function leadPair(model: SessionModel, panes: Panes): { web: ReviewTarget
   return { web, agy, view }
 }
 
+/**
+ * One switch per lead, every view through the slot reducer:
+ *   both      web in slot 0, agy in slot 1; a split layout unless four are already on screen
+ *   agy       agy in slot 0 (the click rules), right slot closed
+ *   opencode  web in slot 0, right slot closed
+ * Column widths are never touched: the layout only grows from one column to two.
+ */
 export function showLeadView(panes: Panes, pair: { web: ReviewTarget; agy: ReviewTarget }, view: LeadView) {
   if (view === 'both') {
-    panes.openWorkspace(pair.web.target_name, { forceAgy: true })
+    // agy first, web last: the reducer makes the last placed slot active, and the lead is what is read.
+    panes.place(1, pair.agy.target_name)
+    panes.place(0, pair.web.target_name)
+    if (!panes.quad && panes.paneCount === 1) panes.setLayoutChoice('2x1')
     return
   }
   if (view === 'agy') {
@@ -32,7 +42,8 @@ export function showLeadView(panes: Panes, pair: { web: ReviewTarget; agy: Revie
     if (panes.paneCount === 2) panes.closeRight()
     return
   }
-  panes.openWorkspace(pair.web.target_name, { forceAgy: false, preferWeb: true })
+  panes.place(0, pair.web.target_name)
+  panes.closeRight()
 }
 
 /** One switch per lead: OpenCode, agy, or both side by side (desktop only). */

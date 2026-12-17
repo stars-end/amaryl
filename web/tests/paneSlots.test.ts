@@ -368,16 +368,12 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.match(hook, /const \[state, setState\] = useState<SlotState>/)
     assert.match(hook, /const dispatch = useCallback\(\(action: SlotAction\) => setState\(\(cur\) => slots\(cur, action\)\), \[\]\)/)
     assert.match(hook, /if \(cur\.visible === 4 \|\| cur\.visible === 2\) \{\s*dispatch\(\{ type: 'layout', choice: '2x1' \}\)/)
-    // The click rules live in the pure planWorkspace (shared with the hover ghost); the hook places its pair.
-    const planSrc = readFileSync(new URL('../src/sessions/workspacePlan.ts', import.meta.url), 'utf8')
-    assert.match(planSrc, /if \(isPhone \|\| !web\) return \{ left: session\(targetName, agyUrl, opts\?\.label\), right: null, visible: 1, slot: 0/)
-    assert.match(hook, /placePair\(plan\.left, plan\.right, plan\.visible\)/)
-    assert.match(hook, /previewWorkspace = useCallback\(/)
-    // The hook imports the plan instead of keeping a private copy of the rules.
-    assert.match(hook, /import \{ planWorkspace, type WorkspacePlan \} from '\.\/workspacePlan\.ts'/)
+    // Every sidebar open is one reducer `open`: the legacy pair planner is gone.
+    assert.equal(hook.includes('planWorkspace'), false)
+    assert.equal(hook.includes('openWorkspace'), false)
+    assert.doesNotMatch(hook, /workspacePlan/)
     // No agy_only special case: every repo is an ordinary single-agy repo.
     assert.doesNotMatch(hook, /isAgyOnly|agyOnly/)
-    assert.match(planSrc, /const wantAgy = !isPhone && Boolean\(peer\)/)
     // Pins, the separate target index and the linked left-pair rule are gone.
     assert.doesNotMatch(hook, /replaceLeftPair|setPinned|slotIsPinned|lockSlot|lockedSlots/)
     assert.doesNotMatch(readFileSync(new URL('../src/sessions/paneSlots.ts', import.meta.url), 'utf8'), /export function (replaceLeftPair|setPinned|slotIsPinned)/)
@@ -389,7 +385,7 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.match(hook, /panelStorageFor\(/)
   })
 
-  it('four-slot presets only seed at ultrawide from config-derived agy sessions; auto swaps never touch the active slot', () => {
+  it('four-slot presets only seed at ultrawide from config-derived agy sessions; nothing auto-swaps a slot', () => {
     assert.match(hook, /export function usePanes\([\s\S]*opts\?: \{ isUltra\?: boolean; unreadTargets\?: ReadonlySet<string> \}/)
     assert.match(hook, /if \(!isUltra \|\| quadSeededRef\.current\) return/)
     assert.match(hook, /if \(!freshStart \|\| stateRef\.current\.layout\.visible === 4\) return/)
@@ -397,15 +393,15 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
     assert.match(hook, /rankByAttention\(attentionCandidates\(model, unreadRef\.set\), Date\.now\(\)\)/)
     // The unread set reaches the ranker through a ref + content version, never through state (no render loop).
     assert.match(hook, /unreadVersionRef\.current = \{ set: unreadTargets, version: same \? prev\.version : prev\.version \+ 1 \}/)
-    assert.match(hook, /const free = \[2, 3\]\.filter\(\(i\) => i !== state\.active\)/)
-    assert.match(hook, /dispatch\(\{ type: 'auto-swap', slot: sw\.index, session: /)
+    // No attention auto-swap: a slot only changes when the user changes it.
+    assert.equal(hook.includes('auto-swap'), false)
+    assert.equal(hook.includes('decideSwaps'), false)
     // No lead names, host names or paths in the default selection: it walks the model only.
     assert.doesNotMatch(hook, /:\s*'\/?[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*'/)
-    assert.match(canvas, /planQuad\(\{[\s\S]*preset: panes\.preset,[\s\S]*mins: panes\.slots\.slice\(0, 4\)\.map\(\(s\) => slotMinPx\(s\.kind\)\)/)
+    assert.match(canvas, /planQuad\(\{ preset: panes\.preset \}\)/)
   })
 
   it('a full workspace swap keeps the user column widths (the reducer spreads the layout, never rebuilds it)', () => {
-    assert.match(hook, /dispatch\(\{ type: 'place', slot: 0, session: left, now \}\)/)
     assert.match(readFileSync(new URL('../src/sessions/slotReducer.ts', import.meta.url), 'utf8'), /layout: \{ \.\.\.state\.layout, slots \}/)
   })
 })

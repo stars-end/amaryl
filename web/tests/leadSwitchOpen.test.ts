@@ -17,11 +17,13 @@ const { showLeadView } = (await loadTsx('tests/helpers/leadSwitchEntry.ts')) as 
 type Panes = import('../src/sessions/usePanes.ts').Panes
 
 function fakePanes() {
-  const calls: { open: unknown[]; closeRight: number } = { open: [], closeRight: 0 }
+  const calls: { open: unknown[]; place: unknown[][]; closeRight: number } = { open: [], place: [], closeRight: 0 }
   const panes = {
     paneCount: 2,
+    quad: false,
     open: (...args: unknown[]) => void calls.open.push(args),
-    openWorkspace: () => {},
+    place: (...args: unknown[]) => void calls.place.push(args),
+    setLayoutChoice: () => {},
     closeRight: () => void (calls.closeRight += 1),
   } as unknown as Panes
   return { panes, calls }
@@ -38,6 +40,20 @@ describe('LeadSwitch agy view opens the agy session through the click rules', ()
     showLeadView(panes, pair, 'agy')
     assert.deepEqual(calls.open, [['lead-a:agy']])
     assert.equal(calls.closeRight, 1, 'a split collapses so agy is the one visible slot')
+  })
+
+  it('Both places the pair through the reducer (web in slot 0, agy in slot 1)', () => {
+    const { panes, calls } = fakePanes()
+    showLeadView(panes, pair, 'both')
+    assert.deepEqual(calls.place, [[1, 'lead-a:agy'], [0, 'lead-a:oc']])
+    assert.deepEqual(calls.open, [])
+  })
+
+  it('OpenCode shows the web session alone in slot 0 and closes the right slot', () => {
+    const { panes, calls } = fakePanes()
+    showLeadView(panes, pair, 'opencode')
+    assert.deepEqual(calls.place, [[0, 'lead-a:oc']])
+    assert.equal(calls.closeRight, 1)
   })
 
   it('the source never calls open() with a side string as the first argument', () => {

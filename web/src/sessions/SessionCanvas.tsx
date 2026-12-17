@@ -35,7 +35,7 @@ import {
   type SessionModel,
 } from './model'
 import { LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, type LayoutChoice } from './paneSlots'
-import { planQuad, slotMinPx } from './quadLayout'
+import { planQuad } from './quadLayout'
 import type { Panes } from './usePanes'
 import { LeadSwitch, leadPair } from './LeadSwitch'
 import { PaneChromeContext, PaneMetaContext, type HandoffDraft, type PaneChrome, type SlotSwitcherOption } from './paneMeta'
@@ -44,6 +44,20 @@ import { paneIdentity } from './paneIdentity'
 import { LayoutGlyph, PaneRoleBadge, PaneSlotControls, SlotUsageMeter } from './PaneChromeBits'
 
 const LAYOUT_CHOICES: readonly LayoutChoice[] = ['2x1', '4x1', '2x2']
+
+/**
+ * Test-only mount probe. Lives inside each quad cell, which is keyed by the
+ * session it shows: a swap moves the whole cell, so this does not re-run. The
+ * Playwright gate reads `window.__amarylMounts[slot]` to prove slots 2-3 stayed
+ * mounted while another pane streamed. Inert outside tests.
+ */
+function MountProbe({ slot }: { slot: number }) {
+  useEffect(() => {
+    const w = window as unknown as { __amarylMounts?: Record<number, number> }
+    w.__amarylMounts = { ...(w.__amarylMounts ?? {}), [slot]: (w.__amarylMounts?.[slot] ?? 0) + 1 }
+  }, [slot])
+  return null
+}
 
 /** Explicit segmented pill: 2x1 | 4x1 | 2x2, each with its geometric glyph. */
 function LayoutSwitcher({
@@ -188,19 +202,9 @@ export function SessionCanvas({
       ? Math.min(70, Math.max(30, Math.ceil((OPENCODE_MIN_PX / canvasWidth) * 100)))
       : 30
 
-  // Four-slot presets (ultrawide): a CSS grid of 4 or 2 columns, or the plain two-pane split when nothing fits.
-  const quadPlan = useMemo(
-    () =>
-      panes.quad
-        ? planQuad({
-            preset: panes.preset,
-            width: canvasWidth,
-            mins: panes.slots.slice(0, 4).map((s) => slotMinPx(s.kind)),
-          })
-        : null,
-    [panes.quad, panes.preset, canvasWidth, panes.slots],
-  )
-  const quadOn = Boolean(quadPlan && quadPlan.arrangement !== 'fallback' && !isPhone)
+  // Four-slot presets (ultrawide): equal tracks in a CSS grid of 4 or 2 columns.
+  const quadPlan = useMemo(() => (panes.quad ? planQuad({ preset: panes.preset }) : null), [panes.quad, panes.preset])
+  const quadOn = Boolean(quadPlan && !isPhone)
   const quad = quadOn && quadPlan ? quadPlan : null
   const layoutChoice: LayoutChoice =
     panes.layout.visible !== 4 ? '2x1' : panes.preset === 'grid' ? '2x2' : '4x1'
@@ -474,18 +478,18 @@ export function SessionCanvas({
                 : index >= 2
                   ? { label: 'Close this slot', run: () => panes.closeSlot(index) }
                 : peer
-                  ? { label: `Show ${targetLabel(peer.target_name)} in OpenCode`, run: () => panes.openWorkspace(peer.target_name) }
+                  ? { label: `Show ${targetLabel(peer.target_name)} in OpenCode`, run: () => panes.open(peer.target_name) }
                   : undefined
             }
           />
         ) : !url ? (
           index >= 2 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-xs text-muted-foreground">
-              <p>Auto slot</p>
-              <p>The most urgent session fills this slot.</p>
+              <p>Empty slot</p>
+              <p>Pick a session above to fill this slot.</p>
             </div>
           ) : (
-            <EmptyCanvas model={model} available={available} onOpen={(name) => panes.openWorkspace(name, { isPhone })} />
+            <EmptyCanvas model={model} available={available} onOpen={(name) => panes.open(name)} />
           )
         ) : null}
       </div>
@@ -553,7 +557,7 @@ export function SessionCanvas({
                   size="sm"
                   className="h-6 px-1.5 text-xs"
                   title={`Back to ${targetLabel(workerOwner.target_name)} lead`}
-                  onClick={() => panes.openWorkspace(workerOwner.target_name, { isPhone })}
+                  onClick={() => panes.open(workerOwner.target_name)}
                 >
                   <ChevronLeft size={12} />
                   <span>{targetLabel(workerOwner.target_name)}</span>
@@ -629,7 +633,7 @@ export function SessionCanvas({
                 size="sm"
                 className="h-6 text-[11px]"
                 title={`Re-link right pane to ${targetLabel(pair.agy.target_name)}`}
-                onClick={() => panes.openWorkspace(pair.web.target_name, { forceAgy: true })}
+                onClick={() => panes.place(1, pair.agy.target_name)}
               >
                 Sync {targetLabel(pair.agy.target_name)}
               </Button>
@@ -817,18 +821,18 @@ export function SessionCanvas({
               data-testid="quad-grid"
               data-arrangement={quad.arrangement}
               style={{ gridTemplateColumns: quad.columns }}
-              onScrollCapture={(e) => {
-                // Scroll position is session state, not slot state: the active slot (the one
-                // the user is reading) is the one auto ranking leaves alone.
-                const slot = (e.target as HTMLElement).closest<HTMLElement>("[data-pane-slot]")
-                if (!slot) return
-                const index = Number(slot.dataset.paneSlot)
-                panes.setActiveIndex(index)
-              }}
             >
               {quad.visible.map((i) => (
                 // Source order is slot order; the grid's column count decides row vs 2x2.
-                <div key={i} className="am-quad-cell min-h-0 min-w-0" data-slot-group={i < 2 ? 'lead' : 'watch'} data-quad-slot={i}>
+                // Keyed by the session in the slot (never the index): a swap re-parents the
+                // same mounted pane, so its scroll position and drafts survive.
+                <div
+                  key={panes.slots[i]?.targetName || `empty-${i}`}
+                  className="am-quad-cell min-h-0 min-w-0"
+                  data-slot-group={i < 2 ? 'lead' : 'watch'}
+                  data-quad-slot={i}
+                >
+                  <MountProbe slot={i} />
                   {renderPane(i)}
                 </div>
               ))}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   Activity,
   Fingerprint,
@@ -76,13 +76,7 @@ export interface SidebarProps {
   collapsed?: boolean
   onToggleCollapsed?: () => void
   onClose?: () => void
-  onOpenSession: (
-    name: string,
-    side: PaneSide,
-    label?: string,
-    url?: string | null,
-    opts?: { preferWeb?: boolean; forceAgy?: boolean },
-  ) => void
+  onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
   onSearch: () => void
   onIntent: () => void
   onSync: () => void
@@ -279,7 +273,7 @@ export function Sidebar(props: SidebarProps) {
                       isSel && 'bg-sidebar-accent text-foreground',
                     )}
                     data-selected={isSel}
-                    data-repo-h={Math.round(g.hue)}
+                    style={{ '--repo-h': Math.round(g.hue) } as CSSProperties}
                     data-attention={g.attention}
                     data-needs-you={isNeedsYou(g.attention) || undefined}
                     aria-label={g.repo}

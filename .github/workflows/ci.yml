@@ -83,3 +83,16 @@ jobs:
       - name: Smoke every screen in demo mode
         working-directory: web
         run: npm run smoke
+      - name: Sessions behavioural gate (synthetic fixture backend)
+        working-directory: web
+        run: npm run e2e
+        env:
+          SHOTS_DIR: ${{ github.workspace }}/e2e-shots
+      - name: Sessions screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sessions-e2e-shots
+          path: e2e-shots/
+          if-no-files-found: ignore
+          retention-days: 14

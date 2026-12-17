@@ -1,0 +1,227 @@
+/**
+ * Binding behavioural gate for the live multi-column Sessions view (bd-v8glc.1.6).
+ *
+ * Runs against the synthetic fixture backend (e2e/fixture-server.mjs): made-up
+ * repos and leads only, no real session, path or host.
+ *
+ *   node e2e/sessions.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Gates:
+ *   1. every repo swatch on screen has a distinct computed colour;
+ *   2. with slot 3 active, streaming + auto-scroll in slot 1 leaves slot 3
+ *      active and slots 3-4 mounted exactly once;
+ *   3. swapping agy <-> OpenCode moves every column width by < 2px;
+ *   4. clicking an already-open sidebar row changes no slot.
+ *
+ * Also writes PNGs (3440x1440 4x1, 1440x900 2x1, 390x844 phone) to SHOTS_DIR
+ * for lead review; they are CI artifacts, never committed.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+const browser = await chromium.launch()
+const errors = []
+
+async function newPage(viewport) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console: ${m.text()}`)
+  })
+  return { ctx, page }
+}
+
+/** Open Sessions at a fresh origin, wait for the model, and lay out 4x1. */
+async function openQuad(page) {
+  await page.goto(`${BASE}/#/s`)
+  await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 })
+  await page.locator('[data-pane-slot="0"] [data-side]').first().waitFor({ timeout: 15000 }).catch(() => {})
+  // Seed the four slots explicitly through the slot picker so the test does not depend on rank order.
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      'amaryl.cockpit.slots.v3',
+      JSON.stringify({
+        version: 3,
+        visible: 4,
+        preset: 'row',
+        slots: [
+          { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
+          { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
+          { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
+          { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
+        ],
+      }),
+    )
+  })
+  await page.reload()
+  await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
+  await page.waitForFunction(() => {
+    const cells = document.querySelectorAll('[data-quad-slot]')
+    return cells.length === 4 && [...cells].every((c) => c.querySelector('[data-pane-slot] .oc-pane__deck'))
+  }, null, { timeout: 15000 })
+}
+
+const slotState = (page) =>
+  page.evaluate(() => {
+    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
+    return {
+      active: Number(document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') ?? -1),
+      /** Session per slot, from the persisted slots document (the source of truth). */
+      slots: (doc.slots ?? []).map((s) => s?.targetName ?? ''),
+      visible: doc.visible,
+      widths: [...document.querySelectorAll('[data-testid="quad-grid"] > [data-quad-slot]')].map((c) => c.getBoundingClientRect().width),
+      mounts: { ...(window.__amarylMounts ?? {}) },
+    }
+  })
+
+// ---- 1. Distinct repo colours ---------------------------------------------------
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+  await openQuad(page)
+  const swatches = await page.locator('.sb-repo__swatch').evaluateAll((els) =>
+    els.map((el) => getComputedStyle(el).backgroundColor),
+  )
+  const uniq = new Set(swatches)
+  if (swatches.length < 4) fail(`repo colours: only ${swatches.length} swatches on screen`)
+  else if (uniq.size !== swatches.length) fail(`repo colours: ${swatches.length} swatches share ${uniq.size} colours: ${[...uniq].join(', ')}`)
+  else log(`repo colours: ${swatches.length} distinct (${[...uniq].join(', ')})`)
+  // Two repos never share a hue even if their swatches render identically at low chroma.
+  const hues = await page.locator('[data-repo-group]').evaluateAll((els) => els.map((el) => getComputedStyle(el).getPropertyValue('--repo-h').trim()))
+  if (new Set(hues).size !== hues.length) fail(`repo hues collide: ${hues.join(', ')}`)
+  else log(`repo hues distinct by configured order: ${hues.join(', ')}`)
+  await ctx.close()
+}
+
+// ---- 2. Streaming in slot 1 never steals the active slot or remounts slots 3-4 --
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+  await openQuad(page)
+  const before = await slotState(page)
+  if (before.mounts[2] !== 1 || before.mounts[3] !== 1) fail(`mount baseline: slots 3/4 mounted ${before.mounts[2]}/${before.mounts[3]} times, expected 1/1`)
+  // Make slot 3 (index 2) active with a real pointer click inside the pane.
+  await page.locator('[data-quad-slot="2"] [data-pane-slot]').click({ position: { x: 40, y: 40 } })
+  await page.waitForFunction(() => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === '2', null, { timeout: 5000 })
+  log('slot 3 is active before streaming')
+  // Stream into slot 1 (index 0): the feed grows and auto-scrolls.
+  for (let round = 0; round < 4; round += 1) {
+    await page.request.post(`${BASE}/__fixture/emit?target=${encodeURIComponent('lumen-park:agy')}&n=6`)
+    await page.waitForTimeout(250)
+  }
+  const scrolled = await page.evaluate(() => {
+    const feed = document.querySelector('[data-pane-slot="0"] [data-scroll-area], [data-pane-slot="0"] .agy-feed, [data-pane-slot="0"] [class*="overflow-y-auto"]')
+    return feed ? { top: feed.scrollTop, height: feed.scrollHeight, client: feed.clientHeight } : null
+  })
+  if (!scrolled || scrolled.height <= scrolled.client) fail(`streaming: slot 1 feed did not grow (${JSON.stringify(scrolled)})`)
+  else log(`slot 1 feed grew to scrollHeight ${scrolled.height} and auto-scrolled to ${scrolled.top}`)
+  await page.waitForTimeout(600)
+  const after = await slotState(page)
+  if (after.active !== 2) fail(`active slot moved during streaming: was slot 3, now slot ${after.active + 1}`)
+  else log('active slot stayed on slot 3 while slot 1 streamed')
+  if (after.mounts[2] !== 1 || after.mounts[3] !== 1) fail(`slots 3/4 remounted during streaming: ${JSON.stringify(after.mounts)}`)
+  else log('slots 3 and 4 stayed mounted exactly once')
+  if (JSON.stringify(after.slots) !== JSON.stringify(before.slots)) fail(`slot contents changed during streaming: ${before.slots.join(',')} -> ${after.slots.join(',')}`)
+  else log('no slot changed occupant during streaming')
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'sessions-4x1-3440x1440.png') })
+  await ctx.close()
+}
+
+// ---- 3. agy <-> OpenCode swap keeps every column width within 2px --------------
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+  await openQuad(page)
+  // Slot 1 holds the agy buddy, so the header offers the LeadSwitch with agy checked; "Both" exchanges
+  // slot 1 -> OpenCode and slot 2 -> agy (two reducer `place`s). That is the agy <-> OpenCode swap.
+  const before = await slotState(page)
+  if (before.widths.length !== 4 || before.widths.some((w) => !(w > 0))) fail(`swap: quad columns not measured (${before.widths.join('/')})`)
+  if (before.slots[0] !== 'lumen-park:agy' || before.slots[1] !== 'lumen-park:oc') fail(`swap: unexpected starting pair (${before.slots[0]} / ${before.slots[1]})`)
+  const both = page.locator('header[aria-label="Session"]').getByRole('radio', { name: 'Both' })
+  if (!(await both.count())) fail('swap: LeadSwitch "Both" is not offered')
+  else {
+    await both.click()
+    await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[0].targetName === 'lumen-park:oc', null, { timeout: 5000 })
+    await page.waitForTimeout(600)
+    const after = await slotState(page)
+    const t0 = after.slots[0]
+    const t1 = after.slots[1]
+    if (t0 !== 'lumen-park:oc' || t1 !== 'lumen-park:agy') fail(`swap: slots 1/2 did not exchange (${t0} / ${t1})`)
+    else log(`slots 1/2 exchanged agy <-> OpenCode (${t0} / ${t1})`)
+    if (after.visible !== 4) fail(`swap: layout left the four-slot preset (visible=${after.visible})`)
+    if (after.visible === 4 && after.widths.length === 4) {
+      let worst = 0
+      for (let i = 0; i < 4; i += 1) worst = Math.max(worst, Math.abs(after.widths[i] - before.widths[i]))
+      if (worst >= 2) fail(`swap: a column moved ${worst.toFixed(2)}px (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
+      else log(`every column width held within 2px across the swap (worst ${worst.toFixed(2)}px; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
+    }
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'sessions-4x1-3440x1440.png') })
+  }
+  await ctx.close()
+}
+
+// ---- 4. Clicking an already-open row changes no slot --------------------------
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+  await openQuad(page)
+  const before = await slotState(page)
+  // The first session row in the tree is lumen-park:agy (already open in slot 1).
+  const row = page.locator('[data-repo-group][data-repo-group="lumen-park"] [data-session-row]').first()
+  const rowKey = await row.evaluate((el) => el.closest('[data-key]')?.getAttribute('data-key'))
+  if (!before.slots.includes(rowKey)) fail(`already-open: row ${rowKey} is not open (${before.slots.join(',')})`)
+  await row.click()
+  await page.waitForTimeout(500)
+  const after = await slotState(page)
+  if (JSON.stringify(after.slots) !== JSON.stringify(before.slots)) {
+    fail(`already-open click changed slots: ${before.slots.join(',')} -> ${after.slots.join(',')}`)
+  } else log(`clicking already-open row ${rowKey} changed no slot (active is now slot ${after.active + 1})`)
+  await ctx.close()
+}
+
+// ---- Screenshots for lead review ------------------------------------------------
+if (SHOTS) {
+  {
+    const { ctx, page } = await newPage({ width: 1440, height: 900 })
+    await page.goto(`${BASE}/#/s`)
+    await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 })
+    await page.locator('[data-key="lumen-park:oc"]').click()
+    await page.locator('[role="radio"][aria-checked="true"]:near(:text("OpenCode"))').first().waitFor({ timeout: 15000 })
+    await page.locator('header[aria-label="Session"]').getByRole('radio', { name: 'Both' }).click()
+    await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[1]?.targetName === 'lumen-park:agy', null, { timeout: 15000 })
+    await page.waitForTimeout(800)
+    await page.screenshot({ path: path.join(SHOTS, 'sessions-2x1-1440x900.png') })
+    await ctx.close()
+  }
+  {
+    const { ctx, page } = await newPage({ width: 390, height: 844 })
+    await page.goto(`${BASE}/#/s`)
+    await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 }).catch(() => {})
+    await page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
+    await page.waitForTimeout(800)
+    await page.screenshot({ path: path.join(SHOTS, 'sessions-phone-390x844.png') })
+    await ctx.close()
+  }
+}
+
+await browser.close()
+
+const realErrors = errors.filter((e) => !/favicon|404|net::ERR|Failed to load resource/.test(e))
+if (realErrors.length) fail(`browser errors:\n  ${realErrors.slice(0, 10).join('\n  ')}`)
+
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s)`)
+  process.exit(1)
+}
+const summary = 'sessions e2e: all gates passed'
+console.log(`\n${summary}`)
+if (SHOTS) writeFileSync(path.join(SHOTS, 'summary.txt'), `${summary}\n`)

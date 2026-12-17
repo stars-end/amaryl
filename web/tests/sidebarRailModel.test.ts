@@ -314,7 +314,7 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
 
     // Every repo is an ordinary single-agy repo: no agy_only special case in the pane rules.
     assert.doesNotMatch(panesSrc, /isAgyOnly|agyOnly/)
-    assert.match(panesSrc, /preferWeb/)
+    assert.equal(panesSrc.includes('openWorkspace'), false)
 
     // App consumes /api/health sidebar preferences
     assert.match(appSrc, /getHealth/)

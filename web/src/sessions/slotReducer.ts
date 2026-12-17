@@ -16,7 +16,8 @@
  *   - a session is never in two slots (an open that would duplicate moves it);
  *   - the active slot is always visible;
  *   - shrinking the layout never drops a slot: hidden slots are retained and
- *     come back losslessly when the layout grows again.
+ *     come back losslessly when the layout grows again;
+ *   - a slot changes only through a user action: nothing swaps slots on its own.
  *
  * Nothing here touches React, storage or the clock: `now` is injected on the
  * actions that need it so the reducer stays trivially testable.
@@ -93,8 +94,6 @@ export type SlotAction =
   | { type: 'reload'; slot: number }
   /** Column widths from the resizable panel group. */
   | { type: 'panels'; panels: Record<string, unknown>; sizes?: number[] }
-  /** Attention ranking rotated an unheld watch slot. Not a user replace: no back entry. */
-  | { type: 'auto-swap'; slot: number; session: OpenedSession }
   /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). */
   /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). The rule
    * reads the layout *at reduce time*, so a seed dispatched earlier in the same effect pass
@@ -294,14 +293,6 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
     }
     case 'panels': {
       return { ...state, layout: { ...state.layout, panels: action.panels, ...(action.sizes ? { sizes: action.sizes } : {}) } }
-    }
-    case 'auto-swap': {
-      if (state.layout.slots[action.slot]?.targetName === action.session.sessionId) return state
-      const slotsArr = state.layout.slots.slice()
-      const from = slotOfSession(state.layout, action.session.sessionId)
-      if (from >= 0) slotsArr[from] = emptySlot(from)
-      slotsArr[action.slot] = toSlot(action.session)
-      return withLayout(state, { ...state.layout, slots: slotsArr })
     }
     case 'heal': {
       let changed = false

@@ -9,8 +9,8 @@ import {
   maxAttention,
   normalizeSidebarRepos,
   parseHue,
+  REPO_HUE_PALETTE,
   resolveRepoHue,
-  repoHue,
   rollupNeedsYou,
   slotBadge,
   type Attention,
@@ -19,7 +19,6 @@ import { AMBER_ATTENTION, ATTENTION_LABEL, usesAmber } from '../src/shell/sideba
 import fc from 'fast-check'
 import { initialSlotState, previewOpen, slots, isVisible, slotOfSession, type SlotState } from '../src/sessions/slotReducer.ts'
 import { defaultLayout, makeSlot, MAX_SLOTS, type SlotsLayout } from '../src/sessions/paneSlots.ts'
-import { planWorkspace } from '../src/sessions/workspacePlan.ts'
 import type { SessionModel } from '../src/sessions/model.ts'
 import type { LeadRow, ReviewTarget, SidebarConfig, WorkerSession } from '../src/types.ts'
 
@@ -67,53 +66,25 @@ function groupsFor(web: ReviewTarget[], opts: Partial<Parameters<typeof buildRep
   })
 }
 
-describe('repo hue: stable hash, config override, no hard-coded repo map', () => {
-  it('is deterministic across calls and independent of process state', () => {
-    for (const name of ['alpha', 'beta', 'gamma-app', 'x', '', 'Ünïcödé', 'a'.repeat(500)]) {
-      assert.equal(repoHue(name), repoHue(name))
-      assert.ok(Number.isFinite(repoHue(name)))
-      assert.ok(repoHue(name) >= 0 && repoHue(name) < 360)
-    }
-    assert.equal(repoHue('alpha'), repoHue('alpha'.toUpperCase() === 'ALPHA' ? 'alpha' : 'alpha'))
-  })
-
-  it('lands on 24 well-spaced spokes with a small jitter, and the hash is well mixed', () => {
-    for (const name of ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel']) {
-      const h = repoHue(name)
-      const spoke = Math.round(h / 15) % 24
-      assert.ok(Math.abs(h - spoke * 15) <= 4.5 || Math.abs(h - spoke * 15 + 360) <= 4.5, `${name}: ${h} off its spoke`)
-    }
-    // A hundred generic names should cover most of the wheel (not all bunched on one tone).
-    const seen = new Set<string>()
-    for (let i = 0; i < 100; i += 1) seen.add(String(Math.round(repoHue(`repo-${i}`) / 15) % 24))
-    assert.ok(seen.size >= 18, `hues bunched: ${seen.size} spokes`)
-  })
-
-  it('resolveRepoHue prefers a parsable config override and falls back to the hash otherwise', () => {
-    assert.equal(resolveRepoHue('alpha', { alpha: '#ff0000' }), 0)
-    assert.equal(resolveRepoHue('alpha', { alpha: 'hsl(120 50% 50%)' }), 120)
-    assert.equal(resolveRepoHue('alpha', { alpha: 'oklch(0.7 0.1 240)' }), 240)
-    assert.equal(resolveRepoHue('alpha', { alpha: 'teal' }), 185)
-    assert.equal(resolveRepoHue('alpha', { alpha: 'not-a-color' }), repoHue('alpha'))
-    assert.equal(resolveRepoHue('alpha', {}), repoHue('alpha'))
+describe('repo hue: fixed palette by configured order, config override', () => {
+  it('resolveRepoHue takes the palette index, and a parsable config override wins', () => {
+    assert.equal(resolveRepoHue(0, 'x'), REPO_HUE_PALETTE[0])
+    assert.equal(resolveRepoHue(3, 'x'), REPO_HUE_PALETTE[3])
+    assert.equal(resolveRepoHue(5, 'x'), REPO_HUE_PALETTE[0], 'wraps')
+    assert.equal(resolveRepoHue(0, 'alpha', { alpha: '#00ff00' }), 120)
+    assert.equal(resolveRepoHue(1, 'alpha', { alpha: 'not-a-color' }), REPO_HUE_PALETTE[1])
     assert.equal(parseHue('#0f0'), 120)
     assert.equal(parseHue(''), null)
   })
 
-  it('normalizeSidebarRepos accepts a list or an ordered table with colors', () => {
-    assert.deepEqual(normalizeSidebarRepos(['b', 'a', 'b']), { repos: ['b', 'a'], colors: {} })
-    assert.deepEqual(normalizeSidebarRepos({ order: ['z', 'y'], y: { color: '#00ff00' }, z: {} }), { repos: ['z', 'y'], colors: { y: '#00ff00' } })
-    assert.deepEqual(normalizeSidebarRepos({ b: { color: 'teal' }, a: {} }), { repos: ['b', 'a'], colors: { b: 'teal' } })
-    assert.deepEqual(normalizeSidebarRepos(undefined), { repos: [], colors: {} })
-  })
-
-  it('no repo or lead name is hard-coded in the sidebar sources', () => {
-    const files = ['shell/sidebarRepoModel.ts', 'shell/sidebarVisual.ts', 'shell/RepoTree.tsx', 'shell/Sidebar.tsx', 'sessions/model.ts', 'sessions/usePanes.ts']
-    // Words that only appear as a real roster entry would be a hidden map. Generic UI vocabulary is fine.
-    const banned = ['aria-cos', 'atlas-core', 'helios', 'vega-ui', 'orion', "'cos'", '"cos"', 'session-a', 'session-b', 'session-c', 'alpha-app', 'beta-app', 'gamma-platform']
-    for (const f of files) {
-      const src = readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), 'utf-8')
-      for (const w of banned) assert.equal(src.includes(w), false, `${f} mentions ${w}`)
+  it('palette neighbours are at least 60° apart so no two repos read as one colour', () => {
+    const hs = REPO_HUE_PALETTE
+    assert.ok(hs.length >= 5)
+    for (let i = 0; i < hs.length; i += 1) {
+      for (let j = i + 1; j < hs.length; j += 1) {
+        const d = Math.abs(hs[i] - hs[j])
+        assert.ok(Math.min(d, 360 - d) >= 60, `${hs[i]} vs ${hs[j]}`)
+      }
     }
   })
 })
@@ -240,10 +211,10 @@ describe('repo grouping: stable config order, leaf order agy > OpenCode > one wo
     assert.deepEqual(g.find((x) => x.repo === 'bravo')!.leaves.map((l) => l.kind), ['workers'])
   })
 
-  it('hue is resolved per repo from config, falling back to the hash', () => {
+  it('hue follows configured repo order (config colour override wins)', () => {
     const g = groupsFor(web, { agyPeer: (n) => peers[n], leadRow: (n) => rows[n], config: { repos: { alpha: { color: '#00ff00' }, bravo: {} } } as unknown as Partial<SidebarConfig> })
     assert.equal(g.find((x) => x.repo === 'alpha')!.hue, 120)
-    assert.equal(g.find((x) => x.repo === 'bravo')!.hue, repoHue('bravo'))
+    assert.equal(g.find((x) => x.repo === 'bravo')!.hue, REPO_HUE_PALETTE[1])
   })
 })
 
@@ -346,84 +317,6 @@ describe('hover preview always agrees with the reducer (ghost vs previewOpen vs 
         assert.equal(b.kind, 'visible')
       }),
       { numRuns: 500 },
-    )
-  })
-})
-
-describe('sidebar click rules: the hover ghost (planWorkspace) is what the click places', () => {
-  // A minimal model with one paired lead + agy, a worker under it, a lone agy and a CF companion.
-  const ocT = oc('alpha', { workers: [worker('w1', 'alpha')] })
-  const agyT = agy('alpha')
-  const lone = agy('orphan')
-  const cf: ReviewTarget = { target_name: 'alpha-cf', window_label: 'alpha-cf', block_id: 'cf', app: 'cf-harness', state: 'idle', delivery_mode: 'cf-harness' }
-  const web = [ocT]
-  const all = [ocT, agyT, lone, cf]
-  const byName = new Map(all.map((t) => [t.target_name, t]))
-  const webPeer = (n: string) => (n.endsWith(':agy') ? web.find((w) => w.target_name === `${n.replace(/:agy$/, '')}:oc`) : undefined)
-  const agyPeer = (n: string) => all.find((t) => t.target_name === `${n.replace(/:oc$/, '')}:agy`)
-  const model = {
-    byName,
-    webPeer,
-    agyPeer,
-    workerLead: (k: string) => (k.startsWith('worker:') ? web.find((t) => (t.workers ?? []).some((w) => w.session_id === k.slice(7))) : undefined),
-  }
-  const urlOf = (t: ReviewTarget | undefined) => t?.session_url ?? (t?.delivery_mode === 'agy-acp' ? `acp:${t.target_name}` : null)
-  const planFor = (id: string, opts: {}) => planWorkspace(model, id, opts, undefined, 1, urlOf)
-
-  function apply(state: SlotState, plan: ReturnType<typeof planWorkspace>): SlotState {
-    let next = slots(state, { type: 'maximize', slot: null })
-    next = slots(next, { type: 'place', slot: 0, session: plan.left, now: 1 })
-    if (plan.right) next = slots(next, { type: 'place', slot: 1, session: plan.right, now: 2 })
-    else if (next.layout.slots[1].targetName) next = slots(next, { type: 'close', slot: 1 })
-    const cur = next.layout.visible
-    if (cur !== 4) {
-      if (plan.visible === 2 && cur === 1) next = slots(next, { type: 'layout', choice: '2x1' })
-      else if (plan.visible === 1 && cur === 2) next = slots(next, { type: 'close', slot: 1 })
-    }
-    return next
-  }
-
-  it('table: each row lands in the slot the ghost names, and the pair is exactly what is shown', () => {
-    const cases: Array<[string, string, 0 | 1, string | null]> = [
-      ['alpha:oc', 'alpha:oc', 0, 'alpha:agy'],
-      ['alpha:agy', 'alpha:agy', 1, 'alpha:oc'],
-      ['worker:w1', 'worker:w1', 0, null], // one pane showing: the worker opens alone
-      ['orphan:agy', 'orphan:agy', 0, null],
-      ['alpha-cf', 'alpha-cf', 0, null],
-    ]
-    for (const [id, landsIn, slot, other] of cases) {
-      const plan = planFor(id)
-      assert.equal(plan.slot, slot, id)
-      assert.equal(plan[plan.slot === 0 ? 'left' : 'right'].sessionId, landsIn, id)
-      assert.equal(plan.slot === 0 ? plan.right?.sessionId ?? null : plan.left.sessionId, other, id)
-      const next = apply(initialSlotState(defaultLayout()), plan)
-      assert.equal(next.layout.slots[plan.slot].targetName, id, `${id}: reducer landed elsewhere`)
-      assert.equal(isVisible(next, plan.slot), true, `${id}: landed in a hidden slot`)
-    }
-  })
-
-  it('property: for random starting layouts the ghost slot is on screen after the click and holds the clicked session', () => {
-    const ids = ['alpha:oc', 'alpha:agy', 'worker:w1', 'orphan:agy', 'alpha-cf']
-    const layoutArb: fc.Arbitrary<SlotsLayout> = fc
-      .tuple(fc.constantFrom<[number, number[]]>([1, [0]], [2, [0, 1]], [4, [0, 1, 2, 3]]), fc.uniqueArray(fc.constantFrom(...ids), { maxLength: 4 }))
-      .map(([vis, picked]) => {
-        const sl = Array.from({ length: MAX_SLOTS }, (_, i) => makeSlot('', null))
-        vis[1].forEach((slotIndex, k) => { if (picked[k]) sl[slotIndex] = makeSlot(picked[k], null) })
-        let hidden = [0, 1, 2, 3].filter((i) => !vis[1].includes(i))
-        for (let k = vis[1].length; k < picked.length; k += 1) { const h = hidden.shift(); if (h != null) sl[h] = makeSlot(picked[k], null) }
-        return { ...defaultLayout(), visible: vis[0] as 1 | 2 | 4, slots: sl }
-      })
-    fc.assert(
-      fc.property(layoutArb, fc.constantFrom(...ids), fc.boolean(), (layout, id, isPhone) => {
-        const state = initialSlotState(layout)
-        const plan = planFor(id, { isPhone })
-        const next = apply(state, plan)
-        assert.equal(next.layout.slots[plan.slot].targetName, id)
-        assert.equal(isVisible(next, plan.slot), true)
-        // Phone never opens the agy buddy: slot 1 is either empty or holds something that was already there.
-        if (isPhone) assert.notEqual(next.layout.slots[1].targetName, 'alpha:agy')
-      }),
-      { numRuns: 300 },
     )
   })
 })

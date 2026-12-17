@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { BellOff, Check, ChevronRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import type { LeadRow, ReviewTarget } from '../types'
 import { isLive, leadBase, targetLabel, workerHostTag, workerKey, type PaneSide, type SessionModel } from '../sessions/model'
-import type { Panes, WorkspacePlan } from '../sessions/usePanes'
+import type { Panes } from '../sessions/usePanes'
 import { RowMenu, type MenuItem } from './RowMenu'
 import type { Attention, RepoGroup, RepoLeaf } from './sidebarRepoModel'
 import { ATTENTION_LABEL, harnessFont, harnessShape, previewText } from './sidebarVisual'
@@ -23,13 +23,8 @@ export interface RepoTreeProps {
   onMarkTurnSeen?: (refOrTarget: TargetTurnRef | string) => void
   mutedLeads?: Set<string>
   onToggleMuteLead?: (target: string) => void
-  onOpenSession: (
-    name: string,
-    side: PaneSide,
-    label?: string,
-    url?: string | null,
-    opts?: { preferWeb?: boolean; forceAgy?: boolean },
-  ) => void
+  /** One reducer open. An explicit `right` (Shift+click / menu) places into slot 1. */
+  onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
   onNudge: (lead: LeadRow) => void
   onReview: (target: string) => void
   onPeek: (target: string) => void
@@ -39,19 +34,15 @@ export interface RepoTreeProps {
   onDeleteAgySession?: (target: string) => void
 }
 
-/** Hover ghost: the slot the click rules would land this row in. `null` while not hovering. */
-export interface HoverPreview {
-  key: string
-  plan: WorkspacePlan
-}
 
 export function RepoTree(props: RepoTreeProps) {
   const { groups, model, panes, variant } = props
-  const [hover, setHover] = useState<HoverPreview | null>(null)
+  // Hover ghost: key of the hovered row; the slot preview is read live from `panes.previewOpen`.
+  const [hoverKey, setHoverKey] = useState<string | null>(null)
   // The preview is read while hovering; re-read whenever the layout changes so it can never go stale.
   const [, bump] = useState(0)
   useEffect(() => {
-    if (!hover) return
+    if (!hoverKey) return
     bump((n) => n + 1)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panes.layout, panes.activeSlot, panes.maximizedSlot, panes.paneCount])
@@ -107,7 +98,7 @@ export function RepoTree(props: RepoTreeProps) {
     const lead = model.leadRow(t.target_name)
     const muted = Boolean(props.mutedLeads?.has(t.target_name))
     const items: MenuItem[] = [
-      { label: 'Open on the right', hint: '⇧click', onSelect: () => props.onOpenSession(t.target_name, 'right', undefined, undefined, { preferWeb: true }) },
+      { label: 'Open on the right', hint: '⇧click', onSelect: () => props.onOpenSession(t.target_name, 'right') },
       { label: `Open ${peer ? targetLabel(peer.target_name) : 'agy'}`, onSelect: () => peer && props.onOpenSession(peer.target_name, 'right'), disabled: !peer },
       { label: 'Ask for a review', onSelect: () => props.onReview(t.target_name) },
       { label: 'Nudge on current Bead', onSelect: () => lead && props.onNudge(lead), disabled: !lead?.current },
@@ -146,7 +137,8 @@ export function RepoTree(props: RepoTreeProps) {
     testId?: string
   }) => {
     const isSelected = selected(opts.key)
-    const ghost = hover?.key === opts.key ? hover : null
+    // Hover ghost: live dry run of the reducer, so it can never disagree with the click.
+    const preview = hoverKey === opts.key ? panes.previewOpen(opts.key) : null
     const slot = panes.slots.findIndex((s) => s.targetName === opts.key)
     const onScreen = slot >= 0 && panes.onScreenSlot(slot)
     const isActive = isSelected && panes.activeSlot === slot
@@ -166,10 +158,10 @@ export function RepoTree(props: RepoTreeProps) {
         data-needs-you={needsYou || undefined}
         data-selected={isSelected}
         data-active={isActive || undefined}
-        data-repo-h={Math.round(opts.repoHue)}
+        style={{ '--repo-h': Math.round(opts.repoHue) } as CSSProperties}
         title={opts.title}
-        onMouseEnter={() => setHover({ key: opts.key, plan: panes.previewWorkspace(opts.key) })}
-        onMouseLeave={() => setHover((h) => (h?.key === opts.key ? null : h))}
+        onMouseEnter={() => setHoverKey(opts.key)}
+        onMouseLeave={() => setHoverKey((k) => (k === opts.key ? null : k))}
         onClick={(e) => opts.onOpen(e.shiftKey ? 'right' : 'left')}
       >
         <button
@@ -183,9 +175,9 @@ export function RepoTree(props: RepoTreeProps) {
         </button>
         <span className="sb-row__tail inline-flex shrink-0 items-center gap-1">
           {opts.extra}
-          {ghost && (
-            <span className="sb-ghost font-mono text-[10px] tabular-nums text-muted-foreground" data-testid="slot-preview" data-slot={ghost.plan.slot} aria-hidden>
-              {previewText(ghost.plan)}
+          {preview && (
+            <span className="sb-ghost font-mono text-[10px] tabular-nums text-muted-foreground" data-testid="slot-preview" data-slot={preview.slot} data-preview={preview.kind} aria-hidden>
+              {previewText(preview)}
             </span>
           )}
           {slot >= 0 ? (
@@ -262,7 +254,7 @@ export function RepoTree(props: RepoTreeProps) {
             </>
           ),
           menu: webMenu(t, peer),
-          onOpen: (side) => props.onOpenSession(t.target_name, side, undefined, undefined, { preferWeb: true }),
+          onOpen: (side) => props.onOpenSession(t.target_name, side),
         })
       }
       case 'workers': {
@@ -353,7 +345,7 @@ export function RepoTree(props: RepoTreeProps) {
         const open = !props.collapsedRepos.has(g.repo)
         const needsYou = g.attention === 'needs-you'
         return (
-          <section key={g.repo} className="sb-repo flex flex-col gap-0.5" data-repo-group={g.repo} data-repo-h={Math.round(g.hue)} data-attention={g.attention} data-needs-you={needsYou || undefined} data-open={open || undefined}>
+          <section key={g.repo} className="sb-repo flex flex-col gap-0.5" style={{ '--repo-h': Math.round(g.hue) } as CSSProperties} data-repo-group={g.repo} data-attention={g.attention} data-needs-you={needsYou || undefined} data-open={open || undefined}>
             {/* The repo header is the only collapsible control in the sidebar. */}
             <button
               type="button"

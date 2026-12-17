@@ -24,6 +24,7 @@ import {
 import { isAgy, isLive, targetLabel, useSessionModel, visibleWorkers, workerKey, type PaneSide } from './sessions/model'
 import { ComposerContext, type ComposerContextBridge, type HandoffDraft, type QueuedAutoSubmit, type QueuedDraft } from './sessions/paneMeta'
 import { SessionCanvas } from './sessions/SessionCanvas'
+import { leadPair } from './sessions/LeadSwitch'
 import { usePanes } from './sessions/usePanes'
 import { Palette, type PaletteItem } from './shell/Palette'
 import { Emblem } from './shell/Emblem'
@@ -880,13 +881,20 @@ export function App() {
     return set
   }, [route.name, panes.slots, panes.onScreenSlot])
 
+  /**
+   * Every open from outside the canvas (sidebar, Home, Fleet, Feed, palette,
+   * notifications) is one reducer action. `right` is the only explicit
+   * placement (palette Shift+Enter, Shift+click): it puts the session in slot
+   * 1. Anything else goes through `open`, whose click rules never move a
+   * session that is already on screen.
+   */
   const openSession = useCallback(
     (
       name: string,
       side: PaneSide = 'left',
       label?: string,
       url?: string | null,
-      opts?: { preferWeb?: boolean; forceAgy?: boolean; preserveReturnOrigin?: boolean },
+      opts?: { preserveReturnOrigin?: boolean },
     ) => {
       let resolvedLabel = label
       let resolvedUrl = url
@@ -900,14 +908,8 @@ export function App() {
       if (!opts?.preserveReturnOrigin) {
         setSessionReturnOrigin(null)
       }
-      panes.openWorkspace(name, {
-        side,
-        isPhone,
-        label: resolvedLabel,
-        url: resolvedUrl,
-        preferWeb: opts?.preferWeb,
-        forceAgy: opts?.forceAgy,
-      })
+      if (side === 'right' && !isPhone) panes.place(1, name, resolvedUrl, resolvedLabel)
+      else panes.open(name, resolvedUrl, resolvedLabel)
       navigate({ name: 'session' })
       setSheetOpen(false)
     },
@@ -1426,29 +1428,42 @@ export function App() {
     setQuotaAlerts(buildFeedQuotaAlerts(usage))
   }, [feedOpen, usage, refreshUsage])
 
+  /** Cmd+. : toggle the agy buddy beside the lead, through the slot reducer. */
   const toggleAgy = useCallback(() => {
     const right = panes.panes.right
     const rightIsAgy = isAgy(model.byName.get(right.targetName))
     if (panes.paneCount === 2 && rightIsAgy) {
       panes.closeRight()
-    } else {
-      const leftName = panes.panes.left.targetName
-      const leftTarget = model.byName.get(leftName)
-      if (leftTarget && isAgy(leftTarget)) {
-        const web = model.webPeer(leftName)
-        if (web) {
-          panes.openWorkspace(web.target_name, { isPhone, forceAgy: true })
-          navigate({ name: 'session' })
-          return
-        }
-      }
-      const owner = leftName.startsWith('worker:') ? model.workerLead(leftName)?.target_name || leftName : leftName
-      const peer = model.agyPeer(owner) || model.agy[0]
-      if (peer) panes.openWorkspace(peer.target_name, { isPhone, forceAgy: true })
-      else showToast('No agy pane is paired with this lead.')
+      navigate({ name: 'session' })
+      return
     }
+    const leftName = panes.panes.left.targetName
+    const leftTarget = model.byName.get(leftName)
+    const pair = leadPair(model, panes)
+    if (pair) {
+      // Left is a web lead (or its worker): show it with its agy buddy in slot 1.
+      panes.place(1, pair.agy.target_name)
+      panes.place(0, pair.web.target_name)
+      if (!panes.quad && panes.paneCount === 1) panes.setLayoutChoice('2x1')
+      navigate({ name: 'session' })
+      return
+    }
+    if (leftTarget && isAgy(leftTarget)) {
+      const web = model.webPeer(leftName)
+      if (web) {
+        panes.place(1, leftName)
+        panes.place(0, web.target_name)
+        if (!panes.quad && panes.paneCount === 1) panes.setLayoutChoice('2x1')
+        navigate({ name: 'session' })
+        return
+      }
+    }
+    const owner = leftName.startsWith('worker:') ? model.workerLead(leftName)?.target_name || leftName : leftName
+    const peer = model.agyPeer(owner) || model.agy[0]
+    if (peer) panes.place(1, peer.target_name)
+    else showToast('No agy pane is paired with this lead.')
     navigate({ name: 'session' })
-  }, [panes, model, isPhone, navigate, showToast])
+  }, [panes, model, navigate, showToast])
 
   // ---- actions ----
   const copyId = useCallback(
@@ -1843,6 +1858,15 @@ export function App() {
         return
       }
       // Slot model shortcuts: everything below is a reducer action.
+      if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session') {
+        // Cmd+1..4: focus slot N. Browser tab switching only applies without a canvas.
+        const slot = Number(e.code.slice(5)) - 1
+        if (panes.onScreenSlot(slot)) {
+          e.preventDefault()
+          panes.setActiveIndex(slot)
+        }
+        return
+      }
       if (mod && e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session') {
         // Cmd+Shift+N: place the active session in slot N (a move, never a duplicate).
         const slot = Number(e.code.slice(5)) - 1
