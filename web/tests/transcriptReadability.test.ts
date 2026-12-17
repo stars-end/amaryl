@@ -185,7 +185,7 @@ describe('transcriptSize preference persistence and DOM sync', () => {
 
   it('wires shared typography tokens, multi-colored headers, and size toggle across OpenCode and Agy panes', () => {
     const srcRoot = path.resolve(import.meta.dirname, '../src')
-    const tokensCss = readFileSync(path.join(srcRoot, 'tokens.css'), 'utf8')
+    const tokensCss = readFileSync(path.join(srcRoot, 'tokens.css'), 'utf8') + readFileSync(path.join(srcRoot, 'schemes/surfaces.css'), 'utf8')
     const agyCss = readFileSync(path.join(srcRoot, 'components/agy-pane.css'), 'utf8')
     const primitivesSrc = readFileSync(path.join(srcRoot, 'components/sessionViewPrimitives.tsx'), 'utf8')
     const ocSrc = readFileSync(path.join(srcRoot, 'components/OpenCodeSessionPane.tsx'), 'utf8')

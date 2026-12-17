@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { parseSchemes } from '../src/lib/schemes.ts'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -91,9 +92,33 @@ describe('Obsidian-plum semantic tokens and Tailwind v4 wiring', () => {
       '--shadow-popover: 0 8px 24px rgb(0 0 0 / 0.45);',
     ]
 
-    for (const token of requiredRootTokens) {
-      assert.ok(tokensCss.includes(token), `tokens.css missing ${token}`)
+    // Every shadcn token resolves, through the scheme layer, to the colour the app shipped before
+    // schemes existed. tokens.css itself holds no literal: the values live in src/schemes/.
+    const schemesCss =
+      readFileSync(path.join(SRC_ROOT, 'schemes/primitives.css'), 'utf8') +
+      readFileSync(path.join(SRC_ROOT, 'schemes/surfaces.css'), 'utf8')
+    const calm = parseSchemes(schemesCss).calm
+    const resolve = (name: string): string => {
+      const decl = tokensCss.split('\n').find((l) => !l.includes('@theme') && l.trim().startsWith(name + ':'))
+      assert.ok(decl, `tokens.css missing ${name}`)
+      const m = [null, decl.slice(decl.indexOf(':') + 1).split(';')[0].trim()]
+      assert.ok(m, `tokens.css missing ${name}`)
+      let v = m[1].trim()
+      const seen = new Set<string>()
+      while (v.startsWith('var(')) {
+        const inner = v.slice(4, -1)
+        assert.ok(!seen.has(inner), `${name} cycles through ${inner}`)
+        seen.add(inner)
+        assert.ok(calm[inner], `calm scheme does not define ${inner} (needed by ${name})`)
+        v = calm[inner]
+      }
+      return v
     }
+    for (const token of requiredRootTokens) {
+      const [name, literal] = token.split(': ')
+      assert.equal(resolve(name) + ';', literal, `${name} no longer resolves to the shipped colour`)
+    }
+    assert.doesNotMatch(tokensCss, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\(/, 'tokens.css must hold no literal colour')
 
     assert.ok(tokensCss.includes('@theme inline'), 'tokens.css missing @theme inline block')
     assert.ok(tokensCss.includes('--color-background: var(--background);'))
@@ -105,10 +130,10 @@ describe('Obsidian-plum semantic tokens and Tailwind v4 wiring', () => {
     assert.ok(tokensCss.includes('--color-chart-1: var(--chart-1);'))
     assert.ok(tokensCss.includes('--color-chart-5: var(--chart-5);'))
 
-    // Legacy Juice tokens preserved intact
-    assert.ok(tokensCss.includes('--color-bg-0: #09080b;'))
-    assert.ok(tokensCss.includes('--color-accent: #8835df;'))
-    assert.ok(tokensCss.includes('--color-sidebar: #161318;'))
+    // Legacy Juice tokens preserved, resolved through the scheme layer to the shipped colours
+    assert.equal(resolve('--color-bg-0') + ';', '#09080b;')
+    assert.equal(resolve('--color-accent') + ';', '#8835df;')
+    assert.equal(resolve('--color-sidebar') + ';', '#161318;')
 
     assert.ok(stylesCss.includes('@import "tw-animate-css";'), 'styles.css missing tw-animate-css import')
     assert.match(mainTsx, /<TooltipProvider delayDuration=\{250\}>/)

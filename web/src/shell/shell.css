@@ -49,8 +49,8 @@
 /* Four-slot presets (ultrawide): a grid of native panes; columns come from the responsive plan. */
 .am-quad-grid { display: grid; overflow: hidden; }
 .am-quad-grid[data-arrangement='grid'] { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-.am-quad-cell { display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--color-line-pane); }
-.am-quad-grid[data-arrangement='grid'] .am-quad-cell { border-bottom: 1px solid var(--color-line-pane); }
+.am-quad-cell { display: flex; flex-direction: column; overflow: hidden; border-right: var(--divider-w) solid var(--pane-divider); }
+.am-quad-grid[data-arrangement='grid'] .am-quad-cell { border-bottom: var(--divider-w) solid var(--pane-divider); }
 .am-quad-cell:last-child { border-right: 0; }
 
 /* Compact status dots & lead glyph tokens shared across panes */
@@ -66,7 +66,7 @@
 .oc-dot--live,
 .oc-dot[data-live='true'] {
   background: var(--color-live);
-  box-shadow: 0 0 6px rgb(40 200 64 / 0.45);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--c-live) 45%, transparent);
 }
 .sb-dot--attn,
 .oc-dot[data-live='false'] { background: var(--color-attn); }
@@ -96,16 +96,12 @@
 .oc-glyph[data-tone='amber'] { color: var(--color-attn); }
 
 /* Role/product pane header (4-column ultrawide): bold data-derived repo pill, 3px repo-hue top bar,
-   tinted header strip, bright ring on the active pane.
-   --repo-c is the one repo chroma (0.12): inside the 0.12-0.14 band and strictly below the needs-you
-   amber token (#f3bd60 = OKLCH C 0.127), so amber stays the most saturated colour on screen. Pinned in
-   tests/paneChrome.test.ts. Harness remains shape + font; never a colour. */
+   tinted header strip, bright ring on the active pane. Every colour comes from the pane tokens
+   (src/schemes/pane.css); --repo-h is set inline per pane. --repo-c is the one repo chroma (0.12):
+   inside the 0.12-0.14 band and strictly below the needs-you amber, so amber stays the most
+   saturated colour on screen. Pinned in tests/paneChrome.test.ts. Harness remains shape + font. */
 .am-pane-frame {
-  --repo-c: 0.12;
-  --repo-h: 260;
-  --am-pane-accent: oklch(0.78 var(--repo-c) var(--repo-h));
-  --am-pane-accent-soft: oklch(0.78 var(--repo-c) var(--repo-h) / 0.14);
-  box-shadow: inset 0 0 0 1px oklch(0.78 var(--repo-c) var(--repo-h) / 0.35);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pane-tint) 35%, transparent);
   transition: box-shadow 120ms ease;
 }
 .am-pane-frame::before {
@@ -113,37 +109,34 @@
   position: absolute;
   inset: 0 0 auto 0;
   height: 3px;
-  background: oklch(0.78 var(--repo-c) var(--repo-h));
+  background: var(--pane-tint);
   pointer-events: none;
 }
-/* Header strip: 12-16% repo tint (oklch alpha 0.14). */
+/* Header strip: repo tint over the pane surface, at the scheme's --tint-strength. */
 .am-pane-frame .am-pane-hd {
-  background: oklch(0.78 var(--repo-c) var(--repo-h) / 0.14);
-  border-bottom-color: oklch(0.78 var(--repo-c) var(--repo-h) / 0.25);
+  background: var(--pane-header-bg);
+  border-bottom: var(--divider-w) solid var(--pane-divider);
 }
 /* Inactive panes: dimmed header text and bar. */
 .am-pane-frame .am-pane-hd__title,
 .am-pane-frame .am-pane-hd__meta,
 .am-pane-frame .am-pane-hd__viewlabel,
 .am-pane-frame .am-pane-hd__thinklabel,
-.am-pane-frame .am-pane-hd__snippets { color: var(--color-ink-3); }
+.am-pane-frame .am-pane-hd__snippets { color: var(--pane-title-ink); }
 .am-pane-frame .am-role-badge { opacity: 0.72; }
-.am-pane-frame[data-active='true'] { box-shadow: inset 0 0 0 1px oklch(0.78 var(--repo-c) var(--repo-h) / 0.35), 0 0 0 2px oklch(0.85 var(--repo-c) var(--repo-h)); }
-.am-pane-frame[data-active='true']::before { background: oklch(0.85 var(--repo-c) var(--repo-h)); }
+.am-pane-frame[data-active='true'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pane-tint) 35%, transparent), 0 0 0 var(--pane-active-ring-w) var(--pane-active-ring); }
+.am-pane-frame[data-active='true']::before { background: var(--pane-tint-bright); }
 .am-pane-frame[data-active='true'] .am-pane-hd__title,
 .am-pane-frame[data-active='true'] .am-pane-hd__meta,
 .am-pane-frame[data-active='true'] .am-pane-hd__viewlabel,
 .am-pane-frame[data-active='true'] .am-pane-hd__thinklabel,
-.am-pane-frame[data-active='true'] .am-pane-hd__snippets { color: var(--color-ink-2); }
+.am-pane-frame[data-active='true'] .am-pane-hd__snippets { color: var(--pane-title-ink-active); }
 .am-pane-frame[data-active='true'] .am-role-badge { opacity: 1; }
 /* Repo pill: bold, repo hue at the shared chroma. */
 .am-role-badge {
-  --am-badge-ink: oklch(0.82 var(--repo-c) var(--repo-h));
-  --am-badge-bg: oklch(0.3 0.09 var(--repo-h));
-  --am-badge-line: oklch(0.78 var(--repo-c) var(--repo-h) / 0.55);
-  color: var(--am-badge-ink);
-  background: var(--am-badge-bg);
-  border-color: var(--am-badge-line);
+  color: var(--pane-badge-ink);
+  background: var(--pane-badge-bg);
+  border-color: var(--pane-badge-line);
 }
 .am-role-badge__dot { background: currentColor; }
 .am-role-badge[data-harness='agy'] { border-style: solid; }
@@ -155,7 +148,7 @@
    titles only at <=400px, badge dot only at <=280px. */
 @media (min-width: 768px) {
   .am-pane-frame { container-type: inline-size; container-name: am-pane; }
-  .am-pane-hd { height: 28px; min-height: 28px; overflow: hidden; }
+  .am-pane-hd { height: var(--pane-header-h); min-height: var(--pane-header-h); overflow: hidden; }
   .am-pane-hd__lead { flex: 1 1 auto; overflow: hidden; }
   .am-pane-hd__title { max-width: 100%; }
   .am-role-badge.am-pane-hd__badge { height: 22px; }
@@ -179,14 +172,14 @@
   .am-pane-hd__lead { flex-wrap: wrap; }
 }
 /* The desktop toolbar above the panes: 36px, no title, layout switcher + search in the middle. */
-.am-toolbar { height: 36px; }
+.am-toolbar { height: var(--toolbar-h); }
 
 /* Lead pair (Slots 1+2) reads as one group; watch panes (Slots 3+4) sit apart with a recessed background. */
 .am-quad-grid[data-arrangement='row'] .am-quad-cell[data-slot-group='watch'] { background: var(--surface-rail); }
-.am-quad-grid[data-arrangement='row'] .am-quad-cell:nth-child(3) { border-left: 2px solid var(--color-line-pane); }
+.am-quad-grid[data-arrangement='row'] .am-quad-cell:nth-child(3) { border-left: calc(var(--divider-w) * 2) solid var(--pane-divider); }
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3),
 .am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(4) { background: var(--surface-rail); }
-.am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3) { border-top: 2px solid var(--color-line-pane); }
+.am-quad-grid[data-arrangement='grid'] .am-quad-cell:nth-child(3) { border-top: calc(var(--divider-w) * 2) solid var(--pane-divider); }
 
 /* Per-column session dropdown: the one lead/session switcher. The trigger names the slot,
    the repo (its hue dot) and the harness in text. Amber is needs-you only.
@@ -254,8 +247,7 @@
    attention: idle / working / unread / needs-you; amber is reserved for needs-you only */
 .sb-repo,
 .sb-row { --repo-c: 0.12; --repo-h: 260; }
-/* The leads tree is gone: the repo dot's own carriers (worker rows, the collapsed rail's repo buttons) set
-   the same two variables themselves, or `oklch(.72 var(--repo-c) var(--repo-h))` is invalid and paints nothing. */
+/* --repo-h is positional per row; --repo-c and the other repo tones are scheme tokens (schemes/pane.css). */
 .sb-worker,
 .sb-repo__rail { --repo-c: 0.12; --repo-h: 260; }
 .sb-repo__swatch {
@@ -263,8 +255,8 @@
   height: 8px;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: oklch(0.72 var(--repo-c) var(--repo-h));
-  box-shadow: inset 0 0 0 1px oklch(0.82 0.05 var(--repo-h) / 0.6);
+  background: var(--repo-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--repo-line) 60%, transparent);
 }
 .sb-repo__rail .sb-repo__swatch { width: 12px; height: 12px; }
 
@@ -274,23 +266,23 @@
   height: 10px;
   flex: 0 0 auto;
   display: inline-block;
-  border: 1px solid oklch(0.78 0.06 var(--repo-h));
-  background: oklch(0.3 0.04 var(--repo-h));
+  border: 1px solid var(--repo-line);
+  background: var(--repo-fill);
 }
 .sb-harness--pill { border-radius: 999px; }
 .sb-harness--square { border-radius: 2px; }
-.sb-harness--bars { border: 0; background: repeating-linear-gradient(to bottom, oklch(0.78 0.06 var(--repo-h)) 0 2px, transparent 2px 4px); }
+.sb-harness--bars { border: 0; background: repeating-linear-gradient(to bottom, var(--repo-line) 0 2px, transparent 2px 4px); }
 .sb-harness--diamond { border-radius: 2px; transform: rotate(45deg) scale(0.85); }
 .sb-font--mono { font-family: var(--font-mono, ui-monospace, monospace); }
 
 /* Active = brighter. Selected rows lift the repo hue; the active slot lifts it further. */
 .sb-row--selected { --repo-l: 0.78; }
-.sb-row--selected .sb-harness { background: oklch(0.62 var(--repo-c) var(--repo-h)); border-color: oklch(0.86 0.06 var(--repo-h)); }
-.sb-row--active { box-shadow: inset 2px 0 0 oklch(0.86 var(--repo-c) var(--repo-h)); }
-.sb-row--active .sb-harness { background: oklch(0.8 var(--repo-c) var(--repo-h)); }
+.sb-row--selected .sb-harness { background: var(--repo-ink-selected); border-color: var(--repo-line-strong); }
+.sb-row--active { box-shadow: inset 2px 0 0 var(--repo-ink-active); }
+.sb-row--active .sb-harness { background: var(--repo-ink-active); }
 
 /* Attention. Amber (--color-attn) appears only under [data-needs-you]. */
-.sb-row[data-attention='working'] .sb-harness { box-shadow: 0 0 0 2px oklch(0.72 0.07 var(--repo-h) / 0.25); }
+.sb-row[data-attention='working'] .sb-harness { box-shadow: 0 0 0 2px color-mix(in srgb, var(--repo-working-ring) 25%, transparent); }
 .sb-row[data-attention='unread'] .sb-harness { border-style: double; border-width: 3px; }
 .sb-row--needs-you { background: var(--attn-bg); color: var(--color-attn); }
 .sb-row--needs-you.sb-row--selected { background: color-mix(in oklch, var(--attn-bg) 70%, var(--sidebar-accent)); color: var(--sidebar-accent-foreground); }
@@ -309,10 +301,10 @@
   line-height: 12px;
   text-align: center;
   border-radius: 3px;
-  border: 1px solid oklch(0.78 0.06 var(--repo-h) / 0.6);
+  border: 1px solid color-mix(in srgb, var(--repo-line) 60%, transparent);
   color: var(--color-ink-2);
 }
-.sb-slot-badge--solid { background: oklch(0.3 0.04 var(--repo-h)); }
+.sb-slot-badge--solid { background: var(--repo-fill); }
 .sb-slot-badge--dotted { border-style: dotted; background: transparent; color: var(--color-ink-4); }
 
 /* The sidebar is a fixed-width column: nothing may paint past its right edge. */

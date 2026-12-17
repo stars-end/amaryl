@@ -14,6 +14,8 @@ import { paneMenuItems } from '../src/sessions/paneMenu.ts'
 import { attentionStops, buildRepoGroups, nextAttentionStop, REPO_HUE_PALETTE, type RepoGroup } from '../src/shell/sidebarRepoModel.ts'
 import { paneIdentity } from '../src/sessions/paneIdentity.ts'
 import type { LeadRow, ReviewTarget, WorkerSession } from '../src/types.ts'
+import { hexToRgb, rgbToOklch } from '../src/lib/color.ts'
+import { parseSchemes } from '../src/lib/schemes.ts'
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
 
@@ -25,57 +27,54 @@ function layout(slots: string[], visible: 1 | 2 | 4): SlotsLayout {
 }
 
 describe('repo contrast: pane and sidebar share one chroma, below amber', () => {
-  const css = read('../src/shell/shell.css')
+  const css = read('../src/shell/shell.css') + read('../src/schemes/pane.css')
   const chroma = (sel: string) => {
-    const m = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{[^}]*--repo-c: ([\\d.]+);`).exec(css)
+    const m = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \{[^}]*--repo-c: ([\\d.]+);`).exec(css)
     assert.ok(m, `${sel} should set --repo-c`)
     return Number(m[1])
   }
   it('pins the repo chroma to 0.12-0.14 in both the pane frame and the sidebar', () => {
-    const pane = chroma('.am-pane-frame')
+    const pane = chroma(':root') // the frame's --repo-c is declared once, at :root in pane.css, and inherited
     const side = chroma('.sb-row')
     for (const c of [pane, side]) assert.ok(c >= 0.12 && c <= 0.14, `repo chroma ${c} outside 0.12-0.14`)
     assert.equal(pane, side, 'sidebar and panes must use the same repo chroma')
   })
   it('the repo chroma is below the needs-you amber, which stays the most saturated colour', () => {
-    // --color-attn #f3bd60 in OKLCH (sRGB -> linear -> LMS -> OKLab).
-    const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
-    const [r, g, b] = [0xf3, 0xbd, 0x60].map((v) => lin(v / 255))
-    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-    const a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
-    const bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
-    const amberC = Math.hypot(a, bb)
+    const amberC = rgbToOklch(hexToRgb('#f3bd60')).c
     assert.ok(amberC > 0.12 && amberC < 0.14, `amber chroma sanity (${amberC.toFixed(4)})`)
-    assert.ok(chroma('.am-pane-frame') < amberC, 'repo chroma must stay under amber')
+    assert.ok(chroma(':root') < amberC, 'repo chroma must stay under amber')
     // No pane rule may use the amber token: amber belongs to needs-you only.
     const paneBlock = css.slice(css.indexOf('/* Role/product pane header'), css.indexOf('/* 28px pane headers'))
-    assert.doesNotMatch(paneBlock, /--color-attn|--attn-bg|--attn-border/)
+    assert.doesNotMatch(paneBlock, /--color-attn|--attn-bg|--attn-border|--c-attention/)
   })
-  it('every pane carries a 3px repo-hue top bar and a 12-16% tinted header strip', () => {
+  it('every pane carries a 3px repo-hue top bar and a 12-16% tinted header strip, both from pane tokens', () => {
     const before = css.match(/\.am-pane-frame::before \{[^}]*\}/)?.[0] ?? ''
     assert.match(before, /height: 3px;/)
-    assert.match(before, /background: oklch\([\d.]+ var\(--repo-c\) var\(--repo-h\)\);/)
+    assert.match(before, /background: var\(--pane-tint\);/)
     const strip = css.match(/\.am-pane-frame \.am-pane-hd \{[^}]*\}/)?.[0] ?? ''
-    const alpha = Number(/var\(--repo-h\) \/ ([\d.]+)\)/.exec(strip)?.[1])
-    assert.ok(alpha >= 0.12 && alpha <= 0.16, `header strip tint ${alpha} outside 12-16%`)
+    assert.match(strip, /background: var\(--pane-header-bg\);/)
+    // The strip's alpha comes from the scheme primitive, inside the 12-16% band for every scheme.
+    const schemes = parseSchemes(read('../src/schemes/primitives.css'))
+    for (const [name, s] of Object.entries(schemes)) {
+      const a = Number(s['--tint-strength'])
+      assert.ok(a >= 0.12 && a <= 0.16, `${name} header strip tint ${a} outside 12-16%`)
+    }
   })
   it('the active pane gets a 2px bright ring and full-strength header text; inactive headers are dimmed', () => {
     const active = css.match(/\.am-pane-frame\[data-active='true'\] \{[^}]*\}/)?.[0] ?? ''
-    assert.match(active, /0 0 0 2px oklch\([\d.]+ var\(--repo-c\) var\(--repo-h\)\)/)
-    assert.match(css, /\.am-pane-frame \.am-pane-hd__title,[\s\S]*?\{ color: var\(--color-ink-3\); \}/)
-    assert.match(css, /\.am-pane-frame\[data-active='true'\] \.am-pane-hd__title,[\s\S]*?\{ color: var\(--color-ink-2\); \}/)
+    assert.match(active, /0 0 0 var\(--pane-active-ring-w\) var\(--pane-active-ring\)/)
+    assert.match(css, /\.am-pane-frame \.am-pane-hd__title,[\s\S]*?\{ color: var\(--pane-title-ink\); \}/)
+    assert.match(css, /\.am-pane-frame\[data-active='true'\] \.am-pane-hd__title,[\s\S]*?\{ color: var\(--pane-title-ink-active\); \}/)
     assert.match(css, /\.am-pane-frame \.am-role-badge \{ opacity: 0\.\d+; \}/)
     assert.match(css, /\.am-pane-frame\[data-active='true'\] \.am-role-badge \{ opacity: 1; \}/)
     assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.am-pane-frame \{ transition: none; \}/)
+    // shell.css paints only with pane tokens: no literal colour function survives there.
+    assert.doesNotMatch(read('../src/shell/shell.css'), /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\(/)
   })
   it('the pane frame is bound to the same repo hue as its sidebar group', () => {
     const canvas = read('../src/sessions/SessionCanvas.tsx')
     assert.match(canvas, /'--repo-h': Math\.round\(d\.identity\.repoHue\) \} as CSSProperties/)
-    // The hue is an inline custom property only (no data-repo-h attribute, as in the sidebar).
     assert.doesNotMatch(canvas, /data-repo-h=/)
-    // Hue is positional in the sidebar (palette by group order); the pane reads the group's hue.
     const groups = buildRepoGroups({
       web: [
         { target_name: 'alpha:oc', repo: 'greenfield', directory: '/x/greenfield' },
@@ -114,7 +113,8 @@ describe('pane header layout', () => {
   it('is 28px tall and the pane frame is the size container', () => {
     const css = read('../src/shell/shell.css')
     assert.match(css, /\.am-pane-frame \{ container-type: inline-size; container-name: am-pane; \}/)
-    assert.match(css, /\.am-pane-hd \{ height: 28px; min-height: 28px;/)
+    assert.match(css, /\.am-pane-hd \{ height: var\(--pane-header-h\); min-height: var\(--pane-header-h\);/)
+    assert.match(read('../src/schemes/pane.css'), /--pane-header-h: 28px;/)
   })
   it('has @container breakpoints at 400px (meta gone) and 280px (title gone, badge dot only)', () => {
     const css = read('../src/shell/shell.css')
@@ -139,7 +139,8 @@ describe('removed controls', () => {
   it('desktop toolbar is 36px and holds only the layout switcher, Cmd+K search and the Inbox toggle', () => {
     const src = read('../src/sessions/SessionCanvas.tsx')
     assert.match(src, /className="am-toolbar grid h-9 shrink-0/)
-    assert.match(read('../src/shell/shell.css'), /\.am-toolbar \{ height: 36px; \}/)
+    assert.match(read('../src/shell/shell.css'), /\.am-toolbar \{ height: var\(--toolbar-h\); \}/)
+    assert.match(read('../src/schemes/pane.css'), /--toolbar-h: 36px;/)
     const header = src.slice(src.indexOf('<header'), src.indexOf('</header>'))
     assert.doesNotMatch(header, /Sessions<\/span>/, 'no "Sessions" title')
     assert.doesNotMatch(header, /<LeadSwitch/, 'no OpenCode|agy|Both switch')

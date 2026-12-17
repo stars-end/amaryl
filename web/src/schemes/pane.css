@@ -1,0 +1,88 @@
+/* Pane semantics: the tokens components paint panes with. Derived from the scheme
+   primitives plus the per-pane --repo-h (inline, the sidebar's repo hue) and --repo-c
+   (the shared repo chroma, set on .am-pane-frame and the sidebar rows).
+
+   The tint percentage comes from --tint-strength (per scheme) times the pane-tint level
+   (Off / Subtle / Strong, a device preference set as [data-pane-tint] on the root):
+       background wash = strength * 0.30
+       header          = strength
+   When two adjacent panes share a repo (same --repo-h) the second one alternates its surface
+   elevation instead (.am-quad-cell[data-elevated]), so four columns never read as one band.
+
+   No literal colour here: lines/inks come from the scheme, the hue from the pane. */
+
+:root,
+[data-pane-tint='subtle'] { --tint-level: 1; }
+[data-pane-tint='off'] { --tint-level: 0; }
+[data-pane-tint='strong'] { --tint-level: 1.35; }
+
+.am-pane-frame {
+  --repo-h: 260;
+  --pane-tint: oklch(0.78 var(--repo-c) var(--repo-h));
+  --pane-tint-bright: oklch(0.85 var(--repo-c) var(--repo-h));
+  --pane-base: var(--s1); /* the pane body surface (.agy-pane, OC, CF all paint bg-background) */
+  /* The tint alpha: the scheme's strength times the device's Off/Subtle/Strong level. */
+  --pane-tint-a: calc(var(--tint-strength) * var(--tint-level));
+
+  /* Header: the repo colour at the tint alpha, composited by the browser over the pane surface
+     (exactly what the shipped strip painted; the contrast test composites the same way). */
+  --pane-header-bg: oklch(0.78 var(--repo-c) var(--repo-h) / var(--pane-tint-a));
+  /* Header underline: a slightly stronger wash of the same tint, over the header. */
+  --pane-divider: oklch(0.78 var(--repo-c) var(--repo-h) / calc(var(--divider-strength) * var(--tint-level)));
+  /* Body wash: mixed in OKLCH so a repo hue keeps its hue on the darker card surface. */
+  --pane-bg: color-mix(in oklch, var(--pane-tint) calc(var(--pane-tint-a) * 30%), var(--pane-base));
+  --pane-header-h: 28px;
+  --pane-active-ring: var(--pane-tint-bright);
+}
+
+/* Header text: body and header text at the ink tokens; muted text never below --t3. */
+.am-pane-frame {
+  --pane-title-ink: var(--t3);
+  --pane-title-ink-active: var(--t2);
+  --pane-meta-ink: var(--t3);
+  --pane-meta-ink-active: var(--t2);
+  --pane-badge-ink: var(--pane-tint-bright);
+  --pane-badge-bg: oklch(0.3 0.09 var(--repo-h));
+  --pane-badge-line: color-mix(in srgb, var(--pane-tint) 55%, transparent);
+}
+
+/* Repo ramp: the hue is data (inline --repo-h), lightness and chroma are scheme structure.
+   --repo-c is the one repo chroma (0.12): below the needs-you amber, which stays the most saturated
+   colour on screen (pinned in tests/paneChrome.test.ts). */
+:root {
+  --toolbar-h: 36px;
+  --repo-c: 0.12;
+  --repo-c-line: 0.06;
+  --repo-c-working: 0.07;
+  --repo-l: 0.72;
+  /* Declared on every carrier (not :root): a custom property resolves where it is declared, so the
+     ramp has to sit on the element that carries the inline --repo-h. */
+  --repo-ink: oklch(var(--repo-l) var(--repo-c) var(--repo-h));
+  --repo-ink-selected: oklch(0.62 var(--repo-c) var(--repo-h));
+  --repo-ink-active: oklch(0.86 var(--repo-c) var(--repo-h));
+  --repo-line: oklch(0.78 var(--repo-c-line) var(--repo-h));
+  --repo-line-strong: oklch(0.86 var(--repo-c-line) var(--repo-h));
+  --repo-working-ring: oklch(0.72 var(--repo-c-working) var(--repo-h));
+  --repo-fill: oklch(0.3 var(--repo-c-line) var(--repo-h));
+}
+
+/* The session-switcher hue dot (trigger and portalled list rows) carries the inline --repo-h itself.
+   Its chroma is the shared repo chroma (declared at :root above, and on the portalled list), so the
+   dot fills outside a pane frame too (the phone trigger, the list). */
+.am-switcher__dot {
+  --repo-dot: oklch(0.72 var(--repo-c) var(--repo-h));
+  --repo-dot-ring: oklch(0.82 0.05 var(--repo-h) / 0.6);
+}
+
+/* Carriers: the pane frame and every sidebar row / rail button that sets --repo-h inline. */
+.am-pane-frame,
+.sb-worker,
+.sb-repo__rail {
+  --repo-ink: oklch(var(--repo-l) var(--repo-c) var(--repo-h));
+  --repo-ink-selected: oklch(0.62 var(--repo-c) var(--repo-h));
+  --repo-ink-active: oklch(0.86 var(--repo-c) var(--repo-h));
+  --repo-line: oklch(0.78 var(--repo-c-line) var(--repo-h));
+  --repo-line-strong: oklch(0.86 var(--repo-c-line) var(--repo-h));
+  --repo-working-ring: oklch(0.72 var(--repo-c-working) var(--repo-h));
+  --repo-fill: oklch(0.3 var(--repo-c-line) var(--repo-h));
+}
