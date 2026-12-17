@@ -2766,6 +2766,72 @@ async function checkModelEvalsFlow(browser) {
   }
   await roleGroup.getByRole('radio', { name: 'All' }).click()
   await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).waitFor({ state: 'visible', timeout: 5000 })
+
+  // Unproduced optional projection sections collapse into ONE muted status line:
+  // no three dead empty cards and no giant amber missing-section banner.
+  const basePayload = await page.evaluate(async () => (await fetch('/api/evals?window=7d')).json())
+  const missingSections = ['weekly_report', 'founder_questions', 'behavioral_findings', 'pairing', 'coverage']
+  const missingBanners = missingSections.map((source) => ({
+    source,
+    reason: 'missing_section',
+    detail: `Projection section '${source}' not provided by the producer.`,
+  }))
+  const strippedPayload = {
+    ...basePayload,
+    weekly_report: null,
+    founder_questions: [],
+    founder_questions_cap: 5,
+    founder_questions_deferred_count: 0,
+    behavioral_findings: null,
+    pairing: null,
+    coverage: null,
+    coverage_banners: missingBanners,
+  }
+  await page.route('**/api/evals*', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(strippedPayload) }),
+  )
+  await page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '14d' }).click()
+  await page.locator('[data-testid="evals-unproduced-sections"]').waitFor({ state: 'visible', timeout: 5000 })
+  const unproducedCount = await page.locator('[data-testid="evals-unproduced-sections"]').count()
+  if (unproducedCount !== 1) fail(`model-evals: expected one muted unproduced line, got ${unproducedCount}`)
+  const unproducedText = await page.locator('[data-testid="evals-unproduced-sections"]').innerText()
+  for (const label of ['weekly report', 'founder questions', 'behavioral findings', 'pairing', 'coverage']) {
+    if (!unproducedText.toLowerCase().includes(label)) fail(`model-evals: unproduced line missing '${label}': ${unproducedText}`)
+  }
+  for (const deadCard of ['evals-weekly-report', 'evals-behavioral-findings', 'evals-pairing']) {
+    if ((await page.locator(`[data-testid="${deadCard}"]`).count()) !== 0) {
+      fail(`model-evals: unproduced card ${deadCard} should not render`)
+    }
+  }
+  if ((await page.locator('[data-testid="evals-coverage-banners"]').count()) !== 0) {
+    fail('model-evals: missing optional sections should not render the amber coverage banner')
+  }
+  const unproducedClass = await page.locator('[data-testid="evals-unproduced-sections"]').getAttribute('class')
+  if (!/text-muted-foreground/.test(unproducedClass || '')) {
+    fail(`model-evals: unproduced line should be muted, got class ${unproducedClass}`)
+  }
+
+  // Genuine canary/data errors still surface in the amber coverage banner alongside the muted line.
+  const genuinePayload = {
+    ...strippedPayload,
+    coverage_banners: [
+      { source: 'ledger', reason: 'not_configured', detail: 'No eval ledger file found.' },
+      ...missingBanners,
+    ],
+  }
+  await page.unroute('**/api/evals*')
+  await page.route('**/api/evals*', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(genuinePayload) }),
+  )
+  await page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '30d' }).click()
+  await page.locator('[data-testid="evals-coverage-banners"]').waitFor({ state: 'visible', timeout: 5000 })
+  const genuineBanners = await page.locator('[data-testid="evals-coverage-banner"]').count()
+  if (genuineBanners !== 1) fail(`model-evals: expected only genuine coverage banner, got ${genuineBanners}`)
+  const genuineText = await page.locator('[data-testid="evals-coverage-banners"]').innerText()
+  if (!/No eval ledger file found/.test(genuineText)) fail(`model-evals: genuine banner text missing: ${genuineText}`)
+  if (!(await page.locator('[data-testid="evals-unproduced-sections"]').isVisible())) {
+    fail('model-evals: muted unproduced line should remain visible alongside genuine banners')
+  }
   await ctx.close()
 }
 

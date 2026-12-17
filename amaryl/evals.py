@@ -5,9 +5,10 @@ from __future__ import annotations
 import gzip
 import json
 import re
+import sys
 import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -552,6 +553,611 @@ def _sweep_peak_inflight(intervals: Sequence[tuple[float, float]]) -> int:
     return peak
 
 
+def _sorted_interval_events(intervals: Sequence[tuple[float, float]]) -> list[tuple[float, int]]:
+    events: list[tuple[float, int]] = []
+    for start, end in intervals:
+        if end <= start:
+            continue
+        events.append((start, 1))
+        events.append((end, -1))
+    # Release before acquire at identical timestamps so half-open intervals don't overlap.
+    events.sort(key=lambda item: (item[0], item[1]))
+    return events
+
+
+def _merged_peak_inflight(sorted_event_lists: Sequence[list[tuple[float, int]]]) -> int:
+    if not sorted_event_lists:
+        return 0
+    if len(sorted_event_lists) == 1:
+        merged = sorted_event_lists[0]
+    else:
+        merged = [item for events in sorted_event_lists for item in events]
+        # Natural tuple order releases (-1) before acquiring (+1) at equal timestamps.
+        merged.sort()
+    current = 0
+    peak = 0
+    for _, delta in merged:
+        current += delta
+        if current > peak:
+            peak = current
+    return peak
+
+
+@dataclass(slots=True)
+class _RoutingEvent:
+    ts_dt: datetime
+    role: str
+    provider: str
+    model: str
+    session_id: str
+    in_tok: int
+    out_tok: int
+    cached_tok: int
+    turn_tokens: int
+    cost_usd: float
+    is_ok: bool
+    is_error: bool
+    ttft_ms: float | None
+    explicit_tps: float | None
+    dec_ms: float
+    capacity_providers: tuple[str, ...]
+    intervals: tuple[tuple[str, float, float], ...]
+    rate_limit_counts: tuple[tuple[str, int], ...]
+    upstream_error_counts: tuple[tuple[str, int], ...]
+    order_paces: tuple[tuple[str, float, float], ...]
+
+
+@dataclass(slots=True)
+class _DayAggregate:
+    by_role: dict[tuple[str, str, str], _TelemetryAccum]
+    overall: dict[tuple[str, str], _TelemetryAccum]
+    global_ttfts: list[float]
+    global_stream_tps: list[float]
+    global_all_tps: list[float]
+    global_dec_out: int
+    global_dec_ms: float
+    total_calls: int
+    total_errors: int
+    total_cost_usd: float
+    capacity_providers: set[str]
+    sweep_events: dict[str, list[tuple[float, int]]]
+    rate_limit_counts: dict[str, int]
+    upstream_error_counts: dict[str, int]
+    latest_pace: dict[str, tuple[float, float]]
+    min_ts: datetime | None
+    max_ts: datetime | None
+    min_interval_start: float
+    max_interval_end: float
+
+
+@dataclass(slots=True)
+class _RoutingDayEntry:
+    signature: tuple[str, int, int]
+    inode: int
+    events: list[_RoutingEvent]
+    offset: int = 0
+    gz: bool = False
+    aggregate: _DayAggregate | None = None
+
+
+_ROUTING_DAY_CACHE_MAX_ENTRIES = 64
+_ROUTING_DAY_CACHE: "OrderedDict[str, _RoutingDayEntry]" = OrderedDict()
+_ROUTING_DAY_CACHE_LOCK = threading.RLock()
+
+
+def _normalize_routing_row(row: Mapping[str, Any]) -> _RoutingEvent | None:
+    """Normalize one routing log row into a compact, window-independent event."""
+    ts_val = (
+        row.get("time")
+        if row.get("time") is not None
+        else (
+            row.get("ts")
+            if row.get("ts") is not None
+            else (
+                row.get("at")
+                if row.get("at") is not None
+                else (row.get("timestamp") if row.get("timestamp") is not None else row.get("created_at"))
+            )
+        )
+    )
+    ts_dt = _parse_timestamp(ts_val)
+    if ts_dt is None:
+        return None
+
+    role = sys.intern(_classify_role(row))
+    provider_raw, model_raw = _extract_provider_model(row)
+    provider = sys.intern(provider_raw)
+    model = sys.intern(model_raw)
+    in_tok, out_tok, cached_tok, _, turn_tokens, cost_usd = _extract_tokens_and_cost(row)
+
+    status = _to_int(row.get("status"), 0)
+    has_err_msg = bool(str(row.get("error") or row.get("err") or "").strip())
+    is_error = status >= 400 or (status == 0 and has_err_msg)
+    is_ok = (200 <= status < 300) or (status == 0 and not is_error)
+
+    win_try = _winning_try(row)
+    ttft_ms = _to_float(
+        row.get("ttft_ms")
+        if row.get("ttft_ms") is not None
+        else (
+            row.get("ttft")
+            if row.get("ttft") is not None
+            else (win_try.get("ttft_ms") if win_try.get("ttft_ms") is not None else win_try.get("ttft"))
+        )
+    )
+    explicit_tps = _to_float(
+        row.get("decode_tps") if row.get("decode_tps") is not None else row.get("tps")
+    )
+    flow_ms = _to_float(
+        row.get("flow_ms")
+        if row.get("flow_ms") is not None
+        else (
+            row.get("flow")
+            if row.get("flow") is not None
+            else (win_try.get("flow_ms") if win_try.get("flow_ms") is not None else win_try.get("flow"))
+        )
+    )
+    tries_list = row.get("tries")
+    if isinstance(tries_list, list) and len(tries_list) > 1 and win_try.get("ms") is not None:
+        total_ms = _to_float(win_try.get("ms"))
+    else:
+        total_ms = _to_float(row.get("ms") if row.get("ms") is not None else win_try.get("ms"))
+
+    if flow_ms is not None and flow_ms > 0:
+        dec_ms = flow_ms
+    elif total_ms is not None and ttft_ms is not None and total_ms > ttft_ms:
+        dec_ms = total_ms - ttft_ms
+    elif total_ms is not None and total_ms > 0 and ttft_ms is None:
+        dec_ms = total_ms
+    else:
+        dec_ms = 0.0
+
+    session_id = str(row.get("session") or row.get("session_id") or "").strip()
+
+    # Capacity & concurrency pressure facts, normalized now and clipped per window later.
+    capacity_providers: set[str] = set()
+    intervals: list[tuple[str, float, float]] = []
+    rate_limit_counts: dict[str, int] = defaultdict(int)
+    upstream_error_counts: dict[str, int] = defaultdict(int)
+    raw_tries = [t for t in tries_list if isinstance(t, Mapping)] if isinstance(tries_list, list) else []
+    if raw_tries:
+        try_rows: list[Mapping[str, Any]] = raw_tries
+    else:
+        try_rows = [row]
+    parsed_start: list[datetime | None] = []
+    try_durations: list[float] = []
+    for t in try_rows:
+        st_val = t.get("start") or t.get("started_at") or t.get("at") or t.get("time")
+        parsed_start.append(_parse_timestamp(st_val))
+        dur = _to_float(
+            t.get("ms")
+            if t.get("ms") is not None
+            else (t.get("duration_ms") if t.get("duration_ms") is not None else t.get("dur_ms"))
+        )
+        try_durations.append(max(0.0, dur) if dur is not None else 0.0)
+
+    has_explicit_starts = any(dt is not None for dt in parsed_start)
+    cursor = ts_dt - timedelta(milliseconds=sum(try_durations))
+    for idx, t in enumerate(try_rows):
+        t_provider_raw = _try_provider_name(t, provider)
+        if not t_provider_raw:
+            continue
+        t_provider = sys.intern(t_provider_raw)
+        capacity_providers.add(t_provider)
+        t_status = _to_int(t.get("status"), 0)
+        t_code = _to_int(
+            t.get("code")
+            if t.get("code") is not None
+            else (t.get("status_code") if t.get("status_code") is not None else t.get("error_code")),
+            0,
+        )
+        t_has_err = bool(str(t.get("error") or t.get("err") or "").strip())
+        if t_status == 429 or t_code == 1302:
+            rate_limit_counts[t_provider] += 1
+        if t_status >= 500 or (t_status == 0 and t_has_err and t_code not in (429, 1302)):
+            upstream_error_counts[t_provider] += 1
+
+        ms = try_durations[idx]
+        if has_explicit_starts:
+            start_dt = parsed_start[idx]
+            if start_dt is not None:
+                end_dt = start_dt + timedelta(milliseconds=ms)
+            elif ms > 0:
+                end_dt = ts_dt
+                start_dt = end_dt - timedelta(milliseconds=ms)
+            else:
+                start_dt = ts_dt
+                end_dt = ts_dt
+        else:
+            start_dt = cursor
+            end_dt = cursor + timedelta(milliseconds=ms)
+        if not has_explicit_starts:
+            cursor = end_dt
+
+        if start_dt is not None and end_dt > start_dt:
+            intervals.append((t_provider, start_dt.timestamp(), end_dt.timestamp()))
+
+    order_paces: list[tuple[str, float, float]] = []
+    order_rows = row.get("order")
+    if isinstance(order_rows, list):
+        ts_epoch = ts_dt.timestamp()
+        for item in order_rows:
+            if not isinstance(item, Mapping):
+                continue
+            o_provider_raw = _try_provider_name(item, "")
+            if not o_provider_raw:
+                continue
+            pace_val = _to_float(item.get("pace"))
+            if pace_val is None or pace_val < 0:
+                continue
+            o_provider = sys.intern(o_provider_raw)
+            capacity_providers.add(o_provider)
+            order_paces.append((o_provider, ts_epoch, round(pace_val, 2)))
+
+    return _RoutingEvent(
+        ts_dt=ts_dt,
+        role=role,
+        provider=provider,
+        model=model,
+        session_id=session_id,
+        in_tok=in_tok,
+        out_tok=out_tok,
+        cached_tok=cached_tok,
+        turn_tokens=turn_tokens,
+        cost_usd=cost_usd,
+        is_ok=is_ok,
+        is_error=is_error,
+        ttft_ms=ttft_ms,
+        explicit_tps=explicit_tps,
+        dec_ms=dec_ms,
+        capacity_providers=tuple(capacity_providers),
+        intervals=tuple(intervals),
+        rate_limit_counts=tuple(rate_limit_counts.items()),
+        upstream_error_counts=tuple(upstream_error_counts.items()),
+        order_paces=tuple(order_paces),
+    )
+
+
+def _routing_event_from_line(raw: str) -> _RoutingEvent | None:
+    line = raw.strip()
+    if not line:
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, Mapping):
+        return None
+    return _normalize_routing_row(obj)
+
+
+def _read_plain_routing_delta(path: Path, offset: int) -> tuple[list[_RoutingEvent], int]:
+    """Read only complete appended lines from `offset`; leave a partial tail for the next refresh."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read()
+    except OSError:
+        return [], offset
+    if not data:
+        return [], offset
+    last_nl = data.rfind(b"\n")
+    if last_nl < 0:
+        return [], offset
+    chunk = data[: last_nl + 1]
+    events: list[_RoutingEvent] = []
+    for line in chunk.decode("utf-8", errors="replace").splitlines():
+        event = _routing_event_from_line(line)
+        if event is not None:
+            events.append(event)
+    return events, offset + len(chunk)
+
+
+def _prune_routing_day_cache() -> None:
+    while len(_ROUTING_DAY_CACHE) > _ROUTING_DAY_CACHE_MAX_ENTRIES:
+        _ROUTING_DAY_CACHE.popitem(last=False)
+
+
+def _merge_bucket_accum(dst: _BucketAccum, src: _BucketAccum) -> None:
+    dst.calls += src.calls
+    dst.errors += src.errors
+    if src.ttfts:
+        dst.ttfts.extend(src.ttfts)
+    if src.stream_tps:
+        dst.stream_tps.extend(src.stream_tps)
+    if src.all_tps:
+        dst.all_tps.extend(src.all_tps)
+
+
+def _merge_telemetry_accum(dst: _TelemetryAccum, src: _TelemetryAccum, *, remap_daily: bool) -> None:
+    dst.roles_seen.update(src.roles_seen)
+    dst.calls += src.calls
+    dst.errors += src.errors
+    dst.sessions.update(src.sessions)
+    if src.ttfts:
+        dst.ttfts.extend(src.ttfts)
+    if src.explicit_tps:
+        dst.explicit_tps.extend(src.explicit_tps)
+    if src.stream_tps:
+        dst.stream_tps.extend(src.stream_tps)
+    if src.all_tps:
+        dst.all_tps.extend(src.all_tps)
+    dst.dec_out_sum += src.dec_out_sum
+    dst.dec_ms_sum += src.dec_ms_sum
+    dst.input_tokens += src.input_tokens
+    dst.output_tokens += src.output_tokens
+    dst.cached_tokens += src.cached_tokens
+    dst.turn_tokens_sum += src.turn_tokens_sum
+    dst.cost_usd += src.cost_usd
+    for bkey, bucket in src.buckets.items():
+        target_key = bkey[:10] if remap_daily else bkey
+        _merge_bucket_accum(dst.buckets[target_key], bucket)
+
+
+def _clone_telemetry_accum(src: _TelemetryAccum) -> _TelemetryAccum:
+    dst = _TelemetryAccum(provider=src.provider, model=src.model, role=src.role)
+    dst.roles_seen = set(src.roles_seen)
+    dst.calls = src.calls
+    dst.errors = src.errors
+    dst.sessions = set(src.sessions)
+    dst.ttfts = list(src.ttfts)
+    dst.explicit_tps = list(src.explicit_tps)
+    dst.stream_tps = list(src.stream_tps)
+    dst.all_tps = list(src.all_tps)
+    dst.dec_out_sum = src.dec_out_sum
+    dst.dec_ms_sum = src.dec_ms_sum
+    dst.input_tokens = src.input_tokens
+    dst.output_tokens = src.output_tokens
+    dst.cached_tokens = src.cached_tokens
+    dst.turn_tokens_sum = src.turn_tokens_sum
+    dst.cost_usd = src.cost_usd
+    dst.buckets = {}
+    for bkey, bucket in src.buckets.items():
+        dst.buckets[bkey] = _BucketAccum(
+            calls=bucket.calls,
+            errors=bucket.errors,
+            ttfts=list(bucket.ttfts),
+            stream_tps=list(bucket.stream_tps),
+            all_tps=list(bucket.all_tps),
+        )
+    return dst
+
+
+def _clone_day_aggregate(src: _DayAggregate) -> _DayAggregate:
+    return _DayAggregate(
+        by_role={key: _clone_telemetry_accum(acc) for key, acc in src.by_role.items()},
+        overall={key: _clone_telemetry_accum(acc) for key, acc in src.overall.items()},
+        global_ttfts=list(src.global_ttfts),
+        global_stream_tps=list(src.global_stream_tps),
+        global_all_tps=list(src.global_all_tps),
+        global_dec_out=src.global_dec_out,
+        global_dec_ms=src.global_dec_ms,
+        total_calls=src.total_calls,
+        total_errors=src.total_errors,
+        total_cost_usd=src.total_cost_usd,
+        capacity_providers=set(src.capacity_providers),
+        sweep_events={prov: list(events) for prov, events in src.sweep_events.items()},
+        rate_limit_counts=dict(src.rate_limit_counts),
+        upstream_error_counts=dict(src.upstream_error_counts),
+        latest_pace=dict(src.latest_pace),
+        min_ts=src.min_ts,
+        max_ts=src.max_ts,
+        min_interval_start=src.min_interval_start,
+        max_interval_end=src.max_interval_end,
+    )
+
+
+def _empty_day_aggregate() -> _DayAggregate:
+    return _DayAggregate(
+        by_role={},
+        overall={},
+        global_ttfts=[],
+        global_stream_tps=[],
+        global_all_tps=[],
+        global_dec_out=0,
+        global_dec_ms=0.0,
+        total_calls=0,
+        total_errors=0,
+        total_cost_usd=0.0,
+        capacity_providers=set(),
+        sweep_events={},
+        rate_limit_counts={},
+        upstream_error_counts={},
+        latest_pace={},
+        min_ts=None,
+        max_ts=None,
+        min_interval_start=float("inf"),
+        max_interval_end=float("-inf"),
+    )
+
+
+def _extend_day_aggregate(agg: _DayAggregate, events: Sequence[_RoutingEvent]) -> None:
+    """Fold routing events into a whole-day aggregate in place."""
+    dirty_sweep_providers: set[str] = set()
+    for ev in events:
+        if agg.min_ts is None or ev.ts_dt < agg.min_ts:
+            agg.min_ts = ev.ts_dt
+        if agg.max_ts is None or ev.ts_dt > agg.max_ts:
+            agg.max_ts = ev.ts_dt
+        bkey = _bucket_key_for_ts(ev.ts_dt, "24h")
+        r_key = (ev.role, ev.provider, ev.model)
+        role_acc = agg.by_role.get(r_key)
+        if role_acc is None:
+            role_acc = _TelemetryAccum(provider=ev.provider, model=ev.model, role=ev.role)
+            agg.by_role[r_key] = role_acc
+        role_acc.add_call(
+            role=ev.role,
+            bucket_key=bkey,
+            is_ok=ev.is_ok,
+            is_error=ev.is_error,
+            session_id=ev.session_id,
+            ttft_ms=ev.ttft_ms,
+            explicit_tps_val=ev.explicit_tps,
+            out_tok=ev.out_tok,
+            dec_ms=ev.dec_ms,
+            in_tok=ev.in_tok,
+            cached_tok=ev.cached_tok,
+            turn_tokens=ev.turn_tokens,
+            cost_usd=ev.cost_usd,
+        )
+        o_key = (ev.provider, ev.model)
+        model_acc = agg.overall.get(o_key)
+        if model_acc is None:
+            model_acc = _TelemetryAccum(provider=ev.provider, model=ev.model, role="all")
+            agg.overall[o_key] = model_acc
+        model_acc.add_call(
+            role=ev.role,
+            bucket_key=bkey,
+            is_ok=ev.is_ok,
+            is_error=ev.is_error,
+            session_id=ev.session_id,
+            ttft_ms=ev.ttft_ms,
+            explicit_tps_val=ev.explicit_tps,
+            out_tok=ev.out_tok,
+            dec_ms=ev.dec_ms,
+            in_tok=ev.in_tok,
+            cached_tok=ev.cached_tok,
+            turn_tokens=ev.turn_tokens,
+            cost_usd=ev.cost_usd,
+        )
+        agg.total_calls += 1
+        if ev.is_error:
+            agg.total_errors += 1
+        agg.total_cost_usd += ev.cost_usd
+        if ev.is_ok and ev.ttft_ms is not None and ev.ttft_ms > 0:
+            agg.global_ttfts.append(ev.ttft_ms)
+        if ev.is_ok:
+            if ev.explicit_tps is not None and ev.explicit_tps > 0:
+                agg.global_stream_tps.append(ev.explicit_tps)
+                agg.global_all_tps.append(ev.explicit_tps)
+            elif ev.out_tok > 0 and ev.dec_ms > 0:
+                tps = ev.out_tok / (ev.dec_ms / 1000.0)
+                agg.global_dec_out += ev.out_tok
+                agg.global_dec_ms += ev.dec_ms
+                agg.global_all_tps.append(tps)
+                if ev.dec_ms >= 50.0:
+                    agg.global_stream_tps.append(tps)
+        for prov in ev.capacity_providers:
+            agg.capacity_providers.add(prov)
+        for prov, count in ev.rate_limit_counts:
+            agg.rate_limit_counts[prov] = agg.rate_limit_counts.get(prov, 0) + count
+        for prov, count in ev.upstream_error_counts:
+            agg.upstream_error_counts[prov] = agg.upstream_error_counts.get(prov, 0) + count
+        for prov, start_epoch, end_epoch in ev.intervals:
+            if end_epoch <= start_epoch:
+                continue
+            sweep = agg.sweep_events.setdefault(prov, [])
+            sweep.append((start_epoch, 1))
+            sweep.append((end_epoch, -1))
+            dirty_sweep_providers.add(prov)
+            if start_epoch < agg.min_interval_start:
+                agg.min_interval_start = start_epoch
+            if end_epoch > agg.max_interval_end:
+                agg.max_interval_end = end_epoch
+        for prov, ts_epoch, pace in ev.order_paces:
+            agg.capacity_providers.add(prov)
+            prev_pace = agg.latest_pace.get(prov)
+            if prev_pace is None or ts_epoch >= prev_pace[0]:
+                agg.latest_pace[prov] = (ts_epoch, pace)
+    for prov in dirty_sweep_providers:
+        # Natural tuple order releases (-1) before acquiring (+1) at equal timestamps.
+        agg.sweep_events[prov].sort()
+
+
+def _sort_accum_samples(acc: _TelemetryAccum) -> None:
+    acc.ttfts.sort()
+    acc.explicit_tps.sort()
+    acc.stream_tps.sort()
+    acc.all_tps.sort()
+    for bucket in acc.buckets.values():
+        bucket.ttfts.sort()
+        bucket.stream_tps.sort()
+        bucket.all_tps.sort()
+
+
+def _build_day_aggregate(events: Sequence[_RoutingEvent]) -> _DayAggregate:
+    """Aggregate a whole routing day once, independent of the requested window."""
+    agg = _empty_day_aggregate()
+    _extend_day_aggregate(agg, events)
+    # Keep per-day samples sorted so window merges concatenate sorted runs (fast Timsort).
+    for acc in agg.by_role.values():
+        _sort_accum_samples(acc)
+    for acc in agg.overall.values():
+        _sort_accum_samples(acc)
+    agg.global_ttfts.sort()
+    agg.global_stream_tps.sort()
+    agg.global_all_tps.sort()
+    return agg
+
+
+def _load_routing_day_entry(path: Path) -> _RoutingDayEntry | None:
+    """Return the cached routing day entry, keyed by (filename, mtime, size).
+
+    Closed `.jsonl.gz` days parse once per process. The active plain `.jsonl` day is refreshed
+    incrementally from the last complete-line byte offset, and the LRU cap bounds memory.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    signature = (path.name, int(st.st_mtime_ns), int(st.st_size))
+    inode = int(st.st_ino)
+    key = str(path)
+    is_gz = path.name.endswith(".gz")
+    with _ROUTING_DAY_CACHE_LOCK:
+        entry = _ROUTING_DAY_CACHE.get(key)
+        if entry is not None and entry.signature == signature and entry.inode == inode:
+            _ROUTING_DAY_CACHE.move_to_end(key)
+            return entry
+        if (
+            entry is not None
+            and not is_gz
+            and not entry.gz
+            and entry.inode == inode
+            and entry.signature[0] == path.name
+            and int(st.st_size) > entry.signature[2]
+            and entry.offset <= int(st.st_size)
+        ):
+            new_events, new_offset = _read_plain_routing_delta(path, entry.offset)
+            events = entry.events + new_events if new_events else entry.events
+            if new_events:
+                aggregate = _clone_day_aggregate(entry.aggregate) if entry.aggregate is not None else _empty_day_aggregate()
+                _extend_day_aggregate(aggregate, new_events)
+            else:
+                aggregate = entry.aggregate
+            updated = _RoutingDayEntry(
+                signature=signature,
+                inode=inode,
+                events=events,
+                offset=new_offset,
+                gz=False,
+                aggregate=aggregate,
+            )
+            _ROUTING_DAY_CACHE[key] = updated
+            _ROUTING_DAY_CACHE.move_to_end(key)
+            _prune_routing_day_cache()
+            return updated
+
+        events = []
+        for obj in _iter_jsonl_lines(path):
+            event = _normalize_routing_row(obj)
+            if event is not None:
+                events.append(event)
+        offset = 0 if is_gz else int(st.st_size)
+        updated = _RoutingDayEntry(
+            signature=signature,
+            inode=inode,
+            events=events,
+            offset=offset,
+            gz=is_gz,
+            aggregate=_build_day_aggregate(events),
+        )
+        _ROUTING_DAY_CACHE[key] = updated
+        _ROUTING_DAY_CACHE.move_to_end(key)
+        _prune_routing_day_cache()
+        return updated
+
+
 def _collect_routing_telemetry(
     routing_dir: Path,
     *,
@@ -562,6 +1168,9 @@ def _collect_routing_telemetry(
     configured = routing_dir.is_dir()
     files = _routing_files_for_window(routing_dir, cutoff_utc, now_utc) if configured else []
     bucket_grid = _build_bucket_grid(cutoff_utc, now_utc, window)
+    cutoff_ts = cutoff_utc.timestamp()
+    window_end = now_utc + timedelta(minutes=5)
+    window_end_ts = window_end.timestamp()
 
     by_role_acc: dict[tuple[str, str, str], _TelemetryAccum] = {}
     overall_acc: dict[tuple[str, str], _TelemetryAccum] = {}
@@ -577,78 +1186,71 @@ def _collect_routing_telemetry(
 
     # Per-provider capacity pressure aggregated during the same single routing pass.
     provider_intervals: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    provider_sweep_lists: dict[str, list[list[tuple[float, int]]]] = defaultdict(list)
     provider_429_count: dict[str, int] = defaultdict(int)
     provider_upstream_errors: dict[str, int] = defaultdict(int)
     provider_latest_pace: dict[str, tuple[float, float]] = {}
     capacity_providers: set[str] = set()
 
     for fpath in files:
-        for row in _iter_jsonl_lines(fpath):
-            ts_val = (
-                row.get("time")
-                if row.get("time") is not None
-                else (
-                    row.get("ts")
-                    if row.get("ts") is not None
-                    else (
-                        row.get("at")
-                        if row.get("at") is not None
-                        else (row.get("timestamp") if row.get("timestamp") is not None else row.get("created_at"))
-                    )
-                )
-            )
-            ts_dt = _parse_timestamp(ts_val)
-            if ts_dt is None or ts_dt < cutoff_utc or ts_dt > now_utc + timedelta(minutes=5):
+        day = _load_routing_day_entry(fpath)
+        if day is None or not day.events:
+            continue
+        agg = day.aggregate
+        if (
+            agg is not None
+            and agg.min_ts is not None
+            and agg.max_ts is not None
+            and agg.min_ts >= cutoff_utc
+            and agg.max_ts <= window_end
+            and agg.min_interval_start >= cutoff_ts
+            and agg.max_interval_end <= window_end_ts
+        ):
+            remap_daily = window != "24h"
+            for key, src in agg.by_role.items():
+                dst = by_role_acc.get(key)
+                if dst is None:
+                    dst = _TelemetryAccum(provider=src.provider, model=src.model, role=src.role)
+                    by_role_acc[key] = dst
+                _merge_telemetry_accum(dst, src, remap_daily=remap_daily)
+            for key, src in agg.overall.items():
+                dst = overall_acc.get(key)
+                if dst is None:
+                    dst = _TelemetryAccum(provider=src.provider, model=src.model, role="all")
+                    overall_acc[key] = dst
+                _merge_telemetry_accum(dst, src, remap_daily=remap_daily)
+            if agg.global_ttfts:
+                global_ttfts.extend(agg.global_ttfts)
+            if agg.global_stream_tps:
+                global_stream_tps.extend(agg.global_stream_tps)
+            if agg.global_all_tps:
+                global_all_tps.extend(agg.global_all_tps)
+            global_dec_out += agg.global_dec_out
+            global_dec_ms += agg.global_dec_ms
+            total_calls += agg.total_calls
+            total_errors += agg.total_errors
+            total_cost_usd += agg.total_cost_usd
+            capacity_providers.update(agg.capacity_providers)
+            for prov, count in agg.rate_limit_counts.items():
+                provider_429_count[prov] += count
+            for prov, count in agg.upstream_error_counts.items():
+                provider_upstream_errors[prov] += count
+            for prov, sweep_events in agg.sweep_events.items():
+                if sweep_events:
+                    provider_sweep_lists[prov].append(sweep_events)
+            for prov, pace_entry in agg.latest_pace.items():
+                prev_pace = provider_latest_pace.get(prov)
+                if prev_pace is None or pace_entry[0] >= prev_pace[0]:
+                    provider_latest_pace[prov] = pace_entry
+            continue
+        for ev in day.events:
+            if ev.ts_dt < cutoff_utc or ev.ts_dt > window_end:
                 continue
 
-            role = _classify_role(row)
-            provider, model = _extract_provider_model(row)
-            in_tok, out_tok, cached_tok, _, turn_tokens, cost_usd = _extract_tokens_and_cost(row)
-
-            status = _to_int(row.get("status"), 0)
-            has_err_msg = bool(str(row.get("error") or row.get("err") or "").strip())
-            is_error = status >= 400 or (status == 0 and has_err_msg)
-            is_ok = (200 <= status < 300) or (status == 0 and not is_error)
-
-            win_try = _winning_try(row)
-            ttft_ms = _to_float(
-                row.get("ttft_ms")
-                if row.get("ttft_ms") is not None
-                else (
-                    row.get("ttft")
-                    if row.get("ttft") is not None
-                    else (win_try.get("ttft_ms") if win_try.get("ttft_ms") is not None else win_try.get("ttft"))
-                )
-            )
-            explicit_tps = _to_float(
-                row.get("decode_tps") if row.get("decode_tps") is not None else row.get("tps")
-            )
-            flow_ms = _to_float(
-                row.get("flow_ms")
-                if row.get("flow_ms") is not None
-                else (
-                    row.get("flow")
-                    if row.get("flow") is not None
-                    else (win_try.get("flow_ms") if win_try.get("flow_ms") is not None else win_try.get("flow"))
-                )
-            )
-            tries_list = row.get("tries")
-            if isinstance(tries_list, list) and len(tries_list) > 1 and win_try.get("ms") is not None:
-                total_ms = _to_float(win_try.get("ms"))
-            else:
-                total_ms = _to_float(row.get("ms") if row.get("ms") is not None else win_try.get("ms"))
-
-            if flow_ms is not None and flow_ms > 0:
-                dec_ms = flow_ms
-            elif total_ms is not None and ttft_ms is not None and total_ms > ttft_ms:
-                dec_ms = total_ms - ttft_ms
-            elif total_ms is not None and total_ms > 0 and ttft_ms is None:
-                dec_ms = total_ms
-            else:
-                dec_ms = 0.0
-
-            session_id = str(row.get("session") or row.get("session_id") or "").strip()
-            bkey = _bucket_key_for_ts(ts_dt, window)
+            role = ev.role
+            provider = ev.provider
+            model = ev.model
+            bkey = _bucket_key_for_ts(ev.ts_dt, window)
 
             r_key = (role, provider, model)
             if r_key not in by_role_acc:
@@ -656,17 +1258,17 @@ def _collect_routing_telemetry(
             by_role_acc[r_key].add_call(
                 role=role,
                 bucket_key=bkey,
-                is_ok=is_ok,
-                is_error=is_error,
-                session_id=session_id,
-                ttft_ms=ttft_ms,
-                explicit_tps_val=explicit_tps,
-                out_tok=out_tok,
-                dec_ms=dec_ms,
-                in_tok=in_tok,
-                cached_tok=cached_tok,
-                turn_tokens=turn_tokens,
-                cost_usd=cost_usd,
+                is_ok=ev.is_ok,
+                is_error=ev.is_error,
+                session_id=ev.session_id,
+                ttft_ms=ev.ttft_ms,
+                explicit_tps_val=ev.explicit_tps,
+                out_tok=ev.out_tok,
+                dec_ms=ev.dec_ms,
+                in_tok=ev.in_tok,
+                cached_tok=ev.cached_tok,
+                turn_tokens=ev.turn_tokens,
+                cost_usd=ev.cost_usd,
             )
 
             o_key = (provider, model)
@@ -675,122 +1277,64 @@ def _collect_routing_telemetry(
             overall_acc[o_key].add_call(
                 role=role,
                 bucket_key=bkey,
-                is_ok=is_ok,
-                is_error=is_error,
-                session_id=session_id,
-                ttft_ms=ttft_ms,
-                explicit_tps_val=explicit_tps,
-                out_tok=out_tok,
-                dec_ms=dec_ms,
-                in_tok=in_tok,
-                cached_tok=cached_tok,
-                turn_tokens=turn_tokens,
-                cost_usd=cost_usd,
+                is_ok=ev.is_ok,
+                is_error=ev.is_error,
+                session_id=ev.session_id,
+                ttft_ms=ev.ttft_ms,
+                explicit_tps_val=ev.explicit_tps,
+                out_tok=ev.out_tok,
+                dec_ms=ev.dec_ms,
+                in_tok=ev.in_tok,
+                cached_tok=ev.cached_tok,
+                turn_tokens=ev.turn_tokens,
+                cost_usd=ev.cost_usd,
             )
 
             total_calls += 1
-            if is_error:
+            if ev.is_error:
                 total_errors += 1
-            total_cost_usd += cost_usd
-            if is_ok and ttft_ms is not None and ttft_ms > 0:
-                global_ttfts.append(ttft_ms)
-            if is_ok:
-                if explicit_tps is not None and explicit_tps > 0:
-                    global_stream_tps.append(explicit_tps)
-                    global_all_tps.append(explicit_tps)
-                elif out_tok > 0 and dec_ms > 0:
-                    tps = out_tok / (dec_ms / 1000.0)
-                    global_dec_out += out_tok
-                    global_dec_ms += dec_ms
+            total_cost_usd += ev.cost_usd
+            if ev.is_ok and ev.ttft_ms is not None and ev.ttft_ms > 0:
+                global_ttfts.append(ev.ttft_ms)
+            if ev.is_ok:
+                if ev.explicit_tps is not None and ev.explicit_tps > 0:
+                    global_stream_tps.append(ev.explicit_tps)
+                    global_all_tps.append(ev.explicit_tps)
+                elif ev.out_tok > 0 and ev.dec_ms > 0:
+                    tps = ev.out_tok / (ev.dec_ms / 1000.0)
+                    global_dec_out += ev.out_tok
+                    global_dec_ms += ev.dec_ms
                     global_all_tps.append(tps)
-                    if dec_ms >= 50.0:
+                    if ev.dec_ms >= 50.0:
                         global_stream_tps.append(tps)
 
-            # --- Capacity & concurrency pressure for this routing call (same single pass) ---
-            raw_tries = [t for t in tries_list if isinstance(t, Mapping)] if isinstance(tries_list, list) else []
-            if raw_tries:
-                try_rows: list[Mapping[str, Any]] = raw_tries
-            else:
-                try_rows = [row]
-            parsed_start: list[datetime | None] = []
-            try_durations: list[float] = []
-            for t in try_rows:
-                st_val = t.get("start") or t.get("started_at") or t.get("at") or t.get("time")
-                parsed_start.append(_parse_timestamp(st_val))
-                dur = _to_float(
-                    t.get("ms")
-                    if t.get("ms") is not None
-                    else (t.get("duration_ms") if t.get("duration_ms") is not None else t.get("dur_ms"))
-                )
-                try_durations.append(max(0.0, dur) if dur is not None else 0.0)
-
-            has_explicit_starts = any(dt is not None for dt in parsed_start)
-            cursor = ts_dt - timedelta(milliseconds=sum(try_durations))
-            window_end = now_utc + timedelta(minutes=5)
-            for idx, t in enumerate(try_rows):
-                t_provider = _try_provider_name(t, provider)
-                if not t_provider:
-                    continue
-                capacity_providers.add(t_provider)
-                t_status = _to_int(t.get("status"), 0)
-                t_code = _to_int(
-                    t.get("code")
-                    if t.get("code") is not None
-                    else (t.get("status_code") if t.get("status_code") is not None else t.get("error_code")),
-                    0,
-                )
-                t_has_err = bool(str(t.get("error") or t.get("err") or "").strip())
-                if t_status == 429 or t_code == 1302:
-                    provider_429_count[t_provider] += 1
-                if t_status >= 500 or (t_status == 0 and t_has_err and t_code not in (429, 1302)):
-                    provider_upstream_errors[t_provider] += 1
-
-                ms = try_durations[idx]
-                if has_explicit_starts:
-                    start_dt = parsed_start[idx]
-                    if start_dt is not None:
-                        end_dt = start_dt + timedelta(milliseconds=ms)
-                    elif ms > 0:
-                        end_dt = ts_dt
-                        start_dt = end_dt - timedelta(milliseconds=ms)
-                    else:
-                        start_dt = ts_dt
-                        end_dt = ts_dt
-                else:
-                    start_dt = cursor
-                    end_dt = cursor + timedelta(milliseconds=ms)
-                if not has_explicit_starts:
-                    cursor = end_dt
-
-                if start_dt is not None and end_dt > start_dt:
-                    lo_dt = max(start_dt, cutoff_utc)
-                    hi_dt = min(end_dt, window_end)
-                    if hi_dt > lo_dt:
-                        provider_intervals[t_provider].append((lo_dt.timestamp(), hi_dt.timestamp()))
-
-            order_rows = row.get("order")
-            if isinstance(order_rows, list):
-                ts_epoch = ts_dt.timestamp()
-                for item in order_rows:
-                    if not isinstance(item, Mapping):
-                        continue
-                    o_provider = _try_provider_name(item, "")
-                    if not o_provider:
-                        continue
-                    pace_val = _to_float(item.get("pace"))
-                    if pace_val is None or pace_val < 0:
-                        continue
-                    capacity_providers.add(o_provider)
-                    prev_pace = provider_latest_pace.get(o_provider)
-                    if prev_pace is None or ts_epoch >= prev_pace[0]:
-                        provider_latest_pace[o_provider] = (ts_epoch, round(pace_val, 2))
+            for prov in ev.capacity_providers:
+                capacity_providers.add(prov)
+            for prov, count in ev.rate_limit_counts:
+                provider_429_count[prov] += count
+            for prov, count in ev.upstream_error_counts:
+                provider_upstream_errors[prov] += count
+            for prov, start_epoch, end_epoch in ev.intervals:
+                lo = max(start_epoch, cutoff_ts)
+                hi = min(end_epoch, window_end_ts)
+                if hi > lo:
+                    provider_intervals[prov].append((lo, hi))
+            for prov, ts_epoch, pace in ev.order_paces:
+                capacity_providers.add(prov)
+                prev_pace = provider_latest_pace.get(prov)
+                if prev_pace is None or ts_epoch >= prev_pace[0]:
+                    provider_latest_pace[prov] = (ts_epoch, pace)
 
     provider_capacity_rows: list[dict[str, Any]] = []
     for prov in sorted(capacity_providers):
         pace_entry = provider_latest_pace.get(prov)
+        sweep_lists = list(provider_sweep_lists.get(prov, []))
+        raw_intervals = provider_intervals.get(prov)
+        if raw_intervals:
+            sweep_lists.append(_sorted_interval_events(raw_intervals))
         provider_capacity_rows.append({
             "provider": prov,
-            "peak_inflight": _sweep_peak_inflight(provider_intervals.get(prov, [])),
+            "peak_inflight": _merged_peak_inflight(sweep_lists),
             "rate_limit_429_count": int(provider_429_count.get(prov, 0)),
             "upstream_error_count": int(provider_upstream_errors.get(prov, 0)),
             "pace": pace_entry[1] if pace_entry is not None else None,
@@ -3151,10 +3695,17 @@ def _demo_projection_sections(window: str) -> dict[str, Any]:
 class _CacheEntry:
     at: float
     payload: dict[str, Any]
+    refreshing: bool = False
+    done_event: threading.Event | None = None
 
 
 class EvalsTracker:
-    """Thread-safe 120s TTL cache over read-only Magpie routing telemetry & code-quality ledger."""
+    """Thread-safe SWR cache over read-only Magpie routing telemetry & code-quality ledger.
+
+    Requests for a window are single-flight (concurrent callers share one build), and expired
+    snapshots are served stale immediately while one background thread revalidates. Only the
+    very first cold call for a window blocks.
+    """
 
     def __init__(
         self,
@@ -3168,24 +3719,93 @@ class EvalsTracker:
         self._now_fn = now_fn
         self._lock = threading.Lock()
         self._cache: dict[str, _CacheEntry] = {}
+        self._epoch = 0
 
     def invalidate(self) -> None:
         with self._lock:
             self._cache.clear()
+            self._epoch += 1
+
+    def wait_for_refresh(self, *, window: str = DEFAULT_WINDOW, timeout: float = 5.0) -> bool:
+        """Wait for an in-flight refresh of `window` to finish; returns False when none is cached."""
+        win = validate_window(window)
+        with self._lock:
+            entry = self._cache.get(win)
+            if entry is None:
+                return False
+            if not entry.refreshing:
+                return True
+            event = entry.done_event
+        if event is not None:
+            event.wait(timeout=timeout)
+        with self._lock:
+            latest = self._cache.get(win)
+            return latest is not None and not latest.refreshing
 
     def snapshot(self, *, window: str = DEFAULT_WINDOW, force: bool = False) -> dict[str, Any]:
         win = validate_window(window)
         ttl = max(5, int(self.cfg.evals_cache_ttl_seconds or DEFAULT_CACHE_TTL_SECONDS))
-        now_m = self._clock()
-        if not force:
-            with self._lock:
-                entry = self._cache.get(win)
-                if entry is not None and (now_m - entry.at) < ttl:
-                    return {**entry.payload, "cached": True}
+        entry: _CacheEntry | None = None
+        prior_copy: dict[str, Any] | None = None
+        use_background = False
+        epoch = self._epoch
 
-        now_dt = self._now_fn() if self._now_fn is not None else None
-        fresh = build_evals_snapshot(self.cfg, window=win, now=now_dt)
-        fresh["cached"] = False
-        with self._lock:
-            self._cache[win] = _CacheEntry(at=self._clock(), payload=fresh)
-        return dict(fresh)
+        while True:
+            wait_event: threading.Event | None = None
+            now_m = self._clock()
+            with self._lock:
+                existing = self._cache.get(win)
+                has_cached = existing is not None and bool(existing.payload)
+                fresh = has_cached and (now_m - existing.at) < ttl  # type: ignore[union-attr]
+                if not force and fresh:
+                    return {**existing.payload, "cached": True}  # type: ignore[union-attr]
+                if existing is not None and existing.refreshing:
+                    if has_cached and not force:
+                        return {**existing.payload, "cached": True}
+                    wait_event = existing.done_event
+                else:
+                    if existing is None:
+                        existing = _CacheEntry(at=float("-inf"), payload={})
+                        self._cache[win] = existing
+                    entry = existing
+                    entry.refreshing = True
+                    entry.done_event = threading.Event()
+                    prior_copy = dict(entry.payload) if has_cached else None
+                    use_background = has_cached and not force
+                    epoch = self._epoch
+                    break
+            # Another caller owns the single-flight refresh; wait and re-check cache state.
+            if wait_event is not None:
+                wait_event.wait(timeout=120.0)
+
+        assert entry is not None
+
+        def _execute() -> dict[str, Any]:
+            try:
+                now_dt = self._now_fn() if self._now_fn is not None else None
+                latest = build_evals_snapshot(self.cfg, window=win, now=now_dt)
+                latest["cached"] = False
+                with self._lock:
+                    if self._epoch == epoch:
+                        entry.payload = latest
+                        entry.at = self._clock()
+                        return dict(latest)
+                return dict(latest)
+            except Exception:
+                with self._lock:
+                    if self._epoch == epoch:
+                        entry.at = self._clock()
+                if prior_copy is not None and self._epoch == epoch:
+                    return {**prior_copy, "cached": True}
+                raise
+            finally:
+                with self._lock:
+                    entry.refreshing = False
+                    ev = entry.done_event
+                    if ev is not None:
+                        ev.set()
+
+        if use_background and prior_copy is not None:
+            threading.Thread(target=_execute, daemon=True).start()
+            return {**prior_copy, "cached": True}
+        return _execute()

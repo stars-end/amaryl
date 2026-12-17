@@ -37,6 +37,7 @@ import {
   computeEvalsVerdict,
   deriveCoverageBanners,
   deriveFounderQueue,
+  deriveUnproducedSections,
   errorRateTone,
   formatMetricValue,
   formatPairingRole,
@@ -55,6 +56,7 @@ import {
   formatUsd,
   resolveCanarySummary,
   roleBadgeLabels,
+  unproducedSectionLabel,
   type EvalTone,
 } from './fleetEvalsModel'
 
@@ -122,14 +124,19 @@ export function FleetEvalsView({
     [leads],
   )
   const coverageBanners = useMemo(() => deriveCoverageBanners(data), [data])
+  const unproducedSections = useMemo(() => deriveUnproducedSections(data), [data])
   const founderQueue = useMemo(() => deriveFounderQueue(data), [data])
   const weeklyReport = data?.weekly_report ?? null
   const behavioral = data?.behavioral_findings ?? null
   const pairing = data?.pairing ?? null
   const behavioralMissingSources = useMemo(() => behavioralUnavailableSources(behavioral), [behavioral])
+  const hasPairing = Boolean(pairing && pairing.available !== false)
   const pairingLead = pairingRole(pairing, 'lead')
   const pairingAgy = pairingRole(pairing, 'agy')
   const pairingWorker = pairingRole(pairing, 'worker')
+  const showWeeklyCard = Boolean(
+    weeklyReport || founderQueue.items.length > 0 || founderQueue.deferredCount > 0,
+  )
 
   const leadBarData = useMemo(
     () =>
@@ -427,6 +434,16 @@ export function FleetEvalsView({
               ))}
             </ul>
           </div>
+        )}
+
+        {/* Unproduced optional projection sections collapse into one muted status line */}
+        {unproducedSections.length > 0 && (
+          <p
+            data-testid="evals-unproduced-sections"
+            className="text-[11px] leading-4 text-muted-foreground"
+          >
+            Not yet produced by the eval producer: {unproducedSections.map(unproducedSectionLabel).join(' · ')}.
+          </p>
         )}
 
         {/* Top KPI strip */}
@@ -760,6 +777,7 @@ export function FleetEvalsView({
         )}
 
         {/* Weekly 6-Question Report & Founder Question Queue */}
+        {showWeeklyCard && (
         <Card aria-labelledby="evals-weekly-title" data-testid="evals-weekly-report">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
             <div className="flex items-center gap-2">
@@ -890,7 +908,10 @@ export function FleetEvalsView({
           </CardContent>
         </Card>
 
+        )}
+
         {/* Host-Local Behavioral Findings (content-free) */}
+        {behavioral && (
         <Card aria-labelledby="evals-behavioral-title" data-testid="evals-behavioral-findings">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
             <div className="flex items-center gap-2">
@@ -961,7 +982,10 @@ export function FleetEvalsView({
           </CardContent>
         </Card>
 
+        )}
+
         {/* Paired Orchestration Efficiency (turns/time; never dollars) */}
+        {hasPairing && (
         <Card aria-labelledby="evals-pairing-title" data-testid="evals-pairing">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
             <div className="flex items-center gap-2">
@@ -1020,6 +1044,8 @@ export function FleetEvalsView({
             )}
           </CardContent>
         </Card>
+
+        )}
 
         {/* Provider / Model Telemetry Grid */}
         <Card aria-labelledby="evals-tel-title">

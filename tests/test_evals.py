@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import builtins
 import gzip
 import json
 import os
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -15,6 +18,7 @@ from fastapi.testclient import TestClient
 from amaryl.config import BoardConfig, load_config
 from amaryl.evals import EvalsTracker, _collect_ledger, build_evals_snapshot, validate_window
 from amaryl.web.server import create_app
+import amaryl.evals as evals_mod
 
 
 NOW = datetime(2030, 6, 15, 16, 0, 0, tzinfo=timezone.utc)
@@ -396,11 +400,23 @@ def test_evals_tracker_ttl_cache_http_endpoint_and_missing_files(tmp_path: Path)
     assert forced["cached"] is False
     assert forced["summary"]["total_calls"] == 2
 
-    # Advancing clock past 120s expires cache
+    # Advancing clock past 120s serves stale immediately and revalidates in the background.
+    _write_jsonl(
+        routing_dir / f"{today}.jsonl",
+        [
+            {"time": now_iso, "provider": "p1", "served": "m1", "status": 200, "ttft": 500, "flow": 1000, "out": 100},
+            {"time": now_iso, "provider": "p1", "served": "m1", "status": 200, "ttft": 700, "flow": 1000, "out": 150},
+            {"time": now_iso, "provider": "p1", "served": "m1", "status": 200, "ttft": 900, "flow": 1000, "out": 200},
+        ],
+    )
     now_clock[0] += 121.0
     expired = tracker.snapshot(window="7d", force=False)
-    assert expired["cached"] is False
-    assert expired["summary"]["total_calls"] == 2
+    assert expired["cached"] is True
+    assert expired["summary"]["total_calls"] == 2  # stale response returned without blocking
+    assert tracker.wait_for_refresh(window="7d", timeout=2.0) is True
+    refreshed = tracker.snapshot(window="7d", force=False)
+    assert refreshed["cached"] is True
+    assert refreshed["summary"]["total_calls"] == 3
 
     # 2. HTTP endpoint tests (configured, caching, refresh=true, 400 invalid window, missing files, strict auth)
     def strict_whois(ip: str) -> dict[str, Any]:
@@ -1545,3 +1561,201 @@ def test_projection_v2_zero_silent_zero_coercion_proof(tmp_path: Path) -> None:
     lw = legacy_snap["workers"][0]
     assert lw["first_pass_pct"] is None  # no count/rate at all -> still unknown even for v1
     assert lw["ci_fail_rate"] == 0.0 and lw["regressions_7d"] == 0
+
+
+def test_routing_day_cache_parses_immutable_gz_once_and_reuses_across_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    routing_dir = tmp_path / "routing"
+    routing_dir.mkdir()
+    d2 = NOW - timedelta(days=2)
+    gz_name = f"{d2:%Y-%m-%d}.jsonl.gz"
+    _write_jsonl(
+        routing_dir / gz_name,
+        [
+            {"time": (d2 + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "provider": "p1", "served": "m1", "status": 200, "ttft": 500, "flow": 1000, "out": 100},
+            {"time": (d2 + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"), "provider": "p1", "served": "m1", "status": 200, "ttft": 700, "flow": 1000, "out": 150},
+        ],
+        gz=True,
+    )
+    plain_name = f"{NOW:%Y-%m-%d}.jsonl"
+    _write_jsonl(
+        routing_dir / plain_name,
+        [{"time": (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "provider": "p1", "served": "m1", "status": 200, "ttft": 600, "flow": 1000, "out": 120}],
+    )
+
+    opens: dict[str, int] = {}
+    real_open = builtins.open
+    real_gzip_open = gzip.open
+
+    def counting_open(file: Any, *args: Any, **kwargs: Any):
+        if isinstance(file, (str, Path)) and Path(file).parent == routing_dir:
+            name = Path(file).name
+            opens[name] = opens.get(name, 0) + 1
+        return real_open(file, *args, **kwargs)
+
+    def counting_gzip_open(file: Any, *args: Any, **kwargs: Any):
+        if isinstance(file, (str, Path)) and Path(file).parent == routing_dir:
+            name = Path(file).name
+            opens[name] = opens.get(name, 0) + 1
+        return real_gzip_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(evals_mod, "open", counting_open, raising=False)
+    monkeypatch.setattr(evals_mod.gzip, "open", counting_gzip_open)
+
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=routing_dir, evals_ledger_path=tmp_path / "missing.jsonl")
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert snap["summary"]["total_calls"] == 3
+    assert opens == {gz_name: 1, plain_name: 1}
+
+    # A second 7d build reuses the per-day cache without reopening either file.
+    again = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert again["summary"]["total_calls"] == 3
+    assert opens == {gz_name: 1, plain_name: 1}
+
+    # A different window combines the same cached day files and still opens nothing.
+    day = build_evals_snapshot(cfg, window="24h", now=NOW)
+    assert day["summary"]["total_calls"] == 1
+    assert opens == {gz_name: 1, plain_name: 1}
+
+
+def test_routing_day_cache_refreshes_active_day_incrementally(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    routing_dir = tmp_path / "routing"
+    routing_dir.mkdir()
+    today = routing_dir / f"{NOW:%Y-%m-%d}.jsonl"
+    _write_jsonl(
+        today,
+        [{"time": (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"), "provider": "p1", "served": "m1", "status": 200, "ttft": 500, "flow": 1000, "out": 100}],
+    )
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=routing_dir, evals_ledger_path=tmp_path / "missing.jsonl")
+    first = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert first["summary"]["total_calls"] == 1
+
+    extra = json.dumps(
+        {"time": (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "provider": "p1", "served": "m1", "status": 200, "ttft": 700, "flow": 1000, "out": 150}
+    ) + "\n"
+    with real_builtins_open(today, "a", encoding="utf-8") as fh:
+        fh.write(extra)
+
+    reads: list[bytes] = []
+    real_open = builtins.open
+
+    class _ReadSpy:
+        def __init__(self, fh: Any) -> None:
+            self._fh = fh
+
+        def __enter__(self) -> "_ReadSpy":
+            self._fh.__enter__()
+            return self
+
+        def __exit__(self, *exc: Any) -> Any:
+            return self._fh.__exit__(*exc)
+
+        def seek(self, *args: Any) -> Any:
+            return self._fh.seek(*args)
+
+        def read(self, *args: Any) -> bytes:
+            data = self._fh.read(*args)
+            reads.append(data)
+            return data
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._fh, name)
+
+    def spy_open(file: Any, *args: Any, **kwargs: Any):
+        if isinstance(file, (str, Path)) and Path(file) == today:
+            return _ReadSpy(real_open(file, *args, **kwargs))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(evals_mod, "open", spy_open, raising=False)
+    second = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert second["summary"]["total_calls"] == 2
+    # Only the appended bytes were read; the already-cached prefix was skipped by offset.
+    assert len(reads) == 1
+    assert reads[0] == extra.encode("utf-8")
+
+
+real_builtins_open = builtins.open
+
+
+def test_evals_tracker_single_flight_shares_one_build_per_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "missing-routing", evals_ledger_path=tmp_path / "missing.jsonl")
+    calls: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_build(cfg: BoardConfig, *, window: str = "7d", now: Any = None) -> dict[str, Any]:
+        calls.append(window)
+        started.set()
+        release.wait(timeout=5.0)
+        return {"window": window, "generated_at": "2030-06-15T16:00:00Z", "cached": False, "summary": {"total_calls": 9}}
+
+    monkeypatch.setattr(evals_mod, "build_evals_snapshot", fake_build)
+    tracker = EvalsTracker(cfg, clock=lambda: 1000.0)
+    results: list[dict[str, Any]] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            results.append(tracker.snapshot(window="7d"))
+        except BaseException as exc:  # pragma: no cover - surfaced in assertion below
+            errors.append(exc)
+
+    first = threading.Thread(target=worker)
+    first.start()
+    assert started.wait(timeout=2.0)
+    others = [threading.Thread(target=worker) for _ in range(7)]
+    for t in others:
+        t.start()
+    time.sleep(0.05)  # let the waiters reach the single-flight gate
+    release.set()
+    first.join(timeout=2.0)
+    for t in others:
+        t.join(timeout=2.0)
+
+    assert errors == []
+    assert calls == ["7d"]
+    assert len(results) == 8
+    assert all(r["summary"]["total_calls"] == 9 for r in results)
+
+
+def test_evals_tracker_swr_serves_stale_without_blocking_and_refreshes_in_background(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "missing-routing", evals_ledger_path=tmp_path / "missing.jsonl")
+    now_clock = [1000.0]
+    revisions: list[int] = []
+    refresh_started = threading.Event()
+    release_refresh = threading.Event()
+
+    def fake_build(cfg: BoardConfig, *, window: str = "7d", now: Any = None) -> dict[str, Any]:
+        revision = len(revisions) + 1
+        revisions.append(revision)
+        if revision == 2:
+            refresh_started.set()
+            release_refresh.wait(timeout=5.0)
+        return {"window": window, "generated_at": f"2030-06-15T16:00:0{revision}Z", "cached": False, "revision": revision}
+
+    monkeypatch.setattr(evals_mod, "build_evals_snapshot", fake_build)
+    tracker = EvalsTracker(cfg, clock=lambda: now_clock[0])
+
+    cold = tracker.snapshot(window="7d")
+    assert cold["revision"] == 1 and cold["cached"] is False
+
+    now_clock[0] += 121.0
+    t0 = time.monotonic()
+    stale = tracker.snapshot(window="7d")
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.2
+    assert stale["revision"] == 1 and stale["cached"] is True
+    assert refresh_started.wait(timeout=1.0)
+    assert revisions == [1, 2]
+
+    # A concurrent request while the background refresh is running returns stale immediately too.
+    t1 = time.monotonic()
+    stale_again = tracker.snapshot(window="7d")
+    assert time.monotonic() - t1 < 0.2
+    assert stale_again["revision"] == 1
+    assert revisions == [1, 2]
+
+    release_refresh.set()
+    assert tracker.wait_for_refresh(window="7d", timeout=2.0) is True
+    fresh = tracker.snapshot(window="7d")
+    assert fresh["revision"] == 2 and fresh["cached"] is True
+    assert revisions == [1, 2]
