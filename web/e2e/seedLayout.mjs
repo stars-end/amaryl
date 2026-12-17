@@ -1,19 +1,28 @@
 /**
- * Seed the persisted slots document (`amaryl.cockpit.slots.v3`) for a Sessions page, and wait until
- * that exact layout is the one on screen.
+ * Seed the persisted slots document for a Sessions page, and wait until that exact layout is
+ * the one on screen.
+ *
+ * The seed is the old flat key (`amaryl.cockpit.slots.v3`), written with no per-tier profiles
+ * document: that is the storage a device arriving from the previous build has, so the app boots on
+ * a true migration into `amaryl.cockpit.profiles.v1` (one layout per viewport tier, see
+ * web/src/sessions/layoutProfiles.ts). Seeding the flat key alone is not enough once the app has
+ * saved on that origin: the profiles document then wins on boot, so the seed also removes it.
  *
  * The seed must be written before any app code runs (an init script), never with a `setItem` from
- * the test after `goto` followed by a reload: the app persists its own layout to the same key while
- * its sessions load (for example the ultrawide 4x1 fill), and that write lands a few ms after the
- * seed on a loaded runner, so the reload restores the app's layout instead of the seed.
+ * the test after `goto` followed by a reload: the app persists its own layout while its sessions
+ * load (for example the ultrawide 4x1 fill), and that write lands a few ms after the seed on a
+ * loaded runner, so the reload restores the app's layout instead of the seed.
  *
- * Readiness is explicit, never a sleep and never a swallowed timeout: the persisted document is the
- * seed, every filled column's header names its session, the panes are mounted, and (4x1) the column
- * widths hold still across two polls. A lost seed throws.
+ * Readiness is explicit, never a sleep and never a swallowed timeout: the live document (the
+ * profile of the tier the window is in) is the seed, every filled column's header names its
+ * session, the panes are mounted, and (4x1) the column widths hold still across two polls. A lost
+ * seed throws.
  */
+import { PROFILES_KEY, READ_SLOTS_EXPR } from './slotsDocument.mjs'
 
 const KEY = 'amaryl.cockpit.slots.v3'
 export const EMPTY_SLOT = { targetName: '', url: null, kind: 'opencode' }
+
 
 /** The slots document for `slots` (up to four; padded with empty slots). */
 export function slotsDoc({ visible, preset = 'row', slots }) {
@@ -27,13 +36,14 @@ export function slotsDoc({ visible, preset = 'row', slots }) {
  */
 export async function seedSlots(page, doc) {
   await page.addInitScript(
-    ({ key, doc, marker }) => {
+    ({ key, profilesKey, doc, marker }) => {
       if (!window.sessionStorage.getItem(marker)) {
         window.sessionStorage.setItem(marker, '1')
+        window.localStorage.removeItem(profilesKey)
         window.localStorage.setItem(key, JSON.stringify(doc))
       }
     },
-    { key: KEY, doc, marker: 'amaryl.e2e.seeded-slots' },
+    { key: KEY, profilesKey: PROFILES_KEY, doc, marker: 'amaryl.e2e.seeded-slots' },
   )
   return (opts) => waitSeededLayout(page, doc, opts)
 }
@@ -48,7 +58,8 @@ export async function openSeededSessions(page, url, doc, opts) {
 /**
  * Wait until the persisted document, every column header and the mounted panes all show `doc`.
  * `headerSelector` matches the desktop column header (default: `header[aria-label="Session"]`);
- * the phone has no column header and shows one pane only.
+ * the phone has no column header and shows one pane only. A gate that then resizes across a tier
+ * edge (2200px / 1024px) lands on another profile: wait for `settleTier` before it acts.
  */
 export async function waitSeededLayout(page, doc, { headerSelector = 'header[aria-label="Session"]', phoneSelector = 'section[aria-label="Sessions"]' } = {}) {
   const want = doc.slots.map((s) => s.targetName ?? '')
@@ -56,12 +67,12 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
   // The persisted document is the source of truth and must be the seed once the app has loaded its
   // sessions (the app re-saves its layout then; anything else means the seed was lost).
   await page.waitForFunction(
-    ({ key, doc }) => {
-      const cur = JSON.parse(window.localStorage.getItem(key) || 'null')
+    ({ read, doc }) => {
+      const cur = (0, eval)(read)
       if (!cur || cur.visible !== doc.visible) return false
       return doc.slots.every((s, i) => (cur.slots[i]?.targetName ?? '') === (s.targetName ?? ''))
     },
-    { key: KEY, doc },
+    { read: READ_SLOTS_EXPR, doc },
     { timeout: 15000 },
   )
   const filled = want.filter(Boolean).length
@@ -99,8 +110,12 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
       { polling: 100, timeout: 15000 },
     )
   }
-  const got = await page.evaluate((key) => (JSON.parse(window.localStorage.getItem(key) || '{}').slots ?? []).map((s) => s?.targetName ?? ''), KEY)
+  const got = (await page.evaluate(READ_SLOTS_EXPR)).slots.map((s) => s?.targetName ?? '')
   if (JSON.stringify(got.slice(0, 4)) !== JSON.stringify(want.slice(0, 4))) {
     throw new Error(`seeded layout is not on screen: persisted ${JSON.stringify(got)}, seeded ${JSON.stringify(want)}`)
   }
 }
+
+/** Wait until a resize has settled into `tier` (the app switches only after a 250ms hold). */
+export const settleTier = (page, tier) =>
+  page.waitForFunction((t) => document.querySelector('.oc-session')?.getAttribute('data-tier') === t, tier, { timeout: 5000 })

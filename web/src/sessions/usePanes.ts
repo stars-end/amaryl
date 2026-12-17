@@ -1,24 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  LEGACY_LAYOUT_KEY,
-  LEGACY_PANELS_AUTOSAVE_KEY,
-  LEGACY_PANES_KEY,
-  SLOTS_KEY,
   emptySlot,
   indexOf,
+  isModelUrl,
   migrateLayout,
   panelStorageFor,
-  saveLayout,
   sizesFromPanelAutosave,
   sideOf,
   slotAt,
   makeSlot,
   MAX_SLOTS,
+  SLOTS_KEY,
   type LayoutChoice,
   type PanePreset,
   type PaneSlot,
   type SlotsLayout,
 } from './paneSlots.ts'
+import {
+  decideTier,
+  migrateProfiles,
+  PROFILES_KEY,
+  serializeProfiles,
+  TIER_SETTLE_MS,
+  tierForWidth,
+  withProfile,
+  type LayoutTier,
+  type PendingTier,
+  type ProfilesDoc,
+} from './layoutProfiles.ts'
 import {
   FLASH_MS,
   initialSlotState,
@@ -100,6 +109,10 @@ export interface Panes {
   sessions: SessionStore
   /** Ordered slots (v3). left === slots[0], right === slots[1]. */
   layout: SlotsLayout
+  /** The viewport tier whose profile is on screen: ultrawide, laptop or phone. */
+  tier: LayoutTier
+  /** Every tier's saved layout. The active one is `layout`. */
+  profiles: ProfilesDoc
   slots: readonly PaneSlot[]
   /** Four-slot preset: true while four slots are on screen (ultrawide only). */
   quad: boolean
@@ -133,38 +146,103 @@ export function usePanes(
 ): Panes {
   const isUltra = Boolean(opts?.isUltra)
   const unreadTargets = opts?.unreadTargets
-  const [state, setState] = useState<SlotState>(() =>
-    initialSlotState(migrateLayout((k) => window.localStorage.getItem(k)).layout),
-  )
+  const read = (k: string): string | null => {
+    try {
+      return window.localStorage.getItem(k)
+    } catch {
+      return null
+    }
+  }
+  const bootWidth = (): number => (typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1440)
+  // One layout per viewport tier. The old flat key seeds only the tier the window opens in;
+  // it is read here once and never written or removed, so an older build can still restore it.
+  // Keys older than the flat one (v2/v4) still fold in when it is absent, as they always did.
+  const [booted] = useState(() => {
+    const flat = read(SLOTS_KEY)
+    const legacy = flat == null ? migrateLayout(read) : null
+    return {
+      profiles: migrateProfiles(flat, read(PROFILES_KEY), bootWidth(), legacy ?? undefined),
+      tier: tierForWidth(bootWidth()),
+    }
+  })
+  const [state, setState] = useState<SlotState>(() => initialSlotState(booted.profiles.profiles[booted.tier]))
+  // Every tier's layout. The reducer only ever sees the active one; the others wait here untouched.
+  const [profiles, setProfiles] = useState<ProfilesDoc>(booted.profiles)
+  const [tier, setTier] = useState<LayoutTier>(booted.tier)
+  const tierRef = useRef(tier)
+  tierRef.current = tier
   const dispatch = useCallback((action: SlotAction) => setState((cur) => slots(cur, action)), [])
   const { layout } = state
   // True when nothing was saved for this origin before this load: only then may defaults be seeded.
-  const [freshStart] = useState(() => {
-    try {
-      return window.localStorage.getItem(SLOTS_KEY) == null
-    } catch {
-      return false
-    }
-  })
+  const [freshStart] = useState(() => read(SLOTS_KEY) == null && read(PROFILES_KEY) == null)
   const [notice, setNotice] = useState('')
   const seededRef = useRef(false)
   const quadSeededRef = useRef(false)
   const stateRef = useRef(state)
   stateRef.current = state
+  const profilesRef = useRef(profiles)
+  profilesRef.current = profiles
 
-  // Layout persisted per device in localStorage (active/back/undo are session state, not persisted).
+  // Only the active tier's profile follows the reducer's layout; the other tiers are carried
+  // through as they are. Writing a profile never touches another tier.
+  useEffect(() => {
+    setProfiles((cur) => withProfile(cur, tierRef.current, state.layout))
+  }, [state.layout])
+  // Every tier's layout is persisted per device in one versioned key (active/back/undo are
+  // session state, not persisted). The old flat key is never written: it stays for rollback.
   useEffect(() => {
     try {
-      saveLayout((k, v) => window.localStorage.setItem(k, v), state.layout)
-      // Legacy keys are consumed into v3 on first load; drop them so they never resurrect.
-      // The PanelGroup now reads/writes widths through `panelStorage` (v3 only).
-      for (const k of [LEGACY_PANES_KEY, LEGACY_LAYOUT_KEY, LEGACY_PANELS_AUTOSAVE_KEY]) {
-        if (window.localStorage.getItem(k) != null) window.localStorage.removeItem(k)
-      }
+      window.localStorage.setItem(PROFILES_KEY, serializeProfiles(profiles))
     } catch {
       /* storage full or blocked */
     }
-  }, [state.layout])
+  }, [profiles])
+
+  // ---- Tier switching ------------------------------------------------------------
+  // The window's tier changes only when the width crosses a threshold by 40px and then
+  // holds for 250ms (no flapping while a resize is dragged across a boundary). On a switch
+  // the active profile is swapped whole: slots, layout and column widths come from the tier
+  // being entered, and the tier being left keeps whatever it had.
+  useEffect(() => {
+    let pending: PendingTier | null = null
+    let timer: number | null = null
+    const clear = () => {
+      if (timer != null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+    }
+    const apply = (width: number, now: number) => {
+      const d = decideTier(tierRef.current, pending, width, now)
+      pending = d.pending
+      if (d.switched) {
+        clear()
+        const next = d.tier
+        tierRef.current = next
+        // The tier being left saves its final layout; the new tier's saved layout becomes live.
+        setProfiles((cur) => {
+          setState(initialSlotState(cur.profiles[next]))
+          return cur
+        })
+        setTier(next)
+      }
+    }
+    const onResize = () => {
+      const now = Date.now()
+      apply(window.innerWidth, now)
+      // The settle may complete without a further resize event: re-check once the window is still.
+      clear()
+      timer = window.setTimeout(() => {
+        timer = null
+        apply(window.innerWidth, Date.now())
+      }, TIER_SETTLE_MS + 20)
+    }
+    window.addEventListener('resize', onResize)
+    return () => {
+      clear()
+      window.removeEventListener('resize', onResize)
+    }
+  }, [])
 
   // Timers: the ring flash lasts 400ms, the undo toast 4s. Both are reducer actions.
   useEffect(() => {
@@ -331,7 +409,16 @@ export function usePanes(
     if (model.agy.length === 0) return
     quadSeededRef.current = true
     // A saved layout is the user's: only a never-touched layout is seeded.
-    if (!freshStart || stateRef.current.layout.visible === 4) return
+    if (!freshStart || stateRef.current.layout.visible === 4) {
+      const { visible, slots: current } = stateRef.current.layout
+      // An ultrawide fresh start boots on the tier's own 4x1 default: four wide, nothing open.
+      // That is untouched too, but "choose 4x1" is a no-op on a four-wide layout (it keeps the
+      // panes), so the four most urgent sessions are put into the empty slots directly.
+      if (freshStart && visible === 4 && current.every((s) => !s.targetName)) {
+        dispatch({ type: 'layout', choice: 'fill-empty', fill: defaultQuadSlots() })
+      }
+      return
+    }
     dispatch({ type: 'layout', choice: '4x1', fill: defaultQuadSlots() })
   }, [isUltra, model, defaultQuadSlots, freshStart, dispatch])
 
@@ -376,6 +463,12 @@ export function usePanes(
         } else if (!exact && targetsAvailable && !p.url) {
           next[i] = emptySlot(i)
           changed = true
+        } else if (!exact && targetsAvailable && isModelUrl(p.url)) {
+          // A saved session the backend's list no longer contains becomes an empty slot.
+          // Only URLs the model itself derives are cleared this way: an address the user
+          // typed or was handed from outside is kept, since the list is not its authority.
+          next[i] = emptySlot(i)
+          changed = true
         }
       }
       seededRef.current = true
@@ -404,7 +497,8 @@ export function usePanes(
   // migrate with it; the library's own localStorage key is never written.
   const panelStorage = useRef(
     panelStorageFor(
-      () => stateRef.current.layout.panels,
+      // Widths are read from and written to the *active* tier's profile only.
+      () => profilesRef.current.profiles[tierRef.current].panels,
       (doc) => {
         const sizes = sizesFromPanelAutosave(doc)
         dispatch({ type: 'panels', panels: doc, sizes })
@@ -423,6 +517,8 @@ export function usePanes(
 
   return {
     layout,
+    tier,
+    profiles,
     slots: layout.slots,
     quad: layout.visible === 4,
     preset: layout.preset ?? 'row',

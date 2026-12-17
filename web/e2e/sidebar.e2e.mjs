@@ -30,6 +30,7 @@ import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { openSeededSessions } from './seedLayout.mjs'
+import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -124,14 +125,17 @@ async function openQuad(page) {
 }
 
 const slotState = (page) =>
-  page.evaluate(() => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
+  // A template literal, so the imported reader's own source is expanded here in Node and
+  // travels into the page: Playwright evaluates the resulting string in the browser.
+  page.evaluate(`(() => {
+    // The live document: the active tier's profile once the app has saved one.
+    const doc = ${READ_SLOTS_EXPR}
     return {
       active: Number(document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') ?? -1),
       slots: (doc.slots ?? []).map((s) => s?.targetName ?? ''),
       visible: doc.visible,
     }
-  })
+  })()`)
 
 const workerRows = (page) => page.locator('[data-testid="active-workers"] [data-worker-row]')
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import {
+  applyLayoutChoice,
   LEGACY_PANELS_AUTOSAVE_KEY,
   LEGACY_PANES_KEY,
   LEGACY_LAYOUT_KEY,
@@ -348,13 +349,17 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
   const hook = readFileSync(new URL('../src/sessions/usePanes.ts', import.meta.url), 'utf8')
   const canvas = readFileSync(new URL('../src/sessions/SessionCanvas.tsx', import.meta.url), 'utf8')
 
-  it('v3 is the only pane/layout key the hook persists; v2 keys are consumed and removed', () => {
-    assert.match(hook, /migrateLayout\(\(k\) => window\.localStorage\.getItem\(k\)\)/)
-    assert.match(hook, /saveLayout\(\(k, v\) => window\.localStorage\.setItem\(k, v\), state\.layout\)/)
-    for (const k of [LEGACY_PANES_KEY, LEGACY_LAYOUT_KEY, LEGACY_PANELS_AUTOSAVE_KEY]) {
-      assert.match(hook, new RegExp(`window\\.localStorage\\.removeItem\\(k\\)`))
+  it('the profiles key is the only pane/layout key the hook persists; older keys are read, never written', () => {
+    // One versioned key holds every tier's layout. The flat v3 key and the v2/v4 keys are
+    // read once to seed the current tier and are never written or removed afterwards, so an
+    // older build still finds its own layout (the rollback path).
+    assert.match(hook, /migrateProfiles\(flat, read\(PROFILES_KEY\), bootWidth\(\), legacy \?\? undefined\)/)
+    assert.match(hook, /window\.localStorage\.setItem\(PROFILES_KEY, serializeProfiles\(profiles\)\)/)
+    assert.equal((hook.match(/localStorage\.setItem\(/g) ?? []).length, 1)
+    assert.doesNotMatch(hook, /localStorage\.removeItem\(/)
+    for (const k of [LEGACY_PANES_KEY, LEGACY_LAYOUT_KEY, LEGACY_PANELS_AUTOSAVE_KEY, SLOTS_KEY]) {
+      assert.equal(hook.includes(`setItem(${k}`), false)
     }
-    assert.doesNotMatch(hook, /localStorage\.setItem\('(amaryl\.cockpit\.panes\.v2|amaryl\.cockpit\.layout\.v2)'/)
   })
 
   it('exposes panes/paneCount as aliases of slot 0 / slot 1, capped at two for legacy consumers', () => {
@@ -388,8 +393,12 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
   it('four-slot presets only seed at ultrawide from config-derived agy sessions; nothing auto-swaps a slot', () => {
     assert.match(hook, /export function usePanes\([\s\S]*opts\?: \{ isUltra\?: boolean; unreadTargets\?: ReadonlySet<string> \}/)
     assert.match(hook, /if \(!isUltra \|\| quadSeededRef\.current\) return/)
-    assert.match(hook, /if \(!freshStart \|\| stateRef\.current\.layout\.visible === 4\) return/)
-    assert.match(hook, /return window\.localStorage\.getItem\(SLOTS_KEY\) == null/)
+    // A saved four-wide layout is the user's: never re-seeded. The one exception is the ultrawide
+    // tier's own fresh default (four wide, nothing open), which is filled in place.
+    assert.match(hook, /if \(!freshStart \|\| stateRef\.current\.layout\.visible === 4\) \{/)
+    assert.match(hook, /if \(freshStart && visible === 4 && current\.every\(\(s\) => !s\.targetName\)\) \{/)
+    assert.match(hook, /choice: 'fill-empty'/)
+    assert.match(hook, /read\(SLOTS_KEY\) == null && read\(PROFILES_KEY\) == null/)
     assert.match(hook, /rankByAttention\(attentionCandidates\(model, unreadRef\.set\), Date\.now\(\)\)/)
     // The unread set reaches the ranker through a ref + content version, never through state (no render loop).
     assert.match(hook, /unreadVersionRef\.current = \{ set: unreadTargets, version: same \? prev\.version : prev\.version \+ 1 \}/)
@@ -453,5 +462,47 @@ describe('paneSlots: four-slot presets (ultrawide)', () => {
     assert.equal(cleanLayout({ ...doc, preset: 'hex' }).preset, undefined)
     assert.deepEqual(cleanLayout({ ...doc, slots: [quad.slots[0], quad.slots[1]], visible: 4 }).visible, 2)
     assert.equal('pinned' in cleanLayout({ ...doc, slots: [{ ...quad.slots[2], pinned: true }, ...quad.slots.slice(0, 2)] }).slots[0], false)
+  })
+})
+
+describe('paneSlots: filling an empty four-wide layout (the ultrawide fresh default)', () => {
+  const quadEmpty = (): SlotsLayout => ({ ...defaultLayout(), visible: 4 })
+  const fill = () => [makeSlot('a:agy', URLS.agy), makeSlot('b:agy', URLS.acp), makeSlot('c:agy', URLS.cf), makeSlot('d:agy', URLS.agy)]
+
+  it('fill-empty puts the sessions into the empty slots and keeps the layout four wide in a row', () => {
+    const out = applyLayoutChoice(quadEmpty(), 'fill-empty', fill)
+    assert.equal(out.visible, 4)
+    assert.equal(out.preset, undefined)
+    assert.deepEqual(out.slots.map((s) => s.targetName), ['a:agy', 'b:agy', 'c:agy', 'd:agy'])
+  })
+
+  it('fill-empty leaves a layout with anything open alone: that one is the user\'s', () => {
+    const taken = withFourSlots(quadEmpty(), [makeSlot('mine:agy', URLS.agy)])
+    const out = applyLayoutChoice(taken, 'fill-empty', fill)
+    assert.equal(out, taken)
+    // Neither does it drop the user's slot to make room.
+    assert.deepEqual(out.slots.map((s) => s.targetName), ['mine:agy', '', '', ''])
+  })
+
+  it('fill-empty never widens a one- or two-wide layout (that is the 4x1 choice, not a seed)', () => {
+    for (const visible of [1, 2] as const) {
+      const layout = { ...defaultLayout(), visible }
+      assert.equal(applyLayoutChoice(layout, 'fill-empty', fill), layout)
+    }
+  })
+
+  it('choosing 4x1 on an empty four-wide layout is still a no-op: only fill-empty seeds it', () => {
+    const empty = quadEmpty()
+    assert.equal(applyLayoutChoice(empty, '4x1', fill), empty)
+    // 2x2 on an empty four-wide layout only sets the preset; the sessions still come from fill-empty.
+    const grid = applyLayoutChoice(empty, '2x2', fill)
+    assert.equal(grid.preset, 'grid')
+    assert.ok(grid.slots.every((s) => !s.targetName))
+  })
+
+  it('a shorter list fills only as many slots as it has sessions; the rest stay empty', () => {
+    const out = applyLayoutChoice(quadEmpty(), 'fill-empty', () => [makeSlot('a:agy', URLS.agy), makeSlot('b:agy', URLS.acp)])
+    assert.equal(out.visible, 4)
+    assert.deepEqual(out.slots.map((s) => s.targetName), ['a:agy', 'b:agy', '', ''])
   })
 })

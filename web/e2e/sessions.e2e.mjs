@@ -23,7 +23,8 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
+import { openSeededSessions, settleTier, slotsDoc } from './seedLayout.mjs'
+import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
 
 /** The four fixture sessions, one per column, so no gate depends on rank order. */
 const QUAD_DOC = slotsDoc({
@@ -72,8 +73,11 @@ async function openSessionsPhone(page) {
 }
 
 const slotState = (page) =>
-  page.evaluate(() => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
+  // A template literal, so the imported reader's own source is expanded here in Node and
+  // travels into the page: Playwright evaluates the resulting string in the browser.
+  page.evaluate(`(() => {
+    // The live document: the active tier's profile once the app has saved one.
+    const doc = ${READ_SLOTS_EXPR}
     return {
       active: Number(document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') ?? -1),
       /** Session per slot, from the persisted slots document (the source of truth). */
@@ -82,7 +86,7 @@ const slotState = (page) =>
       widths: [...document.querySelectorAll('[data-testid="quad-grid"] > [data-quad-slot]')].map((c) => c.getBoundingClientRect().width),
       mounts: { ...(window.__amarylMounts ?? {}) },
     }
-  })
+  })()`)
 
 // ---- 1. Distinct repo colours ---------------------------------------------------
 {
@@ -156,7 +160,7 @@ async function moveToSlot(page, from, to) {
   if (before.widths.length !== 4 || before.widths.some((w) => !(w > 0))) fail(`swap: quad columns not measured (${before.widths.join('/')})`)
   if (before.slots[0] !== 'lumen-park:agy' || before.slots[1] !== 'lumen-park:oc') fail(`swap: unexpected starting pair (${before.slots[0]} / ${before.slots[1]})`)
   if ((await page.locator('header[aria-label="Session"] [aria-label="Show"]').count()) > 0) fail('swap: a lead switch is still in the toolbar')
-  const expect = (slot, name) => page.waitForFunction(([k, v]) => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[k]?.targetName === v, [slot, name], { timeout: 5000 })
+  const expect = (slot, name) => page.waitForFunction(hasSlot, [slot, name], { timeout: 5000 })
   await moveToSlot(page, 1, 3)
   await expect(3, 'lumen-park:oc')
   await moveToSlot(page, 0, 1)

@@ -28,6 +28,7 @@ import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
+import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -74,15 +75,18 @@ const AGY = (repo) => ({ targetName: `${repo}:agy`, url: `agy-acp://${repo}%3Aag
 const OC = (repo) => ({ targetName: `${repo}:oc`, url: ocUrl(repo), kind: 'opencode' })
 
 const state = (page) =>
-  page.evaluate(() => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
+  // A template literal, so the imported reader's own source is expanded here in Node and
+  // travels into the page: Playwright evaluates the resulting string in the browser.
+  page.evaluate(`(() => {
+    // The live document: the active tier's profile once the app has saved one.
+    const doc = ${READ_SLOTS_EXPR}
     return {
       active: Number(document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') ?? -1),
       slots: (doc.slots ?? []).map((s) => s?.targetName ?? ''),
       visible: doc.visible,
       widths: [...document.querySelectorAll('[data-testid="quad-grid"] > [data-quad-slot]')].map((c) => c.getBoundingClientRect().width),
     }
-  })
+  })()`)
 
 /** Open Sessions at a fresh origin with the given slots; the seeded layout is on screen when it returns. */
 async function openSessions(page, { visible, preset = 'row', slots }) {
@@ -175,8 +179,8 @@ await gate('2. Picking a session open in column M swaps the two columns', async 
   else log('"in 3" marks the session that column 3 already shows')
   await list.locator('[data-testid="session-switcher-row"][data-key="quill-ferry:agy"]').click()
   await page.waitForFunction(
-    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'quill-ferry:agy',
-    null,
+    hasSlot,
+    [[0, 'quill-ferry:agy']],
     { timeout: 5000 },
   )
   await page.waitForTimeout(600)
@@ -214,8 +218,8 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   const displaced = before.slots[1]
   await list.locator('[data-testid="session-switcher-row"][data-key="sable-ridge:oc"]').click()
   await page.waitForFunction(
-    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === 'sable-ridge:oc',
-    null,
+    hasSlot,
+    [[1, 'sable-ridge:oc']],
     { timeout: 5000 },
   )
   await page.waitForTimeout(500)
@@ -229,8 +233,8 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   // Cmd+[ restores the displaced session into the same column (the toast lives 4s: undo at once).
   await page.keyboard.press('Control+Shift+[')
   await page.waitForFunction(
-    (name) => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === name,
-    displaced,
+    hasSlot,
+    [[1, displaced]],
     { timeout: 5000 },
   )
   const restored = await state(page)
@@ -259,8 +263,8 @@ await gate('4. Off-screen needs-you shows inside the dropdown and rolls up on th
   else log(`needs-you badge inside the dropdown: ${needy.join(', ')}`)
   await list.locator('[data-testid="session-switcher-row"][data-key="sable-ridge:oc"]').click()
   await page.waitForFunction(
-    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'sable-ridge:oc',
-    null,
+    hasSlot,
+    [[0, 'sable-ridge:oc']],
     { timeout: 5000 },
   )
   log('picking the needs-you session brings it into column 1')
@@ -330,8 +334,8 @@ await gate('6. The phone header switches sessions with no slot chrome', async ()
   await list.waitFor({ timeout: 5000 })
   await list.locator('[data-testid="session-switcher-row"][data-key="orchid-bay:oc"]').click()
   await page.waitForFunction(
-    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'orchid-bay:oc',
-    null,
+    hasSlot,
+    [[0, 'orchid-bay:oc']],
     { timeout: 5000 },
   )
   const st = await state(page)
@@ -359,8 +363,8 @@ await gate('7. The hover ghost and the sidebar open-on-the-right rule are gone',
   if (badge > 0) fail(`sidebar: an unopened worker row still shows a slot badge (${badge})`)
   await row.click({ modifiers: ['Shift'] })
   await page.waitForFunction(
-    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'worker:w_qf_3',
-    null,
+    hasSlot,
+    [[0, 'worker:w_qf_3']],
     { timeout: 5000 },
   )
   const slots7 = await state(page)

@@ -196,9 +196,9 @@
 
 /* Per-column session dropdown: the one lead/session switcher. The trigger names the slot,
    the repo (its hue dot) and the harness in text. Amber is needs-you only.
-   The dot's chroma falls back to the shared repo chroma: outside a pane frame (the phone trigger,
-   the list) nothing sets --repo-c, and an invalid oklch() would paint a hollow dot. */
-.am-switcher__dot { background: oklch(0.72 var(--repo-c, 0.12) var(--repo-h)); box-shadow: inset 0 0 0 1px oklch(0.82 0.05 var(--repo-h) / 0.6); }
+   The dot's chroma is the shared repo chroma from the scheme (src/schemes/pane.css), so it paints
+   outside a pane frame as well (the phone trigger, the list). */
+.am-switcher__dot { background: var(--repo-dot); box-shadow: inset 0 0 0 1px var(--repo-dot-ring); }
 .am-switcher__pill[data-harness-pill='agy'] { font-family: var(--font-sans, inherit); letter-spacing: 0.02em; }
 .am-switcher__pill[data-harness-pill='OC'] { font-family: var(--font-mono, ui-monospace, monospace); }
 .am-switcher__needs { background: var(--attn-bg); color: var(--color-attn); border: 1px solid var(--attn-border); }
@@ -210,7 +210,6 @@
 .am-switcher--phone .am-switcher__repo { font-size: 13px; }
 .am-switcher--phone .am-switcher__pill { font-size: 11px; }
 /* The list is portalled outside every pane frame, so it carries the repo chroma itself (filled group dots). */
-.am-switcher__list { --repo-c: 0.12; }
 /* The pane header hides overflow (28px box). The trigger never shrinks below its content (a shrunk
    trigger paints its dot, label and caret through the title next to it): it keeps its size and the
    title gives way first, by the pane's own width (see the container queries above). */

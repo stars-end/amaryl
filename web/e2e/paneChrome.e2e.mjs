@@ -21,7 +21,8 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { EMPTY_SLOT as EMPTY, openSeededSessions, slotsDoc } from './seedLayout.mjs'
+import { EMPTY_SLOT as EMPTY, openSeededSessions, settleTier, slotsDoc } from './seedLayout.mjs'
+import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -93,15 +94,18 @@ async function requireHeaders(page, label) {
 }
 
 const slotState = (page) =>
-  page.evaluate(() => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
+  // A template literal, so the imported reader's own source is expanded here in Node and
+  // travels into the page: Playwright evaluates the resulting string in the browser.
+  page.evaluate(`(() => {
+    // The live document: the active tier's profile once the app has saved one.
+    const doc = ${READ_SLOTS_EXPR}
     return {
       active: Number(document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') ?? -1),
       slots: (doc.slots ?? []).map((s) => s?.targetName ?? ''),
       visible: doc.visible,
       widths: [...document.querySelectorAll('[data-testid="quad-grid"] > [data-quad-slot]')].map((c) => c.getBoundingClientRect().width),
     }
-  })
+  })()`)
 
 /** A real pointer press on the pane header is what makes a slot active (Wave S: no focus stealing). */
 async function activate(page, index) {
@@ -165,6 +169,9 @@ await gate('1. Header heights and the three container tiers', async () => {
   // 2x2 at 1440x900: about 600px a column with the sidebar open, so shrink the viewport until the
   // columns fall into the 280-400px band (the middle tier).
   await page.setViewportSize({ width: 1440, height: 900 })
+  // Act on the tier we land in, not the one we left mid-settle: a click before the switch
+  // commits would be saved to the ultrawide profile and then replaced by the laptop one.
+  await settleTier(page, 'laptop')
   await page.locator('[data-testid="layout-2x2"]').click()
   await page.locator(`${QUAD}[data-arrangement="grid"]`).waitFor({ timeout: 5000 })
   await page.setViewportSize({ width: 1000, height: 900 })
@@ -223,7 +230,7 @@ await gate('3. Open peer fills the first empty slot, never the active one', asyn
   await activate(page, 0)
   // Slot 2 (index 1) is empty and to the right of the invoking pane: the buddy goes there.
   await paneMenu(page, 0, 'open-peer')
-  await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === 'lumen-park:agy', null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(hasSlot, [1, 'lumen-park:agy'], { timeout: 5000 }).catch(() => {})
   const st = await slotState(page)
   if (st.slots[1] !== 'lumen-park:agy') fail(`open peer: the buddy did not land in the first empty slot (slot 2): ${JSON.stringify(st.slots)}`)
   else if (st.slots[0] !== 'lumen-park:oc') fail(`open peer: the invoking pane was replaced (${st.slots.join(',')})`)
@@ -241,7 +248,7 @@ await gate('4. Open peer with no empty slot: adjacent right, never the active pa
   if ((await page.locator(`${HEADER} [aria-label="Show"]`).count()) > 0) fail('open peer swap: a lead switch is still in the toolbar')
   // No empty slot: the peer goes to the adjacent right slot (index 1), the invoking pane keeps its session.
   await paneMenu(page, 0, 'open-peer')
-  await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === 'lumen-park:oc', null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(hasSlot, [1, 'lumen-park:oc'], { timeout: 5000 }).catch(() => {})
   await page.waitForTimeout(600)
   const after = await slotState(page)
   if (after.slots[0] !== 'lumen-park:agy' || after.slots[1] !== 'lumen-park:oc') fail(`open peer swap: slots 1/2 are ${after.slots[0]} / ${after.slots[1]}`)
@@ -302,7 +309,7 @@ await gate('6. Cmd+J jumps to the next needs-you session', async () => {
   await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
   await page.locator('[data-pane-slot="0"]').first().click({ position: { x: 8, y: 8 } })
   await page.keyboard.press('Control+j')
-  await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'quill-ferry:oc', null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(hasSlot, [0, 'quill-ferry:oc'], { timeout: 5000 }).catch(() => {})
   const st = await slotState(page)
   if (st.slots[0] !== 'quill-ferry:oc') fail(`Cmd+J: slot 1 shows ${st.slots[0] || 'nothing'} (expected the needs-you session)`)
   else log(`Cmd+J: jumped to the next needs-you session (${st.slots[0]})`)
@@ -315,7 +322,7 @@ await gate('7. Open peer with one slot on screen becomes a split', async () => {
   await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
   if (!(await requireHeaders(page, 'open peer split'))) return
   await paneMenu(page, 0, 'open-peer')
-  await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === 'lumen-park:agy', null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(hasSlot, [1, 'lumen-park:agy'], { timeout: 5000 }).catch(() => {})
   const st = await slotState(page)
   if (st.visible !== 2) fail(`open peer split: layout is still ${st.visible} slot(s)`)
   else if (st.slots[0] !== 'lumen-park:oc' || st.slots[1] !== 'lumen-park:agy') fail(`open peer split: slots are ${JSON.stringify(st.slots.slice(0, 2))}`)
