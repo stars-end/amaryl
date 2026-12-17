@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -51,8 +52,8 @@ def _row(hour_ts: int, status: str, metrics: dict) -> str:
     return json.dumps({"hour": "x", "ts": hour_ts, "statuses": {"waterfall": status}, "metrics": metrics})
 
 
-def _write_state(tmp_path: Path, snap: dict, history: list[str] | None = None) -> Path:
-    state = tmp_path / "dx-shipping-speed"
+def _write_state(tmp_path: Path, snap: dict, history: list[str] | None = None, name: str = "dx-shipping-speed") -> Path:
+    state = tmp_path / name
     state.mkdir()
     (state / "latest.json").write_text(json.dumps(snap), encoding="utf-8")
     if history is not None:
@@ -77,10 +78,10 @@ def test_cache_hit_skips_reread_and_warm_call_is_under_5ms(tmp_path: Path) -> No
     assert per_call_ms < 5
     assert first["available"] is True
 
-    # A changed file (mtime + size) is picked up again.
-    (state / "latest.json").write_text(json.dumps(_snapshot(status="red")), encoding="utf-8")
-    os_utime = (state / "latest.json").stat()
-    (state / "latest.json").utime((os_utime.st_atime, os_utime.st_mtime + 2))
+    # A changed file (mtime + size) is picked up again; a same-size edit only bumps mtime.
+    path = state / "latest.json"
+    path.write_text(json.dumps(_snapshot(status="red")), encoding="utf-8")
+    os.utime(path, (time.time(), path.stat().st_mtime + 2))
     assert reader.snapshot("24h")["snapshot"]["status"] == "red"
     assert reader.reads == 2
 
@@ -90,12 +91,12 @@ def test_missing_or_corrupt_file_is_a_clear_not_available_state_never_a_500(tmp_
     out = missing.snapshot("24h")
     assert out["available"] is False and out["reason"] == "missing" and out["snapshot"] is None
 
-    corrupt = _write_state(tmp_path, _snapshot())
+    corrupt = _write_state(tmp_path, _snapshot(), name="corrupt")
     (corrupt / "latest.json").write_text("{not json", encoding="utf-8")
     out = _reader(corrupt).snapshot("7d")
     assert out["available"] is False and out["reason"] == "corrupt"
 
-    bad_version = _write_state(tmp_path, _snapshot(schema_version=2))
+    bad_version = _write_state(tmp_path, _snapshot(schema_version=2), name="bad-version")
     out = _reader(bad_version).snapshot("72h")
     assert out["available"] is False and out["reason"] == "unsupported_schema"
 
@@ -134,9 +135,12 @@ def test_window_deltas_derived_from_history_when_the_snapshot_has_no_rollup(tmp_
     assert rollup["metrics"]["waterfall.ttm_p90_s"] == pytest.approx(2000.0)
     # peak metrics take the max, not the mean
     assert rollup["metrics"]["queue_capacity.stale_in_progress"] == 4
-    assert rollup["prior"]["waterfall.ttm_p90_s"] == pytest.approx(600.0)
+    assert rollup["prior"]["metrics"]["waterfall.ttm_p90_s"] == pytest.approx(600.0)
+    assert rollup["prior"]["samples"] == 2
     assert rollup["delta"]["waterfall.ttm_p90_s"] == pytest.approx(1400.0)
-    assert "queue_capacity.stale_in_progress" not in rollup["delta"] or rollup["delta"]["queue_capacity.stale_in_progress"] == 2
+    assert rollup["delta"]["queue_capacity.stale_in_progress"] == -5
+    # a key with no prior sample has no delta rather than a fake zero
+    assert "ci_burn.gross_usd_per_day" not in rollup["delta"]
     assert out["snapshot"]["generated_at"] == "ignored"
 
 
@@ -151,19 +155,31 @@ def test_every_window_and_invalid_window(tmp_path: Path) -> None:
 def test_api_latency_stats_p95_and_bounded_memory() -> None:
     stats = ApiLatencyStats(routes=4, samples=100)
     for i in range(100):
-        stats.record("/api/queue", float(i))
+        stats.record("/api/queue", float(i) / 1000)  # seconds, as the middleware passes them
     for _ in range(10):
-        stats.record("/api/board", 7.0)
-    p95 = stats.snapshot()
-    assert p95["/api/queue"] == pytest.approx(95.0)
+        stats.record("/api/board", 0.007)
+    p95 = stats.snapshot()  # milliseconds, nearest-rank: index ceil(0.95 * n) - 1
+    assert p95["/api/queue"] == pytest.approx(94.0)
     assert p95["/api/board"] == pytest.approx(7.0)
     assert set(stats.snapshot().keys()) == {"/api/queue", "/api/board"}
+    assert stats.overview()["max_p95_ms"] == pytest.approx(94.0)
     for i in range(10):
-        stats.record(f"/api/route-{i}", 1.0)
+        stats.record(f"/api/route-{i}", 0.001)
+    # bounded: at most `routes` routes are kept, the least-sampled ones evicted first
     assert len(stats.snapshot()) <= 4
-    stats.record("/api/events", 5000.0)  # streaming endpoints are not tracked
-    assert "/api/events" not in stats.snapshot()
-    assert stats.overview()["p95_ms"] == pytest.approx(5000.0) or "/api/events" not in stats.overview()
+    assert "/api/queue" in stats.snapshot()  # the heavily-sampled route survives
+    # and bounded per route: a long deque keeps only the newest `samples`
+    small = ApiLatencyStats(routes=4, samples=2)
+    for v in (1.0, 2.0, 3.0):
+        small.record("/api/x", v)
+    assert small.snapshot() == {"/api/x": pytest.approx(3000.0)}
+    stats.record("/api/events", 5.0)  # long-lived SSE streams are not tracked
+    stats.record("/index.html", 0.1)  # neither are static files
+    assert "/api/events" not in stats.snapshot() and "/index.html" not in stats.snapshot()
+    assert ApiLatencyStats().overview()["max_p95_ms"] is None
+    stats.record("/index.html", 0.1)  # neither are static files
+    assert "/api/events" not in stats.snapshot() and "/index.html" not in stats.snapshot()
+    assert ApiLatencyStats().overview()["max_p95_ms"] is None
 
 
 def _demo_client(tmp_path: Path) -> TestClient:
@@ -214,10 +230,26 @@ def test_live_app_endpoint_missing_file_and_health_p95(tmp_path: Path, monkeypat
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     cfg = load_config(tmp_path / "none.toml")
     cfg.state_dir = tmp_path / "state"
-    client = TestClient(create_app(cfg, unsafe_demo_auth=False, whois_fn=lambda ip: {"Node": {"Key": "nodekey:founder-mac"}, "UserProfile": {"LoginName": "founder"}}, start_poller=False))
-    res = client.get("/api/shipping-speed?window=72h", headers={"x-forwarded-for": "198.51.100.10"})
+    cfg.web_allowed_node_keys = ["nodekey:founder-mac"]
+    app = create_app(cfg, unsafe_demo_auth=False, whois_fn=lambda ip: {"Node": {"Key": "nodekey:founder-mac"}, "UserProfile": {"LoginName": "founder"}}, start_poller=False)
+    client = TestClient(app)
+    hdrs = {"x-forwarded-for": "198.51.100.10"}
+    assert client.get("/api/shipping-speed?window=72h", headers=hdrs).status_code == 200
+    res = client.get("/api/shipping-speed?window=72h", headers=hdrs)
     assert res.status_code == 200
     assert res.json()["available"] is False
     assert res.json()["reason"] == "missing"
-    health = client.get("/api/health", headers={"x-forwarded-for": "198.51.100.10"}).json()
-    assert "api_p95_ms" in health and "/api/health" in health["api_p95_ms"]
+    # No X-Forwarded-For: refused by the auth layer before the handler runs (see test_web_api).
+    assert client.get("/api/shipping-speed", headers={"x-forwarded-for": "127.0.0.1"}).status_code == 403
+    # /api/health reports the p95 of the requests that completed *before* it (never itself).
+    first = client.get("/api/health", headers=hdrs).json()["api_p95_ms"]
+    assert set(first) == {"/api/shipping-speed"}
+    health = client.get("/api/health", headers=hdrs).json()
+    assert set(health["api_p95_ms"]) == {"/api/shipping-speed", "/api/health"}
+    assert all(isinstance(v, (int, float)) and v >= 0 for v in health["api_p95_ms"].values())
+    # The long-lived SSE stream is not folded into the latency stats (it never "completes").
+    with client.stream("GET", "/api/events", headers=hdrs) as stream:
+        assert stream.status_code == 200
+    after = client.get("/api/health", headers=hdrs).json()["api_p95_ms"]
+    assert "/api/events" not in after
+    assert "/api/shipping-speed" in after  # earlier routes are untouched by the stream

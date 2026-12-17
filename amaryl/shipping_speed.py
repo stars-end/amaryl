@@ -1,0 +1,318 @@
+"""Fleet -> Shipping Speed: read-only reader for the pre-computed shipping snapshot.
+
+The snapshot is written by an external periodic collector into
+``$XDG_STATE_HOME/dx-shipping-speed/latest.json`` (plus one rollup row per UTC
+hour in ``history.jsonl``). This module never computes anything itself: it reads
+those two files, caches them by ``(mtime, size)`` so a warm call is a dict lookup,
+and reports a clear "not available" state instead of raising when the collector
+has not run yet or wrote something unreadable.
+
+Contract: ``schema_version: 1``. Missing numeric fields are ``null`` and pass
+through as ``null`` (never silently zero).
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timezone
+import json
+import math
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+WINDOWS = ("24h", "72h", "7d")
+WINDOW_SECONDS = {"24h": 24 * 3600, "72h": 72 * 3600, "7d": 7 * 24 * 3600}
+PRIMITIVES = ("waterfall", "ci_burn", "queue_capacity", "friction", "control_plane")
+
+# History keys that are a peak (max) rather than an average over the window,
+# mirroring the collector's own rollup so both agree on the same number.
+PEAK_KEYS = frozenset(
+    {
+        "oldest_open_pr_age_s",
+        "stale_in_progress",
+        "thrash_top_score",
+        "daemons_unhealthy",
+        "unit_fail_pct_max",
+        "unit_duration_p90_max_s",
+        "amaryl_p95_ms",
+        "worker_tool_errors",
+        "anomalies",
+        "synthetic_wakes",
+        "queued_while_busy",
+        "pool_saturated_events",
+    }
+)
+_MAX_HISTORY_BYTES = 2 * 1024 * 1024
+
+
+def default_state_dir() -> Path:
+    """``$XDG_STATE_HOME/dx-shipping-speed``, else ``~/.local/state/dx-shipping-speed``."""
+    xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local/state"
+    return base / "dx-shipping-speed"
+
+
+def _is_peak(key: str) -> bool:
+    tail = key.rsplit(".", 1)[-1]
+    return tail in PEAK_KEYS or tail.startswith("max_")
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _parse_iso(value: Any) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).timestamp()
+    return dt.timestamp()
+
+
+def _valid_snapshot(data: Any) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("primitives"), dict) and isinstance(data.get("windows", {}), dict)
+
+
+class ShippingSpeedReader:
+    """Reads ``latest.json`` + ``history.jsonl`` once per file change.
+
+    ``snapshot(window)`` is synchronous and cheap enough to call on the event
+    loop: a warm call is two ``stat`` calls plus dict work (<5 ms). There are no
+    network calls and no database reads.
+    """
+
+    def __init__(self, state_dir: Path | str, *, demo_snapshot: dict[str, Any] | None = None) -> None:
+        self.state_dir = Path(state_dir)
+        self.demo_snapshot = demo_snapshot
+        self._lock = threading.Lock()
+        self._cache: tuple[tuple[int, int], dict[str, Any]] | None = None
+        self._history_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
+        self.reads = 0
+
+    # -- files -------------------------------------------------------------------
+
+    @property
+    def cache_info(self) -> dict[str, Any]:
+        """What is cached right now (for tests and diagnostics); never the file contents."""
+        with self._lock:
+            return {
+                "latest": self._cache[0] if self._cache else None,
+                "history_rows": len(self._history_cache[1]) if self._history_cache else 0,
+                "reads": self.reads,
+            }
+
+    def _stamp(self, path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _read_latest(self) -> tuple[dict[str, Any] | None, str | None]:
+        """Return ``(snapshot, None)`` or ``(None, reason)``; cached by (mtime, size)."""
+        path = self.state_dir / "latest.json"
+        stamp = self._stamp(path)
+        if stamp is None:
+            with self._lock:
+                self._cache = None
+            return None, "missing"
+        with self._lock:
+            cached = self._cache
+        if cached is not None and cached[0] == stamp:
+            return cached[1], None
+        self.reads += 1
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None, "corrupt"
+        if not _valid_snapshot(data):
+            return None, "corrupt"
+        if data.get("schema_version") != SCHEMA_VERSION:
+            return None, "unsupported_schema"
+        with self._lock:
+            self._cache = (stamp, data)
+        return data, None
+
+    def _read_history(self) -> list[dict[str, Any]]:
+        path = self.state_dir / "history.jsonl"
+        stamp = self._stamp(path)
+        if stamp is None:
+            return []
+        with self._lock:
+            cached = self._history_cache
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        self.reads += 1
+        rows: list[dict[str, Any]] = []
+        try:
+            with path.open("rb") as handle:
+                handle.seek(max(0, stamp[1] - _MAX_HISTORY_BYTES))
+                if handle.tell() > 0:
+                    handle.readline()  # drop the partial first line
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue  # a torn last line must not sink the whole history
+                    ts = row.get("ts") if isinstance(row, dict) else None
+                    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                        rows.append(row)
+        except OSError:
+            return rows
+        with self._lock:
+            self._history_cache = (stamp, rows)
+        return rows
+
+    # -- windows -----------------------------------------------------------------
+
+    def _rollup_from_history(self, now_ts: float, window: str) -> dict[str, Any] | None:
+        span = WINDOW_SECONDS[window]
+        rows = self._read_history()
+        if not rows:
+            return None
+        cur_from = now_ts - span
+        prev_from = cur_from - span
+
+        def bucket(rows_in: list[dict[str, Any]]) -> tuple[dict[str, float], dict[str, dict[str, int]], int]:
+            sums: dict[str, list[float]] = {}
+            counts: dict[str, dict[str, int]] = {}
+            n = 0
+            for row in rows_in:
+                metrics = row.get("metrics")
+                if not isinstance(metrics, dict):
+                    continue
+                n += 1
+                for key, value in metrics.items():
+                    v = _finite(value)
+                    if v is None:
+                        continue
+                    sums.setdefault(key, []).append(v)
+                statuses = row.get("statuses")
+                if isinstance(statuses, dict):
+                    for prim, status in statuses.items():
+                        if isinstance(status, str):
+                            counts.setdefault(str(prim), {})
+                            counts[str(prim)][status] = counts[str(prim)].get(status, 0) + 1
+            out: dict[str, float] = {}
+            for key, values in sums.items():
+                out[key] = max(values) if _is_peak(key) else (sum(values) / len(values))
+            return out, counts, n
+
+        cur_rows = [r for r in rows if cur_from <= float(r["ts"]) <= now_ts]
+        prev_rows = [r for r in rows if prev_from <= float(r["ts"]) < cur_from]
+        cur_metrics, cur_counts, n_cur = bucket(cur_rows)
+        if n_cur == 0:
+            return None
+        prev_metrics, _, n_prev = bucket(prev_rows)
+        delta = {}
+        for key, value in cur_metrics.items():
+            if key in prev_metrics:
+                delta[key] = value - prev_metrics[key]
+        return {
+            "samples": n_cur,
+            "from": _iso(cur_from),
+            "to": _iso(now_ts),
+            "status_counts": cur_counts,
+            "metrics": cur_metrics,
+            "prior": {"samples": n_prev, "metrics": prev_metrics} if n_prev else {},
+            "delta": delta,
+            "source": "history",
+        }
+
+    def snapshot(self, window: str = "24h", *, now_ts: float | None = None) -> dict[str, Any]:
+        if window not in WINDOWS:
+            raise ValueError(f"window must be one of {', '.join(WINDOWS)}")
+        if self.demo_snapshot is not None:
+            snap = self.demo_snapshot
+            reason = None
+        else:
+            snap, reason = self._read_latest()
+        if snap is None:
+            return {"available": False, "reason": reason, "window": window, "snapshot": None, "window_rollup": None}
+        rollup = None
+        windows = snap.get("windows") if isinstance(snap.get("windows"), dict) else {}
+        candidate = windows.get(window)
+        if isinstance(candidate, dict):
+            rollup = candidate
+        else:
+            now = now_ts if now_ts is not None else (_parse_iso(snap.get("generated_at")) or time.time())
+            try:
+                rollup = self._rollup_from_history(now, window)
+            except Exception:  # history is best-effort; the snapshot alone is still useful
+                rollup = None
+        return {"available": True, "reason": None, "window": window, "snapshot": snap, "window_rollup": rollup}
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class ApiLatencyStats:
+    """Bounded in-memory per-route ``/api/*`` latency (p50/p95/max) for ``/api/health``."""
+
+    def __init__(self, *, routes: int = 64, samples: int = 200) -> None:
+        self._routes: dict[str, deque[float]] = {}
+        self._capacity = max(2, int(samples))
+        self._max_routes = max(1, int(routes))
+        self._lock = threading.Lock()
+
+    def record(self, route: str, seconds: float) -> None:
+        if not route.startswith("/api/") or route == "/api/events":
+            return
+        value = _finite(seconds)
+        if value is None:
+            return
+        with self._lock:
+            bucket = self._routes.get(route)
+            if bucket is None:
+                if len(self._routes) >= self._max_routes:
+                    # drop the route with the fewest samples; it is the least informative
+                    smallest = min(self._routes, key=lambda k: len(self._routes[k]))
+                    del self._routes[smallest]
+                bucket = self._routes.get(route)
+            if bucket is None:
+                bucket = deque(maxlen=self._capacity)
+                self._routes[route] = bucket
+            bucket.append(value * 1000.0)
+
+    def snapshot(self) -> dict[str, float]:
+        with self._lock:
+            return {route: self._p95(values) for route, values in sorted(self._routes.items())}
+
+    def overview(self) -> dict[str, Any]:
+        """The worst route p95 in ms, or ``None`` before the first request."""
+        with self._lock:
+            routes = {route: self._p95(values) for route, values in sorted(self._routes.items())}
+        return {
+            "routes": len(routes),
+            "max_p95_ms": max(routes.values(), default=None),
+        }
+
+    @staticmethod
+    def _p95(values: deque[float]) -> float:
+        if not values:
+            return 0.0
+        ordered = sorted(values)
+        idx = max(0, math.ceil(0.95 * len(ordered)) - 1)
+        return round(ordered[idx], 2)
+
+
+def load_demo_snapshot() -> dict[str, Any]:
+    """The synthetic ``schema_version: 1`` fixture served in ``--demo`` mode."""
+    from importlib import resources
+
+    raw = resources.files("amaryl.fixtures").joinpath("demo_shipping_speed.json").read_text(encoding="utf-8")
+    return json.loads(raw)

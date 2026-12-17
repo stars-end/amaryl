@@ -42,6 +42,7 @@ from ..fleet_activity import build_fleet_activity
 from ..intents import create_intent
 from ..host_status import HostStatusTracker
 from ..scopes import ScopesTracker, get_demo_scope_detail, trigger_scope_sync, validate_repo_slug
+from ..shipping_speed import ApiLatencyStats, ShippingSpeedReader, WINDOWS as SPEED_WINDOWS, load_demo_snapshot
 from ..opencode_native import (
     DEFAULT_MESSAGE_LIMIT as OC_DEFAULT_MESSAGE_LIMIT,
     DemoOpenCodeStore,
@@ -113,6 +114,49 @@ def _read_web_build_id(dist: Path) -> str:
         if match:
             return match.group(1)
     return ""
+
+
+class _ApiLatencyMiddleware:
+    """Record wall time per ``/api/*`` route (path template, not raw path) for ``/api/health``.
+
+    In-memory and bounded (see ``ApiLatencyStats``); long-lived SSE streams are
+    measured to first byte only and excluded from the stats.
+    """
+
+    def __init__(self, app: ASGIApp, stats: ApiLatencyStats) -> None:
+        self.app = app
+        self.stats = stats
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+        if not path.startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        started = time.perf_counter()
+        streaming = False
+        route = path
+
+        async def _send(message: dict[str, Any]) -> None:
+            nonlocal streaming
+            if message["type"] == "http.response.start" and message.get("status") == 200:
+                for key, value in message.get("headers", []):
+                    if key.lower() == b"content-type" and b"text/event-stream" in value:
+                        streaming = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        finally:
+            if not streaming:
+                # FastAPI fills scope["route"] with the matched template (/api/detail/{issue_id}).
+                matched = scope.get("route")
+                template = getattr(matched, "path", None)
+                if isinstance(template, str) and template:
+                    route = template
+                self.stats.record(route, time.perf_counter() - started)
 
 
 class _BuildHeaderMiddleware:
@@ -671,6 +715,12 @@ def create_app(
     web_build_id = _read_web_build_id(dist) if dist.is_dir() else ""
 
     app = FastAPI(title=cfg.title or "Amaryl", version=__version__, lifespan=lifespan)
+    api_latency = ApiLatencyStats()
+    speed_reader = ShippingSpeedReader(
+        cfg.resolved_shipping_speed_dir,
+        demo_snapshot=load_demo_snapshot() if cfg.demo else None,
+    )
+    app.add_middleware(_ApiLatencyMiddleware, stats=api_latency)
     if web_build_id:
         app.add_middleware(_BuildHeaderMiddleware, build_id=web_build_id)
     app.add_middleware(_SseSafeGZipMiddleware, minimum_size=1024, compresslevel=5)
@@ -687,6 +737,8 @@ def create_app(
     app.state.scopes_tracker = scopes_tracker
     app.state.shutdown_event = shutdown_event
     app.state.event_loop = None
+    app.state.api_latency = api_latency
+    app.state.shipping_speed_reader = speed_reader
 
     def require_caller(request: Request) -> CallerIdentity:
         caller = tailscale_auth.verify_request(request)
@@ -738,7 +790,21 @@ def create_app(
                 else ("local" if effective_local_only else "webauthn")
             ),
             "sidebar": cfg.sidebar_dict(),
+            # Per-route /api/* p95 latency in ms (bounded, in-memory, this process).
+            "api_p95_ms": api_latency.snapshot(),
+            "api_latency": api_latency.overview(),
         }
+
+    @app.get("/api/shipping-speed")
+    async def api_shipping_speed(
+        window: str = SPEED_WINDOWS[0],
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        """Read-only pre-computed shipping snapshot. No network, no database; <5ms warm."""
+        if window not in SPEED_WINDOWS:
+            raise HTTPException(status_code=400, detail=f"window must be one of {', '.join(SPEED_WINDOWS)}")
+        snap = speed_reader.snapshot(window)
+        return JSONResponse(snap, headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/queue")
     async def api_queue(caller: CallerIdentity = Depends(require_caller)) -> dict[str, Any]:

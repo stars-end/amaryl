@@ -227,6 +227,8 @@ class BoardConfig:
     usage_disk_path: str = ""
     usage_worker_pool_hosts_file: Path | None = None
     usage_worker_pool_sessions_file: Path | None = None
+    # Fleet -> Shipping Speed: where the external collector writes latest.json/history.jsonl.
+    shipping_speed_dir: Path | None = None
     usage_colab_cu_floor: float = 150.0
     usage_colab_cu_per_hour: float = 2.0
     usage_cloudflare_enabled: bool = True
@@ -357,6 +359,18 @@ class BoardConfig:
         if self.usage_worker_pool_sessions_file is not None:
             return self.usage_worker_pool_sessions_file
         return self.resolved_usage_pool_hosts_file.parent / "sessions.jsonl"
+
+    @property
+    def resolved_shipping_speed_dir(self) -> Path:
+        """Snapshot directory: config, then env, then ``$XDG_STATE_HOME/dx-shipping-speed``."""
+        if self.shipping_speed_dir is not None:
+            return self.shipping_speed_dir
+        env_dir = (os.environ.get("AMARYL_SHIPPING_SPEED_DIR") or os.environ.get("DX_SHIPPING_SPEED_STATE_DIR") or "").strip()
+        if env_dir:
+            return _expand(env_dir)
+        xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
+        base = _expand(xdg) if xdg else (Path.home() / ".local/state")
+        return base / "dx-shipping-speed"
 
     @property
     def resolved_alerts_dir(self) -> Path:
@@ -675,6 +689,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     evals = data.get("evals") or {}
     scopes = data.get("scopes") or {}
     workers = data.get("workers") or {}
+    shipping_speed = data.get("shipping_speed") or {}
 
     for key in ("title", "owner_name", "actor", "timezone"):
         if board.get(key):
@@ -981,6 +996,10 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     if "cache_ttl_seconds" in evals:
         cfg.evals_cache_ttl_seconds = max(5, min(900, int(evals["cache_ttl_seconds"])))
 
+    raw_speed_dir = shipping_speed.get("dir") or shipping_speed.get("state_dir")
+    if raw_speed_dir:
+        cfg.shipping_speed_dir = _expand(str(raw_speed_dir))
+
     raw_scopes_dir = scopes.get("scopes_dir") or scopes.get("dir")
     if raw_scopes_dir:
         cfg.scopes_dir = _expand(str(raw_scopes_dir))
@@ -1051,6 +1070,8 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.roster_path = _expand(os.environ["AMARYL_ROSTER_PATH"])
     if os.environ.get("AMARYL_STATE_DIR"):
         cfg.state_dir = _expand(os.environ["AMARYL_STATE_DIR"])
+    if (os.environ.get("AMARYL_SHIPPING_SPEED_DIR") or "").strip():
+        cfg.shipping_speed_dir = _expand(os.environ["AMARYL_SHIPPING_SPEED_DIR"])
     if os.environ.get("AMARYL_CREDENTIAL_FILE"):
         cfg.credential_file = _expand(os.environ["AMARYL_CREDENTIAL_FILE"])
     if os.environ.get("AMARYL_WEB_SOCKET"):

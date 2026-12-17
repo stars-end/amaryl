@@ -256,6 +256,12 @@ push_enabled = true
 # ledger_path = "~/.local/state/amaryl/evals-ledger.jsonl"
 cache_ttl_seconds = 120
 
+[shipping_speed]
+# Fleet -> Shipping Speed tab: read-only pre-computed shipping snapshot (schema_version 1)
+# written by an external collector into latest.json (+ hourly history.jsonl).
+# Env overrides: AMARYL_SHIPPING_SPEED_DIR, DX_SHIPPING_SPEED_STATE_DIR.
+# dir = "~/.local/state/dx-shipping-speed"
+
 [scopes]
 # Optional Live Product Scopes JSON directory (Home view).
 # Env overrides: AMARYL_SCOPES_DIR, AMARYL_SCOPES_CACHE_TTL_SECONDS.
