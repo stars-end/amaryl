@@ -24,6 +24,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -68,7 +69,6 @@ const LIST = '[data-testid="session-switcher-list"]'
 const ocUrl = (repo) => `/session/ses_${repo.replace(/-/g, '_')}`
 const AGY = (repo) => ({ targetName: `${repo}:agy`, url: `agy-acp://${repo}%3Aagy`, kind: 'agy' })
 const OC = (repo) => ({ targetName: `${repo}:oc`, url: ocUrl(repo), kind: 'opencode' })
-const EMPTY = { targetName: '', url: null, kind: 'opencode' }
 
 const state = (page) =>
   page.evaluate(() => {
@@ -81,67 +81,9 @@ const state = (page) =>
     }
   })
 
-/**
- * Open Sessions at a fresh origin with the given slots, and wait until the seeded layout is the one
- * on screen. The document is written by an init script, before any app code runs: the app persists
- * its own layout to the same key while it boots, so a `setItem` from the test after `goto` can be
- * overwritten by that write a few ms later, and the reload would then restore the app's layout
- * instead of the seed (seen on a loaded CI runner: the ultrawide 4x1 fill, four agy sessions).
- */
+/** Open Sessions at a fresh origin with the given slots; the seeded layout is on screen when it returns. */
 async function openSessions(page, { visible, preset = 'row', slots }) {
-  const doc = { version: 3, visible, preset, slots: [...slots, EMPTY, EMPTY, EMPTY, EMPTY].slice(0, 4) }
-  await page.addInitScript((d) => {
-    // Only the first document of this context is seeded; later loads keep what the app persisted.
-    if (!window.sessionStorage.getItem('amaryl.e2e.seeded')) {
-      window.sessionStorage.setItem('amaryl.e2e.seeded', '1')
-      window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(d))
-    }
-  }, doc)
-  await page.goto(`${BASE}/#/s`)
-  await seededLayout(page, doc)
-}
-
-/** Wait until the persisted document, every column header and the mounted panes all show the seed. */
-async function seededLayout(page, doc) {
-  const want = doc.slots.map((s) => s.targetName)
-  await page.locator(`${HEADER}, section[aria-label="Sessions"]`).first().waitFor({ timeout: 15000 })
-  // The persisted document is the source of truth: it must still be the seed once the app has loaded
-  // its sessions (the app re-saves its layout then; a different document means the seed was lost).
-  await page.waitForFunction(
-    (d) => {
-      const cur = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || 'null')
-      if (!cur || cur.visible !== d.visible) return false
-      return d.slots.every((s, i) => (cur.slots[i]?.targetName ?? '') === s.targetName)
-    },
-    doc,
-    { timeout: 15000 },
-  )
-  const filled = want.filter(Boolean).length
-  await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot] .oc-pane__deck').length >= n, filled, { timeout: 15000 })
-  // Every seeded column shows its session in the header dropdown (the first polls reconcile; this settles).
-  await page.waitForFunction(
-    (w) => w.every((name, i) => !name || document.querySelector(`[data-pane-slot="${i}"] [data-testid="session-switcher"]`)?.getAttribute('data-session') === name),
-    want,
-    { timeout: 15000 },
-  )
-  if (doc.visible === 4) await page.locator(`[data-testid="quad-grid"][data-arrangement="${doc.preset === 'grid' ? 'grid' : 'row'}"]`).waitFor({ timeout: 15000 })
-  // Column widths (4x1 only, the one layout with measured columns): settled once two polls agree.
-  if (doc.visible === 4) {
-    await page.waitForFunction(
-      () => {
-        const w = [...document.querySelectorAll('[data-testid="quad-grid"] > [data-quad-slot]')].map((c) => c.getBoundingClientRect().width)
-        const last = window.__e2eWidths
-        window.__e2eWidths = w
-        return w.length > 0 && w.every((x) => x > 0) && Boolean(last) && JSON.stringify(last) === JSON.stringify(w)
-      },
-      null,
-      { polling: 100, timeout: 15000 },
-    )
-  }
-  const st = await state(page)
-  if (JSON.stringify(st.slots.slice(0, 4)) !== JSON.stringify(want)) {
-    throw new Error(`seeded layout is not on screen: persisted ${JSON.stringify(st.slots)}, seeded ${JSON.stringify(want)}`)
-  }
+  await openSeededSessions(page, `${BASE}/#/s`, slotsDoc({ visible, preset, slots }))
 }
 
 /** Open the dropdown of the pane in slot `index` (0-based). */

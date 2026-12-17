@@ -29,6 +29,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { openSeededSessions } from './seedLayout.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -117,12 +118,9 @@ async function openSessions(page) {
 }
 
 async function openQuad(page) {
-  await openSessions(page)
-  await page.evaluate((doc) => window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(doc)), SLOT_DOC)
-  await page.reload()
-  await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
+  await openSeededSessions(page, `${BASE}/#/s`, SLOT_DOC, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
+  await page.locator('.am-sidebar[data-variant="side"]').waitFor({ timeout: 15000 })
   await page.locator('.am-nav').waitFor({ timeout: 15000 })
-  await page.waitForTimeout(500)
 }
 
 const slotState = (page) =>

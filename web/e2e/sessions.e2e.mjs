@@ -23,6 +23,19 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
+
+/** The four fixture sessions, one per column, so no gate depends on rank order. */
+const QUAD_DOC = slotsDoc({
+  visible: 4,
+  preset: 'row',
+  slots: [
+    { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
+    { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
+    { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
+    { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
+  ],
+})
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -48,34 +61,9 @@ async function newPage(viewport) {
   return { ctx, page }
 }
 
-/** Open Sessions at a fresh origin, wait for the model, and lay out 4x1. */
+/** Open Sessions at a fresh origin with the four fixture sessions in 4x1; the seeded layout is on screen when it returns. */
 async function openQuad(page) {
-  await page.goto(`${BASE}/#/s`)
-  await page.locator('.am-nav').waitFor({ timeout: 15000 })
-  await page.locator('[data-pane-slot="0"] [data-side]').first().waitFor({ timeout: 15000 }).catch(() => {})
-  // Seed the four slots explicitly so the test does not depend on rank order.
-  await page.evaluate(() => {
-    window.localStorage.setItem(
-      'amaryl.cockpit.slots.v3',
-      JSON.stringify({
-        version: 3,
-        visible: 4,
-        preset: 'row',
-        slots: [
-          { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
-          { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
-          { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
-          { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
-        ],
-      }),
-    )
-  })
-  await page.reload()
-  await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
-  await page.waitForFunction(() => {
-    const cells = document.querySelectorAll('[data-quad-slot]')
-    return cells.length === 4 && [...cells].every((c) => c.querySelector('[data-pane-slot] .oc-pane__deck'))
-  }, null, { timeout: 15000 })
+  await openSeededSessions(page, `${BASE}/#/s`, QUAD_DOC, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
 }
 
 async function openSessionsPhone(page) {
@@ -196,30 +184,20 @@ async function moveToSlot(page, from, to) {
 // ---- 4. Clicking an already-open worker changes no slot --------------------------
 {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
-  await openQuad(page)
-  const before = await slotState(page)
-  // Seed column 4 with a running worker, then click its Active Workers row.
+  // Column 4 holds a running worker; its Active Workers row is then clicked.
   const key = 'worker:w_lp_1'
-  await page.evaluate((k) => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))
-    doc.slots[3] = { targetName: k, url: '/session/w_lp_1', kind: 'opencode' }
-    window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(doc))
-  }, key)
-  await page.reload()
-  await page.locator('.am-nav').waitFor({ timeout: 15000 })
-  await page.waitForTimeout(500)
+  const workerDoc = { ...QUAD_DOC, slots: QUAD_DOC.slots.map((s, i) => (i === 3 ? { targetName: key, url: '/session/w_lp_1', kind: 'opencode' } : s)) }
+  await openSeededSessions(page, `${BASE}/#/s`, workerDoc, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
   const beforeOpen = await slotState(page)
   const row = page.locator(`[data-testid="active-workers"] [data-worker-row="${key}"]`)
-  const rowKey = key
   await row.waitFor({ timeout: 5000 }).catch(() => fail(`already-open: worker row ${key} missing`))
-  void before
-  if (!beforeOpen.slots.includes(rowKey)) fail(`already-open: row ${rowKey} is not open (${beforeOpen.slots.join(',')})`)
+  if (!beforeOpen.slots.includes(key)) fail(`already-open: row ${key} is not open (${beforeOpen.slots.join(',')})`)
   await row.click()
   await page.waitForTimeout(500)
   const after = await slotState(page)
   if (JSON.stringify(after.slots) !== JSON.stringify(beforeOpen.slots)) {
     fail(`already-open click changed slots: ${beforeOpen.slots.join(',')} -> ${after.slots.join(',')}`)
-  } else log(`clicking already-open row ${rowKey} changed no slot (active is now slot ${after.active + 1})`)
+  } else log(`clicking already-open row ${key} changed no slot (active is now slot ${after.active + 1})`)
   await ctx.close()
 }
 

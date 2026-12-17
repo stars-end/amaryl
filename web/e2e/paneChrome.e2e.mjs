@@ -21,6 +21,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { EMPTY_SLOT as EMPTY, openSeededSessions, slotsDoc } from './seedLayout.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -72,26 +73,13 @@ const INBOX = 'button[title^="Toggle Feedbar"]'
 const ocUrl = (repo) => `/session/ses_${repo.replace(/-/g, '_')}`
 const AGY = (repo) => ({ targetName: `${repo}:agy`, url: `agy-acp://${repo}%3Aagy`, kind: 'agy' })
 const OC = (repo) => ({ targetName: `${repo}:oc`, url: ocUrl(repo), kind: 'opencode' })
-const EMPTY = { targetName: '', url: null, kind: 'opencode' }
 
-/** Open Sessions at a fresh origin with the given slots, and wait until every filled pane is mounted. */
+/** Open Sessions at a fresh origin with the given slots; the seeded layout is on screen when it returns. */
 async function openSessions(page, { visible, preset = 'row', slots }) {
-  await page.goto(`${BASE}/#/s`)
-  await page.locator('[data-testid="sidebar-workers"]').waitFor({ timeout: 15000 })
-  await page.evaluate(
-    ({ visible, preset, slots }) => {
-      window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify({ version: 3, visible, preset, slots }))
-    },
-    { visible, preset, slots: [...slots, EMPTY, EMPTY, EMPTY, EMPTY].slice(0, 4) },
-  )
-  await page.reload()
-  await page.locator(HEADER).waitFor({ timeout: 15000 })
-  if (visible === 4) {
-    await page.locator(`${QUAD}[data-arrangement="${preset === 'grid' ? 'grid' : 'row'}"]`).waitFor({ timeout: 15000 })
-  }
-  const filled = slots.filter((s) => s.targetName).length
-  await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot]').length >= n, filled, { timeout: 15000 })
-  await page.waitForTimeout(400)
+  await openSeededSessions(page, `${BASE}/#/s`, slotsDoc({ visible, preset, slots }), {
+    headerSelector: 'header[aria-label="Session"]',
+    phoneSelector: '.am-sidebar[data-variant="side"]',
+  })
 }
 
 /** True when every filled pane carries the 28px header (`.am-pane-hd`); reported once per gate that needs it. */
