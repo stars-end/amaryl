@@ -48,9 +48,9 @@ jobs:
         include:
           - language: python
     steps:
+      # Default checkout (PR merge ref): CodeQL's PR-diff view needs the merge
+      # commit to compute the base.
       - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
