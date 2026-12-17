@@ -69,11 +69,22 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
   // Every seeded lead/agy column shows its session in its header dropdown (the first polls reconcile;
   // this settles). A worker column's header carries no session name (`worker:` keys are not lead
   // sessions), so for those the persisted document and the mounted pane are the readiness signal.
-  await page.waitForFunction(
-    (w) => w.every((name, i) => !name || name.startsWith('worker:') || document.querySelector(`[data-pane-slot="${i}"] [data-testid="session-switcher"]`)?.getAttribute('data-session') === name),
-    want,
-    { timeout: 15000 },
-  )
+  // Desktop: the column's own trigger. Phone: the one switcher is the top-bar trigger (the desktop
+  // pane headers mount none there), naming the active column, which is slot 0 on a one-column layout.
+  const phoneBar = await page.locator('.oc-phone-bar').evaluate((el) => el.getClientRects().length > 0).catch(() => false)
+  if (phoneBar) {
+    await page.waitForFunction(
+      (name) => !name || name.startsWith('worker:') || document.querySelector(`.oc-phone-bar [data-testid="session-switcher"]`)?.getAttribute('data-session') === name,
+      want[0] ?? '',
+      { timeout: 15000 },
+    )
+  } else {
+    await page.waitForFunction(
+      (w) => w.every((name, i) => !name || name.startsWith('worker:') || document.querySelector(`[data-pane-slot="${i}"] [data-testid="session-switcher"]`)?.getAttribute('data-session') === name),
+      want,
+      { timeout: 15000 },
+    )
+  }
   if (doc.visible === 4) {
     await page.locator(`[data-testid="quad-grid"][data-arrangement="${doc.preset === 'grid' ? 'grid' : 'row'}"]`).waitFor({ timeout: 15000 })
     // Column widths: settled once two polls 100ms apart agree.

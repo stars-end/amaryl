@@ -413,14 +413,18 @@ const phoneSurface = (page) =>
       }
       const triggers = [...document.querySelectorAll(trigSel)].filter(shown)
       const trigger = triggers[0] ? box(triggers[0]) : null
-      const list = lists[0] ? box(lists[0]) : null
-      const topIsList = Boolean(list && document.elementFromPoint(list.x + list.w / 2, list.y + 8)?.closest(listSel))
+      // Where each list sits: with one open list this is a single entry.
+      const listBoxes = lists.map(box)
+      const list = listBoxes[0] ?? null
+      // The topmost element just inside each list is that list itself (nothing paints over it).
+      const covered = lists.filter((el) => !document.elementFromPoint(el.getBoundingClientRect().x + 4, el.getBoundingClientRect().y + 8)?.closest(listSel)).length
       return {
         visibleLists: lists.length,
         visibleTriggers: triggers.length,
         trigger,
         list,
-        topIsList,
+        listBoxes,
+        covered,
         vh: innerHeight,
       }
     },
@@ -580,10 +584,12 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
     else if (surface.visibleTriggers !== 1) fail(`phone list: ${surface.visibleTriggers} triggers are visible (expected exactly one)`)
     else log('phone list: exactly one listbox and one trigger are visible')
     if (surface.list && surface.trigger) {
-      const gap = surface.list.y - surface.trigger.bottom
-      if (gap < -2) fail(`phone list: top ${surface.list.y.toFixed(1)} is above the trigger's bottom ${surface.trigger.bottom.toFixed(1)} (anchored at the viewport origin, not the trigger)`)
-      else log(`phone list: hangs ${gap.toFixed(1)}px below the trigger (trigger bottom ${surface.trigger.bottom.toFixed(1)}, list top ${surface.list.y.toFixed(1)})`)
-      if (!surface.topIsList) fail('phone list: something paints over the open list (top bar on top of it)')
+      // Every visible list hangs below the trigger (top >= trigger bottom - 2); one anchored at the
+      // viewport's origin (a hidden trigger's) fails this.
+      const stray = surface.listBoxes.filter((l) => l.y < surface.trigger.bottom - 2)
+      if (stray.length > 0) fail(`phone list: ${stray.length} list(s) open above the trigger's bottom ${surface.trigger.bottom.toFixed(1)} (top ${stray.map((l) => l.y.toFixed(1)).join(', ')}): anchored at the viewport origin, not the trigger`)
+      else log(`phone list: every list hangs below the trigger (trigger bottom ${surface.trigger.bottom.toFixed(1)}, list top ${surface.list.y.toFixed(1)})`)
+      if (surface.covered > 0) fail(`phone list: ${surface.covered} open list(s) are painted over (the top bar sits on top)`)
     }
     // One list, one search field with focus.
     const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))

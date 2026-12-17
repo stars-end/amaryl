@@ -116,6 +116,9 @@ export interface SessionSwitcherContextValue {
   setOpen: (slot: number | null) => void
   /** Show `row.key` in slot `slot` (trade with its column, or replace only this one). */
   onPick: (slot: number, row: { key: string }) => void
+  /** Below `md` the phone bar replaces the desktop pane headers. Exactly one switcher trigger per
+   *  slot exists at a time: the desktop headers mount theirs when false, the phone bar when true. */
+  phone: boolean
 }
 export const PaneSessionSwitcherContext = createContext<SessionSwitcherContextValue | null>(null)
 export const ComposerContext = createContext<ComposerContextBridge | null>(null)

@@ -8,7 +8,7 @@
  *
  * Gates:
  *   1. every pane header is 28px, and lays out at the three container tiers
- *      (> 400px: dropdown + title + meta; <= 400px: no meta; <= 280px: title gone, dropdown `[N] ● ▾`);
+ *      (> 520px: dropdown + title (+ meta above 400px); <= 520px: title gone, the dropdown keeps its size; <= 280px: dropdown `[N] ● ▾`);
  *   2. the desktop toolbar is 36px and holds only the layout switcher, the
  *      Cmd+K search and the Inbox toggle (no lead switch, no split, no per-slot dropdown);
  *   3. "Open peer" from slot 1 lands in the first empty slot, never the active one;
@@ -105,8 +105,20 @@ const slotState = (page) =>
 
 /** A real pointer press on the pane header is what makes a slot active (Wave S: no focus stealing). */
 async function activate(page, index) {
-  // The header's left edge is the session dropdown trigger; the title is the plain part of the header.
-  await page.locator(`[data-pane-slot="${index}"] .am-pane-hd__title`).first().click({ timeout: 5000 })
+  // A plain spot on the header, present at every container tier (the title hides in a narrow pane;
+  // the left edge is the session dropdown trigger). Any real click on the frame makes the pane
+  // active, so click a point whose topmost element is the header itself, never a button or trigger.
+  const spot = await page.locator(`[data-pane-slot="${index}"] .am-pane-hd`).first().evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    for (let y = r.bottom - 1; y >= r.top; y -= 2) {
+      for (let x = r.left + r.width / 2; x < r.right; x += 3) {
+        if (document.elementFromPoint(x, y) === el) return { x, y }
+      }
+    }
+    return null
+  })
+  if (!spot) throw new Error(`activate: no plain header spot in pane ${index}`)
+  await page.mouse.click(spot.x, spot.y)
   await page.waitForFunction(
     (i) => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === String(i),
     index,
@@ -158,8 +170,8 @@ await gate('1. Header heights and the three container tiers', async () => {
   await page.waitForTimeout(500)
   const mid = (await headerTier(page)).filter((t) => t.w <= 400 && t.w > 280)
   if (mid.length === 0) fail('header tiers: no 2x2 column landed in the 280-400px band')
-  else if (mid.some((t) => t.meta !== 'none' || t.title === 'none' || t.label === 'none' || t.switcherLabel === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
-  else log(`middle tier (<= 400px): meta gone, badge and title kept (${mid.map((t) => t.w).join('/')}px)`)
+  else if (mid.some((t) => t.meta !== 'none' || t.label === 'none' || t.switcherLabel === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
+  else log(`middle tier (<= 400px): meta gone, badge and dropdown repo kept; the title gives way (<= 520px) so the shrink-proof trigger never overlaps it (${mid.map((t) => t.w).join('/')}px)`)
 
   // 4x1 at 1100px: four columns of roughly 250px, the narrow tier.
   await page.setViewportSize({ width: 1100, height: 800 })

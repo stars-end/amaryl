@@ -292,12 +292,25 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
   const switcher = read('sessions/PaneSessionSwitcher.tsx')
   const shellCss = read('shell/shell.css')
 
-  it('exactly one trigger per slot is mounted: the phone switcher only on phone widths', () => {
+  it('exactly one trigger per slot is mounted: each surface only on its own widths', () => {
     // The open state is per slot, so two mounted triggers of one slot open together and the portalled
-    // list anchors to the last-mounted one (the hidden phone trigger at the viewport origin).
-    assert.match(canvas, /const isPhone = useMediaQuery\(PHONE_QUERY\)/)
-    assert.match(canvas, /if \(!ctx \|\| !isPhone\) return null/)
-    assert.match(canvas, /const PHONE_QUERY = '\(max-width: 767px\)'/)
+    // list anchors to the last-mounted one (a hidden trigger at the viewport origin). Four sites mount
+    // the desktop trigger (three pane kinds and the unmerged pane), so the gate lives in the switcher
+    // itself: it mounts only where the context's `phone` flag matches its own surface. It sits after
+    // every hook, since the width can change under a mounted component.
+    assert.match(switcher, /if \(!ctx \|\| ctx\.phone !== phone\) return null/)
+    const gate = switcher.indexOf('if (!ctx || ctx.phone !== phone) return null')
+    const lastHook = Math.max(switcher.lastIndexOf('useMemo(', gate), switcher.lastIndexOf('useState(', gate), switcher.lastIndexOf('useContext(', gate))
+    assert.ok(gate > lastHook, 'the mount gate comes after every hook')
+    assert.match(canvas, /phone: isPhone,/)
+    assert.match(canvas, /<PaneSessionSwitcher slot=\{active\} phone targetName=\{targetName\} \/>/)
+    // The same component is the only switcher: nothing else renders a Popover with the switcher list.
+    assert.match(switcher, /data-testid="session-switcher-list"/)
+    for (const f of ['components/AgySessionPane.tsx', 'components/OpenCodeSessionPane.tsx', 'components/CfHarnessPane.tsx']) {
+      const src = read(f)
+      assert.match(src, /<PaneSessionSwitcher slot=\{chrome\?\.menu\?\.slot \?\? 0\} \/>/, `${f} mounts the gated switcher`)
+      assert.doesNotMatch(src, /Popover/, `${f} opens no popover of its own`)
+    }
   })
 
   it('the phone trigger names the active column from the switcher context, not from pane chrome it does not have', () => {
@@ -318,6 +331,19 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
 
   it('repo group dots in the portalled list carry the repo chroma (filled, never transparent)', () => {
     assert.match(shellCss, /\.am-switcher__list \{ --repo-c: 0\.12; \}/)
+  })
+
+  it('a dot outside any repo-hued frame (the phone trigger) still fills: the chroma falls back', () => {
+    // `oklch(0.72 var(--repo-c) …)` with no --repo-c is invalid and paints nothing (a hollow dot).
+    assert.match(shellCss, /\.am-switcher__dot \{ background: oklch\(0\.72 var\(--repo-c, 0\.12\) var\(--repo-h\)\)/)
+  })
+
+  it('the trigger never shrinks below its content; the pane title hides first in a narrow pane', () => {
+    // A shrunk trigger paints its dot, label and caret through the header's title.
+    assert.match(switcher, /'am-switcher inline-flex max-w-full min-w-0 shrink-0 /)
+    assert.match(shellCss, /\.am-pane-frame \.am-pane-hd__lead \.am-switcher \{ flex: 0 0 auto; max-width: 100%; \}/)
+    assert.doesNotMatch(shellCss, /\.am-switcher \{ flex: 0 1 auto;/)
+    assert.match(shellCss, /@container am-pane \(max-width: 520px\) \{\s*\.am-pane-hd__title \{ display: none; \}/)
   })
 
   it('only the label gives way inside a trigger; number, dot, pill, badge and caret keep their box', () => {

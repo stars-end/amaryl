@@ -19,7 +19,7 @@ import { ChevronDown, Search } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { PaneChromeContext, PaneSessionSwitcherContext } from './paneMeta'
-import { filterSwitcherRows, switcherRollup, type SwitcherRow } from './sessionSwitcherModel'
+import { filterSwitcherRows, switcherRollup, type SwitcherList, type SwitcherRow } from './sessionSwitcherModel'
 import { leadBase } from './labels'
 
 /** Which repo and harness a header trigger names: repo from the sidebar groups, harness from the row. */
@@ -29,27 +29,38 @@ export function triggerIdentity(rows: readonly SwitcherRow[], targetName: string
   return { repo: leadBase(targetName), hue: null, pill: '' }
 }
 
+/** A stable empty list for a switcher with no provider (nothing is shown; the hooks still run). */
+const EMPTY_LIST: SwitcherList = { groups: [], rows: [] }
+
 export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: { slot: number; phone?: boolean; targetName?: string }) {
   const ctx = useContext(PaneSessionSwitcherContext)
   const chrome = useContext(PaneChromeContext)
   const [query, setQuery] = useState('')
-  if (!ctx) return null
   // The session this column shows: named in the pane chrome (desktop panes) or passed in (the phone
   // switcher sits outside any pane frame).
   const current = named ?? chrome?.targetName ?? ''
-  const { list, open, setOpen, onPick } = ctx
+  const list = ctx?.list ?? EMPTY_LIST
   const identity = useMemo(() => triggerIdentity(list.rows, current), [list, current])
   const rollup = useMemo(() => switcherRollup(list.rows), [list])
   const shown = useMemo(() => filterSwitcherRows(list.rows, query), [list, query])
+  // Exactly one trigger per slot exists in the DOM, whatever mounts it (the desktop pane headers, the
+  // phone top bar). Both share the open state per slot, so a trigger that is only CSS-hidden on the
+  // other surface would still open: a second list, anchored to the hidden trigger at the viewport's
+  // origin, over the top bar. So each surface mounts only on its own widths. (After every hook: the
+  // width can change under a mounted component.)
+  if (!ctx || ctx.phone !== phone) return null
+  const { open, setOpen, onPick } = ctx
 
   return (
     <Popover open={open === slot} onOpenChange={(v) => { setQuery(''); setOpen(v ? slot : null) }} modal={false}>
       <PopoverTrigger
           type="button"
           className={cn(
-            // The trigger shrinks as a whole; inside it only the label gives way (it truncates). The slot
-            // number, repo dot, harness pill, roll-up badge and caret keep their size and never overlap.
-            'am-switcher inline-flex max-w-full min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
+            // The trigger keeps the size of its content and never overlaps its header neighbours: inside
+            // it only the label gives way (it truncates); outside, the pane title hides first in a narrow
+            // pane (shell.css). The slot number, repo dot, harness pill, roll-up badge and caret keep
+            // their size.
+            'am-switcher inline-flex max-w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
             phone ? 'h-9 flex-1 px-1 text-[13px]' : 'h-6 px-1 text-[11px]',
           )}
           aria-label={`Session in column ${slot + 1}: ${identity.repo || 'none'}. Switch session`}

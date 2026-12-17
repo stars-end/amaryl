@@ -97,7 +97,6 @@ import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import { RefreshButton } from '../shell/RefreshButton'
 import type { WebPushHandle } from '../hooks/useWebPush'
-import { useMediaQuery } from '../hooks/useMediaQuery'
 import { formatPT, formatPTTooltip } from '../utils/time'
 
 interface Props {
@@ -300,6 +299,8 @@ export function SessionCanvas({
   // The per-column dropdown (the only session switcher): one list for every header, rebuilt only
   // when the sessions or the layout change. Badges come from the same unread sets the sidebar uses.
   const [switcherOpen, setSwitcherOpen] = useState<number | null>(null)
+  // Below `md` the phone bar replaces the desktop pane headers. `phone` picks which surface mounts a
+  // switcher, so exactly one trigger per slot exists at any width (they share the open state per slot).
   const switcherList = useMemo(
     () => buildSwitcherList(model, panes.layout, { unreadTargets, unreadAgy }),
     [model, panes.layout, unreadTargets, unreadAgy],
@@ -310,6 +311,7 @@ export function SessionCanvas({
       slotNames: panes.slots.map((s) => s?.targetName ?? ''),
       open: switcherOpen,
       setOpen: setSwitcherOpen,
+      phone: isPhone,
       onPick: (slot: number, row: { key: string }) => {
         setSwitcherOpen(null)
         const target = model.byName.get(row.key) || model.findWorker(row.key)?.worker
@@ -317,7 +319,7 @@ export function SessionCanvas({
         panes.switchIn(slot, row.key, url, model.byName.get(row.key)?.session_title)
       },
     }),
-    [switcherList, switcherOpen, panes.switchIn, panes.slots, model],
+    [switcherList, switcherOpen, isPhone, panes.switchIn, panes.slots, model],
   )
 
   // Open peer: the peers of the pane's lead (its agy buddy, or the web side of an agy pane),
@@ -904,20 +906,15 @@ export function SessionCanvas({
  * Phone: a single column, so the header dropdown belongs to the active slot. The same
  * component as the desktop headers, with a 36px touch trigger and no slot number.
  */
-/** Below `md`: the phone bar replaces the desktop toolbar and pane headers. */
-const PHONE_QUERY = '(max-width: 767px)'
-
 function PhoneSessionSwitcher() {
   const ctx = useContext(PaneSessionSwitcherContext)
   const [active, setActive] = useState(0)
   const panes = useContext(ActiveSlotContext)
   useEffect(() => { if (panes != null) setActive(panes) }, [panes])
-  // Exactly one trigger per slot exists in the DOM. The phone bar is hidden by CSS on desktop, but a
-  // mounted trigger still opens with its slot (the open state is per slot), and the portalled list
-  // anchors to the last-mounted one: the hidden phone trigger at the viewport's origin, over the
-  // sidebar. So the phone switcher is mounted on phone widths only, like the bar it sits in.
-  const isPhone = useMediaQuery(PHONE_QUERY)
-  if (!ctx || !isPhone) return null
+  if (!ctx) return null
+  // The switcher mounts only on its own surface (the phone here, the desktop pane headers there), from
+  // the one `phone` flag on the context. A trigger that was only CSS-hidden on the other width would
+  // still open with its slot, as a second list anchored to a hidden trigger at the viewport's origin.
   const targetName = ctx.slotNames[active] ?? ''
   return (
     <div className="am-switcher--phone flex min-w-0 flex-1 items-center" data-slot-chrome="none">
