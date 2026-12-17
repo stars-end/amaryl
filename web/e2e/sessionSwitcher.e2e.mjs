@@ -158,8 +158,15 @@ await gate('1. Every column header carries the grouped session dropdown', async 
   }
   if (new Set(seen).size !== repos.length || seen.length !== repos.length) fail(`grouping: repos are not contiguous ${JSON.stringify(seen)}`)
   else log(`grouped by repo: ${seen.join(' | ')}`)
-  if (r.length !== 8) fail(`list: ${r.length} rows, expected all 8 fixture sessions`)
-  else log('the list offers every session')
+  // 8 fixture sessions, plus the two needs-you workers the fixture carries (w_qf_3 under quill-ferry,
+  // w_sr_1 under sable-ridge): needs-you workers surface as their own reachable rows.
+  const keys = r.map((x) => x.key)
+  const sessions = keys.filter((k) => !k.startsWith('worker:'))
+  const workers = keys.filter((k) => k.startsWith('worker:')).sort()
+  if (sessions.length !== 8 || r.length !== 10) fail(`list: ${r.length} rows (${sessions.length} sessions), expected 8 sessions + 2 needs-you workers`)
+  else if (JSON.stringify(workers) !== JSON.stringify(['worker:w_qf_3', 'worker:w_sr_1'])) fail(`list: needs-you worker rows are ${JSON.stringify(workers)}`)
+  else if (r.some((x) => x.key.startsWith('worker:') && !x.needsYou)) fail('list: a worker row that does not need you is listed')
+  else log('the list offers every session plus the two needs-you workers')
   // One hue per repo, distinct between repos, set as --repo-h on each row (the colour dot reads it).
   const hueByRepo = Object.fromEntries(r.map((x) => [x.repo, x.hue]))
   if (repos.some((repo) => !hueByRepo[repo])) fail(`hue: a repo has no --repo-h ${JSON.stringify(hueByRepo)}`)
@@ -281,10 +288,15 @@ await gate('4. Off-screen needs-you shows inside the dropdown and rolls up on th
   await page.reload()
   await page.locator(HEADER).waitFor({ timeout: 15000 })
   await page.waitForTimeout(600)
-  const cleared = await page.locator(`[data-pane-slot="0"] ${TRIGGER}`).getAttribute('data-needs-you')
-  // sable-ridge:oc is now in column 1 (on screen), and nothing else needs you.
-  if (cleared === '1') fail('rollup: still reports needs-you when every needs-you session is on screen')
-  else log('the roll-up goes quiet when nothing off screen needs you')
+  // sable-ridge:oc is now in column 1 (on screen); the fixture's needs-you workers (w_qf_3, w_sr_1)
+  // are still off screen, so the roll-up counts exactly those two and names them inside the list.
+  const still = await page.locator(`[data-pane-slot="0"] ${TRIGGER}`).getAttribute('data-needs-you')
+  const list2 = await openSwitcher(page, 0)
+  const r2 = (await rows(list2)).filter((x) => x.needsYou).map((x) => x.key).sort()
+  if (still !== '1') fail('rollup: went quiet while two needs-you workers are off screen')
+  else if (JSON.stringify(r2) !== JSON.stringify(['worker:w_qf_3', 'worker:w_sr_1'])) fail(`rollup: off-screen needs-you inside the list is ${JSON.stringify(r2)}`)
+  else log('the roll-up reports only what is off screen (the two needs-you workers)')
+  await page.keyboard.press('Escape')
   await ctx.close()
 })
 
@@ -302,8 +314,16 @@ await gate('5. Type-to-filter narrows the list', async () => {
   await search.fill('quill oc')
   await page.waitForTimeout(250)
   const q = await rows(list)
-  if (q.length !== 1 || q[0].key !== 'quill-ferry:oc') fail(`filter: "quill oc" left ${JSON.stringify(q.map((x) => x.key))}`)
+  // The needs-you worker of quill-ferry is an OC row of that repo, so it matches the same words.
+  const qk = q.map((x) => x.key).sort()
+  if (JSON.stringify(qk) !== JSON.stringify(['quill-ferry:oc', 'worker:w_qf_3'])) fail(`filter: "quill oc" left ${JSON.stringify(qk)}`)
   else log('filter matches repo and harness words together')
+  await search.fill('')
+  await search.fill('quill agy')
+  await page.waitForTimeout(250)
+  const qa = (await rows(list)).map((x) => x.key)
+  if (JSON.stringify(qa) !== JSON.stringify(['quill-ferry:agy'])) fail(`filter: "quill agy" left ${JSON.stringify(qa)}`)
+  else log('filter "quill agy" leaves the agy buddy only')
   await ctx.close()
 })
 
@@ -345,22 +365,27 @@ await gate('6. The phone header switches sessions with no slot chrome', async ()
 await gate('7. The hover ghost and the sidebar open-on-the-right rule are gone', async () => {
   const { ctx, page } = await newPage({ width: 1440, height: 900 })
   await openSessions(page, { visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')] })
-  await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"]').hover()
+  // The leads tree is gone (bd-v8glc.1.7): the sidebar lists Active Workers, and the per-column
+  // dropdown is the one switcher. Hovering a worker row predicts no slot, and a click focuses an
+  // open worker or opens it in the active column; Shift+click no longer forces column 2.
+  const row = page.locator('[data-testid="active-workers"] [data-worker-row="worker:w_qf_3"]')
+  await row.waitFor({ state: 'visible', timeout: 10000 })
+  if ((await page.locator('[data-repo-group], [data-testid="repo-tree"], .sb-row[data-harness]').count()) > 0) fail('sidebar: the leads tree is back')
+  await row.hover()
   await page.waitForTimeout(300)
   if ((await page.locator('[data-testid="slot-preview"]').count()) > 0) fail('ghost: the hover ->N ghost still renders')
-  else log('no hover ghost on a sidebar row')
-  const badge = await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"] [data-testid="slot-badge"]').count()
-  if (badge > 0) fail(`sidebar: an unopened row still shows a slot badge (${badge})`)
-  // A plain click opens in the active column; Shift+click no longer forces column 2.
-  // (Activate the pane through its title, not the header's left edge: that is the dropdown trigger now.)
-  await page.locator('[data-pane-slot="0"] .am-pane-hd__title').first().click()
-  await page.locator('[data-repo-group="quill-ferry"] .sb-row[data-harness="agy"] .am-row__open').click({ modifiers: ['Shift'] })
+  else log('no hover ghost on a sidebar worker row')
+  const badge = await row.locator('[data-testid="slot-badge"]').count()
+  if (badge > 0) fail(`sidebar: an unopened worker row still shows a slot badge (${badge})`)
+  await row.click({ modifiers: ['Shift'] })
   await page.waitForFunction(
-    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'quill-ferry:agy',
+    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[0]?.targetName === 'worker:w_qf_3',
     null,
     { timeout: 5000 },
   )
-  log('a sidebar click opens the session in the active column')
+  const slots7 = await state(page)
+  if (slots7.slots[1] !== 'lumen-park:agy') fail(`sidebar: Shift+click touched column 2 (${JSON.stringify(slots7.slots)})`)
+  else log('a sidebar Shift+click opens the worker in the active column only')
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-2x1-1440x900.png') })
   await ctx.close()
 })

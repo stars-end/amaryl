@@ -360,7 +360,7 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     // Unseen turn wakes settled adhoc session even when active-pane suppression hides badge
     assert.deepEqual(rail.visibleAdhocAgy.map((t) => t.target_name), ['adhoc-settled:agy'])
 
-    // UI contracts: 1-click hover checkmark, mobile TabBar unread badge, LeadSwitch unread cue, no auto-mark on visit
+    // UI contracts: 1-click hover checkmark, mobile TabBar unread badge, header-dropdown unread cue, no auto-mark on visit
     // Mark-turn-seen moved out of the sidebar with the leads tree; it lives in the pane chrome.
     assert.doesNotMatch(sidebarSrc, /mark-turn-seen/)
     assert.equal(/slot-preview|previewText|hoverKey|previewOpen/.test(sidebarSrc), false, 'no hover ghost in the Sidebar')

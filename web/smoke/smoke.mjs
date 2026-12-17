@@ -174,11 +174,47 @@ async function run(browser, width, height) {
   await ctx.close()
 }
 
-// Verify the 220px repo-grouped flat sidebar: repo headers are the only collapsible control, leaves are
 // Verify the 220px sidebar: Active Workers + stats replace the leads tree, solid/dotted slot badges
 // come from the layout, no hover ghost, amber appears only for needs-you. Desktop & phone.
-// agy > OpenCode > one workers row, slot badges are solid/dotted from the layout, no hover ghost,
-// amber appears only for needs-you, and the collapse survives a reload. Desktop & phone.
+/**
+ * Open a session into the layout the way the app's own reducer does: write the persisted v3 slots
+ * document and reload. The leads tree (the old click path for lead rows) is gone from the sidebar;
+ * lead sessions are switched from the per-column header picker, and this helper keeps the smoke
+ * checks about *pane behaviour* independent of which control opened the pane.
+ * `slots` is an array (length 4) of { targetName, url, kind } or null.
+ */
+async function seedSlots(page, slots, { visible = 1, preset = 'row' } = {}) {
+  await page.evaluate(({ slots, visible, preset }) => {
+    const doc = { version: 3, visible, preset, slots: slots.map((s) => (s ? { targetName: s.targetName, url: s.url ?? null, kind: s.kind ?? 'opencode' } : null)) }
+    window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(doc))
+  }, { slots, visible, preset })
+  await page.reload()
+  await page.waitForLoadState('networkidle')
+  await page.locator('.oc-session, [data-testid="quad-grid"]').first().waitFor({ state: 'visible', timeout: 10000 })
+}
+
+const demoLead = (name, sid) => ({ targetName: `${name}:oc`, url: `/session/${sid}`, kind: 'opencode' })
+
+/**
+ * Open a session (lead, agy buddy or `worker:<id>`) through the command palette, in page, with no reload:
+ * the palette's Sessions group runs the same `openSession` reducer a sidebar row click ran, so every
+ * pane-behaviour check below keeps exercising a real open. `key` is the target name (`session-a:oc`).
+ */
+async function openLead(page, key) {
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+k')
+  const input = page.locator('[cmdk-input]')
+  await input.waitFor({ state: 'visible', timeout: 5000 })
+  // cmdk filters on "<label> <group> <sub> <id>"; the trailing id `s:<key>` is the unambiguous part.
+  await input.fill(`s:${key}`)
+  // The item's `data-value` ends with its id (`s:session-a:oc`); that is the unambiguous handle.
+  const item = page.locator(`[cmdk-item][data-value$="s:${key}"]`)
+  await item.first().waitFor({ state: 'visible', timeout: 5000 })
+  await item.first().click()
+  await input.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+  await page.waitForTimeout(150)
+}
+
 /** Phone: open the header dropdown and pick the first session row of `harness`. */
 async function pickPhoneSession(page, harness) {
   await page.locator('[data-testid="session-switcher"]:visible').first().click()

@@ -510,7 +510,7 @@ async function checkWorkerTitles(page, tag, root = '.am-sidebar[data-variant="si
     const { ctx, page } = await newPage({ width: 390, height: 844 })
     await page.goto(`${BASE}/#/s`)
     await page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
-    await page.locator('.oc-phone-bar__title').click()
+    await page.locator('[data-testid="phone-sessions"]').click()
     const sheet = page.locator('.am-sheet')
     await sheet.waitFor({ state: 'visible', timeout: 5000 })
     await sheet.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
@@ -564,7 +564,7 @@ if (SHOTS) {
     await page.waitForTimeout(500)
     // Phone: the sidebar is the Sessions sheet, opened from the phone bar. Same Active Workers rows.
     await page.screenshot({ path: path.join(SHOTS, 'sidebar-phone-390x844.png') })
-    await page.locator('.oc-phone-bar__title').click()
+    await page.locator('[data-testid="phone-sessions"]').click()
     const sheet = page.locator('.am-sheet')
     await sheet.waitFor({ state: 'visible', timeout: 5000 })
     await sheet.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('phone: Active Workers missing from the Sessions sheet'))
