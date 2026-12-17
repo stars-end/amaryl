@@ -108,6 +108,9 @@ export const PaneChromeContext = createContext<PaneChrome | null>(null)
 /** One session list for every pane header dropdown; provided once by SessionCanvas. */
 export interface SessionSwitcherContextValue {
   list: ReturnType<typeof import('./sessionSwitcherModel.ts').buildSwitcherList>
+  /** Target name per slot (`''` when empty): the phone switcher sits outside any pane frame and
+   *  names the active column's session from here. */
+  slotNames: readonly string[]
   /** The slot whose dropdown is open, or null. Only one list is open at a time. */
   open: number | null
   setOpen: (slot: number | null) => void

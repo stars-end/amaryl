@@ -29,23 +29,26 @@ export function triggerIdentity(rows: readonly SwitcherRow[], targetName: string
   return { repo: leadBase(targetName), hue: null, pill: '' }
 }
 
-export function PaneSessionSwitcher({ slot, phone = false }: { slot: number; phone?: boolean }) {
+export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: { slot: number; phone?: boolean; targetName?: string }) {
   const ctx = useContext(PaneSessionSwitcherContext)
   const chrome = useContext(PaneChromeContext)
   const [query, setQuery] = useState('')
   if (!ctx) return null
-  const targetName = chrome?.targetName ?? ''
+  // The session this column shows: named in the pane chrome (desktop panes) or passed in (the phone
+  // switcher sits outside any pane frame).
+  const current = named ?? chrome?.targetName ?? ''
   const { list, open, setOpen, onPick } = ctx
-  const identity = useMemo(() => triggerIdentity(list.rows, targetName), [list, targetName])
+  const identity = useMemo(() => triggerIdentity(list.rows, current), [list, current])
   const rollup = useMemo(() => switcherRollup(list.rows), [list])
   const shown = useMemo(() => filterSwitcherRows(list.rows, query), [list, query])
-  const current = targetName
 
   return (
     <Popover open={open === slot} onOpenChange={(v) => { setQuery(''); setOpen(v ? slot : null) }} modal={false}>
       <PopoverTrigger
           type="button"
           className={cn(
+            // The trigger shrinks as a whole; inside it only the label gives way (it truncates). The slot
+            // number, repo dot, harness pill, roll-up badge and caret keep their size and never overlap.
             'am-switcher inline-flex max-w-full min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
             phone ? 'h-9 flex-1 px-1 text-[13px]' : 'h-6 px-1 text-[11px]',
           )}
@@ -58,21 +61,21 @@ export function PaneSessionSwitcher({ slot, phone = false }: { slot: number; pho
           title="Switch session"
         >
           {!phone && (
-            <span className="am-switcher__n font-mono text-[10px] text-muted-foreground tabular-nums" aria-hidden>
+            <span className="am-switcher__n shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums" aria-hidden>
               {slot + 1}
             </span>
           )}
           {identity.hue != null && (
             <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(identity.hue) } as CSSProperties} aria-hidden />
           )}
-          <span className="am-switcher__repo am-switcher__label truncate font-semibold">{phone && current ? (list.rows.find((r) => r.key === current)?.label ?? identity.repo) : identity.repo}</span>
+          <span className="am-switcher__repo am-switcher__label min-w-0 flex-1 truncate font-semibold" data-testid="switcher-label">{phone && current ? (list.rows.find((r) => r.key === current)?.label ?? identity.repo) : identity.repo}</span>
           {identity.pill && (
-            <span className="am-switcher__pill rounded-sm border border-border bg-muted px-1 font-mono text-[10px] font-semibold leading-4" data-harness-pill={identity.pill}>
+            <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] font-semibold leading-4" data-harness-pill={identity.pill}>
               {identity.pill}
             </span>
           )}
           {rollup.needsYou > 0 && (
-            <span className="am-switcher__needs rounded-sm px-1 font-mono text-[10px] font-semibold leading-4" data-testid="switcher-rollup-needs-you" aria-label={`${rollup.needsYou} need you off screen`}>
+            <span className="am-switcher__needs shrink-0 rounded-sm px-1 font-mono text-[10px] font-semibold leading-4" data-testid="switcher-rollup-needs-you" aria-label={`${rollup.needsYou} need you off screen`}>
               {rollup.needsYou}
             </span>
           )}
@@ -81,7 +84,17 @@ export function PaneSessionSwitcher({ slot, phone = false }: { slot: number; pho
       <PopoverContent
         align="start"
         sideOffset={4}
-        className={cn('am-switcher__list p-0', phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-72')}
+        // Open at once: no fade or zoom, so the list is never half-transparent in a screenshot or
+        // mid-position. It stays above every pane surface and is kept inside the viewport by collision
+        // padding; `sticky` re-anchors it while the header moves (scroll, layout change).
+        avoidCollisions
+        collisionPadding={8}
+        sticky="always"
+        className={cn(
+          'am-switcher__list z-[100] p-0',
+          'bg-popover data-[state=open]:animate-none data-[state=closed]:animate-none',
+          phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-72',
+        )}
         data-testid="session-switcher-list"
         onCloseAutoFocus={(e) => e.preventDefault()}
         // Focus goes to the search field (it has autoFocus). The pane frame's focus capture must not

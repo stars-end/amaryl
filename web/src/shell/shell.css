@@ -200,7 +200,9 @@
 .am-switcher__row[data-needs-you='true'] .am-switcher__label { color: var(--color-attn); }
 .am-switcher--phone .am-switcher { min-height: 36px; }
 .am-switcher--phone .am-switcher__repo { font-size: 13px; }
-.am-switcher--phone .am-switcher__pill { display: none; }
+.am-switcher--phone .am-switcher__pill { font-size: 11px; }
+/* The list is portalled outside every pane frame, so it carries the repo chroma itself (filled group dots). */
+.am-switcher__list { --repo-c: 0.12; }
 /* The pane header hides overflow (28px box): the trigger may shrink, never push the actions out. */
 .am-pane-frame .am-pane-hd__lead .am-switcher { flex: 0 1 auto; }
 .am-pane-frame .am-pane-hd__lead { gap: 6px; }

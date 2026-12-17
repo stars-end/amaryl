@@ -97,6 +97,7 @@ import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import { RefreshButton } from '../shell/RefreshButton'
 import type { WebPushHandle } from '../hooks/useWebPush'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { formatPT, formatPTTooltip } from '../utils/time'
 
 interface Props {
@@ -306,6 +307,7 @@ export function SessionCanvas({
   const switcherCtx = useMemo(
     () => ({
       list: switcherList,
+      slotNames: panes.slots.map((s) => s?.targetName ?? ''),
       open: switcherOpen,
       setOpen: setSwitcherOpen,
       onPick: (slot: number, row: { key: string }) => {
@@ -315,7 +317,7 @@ export function SessionCanvas({
         panes.switchIn(slot, row.key, url, model.byName.get(row.key)?.session_title)
       },
     }),
-    [switcherList, switcherOpen, panes.switchIn, model],
+    [switcherList, switcherOpen, panes.switchIn, panes.slots, model],
   )
 
   // Open peer: the peers of the pane's lead (its agy buddy, or the web side of an agy pane),
@@ -902,15 +904,26 @@ export function SessionCanvas({
  * Phone: a single column, so the header dropdown belongs to the active slot. The same
  * component as the desktop headers, with a 36px touch trigger and no slot number.
  */
+/** Below `md`: the phone bar replaces the desktop toolbar and pane headers. */
+const PHONE_QUERY = '(max-width: 767px)'
+
 function PhoneSessionSwitcher() {
   const ctx = useContext(PaneSessionSwitcherContext)
   const [active, setActive] = useState(0)
   const panes = useContext(ActiveSlotContext)
   useEffect(() => { if (panes != null) setActive(panes) }, [panes])
-  if (!ctx) return null
+  // Exactly one trigger per slot exists in the DOM. The phone bar is hidden by CSS on desktop, but a
+  // mounted trigger still opens with its slot (the open state is per slot), and the portalled list
+  // anchors to the last-mounted one: the hidden phone trigger at the viewport's origin, over the
+  // sidebar. So the phone switcher is mounted on phone widths only, like the bar it sits in.
+  const isPhone = useMediaQuery(PHONE_QUERY)
+  if (!ctx || !isPhone) return null
+  const targetName = ctx.slotNames[active] ?? ''
   return (
-    <div className="am-switcher--phone" data-slot-chrome="none">
-      <PaneSessionSwitcher slot={active} phone />
+    <div className="am-switcher--phone flex min-w-0 flex-1 items-center" data-slot-chrome="none">
+      {/* The phone switcher sits outside any pane frame, so the active column's session is passed in:
+          the trigger names it (repo dot, label, harness pill). */}
+      <PaneSessionSwitcher slot={active} phone targetName={targetName} />
     </div>
   )
 }

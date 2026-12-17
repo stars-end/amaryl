@@ -6,6 +6,7 @@
  *   reducer  `switch` trades a session open elsewhere with this column, or replaces only
  *            this column (back stack), and never duplicates or blanks a column.
  */
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fc from 'fast-check'
@@ -282,5 +283,55 @@ describe('the dropdown is the only switcher', () => {
     // paneMenuItems stays the single source of the pane menu; the dropdown is not a menu row.
     const items = paneMenuItems({ slot: 0, slotCount: 2 })
     assert.deepEqual(items, [])
+  })
+})
+
+describe('the dropdown is legible: one trigger per slot, an opaque anchored list, a trigger that never overlaps', () => {
+  const read = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8')
+  const canvas = read('sessions/SessionCanvas.tsx')
+  const switcher = read('sessions/PaneSessionSwitcher.tsx')
+  const shellCss = read('shell/shell.css')
+
+  it('exactly one trigger per slot is mounted: the phone switcher only on phone widths', () => {
+    // The open state is per slot, so two mounted triggers of one slot open together and the portalled
+    // list anchors to the last-mounted one (the hidden phone trigger at the viewport origin).
+    assert.match(canvas, /const isPhone = useMediaQuery\(PHONE_QUERY\)/)
+    assert.match(canvas, /if \(!ctx \|\| !isPhone\) return null/)
+    assert.match(canvas, /const PHONE_QUERY = '\(max-width: 767px\)'/)
+  })
+
+  it('the phone trigger names the active column from the switcher context, not from pane chrome it does not have', () => {
+    assert.match(canvas, /slotNames: panes\.slots\.map\(\(s\) => s\?\.targetName \?\? ''\)/)
+    assert.match(canvas, /<PaneSessionSwitcher slot=\{active\} phone targetName=\{targetName\} \/>/)
+    assert.match(switcher, /const current = named \?\? chrome\?\.targetName \?\? ''/)
+    assert.match(switcher, /triggerIdentity\(list\.rows, current\)/)
+  })
+
+  it('the list opens at once as an opaque top-layer surface, anchored and kept inside the viewport', () => {
+    assert.match(switcher, /avoidCollisions/)
+    assert.match(switcher, /collisionPadding=\{8\}/)
+    assert.match(switcher, /sticky="always"/)
+    assert.match(switcher, /'am-switcher__list z-\[100\] p-0'/)
+    assert.match(switcher, /'bg-popover data-\[state=open\]:animate-none data-\[state=closed\]:animate-none'/)
+    assert.doesNotMatch(switcher, /am-switcher__list[^\n]*animate-in/, 'no fade or zoom on the list')
+  })
+
+  it('repo group dots in the portalled list carry the repo chroma (filled, never transparent)', () => {
+    assert.match(shellCss, /\.am-switcher__list \{ --repo-c: 0\.12; \}/)
+  })
+
+  it('only the label gives way inside a trigger; number, dot, pill, badge and caret keep their box', () => {
+    for (const cls of ['am-switcher__n', 'am-switcher__dot', 'am-switcher__pill', 'am-switcher__needs']) {
+      const tag = switcher.slice(switcher.indexOf(`className="${cls}`))
+      const own = tag.slice(0, tag.indexOf('>'))
+      assert.match(own, /\bshrink-0\b/, `${cls} keeps its size`)
+    }
+    const label = switcher.slice(switcher.indexOf('className="am-switcher__repo'), switcher.indexOf('data-testid="switcher-label"'))
+    assert.match(label, /min-w-0 flex-1 truncate/, 'the label alone shrinks and truncates')
+    assert.match(switcher, /data-testid="switcher-label"/)
+  })
+
+  it('the phone trigger shows the harness pill (the phone no longer hides it)', () => {
+    assert.doesNotMatch(shellCss, /\.am-switcher--phone \.am-switcher__pill \{ display: none; \}/)
   })
 })
