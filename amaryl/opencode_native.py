@@ -1281,6 +1281,8 @@ class OpenCodeEventTranslator:
 OPENCODE_EVENT_QUEUE_MAXSIZE = 128
 OPENCODE_EVENT_RECONNECT_INITIAL_SECONDS = 0.25
 OPENCODE_EVENT_RECONNECT_MAX_SECONDS = 5.0
+OPENCODE_RESYNC_RETRY_DELAYS = (0.1, 0.25, 0.5)
+OPENCODE_EVENT_RESYNC_GIVEUP_SECONDS = 3.0
 _OPENCODE_EVENT_RESYNC = object()
 
 
@@ -1301,6 +1303,12 @@ class _OpenCodeEventChannel:
         self.subscribers: set[asyncio.Queue[Any]] = set()
         self.task: asyncio.Task[None] | None = None
         self.established = False
+        # Set when a working upstream stream drops; panes are told to resync only
+        # once the upstream stream is back, so their snapshot fetch can succeed.
+        self.needs_resync = False
+        # True once a long outage has already been surfaced to panes, so it is
+        # reported once rather than on every failed reconnect attempt.
+        self.resync_given_up = False
 
 
 class OpenCodeEventHub:
@@ -1318,11 +1326,15 @@ class OpenCodeEventHub:
         queue_maxsize: int = OPENCODE_EVENT_QUEUE_MAXSIZE,
         reconnect_initial_seconds: float = OPENCODE_EVENT_RECONNECT_INITIAL_SECONDS,
         reconnect_max_seconds: float = OPENCODE_EVENT_RECONNECT_MAX_SECONDS,
+        resync_giveup_seconds: float = OPENCODE_EVENT_RESYNC_GIVEUP_SECONDS,
     ) -> None:
         self._stream_client = stream_client
         self._queue_maxsize = max(1, int(queue_maxsize))
         self._reconnect_initial = max(0.0, float(reconnect_initial_seconds))
         self._reconnect_max = max(self._reconnect_initial, float(reconnect_max_seconds))
+        # If the upstream stays down this long after a drop, panes are signalled
+        # anyway so a permanent outage surfaces one error instead of silence.
+        self._resync_giveup = max(0.0, float(resync_giveup_seconds))
         self._channels: dict[str, _OpenCodeEventChannel] = {}
         self._stopping_tasks: set[asyncio.Task[Any]] = set()
         self._closing = False
@@ -1425,6 +1437,7 @@ class OpenCodeEventHub:
 
     async def _run_channel(self, channel: _OpenCodeEventChannel) -> None:
         backoff = self._reconnect_initial
+        dropped_at = 0.0
         try:
             while not self._closing and channel.subscribers:
                 received_any = False
@@ -1439,6 +1452,12 @@ class OpenCodeEventHub:
                         headers=headers,
                     ) as upstream:
                         if upstream.status_code < 400:
+                            if channel.needs_resync:
+                                # The upstream is reachable again: missed events are
+                                # recovered by a fresh snapshot, fetched now.
+                                channel.needs_resync = False
+                                channel.resync_given_up = False
+                                self._signal_resync(channel)
                             channel.established = True
                             cur_event = ""
                             data_lines: list[str] = []
@@ -1477,9 +1496,23 @@ class OpenCodeEventHub:
                 if self._closing or not channel.subscribers:
                     break
                 if channel.established:
-                    # A working stream broke; tell panes once to resync missed events.
-                    self._signal_resync(channel)
+                    # A working stream broke. Panes resync after the next successful
+                    # reconnect (see above), never while the upstream is down.
+                    channel.needs_resync = True
+                    channel.resync_given_up = False
                     channel.established = False
+                    dropped_at = time.monotonic()
+                elif (
+                    channel.needs_resync
+                    and not channel.resync_given_up
+                    and time.monotonic() - dropped_at >= self._resync_giveup
+                ):
+                    # Still down after a bounded wait: let panes surface it once (they
+                    # retry their snapshot with backoff before showing one error).
+                    # `needs_resync` stays set so the eventual reconnect still
+                    # delivers the missed snapshot.
+                    channel.resync_given_up = True
+                    self._signal_resync(channel)
                 if received_any:
                     backoff = self._reconnect_initial
                     delay = self._reconnect_initial
@@ -1517,8 +1550,12 @@ async def stream_opencode_events(
     stream_client: httpx.AsyncClient | None = None,
     coalesce_seconds: float = DELTA_COALESCE_SECONDS,
     heartbeat_seconds: float = SSE_HEARTBEAT_SECONDS,
+    resync_retry_delays: tuple[float, ...] = OPENCODE_RESYNC_RETRY_DELAYS,
 ) -> AsyncIterator[str]:
     """Yield SSE frames starting with `snapshot` followed by filtered coalesced live deltas.
+
+    Resync snapshots are retried with short bounded backoff; only a snapshot that keeps
+    failing after all retries surfaces one `error` frame.
 
     `client` is the short-lived REST client (snapshot fetches). Event streams are read
     through `event_hub` (normally backed by a separate stream-only client) so REST calls
@@ -1581,17 +1618,23 @@ async def stream_opencode_events(
             if item is _OPENCODE_EVENT_RESYNC:
                 buf = []
                 fresh: dict[str, Any] | None = None
-                try:
-                    was_shut, candidate = await await_or_shutdown(
-                        fetch_opencode_messages(client, target, sid),
-                        shutdown_event,
-                    )
-                    if not was_shut and isinstance(candidate, dict):
-                        fresh = candidate
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    fresh = None
+                for attempt, delay in enumerate((0.0, *resync_retry_delays)):
+                    if delay > 0:
+                        shut, _ = await await_or_shutdown(asyncio.sleep(delay), shutdown_event)
+                        if shut:
+                            break
+                    try:
+                        was_shut, candidate = await await_or_shutdown(
+                            fetch_opencode_messages(client, target, sid),
+                            shutdown_event,
+                        )
+                        if not was_shut and isinstance(candidate, dict):
+                            fresh = candidate
+                            break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        fresh = None
                 if shutdown_event is not None and shutdown_event.is_set():
                     break
                 if fresh is not None:

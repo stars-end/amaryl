@@ -66,6 +66,24 @@ class FakeOpenCodeServer:
         for writer in list(self._writers):
             writer.close()
 
+    async def outage(self, seconds: float) -> None:
+        """Drop every event stream and stop listening for `seconds`, then come back on the same port."""
+        self.end_streams()
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+            self.server = None
+        await asyncio.sleep(seconds)
+        self.server = await asyncio.start_server(self._handle, "127.0.0.1", self.port)
+        assert self.server.sockets
+
+    async def outage_forever(self) -> None:
+        self.end_streams()
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+            self.server = None
+
     async def wait_until(self, predicate: Callable[[], bool], *, timeout: float = 2.0) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -216,6 +234,7 @@ async def _collect_pane(
     frames: list[str],
     heartbeat_seconds: float = 0.05,
     coalesce_seconds: float = 0.01,
+    resync_retry_delays: tuple[float, ...] | None = None,
 ) -> None:
     gen = stream_opencode_events(
         rest_client,
@@ -225,6 +244,7 @@ async def _collect_pane(
         event_hub=hub,
         heartbeat_seconds=heartbeat_seconds,
         coalesce_seconds=coalesce_seconds,
+        **({"resync_retry_delays": resync_retry_delays} if resync_retry_delays is not None else {}),
     )
     try:
         while not stop.is_set():
@@ -493,3 +513,155 @@ def test_upstream_drop_reconnects_and_panes_keep_receiving() -> None:
 
 def test_slow_consumer_drops_queue_and_resyncs_snapshot() -> None:
     asyncio.run(_run_test_slow_consumer_drops_queue_and_resyncs_snapshot())
+
+
+def _count(frames: list[str], event: str) -> int:
+    return sum(1 for frame in frames if f"event: {event}" in frame.split("\n", 1)[0])
+
+
+async def _run_test_upstream_blink_signals_resync_only_after_reconnect() -> None:
+    server = FakeOpenCodeServer()
+    await server.start()
+    rest_client = httpx.AsyncClient(timeout=httpx.Timeout(5.0))
+    stream_client = httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
+        timeout=httpx.Timeout(connect=2.0, read=None, write=2.0, pool=0.5),
+    )
+    hub = OpenCodeEventHub(stream_client, reconnect_initial_seconds=0.02, reconnect_max_seconds=0.05)
+    target = _target(server)
+    stop = asyncio.Event()
+    frames: list[str] = []
+    try:
+        task = asyncio.create_task(
+            _collect_pane(rest_client, target, "ses_blink", hub, stop=stop, frames=frames)
+        )
+        await server.wait_until(
+            lambda: server.active_streams == 1 and _count(frames, "snapshot") == 1, timeout=3.0
+        )
+        event_requests_before = server.event_requests
+
+        # Routine idle recycle: upstream drops, stays unreachable ~200ms, then returns.
+        await server.outage(0.2)
+
+        await server.wait_until(lambda: _count(frames, "snapshot") >= 2, timeout=5.0)
+        # Give any premature/late frames time to arrive before counting.
+        await asyncio.sleep(0.4)
+        assert server.event_requests > event_requests_before
+        assert server.active_streams == 1
+        assert _count(frames, "snapshot") == 2, frames
+        assert _count(frames, "error") == 0, frames
+        assert not any("OpenCode live stream resynced." in frame for frame in frames)
+
+        # The pane keeps following live events on the re-established stream.
+        server.broadcast(_text_delta("ses_blink", "AFTER_BLINK", ordinal=1))
+        await server.wait_until(lambda: "AFTER_BLINK" in "".join(frames), timeout=3.0)
+
+        stop.set()
+        await asyncio.wait_for(task, timeout=3.0)
+        await server.wait_until(lambda: server.active_streams == 0, timeout=2.0)
+    finally:
+        await hub.aclose()
+        await stream_client.aclose()
+        await rest_client.aclose()
+        await server.stop()
+
+
+async def _run_test_permanently_down_upstream_yields_one_error_after_bounded_retries() -> None:
+    server = FakeOpenCodeServer()
+    await server.start()
+    rest_client = httpx.AsyncClient(timeout=httpx.Timeout(5.0))
+    stream_client = httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
+        timeout=httpx.Timeout(connect=2.0, read=None, write=2.0, pool=0.5),
+    )
+    hub = OpenCodeEventHub(stream_client, reconnect_initial_seconds=0.02, reconnect_max_seconds=0.05)
+    hub._resync_giveup = 0.2
+    target = _target(server)
+    stop = asyncio.Event()
+    frames: list[str] = []
+    retry_delays = (0.05, 0.1, 0.2)
+    try:
+        task = asyncio.create_task(
+            _collect_pane(rest_client, target, "ses_gone", hub, stop=stop, frames=frames, resync_retry_delays=retry_delays)
+        )
+        await server.wait_until(
+            lambda: server.active_streams == 1 and _count(frames, "snapshot") == 1, timeout=3.0
+        )
+
+        # Upstream goes away and never comes back.
+        dropped_at = asyncio.get_running_loop().time()
+        await server.outage_forever()
+        await server.wait_until(lambda: _count(frames, "error") >= 1, timeout=5.0)
+        elapsed = asyncio.get_running_loop().time() - dropped_at
+        assert elapsed >= sum(retry_delays) * 0.8, elapsed
+        await asyncio.sleep(0.4)
+        assert _count(frames, "error") == 1, frames
+        assert "OpenCode live stream resynced." in "".join(frames)
+        assert _count(frames, "snapshot") == 1
+
+        stop.set()
+        await asyncio.wait_for(task, timeout=3.0)
+    finally:
+        await hub.aclose()
+        await stream_client.aclose()
+        await rest_client.aclose()
+        await server.stop()
+
+
+def test_upstream_blink_signals_resync_only_after_reconnect() -> None:
+    asyncio.run(_run_test_upstream_blink_signals_resync_only_after_reconnect())
+
+
+def test_permanently_down_upstream_yields_one_error_after_bounded_retries() -> None:
+    asyncio.run(_run_test_permanently_down_upstream_yields_one_error_after_bounded_retries())
+
+
+async def _run_test_long_outage_surfaces_one_error_then_recovers_with_snapshot() -> None:
+    server = FakeOpenCodeServer()
+    await server.start()
+    rest_client = httpx.AsyncClient(timeout=httpx.Timeout(5.0))
+    stream_client = httpx.AsyncClient(
+        limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
+        timeout=httpx.Timeout(connect=2.0, read=None, write=2.0, pool=0.5),
+    )
+    hub = OpenCodeEventHub(stream_client, reconnect_initial_seconds=0.02, reconnect_max_seconds=0.05)
+    hub._resync_giveup = 0.2
+    target = _target(server)
+    stop = asyncio.Event()
+    frames: list[str] = []
+    try:
+        task = asyncio.create_task(
+            _collect_pane(rest_client, target, "ses_long", hub, stop=stop, frames=frames, resync_retry_delays=(0.05,))
+        )
+        await server.wait_until(
+            lambda: server.active_streams == 1 and _count(frames, "snapshot") == 1, timeout=3.0
+        )
+
+        # Outage outlives the hub's reconnect patience: panes see one error, not silence.
+        await server.outage_forever()
+        await server.wait_until(lambda: _count(frames, "error") >= 1, timeout=5.0)
+        await asyncio.sleep(0.3)
+        assert _count(frames, "error") == 1, frames
+        assert _count(frames, "snapshot") == 1
+
+        # Upstream finally returns: the pane gets the missed snapshot exactly once.
+        server.server = await asyncio.start_server(server._handle, "127.0.0.1", server.port)
+        await server.wait_until(lambda: _count(frames, "snapshot") >= 2, timeout=5.0)
+        await asyncio.sleep(0.4)
+        assert _count(frames, "snapshot") == 2, frames
+        assert _count(frames, "error") == 1, frames
+
+        server.broadcast(_text_delta("ses_long", "AFTER_LONG_OUTAGE", ordinal=1))
+        await server.wait_until(lambda: "AFTER_LONG_OUTAGE" in "".join(frames), timeout=3.0)
+
+        stop.set()
+        await asyncio.wait_for(task, timeout=3.0)
+    finally:
+        await hub.aclose()
+        await stream_client.aclose()
+        await rest_client.aclose()
+        await server.stop()
+
+
+def test_long_outage_surfaces_one_error_then_recovers_with_snapshot() -> None:
+    asyncio.run(_run_test_long_outage_surfaces_one_error_then_recovers_with_snapshot())
