@@ -117,7 +117,8 @@ const slotState = (page) =>
 
 /** A real pointer press on the pane header is what makes a slot active (Wave S: no focus stealing). */
 async function activate(page, index) {
-  await page.locator(`[data-pane-slot="${index}"] .am-pane-hd`).first().click({ position: { x: 24, y: 14 }, timeout: 5000 })
+  // The header's left edge is the session dropdown trigger; the title is the plain part of the header.
+  await page.locator(`[data-pane-slot="${index}"] .am-pane-hd__title`).first().click({ timeout: 5000 })
   await page.waitForFunction(
     (i) => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === String(i),
     index,

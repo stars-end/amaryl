@@ -52,6 +52,7 @@ export function PaneSessionSwitcher({ slot, phone = false }: { slot: number; pho
           aria-label={`Session in column ${slot + 1}: ${identity.repo || 'none'}. Switch session`}
           data-testid="session-switcher"
           data-slot={slot}
+          data-session={current || undefined}
           data-needs-you={rollup.needsYou > 0 ? '1' : undefined}
           data-unread={rollup.unread > 0 ? '1' : undefined}
           title="Switch session"

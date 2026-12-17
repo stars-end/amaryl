@@ -97,6 +97,15 @@ async function openSessions(page, { visible, preset = 'row', slots }) {
   if (visible === 4) await page.locator(`[data-testid="quad-grid"][data-arrangement="${preset === 'grid' ? 'grid' : 'row'}"]`).waitFor({ timeout: 15000 })
   const filled = slots.filter((s) => s.targetName).length
   await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot] .oc-pane__deck').length >= n, filled, { timeout: 15000 })
+  // The first poll can still be reconciling: wait until every seeded column shows its session.
+  const want = slots.map((s) => s.targetName)
+  await page
+    .waitForFunction(
+      (w) => w.every((name, i) => !name || document.querySelector(`[data-pane-slot="${i}"] [data-testid="session-switcher"]`)?.getAttribute('data-session') === name),
+      want,
+      { timeout: 15000 },
+    )
+    .catch(() => {})
   await page.waitForTimeout(400)
 }
 
@@ -215,6 +224,7 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   const list = await openSwitcher(page, 1)
   const r = await rows(list)
   if (r.find((x) => x.key === 'sable-ridge:oc')?.inSlot !== null) fail('replace: an unopened session carries an "in M" marker')
+  const displaced = before.slots[1]
   await list.locator('[data-testid="session-switcher-row"][data-key="sable-ridge:oc"]').click()
   await page.waitForFunction(
     () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === 'sable-ridge:oc',
@@ -229,11 +239,11 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   else log('only column 2 changed')
   if (new Set(after.slots.filter(Boolean)).size !== 4) fail(`replace: four distinct sessions expected, got ${JSON.stringify(after.slots)}`)
   if ((await page.locator('[data-testid="slot-undo-toast"]').count()) !== 1) fail('replace: no undo toast')
-  // Cmd+[ restores the displaced session into the same column.
+  // Cmd+[ restores the displaced session into the same column (the toast lives 4s: undo at once).
   await page.keyboard.press('Control+Shift+[')
   await page.waitForFunction(
-    () => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === 'lumen-park:oc',
-    null,
+    (name) => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))?.slots[1]?.targetName === name,
+    displaced,
     { timeout: 5000 },
   )
   const restored = await state(page)
