@@ -2230,6 +2230,8 @@ export function App() {
     asOf,
     syncing,
     version: board?.internals?.version,
+    // Worker bead titles for the sidebar's Active Workers rows.
+    board,
     unreadAgy: notifications.unreadAgy,
     unreadTargets: notifications.unreadTargets,
     unseenTurnRefs: notifications.unseenTurnRefs,

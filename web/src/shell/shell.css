@@ -274,6 +274,20 @@
 .sb-slot-badge--dotted { border-style: dotted; background: transparent; color: var(--color-ink-4); }
 .sb-ghost { opacity: 0.75; }
 
+/* The sidebar is a fixed-width column: nothing may paint past its right edge. */
+.am-sidebar { overflow-x: hidden; }
+
+/* Active Workers (no leads tree). The repo dot always keeps its repo hue (a repo is never re-coloured by
+   attention); needs-you is the amber row background, via .sb-row--needs-you above. */
+.sb-worker { min-height: 30px; }
+.sb-worker .sb-repo__swatch { width: 8px; height: 8px; }
+.sb-worker__pill { max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-worker--failed { color: var(--color-ink-2); }
+.sb-worker--failed .sb-repo__swatch { background: var(--color-ink-4); box-shadow: none; }
+.sb-worker--recent { opacity: 0.8; }
+.sb-worker--recent .sb-repo__swatch { width: 6px; height: 6px; }
+.sb-worker--recent[data-worker-state='done'] .sb-repo__swatch { background: var(--color-live); box-shadow: none; }
+
 /* One pulse, used only for the reconnecting dot; honours prefers-reduced-motion. */
 .sb-pulse { animation: sb-pulse 1.6s ease-in-out infinite; }
 @keyframes sb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }

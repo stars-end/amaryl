@@ -1,0 +1,246 @@
+/**
+ * Active Workers + worker stats (sidebar without the leads tree).
+ *
+ * Every value comes from a payload Amaryl already serves: worker rows from the
+ * lead targets (`workers`), slot capacity from `/api/usage`, board titles from
+ * `/api/board`. A stat with no source is omitted, never hard-coded.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import {
+  RECENT_LIMIT,
+  buildActiveWorkers,
+  elapsedLabel,
+  harnessPill,
+  modelText,
+  type ActiveWorkerInput,
+} from '../src/shell/activeWorkersModel.ts'
+import { REPO_HUE_PALETTE, buildRepoGroups } from '../src/shell/sidebarRepoModel.ts'
+import type { LeadRow, ReviewTarget, UsageResponse, WorkerSession } from '../src/types.ts'
+
+const read = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), 'utf-8')
+
+const T0 = Date.parse('2026-06-01T12:00:00Z')
+const at = (minAgo: number) => new Date(T0 - minAgo * 60_000).toISOString()
+
+const oc = (repo: string, workers: WorkerSession[], extra: Partial<ReviewTarget> = {}): ReviewTarget => ({
+  target_name: `${repo}:oc`,
+  window_label: repo,
+  block_id: `oc-${repo}`,
+  app: 'opencode',
+  state: 'idle',
+  delivery_mode: 'opencode-http',
+  session_id: `ses_${repo}`,
+  session_url: `/session/ses_${repo}`,
+  directory: `/fixtures/${repo}`,
+  workers,
+  ...extra,
+})
+const agy = (repo: string): ReviewTarget => ({
+  target_name: `${repo}:agy`,
+  window_label: repo,
+  block_id: `acp-${repo}`,
+  app: 'antigravity',
+  state: 'idle',
+  delivery_mode: 'agy-acp',
+})
+const w = (id: string, repo: string, extra: Partial<WorkerSession> = {}): WorkerSession => ({
+  session_id: id,
+  bead: `fx-${id}`,
+  title: `worker fx-${id}`,
+  active: true,
+  session_url: `/session/${id}`,
+  updated_at: at(30),
+  worker_host: 'lab-1',
+  worker_backend: 'opencode',
+  ...extra,
+})
+
+const REPOS = ['lumen-park', 'quill-ferry', 'orchid-bay']
+const web = [
+  oc('lumen-park', [w('a', 'lumen-park'), w('b', 'lumen-park', { active: false, updated_at: at(400) })]),
+  oc('quill-ferry', [w('c', 'quill-ferry', { needs_attention: 'permission', updated_at: at(4) }), w('d', 'quill-ferry', { worker_host: 'lab-2', updated_at: at(150) })]),
+  oc('orchid-bay', [w('e', 'orchid-bay', { active: false, worker_state: 'failed', updated_at: at(2000) })]),
+]
+const loneAgy = REPOS.map(agy)
+const model = (over: Partial<ActiveWorkerInput> = {}): ActiveWorkerInput => ({
+  web,
+  loneAgy,
+  cfHarness: [],
+  remotePoolGroups: [],
+  agyPeer: (n) => loneAgy.find((a) => a.target_name === n.replace(':oc', ':agy')),
+  leadRow: () => undefined,
+  config: { repos: REPOS } as never,
+  issueTitle: () => undefined,
+  nowMs: T0,
+  ...over,
+})
+
+test('active workers: every running worker is a row, most urgent first, with its repo hue', () => {
+  const out = buildActiveWorkers(model())
+  assert.deepEqual(
+    out.running.map((r) => [r.key, r.needsYou]),
+    [
+      ['worker:c', true],
+      ['worker:a', false],
+      ['worker:d', false],
+    ],
+  )
+  const hues = out.running.map((r) => r.repoHue)
+  // lumen-park is the first configured repo, quill-ferry the second.
+  assert.equal(hues[0], REPO_HUE_PALETTE[1])
+  assert.equal(hues[1], REPO_HUE_PALETTE[0])
+  assert.equal(out.running[0].repo, 'quill-ferry')
+  assert.equal(out.running[1].repo, 'lumen-park')
+})
+
+test('active workers: needs-you is amber, everything else is not; a failed worker is not "running"', () => {
+  const out = buildActiveWorkers(model())
+  assert.deepEqual(out.running.filter((r) => r.needsYou).map((r) => r.key), ['worker:c'])
+  // Non-running workers never appear as running rows.
+  assert.equal(out.running.some((r) => ['worker:b', 'worker:e'].includes(r.key)), false)
+  // Recent = most recently finished first: b (400m ago) before e (2000m ago).
+  assert.deepEqual(out.recent.map((r) => [r.key, r.state]), [
+    ['worker:b', 'done'],
+    ['worker:e', 'failed'],
+  ])
+})
+
+test('active workers: label is the bead title when the board knows it, else the bead id; host and elapsed from the payload', () => {
+  const out = buildActiveWorkers(model({ issueTitle: (id) => (id === 'fx-c' ? 'Fixture permission gate' : undefined) }))
+  assert.equal(out.running[0].label, 'Fixture permission gate')
+  assert.equal(out.running[0].bead, 'fx-c')
+  assert.equal(out.running[0].host, 'lab-1')
+  assert.equal(out.running[0].elapsed, '4m')
+  assert.equal(out.running[2].host, 'lab-2')
+  assert.equal(out.running[2].elapsed, '2h 30m')
+  const plain = buildActiveWorkers(model())
+  assert.equal(plain.running[1].label, 'fx-a')
+})
+
+test('active workers: a worker with no host shows none, and no elapsed without a timestamp', () => {
+  const bare = w('z', 'lumen-park')
+  delete (bare as Partial<WorkerSession>).worker_host
+  delete (bare as Partial<WorkerSession>).updated_at
+  const out = buildActiveWorkers(model({ web: [oc('lumen-park', [bare])] }))
+  assert.equal(out.running[0].host, '')
+  assert.equal(out.running[0].elapsed, '')
+})
+
+test('active workers: a stalled or errored worker still running stays listed; recent is capped', () => {
+  const many = Array.from({ length: RECENT_LIMIT + 3 }, (_, i) => w(`f${i}`, 'orchid-bay', { active: false, updated_at: at(60 + i) }))
+  const out = buildActiveWorkers(model({ web: [oc('orchid-bay', [w('live', 'orchid-bay'), ...many])] }))
+  assert.equal(out.running.length, 1)
+  assert.equal(out.recent.length, RECENT_LIMIT)
+  // Most recently finished first.
+  assert.equal(out.recent[0].key, 'worker:f0')
+})
+
+test('active workers: stats count only what the payload carries', () => {
+  const usage = {
+    as_of: at(0),
+    unit: 'left',
+    gateway: { available: false, gateway_alive: false, version: '', providers: [] },
+    agy: { available: false, updated_at: '', stale: false, error: '', groups: [] },
+    compute: {
+      host: { available: false } as never,
+      colab: { available: true, configured: true, cu_balance: null, cu_floor: null, max_vms: 4, remote_active_workers: 3, remote_capacity: 8, max_capacity: 8, active_vms: 2, draining_vms: 0, stopped_vms: 0 } as never,
+      cloudflare: {} as never,
+      sailbox: {} as never,
+    },
+  } as UsageResponse
+  const out = buildActiveWorkers(model(), usage)
+  assert.equal(out.slotsText, '3 / 8 slots')
+  // Per-repo counts follow the configured repo order, repos with no running worker left out.
+  assert.deepEqual(out.perRepo, [
+    { repo: 'lumen-park', running: 1 },
+    { repo: 'quill-ferry', running: 2 },
+  ])
+  // No capacity in the payload: the slot stat is omitted, not invented.
+  const none = buildActiveWorkers(model(), null)
+  assert.equal(none.slotsText, '')
+  const unavailable = buildActiveWorkers(model(), { ...usage, compute: { colab: { available: false } } } as unknown as UsageResponse)
+  assert.equal(unavailable.slotsText, '')
+})
+
+test('active workers: remote pool workers join their own repo by their worker repo', () => {
+  const pool: ReviewTarget = {
+    target_name: 'remote-workers',
+    window_label: 'Remote workers',
+    block_id: '',
+    app: 'opencode',
+    state: 'working',
+    delivery_mode: 'opencode-pool',
+    workers: [w('r1', 'sable-ridge', { remote: true, repo: 'sable-ridge', worker_host: 'pool-1', updated_at: at(200) })],
+  }
+  const out = buildActiveWorkers(model({ remotePoolGroups: [pool], config: { repos: [...REPOS, 'sable-ridge'] } as never }))
+  const r = out.running.find((x) => x.key === 'worker:r1')
+  assert.equal(r?.repo, 'sable-ridge')
+  assert.equal(r?.repoHue, REPO_HUE_PALETTE[3])
+  assert.equal(r?.host, 'pool-1')
+})
+
+test('active workers: helpers are pure formatting', () => {
+  assert.equal(elapsedLabel(at(1), T0), '1m')
+  assert.equal(elapsedLabel(at(26 * 60), T0), '1d 2h')
+  // A timestamp in the future (clock skew) reads as 0m, never negative.
+  assert.equal(elapsedLabel(new Date(T0 + 5 * 60_000).toISOString(), T0), '0m')
+  assert.equal(elapsedLabel(undefined, T0), '')
+  assert.equal(elapsedLabel('not a date', T0), '')
+  assert.equal(harnessPill({ delivery_mode: 'agy-acp' } as ReviewTarget), 'agy')
+  assert.equal(harnessPill({ delivery_mode: 'opencode-http', model: 'fixture-model' } as ReviewTarget), 'OC')
+  assert.equal(modelText({ delivery_mode: 'opencode-http', model: 'fixture-model' } as ReviewTarget), 'fixture-model')
+  assert.equal(modelText({ delivery_mode: 'opencode-http' } as ReviewTarget), '')
+  assert.equal(harnessPill({ delivery_mode: 'cf-harness' } as ReviewTarget), 'CF')
+})
+
+test('active workers: worker rows carry the owner target so a click opens the worker, not the lead', () => {
+  const out = buildActiveWorkers(model())
+  assert.equal(out.running[1].url, '/session/a')
+  assert.equal(out.running[1].ownerTarget, 'lumen-park:oc')
+})
+
+test('sidebar: the leads tree is gone and Active Workers sits in its place', () => {
+  const sidebar = read('shell/Sidebar.tsx')
+  assert.equal(/RepoTree/.test(sidebar), false, 'Sidebar must not render the leads tree')
+  // The leads tree and its needs-you leaf rollup are gone; the repo grouping stays only for the collapsed rail's dots.
+  assert.equal(/rollupNeedsYou/.test(sidebar), false)
+  assert.match(sidebar, /buildRepoGroups/, 'the collapsed rail still groups repo dots')
+  assert.equal(/COLLAPSED_REPOS_KEY|collapsedRepos/.test(sidebar), false, 'repo collapse state has no tree to collapse')
+  assert.match(sidebar, /<ActiveWorkers/)
+  const workers = read('shell/ActiveWorkers.tsx')
+  assert.match(workers, /data-testid="active-workers"/)
+  assert.equal(workers.includes('data-testid="repo-tree"'), false)
+  assert.equal(sidebar.includes('data-testid="sidebar-repos"'), false)
+  assert.equal(sidebar.includes('data-testid="repo-tree"'), false)
+})
+
+test('sidebar: the repo hue source stays shared by the collapsed rail and the worker dots', () => {
+  const model_ = read('shell/activeWorkersModel.ts')
+  assert.match(model_, /from '\.\/sidebarRepoModel\.ts'/)
+  const sidebar = read('shell/Sidebar.tsx')
+  // The collapsed 52px rail is untouched: same width, same class names.
+  assert.match(sidebar, /h-full w-12 shrink-0 flex-col items-center gap-1\.5 border-r border-sidebar-border bg-sidebar py-2 text-sidebar-foreground/)
+  assert.match(sidebar, /data-open="false"/)
+  assert.match(sidebar, /className="sb-repo__swatch" aria-hidden/)
+})
+
+test('sidebar: no horizontal clipping at the right edge', () => {
+  const sidebar = read('shell/Sidebar.tsx')
+  const css = read('shell/shell.css')
+  // The scrolling middle area cannot grow a horizontal scrollbar and keeps its padding inside the 220px.
+  assert.match(sidebar, /overflow-y-auto overscroll-contain/)
+  assert.match(css, /\.am-sidebar\s*\{[^}]*overflow-x:\s*hidden/)
+  // Text that could outgrow 220px truncates; fixed-width tails (kbd, shortcut keys, badges) never shrink.
+  assert.match(sidebar, /<span className="min-w-0 truncate">Quick Search<\/span>/)
+  assert.match(sidebar, /<kbd className="shrink-0[^"]*">\s*⌘K\s*<\/kbd>/)
+  assert.match(sidebar, /<span className="shrink-0 font-mono text-\[10px\] text-muted-foreground">\{n\.key\}<\/span>/)
+  assert.match(sidebar, /<Badge\s+variant="outline"\s+className=\{cn\('h-4 shrink-0 px-1\.5 text-\[10px\]'/)
+})
+
+test('sidebar: the collapsed rail keeps its repo dots', () => {
+  const sidebar = read('shell/Sidebar.tsx')
+  assert.match(sidebar, /groups\.map\(\(g\) => \{/)
+})

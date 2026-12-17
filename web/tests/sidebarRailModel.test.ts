@@ -292,20 +292,22 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     assert.equal(rail.moreCount, 0)
   })
 
-  it('wires the repo-grouped flat tree: no More fold, no agy pill, repo header is the only collapsible control', () => {
+  it('wires the sidebar without a leads tree: Active Workers replaces it, nothing folds, no agy pill', () => {
     const sidebarSrc = readFileSync(fileURLToPath(new URL('../src/shell/Sidebar.tsx', import.meta.url)), 'utf-8')
-    const treeSrc = readFileSync(fileURLToPath(new URL('../src/shell/RepoTree.tsx', import.meta.url)), 'utf-8')
+    const workersSrc = readFileSync(fileURLToPath(new URL('../src/shell/ActiveWorkers.tsx', import.meta.url)), 'utf-8')
     const panesSrc = readFileSync(fileURLToPath(new URL('../src/sessions/usePanes.ts', import.meta.url)), 'utf-8')
     const appSrc = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8')
 
-    // Sidebar renders RepoTree; the repo header is the single collapsible control.
-    assert.match(sidebarSrc, /<RepoTree/)
+    // The sidebar renders Active Workers; there is no collapsible tree and no legacy More fold.
+    assert.match(sidebarSrc, /<ActiveWorkers/)
+    assert.equal(/RepoTree/.test(sidebarSrc), false)
     assert.match(sidebarSrc, /w-\[220px\]/)
     assert.equal(sidebarSrc.includes('sidebar-more-toggle'), false)
-    assert.match(treeSrc, /data-testid="repo-toggle"/)
-    assert.equal(treeSrc.match(/aria-expanded=/g)?.length, 1)
-    assert.equal(treeSrc.includes('lead-agy-pill'), false)
-    assert.equal(treeSrc.includes('worker-expand-chip'), false)
+    assert.equal(sidebarSrc.includes('aria-expanded'), false)
+    assert.equal(workersSrc.includes('lead-agy-pill'), false)
+    assert.equal(workersSrc.includes('worker-expand-chip'), false)
+    // Every harness is a text pill, never a colour.
+    assert.match(workersSrc, /data-worker-pill/)
 
     // Every repo is an ordinary single-agy repo: no agy_only special case in the pane rules.
     assert.doesNotMatch(panesSrc, /isAgyOnly|agyOnly/)
@@ -318,7 +320,6 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
 
   it('tracks webUnread/worker unread in SidebarRailModel and wires turn-seen hover checkmark, TabBar badge, and active-pane suppression contracts (bd-z77oi)', () => {
     const sidebarSrc = readFileSync(fileURLToPath(new URL('../src/shell/Sidebar.tsx', import.meta.url)), 'utf-8')
-    const treeSrc = readFileSync(fileURLToPath(new URL('../src/shell/RepoTree.tsx', import.meta.url)), 'utf-8')
     const tabBarSrc = readFileSync(fileURLToPath(new URL('../src/shell/TabBar.tsx', import.meta.url)), 'utf-8')
     const leadSwitchSrc = readFileSync(fileURLToPath(new URL('../src/sessions/LeadSwitch.tsx', import.meta.url)), 'utf-8')
     const notifHookSrc = readFileSync(fileURLToPath(new URL('../src/hooks/useSessionNotifications.ts', import.meta.url)), 'utf-8')
@@ -361,9 +362,8 @@ describe('Sidebar 3-chair / 3-tier rail model (bd-s4df6.819)', () => {
     assert.deepEqual(rail.visibleAdhocAgy.map((t) => t.target_name), ['adhoc-settled:agy'])
 
     // UI contracts: 1-click hover checkmark, mobile TabBar unread badge, LeadSwitch unread cue, no auto-mark on visit
-    assert.match(treeSrc, /data-testid="mark-turn-seen"/)
-    assert.match(treeSrc, /onMarkTurnSeen/)
-    assert.match(sidebarSrc, /onMarkTurnSeen=/)
+    // Mark-turn-seen moved out of the sidebar with the leads tree; it lives in the pane chrome.
+    assert.doesNotMatch(sidebarSrc, /mark-turn-seen/)
     assert.match(tabBarSrc, /tabbar-sessions-unread/)
     assert.match(tabBarSrc, /unreadSessionsCount/)
     assert.match(leadSwitchSrc, /unreadTargets/)

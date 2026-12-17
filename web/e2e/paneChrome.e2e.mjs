@@ -77,7 +77,7 @@ const EMPTY = { targetName: '', url: null, kind: 'opencode' }
 /** Open Sessions at a fresh origin with the given slots, and wait until every filled pane is mounted. */
 async function openSessions(page, { visible, preset = 'row', slots }) {
   await page.goto(`${BASE}/#/s`)
-  await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 })
+  await page.locator('.am-nav').waitFor({ timeout: 15000 })
   await page.evaluate(
     ({ visible, preset, slots }) => {
       window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify({ version: 3, visible, preset, slots }))
@@ -256,7 +256,7 @@ await gate('5. Cmd+K opens the palette with the pane actions', async () => {
   const { ctx, page } = await newPage({ width: 1440, height: 900 })
   await openSessions(page, { visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')] })
   // Focus the document (not an iframe) before the shortcut; the pane header is a safe, non-iframe target.
-  await page.locator('[data-testid="repo-tree"]').click({ position: { x: 4, y: 4 } })
+  await page.locator('.am-nav').click({ position: { x: 4, y: 4 } })
   await page.keyboard.press('Control+k')
   await page.locator(PALETTE).waitFor({ timeout: 5000 }).catch(() => {})
   if ((await page.locator(PALETTE).count()) < 1) fail('Cmd+K: the palette did not open')

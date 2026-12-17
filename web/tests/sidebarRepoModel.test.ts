@@ -121,10 +121,10 @@ describe('attention: amber only for needs-you', () => {
     }
     assert.doesNotMatch(block, /animate-pulse/)
     assert.match(block, /prefers-reduced-motion/)
-    // Working / unread never use amber in the tree component either.
-    const tree = readFileSync(fileURLToPath(new URL('../src/shell/RepoTree.tsx', import.meta.url)), 'utf-8')
-    assert.equal(/variant="attn"/g.test(tree) >= 1, true)
-    assert.doesNotMatch(tree, /attention === 'working'[\s\S]{0,200}variant="attn"/)
+    // Working / unread never use amber in the worker rows either: the attn badge is gated on needs-you only.
+    const workers = readFileSync(fileURLToPath(new URL('../src/shell/ActiveWorkers.tsx', import.meta.url)), 'utf-8')
+    assert.equal(/variant=\{needsYou \? 'attn' : 'risk'\}/g.test(workers) >= 1, true)
+    assert.doesNotMatch(workers, /state === 'running'[\s\S]{0,200}variant="attn"/)
   })
 
   it('derives leaf and repo attention from sessions only (permission / question => needs-you)', () => {
@@ -175,17 +175,16 @@ describe('repo grouping: stable config order, leaf order agy > OpenCode > one wo
     assert.equal(g.find((x) => x.repo === 'charlie')!.leaves.map((l) => l.kind).join(','), 'opencode')
   })
 
-  it('never renders the repo name on a leaf row inside its own group (the header is the only place it appears)', () => {
-    const tree = readFileSync(fileURLToPath(new URL('../src/shell/RepoTree.tsx', import.meta.url)), 'utf-8')
-    // The only place a group's `g.repo` is rendered as text is the header button.
-    const headerStart = tree.indexOf('sb-repo__header')
-    const headerEnd = tree.indexOf('</button>', headerStart)
-    const header = tree.slice(headerStart, headerEnd)
-    assert.match(header, /\{g\.repo\}/)
-    // Leaves are labelled from session titles / target labels / worker counts, never `leaf.repo`.
-    const leaves = tree.slice(tree.indexOf('const leafRow'), tree.indexOf('return (', tree.indexOf('const leafRow')))
-    assert.equal(/\{leaf\.repo\}/.test(leaves), false)
-    assert.equal(/label: (leaf|g)\.repo/.test(leaves), false)
+  it('renders the repo name only in the stats and tooltips, never as a worker row label', () => {
+    const workers = readFileSync(fileURLToPath(new URL('../src/shell/ActiveWorkers.tsx', import.meta.url)), 'utf-8')
+    const stats = readFileSync(fileURLToPath(new URL('../src/shell/WorkerStats.tsx', import.meta.url)), 'utf-8')
+    // A worker row is labelled by its bead title / id; the repo appears in the tooltip and the per-repo stat.
+    const labelStart = workers.indexOf('data-worker-label>')
+    const label = workers.slice(labelStart, workers.indexOf('</span>\n          </span>\n          <span className="sb-worker__pill', labelStart))
+    assert.match(label, /\{row\.label\}/)
+    assert.match(label, /row\.bead/)
+    assert.doesNotMatch(label, /row\.repo/)
+    assert.match(stats, /data-stat="repo-count"[^>]*data-repo=\{r\.repo\}/)
   })
 
   it('two leads in one repo share a single workers row and the group lists both leads', () => {

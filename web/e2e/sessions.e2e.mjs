@@ -7,12 +7,15 @@
  *   node e2e/sessions.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
  * Gates:
- *   1. every repo swatch on screen has a distinct computed colour;
+ *   1. every repo hue on screen (the sidebar's worker dots) is distinct;
  *   2. with slot 3 active, streaming + auto-scroll in slot 1 leaves slot 3
  *      active and slots 3-4 mounted exactly once;
  *   3. swapping agy <-> OpenCode through the pane overflow menu keeps every column
  *      width within 2px;
- *   4. clicking an already-open sidebar row changes no slot.
+ *   4. clicking an already-open worker in Active Workers changes no slot.
+ *
+ * The sidebar itself (no leads tree, Active Workers rows, stats, right-edge
+ * clipping) is gated by e2e/sidebar.e2e.mjs.
  *
  * Also writes PNGs (3440x1440 4x1, 1440x900 2x1, 390x844 phone) to SHOTS_DIR
  * for lead review; they are CI artifacts, never committed.
@@ -48,9 +51,9 @@ async function newPage(viewport) {
 /** Open Sessions at a fresh origin, wait for the model, and lay out 4x1. */
 async function openQuad(page) {
   await page.goto(`${BASE}/#/s`)
-  await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 })
+  await page.locator('.am-nav').waitFor({ timeout: 15000 })
   await page.locator('[data-pane-slot="0"] [data-side]').first().waitFor({ timeout: 15000 }).catch(() => {})
-  // Seed the four slots explicitly through the slot picker so the test does not depend on rank order.
+  // Seed the four slots explicitly so the test does not depend on rank order.
   await page.evaluate(() => {
     window.localStorage.setItem(
       'amaryl.cockpit.slots.v3',
@@ -75,6 +78,11 @@ async function openQuad(page) {
   }, null, { timeout: 15000 })
 }
 
+async function openSessionsPhone(page) {
+  await page.goto(`${BASE}/#/s`)
+  await page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
+}
+
 const slotState = (page) =>
   page.evaluate(() => {
     const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
@@ -92,16 +100,17 @@ const slotState = (page) =>
 {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
   await openQuad(page)
-  const swatches = await page.locator('.sb-repo__swatch').evaluateAll((els) =>
-    els.map((el) => getComputedStyle(el).backgroundColor),
+  // The sidebar carries no repo groups any more: a repo's colour is its workers' dots.
+  const dots = await page.locator('[data-testid="active-workers"] [data-worker-dot]').evaluateAll((els) =>
+    els.map((el) => ({ color: getComputedStyle(el).backgroundColor, hue: getComputedStyle(el).getPropertyValue('--repo-h').trim() })),
   )
-  const uniq = new Set(swatches)
-  if (swatches.length < 4) fail(`repo colours: only ${swatches.length} swatches on screen`)
-  else if (uniq.size !== swatches.length) fail(`repo colours: ${swatches.length} swatches share ${uniq.size} colours: ${[...uniq].join(', ')}`)
-  else log(`repo colours: ${swatches.length} distinct (${[...uniq].join(', ')})`)
-  // Two repos never share a hue even if their swatches render identically at low chroma.
-  const hues = await page.locator('[data-repo-group]').evaluateAll((els) => els.map((el) => getComputedStyle(el).getPropertyValue('--repo-h').trim()))
-  if (new Set(hues).size !== hues.length) fail(`repo hues collide: ${hues.join(', ')}`)
+  const uniq = new Set(dots.map((d) => d.color))
+  if (dots.length < 4) fail(`repo colours: only ${dots.length} worker dots on screen`)
+  else if (uniq.size < 4) fail(`repo colours: ${dots.length} worker dots share ${uniq.size} colours: ${[...uniq].join(', ')}`)
+  else log(`repo colours: ${uniq.size} distinct among ${dots.length} worker dots (${[...uniq].join(', ')})`)
+  // Two repos never share a hue even if their dots render identically at low chroma.
+  const hues = [...new Set(dots.map((d) => d.hue))]
+  if (hues.length < 4) fail(`repo hues collide: ${hues.join(', ')}`)
   else log(`repo hues distinct by configured order: ${hues.join(', ')}`)
   await ctx.close()
 }
@@ -184,20 +193,32 @@ async function moveToSlot(page, from, to) {
   await ctx.close()
 }
 
-// ---- 4. Clicking an already-open row changes no slot --------------------------
+// ---- 4. Clicking an already-open worker changes no slot --------------------------
 {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
   await openQuad(page)
   const before = await slotState(page)
-  // The first session row in the tree is lumen-park:agy (already open in slot 1).
-  const row = page.locator('[data-repo-group][data-repo-group="lumen-park"] [data-session-row]').first()
-  const rowKey = await row.evaluate((el) => el.closest('[data-key]')?.getAttribute('data-key'))
-  if (!before.slots.includes(rowKey)) fail(`already-open: row ${rowKey} is not open (${before.slots.join(',')})`)
+  // Seed column 4 with a running worker, then click its Active Workers row.
+  const key = 'worker:w_lp_1'
+  await page.evaluate((k) => {
+    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))
+    doc.slots[3] = { targetName: k, url: '/session/w_lp_1', kind: 'opencode' }
+    window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(doc))
+  }, key)
+  await page.reload()
+  await page.locator('.am-nav').waitFor({ timeout: 15000 })
+  await page.waitForTimeout(500)
+  const beforeOpen = await slotState(page)
+  const row = page.locator(`[data-testid="active-workers"] [data-worker-row="${key}"]`)
+  const rowKey = key
+  await row.waitFor({ timeout: 5000 }).catch(() => fail(`already-open: worker row ${key} missing`))
+  void before
+  if (!beforeOpen.slots.includes(rowKey)) fail(`already-open: row ${rowKey} is not open (${beforeOpen.slots.join(',')})`)
   await row.click()
   await page.waitForTimeout(500)
   const after = await slotState(page)
-  if (JSON.stringify(after.slots) !== JSON.stringify(before.slots)) {
-    fail(`already-open click changed slots: ${before.slots.join(',')} -> ${after.slots.join(',')}`)
+  if (JSON.stringify(after.slots) !== JSON.stringify(beforeOpen.slots)) {
+    fail(`already-open click changed slots: ${beforeOpen.slots.join(',')} -> ${after.slots.join(',')}`)
   } else log(`clicking already-open row ${rowKey} changed no slot (active is now slot ${after.active + 1})`)
   await ctx.close()
 }
@@ -206,23 +227,15 @@ async function moveToSlot(page, from, to) {
 if (SHOTS) {
   {
     const { ctx, page } = await newPage({ width: 1440, height: 900 })
-    await page.goto(`${BASE}/#/s`)
-    await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 })
-    await page.locator('[data-key="lumen-park:oc"]').click()
+    await openQuad(page)
     await page.locator('[data-pane-slot="0"] .am-pane-hd').first().waitFor({ timeout: 15000 })
-    // The buddy joins through the pane's overflow menu ("Open peer"), into the first empty slot.
-    await page.locator('[data-pane-slot="0"] [data-testid="pane-menu"]').click()
-    await page.locator('[data-testid="pane-menu-content"]:visible [data-testid="pane-menu-open-peer"]').click()
-    await page.waitForFunction(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[1]?.targetName === 'lumen-park:agy', null, { timeout: 15000 })
     await page.waitForTimeout(800)
     await page.screenshot({ path: path.join(SHOTS, 'sessions-2x1-1440x900.png') })
     await ctx.close()
   }
   {
     const { ctx, page } = await newPage({ width: 390, height: 844 })
-    await page.goto(`${BASE}/#/s`)
-    await page.locator('[data-testid="repo-tree"]').waitFor({ timeout: 15000 }).catch(() => {})
-    await page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
+    await openSessionsPhone(page)
     await page.waitForTimeout(800)
     await page.screenshot({ path: path.join(SHOTS, 'sessions-phone-390x844.png') })
     await ctx.close()

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   Activity,
   Fingerprint,
@@ -13,6 +13,7 @@ import {
   Search,
   X,
 } from 'lucide-react'
+import type { BoardResponse } from '../types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -23,8 +24,10 @@ import type { AgyAccountsResponse, LeadRow, TelemetryOverdueRoute, UsageResponse
 import { isLive, targetLabel, type PaneSide, type SessionModel } from '../sessions/model'
 import type { Panes } from '../sessions/usePanes'
 import { OverdueNudges } from './OverdueNudges'
-import { RepoTree } from './RepoTree'
-import { buildRepoGroups, rollupNeedsYou } from './sidebarRepoModel'
+import { ActiveWorkers, RecentWorkers } from './ActiveWorkers'
+import { buildActiveWorkers, type ActiveWorkersModel } from './activeWorkersModel'
+import { WorkerStats } from './WorkerStats'
+import { buildRepoGroups } from './sidebarRepoModel'
 import { overdueHash } from '../lib/telemetryModel'
 import { parseHash } from '../app/route'
 import { Emblem } from './Emblem'
@@ -36,6 +39,7 @@ import {
   SLOT_MAP_MIN_TILES,
   SLOT_MAP_QUERY,
   TALL_QUERY,
+  buildQuotaPoolMetrics,
   buildSlotTiles,
   collectSlotSources,
   type SidebarRailModel,
@@ -43,18 +47,6 @@ import {
 import { isNeedsYou, type RepoGroup } from './sidebarRepoModel'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import type { TargetTurnRef } from '../hooks/sessionNotificationModel'
-
-const COLLAPSED_REPOS_KEY = 'amaryl.sidebar.repos.collapsed.v1'
-
-function loadCollapsedRepos(): Set<string> {
-  try {
-    const raw = window.localStorage.getItem(COLLAPSED_REPOS_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [])
-  } catch {
-    return new Set()
-  }
-}
 
 export interface SidebarProps {
   variant: 'side' | 'sheet'
@@ -79,6 +71,8 @@ export interface SidebarProps {
   onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
   onSearch: () => void
   onIntent: () => void
+  /** `/api/board`, for worker bead titles and the board's lead rows. */
+  board?: BoardResponse | null
   onSync: () => void
   onHelp: () => void
   onEnroll: () => void
@@ -135,21 +129,23 @@ function statusDotClass(tone: 'live' | 'attn' | 'risk' | 'unread' | 'agy' | 'idl
 
 export function Sidebar(props: SidebarProps) {
   const { variant, route, model, panes, collapsed } = props
-  const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(() => loadCollapsedRepos())
   // Height tiers update on mount and viewport resize only (matchMedia change),
   // never on live session/worker data updates.
   const tallSidebar = useMediaQuery(TALL_QUERY)
   const slotMapTier = useMediaQuery(SLOT_MAP_QUERY)
-
+  // Elapsed times advance once a minute; a media-query change never depends on live session data.
+  const [nowMs, setNowMs] = useState(() => Date.now())
   useEffect(() => {
-    try {
-      window.localStorage.setItem(COLLAPSED_REPOS_KEY, JSON.stringify([...collapsedRepos]))
-    } catch {
-      /* ignore */
-    }
-  }, [collapsedRepos])
+    const t = window.setInterval(() => setNowMs(Date.now()), 60_000)
+    return () => window.clearInterval(t)
+  }, [])
+  const issueTitles = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const i of props.board?.all_issues ?? []) if (i.id && i.title) m.set(i.id, i.title)
+    return m
+  }, [props.board])
 
-  // Repo groups in stable config order; the hover preview and slot badges read the same reducer state as a click.
+  // Repo groups in stable config order; only the collapsed icon rail still draws them (as repo dots).
   const groups = useMemo<RepoGroup[]>(
     () =>
       buildRepoGroups({
@@ -165,22 +161,34 @@ export function Sidebar(props: SidebarProps) {
       }),
     [model, props.unreadAgy, props.unreadTargets],
   )
-  // Repo rollup of needs-you: shown on the repo header and folded into the Inbox count.
-  const repoNeedsYou = useMemo(() => rollupNeedsYou(groups), [groups])
-  const needsCount = props.needsCount + repoNeedsYou
+  // Active Workers + stats replace the leads tree. Titles come from the board; the rollup of
+  // needs-you workers still feeds the Inbox count, so removing the tree changes no number.
+  const issueTitle = useCallback((id: string) => issueTitles.get(id), [issueTitles])
+  const workers = useMemo<ActiveWorkersModel>(
+    () =>
+      buildActiveWorkers(
+        {
+          web: model.web,
+          loneAgy: model.loneAgy,
+          cfHarness: model.cfHarness,
+          remotePoolGroups: model.remotePoolGroups,
+          agyPeer: model.agyPeer,
+          leadRow: model.leadRow,
+          config: model.sidebar,
+          issueTitle,
+          nowMs: nowMs,
+        },
+        props.usage,
+      ),
+    [model, issueTitle, nowMs, props.usage],
+  )
+  const poolMetrics = useMemo(() => buildQuotaPoolMetrics(props.usage), [props.usage])
+  const needsCount = props.needsCount + workers.needsYouCount
 
   const isNavActive = (name: RouteName) =>
     route.name === name || (name === 'home' && route.name === 'needs')
   // Amber on the Inbox count only when something needs the founder; otherwise it is a quiet outline.
   const count = (name: RouteName) => (name === 'home' ? needsCount : name === 'issues' ? props.triageCount : 0)
-  const toggleRepo = (repo: string) =>
-    setCollapsedRepos((prev) => {
-      const next = new Set(prev)
-      if (next.has(repo)) next.delete(repo)
-      else next.add(repo)
-      return next
-    })
-
   if (variant === 'side' && collapsed) {
     return (
       <TooltipProvider>
@@ -354,8 +362,8 @@ export function Sidebar(props: SidebarProps) {
     <TooltipProvider>
       <aside
         className={cn(
-          'oc-sidebar am-sidebar sb flex h-full shrink-0 flex-col bg-sidebar text-sidebar-foreground',
-          variant === 'side' ? 'w-[220px] border-r border-sidebar-border' : 'w-full',
+          'oc-sidebar am-sidebar sb flex h-full min-w-0 shrink-0 flex-col bg-sidebar text-sidebar-foreground',
+          variant === 'side' ? 'w-[220px] border-r border-sidebar-border' : 'w-full min-w-0',
         )}
         data-variant={variant}
         data-tall-sidebar={tallSidebar ? 'true' : undefined}
@@ -411,22 +419,22 @@ export function Sidebar(props: SidebarProps) {
           </span>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-2 py-2.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-2.5">
           <button
             type="button"
-            className="flex h-7 max-sm:min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-sidebar-border bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:border-input hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex h-7 max-sm:min-h-10 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md border border-sidebar-border bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:border-input hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             onClick={props.onSearch}
           >
-            <span className="inline-flex items-center gap-1.5">
-              <Search size={13} strokeWidth={1.75} />
-              <span>Quick Search</span>
+            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+              <Search size={13} strokeWidth={1.75} className="shrink-0" />
+              <span className="min-w-0 truncate">Quick Search</span>
             </span>
-            <kbd className="rounded-sm border border-border bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
+            <kbd className="shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
               ⌘K
             </kbd>
           </button>
 
-          <nav className="sb-nav flex flex-col gap-0.5" aria-label="Views">
+          <nav className="am-nav sb-nav flex min-w-0 flex-col gap-0.5" aria-label="Views">
             {NAV.map((n) => {
               const c = count(n.name)
               const active = isNavActive(n.name)
@@ -446,21 +454,21 @@ export function Sidebar(props: SidebarProps) {
                   data-selected={active}
                   onClick={() => props.onNavigate({ name: n.name } as Route)}
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <n.icon size={14} strokeWidth={1.75} className={active ? 'text-[var(--color-accent-ink)]' : 'text-muted-foreground'} />
-                    <span>{variant === 'sheet' ? n.short : n.label}</span>
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <n.icon size={14} strokeWidth={1.75} className={cn('shrink-0', active ? 'text-[var(--color-accent-ink)]' : 'text-muted-foreground')} />
+                    <span className="min-w-0 truncate">{variant === 'sheet' ? n.short : n.label}</span>
                   </span>
                   {c > 0 ? (
                     <Badge
                       variant="outline"
-                      className={cn('h-4 px-1.5 text-[10px]', n.name === 'home' && 'sb-count--needs-you')}
+                      className={cn('h-4 shrink-0 px-1.5 text-[10px]', n.name === 'home' && 'sb-count--needs-you')}
                       data-testid={n.name === 'home' ? 'inbox-count' : undefined}
                       data-needs-you={n.name === 'home' || undefined}
                     >
                       {c}
                     </Badge>
                   ) : variant === 'side' ? (
-                    <span className="font-mono text-[10px] text-muted-foreground">{n.key}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{n.key}</span>
                   ) : null}
                 </button>
               )
@@ -480,7 +488,7 @@ export function Sidebar(props: SidebarProps) {
 
           <Separator className="bg-sidebar-border" />
 
-          <div className="sb-section--repos flex flex-col gap-1" data-testid="sidebar-repos">
+          <div className="sb-section--workers flex min-w-0 flex-col gap-0.5" data-testid="sidebar-workers">
             {props.opencodeDown && (
               <div
                 className="flex items-center justify-between gap-2 rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-2.5 py-1.5 text-[11px] text-destructive"
@@ -501,40 +509,19 @@ export function Sidebar(props: SidebarProps) {
               </div>
             )}
 
-            {groups.length === 0 ? (
-              props.opencodeDown ? null : (
-                <p className="px-2 py-1 text-xs text-muted-foreground">
-                  {props.available === false
-                    ? 'Sessions unavailable'
-                    : props.available === null
-                      ? 'Connecting…'
-                      : 'No live sessions'}
-                </p>
-              )
-            ) : (
-              <RepoTree
-                groups={groups}
-                model={model}
-                panes={panes}
-                variant={variant}
-                collapsedRepos={collapsedRepos}
-                onToggleRepo={toggleRepo}
-                unreadAgy={props.unreadAgy}
-                unreadTargets={props.unreadTargets}
-                unseenTurnRefs={props.unseenTurnRefs}
-                onMarkTurnSeen={props.onMarkTurnSeen}
-                mutedLeads={props.mutedLeads}
-                onToggleMuteLead={props.onToggleMuteLead}
-                onOpenSession={props.onOpenSession}
-                onNudge={props.onNudge}
-                onReview={props.onReview}
-                onPeek={props.onPeek}
-                onSettleAgy={props.onSettleAgy}
-                onUnsettleAgy={props.onUnsettleAgy}
-                onSnoozeAgy={props.onSnoozeAgy}
-                onDeleteAgySession={props.onDeleteAgySession}
-              />
+            <ActiveWorkers
+              running={workers.running}
+              needsYouCount={workers.needsYouCount}
+              panes={panes}
+              onOpenSession={props.onOpenSession}
+            />
+            {workers.running.length === 0 && !props.opencodeDown && (
+              <p className="px-2 py-1 text-xs text-muted-foreground">
+                {props.available === false ? 'Sessions unavailable' : props.available === null ? 'Connecting…' : 'No workers running'}
+              </p>
             )}
+            <WorkerStats model={workers} pool={poolMetrics} tall={tallDesktopSidebar} onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })} />
+            <RecentWorkers recent={workers.recent} panes={panes} onOpenSession={props.onOpenSession} />
           </div>
 
           {variant === 'sheet' && (
@@ -580,7 +567,7 @@ export function Sidebar(props: SidebarProps) {
           </>
         )}
 
-        <div className="flex shrink-0 items-center justify-between gap-1 border-t border-sidebar-border px-2 py-1.5 text-[11px]">
+        <div className="flex min-w-0 shrink-0 items-center justify-between gap-1 border-t border-sidebar-border px-2 py-1.5 text-[11px]">
           <HostStatusPopover
             live={props.live}
             variant={variant}

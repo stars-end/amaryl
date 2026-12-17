@@ -7,6 +7,10 @@
  *
  *   node e2e/fixture-server.mjs            (env: FIXTURE_PORT, WEB_DIST)
  *
+ * Workers ride on the lead targets (`workers`), exactly as the real
+ * `/api/review-targets` payload carries them: running, needs-you and finished,
+ * with host and timestamps. `/api/usage` carries a remote slot capacity.
+ *
  * Control endpoints for the test:
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
@@ -25,6 +29,43 @@ const DIST = process.env.WEB_DIST || path.resolve(HERE, '../../amaryl/web_dist')
 
 /** Made-up repos, in configured order. Each has one OpenCode lead and one native agy buddy. */
 export const REPOS = ['lumen-park', 'quill-ferry', 'orchid-bay', 'sable-ridge']
+
+/** Minutes before "now" for a worker's last update; also stands in for its runtime. */
+const agoMin = (m) => new Date(Date.now() - m * 60_000).toISOString()
+
+/**
+ * Made-up workers per repo, shaped like the payload the backend serves:
+ * running ones with host + updated_at, one that needs you, two finished.
+ */
+export const WORKERS = {
+  'lumen-park': [
+    { session_id: 'w_lp_1', bead: 'fx-201', title: 'worker fx-201', active: true, session_url: '/session/w_lp_1', updated_at: agoMin(47), worker_host: 'lab-1', worker_backend: 'opencode' },
+    { session_id: 'w_lp_2', bead: 'fx-202', title: 'worker fx-202', active: false, session_url: '/session/w_lp_2', updated_at: agoMin(310), worker_state: 'exited' },
+  ],
+  'quill-ferry': [
+    { session_id: 'w_qf_1', bead: 'fx-211', title: 'worker fx-211', active: true, session_url: '/session/w_qf_1', updated_at: agoMin(12), worker_host: 'lab-1', worker_backend: 'opencode' },
+    { session_id: 'w_qf_2', bead: 'fx-212', title: 'worker fx-212', active: true, session_url: '/session/w_qf_2', updated_at: agoMin(133), worker_host: 'lab-2', worker_backend: 'opencode' },
+    { session_id: 'w_qf_3', bead: 'fx-213', title: 'worker fx-213', active: true, needs_attention: 'permission', session_url: '/session/w_qf_3', updated_at: agoMin(5), worker_host: 'lab-2', worker_backend: 'opencode' },
+  ],
+  'orchid-bay': [
+    { session_id: 'w_ob_1', bead: 'fx-221', title: 'worker fx-221', active: true, session_url: '/session/w_ob_1', updated_at: agoMin(26), worker_host: 'lab-3', worker_backend: 'opencode' },
+    { session_id: 'w_ob_2', bead: 'fx-222', title: 'worker fx-222', active: false, session_url: '/session/w_ob_2', updated_at: agoMin(1900), worker_state: 'failed' },
+  ],
+  'sable-ridge': [
+    { session_id: 'w_sr_1', bead: 'fx-231', title: 'worker fx-231', active: true, needs_attention: 'question', session_url: '/session/w_sr_1', updated_at: agoMin(9), worker_host: 'lab-3', worker_backend: 'opencode' },
+  ],
+}
+
+/** Board titles for the made-up worker beads, as `/api/board` would carry them. */
+const ISSUE_TITLES = {
+  'fx-201': 'Tighten fixture search ranking',
+  'fx-211': 'Retry the fixture sync once',
+  'fx-212': 'Trim unused fixture styles',
+  'fx-213': 'Fixture permission gate',
+  'fx-221': 'Add a fixture health probe',
+  'fx-222': 'Failed fixture migration',
+  'fx-231': 'Fixture question for the founder',
+}
 
 const now = () => new Date().toISOString()
 
@@ -47,6 +88,7 @@ function targets() {
       session_title: `${repo} lead`,
       ...(needsYou.has(`${repo}:oc`) ? { needs_attention: true } : {}),
       updated_at: now(),
+      ...(WORKERS[repo] ? { workers: WORKERS[repo] } : {}),
     })
     out.push({
       target_name: `${repo}:agy`,
@@ -159,7 +201,7 @@ const emptyBoard = {
   triage_cap: 0,
   closed: [],
   activity: [],
-  all_issues: [],
+  all_issues: Object.entries(ISSUE_TITLES).map(([id, title]) => ({ id, title, status: 'in_progress', priority: 1 })),
   lanes: [],
   internals: { version: 'fixture' },
   as_of: now(),
@@ -185,6 +227,11 @@ const usage = {
   unit: 'left',
   gateway: { available: false, gateway_alive: false, version: '', providers: [] },
   agy: { available: false, accounts: [] },
+  compute: {
+    host: { available: true, label: 'lab-1', memory: { available: false }, cpu: { available: false } },
+    // Remote worker slots: 5 of the 8 taken, from the payload only.
+    colab: { available: true, configured: true, cu_balance: 1400, cu_floor: 200, max_vms: 4, remote_active_workers: 5, remote_capacity: 8, max_capacity: 8 },
+  },
 }
 
 const sidebar = {
@@ -264,7 +311,7 @@ const server = createServer(async (req, res) => {
       const s = streamFor(decodeURIComponent(h[1]))
       return json(res, { target_name: decodeURIComponent(h[1]), session_id: 'acp', messages: s.messages.slice(-30), window_offset: 0, end_offset: s.messages.length, total_messages: s.messages.length, has_more: false })
     }
-    const oc = /^\/api\/opencode\/sessions\/(ses_[A-Za-z0-9_-]+)\/events$/.exec(p)
+    const oc = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)\/events$/.exec(p)
     if (oc) {
       const id = oc[1]
       const snap = {
@@ -284,7 +331,7 @@ const server = createServer(async (req, res) => {
       req.on('close', () => res.end())
       return undefined
     }
-    const ocGet = /^\/api\/opencode\/sessions\/(ses_[A-Za-z0-9_-]+)$/.exec(p)
+    const ocGet = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)$/.exec(p)
     if (ocGet) return json(res, { session_id: ocGet[1], server: 'local', title: 'lead', cwd: '/fixtures', state: 'idle', messages: [], permissions: [] })
     return json(res, { detail: 'fixture: not routed' }, 404)
   }

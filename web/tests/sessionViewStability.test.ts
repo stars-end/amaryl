@@ -23,7 +23,7 @@ const hook = read('sessions/usePanes.ts')
 const reducer = read('sessions/slotReducer.ts')
 const leadSwitch = read('sessions/LeadSwitch.tsx')
 const app = read('App.tsx')
-const repoTree = read('shell/RepoTree.tsx')
+const activeWorkers = read('shell/ActiveWorkers.tsx')
 const sidebar = read('shell/Sidebar.tsx')
 const shellCss = read('shell/shell.css')
 
@@ -120,10 +120,10 @@ describe('sidebarRepoModel: fixed palette by configured order', () => {
     assert.equal(resolveRepoHue(2, 'x'), REPO_HUE_PALETTE[2])
     assert.equal(resolveRepoHue(5 + 1, 'x'), REPO_HUE_PALETTE[1], 'the palette wraps')
   })
-  it('RepoTree and the Sidebar rail set --repo-h inline and drop data-repo-h', () => {
-    assert.equal(repoTree.includes('data-repo-h'), false)
+  it('Active Workers rows and the Sidebar rail set --repo-h inline and drop data-repo-h', () => {
+    assert.equal(activeWorkers.includes('data-repo-h'), false)
     assert.equal(sidebar.includes('data-repo-h'), false)
-    assert.match(repoTree, /style=\{\{ '--repo-h': Math\.round\(opts\.repoHue\) \} as CSSProperties\}/)
+    assert.match(activeWorkers, /style=\{\{ '--repo-h': Math\.round\(row\.repoHue\) \} as CSSProperties\}/)
     assert.equal(shellCss.includes('.sb-repo,\n.sb-row { --repo-h: 260; }'), false)
   })
 })
@@ -134,11 +134,11 @@ describe('every sidebar open is one reducer open', () => {
     assert.equal(hook.includes('planWorkspace'), false)
     assert.equal(hook.includes('previewWorkspace'), false)
   })
-  it('RepoTree and the Sidebar rail open with no pair/force options; only an explicit right places into slot 1', () => {
-    assert.match(repoTree, /onOpenSession: \(name: string, side: PaneSide, label\?: string, url\?: string \| null\) => void/)
-    assert.equal(/preferWeb|forceAgy/.test(repoTree + sidebar + app), false)
-    assert.equal(/e\.shiftKey \? 'right' : 'left'/.test(repoTree), true)
-    assert.equal(/previewWorkspace/.test(repoTree + sidebar), false)
+  it('Active Workers rows and the Sidebar rail open with no pair/force options; only an explicit right places into slot 1', () => {
+    assert.match(activeWorkers, /onOpenSession: \(name: string, side: PaneSide, label\?: string, url\?: string \| null\) => void/)
+    assert.equal(/preferWeb|forceAgy/.test(activeWorkers + sidebar + app), false)
+    assert.equal(/e\.shiftKey \? 'right' : 'left'/.test(activeWorkers), true)
+    assert.equal(/previewWorkspace/.test(activeWorkers + sidebar), false)
   })
   it('LeadSwitch uses place/open/closeRight, never a workspace plan', () => {
     assert.equal(leadSwitch.includes('openWorkspace'), false)
