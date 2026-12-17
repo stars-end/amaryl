@@ -193,7 +193,7 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     assert.equal(parseTrackDeepLink('invalid', [p]), null)
   })
 
-  it('resolves agy and lead session targets accurately with lumen-park:agy fallback', () => {
+  it('resolves agy and lead session targets accurately; the agy fallback is opt-in', () => {
     const products = [
       makeProduct({
         repo: 'acme-app',
@@ -225,9 +225,20 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
       resolveScopeChatTarget({ role: 'agy', repo: 'acme-data', products, targets, leads }),
       { targetName: 'beta:agy', displayLabel: 'acme-data · agy' },
     )
+    // Default: no hard-coded fallback; an unknown repo takes the first available agy target.
     assert.deepEqual(
       resolveScopeChatTarget({ role: 'agy', repo: 'unknown-repo', products, targets, leads }),
+      { targetName: 'alpha:agy', displayLabel: 'alpha · agy' },
+    )
+    // Configured fallback wins when it names a live target...
+    assert.deepEqual(
+      resolveScopeChatTarget({ role: 'agy', repo: 'unknown-repo', products, targets, leads, fallbackAgyTarget: 'lumen-park:agy' }),
       { targetName: 'lumen-park:agy', displayLabel: 'lumen-park · agy' },
+    )
+    // ...and is ignored when it does not.
+    assert.deepEqual(
+      resolveScopeChatTarget({ role: 'agy', repo: 'unknown-repo', products, targets, leads, fallbackAgyTarget: 'ghost:agy' }),
+      { targetName: 'alpha:agy', displayLabel: 'alpha · agy' },
     )
     assert.equal(
       resolveRepoShortNameForItem({ beadId: 'alpha-e1', products, leads }),

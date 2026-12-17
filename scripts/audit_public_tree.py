@@ -15,6 +15,10 @@ A term flags any lead/agent target token built from it: `<term>:agy`, `<term>:oc
 Bundled build output under amaryl/web_dist is treated as source: it is scanned
 for these tokens too, so a name that survives only in a compiled bundle still fails.
 
+Scope: real-agent-target terms scan the working tree and amaryl/web_dist ONLY, never
+git history (earlier commits already contain the names and landed history is never
+rewritten). AUDIT_BLOCKLIST keeps scanning the full history unchanged.
+
 Exits 0 ONLY when zero findings appear.
 """
 
@@ -81,15 +85,23 @@ def target_token_pattern(term: str) -> re.Pattern[str]:
     return re.compile(TARGET_TOKEN_TMPL.format(term=re.escape(term)), re.I)
 
 
-def load_patterns() -> list[tuple[str, re.Pattern[str]]]:
-    patterns = list(BASE_PATTERNS)
+def load_patterns() -> tuple[list[tuple[str, re.Pattern[str]]], list[tuple[str, re.Pattern[str]]]]:
+    """Returns (history_patterns, tree_only_patterns).
+
+    Base patterns and AUDIT_BLOCKLIST apply to the working tree and git history alike.
+    real-agent-target terms apply to the working tree only: they describe a class of
+    names, not a single literal, and older commits that contain them are history
+    that is never rewritten. Scanning history for them would fail every PR forever.
+    """
+    history_patterns: list[tuple[str, re.Pattern[str]]] = list(BASE_PATTERNS)
     terms = _load_terms("AUDIT_BLOCKLIST")
     if terms:
         joined = "|".join(re.escape(t) for t in terms)
-        patterns.append(("custom-blocklist", re.compile(rf"(?:{joined})", re.I)))
+        history_patterns.append(("custom-blocklist", re.compile(rf"(?:{joined})", re.I)))
+    tree_only: list[tuple[str, re.Pattern[str]]] = []
     for term in _load_terms("AUDIT_TARGET_BLOCKLIST"):
-        patterns.append(("real-agent-target", target_token_pattern(term)))
-    return patterns
+        tree_only.append(("real-agent-target", target_token_pattern(term)))
+    return history_patterns, tree_only
 
 
 def scan_text(label: str, text: str, patterns: list[tuple[str, re.Pattern[str]]]) -> list[str]:
@@ -123,7 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     working_tree_only = "--working-tree" in raw_argv
     all_refs = "--all-refs" in raw_argv
-    patterns = load_patterns()
+    history_patterns, tree_only_patterns = load_patterns()
+    patterns = history_patterns + tree_only_patterns
     findings: list[str] = []
     for path in candidate_files():
         rel = path.relative_to(ROOT)
@@ -150,7 +163,9 @@ def main(argv: list[str] | None = None) -> int:
             check=False,
         )
         if proc.returncode == 0 and proc.stdout:
-            findings.extend(scan_text("git-history", proc.stdout, patterns))
+            # History sees base + AUDIT_BLOCKLIST patterns only; real-agent-target terms are
+            # working-tree-only so already-landed commits never fail a new PR.
+            findings.extend(scan_text("git-history", proc.stdout, history_patterns))
 
     if findings:
         print(f"AUDIT FAILED: {len(findings)} finding(s):")

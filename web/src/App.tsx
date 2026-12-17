@@ -962,6 +962,7 @@ export function App() {
         products: scopes?.products,
         targets,
         leads: board?.leads,
+        fallbackAgyTarget: sidebarConfig.fallback_agy_target,
       })
       if (!resolved) {
         showToast(`No ${opts.role} session available for ${opts.repo || 'workspace'}.`)
@@ -1005,7 +1006,7 @@ export function App() {
       setComposerFocusTick((n) => n + 1)
       openSession(resolved.targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
     },
-    [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession],
+    [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession, sidebarConfig.fallback_agy_target],
   )
 
   const draftInComposer = useCallback(
@@ -1017,6 +1018,7 @@ export function App() {
         products: scopes?.products,
         targets,
         leads: board?.leads,
+        fallbackAgyTarget: sidebarConfig.fallback_agy_target,
       })
       if (!resolved) {
         navigator.clipboard?.writeText(req.text).catch(() => {})
@@ -1038,7 +1040,7 @@ export function App() {
       setComposerFocusTick((n) => n + 1)
       openSession(resolved.targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
     },
-    [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession],
+    [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession, sidebarConfig.fallback_agy_target],
   )
 
   const discussDecisionAgy = useCallback(

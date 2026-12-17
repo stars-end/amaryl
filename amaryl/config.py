@@ -47,7 +47,7 @@ class CfHarnessTargetConfig:
     url: str
     label: str
     bearer_token_file: Path | None = None
-    session_id: str = "default-session"
+    session_id: str = "default"
     read_only: bool = True
 
 
@@ -276,6 +276,10 @@ class BoardConfig:
     # Live Product Scopes ([scopes] in config.toml).
     scopes_dir: Path | None = None
     scopes_cache_ttl_seconds: int = 30
+    # Last-resort agy target when no target matches the product repo and the `<repo>:agy`
+    # candidate is not a live target. Empty means: use the repo candidate. Deployment-specific,
+    # so it is never a built-in name ([scopes] fallback_agy_target; AMARYL_FALLBACK_AGY_TARGET).
+    scopes_fallback_agy_target: str = ""
 
     # Pluggable worker adapters ([workers] in config.toml).
     workers_adapter: str = "local"
@@ -423,6 +427,8 @@ class BoardConfig:
             "agy_only_leads": list(self.sidebar_agy_only_leads),
             "collapse_secondary_sections": bool(self.sidebar_collapse_secondary_sections),
             "repos": self._sidebar_repos_dict(),
+            # Mirrors [scopes] fallback_agy_target so the web client resolves the same last-resort agy target.
+            "fallback_agy_target": self.scopes_fallback_agy_target,
         }
 
     def _sidebar_repos_dict(self) -> dict[str, Any]:
@@ -581,7 +587,7 @@ def _parse_cf_harness_target(key: str, raw: Any) -> CfHarnessTargetConfig:
     label = str(raw.get("label") or clean_key).strip()[:80] or clean_key
     raw_token_file = str(raw.get("bearer_token_file") or "").strip()
     token_file = _expand(raw_token_file) if raw_token_file else None
-    session_id = str(raw.get("session_id") or "default-session").strip() or "default-session"
+    session_id = str(raw.get("session_id") or "default").strip() or "default"
     if not CF_HARNESS_SESSION_ID_RE.fullmatch(session_id):
         raise ValueError(f"cf_harness.targets.{clean_key}: invalid session_id")
     read_only = bool(raw.get("read_only", True))
@@ -980,6 +986,8 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.scopes_dir = _expand(str(raw_scopes_dir))
     if "cache_ttl_seconds" in scopes:
         cfg.scopes_cache_ttl_seconds = max(1, min(300, int(scopes["cache_ttl_seconds"])))
+    if "fallback_agy_target" in scopes:
+        cfg.scopes_fallback_agy_target = str(scopes["fallback_agy_target"] or "").strip()
 
     if isinstance(workers, dict):
         if workers.get("adapter"):
@@ -1165,7 +1173,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
             merged_targets[parsed_t.key] = parsed_t
         cfg.cf_harness_targets = merged_targets
     env_cf_url = (os.environ.get("AMARYL_CF_HARNESS_URL") or "").strip()
-    env_cf_target = (os.environ.get("AMARYL_CF_HARNESS_TARGET") or "lumen-park-cf").strip()
+    env_cf_target = (os.environ.get("AMARYL_CF_HARNESS_TARGET") or "cf").strip()
     env_cf_label = (os.environ.get("AMARYL_CF_HARNESS_LABEL") or "").strip()
     env_cf_token = (os.environ.get("AMARYL_CF_HARNESS_BEARER_TOKEN_FILE") or "").strip()
     env_cf_session = (os.environ.get("AMARYL_CF_HARNESS_SESSION_ID") or "").strip()
@@ -1179,7 +1187,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
                 env_cf_token
                 or (str(existing.bearer_token_file) if existing and existing.bearer_token_file else "")
             ),
-            "session_id": env_cf_session or (existing.session_id if existing else "default-session"),
+            "session_id": env_cf_session or (existing.session_id if existing else "default"),
             "read_only": _parse_env_bool(env_cf_ro) if env_cf_ro is not None else (existing.read_only if existing else True),
         }
         parsed_env_t = _parse_cf_harness_target(env_cf_target, raw_env_target)
@@ -1223,6 +1231,8 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.scopes_dir = _expand(os.environ["AMARYL_SCOPES_DIR"])
     if os.environ.get("AMARYL_SCOPES_CACHE_TTL_SECONDS"):
         cfg.scopes_cache_ttl_seconds = max(1, min(300, int(os.environ["AMARYL_SCOPES_CACHE_TTL_SECONDS"])))
+    if "AMARYL_FALLBACK_AGY_TARGET" in os.environ:
+        cfg.scopes_fallback_agy_target = os.environ["AMARYL_FALLBACK_AGY_TARGET"].strip()
     if os.environ.get("AMARYL_WORKERS_ADAPTER"):
         cfg.workers_adapter = os.environ["AMARYL_WORKERS_ADAPTER"].strip().lower() or "local"
     if os.environ.get("AMARYL_WORKERS_BASE_DIR"):

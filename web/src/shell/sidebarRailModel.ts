@@ -25,6 +25,7 @@ export const DEFAULT_SIDEBAR_CONFIG: SidebarConfig = {
   primary_leads: [],
   agy_only_leads: [],
   collapse_secondary_sections: true,
+  fallback_agy_target: '',
 }
 
 export function normalizeSidebarConfig(raw?: Partial<SidebarConfig> | null): SidebarConfig {
@@ -39,6 +40,7 @@ export function normalizeSidebarConfig(raw?: Partial<SidebarConfig> | null): Sid
     collapse_secondary_sections:
       typeof raw?.collapse_secondary_sections === 'boolean' ? raw.collapse_secondary_sections : true,
     ...(Array.isArray(repos) || (repos && typeof repos === 'object') ? { repos } : {}),
+    fallback_agy_target: typeof raw?.fallback_agy_target === 'string' ? raw.fallback_agy_target.trim() : '',
   }
 }
 

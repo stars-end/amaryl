@@ -58,7 +58,7 @@ def _make_mock_worker_client(
             return httpx.Response(
                 200,
                 json={
-                    "session_id": request.headers.get("x-cos-session-id", "default-session"),
+                    "session_id": request.headers.get("x-cos-session-id", "default"),
                     "read_only": True,
                     "runtime": "cloudflare-native",
                     "storage_class": "plain-durable-object-sqlite-10gb",
@@ -221,7 +221,7 @@ def test_cf_harness_proxy_contract_auth_injection_and_no_secret_leak(tmp_path: P
             url="https://cf-lumen-park.example.com",
             label="lumen-park · CF",
             bearer_token_file=token_file,
-            session_id="default-session",
+            session_id="default",
             read_only=True,
         )
     }
@@ -288,7 +288,7 @@ def test_cf_harness_proxy_contract_auth_injection_and_no_secret_leak(tmp_path: P
         assert snap_body["events"][0]["seq"] == 2
         assert token_secret not in snap.text
         assert recorded[-1]["headers"]["authorization"] == f"Bearer {token_secret}"
-        assert recorded[-1]["headers"]["x-cos-session-id"] == "default-session"
+        assert recorded[-1]["headers"]["x-cos-session-id"] == "default"
         assert recorded[-1]["params"]["after_seq"] == "1"
 
         # 4. Prompt proxy forwards prompt + mode and returns metrics
@@ -329,7 +329,7 @@ def test_cf_harness_enforces_tailscale_auth_and_fails_closed_on_missing_token_fi
             url="https://cf-lumen-park.example.com",
             label="lumen-park · CF",
             bearer_token_file=missing_token,
-            session_id="default-session",
+            session_id="default",
             read_only=True,
         )
     }
@@ -374,7 +374,7 @@ async def test_cf_harness_sse_stream_emits_snapshot_and_incremental_events(tmp_p
             url="https://cf-lumen-park.example.com",
             label="lumen-park · CF",
             bearer_token_file=None,
-            session_id="default-session",
+            session_id="default",
             read_only=True,
         )
     }

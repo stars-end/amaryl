@@ -92,7 +92,7 @@ def test_audit_public_tree_blocklist_and_working_tree_mode(monkeypatch) -> None:
     spec.loader.exec_module(mod)
 
     monkeypatch.setenv("AUDIT_BLOCKLIST", "secret-corp-term,another-private-host")
-    patterns = mod.load_patterns()
+    patterns = mod.load_patterns()[0] + mod.load_patterns()[1]
     hits = mod.scan_text("sample.ts", "const host = 'another-private-host';\n", patterns)
     assert len(hits) == 1
     assert "[custom-blocklist]" in hits[0]
@@ -117,7 +117,7 @@ def test_audit_rejects_real_agent_target_names(tmp_path: Path, monkeypatch) -> N
     mod = _load_audit_module("audit_public_tree_targets")
     slug = _real_slug()
     monkeypatch.setenv("AUDIT_TARGET_BLOCKLIST", slug.upper())  # case-insensitive
-    patterns = mod.load_patterns()
+    patterns = mod.load_patterns()[0] + mod.load_patterns()[1]
 
     # The pre-fix smoke-fixture shape: an agy target, its snapshot builder and the CF companion row.
     leaky = "\n".join(
@@ -166,8 +166,8 @@ def test_audit_rejects_real_agent_target_names(tmp_path: Path, monkeypatch) -> N
     deny = tmp_path / "targets.txt"
     deny.write_text(f"# private targets\n{slug}\n\nother-private\n", encoding="utf-8")
     monkeypatch.setenv("AUDIT_TARGET_BLOCKLIST_FILE", str(deny))
-    assert mod.scan_text("x.ts", "t = 'other-private:agy'", mod.load_patterns())
-    assert mod.scan_text("x.ts", f"t = '{slug}:agy'", mod.load_patterns())
+    assert mod.scan_text("x.ts", "t = 'other-private:agy'", mod.load_patterns()[0] + mod.load_patterns()[1])
+    assert mod.scan_text("x.ts", f"t = '{slug}:agy'", mod.load_patterns()[0] + mod.load_patterns()[1])
 
 
 def test_audit_public_tree_fails_repo_with_real_agent_target_and_passes_synthetic(
@@ -213,17 +213,15 @@ def test_audit_public_tree_fails_repo_with_real_agent_target_and_passes_syntheti
     monkeypatch.setenv("AUDIT_TARGET_BLOCKLIST", slug)
     assert mod.main(["--working-tree"]) == 0
 
-    # A real lead/agent target name committed to tracked source: fails, without echoing the name.
+    # A real lead/agent target name in tracked source: fails, without echoing the name.
     (repo / "web" / "smoke" / "smoke.mjs").write_text(
         f"const snap = buildLongAgySnapshot('{slug}:agy', 'sid-x', '{slug} · agy')\n", encoding="utf-8"
     )
     git("add", ".")
     git("commit", "-m", "leaky fixture")
     assert mod.main(["--working-tree"]) == 1
-    assert mod.main([]) == 1  # history scan catches it too
 
     # web_dist build output is tracked source for this purpose: a name only in the bundle still fails.
-    (repo / "web" / "smoke" / "smoke.mjs").write_text("const agy = () => null\n", encoding="utf-8")
     (repo / "amaryl" / "web_dist" / "assets").mkdir(parents=True)
     (repo / "amaryl" / "web_dist" / "assets" / "index-abc.js").write_text(
         f'const snap=buildLongAgySnapshot("{slug}:agy","sid-x");', encoding="utf-8"
@@ -231,6 +229,21 @@ def test_audit_public_tree_fails_repo_with_real_agent_target_and_passes_syntheti
     git("add", ".")
     git("commit", "-m", "bundle leak")
     assert mod.main(["--working-tree"]) == 1
+
+    # History is never rewritten: once the name exists ONLY in earlier commits (the working tree
+    # is clean again), the real-agent-target check passes even though the history still has it.
+    (repo / "web" / "smoke" / "smoke.mjs").write_text("const agy = () => null\n", encoding="utf-8")
+    (repo / "amaryl" / "web_dist" / "assets" / "index-abc.js").write_text("const snap=()=>null;", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "scrub")
+    assert mod.main(["--working-tree"]) == 0
+    assert mod.main([]) == 0
+
+    # AUDIT_BLOCKLIST keeps scanning history unchanged: a literal that survives only in history fails.
+    monkeypatch.setenv("AUDIT_BLOCKLIST", "leaky fixture")
+    assert mod.main(["--working-tree"]) == 0
+    assert mod.main([]) == 1
+    monkeypatch.delenv("AUDIT_BLOCKLIST")
 
     # Without the denylist configured the audit behaves exactly as before.
     monkeypatch.delenv("AUDIT_TARGET_BLOCKLIST")
@@ -336,6 +349,7 @@ collapse_secondary_sections = false
             "agy_only_leads": ["lumen-park"],
             "collapse_secondary_sections": False,
             "repos": {},
+            "fallback_agy_target": "",
         }
         rt = client.get("/api/review-targets")
         assert rt.status_code == 200

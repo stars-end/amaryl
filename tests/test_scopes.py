@@ -1252,3 +1252,68 @@ def test_unmapped_active_is_deduplicated_across_overlapping_sources(
     assert ids == ["u-dup"], f"unmapped_active must list each Bead once, got {ids}"
     # The report-level count is deduplicated across products as well.
     assert snap["unmapped_active_ids"] == ["u-dup"]
+
+
+def test_fallback_agy_target_is_configurable_and_default_uses_repo_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No built-in fallback name: the default resolves the `<repo>:agy` candidate; a configured
+    fallback is honoured only when it names a live target."""
+    from amaryl.config import BoardConfig as _BoardConfig
+    from amaryl.scopes import _resolve_product_targets
+
+    monkeypatch.delenv("AMARYL_FALLBACK_AGY_TARGET", raising=False)
+
+    # Default: empty, from config.toml, and from the environment (env wins).
+    assert _BoardConfig().scopes_fallback_agy_target == ""
+    assert load_config().scopes_fallback_agy_target == ""
+    cfg_path = tmp_path / "scopes.toml"
+    cfg_path.write_text('[scopes]\nfallback_agy_target = "shared-pool:agy"\n', encoding="utf-8")
+    assert load_config(cfg_path).scopes_fallback_agy_target == "shared-pool:agy"
+    assert load_config(cfg_path).sidebar_dict()["fallback_agy_target"] == "shared-pool:agy"
+    monkeypatch.setenv("AMARYL_FALLBACK_AGY_TARGET", "override:agy")
+    assert load_config(cfg_path).scopes_fallback_agy_target == "override:agy"
+    monkeypatch.delenv("AMARYL_FALLBACK_AGY_TARGET")
+
+    def resolve(cfg: _BoardConfig, targets: list[dict[str, Any]]) -> tuple[str, str]:
+        return _resolve_product_targets(
+            "acme-app", {}, cfg=cfg, targets=targets, board_leads=[], alias_map={}
+        )
+
+    # Only a foreign agy target is live: `<repo>:agy` is not among the targets.
+    targets = [{"target_name": "shared-pool:agy", "app": "antigravity"}]
+
+    default_cfg = _BoardConfig()
+    assert default_cfg.scopes_fallback_agy_target == ""
+    assert resolve(default_cfg, targets)[1] == "acme-app:agy", "default must use the repo candidate"
+
+    configured = _BoardConfig(scopes_fallback_agy_target="shared-pool:agy")
+    assert resolve(configured, targets)[1] == "shared-pool:agy", "configured fallback is honoured when live"
+
+    # A configured fallback that is not a live target never wins over the repo candidate.
+    ghost = _BoardConfig(scopes_fallback_agy_target="ghost:agy")
+    assert resolve(ghost, targets)[1] == "acme-app:agy"
+
+    # An exact repo match still beats any configured fallback.
+    own = [{"target_name": "acme-app:agy", "app": "antigravity"}, {"target_name": "shared-pool:agy", "app": "antigravity"}]
+    assert resolve(configured, own)[1] == "acme-app:agy"
+
+
+def test_cf_harness_env_defaults_are_neutral(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The env-only CF companion target gets neutral key/session defaults, never a built-in name."""
+    for name in (
+        "AMARYL_CF_HARNESS_TARGET",
+        "AMARYL_CF_HARNESS_SESSION_ID",
+        "AMARYL_CF_HARNESS_TARGETS_JSON",
+        "AMARYL_CF_HARNESS_LABEL",
+        "AMARYL_CF_HARNESS_BEARER_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AMARYL_CF_HARNESS_URL", "https://companion.example.org/")
+    cfg = load_config()
+    assert list(cfg.cf_harness_targets) == ["cf"]
+    assert cfg.cf_harness_targets["cf"].session_id == "default"
+    monkeypatch.setenv("AMARYL_CF_HARNESS_TARGET", "my-companion")
+    monkeypatch.setenv("AMARYL_CF_HARNESS_SESSION_ID", "my-session")
+    cfg = load_config()
+    assert cfg.cf_harness_targets["my-companion"].session_id == "my-session"

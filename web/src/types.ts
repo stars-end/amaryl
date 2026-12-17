@@ -172,6 +172,8 @@ export interface SidebarConfig {
   collapse_secondary_sections: boolean
   /** Repo group order; a list of names or a table keyed by repo name with an optional `color`. */
   repos?: string[] | Record<string, { color?: string } | undefined>
+  /** Optional last-resort agy target for scope chats when nothing matches the repo; empty = first available. */
+  fallback_agy_target?: string
 }
 
 export interface HealthResponse {

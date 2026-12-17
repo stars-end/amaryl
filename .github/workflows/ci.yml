@@ -76,6 +76,7 @@ jobs:
       - name: Public-tree audit (working tree and full history)
         env:
           AUDIT_BLOCKLIST: ${{ secrets.AUDIT_BLOCKLIST }}
+          AUDIT_TARGET_BLOCKLIST: ${{ secrets.AUDIT_TARGET_BLOCKLIST }}
         run: python scripts/audit_public_tree.py
 
   web:

@@ -216,13 +216,15 @@ stale_hours = 36
 # Optional experimental Cloudflare Native read-only companion backend (disabled by default).
 # Env overrides: AMARYL_CF_HARNESS_ENABLED, AMARYL_CF_HARNESS_URL, AMARYL_CF_HARNESS_TARGET,
 # AMARYL_CF_HARNESS_LABEL, AMARYL_CF_HARNESS_BEARER_TOKEN_FILE, AMARYL_CF_HARNESS_TARGETS_JSON.
+# When AMARYL_CF_HARNESS_URL is set without AMARYL_CF_HARNESS_TARGET the target key is "cf", and
+# without AMARYL_CF_HARNESS_SESSION_ID the session id is "default".
 enabled = false
 
-# [cf_harness.targets.lumen-park-cf]
-# url = "https://cf-lumen-park.example.com"
-# label = "lumen-park · CF"
-# bearer_token_file = "~/.config/amaryl/cf-lumen-park-token"
-# session_id = "default-session"
+# [cf_harness.targets.my-companion]
+# url = "https://cf-companion.example.com"
+# label = "my-companion · CF"
+# bearer_token_file = "~/.config/amaryl/cf-companion-token"
+# session_id = "default"
 # read_only = true
 
 [automations]
@@ -259,6 +261,10 @@ cache_ttl_seconds = 120
 # Env overrides: AMARYL_SCOPES_DIR, AMARYL_SCOPES_CACHE_TTL_SECONDS.
 # scopes_dir = "~/.local/state/amaryl-scopes"
 cache_ttl_seconds = 30
+# Optional last-resort agy session target (e.g. "my-repo:agy") used when no live target matches a
+# product repo. Empty (default) uses the repo candidate "<repo>:agy". Applies to the board and the
+# web client. Env override: AMARYL_FALLBACK_AGY_TARGET.
+# fallback_agy_target = "my-repo:agy"
 
 [workers]
 # Pluggable Lead->Worker adapter contract: "local" (built-in git worktrees + stock bd) or "command".

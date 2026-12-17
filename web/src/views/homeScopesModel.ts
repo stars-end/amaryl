@@ -331,7 +331,8 @@ export function parseTrackDeepLink(
 /**
  * Resolve a repo/lead string to a live `agy` or `lead` session target.
  * Order: explicit product scope target -> exact `<repo>:agy` / `<repo>:oc` in targets
- * -> matching Board lead -> `lumen-park:agy` -> first available agy/web target.
+ * -> matching Board lead -> the configured fallback agy target (when set and live)
+ * -> first available agy/web target.
  */
 export function resolveScopeChatTarget(opts: {
   role: 'agy' | 'lead'
@@ -340,8 +341,10 @@ export function resolveScopeChatTarget(opts: {
   products?: ProductScope[]
   targets: ReviewTarget[]
   leads?: LeadRow[]
+  /** Deployment-configured last-resort agy target; empty (default) falls through to the first available. */
+  fallbackAgyTarget?: string
 }): { targetName: string; displayLabel: string } | null {
-  const { role, repo = '', leadName = '', products = [], targets, leads = [] } = opts
+  const { role, repo = '', leadName = '', products = [], targets, leads = [], fallbackAgyTarget = '' } = opts
   const norm = (s: string) => s.trim().toLowerCase()
   const byName = new Map(targets.map((t) => [t.target_name, t]))
 
@@ -398,11 +401,14 @@ export function resolveScopeChatTarget(opts: {
   }
 
   if (role === 'agy') {
-    const fallbackAgy = desiredTargets.find((t) => norm(t.target_name) === 'lumen-park:agy' || norm(leadBase(t.target_name)) === 'lumen-park')
-    if (fallbackAgy) {
-      return {
-        targetName: fallbackAgy.target_name,
-        displayLabel: 'lumen-park · agy',
+    const wanted = norm(fallbackAgyTarget)
+    if (wanted) {
+      const fallbackAgy = desiredTargets.find((t) => norm(t.target_name) === wanted)
+      if (fallbackAgy) {
+        return {
+          targetName: fallbackAgy.target_name,
+          displayLabel: `${leadBase(fallbackAgy.target_name)} · agy`,
+        }
       }
     }
   }
@@ -453,7 +459,7 @@ export function resolveRepoShortNameForItem(opts: {
     if (lr?.repo) return lr.repo
     return cleanLead
   }
-  return cleanRepo || 'lumen-park'
+  return cleanRepo
 }
 
 /** Resolve human-readable product name for a repo slug, falling back to the slug itself. */

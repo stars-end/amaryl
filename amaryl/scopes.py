@@ -671,8 +671,9 @@ def _resolve_product_targets(
         cand = f"{repo}:agy"
         if cand in target_names or not target_names:
             agy_target = cand
-        elif "lumen-park:agy" in target_names:
-            agy_target = "lumen-park:agy"
+        elif cfg.scopes_fallback_agy_target and cfg.scopes_fallback_agy_target in target_names:
+            # Deployment-configured fallback; only used when it names a live target.
+            agy_target = cfg.scopes_fallback_agy_target
         else:
             agy_target = cand
 

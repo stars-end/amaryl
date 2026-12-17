@@ -407,7 +407,7 @@ export function HomeView({
     (role: 'agy' | 'lead') => {
       const chips = Array.from(selectedChips.values())
       if (chips.length === 0 || !onDiscussWithTarget) return
-      const repo = chips[0].repo || products[0]?.repo || 'lumen-park'
+      const repo = chips[0].repo || products[0]?.repo || ''
       clearSelection()
       onDiscussWithTarget({ role, repo, chips })
     },
