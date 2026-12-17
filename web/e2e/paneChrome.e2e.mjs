@@ -91,10 +91,20 @@ async function openSessions(page, { visible, preset = 'row', slots }) {
   }
   const filled = slots.filter((s) => s.targetName).length
   await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot]').length >= n, filled, { timeout: 15000 })
+  // Quiesce: the app must have accepted the requested layout before a gate acts on it. Without
+  // this, a slow mount can leave a gate clicking a pane whose slot is about to be rewritten.
+  const want = JSON.stringify([...slots, EMPTY, EMPTY, EMPTY, EMPTY].slice(0, 4).map((s) => s.targetName))
+  await page
+    .waitForFunction(
+      (w) => JSON.stringify((JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').slots ?? []).map((s) => s?.targetName ?? '')) === w,
+      want,
+      { timeout: 5000 },
+    )
+    .catch(() => {})
   await page.waitForTimeout(400)
 }
 
-/** True when every filled pane carries the 28px header (`.am-pane-hd`); reported once per gate that needs it. */
+/** True when every filled pane carries the pane header (`.am-pane-hd`); reported once per gate that needs it. */
 async function requireHeaders(page, label) {
   const n = await page.locator('[data-pane-slot] .am-pane-hd').count()
   if (n === 0) {
