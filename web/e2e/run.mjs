@@ -1,7 +1,7 @@
 /**
  * `npm run e2e`: start the synthetic fixture backend, run the behavioural
- * gates (Sessions stability, pane chrome / toolbar, the left sidebar, the
- * per-column session dropdown, Model Evals, then Fleet -> Shipping Speed) against the built `amaryl/web_dist`, stop the
+ * gates (Sessions stability, pane chrome / toolbar, the left sidebar,
+ * colour schemes, the per-column session dropdown, Model Evals, then Fleet -> Shipping Speed) against the built `amaryl/web_dist`, stop the
  * backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -41,7 +41,7 @@ if (!healthy) {
 }
 
 let code = 0
-for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'sessionSwitcher.e2e.mjs', 'founderTimezone.e2e.mjs', 'evals.e2e.mjs', 'fleetSpeed.e2e.mjs']) {
+for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'schemes.e2e.mjs', 'sessionSwitcher.e2e.mjs', 'founderTimezone.e2e.mjs', 'evals.e2e.mjs', 'fleetSpeed.e2e.mjs']) {
   console.log(`\n== ${spec} ==`)
   const run = spawn(process.execPath, [path.join(HERE, spec)], {
     env: { ...process.env, FIXTURE_URL: BASE, ...(SHOTS ? { SHOTS_DIR: SHOTS } : {}) },

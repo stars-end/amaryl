@@ -4,6 +4,7 @@
  *
  *   body and header text >= 4.5:1 on the tinted header and the washed pane body
  *   muted text (title, meta) >= 3:1
+ *   every neighbouring pair of 4x1 headers clears an OKLCH delta
  *
  * Also pins the token layer: every scheme defines the full primitive set, and `calm` is the
  * original palette so the default scheme paints what shipped before the scheme layer existed.
@@ -13,7 +14,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import { composite, contrast, hexToRgb, mixInOklch, oklchToRgb, rgbToOklch, type Oklch, type Rgb } from '../src/lib/color.ts'
-import { SCHEMES, TINT_LEVELS, PANE_TINT_L, PANE_TINT_C, PANE_WASH_RATIO, parseSchemes, REPO_SAMPLE_HUES } from '../src/lib/schemes.ts'
+import { SCHEMES, TINT_LEVELS, PANE_TINT_L, PANE_TINT_C, PANE_WASH_RATIO, HEADER_DELTA, ELEVATION_SURFACES, parseSchemes, REPO_SAMPLE_HUES } from '../src/lib/schemes.ts'
 
 const css = readFileSync(new URL('../src/schemes/primitives.css', import.meta.url), 'utf8')
   + readFileSync(new URL('../src/schemes/surfaces.css', import.meta.url), 'utf8')
@@ -86,11 +87,63 @@ describe('WCAG contrast on tinted panes', () => {
   }
 })
 
+describe('adjacent 4x1 headers are distinguishable', () => {
+  const oklchDelta = (A: Oklch, B: Oklch) => {
+    const dh = ((((A.h - B.h) % 360) + 540) % 360) - 180
+    return Math.hypot(A.l - B.l, A.c - B.c, 2 * A.c * B.c * Math.sin((dh * Math.PI) / 360))
+  }
+  /**
+   * The header as painted: the pane body is the repo hue washed over the column's surface
+   * (color-mix in OKLCH), and the header is the tint at the scheme's alpha composited over that
+   * body. Same arithmetic as pane.css; the Playwright gate (e2e/schemes.e2e.mjs) measures the pixels.
+   */
+  const headerAt = (s: Record<string, string>, hue: number, column: number) => {
+    const strength = Number(s['--tint-strength'])
+    const body = mixInOklch(tintOf(hue), strength * PANE_WASH_RATIO, rgbToOklch(hexToRgb(s[ELEVATION_SURFACES[column % 2]])))
+    return rgbToOklch(composite(oklchToRgb(tintOf(hue)), strength, body))
+  }
+
+  it('every neighbouring pair of columns clears the delta, whatever repos sit side by side', () => {
+    for (const name of SCHEMES) {
+      const s = parsed[name]
+      for (const hA of REPO_SAMPLE_HUES) {
+        for (const hB of REPO_SAMPLE_HUES) {
+          // A left column (even) next to a right column (odd), and the other way round.
+          for (const [a, b] of [[0, 1], [1, 0]]) {
+            const d = oklchDelta(headerAt(s, hA, a), headerAt(s, hB, b))
+            assert.ok(d >= HEADER_DELTA, `${name}: hue ${hA} (column ${a}) next to hue ${hB} (column ${b}) delta ${d.toFixed(4)} < ${HEADER_DELTA}`)
+          }
+        }
+      }
+    }
+  })
+  it('two panes of the same repo side by side still differ: the column alternates elevation', () => {
+    for (const name of SCHEMES) {
+      const s = parsed[name]
+      for (const hue of REPO_SAMPLE_HUES) {
+        const d = oklchDelta(headerAt(s, hue, 0), headerAt(s, hue, 1))
+        assert.ok(d >= HEADER_DELTA, `${name}: same repo hue ${hue} across two columns delta ${d.toFixed(4)} < ${HEADER_DELTA}`)
+      }
+    }
+  })
+  it('hue alone cannot carry it: without the elevation step the tint leaves neighbours under the delta', () => {
+    // Documents why the elevation alternation exists; if a scheme ever makes hue alone enough,
+    // this will fail and the alternation can be reconsidered.
+    const s = parsed.calm
+    const strength = Number(s['--tint-strength'])
+    const flat = REPO_SAMPLE_HUES.slice(0, 2).map((h) => {
+      const body = mixInOklch(tintOf(h), strength * PANE_WASH_RATIO, rgbToOklch(hexToRgb(s['--s1'])))
+      return rgbToOklch(composite(oklchToRgb(tintOf(h)), strength, body))
+    })
+    assert.ok(oklchDelta(flat[0], flat[1]) < HEADER_DELTA)
+  })
+})
+
 const REQUIRED = [
   '--s0', '--s1', '--s2', '--s3', '--s4', '--s5',
   '--t1', '--t2', '--t3', '--t4',
   '--line', '--line-strong',
-  '--c-accent', '--c-accent-hover', '--c-attention', '--c-live', '--c-danger',
+  '--c-accent', '--c-accent-hover', '--c-attention', '--c-live', '--c-danger', '--c-info',
   '--tint-strength', '--divider-strength', '--divider-w',
-  '--line-pane', '--surface-sidebar', '--c-info',
+  '--line-pane', '--surface-sidebar',
 ]

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getShippingSpeed, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
+import { useAppearance } from './hooks/appearance'
 import { useUiTelemetry } from './hooks/useUiTelemetry'
 import { AskView, type AskFeedback } from './components/AskView'
 import { AGY_ACP_PREFIX } from './components/ConversationDeck'
@@ -841,6 +842,7 @@ export function App() {
   // replaces it, so the Feed never becomes a second rail beside the Inbox.
   const feedDocked = !isUltra && isFeedDocked(feedPinned, isWide)
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
+  const [appearance, updateAppearance] = useAppearance()
   const updateRailPrefs = useCallback((next: RailPrefs) => {
     setRailPrefs(next)
     saveRailPrefs(next)
@@ -2840,6 +2842,8 @@ export function App() {
         demo={!!queue?.demo}
         authMode={queue?.auth_mode || 'webauthn'}
         telemetry={{ status: telemetry.status, onWiped: () => setOverdue([]) }}
+        appearance={appearance}
+        onAppearanceChange={updateAppearance}
       />
       <PanePeek target={peek} onClose={() => setPeek(null)} onRex={focusRex} />
       <NewAgyTaskDialog
