@@ -75,33 +75,39 @@ const AGY = (repo) => ({ targetName: `${repo}:agy`, url: `agy-acp://${repo}%3Aag
 const OC = (repo) => ({ targetName: `${repo}:oc`, url: ocUrl(repo), kind: 'opencode' })
 const EMPTY = { targetName: '', url: null, kind: 'opencode' }
 
-/** Open Sessions at a fresh origin with the given slots, and wait until every filled pane is mounted. */
+/** Open Sessions on a fresh origin seeded before the app boots, with the given slots. */
 async function openSessions(page, { visible, preset = 'row', slots }) {
+  const seed = { version: 3, visible, preset, slots: [...slots, EMPTY, EMPTY, EMPTY, EMPTY].slice(0, 4) }
+  // Seed on a same-origin response that does not boot the app: seeding after an app boot can
+  // race the first page's own localStorage write, which then wins over the seed on reload.
+  // This is the storage a device arriving from the previous build has, so the app boots on a
+  // true migration with no per-tier profiles document yet.
+  await page.goto(`${BASE}/api/health`)
+  await page.evaluate(seedFlatExpr(seed))
   await page.goto(`${BASE}/#/s`)
-  await page.locator('[data-testid="sidebar-workers"]').waitFor({ timeout: 15000 })
-  // Seed the old flat key as a device coming from the previous build would have it
-  // (no per-tier profiles yet), so the reload boots on a true migration.
-  await page.evaluate(
-    seedFlatExpr({ version: 3, visible, preset, slots: [...slots, EMPTY, EMPTY, EMPTY, EMPTY].slice(0, 4) }),
-  )
-  await page.reload()
   await page.locator(HEADER).waitFor({ timeout: 15000 })
   if (visible === 4) {
     await page.locator(`${QUAD}[data-arrangement="${preset === 'grid' ? 'grid' : 'row'}"]`).waitFor({ timeout: 15000 })
   }
   const filled = slots.filter((s) => s.targetName).length
   await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot]').length >= n, filled, { timeout: 15000 })
-  // Quiesce: the app must have accepted the requested layout before a gate acts on it. Without
-  // this, a slow mount can leave a gate clicking a pane whose slot is about to be rewritten.
-  const want = JSON.stringify([...slots, EMPTY, EMPTY, EMPTY, EMPTY].slice(0, 4).map((s) => s.targetName))
-  await page
-    .waitForFunction(
-      (w) => JSON.stringify((JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}').slots ?? []).map((s) => s?.targetName ?? '')) === w,
-      want,
-      { timeout: 5000 },
-    )
-    .catch(() => {})
-  await page.waitForTimeout(400)
+  // The fixture session list must have built the model before a gate acts on it: "Open peer"
+  // resolves the pane's peer through that model and does nothing while it is still loading.
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-testid="active-workers"] [data-worker-row]').length > 0,
+    null,
+    { timeout: 15000 },
+  )
+  // Quiesce: the live per-tier document must hold the requested slots before a gate acts on it.
+  const want = JSON.stringify(seed.slots.map((s) => s.targetName))
+  await page.waitForFunction(
+    `(() => {
+      const doc = ${READ_SLOTS_EXPR}
+      return JSON.stringify((doc.slots ?? []).map((s) => s?.targetName ?? '')) === ${JSON.stringify(want)}
+    })()`,
+    null,
+    { timeout: 5000 },
+  )
 }
 
 /** True when every filled pane carries the pane header (`.am-pane-hd`); reported once per gate that needs it. */
