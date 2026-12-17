@@ -297,14 +297,22 @@ await gate('3. Appearance settings persist per device and change what is painted
 
 
   // Pre-paint: the inline script in <head> applies the stored scheme before the bundle runs, so a
-  // device on a non-default scheme never paints the default first. Block every script src to hold
-  // the page before hydration; the root must already carry the stored choice.
-  await page.route(/\/src\/.*\.tsx?(\?|$)|\/assets\/.*\.js$/, (route) => route.abort())
-  await page.goto(`${BASE}/#/s`, { waitUntil: 'domcontentloaded' })
-  const pre = await page.evaluate(() => ({ ...document.documentElement.dataset }))
-  await page.unroute(/\/src\/.*\.tsx?(\?|$)|\/assets\/.*\.js$/)
+  // device on a non-default scheme never paints the default first. On its own page (same storage:
+  // same context) block every app script to hold the document before hydration; the root must
+  // already carry the stored choice, and only then let the scripts through to prove it still boots.
+  const held = await ctx.newPage()
+  await held.route(/\/assets\/.*\.js$/, (route) => route.abort())
+  await held.goto(`${BASE}/#/s`, { waitUntil: 'domcontentloaded' })
+  const pre = await held.evaluate(() => ({ ...document.documentElement.dataset }))
+  const bodyBg = await held.evaluate(() => getComputedStyle(document.body).backgroundColor)
+  await held.unroute(/\/assets\/.*\.js$/)
+  await held.goto(`${BASE}/#/s`, { waitUntil: 'domcontentloaded' })
+  await held.locator('.am-nav').waitFor({ timeout: 15000 })
+  const afterBoot = await held.evaluate(() => ({ ...document.documentElement.dataset }))
+  await held.close()
   if (pre.scheme !== 'midnight' || pre.paneTint !== 'off') fail(`pre-paint: before hydration the root is ${pre.scheme}/${pre.paneTint} (expected midnight/off)`)
-  else log('pre-paint: the stored scheme is on the root before any app script runs')
+  else if (afterBoot.scheme !== 'midnight' || bodyBg === 'rgba(0, 0, 0, 0)') fail(`pre-paint: body background ${bodyBg}, root after boot ${JSON.stringify(afterBoot)}`)
+  else log(`pre-paint: the stored scheme is on the root before any app script runs (body paints ${bodyBg} from the first frame)`)
 
   // A different device (fresh storage) sees the default.
   const other = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
