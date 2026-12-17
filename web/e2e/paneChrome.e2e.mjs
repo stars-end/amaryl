@@ -82,7 +82,7 @@ async function openSessions(page, { visible, preset = 'row', slots }) {
   })
 }
 
-/** True when every filled pane carries the 28px header (`.am-pane-hd`); reported once per gate that needs it. */
+/** True when every filled pane carries the pane header (`.am-pane-hd`); reported once per gate that needs it. */
 async function requireHeaders(page, label) {
   const n = await page.locator('[data-pane-slot] .am-pane-hd').count()
   if (n === 0) {
