@@ -30,7 +30,7 @@ import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { openSeededSessions } from './seedLayout.mjs'
-import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
+import { READ_SLOTS_EXPR, hasSlot, waitForSessionModel } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -110,12 +110,12 @@ const SLOT_DOC = {
 const OPEN_WORKER = fixtureWorkers.find((w) => w.active && !w.needs_attention && w.repoOfOwner === 'quill-ferry')
 if (OPEN_WORKER) SLOT_DOC.slots[3] = { targetName: `worker:${OPEN_WORKER.session_id}`, url: OPEN_WORKER.session_url, kind: 'opencode' }
 
-/** Waits for the sidebar itself; the Active Workers section is gated below, not waited on. */
+/** Waits for the sidebar and the session model to be ready. */
 async function openSessions(page) {
   await page.goto(`${BASE}/#/s`)
   await page.locator('.am-sidebar[data-variant="side"]').waitFor({ timeout: 15000 })
   await page.locator('.am-nav').waitFor({ timeout: 15000 })
-  await page.waitForTimeout(400)
+  await waitForSessionModel(page)
 }
 
 async function openQuad(page) {

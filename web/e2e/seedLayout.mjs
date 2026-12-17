@@ -14,11 +14,11 @@
  * loaded runner, so the reload restores the app's layout instead of the seed.
  *
  * Readiness is explicit, never a sleep and never a swallowed timeout: the live document (the
- * profile of the tier the window is in) is the seed, every filled column's header names its
- * session, the panes are mounted, and (4x1) the column widths hold still across two polls. A lost
- * seed throws.
+ * profile of the tier the window is in) is the seed, the session model has built, every filled
+ * column's header names its session, the panes are mounted, and (4x1) the column widths hold still
+ * across two polls. A lost seed throws.
  */
-import { PROFILES_KEY, READ_SLOTS_EXPR } from './slotsDocument.mjs'
+import { PROFILES_KEY, READ_SLOTS_EXPR, waitForSessionModel } from './slotsDocument.mjs'
 
 const KEY = 'amaryl.cockpit.slots.v3'
 export const EMPTY_SLOT = { targetName: '', url: null, kind: 'opencode' }
@@ -67,12 +67,13 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
   // The persisted document is the source of truth and must be the seed once the app has loaded its
   // sessions (the app re-saves its layout then; anything else means the seed was lost).
   await page.waitForFunction(
-    ({ read, doc }) => {
-      const cur = (0, eval)(read)
+    `(() => {
+      const cur = ${READ_SLOTS_EXPR}
+      const doc = ${JSON.stringify({ visible: doc.visible, slots: doc.slots.map((s) => s.targetName ?? '') })}
       if (!cur || cur.visible !== doc.visible) return false
-      return doc.slots.every((s, i) => (cur.slots[i]?.targetName ?? '') === (s.targetName ?? ''))
-    },
-    { read: READ_SLOTS_EXPR, doc },
+      return doc.slots.every((name, i) => (cur.slots[i]?.targetName ?? '') === name)
+    })()`,
+    null,
     { timeout: 15000 },
   )
   const filled = want.filter(Boolean).length
@@ -82,7 +83,7 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
   // the sidebar's Active Workers section is the visible signal (one row: the fixture has a
   // running worker); the phone has no sidebar, so there the column header above is the signal.
   const sideBar = await page.locator('.am-sidebar[data-variant="side"] [data-testid="active-workers"]').evaluate((el) => el.getClientRects().length > 0).catch(() => false)
-  if (sideBar) await page.waitForFunction(() => document.querySelectorAll('[data-testid="active-workers"] [data-worker-row]').length > 0, null, { timeout: 15000 })
+  if (sideBar) await waitForSessionModel(page)
   // Every seeded lead/agy column shows its session in its header dropdown (the first polls reconcile;
   // this settles). A worker column's header carries no session name (`worker:` keys are not lead
   // sessions), so for those the persisted document and the mounted pane are the readiness signal.

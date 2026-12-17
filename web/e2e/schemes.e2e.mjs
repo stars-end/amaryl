@@ -18,6 +18,7 @@ import { chromium } from 'playwright'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { inflateSync } from 'node:zlib'
 import path from 'node:path'
+import { waitForLiveSlots, waitForSessionModel } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -65,10 +66,11 @@ async function gate(name, fn) {
   for (const ctx of openContexts) await ctx.close().catch(() => {})
 }
 
-/** Open Sessions at a fresh origin with the four sample repos in one row. */
+/** Open Sessions on a fresh origin seeded before the app boots, with the four sample repos in one row. */
 async function openQuad(page, appearance) {
-  await page.goto(`${BASE}/#/s`)
-  await page.locator('[data-testid="sidebar-workers"]').waitFor({ timeout: 15000 })
+  // Seed on a same-origin response that does not boot the app: seeding after an app boot can
+  // race the first page's own storage write, which then wins on reload.
+  await page.goto(`${BASE}/api/health`)
   await page.evaluate(
     ({ slots, appearance }) => {
       // One layout per viewport tier: the four-in-a-row layout is written to the profile of the
@@ -83,10 +85,11 @@ async function openQuad(page, appearance) {
     },
     { slots: PANES, appearance },
   )
-  await page.reload()
+  await page.goto(`${BASE}/#/s`)
   await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
+  await waitForSessionModel(page)
+  await waitForLiveSlots(page, PANES.map((s) => s.targetName))
   await page.waitForFunction(() => document.querySelectorAll('[data-pane-slot] .am-pane-hd').length >= 4, null, { timeout: 15000 })
-  await page.waitForTimeout(600)
 }
 
 /**
