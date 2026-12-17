@@ -27,7 +27,7 @@
  * lead review; they are CI artifacts, never committed.
  */
 import { chromium } from 'playwright'
-import { READ_SLOTS_EXPR, seedFlatExpr } from './slotsDocument.mjs'
+import { READ_SLOTS_EXPR, seedFlatExpr, waitForLiveSlots, waitForSessionModel } from './slotsDocument.mjs'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -109,23 +109,24 @@ const SLOT_DOC = {
 const OPEN_WORKER = fixtureWorkers.find((w) => w.active && !w.needs_attention && w.repoOfOwner === 'quill-ferry')
 if (OPEN_WORKER) SLOT_DOC.slots[3] = { targetName: `worker:${OPEN_WORKER.session_id}`, url: OPEN_WORKER.session_url, kind: 'opencode' }
 
-/** Waits for the sidebar itself; the Active Workers section is gated below, not waited on. */
+/** Waits for the sidebar and the session model to be ready. */
 async function openSessions(page) {
   await page.goto(`${BASE}/#/s`)
   await page.locator('.am-sidebar[data-variant="side"]').waitFor({ timeout: 15000 })
   await page.locator('.am-nav').waitFor({ timeout: 15000 })
-  await page.waitForTimeout(400)
+  await waitForSessionModel(page)
 }
 
 async function openQuad(page) {
-  await openSessions(page)
-  // Seed the old flat key as a device coming from the previous build would have it
-  // (no per-tier profiles yet), so the reload boots on a true migration.
+  // Seed on a same-origin response that does not boot the app: seeding after an app boot can
+  // race the first page's own storage write, which then wins on reload.
+  await page.goto(`${BASE}/api/health`)
   await page.evaluate(seedFlatExpr(SLOT_DOC))
-  await page.reload()
+  await page.goto(`${BASE}/#/s`)
   await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
   await page.locator('.am-nav').waitFor({ timeout: 15000 })
-  await page.waitForTimeout(500)
+  await waitForSessionModel(page)
+  await waitForLiveSlots(page, SLOT_DOC.slots.map((s) => s.targetName))
 }
 
 const slotState = (page) =>

@@ -19,7 +19,7 @@
  *   7. "Open peer" with one slot on screen becomes a split (lead stays, peer in slot 2).
  */
 import { chromium } from 'playwright'
-import { READ_SLOTS_EXPR, hasSlot, seedFlatExpr } from './slotsDocument.mjs'
+import { READ_SLOTS_EXPR, hasSlot, seedFlatExpr, waitForLiveSlots, waitForSessionModel } from './slotsDocument.mjs'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 
@@ -93,21 +93,9 @@ async function openSessions(page, { visible, preset = 'row', slots }) {
   await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot]').length >= n, filled, { timeout: 15000 })
   // The fixture session list must have built the model before a gate acts on it: "Open peer"
   // resolves the pane's peer through that model and does nothing while it is still loading.
-  await page.waitForFunction(
-    () => document.querySelectorAll('[data-testid="active-workers"] [data-worker-row]').length > 0,
-    null,
-    { timeout: 15000 },
-  )
+  await waitForSessionModel(page)
   // Quiesce: the live per-tier document must hold the requested slots before a gate acts on it.
-  const want = JSON.stringify(seed.slots.map((s) => s.targetName))
-  await page.waitForFunction(
-    `(() => {
-      const doc = ${READ_SLOTS_EXPR}
-      return JSON.stringify((doc.slots ?? []).map((s) => s?.targetName ?? '')) === ${JSON.stringify(want)}
-    })()`,
-    null,
-    { timeout: 5000 },
-  )
+  await waitForLiveSlots(page, seed.slots.map((s) => s.targetName))
 }
 
 /** True when every filled pane carries the pane header (`.am-pane-hd`); reported once per gate that needs it. */

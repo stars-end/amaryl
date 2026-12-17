@@ -23,7 +23,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { READ_SLOTS_EXPR, hasSlot, seedFlatExpr } from './slotsDocument.mjs'
+import { READ_SLOTS_EXPR, hasSlot, seedFlatExpr, waitForLiveSlots, waitForSessionModel } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -49,29 +49,29 @@ async function newPage(viewport) {
   return { ctx, page }
 }
 
-/** Open Sessions at a fresh origin, wait for the model, and lay out 4x1. */
+/** Open Sessions on a fresh origin seeded before the app boots, wait for the model, and lay out 4x1. */
 async function openQuad(page) {
-  await page.goto(`${BASE}/#/s`)
-  await page.locator('.am-nav').waitFor({ timeout: 15000 })
-  await page.locator('[data-pane-slot="0"] [data-side]').first().waitFor({ timeout: 15000 }).catch(() => {})
+  const seed = {
+    version: 3,
+    visible: 4,
+    preset: 'row',
+    slots: [
+      { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
+      { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
+      { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
+      { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
+    ],
+  }
   // Seed the four slots explicitly so the test does not depend on rank order.
-  // Seed the old flat key as a device coming from the previous build would have it
-  // (no per-tier profiles yet), so the reload boots on a true migration.
-  await page.evaluate(
-    seedFlatExpr({
-      version: 3,
-      visible: 4,
-      preset: 'row',
-      slots: [
-        { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
-        { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
-        { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
-        { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
-      ],
-    }),
-  )
-  await page.reload()
+  // Seeding on a same-origin response that does not boot the app avoids racing the first app's
+  // storage write; this is the storage a device coming from the previous build has, so the app
+  // boots on a true migration with no per-tier profiles document yet.
+  await page.goto(`${BASE}/api/health`)
+  await page.evaluate(seedFlatExpr(seed))
+  await page.goto(`${BASE}/#/s`)
   await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
+  await waitForSessionModel(page)
+  await waitForLiveSlots(page, seed.slots.map((s) => s.targetName))
   await page.waitForFunction(() => {
     const cells = document.querySelectorAll('[data-quad-slot]')
     return cells.length === 4 && [...cells].every((c) => c.querySelector('[data-pane-slot] .oc-pane__deck'))
