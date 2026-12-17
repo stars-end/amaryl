@@ -16,7 +16,12 @@
  *   4. stats come from the fixture payloads only: slots N/M, per-repo running
  *      counts and recent workers;
  *   5. clicking an already-open worker focuses its pane and changes no slot;
- *      clicking a worker that is not open places it in the active column.
+ *      clicking a worker that is not open places it in the active column;
+ *   6. layout: every WORKERS stat row is one line (repo dot + name on the left,
+ *      count on the right, as the SLOTS row is) and every Active Workers title
+ *      is one line that ends in an ellipsis before its pill; no row or title
+ *      overlaps a neighbour horizontally or vertically, at 3440x1440, 1440x900
+ *      and 390x844.
  *
  * Writes PNGs (3440x1440 4x1, 1440x900 2x1, 390x844 phone) to SHOTS_DIR for
  * lead review; they are CI artifacts, never committed.
@@ -346,6 +351,174 @@ for (const [width, height] of [[3440, 1440], [1440, 900]]) {
   }
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'sidebar-4x1-3440x1440.png') })
   await ctx.close()
+}
+
+// ---- 6. Stats rows and worker titles are single-line and never overlap ----------------
+const overlapArea = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+const statsLayout = (page, root) =>
+  page.locator(root).evaluate((el) => {
+    const box = (n) => {
+      const r = n.getBoundingClientRect()
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height }
+    }
+    const sec = el.querySelector('[data-testid="worker-stats"]')
+    if (!sec) return null
+    // A row is an element with a data-stat that itself has child parts (the CU row is a <button>); the
+    // value spans inside rows carry data-stat too and are never rows.
+    const rows = [...sec.querySelectorAll('[data-stat]')].filter((el) => el.children.length > 0)
+    return {
+      rows: rows.map((row) => {
+        const parts = [...row.children].map((c) => ({ box: box(c), text: c.textContent.trim(), cls: String(c.className).slice(0, 80) }))
+        const inline = [...row.querySelectorAll('*')].filter((n) => n.childNodes && [...n.childNodes].some((x) => x.nodeType === 3 && x.textContent.trim()))
+        const lines = new Set(inline.map((n) => Math.round(box(n).top)))
+        return {
+          stat: row.getAttribute('data-stat'),
+          repo: row.getAttribute('data-repo'),
+          box: box(row),
+          parts,
+          lines: lines.size,
+          scroll: row.scrollWidth,
+          client: row.clientWidth,
+          overflowParts: parts.filter((p) => p.box.right > box(row).right + 0.5).map((p) => p.text),
+        }
+      }),
+    }
+  })
+
+async function checkStatsLayout(page, tag, root = '.am-sidebar[data-variant="side"]') {
+  const stats = await statsLayout(page, root)
+  if (!stats) {
+    fail(`${tag}: layout: no worker stats`)
+    return
+  }
+  let bad = []
+  for (const row of stats.rows) {
+    const id = `${row.stat}${row.repo ? ` ${row.repo}` : ''}`
+    if (row.parts.length < 2) {
+      bad.push(`${id}: expected a left part and a right part, got ${row.parts.length}`)
+      continue
+    }
+    const left = row.parts[0]
+    const right = row.parts[row.parts.length - 1]
+    // Left part: dot + name (or the fixed key), takes the free width; right part: the value / count.
+    if (row.lines !== 1) bad.push(`${id}: text on ${row.lines} lines`)
+    if (row.overflowParts.length) bad.push(`${id}: paints past its row (${row.overflowParts.join(' | ')})`)
+    if (right.box.left < left.box.right - 0.5) bad.push(`${id}: right part overlaps the left (${right.text})`)
+    if (right.box.height > 22) bad.push(`${row.stat}: right part is ${right.box.height.toFixed(0)}px tall (wrapped?)`)
+  }
+  // Neighbouring rows never overlap vertically; row values share one right edge (like the SLOTS value).
+  for (let i = 1; i < stats.rows.length; i++) {
+    const a = stats.rows[i - 1].box
+    const b = stats.rows[i].box
+    if (overlapArea(a, b) > 0.5) bad.push(`stats rows ${i} and ${i + 1} overlap vertically`)
+  }
+  const rights = stats.rows.filter((r) => r.parts.length > 0).map((r) => r.parts[r.parts.length - 1].box.right)
+  if (new Set(rights.map((x) => Math.round(x))).size > 1) bad.push(`stats values do not share a right edge: ${rights.map((x) => x.toFixed(1)).join(', ')}`)
+  const tall = stats.rows.filter((r) => r.box.height > 22)
+  if (tall.length) bad.push(`stats rows taller than one line: ${tall.map((r) => `${r.stat}=${r.box.height.toFixed(0)}px`).join(', ')}`)
+  if (bad.length) fail(`${tag}: layout: ${bad.join('; ')}`)
+  else log(`${tag}: ${stats.rows.length} stats rows are single-line (name left, value right), none overlapping`)
+}
+
+async function checkWorkerTitles(page, tag, root = '.am-sidebar[data-variant="side"]') {
+  const section = page.locator(`${root} [data-testid="active-workers"], ${root} [data-testid="recent-workers"]`).first()
+  if ((await section.count()) === 0) {
+    fail(`${tag}: layout: no Active Workers section in ${root}`)
+    return
+  }
+  const facts = await section.evaluate((el) => {
+    const box = (n) => {
+      const r = n.getBoundingClientRect()
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
+    }
+    const rows = [...el.querySelectorAll('[data-worker-row]')]
+    return rows.map((row) => {
+      const label = row.querySelector('[data-worker-label]')
+      const pill = row.querySelector('[data-worker-pill]')
+      const titleLine = label?.parentElement
+      const cs = label ? getComputedStyle(label) : null
+      // Lines: the text nodes' client rects, grouped by the title's line box (mixed font sizes in one line
+      // share a baseline, so compare within one line-height rather than by exact top).
+      let lines = 0
+      if (label) {
+        const range = document.createRange()
+        range.selectNodeContents(label)
+        const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3
+        const tops = []
+        for (const r of range.getClientRects()) {
+          if (r.width <= 0) continue
+          if (!tops.some((t) => Math.abs(t - r.top) < lh - 2)) tops.push(r.top)
+        }
+        lines = tops.length
+      }
+      return {
+        key: row.getAttribute('data-worker-row'),
+        text: label?.textContent?.trim() ?? '',
+        row: box(row),
+        title: titleLine ? box(titleLine) : null,
+        label: label ? box(label) : null,
+        pill: pill ? box(pill) : null,
+        pillText: pill?.textContent?.trim() ?? '',
+        truncates: cs ? cs.overflow === 'hidden' && cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap' : false,
+        clipped: label ? label.scrollWidth > label.clientWidth + 1 : false,
+        lines,
+      }
+    })
+  })
+  let bad = []
+  let longOnes = 0
+  if (facts.length === 0) bad.push('no worker rows rendered')
+  for (const f of facts) {
+    const id = f.key ?? 'row'
+    if (!f.title || !f.label || !f.pill) {
+      bad.push(`${id}: no title line / label / pill`)
+      continue
+    }
+    if (!f.truncates) bad.push(`${id}: title is not nowrap+hidden+ellipsis`)
+    if (f.lines !== 1) bad.push(`${id}: title text on ${f.lines} lines ("${f.text}")`)
+    if (f.label.height > 22) bad.push(`${id}: title box is ${f.label.height.toFixed(0)}px tall (wrapped)`)
+    if (f.pill.left < f.label.right - 0.5) bad.push(`${id}: pill overlaps the title ("${f.pillText}")`)
+    if (f.title.right > f.row.right + 0.5) bad.push(`${id}: title line paints past its row`)
+    // Long titles end with an ellipsis; short ones never do.
+    if (f.text.length > 60) {
+      longOnes += 1
+      if (!f.clipped) bad.push(`${id}: long title ("${f.text.slice(0, 40)}…") is not truncated`)
+    }
+    if (!f.clipped && /…$/.test(f.text)) bad.push(`${id}: short title ends with a stray ellipsis`)
+  }
+  // Neighbouring titles: same rows, so they stack; they must never share a line vertically.
+  for (let i = 1; i < facts.length; i++) {
+    if (overlapArea(facts[i - 1].row, facts[i].row) > 0.5) bad.push(`${facts[i - 1].key} and ${facts[i].key} rows overlap`)
+    if (overlapArea(facts[i - 1].title ?? facts[i - 1].row, facts[i].title ?? facts[i].row) > 0.5) bad.push(`${facts[i - 1].key} and ${facts[i].key} titles overlap vertically`)
+  }
+  if (longOnes === 0) bad.push('fixture carries no long title; the ellipsis gate is unexercised')
+  if (bad.length) fail(`${tag}: layout: ${bad.join('; ')}`)
+  else log(`${tag}: ${facts.length} worker titles are single-line, ${longOnes} long one(s) end in an ellipsis, none overlap their pill or a neighbour`)
+}
+
+{
+  for (const [width, height] of [[3440, 1440], [1440, 900]]) {
+    const { ctx, page } = await newPage({ width, height })
+    await openQuad(page)
+    await page.locator('[data-testid="worker-stats"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+    await checkStatsLayout(page, `${width}x${height}`)
+    await checkWorkerTitles(page, `${width}x${height}`)
+    await ctx.close()
+  }
+  // Phone: the sidebar is the Sessions sheet; same rows, same rules.
+  {
+    const { ctx, page } = await newPage({ width: 390, height: 844 })
+    await page.goto(`${BASE}/#/s`)
+    await page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
+    await page.locator('.oc-phone-bar__title').click()
+    const sheet = page.locator('.am-sheet')
+    await sheet.waitFor({ state: 'visible', timeout: 5000 })
+    await sheet.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+    await page.waitForTimeout(400)
+    await checkStatsLayout(page, '390x844 sheet', '.am-sheet')
+    await checkWorkerTitles(page, '390x844 sheet', '.am-sheet')
+    await ctx.close()
+  }
 }
 
 // ---- Collapsed icon rail is unchanged ------------------------------------------------

@@ -292,7 +292,7 @@ async function checkCompactSidebarRail(browser) {
   }
 
   // 2. Configured repos: config order wins, repos.<name>.color overrides the palette hue (fixed palette by order,
- //    never a name hash). A worker click is one reducer open into slot 1; nothing else moves.
+  //    never a name hash). A worker click is one reducer open into slot 1; nothing else moves.
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -563,10 +563,12 @@ async function checkAgyScrollSwitch(browser) {
 
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
- // The sidebar carries no leads tree: a lead + "Both" is still the path that puts its agy buddy in the right
- // pane, so the A -> B -> A switches below open the lead rows through the persisted layout.
- const rowA = () => openLead(page, 'session-a:oc', '/session/ses_demo_a')
- const rowBLed = () => openLead(page, 'session-c:oc', '/session/ses_demo_b')
+  // The sidebar carries no leads tree, so every open below goes through the command palette, which runs
+  // the same one reducer open a row click did. Target A's pair goes side by side first (lead in slot 1,
+  // its agy buddy through "Open peer" into slot 2); the A -> B -> A switches then replace slot 2.
+  const openLeadRow = () => openLead(page, 'session-a:oc')
+  const openAgyA = () => openLead(page, 'session-a:agy')
+  const openAgyB = () => openLead(page, 'session-c:agy')
 
   const ensureBothMode = async () => {
     await ensureBoth(page)
@@ -601,7 +603,7 @@ async function checkAgyScrollSwitch(browser) {
   // 1. Open target A in Both split mode and verify pinned at bottom
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
-  await rowA()
+  await openLeadRow()
   await ensureBothMode()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(250)
@@ -617,11 +619,11 @@ async function checkAgyScrollSwitch(browser) {
     fail('agy-scroll-switch: unexpected ↓ Latest visible on initial target A')
   }
 
- // 2. Switch target A -> target B -> target A while pinned at bottom. A sidebar click is one open, so the
- //    lead row (not the agy row) is what brings its buddy along through "Both".
- await rowBLed()
- await page.waitForTimeout(300)
- await ensureBothMode()
+  // 2. Switch target A -> target B -> target A while pinned at bottom. The agy targets are what this check
+  //    measures (the right-hand agy feed); make slot 2 the active slot first, so each open replaces it.
+  await page.locator('[data-pane-slot="1"] .am-pane-hd').first().click({ position: { x: 24, y: 14 } })
+  await page.waitForTimeout(200)
+  await openAgyB()
   await page.waitForTimeout(500)
   await waitTargetTurns('session-c')
   await page.waitForTimeout(250)
@@ -631,8 +633,7 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: target B not at bottom (dist=${atB.dist})`)
   }
 
- await rowA()
- await ensureBothMode()
+  await openAgyA()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(350)
 
@@ -663,13 +664,11 @@ async function checkAgyScrollSwitch(browser) {
     fail(`agy-scroll-switch: expected manual scrollTop near 400, got ${scrolledUpA.scrollTop}`)
   }
 
- await rowBLed()
- await ensureBothMode()
- await waitTargetTurns('session-c')
- await page.waitForTimeout(250)
+  await openAgyB()
+  await waitTargetTurns('session-c')
+  await page.waitForTimeout(250)
 
- await rowA()
- await ensureBothMode()
+  await openAgyA()
   await waitTargetTurns('session-a')
   await page.waitForTimeout(350)
 
@@ -737,11 +736,9 @@ async function checkAgyLongTranscriptStreamStability(browser) {
 
   await page.goto(`${BASE}/#/s`)
   await page.waitForLoadState('networkidle')
- await page.locator('.am-nav').waitFor({ state: 'visible', timeout: 10000 })
- await openLead(page, 'session-a:oc')
- const bothBtn = page.getByRole('radio', { name: 'Both' })
- await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
- if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+  await page.locator('.am-nav').waitFor({ state: 'visible', timeout: 10000 })
+  await openLead(page, 'session-a:oc')
+await ensureBoth(page)
 
   const feed = page.locator('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
   await feed.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 10000 })
@@ -1416,12 +1413,8 @@ async function checkAgyAccountCarryover(browser) {
     // 1. Open session-a in Both mode so agy pane renders on Primary with 2 demo messages
     await page.goto(`${coBase}/#/s`)
     await page.waitForLoadState('networkidle')
-   await openLead(page, 'session-a:oc')
-   const bothBtn = page.getByRole('radio', { name: 'Both' })
-   await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-   if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
-     await bothBtn.click()
-   }
+    await openLead(page, 'session-a:oc')
+    await ensureBoth(page)
     const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
     await rightPanel.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 8000 })
 
@@ -1630,12 +1623,8 @@ async function checkTopRightRefreshFlow(browser) {
     })
     await openLead(page, 'session-c:oc')
     await page.waitForTimeout(150)
-   await openLead(page, 'session-a:oc')
-   const bothBtn = page.getByRole('radio', { name: 'Both' })
-   await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-   if ((await bothBtn.getAttribute('aria-checked')) !== 'true') {
-     await bothBtn.click()
-   }
+    await openLead(page, 'session-a:oc')
+    await ensureBoth(page)
     const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
     const composer = rightPanel.locator('textarea.agy-composer__input')
     await composer.waitFor({ state: 'visible', timeout: 8000 })
@@ -2182,10 +2171,8 @@ async function checkTranscriptReadability(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-   await openLead(page, 'session-a:oc')
-   const bothBtn = page.getByRole('radio', { name: 'Both' })
-   await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-   if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+    await openLead(page, 'session-a:oc')
+    await ensureBoth(page)
 
     const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
     const agyPane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
@@ -2404,10 +2391,8 @@ async function checkUnicodeChallengeAndPinnedErrorBanner(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-   await openLead(page, 'session-a:oc')
-   const bothBtn = page.getByRole('radio', { name: 'Both' })
-   await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-   if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+    await openLead(page, 'session-a:oc')
+    await ensureBoth(page)
 
     const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
     const agyPane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
@@ -2904,10 +2889,8 @@ async function checkRichChatBlocksFlow(browser) {
     await page.waitForLoadState('networkidle')
     let pane
     if (width >= 1200) {
-     await openLead(page, 'session-a:oc')
-     const bothBtn = page.getByRole('radio', { name: 'Both' })
-     await bothBtn.waitFor({ state: 'visible', timeout: 5000 })
-     if ((await bothBtn.getAttribute('aria-checked')) !== 'true') await bothBtn.click()
+      await openLead(page, 'session-a:oc')
+      await ensureBoth(page)
       pane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
     } else {
       await page.locator('.oc-phone-bar [role="radio"]', { hasText: 'agy' }).click()

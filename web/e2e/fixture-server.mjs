@@ -60,7 +60,8 @@ export const WORKERS = {
 const ISSUE_TITLES = {
   'fx-201': 'Tighten fixture search ranking',
   'fx-211': 'Retry the fixture sync once',
-  'fx-212': 'Trim unused fixture styles',
+  // Deliberately long: the sidebar title must end in an ellipsis, never wrap or push its pill (visual gate).
+  'fx-212': 'Trim unused fixture styles and collapse the duplicated repo-hue swatch rules into one shared sidebar block',
   'fx-213': 'Fixture permission gate',
   'fx-221': 'Add a fixture health probe',
   'fx-222': 'Failed fixture migration',
