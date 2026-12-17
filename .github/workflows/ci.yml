@@ -1,26 +1,36 @@
 name: CI
 
+# Run on pull requests into any base branch (including wave-* integration
+# branches, where reviewers look at the screenshot artifacts), but only on
+# pushes to main. Feature-branch pushes are already covered by their PR run.
 on:
   push:
+    branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"  # nightly compatibility run (Python 3.11)
+
+# One run per PR (or ref). Superseded runs are cancelled everywhere except on
+# main, where every result is kept.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
   test:
-    name: Tests and public-tree audit (Python ${{ matrix.python }})
+    name: Tests and public-tree audit (Python 3.13)
+    # Every event: PRs, main pushes and the nightly run.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.11", "3.13"]
-    env:
+    env: &test-env
       BD_VERSION: "1.3.4"
       # sha256 of beads_1.3.4_linux_amd64.tar.gz from the release's checksums.txt
       BD_SHA256: "175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a"
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0  # the audit scans full git history
@@ -30,7 +40,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.13"
       - name: Install stock bd ${{ env.BD_VERSION }}
         run: |
           set -euo pipefail
@@ -55,8 +65,28 @@ jobs:
           AUDIT_BLOCKLIST: ${{ secrets.AUDIT_BLOCKLIST }}
         run: python scripts/audit_public_tree.py
 
+  test-311:
+    name: Tests and public-tree audit (Python 3.11)
+    # Compatibility only: not on PRs, but on every main push and nightly.
+    if: github.event_name == 'schedule' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: *test-env
+    steps: *test-steps
+
+  test-313-nightly:
+    name: Tests and public-tree audit (Python 3.13)
+    # The main test job skips the nightly event; run the 3.13 leg here so the
+    # job (and check) name stays the same everywhere.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: *test-env
+    steps: *test-steps
+
   web:
     name: Web build and smoke (every screen, desktop and phone)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
