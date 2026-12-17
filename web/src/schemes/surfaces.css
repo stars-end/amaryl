@@ -1,0 +1,176 @@
+/* Scheme layer, part 2: the primitives that are too role-specific for primitives.css, plus the
+   per-scheme prose palette. Literal colours are allowed in the schemes/ folder only
+   (scripts/check-colors.mjs enforces it). Every scheme must define every variable below; the
+   contrast test (tests/schemeContrast.test.ts) fails on a missing one. */
+
+:root,
+[data-scheme='calm'] {
+  /* Secondary surfaces */
+  --surface-sidebar: #161318;
+  --surface-tree: #141317;
+  --surface-pane-left: #121015;
+  --surface-pane-right: #141015;
+  --surface-code: #0c090e;
+  --surface-reply: #242026;
+  --surface-composer: #252028;
+  --surface-chip-hover: #322b38;
+  --surface-status: #252027;
+  --surface-send: #302935;
+
+  /* Lines */
+  --line-window: #29252d;
+  --line-sidebar: #252127;
+  --line-pane: #2b262e;
+  --line-card: #29242b;
+
+  /* Inks */
+  --accent-line-strong: #9839e8;
+  --accent-tag: #9b77b4;
+  --accent-code: #9264c5;
+  --c-info: #a571e4;
+  --diff-del: #e89a9d;
+  --diff-add: #a9e5b2;
+
+  /* Prose (transcript + markdown) */
+  --transcript-ink: #eef0f6;
+  --transcript-strong: #ffffff;
+  --transcript-muted: #c2bcc7;
+  --md-h1: #f6c177;
+  --md-h2: #7dd3fc;
+  --md-h3: #c4b5fd;
+  --md-h4: #6ee7b7;
+  --md-h5: #fda4af;
+  --md-h6: #cbd5e1;
+  --md-code-ink: #a5f3fc;
+  --md-link: #7dd3fc;
+  --md-link-hover: #bae6fd;
+  --md-quote-ink: #d9d6e0;
+  --md-table-head-bg: #1b1720;
+
+  --shadow-popover-value: 0 8px 24px rgb(0 0 0 / 0.45);
+}
+
+[data-scheme='vivid'] {
+  --surface-sidebar: #0f1119;
+  --surface-tree: #11131c;
+  --surface-pane-left: #0e1018;
+  --surface-pane-right: #0e1018;
+  --surface-code: #080a10;
+  --surface-reply: #1e2333;
+  --surface-composer: #202536;
+  --surface-chip-hover: #383e52;
+  --surface-status: #1c2130;
+  --surface-send: #282d40;
+
+  --line-window: #2a2f3e;
+  --line-sidebar: #222634;
+  --line-pane: #30364a;
+  --line-card: #282d3c;
+
+  --accent-line-strong: #b066ff;
+  --accent-tag: #b48ad4;
+  --accent-code: #a878e0;
+  --c-info: #b98af0;
+  --diff-del: #ffa3a8;
+  --diff-add: #9df0b0;
+
+  --transcript-ink: #eef1f8;
+  --transcript-strong: #ffffff;
+  --transcript-muted: #c3c9d8;
+  --md-h1: #ffc98a;
+  --md-h2: #8fdcff;
+  --md-h3: #cdb5ff;
+  --md-h4: #7cf0c0;
+  --md-h5: #ffb0bb;
+  --md-h6: #d3dbe8;
+  --md-code-ink: #a8ecff;
+  --md-link: #8fdcff;
+  --md-link-hover: #c2ecff;
+  --md-quote-ink: #dde1ec;
+  --md-table-head-bg: #1a1f2e;
+
+  --shadow-popover-value: 0 8px 24px rgb(0 0 0 / 0.5);
+}
+
+[data-scheme='midnight'] {
+  --surface-sidebar: #0d1217;
+  --surface-tree: #0f141a;
+  --surface-pane-left: #0c1015;
+  --surface-pane-right: #0c1015;
+  --surface-code: #060a0e;
+  --surface-reply: #1c2630;
+  --surface-composer: #1d2833;
+  --surface-chip-hover: #334453;
+  --surface-status: #1a242d;
+  --surface-send: #233040;
+
+  --line-window: #222e38;
+  --line-sidebar: #1b252e;
+  --line-pane: #2a3944;
+  --line-card: #212c36;
+
+  --accent-line-strong: #3ad3e2;
+  --accent-tag: #6fb8c4;
+  --accent-code: #58b5c3;
+  --c-info: #6fd3e0;
+  --diff-del: #ffa3a8;
+  --diff-add: #8ee8b6;
+
+  --transcript-ink: #edf4f6;
+  --transcript-strong: #ffffff;
+  --transcript-muted: #b9c6cd;
+  --md-h1: #f6c177;
+  --md-h2: #8fd8e6;
+  --md-h3: #c4b5fd;
+  --md-h4: #6ee7b7;
+  --md-h5: #fda4af;
+  --md-h6: #cbd5e1;
+  --md-code-ink: #a5e6f0;
+  --md-link: #8fd8e6;
+  --md-link-hover: #c0ebf2;
+  --md-quote-ink: #d6e0e4;
+  --md-table-head-bg: #182230;
+
+  --shadow-popover-value: 0 8px 24px rgb(0 0 0 / 0.5);
+}
+
+[data-scheme='high-contrast'] {
+  --surface-sidebar: #08080a;
+  --surface-tree: #0a0a0d;
+  --surface-pane-left: #060608;
+  --surface-pane-right: #060608;
+  --surface-code: #000000;
+  --surface-reply: #2c2c34;
+  --surface-composer: #2e2e36;
+  --surface-chip-hover: #44444e;
+  --surface-status: #282830;
+  --surface-send: #383840;
+
+  --line-window: #44444c;
+  --line-sidebar: #3a3a42;
+  --line-pane: #50505a;
+  --line-card: #40404a;
+
+  --accent-line-strong: #d4a8ff;
+  --accent-tag: #d0b0e8;
+  --accent-code: #d8b4ff;
+  --c-info: #d4a8ff;
+  --diff-del: #ffb3b8;
+  --diff-add: #a0ffc0;
+  --transcript-ink: #ffffff;
+  --transcript-strong: #ffffff;
+  --transcript-muted: #d8d8e0;
+  --md-h1: #ffd58a;
+  --md-h2: #a0e4ff;
+  --md-h3: #dcc8ff;
+  --md-h4: #90ffc8;
+  --md-h5: #ffc0c8;
+  --md-h6: #dde2ea;
+  --md-code-ink: #b0f0ff;
+  --md-link: #a0e4ff;
+  --md-link-hover: #d0f4ff;
+  --md-quote-ink: #e8e8f0;
+  --md-table-head-bg: #202028;
+
+  --shadow-popover-value: 0 8px 24px rgb(0 0 0 / 0.6);
+}

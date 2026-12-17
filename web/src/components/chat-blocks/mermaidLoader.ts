@@ -3,6 +3,32 @@
  * diagram evidence. `securityLevel: 'strict'` disables clicks, scripts and
  * HTML labels in the rendered SVG; `sanitizeMermaidSvg` is the second layer.
  */
+/**
+ * Mermaid's `base` theme, read from the scheme tokens on :root so a diagram follows the active
+ * scheme (no literal colour here; the tokens live in src/schemes/). Mermaid needs resolved
+ * strings, so the tokens are read once per initialise.
+ */
+export function mermaidThemeVariables(root?: HTMLElement | null): Record<string, string | boolean> {
+  const el = root ?? (typeof document !== 'undefined' ? document.documentElement : null)
+  const read = (name: string, fallback: string) => {
+    const v = el ? getComputedStyle(el).getPropertyValue(name).trim() : ''
+    return v || fallback
+  }
+  return {
+    darkMode: true,
+    background: read('--s2', 'transparent'),
+    primaryColor: read('--s5', 'transparent'),
+    primaryTextColor: read('--t1', 'inherit'),
+    primaryBorderColor: read('--c-accent', 'currentColor'),
+    lineColor: read('--t3', 'currentColor'),
+    secondaryColor: read('--s4', 'transparent'),
+    tertiaryColor: read('--s3', 'transparent'),
+    textColor: read('--t1', 'inherit'),
+    fontFamily: 'Inter, system-ui, sans-serif',
+    fontSize: '13px',
+  }
+}
+
 let mermaidPromise: Promise<typeof import('mermaid').default> | null = null
 let mermaidInitialized = false
 
@@ -16,19 +42,7 @@ export async function loadMermaid() {
       startOnLoad: false,
       securityLevel: 'strict',
       theme: 'base',
-      themeVariables: {
-        darkMode: true,
-        background: '#111015',
-        primaryColor: '#29232d',
-        primaryTextColor: '#f4f2f4',
-        primaryBorderColor: '#8835df',
-        lineColor: '#96909b',
-        secondaryColor: '#222026',
-        tertiaryColor: '#141116',
-        textColor: '#f4f2f4',
-        fontFamily: 'Inter, system-ui, sans-serif',
-        fontSize: '13px',
-      },
+      themeVariables: mermaidThemeVariables(),
     })
     mermaidInitialized = true
   }

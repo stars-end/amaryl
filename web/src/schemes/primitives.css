@@ -1,0 +1,125 @@
+/* Color scheme primitives. The ONLY files that may hold a literal colour are the scheme files
+   (this one and ./tokens.css, which maps legacy names onto these primitives and re-exports
+   the few prose hues; see scripts/check-colors.mjs). Components use semantic tokens, never these.
+
+   Each scheme sets the same primitives under [data-scheme=<name>] on the root element:
+     surfaces  --s0 page, --s1 window, --s2 bar, --s3 card, --s4 active row, --s5 chip
+     text      --t1 primary, --t2 body, --t3 muted, --t4 dim
+     lines     --line (hairline), --line-strong
+     inks      --accent, --accent-hover, --attention, --live, --danger
+     shape     --tint-strength (header tint alpha), --divider-strength (header underline alpha), --divider-w (px)
+
+   `calm` is the original Obsidian-plum palette, so the default scheme changes nothing.
+   Every scheme must pass tests/schemeContrast.test.ts (WCAG AA on tinted pane backgrounds). */
+:root,
+[data-scheme='calm'] {
+  --s0: #09080b;
+  --s1: #0e0b0f;
+  --s2: #111015;
+  --s3: #141116;
+  --s4: #222026;
+  --s5: #29232d;
+
+  --t1: #f4f2f4;
+  --t2: #aaaaaa;
+  --t3: #96909b;
+  --t4: #68626d;
+
+  --line: #28242c;
+  --line-strong: #39333e;
+
+  --c-accent: #8835df;
+  --c-accent-hover: #8832df;
+  --c-attention: #f3bd60;
+  --c-live: #28c840;
+  --c-danger: #f26064;
+
+  --tint-strength: 0.14;
+  --divider-strength: 0.25;
+  --divider-w: 1px;
+}
+
+/* Vivid: cooler near-black blue-plum, brighter accent and live, a touch more separation
+   between card and bar so tinted headers read as a distinct band. */
+[data-scheme='vivid'] {
+  --s0: #07080c;
+  --s1: #0c0e14;
+  --s2: #10121a;
+  --s3: #151822;
+  --s4: #242838;
+  --s5: #2c3142;
+
+  --t1: #f5f6fa;
+  --t2: #adb2c0;
+  --t3: #99a0b0;
+  --t4: #6a7183;
+
+  --line: #262a38;
+  --line-strong: #3a4052;
+
+  --c-accent: #a34dff;
+  --c-accent-hover: #9a45f5;
+  --c-attention: #ffc95e;
+  --c-live: #3ddc64;
+  --c-danger: #ff6b70;
+
+  --tint-strength: 0.16;
+  --divider-strength: 0.28;
+  --divider-w: 1px;
+}
+
+/* Midnight: deep slate with a cyan accent; cool, low-chroma, for long sessions. */
+[data-scheme='midnight'] {
+  --s0: #070a0d;
+  --s1: #0b0f13;
+  --s2: #0e1318;
+  --s3: #121820;
+  --s4: #1f2933;
+  --s5: #273340;
+
+  --t1: #f0f6f8;
+  --t2: #a7b4bc;
+  --t3: #92a1aa;
+  --t4: #64747e;
+
+  --line: #1f2a33;
+  --line-strong: #31414d;
+
+  --c-accent: #2fc7d6;
+  --c-accent-hover: #29b7c5;
+  --c-attention: #f3bd60;
+  --c-live: #2fc78a;
+  --c-danger: #f2686c;
+
+  --tint-strength: 0.14;
+  --divider-strength: 0.25;
+  --divider-w: 1px;
+}
+
+/* High-Contrast: pure black ground, white text, saturated inks, clearly visible lines. */
+[data-scheme='high-contrast'] {
+  --s0: #000000;
+  --s1: #060608;
+  --s2: #0d0d10;
+  --s3: #141418;
+  --s4: #2a2a30;
+  --s5: #34343c;
+
+  --t1: #ffffff;
+  --t2: #e4e4e8;
+  --t3: #c4c4cc;
+  --t4: #8a8a94;
+
+  --line: #3c3c44;
+  --line-strong: #55555f;
+
+  --c-accent: #c084fc;
+  --c-accent-hover: #b678f5;
+  --c-attention: #fff1a8;
+  --c-live: #7cff9e;
+  --c-danger: #ff8a8e;
+
+  --tint-strength: 0.12;
+  --divider-strength: 0.22;
+  --divider-w: 1px;
+}

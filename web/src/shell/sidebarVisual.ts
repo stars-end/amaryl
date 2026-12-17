@@ -43,7 +43,3 @@ export function usesAmber(a: Attention): boolean {
   return AMBER_ATTENTION.has(a)
 }
 
-/** OKLCH components for a repo hue at a given lightness/chroma; muted by default. */
-export function oklch(hue: number, l: number, c = 0.09): string {
-  return `oklch(${l} ${c} ${Math.round(hue * 10) / 10})`
-}

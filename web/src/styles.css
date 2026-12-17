@@ -1,5 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./schemes/primitives.css";
+@import "./schemes/surfaces.css";
+@import "./schemes/pane.css";
 @import "./tokens.css";
 
 /* Shared width breakpoints. Mirrored for JS in lib/feedDock.ts (tests/feedDock.test.ts). */
@@ -146,7 +149,7 @@ select:focus-visible,
 }
 
 .stripe-search-box:focus-within {
-  border-color: rgb(152 57 232 / 0.65) !important;
+  border-color: var(--search-focus-line) !important;
 }
 
 .stripe-search-box input:focus-visible {
@@ -217,7 +220,7 @@ dialog.amaryl-modal:modal {
 }
 
 dialog.amaryl-modal::backdrop {
-  background: rgb(9 8 11 / 0.72);
+  background: var(--scrim);
   overflow: hidden;
   overscroll-behavior: contain;
 }

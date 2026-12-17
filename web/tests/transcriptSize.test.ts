@@ -49,7 +49,7 @@ describe('transcriptSize cross-pane scaling & virtualizer re-measurement', () =>
   })
 
   it('scopes --transcript-font-size on both :root and pane [data-transcript-size] selectors and scales all prose/terminal rules', () => {
-    const tokensCss = readFileSync(path.join(SRC_ROOT, 'tokens.css'), 'utf8')
+    const tokensCss = readFileSync(path.join(SRC_ROOT, 'tokens.css'), 'utf8') + readFileSync(path.join(SRC_ROOT, 'schemes/surfaces.css'), 'utf8')
     const agyCss = readFileSync(path.join(SRC_ROOT, 'components/agy-pane.css'), 'utf8')
 
     for (const selector of [
