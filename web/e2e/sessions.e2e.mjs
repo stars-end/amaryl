@@ -23,20 +23,6 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { openSeededSessions, settleTier, slotsDoc } from './seedLayout.mjs'
-import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
-
-/** The four fixture sessions, one per column, so no gate depends on rank order. */
-const QUAD_DOC = slotsDoc({
-  visible: 4,
-  preset: 'row',
-  slots: [
-    { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
-    { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
-    { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
-    { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
-  ],
-})
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''

@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import { composite, contrast, hexToRgb, mixInOklch, oklchToRgb, rgbToOklch, type Oklch, type Rgb } from '../src/lib/color.ts'
-import { SCHEMES, TINT_LEVELS, PANE_TINT_L, PANE_TINT_C, PANE_WASH_RATIO, HEADER_DELTA, ELEVATION_SURFACES, parseSchemes, REPO_SAMPLE_HUES } from '../src/lib/schemes.ts'
+import { DEFAULT_SCHEME, SCHEMES, TINT_LEVELS, PANE_TINT_L, PANE_TINT_C, PANE_WASH_RATIO, HEADER_DELTA, ELEVATION_SURFACES, parseSchemes, REPO_SAMPLE_HUES } from '../src/lib/schemes.ts'
 
 const css = readFileSync(new URL('../src/schemes/primitives.css', import.meta.url), 'utf8')
   + readFileSync(new URL('../src/schemes/surfaces.css', import.meta.url), 'utf8')
@@ -42,10 +42,17 @@ describe('scheme files', () => {
       for (const v of REQUIRED) assert.ok(s[v], `${name} is missing ${v}`)
     }
   })
-  it('the default scheme is calm and every primitive resolves on :root without data-scheme', () => {
-    assert.match(css, /:root,\s*\[data-scheme='calm'\] \{/)
+  it('the default scheme is catppuccin and every primitive resolves on :root without data-scheme', () => {
+    assert.match(css, /:root,\s*\[data-scheme='catppuccin'\] \{/)
+    assert.doesNotMatch(css, /:root,\s*\[data-scheme='calm'\]/, 'calm is no longer the :root default')
+    const cat = parsed[DEFAULT_SCHEME]
+    // Catppuccin Mocha, the official palette values.
+    assert.equal(cat['--s1'], '#1e1e2e') // base
+    assert.equal(cat['--t1'], '#cdd6f4') // text
+    assert.equal(cat['--c-accent'], '#cba6f7') // mauve
+    assert.equal(DEFAULT_SCHEME, 'catppuccin')
     const s = parsed.calm
-    // The values the app shipped before the scheme layer (tokens.css literals), to the hex.
+    // Calm keeps the values the app shipped before the scheme layer (tokens.css literals), to the hex.
     assert.equal(s['--s1'], '#0e0b0f')
     assert.equal(s['--s3'], '#141116')
     assert.equal(s['--t1'], '#f4f2f4')

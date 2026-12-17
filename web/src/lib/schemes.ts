@@ -4,9 +4,9 @@
  * contrast test measures the values the browser actually loads, never a copy.
  */
 
-export const SCHEMES = ['calm', 'vivid', 'midnight', 'high-contrast'] as const
+export const SCHEMES = ['catppuccin', 'calm', 'vivid', 'midnight', 'high-contrast'] as const
 export type SchemeName = (typeof SCHEMES)[number]
-export const DEFAULT_SCHEME: SchemeName = 'calm'
+export const DEFAULT_SCHEME: SchemeName = 'catppuccin'
 
 /** Pane tint preference (device setting) and its multiplier on the scheme's --tint-strength. */
 export const TINT_LEVELS = [
@@ -35,7 +35,7 @@ export const HEADER_DELTA = 0.012
 /** The 4x1 grid's per-column surface: even columns sit on --s1, odd ones one step up on --s2. */
 export const ELEVATION_SURFACES = ['--s1', '--s2'] as const
 
-/** Parse `[data-scheme='x'] { --k: v; }` and the `:root, [data-scheme='calm']` block into a map. */
+/** Parse `[data-scheme='x'] { --k: v; }` and the `:root, [data-scheme=<default>]` block into a map. */
 export function parseSchemes(css: string): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {}
   const re = /([^{}]+)\{([^}]*)\}/g

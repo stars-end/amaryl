@@ -1,10 +1,61 @@
 /* Scheme layer, part 2: the primitives that are too role-specific for primitives.css, plus the
    per-scheme prose palette. Literal colours are allowed in the schemes/ folder only
    (scripts/check-colors.mjs enforces it). Every scheme must define every variable below; the
-   contrast test (tests/schemeContrast.test.ts) fails on a missing one. */
+   contrast test (tests/schemeContrast.test.ts) fails on a missing one.
+   The default scheme shares the `:root` block (currently `catppuccin`). */
 
+/* Catppuccin Mocha, (c) Catppuccin contributors, MIT Licence (https://github.com/catppuccin/catppuccin).
+   "blend" marks a step between two palette colours. */
 :root,
+[data-scheme='catppuccin'] {
+  /* Secondary surfaces */
+  --surface-sidebar: #181825; /* mantle */
+  --surface-tree: #181825; /* mantle */
+  --surface-pane-left: #181825; /* mantle */
+  --surface-pane-right: #181825; /* mantle */
+  --surface-code: #11111b; /* crust */
+  --surface-reply: #313244; /* surface0 */
+  --surface-composer: #2b2b3c; /* blend: base -> surface0 */
+  --surface-chip-hover: #45475a; /* surface1 */
+  --surface-status: #262637; /* blend: base -> surface0 */
+  --surface-send: #313244; /* surface0 */
+
+  /* Lines */
+  --line-window: #313244; /* surface0 */
+  --line-sidebar: #2b2b3c; /* blend: base -> surface0 */
+  --line-pane: #45475a; /* surface1 */
+  --line-card: #313244; /* surface0 */
+
+  /* Inks */
+  --accent-line-strong: #cba6f7; /* mauve */
+  --accent-tag: #b4befe; /* lavender */
+  --accent-code: #cba6f7; /* mauve */
+  --c-info: #89dceb; /* sky */
+  --diff-del: #f38ba8; /* red */
+  --diff-add: #a6e3a1; /* green */
+
+  /* Prose (transcript + markdown) */
+  --transcript-ink: #cdd6f4; /* text */
+  --transcript-strong: #f5e0dc; /* rosewater */
+  --transcript-muted: #a6adc8; /* subtext0 */
+  --md-h1: #f9e2af; /* yellow */
+  --md-h2: #89dceb; /* sky */
+  --md-h3: #b4befe; /* lavender */
+  --md-h4: #a6e3a1; /* green */
+  --md-h5: #f38ba8; /* red */
+  --md-h6: #74c7ec; /* sapphire */
+  --md-code-ink: #fab387; /* peach */
+  --md-link: #89dceb; /* sky */
+  --md-link-hover: #74c7ec; /* sapphire */
+  --md-quote-ink: #bac2de; /* subtext1 */
+  --md-table-head-bg: #181825; /* mantle */
+
+  --shadow-popover-value: 0 8px 24px rgb(0 0 0 / 0.45);
+}
+
+/* Calm: the original palette. */
 [data-scheme='calm'] {
+
   /* Secondary surfaces */
   --surface-sidebar: #161318;
   --surface-tree: #141317;

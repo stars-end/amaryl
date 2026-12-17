@@ -152,6 +152,14 @@ jobs:
 
       # One artifact per colour scheme, named by scheme: the 3440x1440 review PNG plus
       # 1440x900 and 390x844, from the schemes gate.
+      - name: Catppuccin screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-catppuccin
+          path: e2e-shots/scheme-catppuccin-*.png
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Calm screenshots (3440x1440, 1440x900, 390x844)
         if: always()
         uses: actions/upload-artifact@v4
