@@ -5,6 +5,7 @@
  * backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
+ *        EVALS_SHOTS_DIR   write Model Evals review PNGs here (CI artifact), default: none
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
@@ -38,7 +39,7 @@ if (!healthy) {
 }
 
 let code = 0
-for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'sessionSwitcher.e2e.mjs']) {
+for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'sessionSwitcher.e2e.mjs', 'evals.e2e.mjs']) {
   console.log(`\n== ${spec} ==`)
   const run = spawn(process.execPath, [path.join(HERE, spec)], {
     env: { ...process.env, FIXTURE_URL: BASE, ...(SHOTS ? { SHOTS_DIR: SHOTS } : {}) },

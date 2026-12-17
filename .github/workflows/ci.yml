@@ -88,6 +88,7 @@ jobs:
         run: npm run e2e
         env:
           SHOTS_DIR: ${{ github.workspace }}/e2e-shots
+          EVALS_SHOTS_DIR: ${{ github.workspace }}/evals-shots
       - name: Sessions screenshots (3440x1440, 1440x900, 390x844)
         if: always()
         uses: actions/upload-artifact@v4
@@ -95,4 +96,12 @@ jobs:
           name: sessions-e2e-shots
           path: e2e-shots/
           if-no-files-found: ignore
+          retention-days: 14
+      - name: Model Evals screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-shots
+          path: evals-shots/
+          if-no-files-found: error
           retention-days: 14

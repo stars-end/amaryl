@@ -235,6 +235,138 @@ const usage = {
   },
 }
 
+/** Synthetic Model Evals payload: made-up providers, models, repos and paths only. */
+const evalSeries = () => {
+  const points = []
+  for (let i = 0; i < 7; i += 1) {
+    const day = `2030-06-${String(9 + i).padStart(2, '0')}`
+    points.push({
+      bucket: day,
+      calls: 40 + i * 5,
+      ttft_p50_ms: 1400 + i * 30,
+      decode_tps_p50: 130 + i * 2,
+      error_rate: 0.01,
+    })
+  }
+  return points
+}
+
+const evalTelemetryRow = (provider, model, role, calls, ttft, tps, cost) => ({
+  provider,
+  model,
+  role,
+  roles: [role === 'all' ? 'worker' : role],
+  calls,
+  errors: Math.max(1, Math.round(calls * 0.01)),
+  error_rate: 0.01,
+  sessions: 12,
+  ttft_p50_ms: ttft,
+  ttft_p90_ms: ttft * 2.2,
+  decode_tps_p50: tps,
+  decode_tps_mean: tps - 4,
+  cache_hit_pct: 91.4,
+  input_tokens: 420000,
+  output_tokens: 120000,
+  cached_tokens: 2600000,
+  cost_usd: cost,
+  avg_tokens_per_turn: 18000,
+  series: evalSeries(),
+})
+
+const evalWorkerRow = (model, { repo = null, beads = 14, merged = 12, firstPass = 83.3, verdict = 'PASS' } = {}) => ({
+  ...(repo ? { repo } : {}),
+  model,
+  beads,
+  clean_100_beads: Math.max(0, merged - 2),
+  dominant_85_beads: 2,
+  merged,
+  merge_rate: merged / beads,
+  first_pass_pct: firstPass,
+  substantial_beads: 6,
+  substantial_merged: 5,
+  substantial_first_pass_pct: 80.0,
+  rework_tax_avg: 0.25,
+  first_pass_pending: 0,
+  ci_fail_rate: 0.08,
+  ci_red_runs_total: 1,
+  ci_pending: 0,
+  regressions_7d: 0,
+  regressions_pending: 0,
+  med_merge_s: 900,
+  ttft_p50_ms: 1450,
+  decode_tps: 152.4,
+  cache_hit_pct: 91.2,
+  premature_stop_pct: 0.0,
+  canary_verdict: verdict,
+  graduation_ready: beads >= 15,
+})
+
+const evalsFixture = () => {
+  const workerA = evalWorkerRow('provider-a/worker-one', { beads: 18, merged: 16, firstPass: 88.9 })
+  const workerB = evalWorkerRow('provider-b/worker-two', { beads: 12, merged: 9, firstPass: 75.0, verdict: 'WARN' })
+  const leadRow = {
+    ...evalTelemetryRow('provider-l', 'lead-one', 'lead', 120, 2100, 145.2, 1.25),
+    roles: ['lead'],
+    overseen_beads: 30,
+    overseen_merged: 25,
+    overseen_first_pass_pct: 83.3,
+    overseen_rework_tax_avg: 0.27,
+  }
+  return {
+    window: '7d',
+    generated_at: '2030-06-15T16:00:00Z',
+    cached: false,
+    sources: {
+      ledger: { configured: true, path: '/fixtures/evals-ledger.jsonl', row_count: 30, total_rows: 30 },
+      summary: { configured: true, used: true, path: '/fixtures/evals-summary.json', schema_version: 2, generated_at: '2030-06-15T15:00:00Z', fallback_reason: null },
+      routing: { configured: true, path: '/fixtures/routing', files_scanned: 7 },
+    },
+    summary: {
+      active_models: 3,
+      worker_models: 2,
+      lead_models: 1,
+      total_calls: 324,
+      total_errors: 3,
+      error_rate: 0.0093,
+      total_beads: 30,
+      merged_beads: 25,
+      worker_first_pass_pct: 83.3,
+      substantial_first_pass_pct: 80.0,
+      median_ttft_ms: 1450,
+      median_decode_tps: 150.2,
+      canary_status: 'PASS',
+      total_cost_usd: 1.25,
+      first_pass_pending: 0,
+    },
+    workers: [workerA, workerB],
+    workers_by_repo: [
+      evalWorkerRow('provider-a/worker-one', { repo: 'repo-alpha', beads: 10, merged: 9 }),
+      evalWorkerRow('provider-a/worker-one', { repo: 'repo-beta', beads: 8, merged: 7 }),
+    ],
+    leads: [leadRow],
+    telemetry: {
+      overall: [
+        evalTelemetryRow('provider-a', 'worker-one', 'all', 204, 1420, 158.2, 0),
+        evalTelemetryRow('provider-b', 'worker-two', 'all', 120, 1710, 121.4, 0),
+      ],
+      by_role: [
+        evalTelemetryRow('provider-a', 'worker-one', 'worker', 204, 1420, 158.2, 0),
+        evalTelemetryRow('provider-b', 'worker-two', 'worker', 120, 1710, 121.4, 0),
+        leadRow,
+      ],
+    },
+    coverage_banners: [],
+    weekly_report: null,
+    founder_questions: [],
+    founder_questions_cap: 5,
+    founder_questions_deferred_count: 0,
+    behavioral_findings: null,
+    pairing: null,
+    coverage: null,
+    projection_warnings: [],
+  }
+}
+
 const sidebar = {
   primary_leads: REPOS.map((r) => `${r}:oc`),
   agy_only_leads: [],
@@ -292,7 +424,7 @@ const server = createServer(async (req, res) => {
     if (p === '/api/agy/sessions') return json(res, { available: true, sessions: [], workspaces: [] })
     if (p === '/api/alerts') return json(res, { alerts: [] })
     if (p === '/api/host-status' || p === '/api/fleet-activity' || p === '/api/ui-telemetry') return json(res, {})
-    if (p === '/api/evals') return json(res, { window: '7d', rows: [], summary: {} })
+    if (p === '/api/evals') return json(res, evalsFixture())
     if (p === '/api/push/vapid-key') return json(res, {})
     if (p === '/api/cf-harness/targets') return json(res, { targets: [] })
     const m = /^\/api\/agy\/sessions\/([^/]+)\/events$/.exec(p)
