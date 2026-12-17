@@ -26,6 +26,15 @@ export const PANE_WASH_RATIO = 0.3
 /** Twelve sample repo hues: the sidebar palette plus one every 30 degrees, amber band included. */
 export const REPO_SAMPLE_HUES = [258, 42, 330, 114, 186, 0, 30, 60, 90, 150, 210, 300] as const
 
+/**
+ * Two adjacent 4x1 headers must differ by at least this OKLCH delta. Hue alone at a 10-16% tint
+ * gives ~0.002 (not visible), so the 4x1 grid alternates the pane surface per column; that
+ * lifts every adjacent pair, including two panes of the same repo, to ~0.016.
+ */
+export const HEADER_DELTA = 0.012
+/** The 4x1 grid's per-column surface: even columns sit on --s1, odd ones one step up on --s2. */
+export const ELEVATION_SURFACES = ['--s1', '--s2'] as const
+
 /** Parse `[data-scheme='x'] { --k: v; }` and the `:root, [data-scheme='calm']` block into a map. */
 export function parseSchemes(css: string): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {}
@@ -47,9 +56,15 @@ export function parseSchemes(css: string): Record<string, Record<string, string>
   return out
 }
 
+/** Case and surrounding space don't matter; anything else is the default. */
+const pick = <T extends string>(raw: unknown, ids: readonly T[], fallback: T): T => {
+  if (typeof raw !== 'string') return fallback
+  const v = raw.trim().toLowerCase()
+  return (ids as readonly string[]).includes(v) ? (v as T) : fallback
+}
 export function normalizeScheme(raw: unknown): SchemeName {
-  return typeof raw === 'string' && (SCHEMES as readonly string[]).includes(raw) ? (raw as SchemeName) : DEFAULT_SCHEME
+  return pick(raw, SCHEMES, DEFAULT_SCHEME)
 }
 export function normalizePaneTint(raw: unknown): PaneTint {
-  return typeof raw === 'string' && (TINT_LEVELS.map((t) => t.id) as readonly string[]).includes(raw) ? (raw as PaneTint) : DEFAULT_PANE_TINT
+  return pick(raw, TINT_LEVELS.map((t) => t.id), DEFAULT_PANE_TINT)
 }

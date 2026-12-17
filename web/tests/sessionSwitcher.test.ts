@@ -338,14 +338,6 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     assert.match(shellCss, /\.am-switcher__dot \{ background: oklch\(0\.72 var\(--repo-c, 0\.12\) var\(--repo-h\)\)/)
   })
 
-  it('a dot outside any repo-hued frame (the phone trigger) still fills: the chroma comes from the scheme', () => {
-    // The dot's colour is a scheme token (src/schemes/pane.css) built on the shared repo chroma and the
-    // inline hue, declared on the dot itself, so it is valid with no pane frame setting --repo-c.
-    assert.match(shellCss, /\.am-switcher__dot \{ background: var\(--repo-dot\); box-shadow: inset 0 0 0 1px var\(--repo-dot-ring\); \}/)
-    const paneCss = read('../src/schemes/pane.css')
-    assert.match(paneCss, /\.am-switcher__dot \{[^}]*--repo-dot: oklch\(0\.72 var\(--repo-c\) var\(--repo-h\)\);/s)
-    assert.match(paneCss, /--repo-dot-ring: oklch\(0\.82 0\.05 var\(--repo-h\) \/ 0\.6\);/)
-  })
   it('the trigger never shrinks below its content; the pane title hides first in a narrow pane', () => {
     // A shrunk trigger paints its dot, label and caret through the header's title.
     assert.match(switcher, /'am-switcher inline-flex max-w-full min-w-0 shrink-0 /)

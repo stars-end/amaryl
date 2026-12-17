@@ -1,0 +1,315 @@
+/**
+ * Binding behavioural gate for colour schemes (spec section 4).
+ *
+ * Runs against the synthetic fixture backend (e2e/fixture-server.mjs): made-up
+ * repos and leads only, no real session, path or host.
+ *
+ *   node e2e/schemes.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Gates:
+ *   1. four adjacent 4x1 headers have distinct backgrounds (OKLCH delta on the
+ *      rendered pixels, above the threshold in src/lib/schemes.ts);
+ *   2. the active pane's frame is visible: a ring brighter than every neighbour;
+ *   3. Appearance: the scheme and pane-tint choices set data-scheme / data-pane-tint
+ *      on the root, change what is painted, and persist across a reload (per device);
+ *   4. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
+import path from 'node:path'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+/** The scheme list and threshold, read from the source so this gate cannot drift from the app. */
+const schemesSrc = readFileSync(new URL('../src/lib/schemes.ts', import.meta.url), 'utf8')
+const between = (re) => re.exec(schemesSrc)?.[1]
+const SCHEMES = /\[([^\]]+)\] as const/.exec(schemesSrc)[1].replace(/['\s]/g, '').split(',')
+const HEADER_DELTA = Number(/\bHEADER_DELTA = ([\d.]+)/.exec(schemesSrc)[1])
+const PANES = [
+  { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
+  { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
+  { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
+  { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
+]
+
+const browser = await chromium.launch()
+const errors = []
+const openContexts = new Set()
+
+async function newPage(viewport) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+  openContexts.add(ctx)
+  ctx.on('close', () => openContexts.delete(ctx))
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  return { ctx, page }
+}
+
+async function gate(name, fn) {
+  console.log(`\n== ${name} ==`)
+  try {
+    await fn()
+  } catch (e) {
+    fail(`${name.split(' ')[0]}: ${String(e.message).split('\n')[0].slice(0, 220)}`)
+  }
+  for (const ctx of openContexts) await ctx.close().catch(() => {})
+}
+
+/** Open Sessions at a fresh origin with the four sample repos in one row. */
+async function openQuad(page, appearance) {
+  await page.goto(`${BASE}/#/s`)
+  await page.locator('[data-testid="sidebar-workers"]').waitFor({ timeout: 15000 })
+  await page.evaluate(
+    ({ slots, appearance }) => {
+      window.localStorage.setItem(
+        'amaryl.cockpit.slots.v3',
+        JSON.stringify({ version: 3, visible: 4, preset: 'row', slots }),
+      )
+      // Only set the preference when asked, so the "persisted across reload" gate starts clean.
+      if (appearance) window.localStorage.setItem('amaryl:appearance', JSON.stringify(appearance))
+      else window.localStorage.removeItem('amaryl:appearance')
+    },
+    { slots: PANES, appearance },
+  )
+  await page.reload()
+  await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('[data-pane-slot] .am-pane-hd').length >= 4, null, { timeout: 15000 })
+  await page.waitForTimeout(600)
+}
+
+/**
+ * The header's painted colour, read from the rendered pixels (a 6x6 patch clear of text and badges,
+ * just under the 3px top bar), not from computed styles: a color-mix() resolves to color(srgb ...)
+ * and a translucent oklch() to a half-transparent value, and neither is what the eye sees.
+ */
+async function headerColors(page) {
+  const boxes = await page.locator('[data-pane-slot] .am-pane-hd').evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect()
+      return { x: Math.round(r.right - 14), y: Math.round(r.top + 12), active: el.closest('[data-pane-slot]')?.dataset.active === 'true' }
+    }),
+  )
+  const out = []
+  for (const box of boxes) {
+    const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: 4, height: 4 } })
+    const { data, channels } = pngDecode(png)
+    // Average the patch: an even 4x4 of one flat colour has no seams.
+    let r = 0
+    let g = 0
+    let b = 0
+    let n = 0
+    for (let i = 0; i < data.length; i += channels) {
+      r += data[i]
+      g += data[i + 1]
+      b += data[i + 2]
+      n += 1
+    }
+    out.push({ r: Math.round(r / n), g: Math.round(g / n), b: Math.round(b / n), active: box.active })
+  }
+  return out
+}
+
+/** Decode an 8-bit RGB(A) PNG without filters beyond Sub/Up/Average/Paeth (all Chromium emits). */
+function pngDecode(buf) {
+  let off = 8
+  let w = 0
+  let h = 0
+  let bpp = 4
+  const idat = []
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off)
+    const type = buf.toString('ascii', off + 4, off + 8)
+    const body = buf.subarray(off + 8, off + 8 + len)
+    if (type === 'IHDR') {
+      w = body.readUInt32BE(0)
+      h = body.readUInt32BE(4)
+      // colour type 2 (RGB) or 6 (RGBA), 8-bit: what Chromium's screenshot encoder emits.
+      bpp = body[9] === 6 ? 4 : 3
+    } else if (type === 'IDAT') idat.push(body)
+    off += 12 + len
+  }
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = w * bpp
+  const data = Buffer.alloc(w * h * bpp)
+  for (let y = 0; y < h; y += 1) {
+    const filter = raw[y * (stride + 1)]
+    const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1))
+    for (let x = 0; x < stride; x += 1) {
+      const left = x >= bpp ? data[y * stride + x - bpp] : 0
+      const up = y > 0 ? data[(y - 1) * stride + x] : 0
+      const ul = y > 0 && x >= bpp ? data[(y - 1) * stride + x - bpp] : 0
+      let v = row[x]
+      if (filter === 1) v += left
+      else if (filter === 2) v += up
+      else if (filter === 3) v += (left + up) >> 1
+      else if (filter === 4) {
+        const p = left + up - ul
+        const pa = Math.abs(p - left)
+        const pb = Math.abs(p - up)
+        const pc = Math.abs(p - ul)
+        v += pa <= pb && pa <= pc ? left : pb <= pc ? up : ul
+      }
+      data[y * stride + x] = v & 255
+    }
+  }
+  return { width: w, height: h, data, channels: bpp }
+}
+
+// sRGB -> OKLCH (same maths as web/src/lib/color.ts, in the page's own numbers).
+function toOklch({ r, g, b }) {
+  const lin = (v) => {
+    const x = v / 255
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+  }
+  const [R, G, B] = [lin(r), lin(g), lin(b)]
+  const l = 0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B
+  const m = 0.2119034982 * R + 0.6806996451 * G + 0.1073969566 * B
+  const s = 0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B
+  const l_ = Math.cbrt(l)
+  const m_ = Math.cbrt(m)
+  const s_ = Math.cbrt(s)
+  return {
+    l: 0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_,
+    c: Math.hypot(
+      1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_,
+      0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_,
+    ),
+    h: ((Math.atan2(0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_, 1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_) * 180) / Math.PI + 360) % 360,
+  }
+}
+function oklchDelta(A, B) {
+  const dh = ((((A.h - B.h) % 360) + 540) % 360) - 180
+  return Math.hypot(A.l - B.l, A.c - B.c, 2 * A.c * B.c * Math.sin((dh * Math.PI) / 360))
+}
+
+await gate('1. Four adjacent 4x1 headers are distinct in every scheme', async () => {
+  for (const scheme of SCHEMES) {
+    const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+    await openQuad(page, { scheme, paneTint: 'subtle' })
+    const cols = await headerColors(page)
+    const oks = cols.map(toOklch)
+    const adj = oks.slice(0, 3).map((o, i) => oklchDelta(o, oks[i + 1]))
+    if (cols.some((c) => Number.isNaN(c.r))) fail(`${scheme}: a header background did not resolve to a colour ${JSON.stringify(cols)}`)
+    else if (adj.some((d) => d < HEADER_DELTA)) fail(`${scheme}: adjacent headers too close (OKLCH delta ${adj.map((d) => d.toFixed(4)).join(' / ')}, threshold ${HEADER_DELTA})`)
+    else log(`${scheme}: adjacent header deltas ${adj.map((d) => d.toFixed(4)).join(' / ')} (threshold ${HEADER_DELTA})`)
+    if (SHOTS) {
+      await page.screenshot({ path: path.join(SHOTS, `scheme-${scheme}-3440x1440.png`) })
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.waitForTimeout(500)
+      await page.screenshot({ path: path.join(SHOTS, `scheme-${scheme}-1440x900.png`) })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForTimeout(500)
+      await page.screenshot({ path: path.join(SHOTS, `scheme-${scheme}-phone-390x844.png`) })
+    }
+    await ctx.close()
+  }
+})
+
+await gate('2. The active pane frame is visible', async () => {
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+  await openQuad(page, { scheme: 'calm', paneTint: 'subtle' })
+  // Activate slot 2 (an even column) with a real pointer press, then read the frame's painted ring.
+  await page.locator('[data-pane-slot="1"] .am-pane-hd').first().click({ position: { x: 24, y: 14 }, timeout: 5000 })
+  await page.waitForFunction(() => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === '1', null, { timeout: 5000 })
+  // Read the frame edge from the rendered pixels: a 2x2 patch on the frame's left edge below the
+  // header (the ring is inset, so the first pixel column inside the frame is the ring). Computed
+  // box-shadow strings come back in oklab() with fractional spreads and tell us nothing about
+  // what is painted.
+  const edges = await page.locator('[data-pane-slot]').evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect()
+      return { slot: el.dataset.paneSlot, active: el.dataset.active === 'true', x: Math.round(r.left), y: Math.round(r.top + 120) }
+    }),
+  )
+  const lum = ({ r, g, b }) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+  const painted = []
+  for (const e of edges) {
+    // The ring is painted inside the frame (inset 0 0 0 2px): the first pixel column inside the edge.
+    const png = await page.screenshot({ clip: { x: e.x, y: e.y, width: 2, height: 2 } })
+    const { data, channels } = pngDecode(png)
+    painted.push({ ...e, px: { r: data[0], g: data[1], b: data[2] } })
+  }
+  const active = painted.find((p) => p.active)
+  const inactive = painted.filter((p) => !p.active)
+  if (!active) fail('active frame: no pane is active after clicking slot 2')
+  else {
+    const la = lum(active.px)
+    const li = inactive.map((p) => lum(p.px))
+    const brightestInactive = Math.max(...li)
+    // The active frame's ring is the repo colour at full strength: brighter than any inactive
+    // frame edge (which paints only the hairline over the pane surface) by a clear margin.
+    if (la < brightestInactive + 24) fail(`active frame: the active edge rgb(${active.px.r},${active.px.g},${active.px.b}) is not clearly brighter than inactive edges ${inactive.map((p) => `rgb(${p.px.r},${p.px.g},${p.px.b})`).join(' ')}`)
+    else log(`active frame: the active pane's edge rgb(${active.px.r},${active.px.g},${active.px.b}) stands out from inactive edges (luminance ${la.toFixed(0)} vs ${brightestInactive.toFixed(0)})`)
+  }
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-calm-active-3440x1440.png') })
+  await ctx.close()
+})
+
+await gate('3. Appearance settings persist per device and change what is painted', async () => {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await openQuad(page, null)
+  const root = () => page.evaluate(() => ({ ...document.documentElement.dataset }))
+  let ds = await root()
+  if (ds.scheme !== 'calm' || ds.paneTint !== 'subtle') fail(`appearance: defaults are ${ds.scheme}/${ds.paneTint} (expected calm/subtle)`)
+  else log('appearance: defaults are calm / subtle')
+
+  // The Shortcuts dialog is where the Appearance section lives; open it with "?".
+  await page.keyboard.press('Shift+?')
+  const section = page.locator('[data-testid="appearance-section"]')
+  await section.waitFor({ timeout: 5000 }).catch(() => {})
+  if ((await section.count()) !== 1) {
+    fail('appearance: the Appearance section is not reachable (Shortcuts dialog, key ?)')
+    return
+  }
+  const headerBefore = (await headerColors(page))[0]
+  await section.locator('[role="radio"][data-swatch="midnight"]').click()
+  await section.locator('[role="radiogroup"][aria-label="Pane tint"] [role="radio"]:has-text("Off")').click()
+  ds = await root()
+  if (ds.scheme !== 'midnight' || ds.paneTint !== 'off') fail(`appearance: picking Midnight/Off gave ${ds.scheme}/${ds.paneTint}`)
+  else log('appearance: picking Midnight / Off sets data-scheme and data-pane-tint on the root')
+  const headerAfter = (await headerColors(page))[0]
+  if (headerAfter.r === headerBefore.r && headerAfter.g === headerBefore.g && headerAfter.b === headerBefore.b) {
+    fail(`appearance: the header still paints rgb(${headerAfter.r},${headerAfter.g},${headerAfter.b}) after switching scheme and tint`)
+  } else log(`appearance: the header repaints (${headerBefore.r},${headerBefore.g},${headerBefore.b} -> ${headerAfter.r},${headerAfter.g},${headerAfter.b})`)
+  await page.keyboard.press('Escape')
+
+  await page.reload()
+  await page.locator('[data-testid="quad-grid"]').waitFor({ timeout: 15000 })
+  ds = await root()
+  if (ds.scheme !== 'midnight' || ds.paneTint !== 'off') fail(`appearance: after a reload the choice is ${ds.scheme}/${ds.paneTint} (did not persist)`)
+  else log('appearance: the choice survives a reload')
+
+  // A different device (fresh storage) sees the default.
+  const other = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  openContexts.add(other)
+  other.on('close', () => openContexts.delete(other))
+  const p2 = await other.newPage()
+  await p2.goto(`${BASE}/#/s`)
+  await p2.locator('.am-nav').waitFor({ timeout: 15000 })
+  const ds2 = await p2.evaluate(() => ({ ...document.documentElement.dataset }))
+  if (ds2.scheme !== 'calm' || ds2.paneTint !== 'subtle') fail(`appearance: a fresh device starts at ${ds2.scheme}/${ds2.paneTint} (expected the default)`)
+  else log('appearance: a fresh device starts at the default')
+
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-appearance-1440x900.png') })
+})
+
+await browser.close()
+
+const realErrors = errors.filter((e) => !/favicon|404|net::ERR|Failed to load resource/.test())
+if (realErrors.length) fail(`browser errors:\n  ${realErrors.slice(0, 10).join('\n  ')}`)
+
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s)`)
+  process.exit(1)
+}
+console.log('\nschemes e2e: all gates passed')
