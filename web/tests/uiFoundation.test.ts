@@ -92,8 +92,8 @@ describe('Obsidian-plum semantic tokens and Tailwind v4 wiring', () => {
       '--shadow-popover: 0 8px 24px rgb(0 0 0 / 0.45);',
     ]
 
-    // Every shadcn token resolves, through the scheme layer, to the colour the app shipped before
-    // schemes existed. tokens.css itself holds no literal: the values live in src/schemes/.
+    // Every shadcn token resolves, through the scheme layer, to the calm palette the app shipped
+    // before schemes existed (calm is opt-in now; the test reads the calm block, not the default). tokens.css itself holds no literal: the values live in src/schemes/.
     const schemesCss =
       readFileSync(path.join(SRC_ROOT, 'schemes/primitives.css'), 'utf8') +
       readFileSync(path.join(SRC_ROOT, 'schemes/surfaces.css'), 'utf8')

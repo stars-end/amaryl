@@ -811,6 +811,7 @@ function AppearanceSection({
 }
 
 const SCHEME_LABELS: Record<string, string> = {
+  catppuccin: 'Catppuccin',
   calm: 'Calm',
   vivid: 'Vivid',
   midnight: 'Midnight',
