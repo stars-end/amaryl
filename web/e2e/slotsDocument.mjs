@@ -94,3 +94,25 @@ export function hasSlot([index, name]) {
   if (!doc) doc = read('amaryl.cockpit.slots.v3')
   return doc?.slots?.[index]?.targetName === name
 }
+
+/** Wait until the fixture session list has built the session model (worker rows are rendered). */
+export async function waitForSessionModel(page, timeout = 15000) {
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-testid="active-workers"] [data-worker-row]').length > 0,
+    null,
+    { timeout },
+  )
+}
+
+/** Wait until the live per-tier slots document lists exactly `names` (index-aligned). */
+export async function waitForLiveSlots(page, names, timeout = 5000) {
+  const want = JSON.stringify(names)
+  await page.waitForFunction(
+    `(() => {
+      const doc = ${READ_SLOTS_EXPR}
+      return JSON.stringify((doc.slots ?? []).map((s) => s?.targetName ?? '')) === ${JSON.stringify(want)}
+    })()`,
+    null,
+    { timeout },
+  )
+}
