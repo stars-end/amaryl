@@ -9,6 +9,7 @@ on:
   pull_request:
   schedule:
     - cron: "17 3 * * *"  # nightly compatibility run (Python 3.11)
+  workflow_dispatch:
 
 # One run per PR (or ref). Superseded runs are cancelled everywhere except on
 # main, where every result is kept.
@@ -19,18 +20,24 @@ concurrency:
 permissions:
   contents: read
 
+
 jobs:
   test:
-    name: Tests and public-tree audit (Python 3.13)
-    # Every event: PRs, main pushes and the nightly run.
-    if: github.event_name != 'schedule'
+    name: Tests and public-tree audit (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env: &test-env
+    strategy:
+      # Never cancel the other Python leg when one fails.
+      fail-fast: false
+      matrix:
+        # PRs run the newest supported Python only. Main pushes, the nightly
+        # schedule and manual dispatches add the 3.11 compatibility leg.
+        python: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && fromJSON('["3.11", "3.13"]') || fromJSON('["3.13"]') }}
+    env:
       BD_VERSION: "1.3.4"
       # sha256 of beads_1.3.4_linux_amd64.tar.gz from the release's checksums.txt
       BD_SHA256: "175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a"
-    steps: &test-steps
+    steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0  # the audit scans full git history
@@ -40,7 +47,13 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
+      # Guards against the matrix label and the installed interpreter drifting
+      # apart (a shared step list once hard-coded 3.13 for the 3.11 leg).
+      - name: Assert the interpreter matches the job's Python label
+        env:
+          WANT: ${{ matrix.python }}
+        run: python -c 'import sys,os; v="%d.%d"%sys.version_info[:2]; assert v==os.environ["WANT"],v'
       - name: Install stock bd ${{ env.BD_VERSION }}
         run: |
           set -euo pipefail
@@ -64,25 +77,6 @@ jobs:
         env:
           AUDIT_BLOCKLIST: ${{ secrets.AUDIT_BLOCKLIST }}
         run: python scripts/audit_public_tree.py
-
-  test-311:
-    name: Tests and public-tree audit (Python 3.11)
-    # Compatibility only: not on PRs, but on every main push and nightly.
-    if: github.event_name == 'schedule' || github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env: *test-env
-    steps: *test-steps
-
-  test-313-nightly:
-    name: Tests and public-tree audit (Python 3.13)
-    # The main test job skips the nightly event; run the 3.13 leg here so the
-    # job (and check) name stays the same everywhere.
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env: *test-env
-    steps: *test-steps
 
   web:
     name: Web build and smoke (every screen, desktop and phone)
