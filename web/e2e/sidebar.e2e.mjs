@@ -27,6 +27,7 @@
  * lead review; they are CI artifacts, never committed.
  */
 import { chromium } from 'playwright'
+import { READ_SLOTS_EXPR, seedFlatExpr } from './slotsDocument.mjs'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -118,7 +119,9 @@ async function openSessions(page) {
 
 async function openQuad(page) {
   await openSessions(page)
-  await page.evaluate((doc) => window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(doc)), SLOT_DOC)
+  // Seed the old flat key as a device coming from the previous build would have it
+  // (no per-tier profiles yet), so the reload boots on a true migration.
+  await page.evaluate(seedFlatExpr(SLOT_DOC))
   await page.reload()
   await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
   await page.locator('.am-nav').waitFor({ timeout: 15000 })
@@ -126,14 +129,17 @@ async function openQuad(page) {
 }
 
 const slotState = (page) =>
-  page.evaluate(() => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
+  // A template literal, so the imported reader's own source is expanded here in Node and
+  // travels into the page: Playwright evaluates the resulting string in the browser.
+  page.evaluate(`(() => {
+    // The live document: the active tier's profile once the app has saved one.
+    const doc = ${READ_SLOTS_EXPR}
     return {
       active: Number(document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') ?? -1),
       slots: (doc.slots ?? []).map((s) => s?.targetName ?? ''),
       visible: doc.visible,
     }
-  })
+  })()`)
 
 const workerRows = (page) => page.locator('[data-testid="active-workers"] [data-worker-row]')
 

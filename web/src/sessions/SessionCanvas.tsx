@@ -536,6 +536,7 @@ export function SessionCanvas({
         data-overlay={overlay}
         data-quad={quadOn || undefined}
         data-slots={panes.layout.visible}
+        data-tier={panes.tier}
         aria-label="Sessions"
       >
         <header
@@ -823,6 +824,9 @@ export function SessionCanvas({
             direction="horizontal"
             autoSaveId={PANELS_AUTOSAVE_KEY}
             storage={panes.panelStorage}
+            // Keyed on the viewport tier: a tier switch remounts the group so it
+            // reads the entered tier's saved widths instead of keeping the old ones.
+            key={panes.tier}
           >
             <Panel
               className="oc-panel oc-panel--left min-h-0 min-w-0"

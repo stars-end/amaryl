@@ -28,7 +28,7 @@ import {
   makeSlot,
   MAX_SLOTS,
   slotIndexVisible,
-  type LayoutChoice,
+  type LayoutAction,
   type PaneSlot,
   type SlotsLayout,
 } from './paneSlots.ts'
@@ -86,7 +86,7 @@ export type SlotAction =
   /** Cmd+W: empty a slot (default: the active slot). */
   | { type: 'close'; slot?: number }
   /** Layout switch: 1, 2x1, 4x1 or 2x2. */
-  | { type: 'layout'; choice: LayoutChoice; fill?: readonly OpenedSession[] }
+  | { type: 'layout'; choice: LayoutAction; fill?: readonly OpenedSession[] }
   /** A pane received focus (pointer or keyboard). */
   | { type: 'focus'; slot: number }
   /** Toggle maximize for a slot; the same slot again restores. */

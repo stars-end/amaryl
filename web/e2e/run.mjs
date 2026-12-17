@@ -1,6 +1,7 @@
 /**
  * `npm run e2e`: start the synthetic fixture backend, run the behavioural
- * gates (Sessions stability, pane chrome / toolbar, the left sidebar, then colour schemes)
+ * gates (Sessions stability, pane chrome / toolbar, the left sidebar, then colour
+ * schemes and the per-viewport-tier layout profiles)
  * against the built `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -37,7 +38,8 @@ if (!healthy) {
 }
 
 let code = 0
-for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'schemes.e2e.mjs']) {
+for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'schemes.e2e.mjs', 'layoutProfiles.e2e.mjs']
+) {
   console.log(`\n== ${spec} ==`)
   const run = spawn(process.execPath, [path.join(HERE, spec)], {
     env: { ...process.env, FIXTURE_URL: BASE, ...(SHOTS ? { SHOTS_DIR: SHOTS } : {}) },

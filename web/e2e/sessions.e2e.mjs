@@ -23,6 +23,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { READ_SLOTS_EXPR, hasSlot, seedFlatExpr } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -54,22 +55,21 @@ async function openQuad(page) {
   await page.locator('.am-nav').waitFor({ timeout: 15000 })
   await page.locator('[data-pane-slot="0"] [data-side]').first().waitFor({ timeout: 15000 }).catch(() => {})
   // Seed the four slots explicitly so the test does not depend on rank order.
-  await page.evaluate(() => {
-    window.localStorage.setItem(
-      'amaryl.cockpit.slots.v3',
-      JSON.stringify({
-        version: 3,
-        visible: 4,
-        preset: 'row',
-        slots: [
-          { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
-          { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
-          { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
-          { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
-        ],
-      }),
-    )
-  })
+  // Seed the old flat key as a device coming from the previous build would have it
+  // (no per-tier profiles yet), so the reload boots on a true migration.
+  await page.evaluate(
+    seedFlatExpr({
+      version: 3,
+      visible: 4,
+      preset: 'row',
+      slots: [
+        { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
+        { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
+        { targetName: 'quill-ferry:agy', url: 'agy-acp://quill-ferry%3Aagy', kind: 'agy' },
+        { targetName: 'orchid-bay:agy', url: 'agy-acp://orchid-bay%3Aagy', kind: 'agy' },
+      ],
+    }),
+  )
   await page.reload()
   await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
   await page.waitForFunction(() => {
@@ -84,8 +84,11 @@ async function openSessionsPhone(page) {
 }
 
 const slotState = (page) =>
-  page.evaluate(() => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3') || '{}')
+  // A template literal, so the imported reader's own source is expanded here in Node and
+  // travels into the page: Playwright evaluates the resulting string in the browser.
+  page.evaluate(`(() => {
+    // The live document: the active tier's profile once the app has saved one.
+    const doc = ${READ_SLOTS_EXPR}
     return {
       active: Number(document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') ?? -1),
       /** Session per slot, from the persisted slots document (the source of truth). */
@@ -94,7 +97,7 @@ const slotState = (page) =>
       widths: [...document.querySelectorAll('[data-testid="quad-grid"] > [data-quad-slot]')].map((c) => c.getBoundingClientRect().width),
       mounts: { ...(window.__amarylMounts ?? {}) },
     }
-  })
+  })()`)
 
 // ---- 1. Distinct repo colours ---------------------------------------------------
 {
@@ -168,7 +171,7 @@ async function moveToSlot(page, from, to) {
   if (before.widths.length !== 4 || before.widths.some((w) => !(w > 0))) fail(`swap: quad columns not measured (${before.widths.join('/')})`)
   if (before.slots[0] !== 'lumen-park:agy' || before.slots[1] !== 'lumen-park:oc') fail(`swap: unexpected starting pair (${before.slots[0]} / ${before.slots[1]})`)
   if ((await page.locator('header[aria-label="Session"] [aria-label="Show"]').count()) > 0) fail('swap: a lead switch is still in the toolbar')
-  const expect = (slot, name) => page.waitForFunction(([k, v]) => JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3')).slots[k]?.targetName === v, [slot, name], { timeout: 5000 })
+  const expect = (slot, name) => page.waitForFunction(hasSlot, [slot, name], { timeout: 5000 })
   await moveToSlot(page, 1, 3)
   await expect(3, 'lumen-park:oc')
   await moveToSlot(page, 0, 1)
@@ -200,10 +203,12 @@ async function moveToSlot(page, from, to) {
   const before = await slotState(page)
   // Seed column 4 with a running worker, then click its Active Workers row.
   const key = 'worker:w_lp_1'
+  // Extend the *live* profile (the ultrawide one at this width) and write it back where the
+  // app boots on it, so the reload restores the worker alongside the seeded four.
   await page.evaluate((k) => {
-    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.slots.v3'))
-    doc.slots[3] = { targetName: k, url: '/session/w_lp_1', kind: 'opencode' }
-    window.localStorage.setItem('amaryl.cockpit.slots.v3', JSON.stringify(doc))
+    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.profiles.v1'))
+    doc.profiles.ultrawide.slots[3] = { targetName: k, url: '/session/w_lp_1', kind: 'opencode' }
+    window.localStorage.setItem('amaryl.cockpit.profiles.v1', JSON.stringify(doc))
   }, key)
   await page.reload()
   await page.locator('.am-nav').waitFor({ timeout: 15000 })

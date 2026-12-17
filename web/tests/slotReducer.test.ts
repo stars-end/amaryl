@@ -24,6 +24,7 @@ import {
   SLOTS_KEY,
   type SlotsLayout,
 } from '../src/sessions/paneSlots.ts'
+import { PROFILES_KEY } from '../src/sessions/layoutProfiles.ts'
 
 const S = (sessionId: string) => ({ sessionId, url: `http://127.0.0.1:1/s/${sessionId}` })
 
@@ -181,11 +182,14 @@ describe('layout switch flows through the reducer', () => {
 })
 
 describe('device-local layout persistence', () => {
-  it('usePanes persists the reducer layout under the device-local v3 key and nothing else', () => {
+  it('usePanes persists every tier layout under the device-local profiles key and nothing else', () => {
     const src = readFileSync(new URL('../src/sessions/usePanes.ts', import.meta.url), 'utf8')
-    assert.match(src, new RegExp(`saveLayout\\(\\(k, v\\) => window\\.localStorage\\.setItem\\(k, v\\), state\\.layout\\)`))
-    assert.match(src, new RegExp(`migrateLayout\\(\\(k\\) => window\\.localStorage\\.getItem\\(k\\)\\)`))
+    // The reducer layout is the *active tier's* profile; it is folded into the document, and
+    // the whole document (all three tiers) is what reaches storage.
+    assert.match(src, /setProfiles\(\(cur\) => withProfile\(cur, tierRef\.current, state\.layout\)\)/)
+    assert.match(src, /window\.localStorage\.setItem\(PROFILES_KEY, serializeProfiles\(profiles\)\)/)
     assert.equal(SLOTS_KEY, 'amaryl.cockpit.slots.v3')
+    assert.equal(PROFILES_KEY, 'amaryl.cockpit.profiles.v1')
   })
 })
 
