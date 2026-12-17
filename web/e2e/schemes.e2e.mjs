@@ -12,7 +12,9 @@
  *   2. the active pane's frame is visible: a ring brighter than every neighbour;
  *   3. Appearance: the scheme and pane-tint choices set data-scheme / data-pane-tint
  *      on the root, change what is painted, and persist across a reload (per device);
- *   4. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme.
+ *   4. a filled accent control (the primary Button) paints >= 4.5:1 between its computed text
+ *      colour and the colour behind the text, in every scheme, at rest and on hover;
+ *   5. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme.
  */
 import { chromium } from 'playwright'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -326,6 +328,75 @@ await gate('3. Appearance settings persist per device and change what is painted
   else log('appearance: a fresh device starts at the default')
 
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-appearance-1440x900.png') })
+})
+
+/**
+ * The contrast the eye gets on an element: its computed text colour against what is painted
+ * behind the text, walking up the ancestors until the backdrop is opaque (the button's own
+ * background, then the dialog's, then the page's).
+ */
+async function paintedContrast(page, locator) {
+  return locator.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const parse = (str) => {
+      const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/.exec(str)
+      return m ? { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) } : null
+    }
+    const lum = ({ r, g, b }) => {
+      const lin = (v) => {
+        const x = v / 255
+        return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+      }
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+    const fg = parse(cs.color)
+    if (!fg) return { error: `text colour "${cs.color}" is not rgb` }
+    let bg = null
+    let layers = 0
+    for (let n = el; n && layers < 12; n = n.parentElement, layers += 1) {
+      const c = parse(getComputedStyle(n).backgroundColor)
+      if (!c || c.a === 0) continue
+      if (!bg) bg = c
+      else bg = { r: c.r * c.a + bg.r * (1 - c.a), g: c.g * c.a + bg.g * (1 - c.a), b: c.b * c.a + bg.b * (1 - c.a), a: c.a + bg.a * (1 - c.a) }
+      if (bg.a === 1) break
+    }
+    const white = { r: 255, g: 255, b: 255, a: 1 }
+    const flat = (c) => (c.a === 1 ? c : { r: c.r * c.a + 255 * (1 - c.a), g: c.g * c.a + 255 * (1 - c.a), b: c.b * c.a + 255 * (1 - c.a), a: 1 })
+    const f = flat(fg)
+    const b = flat(bg ?? white)
+    const [hi, lo] = [lum(f), lum(b)].sort((x, y) => y - x)
+    return { color: cs.color, background: getComputedStyle(el).backgroundColor, behind: bg ? `rgb(${Math.round(b.r)}, ${Math.round(b.g)}, ${Math.round(b.b)})` : 'unresolved', ratio: (hi + 0.05) / (lo + 0.05), opacity: Number(cs.opacity) }
+  })
+}
+
+await gate('4. A filled accent Button is readable in every scheme', async () => {
+  const MIN = 4.5
+  for (const scheme of SCHEMES) {
+    const { ctx, page } = await newPage({ width: 1440, height: 900 })
+    await openQuad(page, { scheme, paneTint: 'subtle' })
+    // The New intent dialog's submit is a primary Button; it is enabled once the request has text.
+    await page.keyboard.press('i')
+    const dialog = page.locator('[role="dialog"]', { hasText: 'New intent' })
+    await dialog.waitFor({ timeout: 5000 })
+    await dialog.locator('textarea').first().fill('Ship the colour scheme gate')
+    const button = dialog.locator('button[type="submit"]')
+    await button.waitFor({ timeout: 5000 })
+    if (await button.isDisabled()) {
+      fail(`${scheme}: the primary Button stays disabled after filling the form`)
+      await ctx.close()
+      continue
+    }
+    const rest = await paintedContrast(page, button)
+    if (rest.error) fail(`${scheme}: ${rest.error}`)
+    else if (rest.ratio < MIN) fail(`${scheme}: primary Button text ${rest.color} on ${rest.behind} is ${rest.ratio.toFixed(2)}:1 < ${MIN}`)
+    else log(`${scheme}: primary Button text ${rest.color} on ${rest.behind} ${rest.ratio.toFixed(2)}:1 (rest)`)
+    await button.hover()
+    await page.waitForTimeout(350)
+    const hover = await paintedContrast(page, button)
+    if (!hover.error && hover.ratio < MIN) fail(`${scheme}: primary Button hovered: text ${hover.color} on ${hover.behind} is ${hover.ratio.toFixed(2)}:1 < ${MIN}`)
+    else if (!hover.error) log(`${scheme}: primary Button text ${hover.color} on ${hover.behind} ${hover.ratio.toFixed(2)}:1 (hover)`)
+    await ctx.close()
+  }
 })
 
 await browser.close()

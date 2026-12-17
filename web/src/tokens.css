@@ -127,7 +127,7 @@
   --popover: var(--s3);
   --popover-foreground: var(--t1);
   --primary: var(--c-accent);
-  --primary-foreground: var(--t1);
+  --primary-foreground: var(--c-on-accent); /* text on the accent fill: readable in every scheme */
   --secondary: var(--s4);
   --secondary-foreground: var(--t1);
   --muted: var(--s3);

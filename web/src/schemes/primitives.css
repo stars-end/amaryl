@@ -6,7 +6,7 @@
      surfaces  --s0 page, --s1 window, --s2 bar, --s3 card, --s4 active row, --s5 chip
      text      --t1 primary, --t2 body, --t3 muted, --t4 dim
      lines     --line (hairline), --line-strong
-     inks      --accent, --accent-hover, --attention, --live, --danger
+     inks      --accent, --accent-hover, --on-accent, --attention, --live, --danger
      shape     --tint-strength (header tint alpha), --divider-strength (header underline alpha), --divider-w (px)
 
    The default scheme shares the `:root` block (currently `catppuccin`). Every scheme must pass
@@ -16,7 +16,10 @@
    Palette: Catppuccin Mocha, (c) Catppuccin contributors, MIT Licence
    (https://github.com/catppuccin/catppuccin). Names in comments are the palette's own; a comment
    marked "blend" is a step between two palette colours (the palette has five surfaces, the app
-   needs six plus a few role fills). Repo dots keep their own hue (it is data); needs-you stays on
+   needs six plus a few role fills).
+   --c-on-accent is the text on a filled accent control (primary button, default badge, the send
+   button, text selection): dark Crust on the light accents, light on a deep one. Each scheme must
+   reach 4.5:1 against both the accent and its hover fill (tests/schemeContrast.test.ts). Repo dots keep their own hue (it is data); needs-you stays on
    the amber shared with every scheme because its chroma (0.13) must stay above the repo chroma. */
 :root,
 [data-scheme='catppuccin'] {
@@ -37,6 +40,7 @@
 
   --c-accent: #cba6f7; /* mauve */
   --c-accent-hover: #f5c2e7; /* pink */
+  --c-on-accent: #11111b; /* crust */
   --c-attention: #f3bd60; /* needs-you amber, shared with the other schemes */
   --c-live: #a6e3a1; /* green */
   --c-danger: #f38ba8; /* red */
@@ -65,6 +69,7 @@
 
   --c-accent: #8835df;
   --c-accent-hover: #8832df;
+  --c-on-accent: #f4f2f4; /* the same white as --t1: the accent is deep, so the ink stays light */
   --c-attention: #f3bd60;
   --c-live: #28c840;
   --c-danger: #f26064;
@@ -93,7 +98,8 @@
   --line-strong: #3a4052;
 
   --c-accent: #a34dff;
-  --c-accent-hover: #9a45f5;
+  --c-accent-hover: #a647f7; /* a step lighter than the accent: with the dark on-accent ink it clears 4.5:1 on hover */
+  --c-on-accent: #07080c; /* page */
   --c-attention: #ffc95e;
   --c-live: #3ddc64;
   --c-danger: #ff6b70;
@@ -122,6 +128,7 @@
 
   --c-accent: #2fc7d6;
   --c-accent-hover: #29b7c5;
+  --c-on-accent: #070a0d; /* page */
   --c-attention: #f3bd60;
   --c-live: #2fc78a;
   --c-danger: #f2686c;
@@ -150,6 +157,7 @@
 
   --c-accent: #c084fc;
   --c-accent-hover: #b678f5;
+  --c-on-accent: #000000; /* page */
   --c-attention: #fff1a8;
   --c-live: #7cff9e;
   --c-danger: #ff8a8e;

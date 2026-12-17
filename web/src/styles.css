@@ -101,7 +101,7 @@ body,
 
 .stripe-btn-primary {
   background: var(--color-accent);
-  color: var(--color-ink-1);
+  color: var(--c-on-accent);
   border: 1px solid var(--color-accent-border);
   transition: background-color var(--duration-fast) var(--ease-out), transform 60ms var(--ease-out);
 }
