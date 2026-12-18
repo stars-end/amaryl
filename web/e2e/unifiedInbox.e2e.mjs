@@ -343,6 +343,14 @@ const reportErrors = (label, errors) => {
     const readingText = await page.locator('[data-testid="inbox-reading-pane"]').innerText()
     if (!readingText.includes('Rename the feature flag?')) fail('phone gate detail: gate card did not render')
     else log('phone: selecting a gate opens the full-screen decision card')
+    const discuss = page.locator('[data-testid="ask-discuss"]')
+    if ((await discuss.count()) > 0) {
+      const box = await discuss.boundingBox()
+      const overflow = await discuss.evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+      if (box && box.x + box.width > 390.5) fail(`phone discuss action: right edge ${box.x + box.width} clipped beyond 390px`)
+      else if (overflow) fail('phone discuss action: button content overflows its own border')
+      else log('phone: Discuss with agy action stays inside its border at 390px')
+    }
     const back = page.locator('[data-testid="inbox-reading-pane"] header button').first()
     await back.click()
     await page.locator('[data-testid="inbox-list"]').waitFor({ state: 'visible', timeout: 5000 })
