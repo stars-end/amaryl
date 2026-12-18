@@ -306,7 +306,6 @@
   "alerts": {
     "raised": ["shipping-speed:queue_capacity"],
     "resolved": ["shipping-speed:ci_burn"],
-    "suppressed": ["shipping-speed:friction"],
-    "hysteresis_ticks": 2
+    "suppressed": ["shipping-speed:friction"]
   }
 }
