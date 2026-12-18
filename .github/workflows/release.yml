@@ -1,8 +1,12 @@
-name: Release wheel
+name: Release
 
-# Builds the wheel WITH its bundled web UI and attaches it to a GitHub Release in
-# this repository. No PyPI or any other external publish: installers pass the
-# release asset to `uv tool install` / `pipx install` / `pip install` directly.
+# Builds the wheel WITH its bundled web UI, proves it (wheel_check + an isolated
+# no-Node install) and only then publishes:
+#   - to PyPI via Trusted Publishing (OIDC), for `uv tool install amaryl` /
+#     `pipx install amaryl` / `pip install amaryl`
+#   - and attaches dist/* to the GitHub release in this repository.
+# Both publish jobs are downstream of the checks, so a UI-less wheel can never
+# be published, and both run on version tags only.
 
 on:
   push:
@@ -54,6 +58,24 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Publish to PyPI via Trusted Publishing (OIDC)
+    needs: build
+    # Only a version tag publishes; manual dispatches stop at the artifact.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/amaryl
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
 
   github-release:
     name: Attach wheel to the GitHub release

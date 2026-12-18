@@ -12,13 +12,18 @@ A calm founder board that shows what needs your decision and lets you steer mult
 
 ## Quickstart
 
-1. Install. **Release wheel (no Node.js needed)** — the wheel bundles the built web UI:
+1. Install from PyPI. **No Node.js needed**: the published wheel bundles the built web UI.
 
    ```bash
-   # Grab the .whl from https://github.com/stars-end/amaryl/releases, then:
-   uv tool install ./amaryl-<version>-py3-none-any.whl
-   # or: pipx install ./amaryl-<version>-py3-none-any.whl
-   # or: pip install ./amaryl-<version>-py3-none-any.whl
+   uv tool install amaryl
+   # or: pipx install amaryl
+   # or: pip install amaryl
+   ```
+
+   Alternatively, install a release wheel attached to a [GitHub release](https://github.com/stars-end/amaryl/releases) (same wheel, straight from this repo):
+
+   ```bash
+   uv tool install "amaryl @ https://github.com/stars-end/amaryl/releases/download/v<version>/amaryl-<version>-py3-none-any.whl"
    ```
 
    **From source (needs Node.js 20+ and `npm`)** — the web UI is built during install and is never committed to the repo:
@@ -82,22 +87,26 @@ The canonical setup runs **Amaryl + Beads + OpenCode + Antigravity on one always
 
 ## Host Install
 
-Every [`v*` tag](https://github.com/stars-end/amaryl/releases) publishes a prebuilt wheel to this repository's GitHub Release (no PyPI, no other external publish). The wheel carries the complete web UI, so installing it needs **no Node.js**. CI proves this on every PR by installing the freshly built wheel into a venv with Node removed from `PATH` and fetching `index.html`, a hashed JS chunk, a CSS file and `sw.js`.
+Every [`v*` tag](https://github.com/stars-end/amaryl/releases) publishes the prebuilt wheel to PyPI and attaches it to the GitHub release in this repository. The wheel carries the complete web UI, so installing it needs **no Node.js**. CI proves this on every PR by installing the freshly built wheel into a venv with Node removed from `PATH` and fetching `index.html`, a hashed JS chunk, a CSS file and `sw.js`, and the release workflow only publishes after those checks pass.
 
-Install only the Python package from a release wheel (make sure [`bd`](https://github.com/steveyegge/beads) `>= 1.3.4` is also on your `PATH`):
+Install only the Python package (make sure [`bd`](https://github.com/steveyegge/beads) `>= 1.3.4` is also on your `PATH`):
 
 ```bash
-uv tool install ./amaryl-<version>-py3-none-any.whl
-# or: pipx install ./amaryl-<version>-py3-none-any.whl
-# or: pip install ./amaryl-<version>-py3-none-any.whl
-# or from a URL:
+uv tool install amaryl
+# or: pipx install amaryl
+# or: pip install amaryl
+```
+
+Or straight from a release wheel attached to a [GitHub release](https://github.com/stars-end/amaryl/releases):
+
+```bash
 uv tool install "amaryl @ https://github.com/stars-end/amaryl/releases/download/v<version>/amaryl-<version>-py3-none-any.whl"
 ```
 
-The one-line installer installs `amaryl` (via `uv tool`, `pipx`, or an isolated venv in `~/.local/share/amaryl/venv`) **plus** SHA256-verified stock `bd >= 1.3.4` into `~/.local/bin` (pass `--skip-bd` if you already manage `bd` separately). Pass a release wheel with `--from`:
+The one-line installer installs `amaryl` (via `uv tool`, `pipx`, or an isolated venv in `~/.local/share/amaryl/venv`) **plus** SHA256-verified stock `bd >= 1.3.4` into `~/.local/bin` (pass `--skip-bd` if you already manage `bd` separately; `--from SPEC` installs a different package spec, wheel or local directory):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/install.sh | bash -s -- --from ./amaryl-<version>-py3-none-any.whl
+curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/install.sh | bash
 ```
 
 Building a wheel yourself from a checkout: `python scripts/build_web.py && uv build` (or `python -m build`).

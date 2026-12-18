@@ -182,43 +182,127 @@ def test_build_web_check_script(tmp_path: Path) -> None:
         assert missing.returncode == 1 and "npm run build" in missing.stderr
 
 
-def test_deploy_script_builds_web_before_installing_and_reports_build_id(tmp_path: Path) -> None:
-    """deploy.sh must build the (uncommitted) bundle before the wheel install, use the
-    required uv flags, and report the build id it installed."""
-    text = (REPO / "scripts" / "deploy.sh").read_text(encoding="utf-8")
-    build_at = text.index("scripts/build_web.py")
-    install_at = text.index("uv tool install --force --reinstall --no-cache .")
-    assert build_at < install_at
-    assert "build id" in text
-    # Dry run is side-effect free and exits 0 without touching a venv or systemd.
-    # Both install paths: pip into the service venv when uv is absent, uv when present.
-    # Core shell tools, with any real uv taken out so presence is controlled only by the stub.
-    base_path = os.pathsep.join(
-        d for d in ("/usr/bin", "/bin", "/usr/local/bin") if Path(d).is_dir() and not (Path(d) / "uv").exists()
+def _tool_path() -> str:
+    """Core shell tools only, with any real uv, seq and sleep removed: the tests stub them."""
+    return os.pathsep.join(
+        d
+        for d in ("/usr/bin", "/bin", "/usr/local/bin")
+        if Path(d).is_dir() and not any((Path(d) / n).exists() for n in ("uv",))
     )
+
+
+_STUB_BUILD_WEB = r'''
+from pathlib import Path
+d = Path(__file__).resolve().parent.parent / "amaryl" / "web_dist" / "assets"
+d.mkdir(parents=True, exist_ok=True)
+(d / "index-cafe1234.js").write_text("console.log(1)")
+(d.parent / "index.html").write_text('<meta name="amaryl-build" content="cafe1234" />')
+(d.parent / "sw.js").write_text("const CACHE = 'amaryl-shell-cafe1234';")
+'''
+
+
+def _deploy_fixture(tmp_path: Path, *, polls: int = 2) -> tuple[Path, Path, Path]:
+    """A throwaway checkout holding the real deploy.sh with every external tool stubbed.
+
+    The bundle is seeded by a stub build script (so no Node is needed and the dry
+    run sees it too); the venv python records the pip install; systemctl is a no-op
+    that logs; curl always serves an OLD bundle so the served-asset check never
+    passes. `seq` returns `polls` lines and `sleep` returns at once, so that check
+    fails after `polls` quick iterations instead of 30 real seconds."""
+    root = tmp_path / "checkout"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "scripts" / "deploy.sh", root / "scripts" / "deploy.sh")
+    (root / "scripts" / "build_web.py").write_text(_STUB_BUILD_WEB, encoding="utf-8")
+    calls = tmp_path / "calls.log"
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    stubs = {
+        "python": (venv / "bin", f'#!/bin/sh\nprintf \'python %s\\n\' "$*" >> {calls}\n'),
+        "systemctl": (tools, f'#!/bin/sh\nprintf \'systemctl %s\\n\' "$*" >> {calls}\n'),
+        "curl": (tools, '#!/bin/sh\nprintf "<html>old bundle</html>\\n"\n'),
+        # The script calls `seq 1 30`; emit exactly `polls` lines whatever its arguments.
+        "seq": (tools, f'#!/bin/sh\nfor i in $(/usr/bin/seq 1 {polls}); do echo "$i"; done\n'),
+        "sleep": (tools, "#!/bin/sh\nexit 0\n"),
+    }
+    for name, (folder, body) in stubs.items():
+        target = folder / name
+        target.write_text(body, encoding="utf-8")
+        target.chmod(0o755)
+    subprocess.run([sys.executable, str(root / "scripts" / "build_web.py")], check=True)
+    return root, calls, tools
+
+
+def _run_deploy(tmp_path: Path, root: Path, tools: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    clean = {k: v for k, v in os.environ.items() if k not in ("AMARYL_DRY_RUN", "AMARYL_INSTALLER", "AMARYL_URL", "PYTHONPATH")}
+    return subprocess.run(
+        ["bash", str(root / "scripts" / "deploy.sh")],
+        env={**clean, "PATH": f"{tools}{os.pathsep}{_tool_path()}", "AMARYL_VENV": str(tmp_path / "venv"), **env},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_deploy_script_builds_web_before_installing_and_reports_build_id(tmp_path: Path) -> None:
+    """deploy.sh builds the (uncommitted) bundle first, then installs. pip into
+    $AMARYL_VENV is the default; uv tool is an explicit opt-in. Both report the build id."""
+    text = (REPO / "scripts" / "deploy.sh").read_text(encoding="utf-8")
+    assert text.index("scripts/build_web.py") < text.index("pip install -q --no-deps --force-reinstall")
+    assert "AMARYL_INSTALLER    pip (default) or uv-tool" in text
+
+    root, calls, tools = _deploy_fixture(tmp_path)
     venv = str(tmp_path / "venv")
-    for with_uv, want in (
-        (False, f"[dry-run] {venv}/bin/python -m pip install -q --no-deps --force-reinstall"),
-        (True, "[dry-run] uv tool install --force --reinstall --no-cache ."),
-    ):
-        tools = tmp_path / f"bin-{int(with_uv)}"
-        tools.mkdir()
-        if with_uv:
-            stub = tools / "uv"
-            stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            stub.chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if k not in ("AMARYL_DRY_RUN", "PYTHONPATH")}
-        res = subprocess.run(
-            ["bash", str(REPO / "scripts" / "deploy.sh")],
-            env={**env, "AMARYL_DRY_RUN": "1", "AMARYL_VENV": venv, "PATH": f"{tools}{os.pathsep}{base_path}"},
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert res.returncode == 0, res.stderr
-        assert "[dry-run] python3 scripts/build_web.py" in res.stdout, res.stdout
-        assert want in res.stdout, res.stdout
-        assert not (tmp_path / "venv").exists()
+
+    # Default: pip --force-reinstall into the service venv. Never uv, even if uv is on PATH.
+    res = _run_deploy(tmp_path, root, tools, AMARYL_DRY_RUN="1")
+    assert res.returncode == 0, res.stderr
+    assert "[dry-run] python3 scripts/build_web.py" in res.stdout
+    assert f"[dry-run] {venv}/bin/python -m pip install -q --no-deps --force-reinstall" in res.stdout, res.stdout
+    assert "uv tool" not in res.stdout
+    assert "build id cafe1234" in res.stdout
+
+    # Opt-in: exactly the required uv command, run from the checkout.
+    stub = tools / "uv"
+    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    stub.chmod(0o755)
+    res = _run_deploy(tmp_path, root, tools, AMARYL_DRY_RUN="1", AMARYL_INSTALLER="uv-tool")
+    assert res.returncode == 0, res.stderr
+    assert "[dry-run] uv tool install --force --reinstall --no-cache ." in res.stdout, res.stdout
+    assert "pip install" not in res.stdout
+    stub.unlink()
+
+    # uv-tool without uv stops with a clear error before touching anything.
+    res = _run_deploy(tmp_path, root, tools, AMARYL_DRY_RUN="1", AMARYL_INSTALLER="uv-tool")
+    assert res.returncode == 1 and "AMARYL_INSTALLER=uv-tool needs uv on PATH" in res.stderr
+
+    # An unknown installer is rejected instead of silently falling back.
+    res = _run_deploy(tmp_path, root, tools, AMARYL_INSTALLER="pipx")
+    assert res.returncode == 2 and "unknown AMARYL_INSTALLER 'pipx'" in res.stderr
+
+
+def test_deploy_script_failure_path_names_build_id_without_set_u_abort(tmp_path: Path) -> None:
+    """When the served bundle never changes, the script must fail with a message that
+    names the asset and build id. It used to expand an undefined $build_id under
+    set -u, which aborted before the message."""
+    if shutil.which("shellcheck"):
+        assert subprocess.run(["shellcheck", str(REPO / "scripts" / "deploy.sh")], capture_output=True).returncode == 0
+    root, calls, tools = _deploy_fixture(tmp_path)
+    res = _run_deploy(tmp_path, root, tools, AMARYL_URL="http://board.invalid", AMARYL_RESTART_ACP="1")
+    assert res.returncode == 1, (res.stdout, res.stderr)
+    assert "deploy check failed: index-cafe1234.js (build id cafe1234) not served after restart" in res.stderr, res.stderr
+    assert "unbound variable" not in res.stderr
+    log = calls.read_text(encoding="utf-8")
+    # pip installed into the venv, then ACP (opt-in) and the web unit were restarted.
+    assert f"-m pip install -q --no-deps --force-reinstall {root}" in log
+    assert log.index("pip install") < log.index("systemctl --user restart amaryl-acp.service")
+    assert "systemctl --user restart amaryl-web.service" in log
+    # Default keeps ACP alive.
+    calls.unlink()
+    res = _run_deploy(tmp_path, root, tools)
+    assert res.returncode == 0 and "restarted amaryl-web.service" in res.stdout, res.stderr
+    assert "amaryl-acp.service" not in calls.read_text(encoding="utf-8")
 
 
 def test_audit_script_paths_mode_scans_a_gitignored_bundle(tmp_path: Path) -> None:
