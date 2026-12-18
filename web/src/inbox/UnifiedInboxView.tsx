@@ -4,7 +4,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { InboxRow } from '../views/NeedsView'
-import { RefreshButton } from '../shell/RefreshButton'
+import { FeedButton } from '../shell/FeedButton'
+import { PushNotificationBell } from '../shell/PushNotificationControl'
+import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatTodayLabel, getDisplayTimeZone } from '../utils/time'
 import { askKey, gatePillLabel, type HomeInboxData, type HomeInboxSelection, type InboxUpdateItem } from './inboxUnifiedModel'
 
@@ -15,8 +17,10 @@ export interface UnifiedInboxViewProps {
   ask: ReactNode
   timeZone?: string
   demoBanner?: ReactNode
-  refreshing?: boolean
-  onRefresh?: (shiftKey: boolean) => void
+  alertsCount?: number
+  unreadFeed?: boolean
+  webPush?: WebPushHandle | null
+  onToggleFeed?: () => void
   onSelect: (key: string) => void
   onBack: () => void
   onOpenSession: (targetName: string) => void
@@ -156,8 +160,10 @@ export function UnifiedInboxView({
   ask,
   timeZone,
   demoBanner,
-  refreshing = false,
-  onRefresh,
+  alertsCount = 0,
+  unreadFeed = false,
+  webPush,
+  onToggleFeed,
   onSelect,
   onBack,
   onOpenSession,
@@ -201,9 +207,12 @@ export function UnifiedInboxView({
             <span data-testid="home-today" className="text-[11.5px] text-muted-foreground">
               {todayLabel}
             </span>
-            {onRefresh && (
-              <RefreshButton className="ml-auto" refreshing={refreshing} onRefresh={onRefresh} />
-            )}
+            <div className="ml-auto hidden items-center gap-1 md:flex">
+              {onToggleFeed && (
+                <FeedButton alertsCount={alertsCount} unreadFeed={unreadFeed} onClick={onToggleFeed} />
+              )}
+              {webPush && <PushNotificationBell webPush={webPush} variant="topbar" />}
+            </div>
           </div>
           {demoBanner}
 

@@ -14,6 +14,9 @@
  *   2. the Home "today" label is the Pacific calendar day (the browser context
  *      runs on a Europe/Berlin clock, like the host VM).
  *
+ * Home is the Unified Priority Inbox; its product-brief grid belongs to the
+ * Briefings/Discussions slice, so this gate no longer asserts a brief card.
+ *
  * Writes PNGs (3440x1440, 1440x900, 390x844 phone) to SHOTS_DIR for lead
  * review; they are CI artifacts, never committed.
  */
@@ -116,9 +119,6 @@ for (const vp of VIEWPORTS) {
     // 2. The Home "today" label is the Pacific calendar day even though the browser
     //    runs on a Berlin clock (context timezoneId). Around a date boundary in PT
     //    the two differ; either way the label must equal the PT date.
-    // The fixture serves a stable updated_at per process; read it through the page's
-    // request context (same-origin, no ambient proxy/headers differences).
-    const productUpdatedAt = (await (await page.request.get(`${BASE}/api/scopes`)).json()).products[0]?.updated_at
     const today = (await page.locator('[data-testid="home-today"]').first().innerText()).trim()
     const ptToday = await page.evaluate(
       () =>
@@ -129,21 +129,6 @@ for (const vp of VIEWPORTS) {
     )
     if (today === ptToday) log(`Home today label is the PT date (${today}; host says ${hostToday})`)
     else fail(`${vp.name}: Home today label is "${today}", expected the PT date "${ptToday}" (host: ${hostToday})`)
-    // 3. A product card's brief clock (desktop header only) is PT too. The fixture
-    //    product's updated_at is 20 minutes before page load, so the rendered clock must
-    //    equal the Pacific wall time of that instant, never the Berlin one.
-    if (vp.width > 390) {
-      const expectedClock = await page.evaluate(
-        (iso) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit', hour12: true }).format(new Date(iso)),
-        productUpdatedAt,
-      )
-      const briefClock = await page.locator('section[data-repo="acme/widgets"]').first().evaluate((el) => {
-        const node = [...el.querySelectorAll('*')].reverse().find((n) => /\b\d{1,2}:\d{2} (AM|PM)\b/.test(n.textContent || ''))
-        return node ? (node.textContent || '').trim() : ''
-      })
-      if (briefClock.endsWith(expectedClock) && !LEAK.test(briefClock)) log(`Home product brief clock is the PT time: ${briefClock}`)
-      else fail(`${vp.name}: Home product brief clock is "${briefClock}", expected it to end with the PT time "${expectedClock}"`)
-    }
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `founder-tz-home-${vp.name}.png`) })
   } catch (e) {
     fail(`${vp.name}: ${String(e.message).split('\n')[0].slice(0, 220)}`)

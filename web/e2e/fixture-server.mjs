@@ -216,8 +216,28 @@ const emptyBoard = {
   triage: [],
   triage_old: [],
   triage_cap: 0,
-  closed: [],
-  activity: [],
+  closed: [
+    {
+      id: 'fx-shipped-1',
+      title: 'Shipped: Retry fixture sync',
+      priority: 1,
+      closed_at: agoMin(15),
+      age: '15m',
+    },
+  ],
+  activity: [
+    {
+      id: 'fx-act-1',
+      time: agoMin(25),
+      created_at: agoMin(25),
+      author_display: 'Fixture lead',
+      author_lead: 'lumen-park:oc',
+      issue_lead: 'lumen-park:oc',
+      issue_id: 'fx-201',
+      kind: 'closed',
+      detail: 'Fixture gate merge completed: PR #412',
+    },
+  ],
   all_issues: Object.entries(ISSUE_TITLES).map(([id, title]) => ({ id, title, status: 'in_progress', priority: 1 })),
   lanes: [],
   // The board reports the configured founder timezone; the UI renders it (never UTC).
@@ -225,17 +245,155 @@ const emptyBoard = {
   as_of: now(),
 }
 
+const queueGates = [
+  {
+    id: 'fx-gate-red',
+    section: 'NEEDS YOU',
+    needs_you: true,
+    title: 'Ship the retry patch behind a flag?',
+    subtitle: 'lumen-park · permission',
+    detail: 'Synthetic fixture gate awaiting a passkey decision.',
+    age: '6h',
+    wait_since: agoMin(360),
+    created_at: agoMin(360),
+    updated_at: agoMin(20),
+    bucket: 'priority',
+    tag: 'Red Zone',
+    repo: 'lumen-park',
+    lead: 'lumen-park:oc',
+    urgency: 'blocking_active',
+    ask_kind: 'permission',
+    ask_source: 'structured',
+    ask: 'Ship the retry patch behind a flag?',
+    ask_headline: 'Ship the retry patch behind a flag?',
+    ask_title: 'Retry patch flag',
+    ask_context: 'The fixture sync failed twice in a row. Roll out the retry patch behind a flag to limit blast radius.',
+    rec: 'Ship behind flag',
+    rec_index: 0,
+    rec_why: 'Small blast radius and immediately reversible.',
+    options: ['Ship behind flag', 'Hold', 'Revert'],
+    owner_label: 'lumen-park owner',
+    evidence: ['PR #412', 'Fixture run log'],
+    red_zone: 'Touches production fixture spend',
+    blocked_work: [{ id: 'fx-201', title: 'Tighten fixture search ranking', status: 'in_progress' }],
+    priority: 1,
+  },
+  {
+    id: 'fx-gate-blocks',
+    section: 'NEEDS YOU',
+    needs_you: true,
+    title: 'Cut over the read replica?',
+    subtitle: 'quill-ferry · question',
+    detail: 'Synthetic fixture gate blocking active fixture work.',
+    age: '2h',
+    wait_since: agoMin(120),
+    created_at: agoMin(120),
+    updated_at: agoMin(25),
+    bucket: 'priority',
+    tag: 'blocks 2',
+    repo: 'quill-ferry',
+    lead: 'quill-ferry:oc',
+    urgency: 'blocking_active',
+    ask_kind: 'question',
+    ask_source: 'structured',
+    ask: 'Cut over the read replica?',
+    ask_headline: 'Cut over the read replica?',
+    ask_context: 'Two fixture workers are blocked on the read path while the primary catches up.',
+    rec: 'Cut over to the replica',
+    rec_index: 0,
+    rec_why: 'Unblocks both workers and the fixture lag is under a minute.',
+    options: ['Cut over to the replica', 'Wait for primary'],
+    owner_label: 'quill-ferry owner',
+    evidence: ['Fixture lag log'],
+    blocked_work: [
+      { id: 'fx-211', title: 'Retry the fixture sync once', status: 'in_progress' },
+      { id: 'fx-212', title: 'Trim unused fixture styles', status: 'in_progress' },
+    ],
+    priority: 2,
+  },
+  {
+    id: 'fx-gate-other',
+    section: 'NEEDS YOU',
+    needs_you: true,
+    title: 'Rename the feature flag?',
+    subtitle: 'orchid-bay · question',
+    detail: 'Synthetic fixture gate in Everything else.',
+    age: '40m',
+    wait_since: agoMin(40),
+    created_at: agoMin(40),
+    updated_at: agoMin(10),
+    bucket: 'other',
+    tag: '',
+    repo: 'orchid-bay',
+    lead: 'orchid-bay:oc',
+    ask_kind: 'question',
+    ask_source: 'structured',
+    ask: 'Rename the feature flag?',
+    ask_headline: 'Rename the feature flag?',
+    ask_context: 'The old flag name no longer describes the fixture surface.',
+    rec: 'Keep the current flag name',
+    rec_index: 0,
+    rec_why: 'No functional change; avoids touching the fixture dashboard.',
+    options: ['Keep the current flag name', 'Rename it'],
+    owner_label: 'orchid-bay owner',
+    evidence: ['Flag usage note'],
+    priority: 3,
+  },
+  {
+    id: 'fx-gate-answered',
+    section: 'WAITING',
+    needs_you: false,
+    title: 'Close out the fixture audit?',
+    subtitle: 'sable-ridge · question',
+    detail: 'Synthetic answered fixture gate.',
+    age: '1d',
+    wait_since: agoMin(1440),
+    created_at: agoMin(1440),
+    updated_at: agoMin(60),
+    bucket: 'other',
+    tag: '',
+    repo: 'sable-ridge',
+    lead: 'sable-ridge:oc',
+    ask_kind: 'question',
+    ask_source: 'structured',
+    ask: 'Close out the fixture audit?',
+    ask_headline: 'Close out the fixture audit?',
+    answer: 'Close it out.',
+    answered_at: agoMin(60),
+    delivery: { state: 'delivered', at: agoMin(60), target: 'sable-ridge:oc', lead: 'sable-ridge:oc', session: 'ses_sable_ridge', detail: 'Delivered to fixture lead.' },
+  },
+]
+
+const queueAlerts = [
+  {
+    version: 1,
+    key: 'fixture:queue-depth',
+    severity: 'warn',
+    status: 'active',
+    source: 'fixture',
+    repo: 'lumen-park',
+    bead: 'fx-gate-red',
+    summary: 'Fixture queue depth high',
+    action: 'Inspect fixture queue',
+    created_at: agoMin(30),
+    updated_at: agoMin(30),
+    resolved_at: null,
+    ttl_seconds: 600,
+    needs_founder: false,
+  },
+]
+
 const queue = {
   queue_source_state: 'complete',
   refresh_seconds: 30,
-  items: [],
-  counts: {},
+  items: queueGates,
+  counts: { needs_you: queueGates.filter((i) => i.needs_you).length },
   intents: [],
-  alerts: [],
+  alerts: queueAlerts,
   as_of: now(),
   title: 'Fixture',
-  auth_mode: 'demo',
-  passkey_enrolled: false,
+  auth_mode: 'webauthn',
+  passkey_enrolled: true,
 }
 
 // One synthetic product so Home shows a real product card with a timestamp
@@ -497,7 +655,7 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://fixture.local')
   const p = url.pathname
   if (p.startsWith('/api/')) {
-    if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'demo', sidebar })
+    if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'webauthn', sidebar })
     if (p === '/api/shipping-speed') {
       const r = shippingSpeed(url)
       return json(res, r.body, r.status)
@@ -505,8 +663,30 @@ const server = createServer(async (req, res) => {
     if (p === '/api/review-targets') {
       return json(res, { available: true, session: 'fixture', opencode: 'ok', opencode_restart: false, default_lead: '', pin_command: '', sidebar, targets: targets() })
     }
+    if (p === '/api/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache': 'no-cache', connection: 'keep-alive' })
+      res.write('retry: 15000\n\n')
+      req.on('close', () => res.end())
+      return undefined
+    }
     if (p === '/api/board') return json(res, emptyBoard)
     if (p === '/api/queue') return json(res, queue)
+    const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
+    if (detailMatch) {
+      const id = decodeURIComponent(detailMatch[1])
+      const item = queueGates.find((i) => i.id === id)
+      return json(res, {
+        issue: {
+          id,
+          title: item?.ask_headline || item?.title || id,
+          status: item?.needs_you ? 'in_progress' : 'closed',
+          updated_at: item?.updated_at || now(),
+        },
+        comments: [],
+        ask: item || undefined,
+        answer: item?.answer ? { id: 'fixture-answer', created_at: item.answered_at || now(), text: item.answer } : null,
+      })
+    }
     if (p === '/api/work') return json(res, { entries: [], as_of: now() })
     if (p === '/api/scopes') return json(res, scopes)
     if (p === '/api/usage') return json(res, usage)

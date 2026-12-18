@@ -887,29 +887,29 @@ async function checkSoftAlertsFlow(browser) {
   await page.goto(`${BASE}/#/`)
   await page.waitForLoadState('networkidle')
 
-  // Routine ops alerts stay out of the founder Home banner; top bar shows calm Ops pill + quiet <15m strip
+  // Routine ops alerts stay out of the founder escalation banner; they land in the
+  // inbox Updates section and the top-right Feed button carries the amber count.
   if ((await page.locator('[data-testid="home-alerts-strip"]').count()) !== 0) {
     fail('soft-alerts: ops-only demo alerts should not render the founder escalation banner on Home')
   }
-  const opsBtn = page.locator('[data-testid="pulse-ops-btn"]')
-  await opsBtn.waitFor({ state: 'visible', timeout: 8000 })
-  if (!(await opsBtn.innerText()).includes('2')) {
-    fail(`soft-alerts: expected Ops pill count 2, got ${await opsBtn.innerText()}`)
-  }
-  const opsStrip = page.locator('[data-testid="home-ops-strip"]')
-  await opsStrip.waitFor({ state: 'visible', timeout: 5000 })
-  if (!(await opsStrip.innerText()).includes('memory pressure')) {
-    fail(`soft-alerts: missing fresh ops alert in quiet Home ops strip: ${await opsStrip.innerText()}`)
+  const updates = page.locator('[data-testid="inbox-section-updates"]')
+  await updates.waitFor({ state: 'visible', timeout: 8000 })
+  await updates.locator('[data-testid="inbox-update-row"][data-id^="alert:"]').first().waitFor({ state: 'visible', timeout: 8000 })
+  const updatesText = await updates.innerText()
+  if (!updatesText.includes('Worker stalled 18m') || !updatesText.includes('memory pressure')) {
+    fail(`soft-alerts: missing demo alerts in inbox Updates: ${updatesText}`)
   }
 
-  const badge = page.locator('[data-testid="feed-alerts-badge"]').first()
+  const feedBtn = page.locator('.oc-feed-btn:visible').first()
+  await feedBtn.waitFor({ state: 'visible', timeout: 8000 })
+  const badge = page.locator('[data-testid="feed-alerts-badge"]:visible').first()
   await badge.waitFor({ state: 'visible', timeout: 5000 })
   if ((await badge.innerText()).trim() !== '2') {
     fail(`soft-alerts: expected amber badge count 2, got ${(await badge.innerText()).trim()}`)
   }
 
-  // Open FeedDrawer via Ops pill and verify Blockers & Alerts section, Bead chip, and Resolve flow
-  await opsBtn.click()
+  // Open FeedDrawer via the Feed button and verify Blockers & Alerts section, Bead chip, and Resolve flow
+  await feedBtn.click()
   const drawerSec = page.locator('[data-testid="feed-blockers-section"]')
   await drawerSec.waitFor({ state: 'visible', timeout: 5000 })
   const drawerText = await drawerSec.innerText()
@@ -944,12 +944,13 @@ async function checkSoftAlertsFlow(browser) {
 
   // Reload and confirm resolved alert remains cleared in demo state
   await page.reload({ waitUntil: 'networkidle' })
-  await opsBtn.waitFor({ state: 'visible', timeout: 5000 })
-  if ((await opsBtn.innerText()).includes('2')) {
-    fail('soft-alerts: resolved demo alert reappeared in Ops pill after reload')
-  }
+  await feedBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await badge.waitFor({ state: 'visible', timeout: 5000 })
   if ((await badge.innerText()).trim() !== '1') {
     fail(`soft-alerts: expected amber badge count 1 after reload, got ${(await badge.innerText()).trim()}`)
+  }
+  if ((await page.locator('[data-testid="inbox-update-row"][data-id="alert:pool:helios-builder-1"]').count()) !== 0) {
+    fail('soft-alerts: resolved demo alert reappeared in inbox Updates after reload')
   }
 
   await ctx.close()
@@ -2487,30 +2488,16 @@ async function checkUnicodeChallengeAndPinnedErrorBanner(browser) {
 }
 
 async function checkLiveScopesFlow(browser) {
-  // 1. Desktop (1440x900): Pulse strip, 2-col product scopes grid, track accordion, Slide-Over Drawer + quick-ask,
-  //    context menu, multi-select -> composer context chips + Home breadcrumb, 1-click Discuss with agy, 4-view nav.
+  // Home is the Unified Priority Inbox (bd-hdmub.6.2): the four-view nav stays, the
+  // inbox bridges into Feed and decision-card discuss flows, and Issues filters remain.
+  // (The old Home product-scope grid belongs to the Briefings/Discussions slice.)
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
-    page.on('pageerror', (e) => fail(`live-scopes-desktop: page error ${e.message}`))
+    page.on('pageerror', (e) => fail(`home-inbox-desktop: page error ${e.message}`))
     page.on('console', (m) => {
-      if (m.type() === 'error') fail(`live-scopes-desktop: console error ${m.text()}`)
+      if (m.type() === 'error') fail(`home-inbox-desktop: console error ${m.text()}`)
     })
-
-    const quickAskBodies = []
-    const captureQuickAsk = async (route) => {
-      try {
-        quickAskBodies.push({
-          url: route.request().url(),
-          body: route.request().postDataJSON(),
-        })
-      } catch {
-        /* ignore parse error */
-      }
-      await route.continue()
-    }
-    await page.route('**/api/pane-input/**', captureQuickAsk)
-    await page.route('**/api/agy/sessions/**/prompt', captureQuickAsk)
 
     await page.goto(`${BASE}/#/`)
     await page.waitForLoadState('networkidle')
@@ -2520,162 +2507,45 @@ async function checkLiveScopesFlow(browser) {
       els.map((el) => el.getAttribute('aria-label') || el.textContent?.trim() || ''),
     )
     if (navLabels.length !== 4 || !navLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues'][idx]))) {
-      fail(`live-scopes-desktop: expected 4 nav items [Home, Sessions, Fleet, Issues], got ${JSON.stringify(navLabels)}`)
+      fail(`home-inbox-desktop: expected 4 nav items [Home, Sessions, Fleet, Issues], got ${JSON.stringify(navLabels)}`)
     }
 
-    // Pulse strip + active workers popover
-    const workersBtn = page.locator('[data-testid="pulse-workers-btn"]')
-    await workersBtn.waitFor({ state: 'visible', timeout: 8000 })
-    if (!(await workersBtn.innerText()).includes('3 workers')) {
-      fail(`live-scopes-desktop: expected 3 workers in pulse, got ${(await workersBtn.innerText())}`)
+    // Home inbox: list + reading pane, Needs Decision before Updates, Feed button present.
+    const inbox = page.locator('[data-testid="unified-inbox"]')
+    await inbox.waitFor({ state: 'visible', timeout: 8000 })
+    if ((await inbox.getAttribute('data-list')) !== 'true' || (await inbox.getAttribute('data-detail')) !== 'true') {
+      fail('home-inbox-desktop: expected list and reading pane side by side')
     }
-    await workersBtn.click()
-    const workersPop = page.getByRole('dialog', { name: 'Active workers' })
-    await workersPop.waitFor({ state: 'visible', timeout: 5000 })
-    const popText = await workersPop.innerText()
-    if (!popText.includes('alpha-e1.2') || !popText.includes('worker-1')) {
-      fail(`live-scopes-desktop: active workers popover missing remote demo worker alpha-e1.2 / worker-1: ${popText}`)
+    const sections = await page
+      .locator('[data-testid="inbox-section-decisions"], [data-testid="inbox-section-updates"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-section')))
+    if (JSON.stringify(sections) !== JSON.stringify(['decisions', 'updates'])) {
+      fail(`home-inbox-desktop: expected Needs Decision then Updates, got ${JSON.stringify(sections)}`)
     }
-    await page.keyboard.press('Escape')
-    await workersPop.waitFor({ state: 'detached', timeout: 5000 })
+    await page.locator('[data-testid="inbox-section-updates"] [data-testid="inbox-update-row"]').first().waitFor({ state: 'visible', timeout: 8000 })
+    const feedBtn = page.locator('.oc-feed-btn:visible').first()
+    await feedBtn.waitFor({ state: 'visible', timeout: 5000 })
 
-    // 2-col product grid layout + Platform collapsed full-width below + visible Refresh brief controls
-    const refreshAllBtn = page.locator('[data-testid="refresh-all-briefs-btn"]')
-    await refreshAllBtn.waitFor({ state: 'visible', timeout: 5000 })
-    const alphaSec = page.locator('.am-scopes-desktop section[data-repo="acme-app"]')
-    const betaSec = page.locator('.am-scopes-desktop section[data-repo="acme-data"]')
-    const infraSec = page.locator('.am-scopes-desktop section[data-repo="acme-infra"]')
-    await alphaSec.waitFor({ state: 'visible', timeout: 8000 })
-    await alphaSec.locator('[data-testid="refresh-brief-acme-app"]').waitFor({ state: 'visible', timeout: 5000 })
-    const [boxA, boxB, boxI] = await Promise.all([
-      alphaSec.boundingBox(),
-      betaSec.boundingBox(),
-      infraSec.boundingBox(),
-    ])
-    if (!boxA || !boxB || !boxI) {
-      fail('live-scopes-desktop: missing product cards on desktop grid')
-    } else {
-      if (Math.abs(boxA.y - boxB.y) > 8 || boxB.x <= boxA.x + 100) {
-        fail(`live-scopes-desktop: expected Product Alpha & Beta side-by-side, got boxA=${JSON.stringify(boxA)} boxB=${JSON.stringify(boxB)}`)
-      }
-      if (boxI.y <= boxA.y + 40) {
-        fail(`live-scopes-desktop: expected Platform below primary grid, got boxI.y=${boxI.y} boxA.y=${boxA.y}`)
-      }
-    }
-
-    // Track card collapsed -> ZERO raw ticket IDs; single-click -> 180ms accordion reveals alpha-e1 + PR #412
-    const streamTrack = page.locator('.am-scopes-desktop [data-track-id="acme-app:streaming-telemetry"]')
-    await streamTrack.waitFor({ state: 'visible', timeout: 5000 })
-    const collapsedText = await streamTrack.innerText()
-    if (collapsedText.includes('alpha-e1')) {
-      fail('live-scopes-desktop: raw ticket ID alpha-e1 leaked on collapsed Track card')
-    }
-    await streamTrack.click()
-    await streamTrack.locator('.am-track-accordion').waitFor({ state: 'visible', timeout: 5000 })
-    const expandedText = await streamTrack.innerText()
-    if (!expandedText.includes('alpha-e1') || !expandedText.includes('#412')) {
-      fail(`live-scopes-desktop: expanded Track accordion missing alpha-e1 or PR #412: ${expandedText}`)
-    }
-
-    // Double-click -> Slide-Over Drawer, URL sync, J/K stepping, and inline Quick Ask auto-submit
-    await streamTrack.locator('.am-track-name').dblclick()
-    const drawer = page.locator('[data-testid="track-detail-drawer"]')
-    await drawer.waitFor({ state: 'visible', timeout: 5000 })
-    const drawerBox = await drawer.boundingBox()
-    if (!drawerBox || drawerBox.width > 1440 * 0.43 || drawerBox.width < 400) {
-      fail(`live-scopes-desktop: unexpected desktop drawer box width ${JSON.stringify(drawerBox)}`)
-    }
-    if (!page.url().includes('track=acme-app%3Astreaming-telemetry')) {
-      fail(`live-scopes-desktop: URL did not sync deep-link track param: ${page.url()}`)
-    }
-    await page.keyboard.press('j')
-    await page.waitForFunction(() => window.location.hash.includes('webhook-replay'), null, { timeout: 5000 })
-    await page.keyboard.press('k')
-    await page.waitForFunction(() => window.location.hash.includes('streaming-telemetry'), null, { timeout: 5000 })
-    await page.keyboard.press('Escape')
-    await drawer.waitFor({ state: 'detached', timeout: 5000 })
-
-    // Reopen drawer -> type in Inline Quick Ask -> auto-submits straight into real agy session + returns via breadcrumb
-    await streamTrack.locator('.am-track-name').dblclick()
-    await drawer.waitFor({ state: 'visible', timeout: 5000 })
-    const quickAskInput = page.locator('[data-testid="drawer-quick-ask-input"]')
-    await quickAskInput.fill('wtf is telemetry budget')
-    await quickAskInput.press('Enter')
-
-    await page.waitForURL((u) => u.hash.startsWith('#/s'), { timeout: 5000 })
-    for (let i = 0; i < 40 && quickAskBodies.length === 0; i++) {
-      await page.waitForTimeout(50)
-    }
-    if (quickAskBodies.length === 0) {
-      fail('live-scopes-desktop: drawer quick-ask did not trigger auto-submit prompt')
-    } else {
-      const lastText = String(quickAskBodies[quickAskBodies.length - 1]?.body?.text || '')
-      if (!lastText.includes('[Context: track (acme-app) — Streaming Telemetry') || !lastText.includes('wtf is telemetry budget')) {
-        fail(`live-scopes-desktop: quick-ask prompt missing context header or text: ${lastText}`)
-      }
-    }
-    const backCrumb = page.locator('[data-testid="session-back-breadcrumb"]')
-    await backCrumb.waitFor({ state: 'visible', timeout: 5000 })
-    await backCrumb.click()
-    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
-
-    // Right-click / more button context menu -> dismiss with Escape
-    await streamTrack.locator('button[aria-label="Actions for Streaming Telemetry & Compaction"]').click()
-    const menu = page.locator('.am-context-menu[role="menu"]')
-    await menu.waitFor({ state: 'visible', timeout: 5000 })
-    const menuText = await menu.innerText()
-    for (const label of ['Inspect details', 'Discuss with agy', 'Discuss with lead', 'Add to discussion', 'Copy link']) {
-      if (!menuText.includes(label)) fail(`live-scopes-desktop: context menu missing "${label}"`)
-    }
-    await page.keyboard.press('Escape')
-    await menu.waitFor({ state: 'detached', timeout: 5000 })
-
-    // Multi-select checkboxes -> floating action pill -> Discuss with agy -> Context Chips above composer + focus
-    await streamTrack.hover()
-    await streamTrack.locator('button[aria-label="Select Streaming Telemetry & Compaction"]').click({ force: true })
-    const quotaTrack = page.locator('.am-scopes-desktop [data-track-id="acme-app:burst-quotas"]')
-    await quotaTrack.hover()
-    await quotaTrack.locator('button[aria-label="Select Public API Burst Quotas"]').click({ force: true })
-    const multiPill = page.locator('.am-multiselect-pill')
-    await multiPill.waitFor({ state: 'visible', timeout: 5000 })
-    if (!(await multiPill.innerText()).includes('2 selected')) {
-      fail(`live-scopes-desktop: expected "2 selected" in pill, got ${await multiPill.innerText()}`)
-    }
-    await multiPill.getByRole('button', { name: /Discuss with agy/i }).click()
-    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 5000 })
-    const chipCount = await page.locator('.agy-context-chip:visible').count()
-    if (chipCount !== 2) {
-      fail(`live-scopes-desktop: expected 2 visible Context Chips above composer, got ${chipCount}`)
-    }
-    await page.waitForFunction(
-      () => Boolean(document.activeElement && document.activeElement.matches('[data-composer]')),
-      null,
-      { timeout: 5000 },
-    )
-    // Remove 1 chip, then return Home via breadcrumb
-    await page.locator('.agy-context-chip:visible button').first().click()
-    if ((await page.locator('.agy-context-chip:visible').count()) !== 1) {
-      fail('live-scopes-desktop: expected 1 remaining context chip after close click')
-    }
-    await page.locator('[data-testid="session-back-breadcrumb"]').click()
-    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
-
-    // 1-click "Discuss with <repo> · agy" from Needs You decision card, Blocker Alert card, AND FeedDrawer
-    await page.locator('[data-testid="discuss-agy-decision"]').first().click()
-    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 5000 })
+    // 1-click "Discuss with <repo> · agy" from the Needs Decision card, then return via breadcrumb.
+    const discuss = page.locator('[data-testid="discuss-agy-decision"]:visible').first()
+    await discuss.waitFor({ state: 'visible', timeout: 5000 })
+    await discuss.click()
+    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 8000 })
     const decChip = page.locator('.agy-context-chip:visible').first()
     await decChip.waitFor({ state: 'visible', timeout: 5000 })
-    if (!(await decChip.innerText()).trim()) fail('live-scopes-desktop: missing decision context chip in Sessions')
+    if (!(await decChip.innerText()).trim()) fail('home-inbox-desktop: missing decision context chip in Sessions')
     await page.locator('[data-testid="session-back-breadcrumb"]').click()
-    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
+    await inbox.waitFor({ state: 'visible', timeout: 8000 })
 
-    // Ops alerts route through the quiet Ops pill -> FeedDrawer 1-click "Discuss with <repo> · agy"
-    await page.locator('[data-testid="pulse-ops-btn"]').click()
-    await page.locator('[data-testid="feed-discuss-agy-alert"]').first().click()
-    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 5000 })
+    // Feed opens from the inbox header and its alert card bridges into Sessions the same way.
+    await feedBtn.click()
+    const alertDiscuss = page.locator('[data-testid="feed-discuss-agy-alert"]:visible').first()
+    await alertDiscuss.waitFor({ state: 'visible', timeout: 5000 })
+    await alertDiscuss.click()
+    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 8000 })
     await page.locator('.agy-context-chip:visible').first().waitFor({ state: 'visible', timeout: 5000 })
     await page.locator('[data-testid="session-back-breadcrumb"]').click()
-    await alphaSec.waitFor({ state: 'visible', timeout: 5000 })
+    await inbox.waitFor({ state: 'visible', timeout: 8000 })
 
     // Issues view consolidated filters + legacy route aliases
     await page.evaluate(() => { window.location.hash = '#/issues' })
@@ -2687,17 +2557,17 @@ async function checkLiveScopesFlow(browser) {
     }
 
     const deskOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
-    if (deskOverflow) fail('live-scopes-desktop: horizontal overflow detected at 1440px')
+    if (deskOverflow) fail('home-inbox-desktop: horizontal overflow detected at 1440px')
     await ctx.close()
   }
 
-  // 2. Phone (390x844): segmented product switcher, sticky pulse bar, bottom-sheet drawer (92vh), 4-tab mobile nav
+  // 2. Phone (390x844): 4-tab mobile nav, full list before selection, zero overflow.
   {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
-    page.on('pageerror', (e) => fail(`live-scopes-mobile: page error ${e.message}`))
+    page.on('pageerror', (e) => fail(`home-inbox-mobile: page error ${e.message}`))
     page.on('console', (m) => {
-      if (m.type() === 'error') fail(`live-scopes-mobile: console error ${m.text()}`)
+      if (m.type() === 'error') fail(`home-inbox-mobile: console error ${m.text()}`)
     })
 
     await page.goto(`${BASE}/#/`)
@@ -2707,32 +2577,21 @@ async function checkLiveScopesFlow(browser) {
       els.map((el) => el.textContent?.replace(/\d+$/, '').trim() || ''),
     )
     if (tabLabels.length !== 4 || !tabLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues'][idx]))) {
-      fail(`live-scopes-mobile: expected 4 bottom tabs [Home, Sessions, Fleet, Issues], got ${JSON.stringify(tabLabels)}`)
+      fail(`home-inbox-mobile: expected 4 bottom tabs [Home, Sessions, Fleet, Issues], got ${JSON.stringify(tabLabels)}`)
     }
 
-    const switcher = page.getByRole('tablist', { name: 'Products' })
-    await switcher.waitFor({ state: 'visible', timeout: 8000 })
-    await switcher.getByRole('tab', { name: 'Product Beta' }).click()
-    await page.locator('.am-scopes-phone section[data-repo="acme-data"]').waitFor({ state: 'visible', timeout: 5000 })
-
-    // Open Track menu -> Inspect details -> Drawer renders as mobile bottom sheet
-    await switcher.getByRole('tab', { name: 'Product Alpha' }).click()
-    const phoneTrack = page.locator('.am-scopes-phone [data-track-id="acme-app:streaming-telemetry"]')
-    await phoneTrack.waitFor({ state: 'visible', timeout: 5000 })
-    await phoneTrack.locator('button[aria-label="Actions for Streaming Telemetry & Compaction"]').click()
-    await page.locator('.am-context-menu').getByRole('menuitem', { name: /Inspect details/i }).click()
-    const mobileDrawer = page.locator('[data-testid="track-detail-drawer"]')
-    await mobileDrawer.waitFor({ state: 'visible', timeout: 5000 })
-    const mBox = await mobileDrawer.boundingBox()
-    if (!mBox || mBox.height < 700 || mBox.width < 380) {
-      fail(`live-scopes-mobile: expected ~92vh full-width bottom sheet, got ${JSON.stringify(mBox)}`)
+    const inbox = page.locator('[data-testid="unified-inbox"]')
+    await inbox.waitFor({ state: 'visible', timeout: 8000 })
+    if ((await inbox.getAttribute('data-list')) !== 'true' || (await inbox.getAttribute('data-detail')) !== 'false') {
+      fail('home-inbox-mobile: expected the full list before a row is selected')
     }
-    await page.locator('[data-testid="drawer-quick-ask-input"]').waitFor({ state: 'visible', timeout: 3000 })
-    await mobileDrawer.getByRole('button', { name: 'Close drawer' }).click()
-    await mobileDrawer.waitFor({ state: 'detached', timeout: 5000 })
+    if ((await page.locator('[data-testid="inbox-reading-pane"]').count()) !== 0) {
+      fail('home-inbox-mobile: reading pane rendered before a row was selected')
+    }
+    await page.locator('[data-testid="inbox-section-updates"]').waitFor({ state: 'visible', timeout: 5000 })
 
     const mobOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
-    if (mobOverflow) fail('live-scopes-mobile: horizontal overflow detected at 390px')
+    if (mobOverflow) fail('home-inbox-mobile: horizontal overflow detected at 390px')
     await ctx.close()
   }
 }

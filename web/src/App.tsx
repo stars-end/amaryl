@@ -2465,8 +2465,10 @@ export function App() {
         ask={askView}
         timeZone={board?.internals?.timezone}
         demoBanner={route.name === 'home' ? demoBanner : null}
-        refreshing={globalRefreshing}
-        onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+        alertsCount={blockerAlertsCount}
+        unreadFeed={hasUnreadFeed}
+        webPush={webPush}
+        onToggleFeed={() => toggleFeed()}
         onSelect={(key) => {
           const parsed = parseSelectionKey(key)
           if (parsed.kind === 'ask' && parsed.key) openAsk(parsed.key.slice(4))
