@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 import { enrollPasskey, exportTelemetry, restartOpencode, submitAnswer, submitIntent, submitNudge, submitParkOrDefer, submitReviewRequest, wipeTelemetry } from '../api'
 import { ModalDialog } from '../components/ModalDialog'
 import { detectStaleRevision } from '../hooks/staleRevisionGuard'
-import { SCHEMES, TINT_LEVELS, type PaneTint, type SchemeName } from '../lib/schemes'
+import { SCHEME_LABELS, SCHEMES, TINT_LABELS, TINT_LEVELS, type PaneTint, type SchemeName } from '../lib/schemes'
 import type { Appearance } from '../hooks/appearance'
 import type { InternalsInfo, LeadRow, QueueItem, TelemetryStatus } from '../types'
 
@@ -809,16 +809,6 @@ function AppearanceSection({
     </section>
   )
 }
-
-const SCHEME_LABELS: Record<string, string> = {
-  catppuccin: 'Catppuccin',
-  calm: 'Calm',
-  vivid: 'Vivid',
-  midnight: 'Midnight',
-  'high-contrast': 'High contrast',
-}
-
-const TINT_LABELS: Record<string, string> = { off: 'Off', subtle: 'Subtle', strong: 'Strong' }
 
 export function HelpDialog({
   open,

@@ -12,6 +12,8 @@
  *   v4  `react-resizable-panels:amaryl-cockpit-v4` (react-resizable-panels autoSaveId state)
  * Both collapse into the single v3 key `amaryl.cockpit.slots.v3`.
  */
+import { DISTINCT_COLUMN_THEMES, SCHEMES, type SchemeName } from '../lib/schemes.ts'
+
 export const SLOTS_KEY = 'amaryl.cockpit.slots.v3'
 export const SLOTS_VERSION = 3
 export const LEGACY_PANES_KEY = 'amaryl.cockpit.panes.v2'
@@ -31,6 +33,8 @@ export interface PaneSlot {
   targetName: string
   url: string | null
   label?: string
+  /** Per-column scheme override; omitted means inherit the global scheme. */
+  theme?: SchemeName
 }
 
 export type PanePreset = 'row' | 'grid'
@@ -83,8 +87,20 @@ export function isModelUrl(url: string | null | undefined): boolean {
   return url.startsWith('/session/') || AGY_PROTOCOLS.some((p) => url.startsWith(p))
 }
 
+/** A valid per-column scheme override, or undefined for "match global". */
+export function cleanSlotTheme(raw: unknown): SchemeName | undefined {
+  if (typeof raw !== 'string') return undefined
+  const v = raw.trim().toLowerCase()
+  return (SCHEMES as readonly string[]).includes(v) ? (v as SchemeName) : undefined
+}
+
 /** An empty slot has no surface; its kind is the neutral default until something is placed in it. */
-export const emptySlot = (_index: number): PaneSlot => ({ kind: 'opencode', targetName: '', url: null })
+export const emptySlot = (_index: number, theme?: SchemeName): PaneSlot => ({
+  kind: 'opencode',
+  targetName: '',
+  url: null,
+  ...(theme ? { theme } : {}),
+})
 
 export function defaultLayout(): SlotsLayout {
   return { version: SLOTS_VERSION, slots: [emptySlot(0), emptySlot(1), emptySlot(2), emptySlot(3)], visible: 1 }
@@ -96,8 +112,10 @@ const cleanTarget = (v: unknown): string => (typeof v === 'string' ? v : '')
 export function cleanSlot(raw: unknown, index: number): PaneSlot {
   const v = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const targetName = cleanTarget(v.targetName)
+  const theme = cleanSlotTheme(v.theme)
   // No target means no surface: an empty slot, whatever else was saved alongside it.
-  if (!targetName) return emptySlot(index)
+  // Its column theme is kept: the theme belongs to the column, not the session in it.
+  if (!targetName) return emptySlot(index, theme)
   const url = typeof v.url === 'string' && v.url ? v.url : null
   const label = typeof v.label === 'string' && v.label ? v.label : undefined
   // Re-derive the kind from the route so it can never disagree with what renders.
@@ -106,6 +124,7 @@ export function cleanSlot(raw: unknown, index: number): PaneSlot {
     targetName,
     url,
     ...(label ? { label } : {}),
+    ...(theme ? { theme } : {}),
   }
 }
 
@@ -298,7 +317,8 @@ export function withFourSlots(layout: SlotsLayout, fill: PaneSlot[]): SlotsLayou
     if (taken.has(slot.targetName)) continue
     const i = slots.findIndex((s) => !s.targetName)
     if (i < 0) break
-    slots[i] = slot
+    // The column's own theme survives the session being placed into it.
+    slots[i] = slots[i]?.theme && !slot.theme ? { ...slot, theme: slots[i].theme } : slot
     taken.add(slot.targetName)
   }
   return { ...layout, slots: slots.slice(0, MAX_SLOTS), visible: 4 }
@@ -382,6 +402,46 @@ export function splitPick(args: {
   return { slots: [slot0, makeSlot(pick.target_name, args.urlOf(pick.target_name))] }
 }
 
-export function makeSlot(targetName: string, url: string | null, label?: string): PaneSlot {
-  return { kind: slotKind(targetName, url), targetName, url, ...(label ? { label } : {}) }
+export function makeSlot(targetName: string, url: string | null, label?: string, theme?: SchemeName): PaneSlot {
+  return {
+    kind: slotKind(targetName, url),
+    targetName,
+    url,
+    ...(label ? { label } : {}),
+    ...(theme ? { theme } : {}),
+  }
+}
+
+/** Set or clear one column's scheme override. Returns the same layout when nothing changes. */
+export function setSlotTheme(layout: SlotsLayout, index: number, theme: SchemeName | null): SlotsLayout {
+  if (index < 0 || index >= MAX_SLOTS) return layout
+  const slots = layout.slots.slice()
+  while (slots.length < MAX_SLOTS) slots.push(emptySlot(slots.length))
+  const cur = slots[index]
+  const next = theme ?? undefined
+  if ((cur.theme ?? undefined) === next) return layout
+  const copy: PaneSlot = { ...cur }
+  if (next) copy.theme = next
+  else delete copy.theme
+  slots[index] = copy
+  return { ...layout, slots }
+}
+
+/** True when every column already carries the four distinct preset palettes. */
+export function distinctColumnThemesActive(layout: SlotsLayout): boolean {
+  return layout.slots.slice(0, MAX_SLOTS).every((s, i) => s.theme === DISTINCT_COLUMN_THEMES[i])
+}
+
+/** One click: assign four distinct palettes across slots 1..4, or clear them back to global. */
+export function toggleDistinctColumnThemes(layout: SlotsLayout): SlotsLayout {
+  const clear = distinctColumnThemesActive(layout)
+  const slots = layout.slots.slice()
+  while (slots.length < MAX_SLOTS) slots.push(emptySlot(slots.length))
+  for (let i = 0; i < MAX_SLOTS; i += 1) {
+    const copy: PaneSlot = { ...slots[i] }
+    if (clear) delete copy.theme
+    else copy.theme = DISTINCT_COLUMN_THEMES[i]
+    slots[i] = copy
+  }
+  return { ...layout, slots: slots.slice(0, MAX_SLOTS) }
 }

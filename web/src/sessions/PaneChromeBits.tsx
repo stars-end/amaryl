@@ -1,4 +1,4 @@
-import { MoreHorizontal } from 'lucide-react'
+import { Check, MoreHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Progress } from '@/components/ui/progress'
@@ -7,6 +7,8 @@ import { useSlotPaneMeta, type PaneMenu } from './paneMeta'
 import { paneMenuItems } from './paneMenu'
 import type { SlotMetaStore } from './paneMetaStore'
 import type { PaneIdentity } from './paneIdentity'
+import { ThemeSwatch } from '../shell/ThemePicker'
+import type { SchemeName } from '../lib/schemes.ts'
 
 /** Bold, color-coded role/product badge leading every pane header. */
 export function PaneRoleBadge({ badge, className }: { badge?: PaneIdentity; className?: string }) {
@@ -57,7 +59,16 @@ export function PaneOverflowMenu({ menu, name }: { menu?: PaneMenu | null; name:
               <DropdownMenuSubTrigger className="text-xs">{item.label}</DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
                 {item.children.map((c) => (
-                  <DropdownMenuItem key={c.label} disabled={c.disabled} className="text-xs" onSelect={c.onSelect}>
+                  <DropdownMenuItem
+                    key={c.label}
+                    disabled={c.disabled}
+                    className="text-xs"
+                    data-theme={c.value}
+                    data-checked={c.checked || undefined}
+                    onSelect={c.onSelect}
+                  >
+                    {c.checked && <Check size={12} className="text-[var(--color-accent-ink)]" aria-hidden />}
+                    {c.value && c.value !== 'global' && <ThemeSwatch scheme={c.value as SchemeName} />}
                     {c.label}
                   </DropdownMenuItem>
                 ))}

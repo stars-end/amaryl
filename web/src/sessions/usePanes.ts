@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  distinctColumnThemesActive,
   emptySlot,
   indexOf,
   isModelUrl,
@@ -43,6 +44,7 @@ import {
   type SlotState,
   type UndoToast,
 } from './slotReducer.ts'
+import type { SchemeName } from '../lib/schemes.ts'
 import { sessionStore, type SessionStore } from './sessionStore.ts'
 import { rankByAttention, type AttentionCandidate } from './attentionRanking'
 import {
@@ -121,6 +123,12 @@ export interface Panes {
   toggleSplit: () => void
   /** Open / close the four-slot layout. Closing keeps slots 2-3 for next time. */
   toggleQuad: () => void
+  /** Set (or clear) one column's scheme override. */
+  setSlotTheme: (slot: number, theme: SchemeName | null) => void
+  /** Toggle the one-click distinct theme per column preset across slots 1..4. */
+  toggleDistinctColumnThemes: () => void
+  /** True while the four columns carry four distinct preset themes. */
+  distinctThemes: boolean
   /** Storage adapter for the PanelGroup: column widths live in the v3 document. */
   panelStorage: { getItem(name: string): string | null; setItem(name: string, value: string): void }
   activeSlot: number
@@ -392,6 +400,11 @@ export function usePanes(
   )
   const setActiveIndex = useCallback((slot: number) => dispatch({ type: 'focus', slot }), [dispatch])
   const setMaximizedSlot = useCallback((slot: number | null) => dispatch({ type: 'maximize', slot }), [dispatch])
+  const setSlotTheme = useCallback(
+    (slot: number, theme: SchemeName | null) => dispatch({ type: 'theme', slot, theme }),
+    [dispatch],
+  )
+  const toggleDistinctColumnThemes = useCallback(() => dispatch({ type: 'theme-distinct' }), [dispatch])
 
   // Fresh start at ultrawide: put the four most urgent configured agy sessions side by side.
   useEffect(() => {
@@ -427,11 +440,11 @@ export function usePanes(
           if (i === 0 && !seededRef.current) {
             const pick = model.defaultTarget || model.defaultWeb || model.web[0]
             if (pick) {
-              next[0] = makeSlot(pick.target_name, targetPaneUrl(pick))
+              next[0] = makeSlot(pick.target_name, targetPaneUrl(pick), undefined, p.theme)
               // The paired agy buddy joins slot 1 only when a split is already on screen.
               if (!isAgy(pick) && cur.visible >= 2) {
                 const peer = model.agyPeer(pick.target_name)
-                if (peer && !next[1]?.targetName) next[1] = makeSlot(peer.target_name, targetPaneUrl(peer))
+                if (peer && !next[1]?.targetName) next[1] = makeSlot(peer.target_name, targetPaneUrl(peer), undefined, next[1]?.theme)
               }
               changed = true
             }
@@ -452,13 +465,13 @@ export function usePanes(
           next[i] = { ...p, url }
           changed = true
         } else if (!exact && targetsAvailable && !p.url) {
-          next[i] = emptySlot(i)
+          next[i] = emptySlot(i, p.theme)
           changed = true
         } else if (!exact && targetsAvailable && isModelUrl(p.url)) {
           // A saved session the backend's list no longer contains becomes an empty slot.
           // Only URLs the model itself derives are cleared this way: an address the user
           // typed or was handed from outside is kept, since the list is not its authority.
-          next[i] = emptySlot(i)
+          next[i] = emptySlot(i, p.theme)
           changed = true
         }
       }
@@ -536,6 +549,9 @@ export function usePanes(
     closeRight,
     closeSlot,
     reloadSlot,
+    setSlotTheme,
+    toggleDistinctColumnThemes,
+    distinctThemes: distinctColumnThemesActive(layout),
     toggleSplit,
     setActivePane,
     setActiveIndex,

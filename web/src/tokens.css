@@ -193,6 +193,112 @@
   --transcript-user-border: color-mix(in srgb, var(--color-accent-border) 38%, var(--color-line-3));
 }
 
+
+/* Per-column scheme overrides: a pane frame (or a swatch) carries its own data-scheme.
+   Custom properties resolve where they are declared, so every scheme-derived alias is
+   re-declared on any element that carries a scheme; descendants inherit the local
+   palette and sibling columns keep the global one. */
+[data-scheme] {
+  --color-bg-0: var(--s0);
+  --color-bg-1: var(--s1);
+  --color-bg-2: var(--s2);
+  --color-bg-3: var(--s3);
+  --color-bg-4: var(--s4);
+  --color-bg-5: var(--s5);
+  --color-sidebar: var(--surface-sidebar);
+  --color-tree: var(--surface-tree);
+  --color-pane-left: var(--surface-pane-left);
+  --color-pane-right: var(--surface-pane-right);
+  --color-code: var(--surface-code);
+  --color-reply: var(--surface-reply);
+  --color-composer: var(--surface-composer);
+  --color-chip: var(--s5);
+  --color-chip-hover: var(--surface-chip-hover);
+  --color-status: var(--surface-status);
+  --color-diff-del: var(--diff-del);
+  --color-diff-add: var(--diff-add);
+  --color-send: var(--surface-send);
+  --color-line-1: var(--line);
+  --color-line-2: var(--line-window);
+  --color-line-3: var(--line-strong);
+  --color-line-sidebar: var(--line-sidebar);
+  --color-line-pane: var(--line-pane);
+  --color-line-card: var(--line-card);
+  --color-ink-1: var(--t1);
+  --color-ink-2: var(--t2);
+  --color-ink-3: var(--t3);
+  --color-ink-4: var(--t4);
+  --color-accent: var(--s5);
+  --color-accent-foreground: var(--t1);
+  --color-accent-fill: var(--c-accent);
+  --color-accent-fill-foreground: var(--c-on-accent);
+  --color-accent-border: var(--accent-line-strong);
+  --color-accent-deep: var(--c-accent-hover);
+  --color-accent-ink: var(--c-info);
+  --color-accent-tag: var(--accent-tag);
+  --color-accent-code: var(--accent-code);
+  --color-attn: var(--c-attention);
+  --color-live: var(--c-live);
+  --color-risk: var(--c-danger);
+  --color-info: var(--c-info);
+
+  --background: var(--s1);
+  --foreground: var(--t1);
+  --card: var(--s2);
+  --card-foreground: var(--t1);
+  --popover: var(--s3);
+  --popover-foreground: var(--t1);
+  --primary: var(--c-accent);
+  --primary-foreground: var(--c-on-accent);
+  --secondary: var(--s4);
+  --secondary-foreground: var(--t1);
+  --muted: var(--s3);
+  --muted-foreground: var(--t3);
+  --accent: var(--s5);
+  --accent-foreground: var(--t1);
+  --destructive: var(--c-danger);
+  --destructive-foreground: var(--t1);
+  --border: var(--line);
+  --input: var(--line-strong);
+  --ring: var(--accent-line-strong);
+  --chart-1: var(--c-info);
+  --chart-2: var(--c-live);
+  --chart-3: var(--c-attention);
+  --chart-4: var(--t3);
+  --chart-5: var(--t4);
+  --sidebar: var(--s0);
+  --sidebar-foreground: var(--t1);
+  --sidebar-border: var(--line-sidebar);
+  --sidebar-accent: var(--s5);
+  --sidebar-accent-foreground: var(--t1);
+  --shadow-popover: var(--shadow-popover-value);
+
+  --attn-bg: color-mix(in srgb, var(--c-attention) 14%, transparent);
+  --attn-border: color-mix(in srgb, var(--c-attention) 28%, transparent);
+  --live-bg: color-mix(in srgb, var(--c-live) 11%, transparent);
+  --risk-bg: color-mix(in srgb, var(--c-danger) 11%, transparent);
+  --risk-border: color-mix(in srgb, var(--c-danger) 30%, transparent);
+  --accent-bg: color-mix(in srgb, var(--c-accent) 14%, transparent);
+  --accent-ink-bg: color-mix(in srgb, var(--c-info) 14%, transparent);
+  --accent-ink-line: color-mix(in srgb, var(--c-info) 25%, transparent);
+  --accent-tag-bg: color-mix(in srgb, var(--accent-tag) 10%, transparent);
+  --hover-bg: color-mix(in srgb, var(--t1) 3.5%, transparent);
+  --search-focus-line: color-mix(in srgb, var(--accent-line-strong) 65%, transparent);
+  --scrim: color-mix(in srgb, var(--s0) 72%, transparent);
+
+  --md-h1-border: color-mix(in srgb, var(--md-h1) 24%, transparent);
+  --md-h2-accent: color-mix(in srgb, var(--md-h2) 55%, transparent);
+  --md-code-bg: color-mix(in srgb, var(--md-h2) 11%, transparent);
+  --md-code-border: color-mix(in srgb, var(--md-h2) 24%, transparent);
+  --md-link-underline: color-mix(in srgb, var(--md-h2) 42%, transparent);
+  --md-quote-border: var(--md-h2);
+  --md-quote-bg: color-mix(in srgb, var(--md-h2) 6%, transparent);
+  --md-table-zebra: color-mix(in srgb, var(--t1) 2.5%, transparent);
+
+  --transcript-user-bg: color-mix(in srgb, var(--color-accent-fill) 11%, var(--color-reply));
+  --transcript-user-border: color-mix(in srgb, var(--color-accent-border) 38%, var(--color-line-3));
+}
+
 :root[data-transcript-size='s'],
 [data-transcript-size='s'] {
   --transcript-font-size: 13.5px;

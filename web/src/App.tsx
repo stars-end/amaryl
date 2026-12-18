@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
+import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance } from './hooks/appearance'
+import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
+import { ThemePicker } from './shell/ThemePicker'
 import { useUiTelemetry } from './hooks/useUiTelemetry'
 import { AskView, type AskFeedback } from './components/AskView'
 import { AGY_ACP_PREFIX } from './components/ConversationDeck'
@@ -2142,6 +2144,17 @@ export function App() {
       { id: 'act:pair', group: 'Actions', label: 'Start a workbench pair', icon: <Users size={14} />, run: () => setPairOpen(true) },
       { id: 'act:help', group: 'Actions', label: 'Keyboard shortcuts', shortcut: '?', icon: <Plus size={14} className="rotate-45" />, run: () => setHelpOpen(true) },
     )
+    for (const scheme of SCHEMES) {
+      items.push({
+        id: `theme:${scheme}`,
+        group: 'Actions',
+        label: `Theme: ${SCHEME_LABELS[scheme]}`,
+        sub: appearance.scheme === scheme ? 'Current theme' : undefined,
+        keywords: `theme appearance colour scheme ${scheme} ${SCHEME_LABELS[scheme]}`,
+        icon: <PaletteIcon size={14} />,
+        run: () => updateAppearance({ scheme }),
+      })
+    }
     if (restartable)
       items.push({ id: 'act:restart-opencode', group: 'Actions', label: 'Restart OpenCode', sub: opencodeDown ? 'Not answering' : 'Stops running turns', keywords: 'reboot server', icon: <RotateCcw size={14} />, run: () => setRestartOpen(true) })
 
@@ -2209,7 +2222,7 @@ export function App() {
       items.push(...pane)
     }
     return items
-  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads])
+  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, updateAppearance])
 
   // ---- render ----
   const loading = !board && !loadError
@@ -2579,6 +2592,13 @@ export function App() {
             >
               <Plus size={18} />
             </button>
+            <ThemePicker
+              appearance={appearance}
+              onChange={updateAppearance}
+              distinctThemes={panes.distinctThemes}
+              onToggleDistinctThemes={panes.toggleDistinctColumnThemes}
+              className="size-9 md:size-6"
+            />
             <PushNotificationBell webPush={webPush} variant="phone" />
             <RefreshButton variant="phone" refreshing={globalRefreshing} onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)} />
           </header>
@@ -2650,6 +2670,8 @@ export function App() {
                 openDiscussion({ role: 'agy', repo, leadName: targetName, chips: [] })
               }}
               onCopyId={copyId}
+              appearance={appearance}
+              onAppearanceChange={updateAppearance}
               onHandoff={(draft) => {
                 setHandoffDraft(draft)
                 setAgyTaskOpen(true)
