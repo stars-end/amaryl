@@ -945,7 +945,12 @@ def _assemble_state(
     pr_checker = None if cfg.demo else _is_github_pr_merged
     peer_reviews_by_id: dict[str, list[dict[str, Any]]] = {}
     for cid, c_rows in (comments_by_id or {}).items():
-        parsed = extract_peer_reviews(c_rows, is_pr_merged=pr_checker)
+        issue = issue_by_id.get(str(cid)) or {"id": str(cid)}
+        parsed = extract_peer_reviews(
+            c_rows,
+            is_pr_merged=pr_checker,
+            default_repo=default_repo_for_issue(cfg, issue),
+        )
         if parsed:
             peer_reviews_by_id[str(cid)] = parsed
 
@@ -1333,51 +1338,80 @@ def _open_human_gates(cfg: BoardConfig, gates: list[dict[str, Any]]) -> list[dic
 
 
 _PR_URL_RE = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)\b", re.I)
+_GITHUB_REPO_URL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:https?://)?(?:www\.)?github\.com/"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[/?#][^\s)\]>\"']*)?",
+    re.I,
+)
 _PR_SLUG_RE = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
 _PR_NUM_RE = re.compile(r"(?:\bPR\s*#?|\bpull/|\bpr=)(\d+)\b|\B#(\d{2,6})\b", re.I)
 _MERGED_WORD_RE = re.compile(r"\bmerged\b", re.I)
+_MERGE_EVIDENCE_RE = re.compile(
+    r"\b(?:merged|landed\s+on\s+(?:main|master)|fast-forward(?:ed|s)?)\b",
+    re.I,
+)
 _REVIEW_REQUEST_RE = re.compile(r"^\s*\[?REVIEW_REQUEST\b", re.I)
 _HEAD_SHA_RE = re.compile(r"\b(?:head|sha|commit)[=:\s]+([0-9a-f]{7,40})\b", re.I)
+_HEAD_NEAR_RE = re.compile(r"\bhead\b\s*[:=]?\s*([0-9a-f]{7,40})\b", re.I)
+_HEAD_IN_PAREN_AFTER_RE = re.compile(
+    r"^\s*\([^)]*\bhead\b\s*[:=]?\s*[0-9a-f]{7,40}\b",
+    re.I,
+)
 _REVIEW_ROUND_RE = re.compile(r"\bround\s*[:=#]?\s*(\d+)\b", re.I)
 _EXPLICIT_TARGET_LINE_RE = re.compile(
     r"^\s*(?:review\s+target|target|reviewing|reviewed(?:\s+pr)?)\s*[:=]\s*(.+)$", re.I
 )
 _EXPLICIT_HEAD_LINE_RE = re.compile(r"^\s*(?:head|sha)\s*[:=]\s*([0-9a-f]{7,40})\b", re.I)
 _BLOCKER_LINE_RE = re.compile(
-    r"^(?:[-*]\s*)?(?:\[(?:blocker|blocking|failing|failed|fail)\]\s*|(?:blocker|failing)\s*:\s*)(.+)$",
+    r"^(?:\[(?:blocker|blocking|failing|failed|fail)\]\s*|"
+    r"(?:blocker|failing)\s*:\s*|"
+    r"FAIL\s*:\s*)(.+)$",
     re.I,
 )
-_NOTE_LINE_RE = re.compile(r"^(?:[-*]\s*)?\[note\]\s*(.+)$", re.I)
+_HOLD_LINE_RE = re.compile(r"^HOLD\s*#\s*[A-Za-z0-9]+\s*(.*)$", re.I)
+_NOTE_LINE_RE = re.compile(r"^\[note\]\s*(.+)$", re.I)
 _SUMMARY_LINE_RE = re.compile(r"^summary\s*[:=]\s*(.*)$", re.I)
 _PASS_PREFIX_RE = re.compile(
     r"^(?:\[(?:pass|passed|passing|ok|okay|verified|green|success)\]\s*|"
-    r"(?:pass|passed|passing|ok|okay|verified|green|success)\b)",
+    r"(?:pass|passed|passing|ok|okay|verified|green|success)(?![A-Za-z0-9]))",
     re.I,
 )
-_PASS_WORD_RE = re.compile(r"\bpass(?:ed|es|ing)?\b", re.I)
+_PASS_WORD_RE = re.compile(r"\bpass(?:ed|es|ing)?(?![A-Za-z0-9])", re.I)
 _FAIL_SIGNAL_RE = re.compile(
-    r"\b(?:fail|failed|failing|regress|regressed|regression|broken|missing|bug|blocker|not|no)\b",
+    r"\b(?:fail|fails|failed|failing|failure|regress|regressed|regressing|regression|"
+    r"broken|missing|bug|bugs|blocker|crash|crashed|crashing|timeout|timed\s+out|"
+    r"doesn't\s+work|does\s+not\s+work|not\s+working)\b",
     re.I,
+)
+_BULLET_MARKER_RE = re.compile(r"^(?:[-*\u2022]\s+|\(?\d+[.)]\s+)")
+_MARKDOWN_PREFIX_RE = re.compile(r"^(?:\*\*|__|\*|_|`)+")
+_PAREN_SPAN_RE = re.compile(r"\([^()]*\)")
+_MERGE_VERB_PAT = (
+    r"(?:merg(?:e|ed|es|ing)|land(?:s|ed)?\s+on\s+(?:main|master)|fast-forward(?:s|ed|ing)?)"
 )
 _NEGATED_MERGE_RES = (
-    re.compile(r"\bnot\s+(?:yet\s+)?(?:been\s+)?merg(?:e|ed|es|ing)\b", re.I),
+    re.compile(rf"\bnot\s+(?:yet\s+)?(?:been\s+)?{_MERGE_VERB_PAT}\b", re.I),
     re.compile(
-        r"\b(?:hasn't|haven't|hadn't|isn't|aren't|wasn't|weren't|won't|wouldn't|"
-        r"shouldn't|couldn't|can't|cannot|didn't|doesn't|don't)\s+(?:yet\s+)?(?:be\s+)?merg(?:e|ed|es|ing)\b",
+        rf"\b(?:hasn't|haven't|hadn't|isn't|aren't|wasn't|weren't|won't|wouldn't|"
+        rf"shouldn't|couldn't|can't|cannot|didn't|doesn't|don't)\s+(?:yet\s+)?(?:be\s+)?"
+        rf"{_MERGE_VERB_PAT}\b",
         re.I,
     ),
-    re.compile(r"\bnever\s+(?:been\s+)?merg(?:e|ed|es|ing)\b", re.I),
+    re.compile(rf"\bnever\s+(?:been\s+)?{_MERGE_VERB_PAT}\b", re.I),
     re.compile(r"\bunmerged\b", re.I),
-    re.compile(r"\bbefore\b[^.;\n]*\bmerg(?:e|ed|es|ing)\b", re.I),
-    re.compile(r"\b(?:pending|awaiting|wait(?:ing)?\s+for)\b[^.;\n]*\bmerg(?:e|ed|es|ing)\b", re.I),
-    re.compile(r"\b(?:once|when|if|after)\b[^.;\n]*\bmerg(?:e|es|ing)\b", re.I),
+    re.compile(rf"\bbefore\b[^.;\n]*\b{_MERGE_VERB_PAT}\b", re.I),
     re.compile(
-        r"\b(?:will|would|should|can|could|may|might|must|to|please|let's|let\s+us)\s+"
-        r"(?:be\s+)?merg(?:e|ed)\b",
+        rf"\b(?:pending|awaiting|wait(?:ing)?\s+for)\b[^.;\n]*\b{_MERGE_VERB_PAT}\b",
         re.I,
     ),
-    re.compile(r"\bmerg(?:e|es)\b\s+(?:PR\s*#?|#\d+)", re.I),
-    re.compile(r"\b(?:not|isn't|aren't)\s+ready\s+(?:to\s+|for\s+)?merg(?:e|ed)\b", re.I),
+    re.compile(rf"\b(?:once|when|if|after)\b[^.;\n]*\b{_MERGE_VERB_PAT}\b", re.I),
+    re.compile(
+        rf"\b(?:will|would|should|can|could|may|might|must|to|please|let's|let\s+us)\s+"
+        rf"(?:be\s+)?{_MERGE_VERB_PAT}\b",
+        re.I,
+    ),
+    re.compile(r"\b(?:merg(?:e|es)|land)\b\s+(?:PR\s*#?|#\d+)", re.I),
+    re.compile(rf"\b(?:not|isn't|aren't)\s+ready\s+(?:to\s+|for\s+)?{_MERGE_VERB_PAT}\b", re.I),
 )
 _PR_MERGE_CACHE: dict[tuple[str, int], tuple[bool, float]] = {}
 _PR_MERGE_CACHE_TTL_S = 300.0
@@ -1400,40 +1434,97 @@ def extract_cited_prs(text: str) -> list[dict[str, Any]]:
     return [{"repo": repo, "number": num} for num, repo in by_num.items()]
 
 
-def _extract_pr_refs(text: str) -> list[dict[str, Any]]:
-    """Extract PR refs preserving same-number PRs in distinct repos."""
+def _clean_repo_slug(value: Any) -> str:
+    return str(value or "").strip().strip("\"'<>.,;:()[]")
+
+
+def _repos_alias(a: str, b: str) -> bool:
+    """True when two repo hints name the same repo (a short slug aliases `owner/slug`)."""
+    al = (a or "").strip().lower()
+    bl = (b or "").strip().lower()
+    if not al or not bl:
+        return False
+    if al == bl:
+        return True
+    if "/" not in al and bl.endswith("/" + al):
+        return True
+    if "/" not in bl and al.endswith("/" + bl):
+        return True
+    return False
+
+
+def _mask_parentheticals(text: str) -> str:
+    """Blank parenthetical spans while preserving offsets (context PRs live there)."""
+    masked = text or ""
+    for _ in range(3):
+        updated = _PAREN_SPAN_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
+        if updated == masked:
+            break
+        masked = updated
+    return masked
+
+
+def _strip_line_markup(text: str) -> tuple[str, bool]:
+    """Strip leading bullets/numbering and markdown emphasis; report if it was a bullet."""
+    s = (text or "").strip()
+    was_bullet = False
+    while True:
+        m = _BULLET_MARKER_RE.match(s)
+        if not m:
+            break
+        was_bullet = True
+        s = s[m.end():].lstrip()
+    while True:
+        m = _MARKDOWN_PREFIX_RE.match(s)
+        if not m:
+            break
+        s = s[m.end():].lstrip()
+    return s, was_bullet
+
+
+def _extract_pr_ref_spans(text: str) -> list[dict[str, Any]]:
+    """Extract PR refs with spans, keeping same-number refs in distinct repos."""
     if not text:
         return []
     refs: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     spans: list[tuple[int, int]] = []
 
-    def add(repo: str, num: int) -> None:
-        clean_repo = (repo or "").strip()
+    def add(repo: str, num: int, span: tuple[int, int]) -> None:
+        clean_repo = _clean_repo_slug(repo)
         key = (clean_repo.lower(), int(num))
         if key in seen:
             return
         seen.add(key)
-        refs.append({"repo": clean_repo, "number": int(num)})
+        refs.append({"repo": clean_repo, "number": int(num), "start": span[0], "end": span[1]})
 
     def overlaps(span: tuple[int, int]) -> bool:
         return any(span[0] < end and start < span[1] for start, end in spans)
 
     for m in _PR_URL_RE.finditer(text):
-        add(m.group(1), int(m.group(2)))
+        add(m.group(1), int(m.group(2)), m.span())
         spans.append(m.span())
     for m in _PR_SLUG_RE.finditer(text):
         if overlaps(m.span()):
             continue
-        add(m.group(1), int(m.group(2)))
+        add(m.group(1), int(m.group(2)), m.span())
         spans.append(m.span())
     for m in _PR_NUM_RE.finditer(text):
         if overlaps(m.span()):
             continue
         num_str = m.group(1) or m.group(2)
         if num_str:
-            add("", int(num_str))
+            add("", int(num_str), m.span())
+            spans.append(m.span())
     return refs
+
+
+def _extract_pr_refs(text: str) -> list[dict[str, Any]]:
+    """Extract PR refs preserving same-number PRs in distinct repos."""
+    return [
+        {"repo": ref["repo"], "number": ref["number"]}
+        for ref in _extract_pr_ref_spans(text)
+    ]
 
 
 def _extract_head_shas(text: str) -> list[str]:
@@ -1445,14 +1536,25 @@ def _extract_head_shas(text: str) -> list[str]:
     return out
 
 
+def _head_next_to(text: str, start: int, end: int) -> str:
+    window = (text or "")[end:end + 200]
+    m = _HEAD_NEAR_RE.search(window)
+    return m.group(1).lower()[:12] if m else ""
+
+
 def _looks_like_pass_line(text: str) -> bool:
-    s = (text or "").strip()
+    s, _ = _strip_line_markup(text)
     if not s:
         return False
-    if _PASS_PREFIX_RE.match(s) or s.startswith(("\u2705", "\u2713")):
-        return True
     head = s[:120]
-    return bool(_PASS_WORD_RE.search(head) and not _FAIL_SIGNAL_RE.search(head))
+    has_pass = bool(
+        _PASS_PREFIX_RE.match(s)
+        or s.startswith(("\u2705", "\u2713"))
+        or _PASS_WORD_RE.search(head)
+    )
+    if not has_pass:
+        return False
+    return not bool(_FAIL_SIGNAL_RE.search(s))
 
 
 def _comment_indicates_pr_merged(text: str, pr_number: int, repo: str = "") -> bool:
@@ -1460,12 +1562,12 @@ def _comment_indicates_pr_merged(text: str, pr_number: int, repo: str = "") -> b
 
     Same-number PRs in other repos and negative/future merge language are ignored.
     """
-    if not text or not _MERGED_WORD_RE.search(text):
+    if not text or not _MERGE_EVIDENCE_RE.search(text):
         return False
     num_pat = re.compile(rf"(?:#|\bPR\s*#?|\bpull/){pr_number}\b", re.I)
     target_repo = (repo or "").strip().lower()
     for line in text.splitlines():
-        if not _MERGED_WORD_RE.search(line) or not num_pat.search(line):
+        if not _MERGE_EVIDENCE_RE.search(line) or not num_pat.search(line):
             continue
         if target_repo:
             repos: set[str] = set()
@@ -1610,12 +1712,15 @@ def _parse_peer_review_comment_with_meta(
     plain_prose: list[str] = []
     notes: list[str] = []
     for ln in lines[1:]:
-        s = ln.strip()
-        if _EXPLICIT_TARGET_LINE_RE.match(s) or _EXPLICIT_HEAD_LINE_RE.match(s):
+        raw_s = ln.strip()
+        if _EXPLICIT_TARGET_LINE_RE.match(raw_s) or _EXPLICIT_HEAD_LINE_RE.match(raw_s):
+            continue
+        s, was_bullet = _strip_line_markup(raw_s)
+        if not s:
             continue
         sm = _SUMMARY_LINE_RE.match(s)
         if sm:
-            explicit_summary = sm.group(1).strip()
+            explicit_summary = sm.group(1).strip().strip("*").strip()
             continue
         nm = _NOTE_LINE_RE.match(s)
         if nm:
@@ -1625,12 +1730,16 @@ def _parse_peer_review_comment_with_meta(
         if bm:
             marker_blockers.append(bm.group(1).strip())
             continue
-        if s.startswith(("-", "*")):
-            body = s.lstrip("-* ").strip()
-            if _looks_like_pass_line(body):
-                notes.append(body)
+        hm = _HOLD_LINE_RE.match(s)
+        if hm:
+            hold_body = hm.group(1).strip().lstrip(":—-").strip() or s
+            marker_blockers.append(hold_body)
+            continue
+        if was_bullet:
+            if _looks_like_pass_line(s):
+                notes.append(s)
             else:
-                plain_bullets.append(body)
+                plain_bullets.append(s)
         elif not re.match(r"(?i)^round\s*[:=#]?\s*\d+\b", s):
             if _looks_like_pass_line(s):
                 notes.append(s)
@@ -1689,24 +1798,87 @@ def parse_peer_review_comment(comment: dict[str, Any]) -> dict[str, Any] | None:
     return parsed[0] if parsed is not None else None
 
 
-def _parse_review_requests(raw_comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _parse_request_kv(text: str) -> dict[str, str]:
+    """Read request key=value tokens; `target=` is the reviewer, never a PR target."""
+    kv: dict[str, str] = {}
+    for line_idx, line in enumerate((text or "").splitlines()):
+        tokens = line.split()
+        for tok in tokens[1:] if line_idx == 0 else tokens:
+            if "=" not in tok:
+                continue
+            k, v = tok.split("=", 1)
+            key = k.strip().lower()
+            if key in ("pr", "pull", "repo", "head", "sha", "round"):
+                kv[key] = v.strip().strip('"').strip("'")
+    return kv
+
+
+def _collapse_request_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop duplicate refs and absorb bare `#N` refs into one explicit repo for N."""
+    explicit: dict[int, dict[str, str]] = {}
+    for ref in refs:
+        num = int(ref.get("number") or 0)
+        repo = _clean_repo_slug(ref.get("repo"))
+        if num > 0 and repo:
+            explicit.setdefault(num, {})[repo.lower()] = repo
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    for ref in refs:
+        num = int(ref.get("number") or 0)
+        if num <= 0:
+            continue
+        repo = _clean_repo_slug(ref.get("repo"))
+        if not repo and num in explicit and len(explicit[num]) == 1:
+            repo = next(iter(explicit[num].values()))
+        key = (repo.lower(), num)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({**ref, "repo": repo, "number": num})
+    return out
+
+
+def _repo_hints(repo_hint: str, url_repos: list[str]) -> list[str]:
+    hints: list[str] = []
+    for raw in ([repo_hint] if repo_hint else []) + list(url_repos):
+        h = _clean_repo_slug(raw)
+        if not h:
+            continue
+        matched = False
+        for idx, existing in enumerate(hints):
+            if _repos_alias(h, existing):
+                if "/" in h and "/" not in existing:
+                    hints[idx] = h
+                matched = True
+                break
+        if not matched:
+            hints.append(h)
+    return hints
+
+
+def _parse_review_requests(
+    raw_comments: list[dict[str, Any]],
+    *,
+    default_repo: str = "",
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for c in raw_comments:
         text = str(c.get("text") or "")
         if not _REVIEW_REQUEST_RE.match(text):
             continue
-        kv: dict[str, str] = {}
-        for line_idx, line in enumerate(text.splitlines()):
-            tokens = line.split()
-            for tok in tokens[1:] if line_idx == 0 else tokens:
-                if "=" in tok:
-                    k, v = tok.split("=", 1)
-                    if k.strip().lower() in ("target", "pr", "pull", "repo", "head", "sha", "round"):
-                        kv[k.strip().lower()] = v.strip().strip('"').strip("'")
-        repo_hint = kv.get("repo", "")
-        refs: list[dict[str, Any]] = []
-        for key in ("target", "pr", "pull"):
-            val = kv.get(key, "")
+        kv = _parse_request_kv(text)
+        repo_hint = _clean_repo_slug(kv.get("repo", ""))
+        masked = _mask_parentheticals(text)
+        url_repos: list[str] = []
+        for m in _GITHUB_REPO_URL_RE.finditer(masked):
+            rr = _clean_repo_slug(m.group(1))
+            if rr and rr.lower() not in [x.lower() for x in url_repos]:
+                url_repos.append(rr)
+
+        raw_refs: list[dict[str, Any]] = []
+        has_kv_ref = False
+        for key in ("pr", "pull"):
+            val = str(kv.get(key) or "").strip()
             if not val:
                 continue
             found = _extract_pr_refs(val)
@@ -1714,27 +1886,112 @@ def _parse_review_requests(raw_comments: list[dict[str, Any]]) -> list[dict[str,
                 m = re.fullmatch(r"#?(\d+)", val)
                 if m:
                     found = [{"repo": "", "number": int(m.group(1))}]
-            refs.extend(found)
-        if not refs:
-            refs = _extract_pr_refs(text)
-        for ref in refs:
-            if not ref.get("repo") and repo_hint:
-                ref["repo"] = repo_hint
-        heads = _extract_head_shas(text)
-        kv_head = kv.get("head") or kv.get("sha") or ""
+            if found:
+                has_kv_ref = True
+                for ref in found:
+                    raw_refs.append({
+                        "repo": _clean_repo_slug(ref.get("repo")),
+                        "number": int(ref.get("number") or 0),
+                        "start": 0,
+                        "end": 0,
+                    })
+        if not has_kv_ref:
+            raw_refs = _extract_pr_ref_spans(masked)
+        raw_refs.sort(key=lambda r: int(r.get("start") or 0))
+        raw_refs = _collapse_request_refs(raw_refs)
+
+        ambiguous = False
+        selected: list[dict[str, Any]] = []
+        if len(raw_refs) == 1:
+            selected = [raw_refs[0]]
+        elif len(raw_refs) > 1:
+            primary: list[dict[str, Any]] = []
+            for ref in raw_refs:
+                start = int(ref.get("start") or 0)
+                end = int(ref.get("end") or 0)
+                if end > start and _HEAD_IN_PAREN_AFTER_RE.match(text[end:end + 200]):
+                    primary.append(ref)
+            primary_unique: list[dict[str, Any]] = []
+            seen_primary: set[tuple[str, int]] = set()
+            for ref in primary:
+                key = (str(ref.get("repo") or "").lower(), int(ref.get("number") or 0))
+                if key in seen_primary:
+                    continue
+                seen_primary.add(key)
+                primary_unique.append(ref)
+            if len(primary_unique) == 1:
+                selected = [primary_unique[0]]
+            else:
+                ambiguous = True
+
+        repo_conflict = False
+        resolved_refs: list[dict[str, Any]] = []
+        if selected and not ambiguous:
+            hints = _repo_hints(repo_hint, url_repos)
+            fallback = _clean_repo_slug(default_repo)
+            all_heads = _extract_head_shas(text)
+            for ref in selected:
+                explicit_repo = _clean_repo_slug(ref.get("repo"))
+                if explicit_repo:
+                    if any(not _repos_alias(h, explicit_repo) for h in hints):
+                        repo_conflict = True
+                        break
+                    repo = explicit_repo
+                else:
+                    if len(hints) > 1:
+                        repo_conflict = True
+                        break
+                    if hints:
+                        hint = hints[0]
+                        if fallback and not _repos_alias(hint, fallback):
+                            repo_conflict = True
+                            break
+                        repo = hint if "/" in hint or not fallback else fallback
+                    else:
+                        repo = fallback
+                start = int(ref.get("start") or 0)
+                end = int(ref.get("end") or 0)
+                head = _head_next_to(text, start, end) if end > start else ""
+                if not head and len(all_heads) == 1:
+                    head = all_heads[0]
+                resolved_refs.append({
+                    "repo": repo,
+                    "number": int(ref.get("number") or 0),
+                    "head": head,
+                })
+            if repo_conflict:
+                resolved_refs = []
+
+        kv_head = str(kv.get("head") or kv.get("sha") or "").strip().strip('"').strip("'")
+        kv_head_val = ""
         if kv_head:
             if re.fullmatch(r"[0-9a-fA-F]{7,40}", kv_head):
-                hv = kv_head.lower()[:12]
+                kv_head_val = kv_head.lower()[:12]
             else:
                 found_heads = _extract_head_shas(f"head={kv_head}")
-                hv = found_heads[0] if found_heads else ""
-            if hv and hv not in heads:
-                heads.insert(0, hv)
+                kv_head_val = found_heads[0] if found_heads else ""
+        if kv_head_val and resolved_refs:
+            for ref in resolved_refs:
+                if not ref.get("head"):
+                    ref["head"] = kv_head_val
+        heads: list[str] = []
+        for ref in resolved_refs:
+            h = str(ref.get("head") or "")
+            if h and h not in heads:
+                heads.append(h)
+        if not heads and kv_head_val:
+            heads = [kv_head_val]
+
         out.append({
-            "refs": refs,
+            "refs": [
+                {"repo": r["repo"], "number": r["number"], "head": str(r.get("head") or "")}
+                for r in resolved_refs
+            ],
             "heads": heads,
             "round": _parse_round(kv, text),
             "created_at": c.get("created_at"),
+            "ambiguous": ambiguous,
+            "repo_conflict": repo_conflict,
         })
     return out
 
@@ -1770,31 +2027,49 @@ def _resolve_review_target(
         num = int(explicit.get("number") or 0)
         if num <= 0:
             return None
-        match_reqs = []
+        same_num_refs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        match_reqs: list[dict[str, Any]] = []
         for r in cand:
+            refs_for_num = [
+                ref for ref in (r.get("refs") or [])
+                if int(ref.get("number") or 0) == num
+            ]
+            for ref in refs_for_num:
+                same_num_refs.append((r, ref))
             if any(
-                int(ref["number"]) == num
-                and (not ref.get("repo") or not repo or str(ref["repo"]).lower() == repo.lower())
-                for ref in (r.get("refs") or [])
+                not ref.get("repo") or not repo or _repos_alias(str(ref.get("repo")), repo)
+                for ref in refs_for_num
             ):
                 match_reqs.append(r)
-        if not repo:
+        if repo:
+            # A same-number PR in a conflicting repo makes the target ambiguous.
+            if any(
+                ref.get("repo") and not _repos_alias(str(ref.get("repo")), repo)
+                for _r, ref in same_num_refs
+            ):
+                return None
+        else:
             repos: list[str] = []
-            for r in match_reqs:
-                for ref in r.get("refs") or []:
-                    ref_repo = str(ref.get("repo") or "")
-                    if int(ref["number"]) == num and ref_repo and ref_repo.lower() not in [x.lower() for x in repos]:
-                        repos.append(ref_repo)
+            for _r, ref in same_num_refs:
+                ref_repo = str(ref.get("repo") or "")
+                if ref_repo and ref_repo.lower() not in [x.lower() for x in repos]:
+                    repos.append(ref_repo)
             if len(repos) != 1:
                 return None
             repo = repos[0]
         head = str(meta.get("explicit_head") or "")
         if not head:
             heads: list[str] = []
-            for r in match_reqs:
-                for h in r.get("heads") or []:
-                    if h not in heads:
+            for _r, ref in same_num_refs:
+                if not repo or not ref.get("repo") or _repos_alias(str(ref.get("repo")), repo):
+                    h = str(ref.get("head") or "")
+                    if h and h not in heads:
                         heads.append(h)
+            if not heads:
+                for r in match_reqs:
+                    for h in r.get("heads") or []:
+                        if h not in heads:
+                            heads.append(h)
             head = heads[0] if len(heads) == 1 else ""
         return {"repo": repo, "number": num, "head": head}
 
@@ -1803,7 +2078,7 @@ def _resolve_review_target(
     repo_orig: dict[tuple[int, str], str] = {}
     for r in cand:
         for ref in r.get("refs") or []:
-            num = int(ref["number"])
+            num = int(ref.get("number") or 0)
             if num <= 0:
                 continue
             all_nums.add(num)
@@ -1820,12 +2095,18 @@ def _resolve_review_target(
         return None
     repo_low = next(iter(repos))
     repo = repo_orig[(num, repo_low)]
-    heads = []
+    heads: list[str] = []
     for r in cand:
-        if any(
-            int(ref["number"]) == num and (not ref.get("repo") or str(ref["repo"]).lower() == repo_low)
-            for ref in (r.get("refs") or [])
-        ):
+        for ref in r.get("refs") or []:
+            if int(ref.get("number") or 0) != num:
+                continue
+            if ref.get("repo") and str(ref["repo"]).lower() != repo_low:
+                continue
+            h = str(ref.get("head") or "")
+            if h and h not in heads:
+                heads.append(h)
+    if not heads:
+        for r in cand:
             for h in r.get("heads") or []:
                 if h not in heads:
                     heads.append(h)
@@ -1833,14 +2114,80 @@ def _resolve_review_target(
     return {"repo": repo, "number": num, "head": head}
 
 
+def default_repo_for_issue(cfg: BoardConfig, issue: dict[str, Any] | None) -> str:
+    """Resolve a Bead's default GitHub repo slug from metadata/labels or board mapping."""
+    if not isinstance(issue, dict) or not issue:
+        return ""
+    meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    raw = _repo_from_metadata_or_labels(issue)
+    raw = _clean_repo_slug(raw)
+    label_repos: list[str] = []
+    for label in issue.get("labels") or ():
+        s = str(label or "").strip()
+        if s.lower().startswith("repo:"):
+            label_repos.append(_clean_repo_slug(s.split(":", 1)[1]))
+    lead_raw = _clean_repo_slug(meta.get("lead"))
+
+    def mapped(key: str) -> str:
+        low = (key or "").strip().lower()
+        if not low:
+            return ""
+        for slug, lm in cfg.web_leads.items():
+            names = [slug, lm.slug, lm.lead, lm.repo, lm.agy_alias, *lm.aliases]
+            if any(
+                low == str(name or "").strip().lower()
+                or _repos_alias(low, str(name or "").strip())
+                for name in names
+                if str(name or "").strip()
+            ):
+                return _clean_repo_slug(lm.repo or slug)
+        return ""
+
+    configured_repos: list[str] = []
+    for slug, lm in cfg.web_leads.items():
+        cand = _clean_repo_slug(lm.repo or slug)
+        if cand and cand.lower() not in [x.lower() for x in configured_repos]:
+            configured_repos.append(cand)
+
+    if raw:
+        mapped_raw = mapped(raw)
+        if mapped_raw:
+            return mapped_raw
+        if "/" in raw:
+            return raw
+        for configured in configured_repos:
+            if _repos_alias(raw, configured):
+                return configured
+    for key in [lead_raw, *(label_repos or [])]:
+        if not key:
+            continue
+        mapped_key = mapped(key)
+        if mapped_key:
+            return mapped_key
+        if "/" in key:
+            return key
+    if raw:
+        return raw
+    for key in [lead_raw, *(label_repos or [])]:
+        mapped_key = mapped(key) if key else ""
+        if mapped_key:
+            return mapped_key
+    if len(configured_repos) == 1:
+        return configured_repos[0]
+    return ""
+
+
 def extract_peer_reviews(
     comments: list[dict[str, Any]],
     *,
     is_pr_merged: Any = None,
+    default_repo: str = "",
+    fallback_repo: str = "",
 ) -> list[dict[str, Any]]:
     """Return parsed PEER_REVIEW entries newest-first, expiring HOLDs whose target PR merged."""
+    repo_fallback = _clean_repo_slug(default_repo or fallback_repo)
     raw_comments = list(comments or [])
-    requests = _parse_review_requests(raw_comments)
+    requests = _parse_review_requests(raw_comments, default_repo=repo_fallback)
     entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for c in raw_comments:
         res = _parse_peer_review_comment_with_meta(c)
@@ -1986,7 +2333,9 @@ def fetch_detail(cfg: BoardConfig, issue_id: str) -> dict[str, Any]:
             return {
                 "issue": item,
                 "comments": comments,
-                "peer_reviews": extract_peer_reviews(comments),
+                "peer_reviews": extract_peer_reviews(
+                    comments, default_repo=default_repo_for_issue(cfg, item)
+                ),
                 "blocked_by": _normalize_dep_links(raw_blocked_by),
                 "blocks": _normalize_dep_links(raw_blocks),
             }
@@ -2007,7 +2356,9 @@ def fetch_detail(cfg: BoardConfig, issue_id: str) -> dict[str, Any]:
     return {
         "issue": issue,
         "comments": comments,
-        "peer_reviews": extract_peer_reviews(comments),
+        "peer_reviews": extract_peer_reviews(
+            comments, default_repo=default_repo_for_issue(cfg, issue)
+        ),
         "blocked_by": _normalize_dep_links(raw_deps),
         "blocks": _normalize_dep_links(raw_dependents),
     }

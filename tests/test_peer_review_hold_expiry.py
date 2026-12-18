@@ -335,3 +335,216 @@ def test_unmerged_hold_stays_active_and_poller_omits_expired_holds() -> None:
     assert hold["first_blocker"] == "acme/widget#3463 still red"
     assert hold["pr_ref"] == "acme/widget#3463"
     assert hold["sha"] == "def5678"
+
+
+def test_real_shaped_requests_resolve_subject_pr_head_and_fallback_repo() -> None:
+    from amaryl.backend import default_repo_for_issue
+    from amaryl.config import LeadMetaConfig
+
+    hold = _review(
+        "PEER_REVIEW reviewer=reviewer-a verdict=HOLD\n"
+        "Desktop: PASS — no overflow/clipping\n"
+        "[blocker] phone trigger regressed"
+    )
+    resolve = lambda **kw: extract_peer_reviews(
+        [kw["request"], hold], is_pr_merged=lambda _r, _n: False,
+        default_repo=kw.get("default_repo", ""),
+    )[0]
+
+    rev = resolve(request=_request(
+        "REVIEW_REQUEST target=2392 kind=review\n"
+        "Amaryl PR #57 (base main abc1234, head 6457926): review desktop and phone.\n"
+        "CI: https://github.com/acme/widgets/actions/runs/12345"
+    ))
+    assert rev["target"] == {"repo": "acme/widgets", "number": 57, "head": "6457926"}
+    assert rev["pr_ref"] == "acme/widgets#57"
+
+    rev = resolve(
+        request=_request(
+            "REVIEW_REQUEST target=reviewer-name kind=review\n"
+            "PR #2392 (head 5dfbaef0) updates sync.\n"
+            "https://github.com/acme/widgets/pull/2392"
+        ),
+        default_repo="acme/widgets",
+    )
+    assert rev["target"] == {"repo": "acme/widgets", "number": 2392, "head": "5dfbaef0"}
+
+    rev = resolve(
+        request=_request(
+            "REVIEW_REQUEST target=reviewer-name kind=review\n"
+            "PR #56 (base main deadbee, head 1122334): replay fix "
+            "(the replay you SHIPped in PR #48)."
+        ),
+        default_repo="acme/widgets",
+    )
+    assert rev["target"] == {"repo": "acme/widgets", "number": 56, "head": "1122334"}
+
+    # Metadata short slug / lead maps through the board's configured repo mapping.
+    cfg = BoardConfig(demo=True, web_leads={
+        "amaryl": LeadMetaConfig(slug="amaryl", lead="lead-amaryl", repo="acme/widgets", aliases=["am"]),
+    })
+    assert default_repo_for_issue(cfg, {"metadata": {"repo": "amaryl"}}) == "acme/widgets"
+    assert default_repo_for_issue(cfg, {"metadata": {"lead": "lead-amaryl"}}) == "acme/widgets"
+    assert default_repo_for_issue(cfg, {"labels": ["repo:am"]}) == "acme/widgets"
+    fallback = default_repo_for_issue(cfg, {"metadata": {"repo": "amaryl"}})
+    rev = extract_peer_reviews(
+        [_request("REVIEW_REQUEST target=reviewer-name kind=review\nPR #58 (head abc1234): review."), hold],
+        is_pr_merged=lambda _r, _n: False,
+        default_repo=fallback,
+    )[0]
+    assert rev["target"] == {"repo": "acme/widgets", "number": 58, "head": "abc1234"}
+
+
+def test_real_shaped_request_ambiguity_and_repo_conflicts_stay_unknown() -> None:
+    hold = _review(
+        "PEER_REVIEW reviewer=reviewer-a verdict=HOLD\n"
+        "[blocker] phone trigger regressed"
+    )
+    cases = [
+        _request(
+            "REVIEW_REQUEST target=reviewer-name kind=review\n"
+            "PR #57 (head abc1234) and PR #58 (head def5678)"
+        ),
+        _request(
+            "REVIEW_REQUEST target=reviewer-name kind=review\n"
+            "PR #57 (head abc1234)\n"
+            "CI: https://github.com/acme/other/actions/runs/1"
+        ),
+        _request(
+            "REVIEW_REQUEST target=reviewer-name kind=review\n"
+            "acme/one#57 (head abc1234) and acme/two#57 (head abc1234)"
+        ),
+    ]
+    for req in cases:
+        rev = extract_peer_reviews(
+            [req, hold], is_pr_merged=lambda _r, _n: True, default_repo="acme/widgets"
+        )[0]
+        assert rev["target"] is None, req["text"]
+        assert rev["pr_ref"] == "target unknown"
+        assert rev["target_unknown"] is True
+        assert not rev.get("expired")
+
+
+def test_pass_lines_are_never_blockers_and_numbered_and_hold_lines_are_picked() -> None:
+    comments = [
+        _request("REVIEW_REQUEST target=reviewer-name kind=review\nPR #35 (head abc1234): review."),
+        _review(
+            "PEER_REVIEW reviewer=reviewer-a verdict=HOLD\n"
+            "I reviewed the build and found phone issues.\n"
+            "1. Desktop: PASS — no overflow/clipping\n"
+            "2. **PASS:** no regressions\n"
+            "(4) default path (no flags): PASS with minor nit — default path (no flags)\n"
+            "3. phone trigger regressed\n"
+            "(5) offline sync resets the queue"
+        ),
+    ]
+    rev = extract_peer_reviews(comments, is_pr_merged=lambda _r, _n: False, default_repo="acme/widgets")[0]
+    assert rev["summary"] == "I reviewed the build and found phone issues."
+    assert rev["blockers"] == ["phone trigger regressed", "offline sync resets the queue"]
+    assert not any("PASS" in b for b in rev["blockers"])
+    assert any("PASS" in n for n in rev["notes"])
+
+    marker_rev = extract_peer_reviews(
+        [
+            _request("REVIEW_REQUEST target=reviewer-name kind=review\nPR #35 (head abc1234): review."),
+            _review(
+                "PEER_REVIEW reviewer=reviewer-a verdict=HOLD\n"
+                "Intro sentence.\n"
+                "HOLD #1 (phone trigger): taps dropped\n"
+                "HOLD #2: sync queue stalls\n"
+                "FAIL: login flow broken"
+            ),
+        ],
+        is_pr_merged=lambda _r, _n: False,
+        default_repo="acme/widgets",
+    )[0]
+    assert marker_rev["summary"] == "Intro sentence."
+    assert marker_rev["blocker_count"] == 3
+    assert marker_rev["blockers"][0] == "(phone trigger): taps dropped"
+    assert marker_rev["blockers"][1:] == ["sync queue stalls", "login flow broken"]
+    assert not any("PASS" in b for b in marker_rev["blockers"])
+
+
+def test_landed_on_main_merge_evidence_obeys_guards_and_repo_scope() -> None:
+    base = [
+        _request("REVIEW_REQUEST target=reviewer-name kind=review\nPR #35 (head abc1234): review."),
+        _review(
+            "PEER_REVIEW reviewer=reviewer-a verdict=HOLD target=acme/widgets#35\n"
+            "[blocker] phone trigger regressed"
+        ),
+    ]
+    for text in (
+        "PR #35 landed on main as abc123.",
+        "PR #35 landed on master as abc123.",
+        "main fast-forwarded to include PR #35 merged.",
+    ):
+        rev = extract_peer_reviews(
+            [*base, {"author": "worker-a", "created_at": "2026-12-10T11:00:00Z", "text": text}],
+            is_pr_merged=lambda _r, _n: False,
+            default_repo="acme/widgets",
+        )[0]
+        assert rev.get("expired") is True, text
+        assert rev.get("expired_reason") == "PR #35 merged"
+
+    for text in (
+        "PR #35 has not landed on main.",
+        "PR #35 not yet landed on main.",
+        "PR #35 will land on main after CI is green.",
+        "PR #35 should land on main once checks pass.",
+        "acme/other#35 landed on main.",
+    ):
+        rev = extract_peer_reviews(
+            [*base, {"author": "worker-a", "created_at": "2026-12-10T11:00:00Z", "text": text}],
+            is_pr_merged=lambda _r, _n: False,
+            default_repo="acme/widgets",
+        )[0]
+        assert not rev.get("expired"), text
+
+
+def test_real_shaped_replay_board_shows_phone_blocker_and_expires_only_target_merge() -> None:
+    comments = [
+        _request(
+            "REVIEW_REQUEST target=reviewer-name kind=review\n"
+            "Amaryl PR #35 (base main abc1234, head a4ab794): phone trigger follow-up.\n"
+            "https://github.com/acme/widgets/actions/runs/77"
+        ),
+        _review(
+            "PEER_REVIEW reviewer=reviewer-a verdict=HOLD\n"
+            "Desktop: PASS — no overflow/clipping\n"
+            "[blocker] phone trigger regressed vs PR #34"
+        ),
+    ]
+
+    def context_only(repo: str, num: int) -> bool:
+        return repo == "acme/widgets" and num == 34
+
+    rev = extract_peer_reviews(comments, is_pr_merged=context_only)[0]
+    assert rev["target"] == {"repo": "acme/widgets", "number": 35, "head": "a4ab794"}
+    assert rev["blockers"] == ["phone trigger regressed vs PR #34"]
+    assert "PR #34 merged" not in " ".join(rev.get("notes") or [])
+    snap = _board([rev])
+    assert [h["id"] for h in snap["review_holds"]] == ["issue-35"]
+    hold = snap["review_holds"][0]
+    assert hold["pr_ref"] == "acme/widgets#35"
+    assert hold["sha"] == "a4ab794"
+    assert hold["first_blocker"] == "phone trigger regressed vs PR #34"
+    assert "PASS" not in hold["summary"]
+
+    not_merged = extract_peer_reviews(
+        [
+            *comments,
+            {
+                "author": "worker-a",
+                "created_at": "2026-12-10T11:30:00Z",
+                "text": "PR #35 has not merged.",
+            },
+        ],
+        is_pr_merged=context_only,
+    )[0]
+    assert not not_merged.get("expired")
+
+    expired = extract_peer_reviews(
+        comments, is_pr_merged=lambda repo, num: repo == "acme/widgets" and num == 35
+    )
+    assert expired[0]["expired"] is True
+    assert _board(expired)["review_holds"] == []

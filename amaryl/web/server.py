@@ -34,7 +34,7 @@ from .. import __version__, rexapi
 from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
 from ..asks import detail_ask
-from ..backend import _run_bd, extract_peer_reviews, fetch_detail, stamp_now, validate_bead_id
+from ..backend import _run_bd, default_repo_for_issue, extract_peer_reviews, fetch_detail, stamp_now, validate_bead_id
 from ..cf_harness import CfHarnessConfigError, CfHarnessProxy, CfHarnessUpstreamError
 from ..config import BoardConfig, ensure_local_token, load_board_token, load_local_token, render_comment
 from ..evals import DEFAULT_WINDOW, EvalsTracker, validate_window
@@ -895,7 +895,10 @@ def create_app(
                 "issue": _apply_demo_issue_patch(dict(detail["issue"])),
                 "comments": [*list(detail["comments"]), *list(demo_comments.get(safe_id, []))],
             }
-            detail["peer_reviews"] = extract_peer_reviews(detail["comments"])
+            detail["peer_reviews"] = extract_peer_reviews(
+                detail["comments"],
+                default_repo=default_repo_for_issue(cfg, detail.get("issue")),
+            )
         for comment in detail["comments"]:
             comment["author_label"] = actor_label(comment.get("author"), cfg.actor)
         # The Ask screen reads what was asked and what was answered from here, also for answered asks.
