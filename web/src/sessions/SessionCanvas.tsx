@@ -729,7 +729,9 @@ export function SessionCanvas({
                   onClick={onToggleFeed}
                 >
                   <span className="sb-dot sb-dot--risk" aria-hidden />
-                  <span>{needsCount} needs you</span>
+                  {/* Under the laptop threshold the pill only shows the dot and alert count so
+                      the right cluster never spills into the centered pane layout switcher. */}
+                  <span className="max-lg:hidden">{needsCount} needs you</span>
                   {alertsCount > 0 && (
                     <span
                       className="inline-flex items-center gap-1 border-l border-[var(--risk-border)] pl-1.5 font-mono text-[10px] text-[var(--color-attn)] tabular-nums"
