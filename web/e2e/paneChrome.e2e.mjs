@@ -181,13 +181,15 @@ await gate('1. Header heights and the three container tiers', async () => {
   else if (mid.some((t) => t.meta !== 'none' || t.label === 'none' || t.switcherLabel === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
   else log(`middle tier (<= 400px): meta gone, badge and dropdown repo kept; the title gives way (<= 520px) so the shrink-proof trigger never overlaps it (${mid.map((t) => t.w).join('/')}px)`)
 
-  // 4x1 at 1100px: four columns of roughly 250px, the narrow tier.
-  await page.setViewportSize({ width: 1100, height: 800 })
-  await page.locator('[data-testid="layout-4x1"]').click()
-  await page.locator(`${QUAD}[data-arrangement="row"]`).waitFor({ timeout: 5000 })
+  // Narrow tier (<= 280px): 4x1 is disabled below 1800px, so reach four narrow
+  // columns through 2x2 at 768px (the desktop shell is still on above 767px).
+  await page.setViewportSize({ width: 768, height: 800 })
+  await settleTier(page, 'phone')
+  await page.locator('[data-testid="layout-2x2"]').click()
+  await page.locator(`${QUAD}[data-arrangement="grid"]`).waitFor({ timeout: 5000 })
   await page.waitForTimeout(500)
   const narrow = (await headerTier(page)).filter((t) => t.w <= 280)
-  if (narrow.length === 0) fail('header tiers: 4x1 at 1100px did not reach the narrow tier')
+  if (narrow.length === 0) fail('header tiers: 2x2 at 768px did not reach the narrow tier')
   else if (narrow.some((t) => t.title !== 'none' || t.switcherLabel !== 'none')) fail(`header tiers: narrow tier wrong ${JSON.stringify(narrow)}`)
   else log(`narrow tier (<= 280px): title gone, dropdown down to [N] ● ▾ (${narrow.map((t) => t.w).join('/')}px)`)
   await ctx.close()
