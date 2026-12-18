@@ -238,7 +238,47 @@ const queue = {
   passkey_enrolled: false,
 }
 
-const scopes = { as_of: now(), source_state: 'ok', scopes_dir: '/fixtures', pulse: {}, products: [] }
+// One synthetic product so Home shows a real product card with a timestamp
+// (formatBriefTime of updated_at) that the founder-timezone gate can inspect.
+const product = (repo, name, ageSeconds) => ({
+  repo,
+  product_name: name,
+  is_platform: false,
+  home_rank: null,
+  headline: `Synthetic headline for ${name}`,
+  updated_at: new Date(Date.now() - ageSeconds * 1000).toISOString(),
+  updated_by: 'fixture',
+  summary_age_seconds: ageSeconds,
+  summary_stale: false,
+  deltas_since_summary: 0,
+  dev_sha: '0000000',
+  lead_target: `${repo}:lead`,
+  agy_target: `${repo}:agy`,
+  active_workers_count: 0,
+  live_worker_count: 0,
+  active_workers: [],
+  needs_you_count: 0,
+  red_blocked_count: 0,
+  muted_blocked_count: 0,
+  stale_blocked_hidden_count: 0,
+  merged_24h: 0,
+  closed_24h: 0,
+  shipped_24h_items: [],
+  last_ship_at: new Date(0).toISOString(),
+  quiet_hours: 0.5,
+  is_quiet: false,
+  unmapped_active: [],
+  tracks: [],
+  recently_completed_tracks: [],
+  source: 'fixture',
+})
+const scopes = {
+  as_of: now(),
+  source_state: 'ok',
+  scopes_dir: '/fixtures',
+  pulse: {},
+  products: [product('acme/widgets', 'Widgets', 20 * 60)],
+}
 
 const usage = {
   as_of: now(),

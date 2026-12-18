@@ -86,7 +86,7 @@ import type {
   ScopeWorker,
   SoftAlert,
 } from '../types'
-import { formatPTTooltip, getDisplayTimeZone } from '../utils/time'
+import { formatPTTooltip, formatTodayLabel, getDisplayTimeZone } from '../utils/time'
 import {
   alertAudience,
   blockerToContextChip,
@@ -610,15 +610,10 @@ export function HomeView({
     return { founderAlerts: founder, opsAlerts: ops, recentOpsAlerts: recentOps }
   }, [alerts, products])
 
+  // internals.timezone can arrive after the first render; recompute when it changes.
   const todayLabel = useMemo(
-    () =>
-      new Intl.DateTimeFormat('en-US', {
-        timeZone: getDisplayTimeZone(),
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-      }).format(new Date()),
-    [],
+    () => formatTodayLabel(new Date(), board?.internals?.timezone || getDisplayTimeZone()),
+    [board?.internals?.timezone],
   )
 
   const totalNeedsCount = needs.length + founderAlerts.length

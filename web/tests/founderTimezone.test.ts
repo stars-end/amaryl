@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
 /**
@@ -73,5 +74,46 @@ describe(`founder timezone (host TZ=${process.env.TZ || 'unset'})`, () => {
   it('feed and chat headers format in PT', () => {
     setDisplayTimeZone(undefined)
     assert.equal(formatPT('2026-12-17T04:00:00Z', { now: NOW_MS }), '8:00 PM PT')
+  })
+})
+
+describe(`founder timezone today label (host TZ=${process.env.TZ || 'unset'})`, () => {
+  it('formatTodayLabel follows the configured zone, not a memo captured before the board arrived', async () => {
+    const { formatTodayLabel } = await import('../src/utils/time.ts')
+    setDisplayTimeZone(undefined)
+    const date = new Date('2026-12-17T06:50:00Z') // Thu Dec 17 07:50 CET; Wed Dec 16 10:50 PM PT
+    try {
+      assert.equal(formatTodayLabel(date), 'Wed, Dec 16')
+      // The board arrives after first render with a non-Pacific configured zone.
+      setDisplayTimeZone('Asia/Tokyo')
+      assert.equal(formatTodayLabel(date), 'Thu, Dec 17')
+      setDisplayTimeZone('Pacific/Honolulu')
+      assert.equal(formatTodayLabel(date), 'Wed, Dec 16')
+    } finally {
+      setDisplayTimeZone(undefined)
+    }
+  })
+})
+
+describe('HomeView and App keep the display zone in sync with the board', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
+  it('HomeView recomputes the today label when internals.timezone changes', () => {
+    const src = read('../src/views/HomeView.tsx')
+    assert.match(src, /formatTodayLabel\(/)
+    assert.doesNotMatch(src, /useMemo\(\s*\(\)\s*=>\s*new Intl\.DateTimeFormat\([^)]*getDisplayTimeZone\(\)[^)]*\)[\s\S]{0,80}?,\s*\[\s*\]/)
+  })
+  it('App syncs setDisplayTimeZone from board.internals.timezone wherever the board is set', () => {
+    const src = read('../src/App.tsx')
+    assert.match(src, /useEffect\(\(\)\s*=>\s*\{\s*setDisplayTimeZone\(board\?\.internals\?\.timezone\)/)
+  })
+  it('the phone sheet closes before the Shortcuts dialog opens and dialogs stack above it', () => {
+    const app = read('../src/App.tsx')
+    assert.match(app, /onHelp: \(\) => \{\s*(\/\/[^\n]*\n\s*)?setSheetOpen\(false\)\s*setHelpOpen\(true\)/)
+    const dialog = read('../src/components/ui/dialog.tsx')
+    const zOf = (s: string, marker: string) => Number(/z-(\d+)/.exec(s.slice(s.indexOf(marker), s.indexOf(marker) + 400))?.[1])
+    const sheet = Number(/am-sheet[^"]*z-(\d+)/.exec(app)?.[1])
+    assert.ok(sheet > 0)
+    assert.ok(zOf(dialog, 'data-slot="dialog-overlay"') > sheet, 'dialog overlay above the phone sheet')
+    assert.ok(zOf(dialog, 'data-slot="dialog-content"') > sheet, 'dialog content above the phone sheet')
   })
 })

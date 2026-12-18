@@ -68,6 +68,34 @@ for (const vp of VIEWPORTS) {
     // On phone the sidebar sheet is also a dialog; the Shortcuts dialog is the one with the title.
     const dialog = page.locator('[role="dialog"]').filter({ has: page.locator('text=Shortcuts').first() }).last()
     await dialog.waitFor({ state: 'visible', timeout: 5000 })
+    // On phone the Sessions sheet is a fixed full-screen layer; the dialog must be
+    // the topmost element (it closes the sheet on open, and dialogs stack above it).
+    if (vp.width <= 390) {
+      const topmost = await dialog.evaluate((el) => {
+        const content = el.matches('[data-slot="dialog-content"]') ? el : el.querySelector('[data-slot="dialog-content"]') || el
+        const r = content.getBoundingClientRect()
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+        const sheet = document.querySelector('.am-sheet')
+        return { hitSelf: !!hit && content.contains(hit), sheetOpen: !!sheet && getComputedStyle(sheet).display !== 'none' }
+      })
+      if (topmost.hitSelf && !topmost.sheetOpen) log('Shortcuts dialog is topmost and the phone sheet is closed')
+      else fail(`${vp.name}: Shortcuts dialog is not topmost (hit self: ${topmost.hitSelf}, sheet open: ${topmost.sheetOpen})`)
+    }
+    // Wait for the open fade/zoom animation to finish so screenshots are not mid-fade.
+    await dialog
+      .evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+      .catch(() => {})
+    await page
+      .waitForFunction(
+        () => {
+          const content = document.querySelector('[data-slot="dialog-content"]')
+          const overlay = document.querySelector('[data-slot="dialog-overlay"]')
+          return [content, overlay].every((el) => el && getComputedStyle(el).opacity === '1')
+        },
+        null,
+        { timeout: 5000 },
+      )
+      .catch(() => {})
     // The internals line arrives with the first board fetch; wait for it rather than racing it.
     const lineLocator = dialog.locator('text=asks every')
     await lineLocator.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {})
@@ -88,6 +116,9 @@ for (const vp of VIEWPORTS) {
     // 2. The Home "today" label is the Pacific calendar day even though the browser
     //    runs on a Berlin clock (context timezoneId). Around a date boundary in PT
     //    the two differ; either way the label must equal the PT date.
+    // The fixture serves a stable updated_at per process; read it through the page's
+    // request context (same-origin, no ambient proxy/headers differences).
+    const productUpdatedAt = (await (await page.request.get(`${BASE}/api/scopes`)).json()).products[0]?.updated_at
     const today = (await page.locator('[data-testid="home-today"]').first().innerText()).trim()
     const ptToday = await page.evaluate(
       () =>
@@ -98,6 +129,21 @@ for (const vp of VIEWPORTS) {
     )
     if (today === ptToday) log(`Home today label is the PT date (${today}; host says ${hostToday})`)
     else fail(`${vp.name}: Home today label is "${today}", expected the PT date "${ptToday}" (host: ${hostToday})`)
+    // 3. A product card's brief clock (desktop header only) is PT too. The fixture
+    //    product's updated_at is 20 minutes before page load, so the rendered clock must
+    //    equal the Pacific wall time of that instant, never the Berlin one.
+    if (vp.width > 390) {
+      const expectedClock = await page.evaluate(
+        (iso) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit', hour12: true }).format(new Date(iso)),
+        productUpdatedAt,
+      )
+      const briefClock = await page.locator('section[data-repo="acme/widgets"]').first().evaluate((el) => {
+        const node = [...el.querySelectorAll('*')].reverse().find((n) => /\b\d{1,2}:\d{2} (AM|PM)\b/.test(n.textContent || ''))
+        return node ? (node.textContent || '').trim() : ''
+      })
+      if (briefClock.endsWith(expectedClock) && !LEAK.test(briefClock)) log(`Home product brief clock is the PT time: ${briefClock}`)
+      else fail(`${vp.name}: Home product brief clock is "${briefClock}", expected it to end with the PT time "${expectedClock}"`)
+    }
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `founder-tz-home-${vp.name}.png`) })
   } catch (e) {
     fail(`${vp.name}: ${String(e.message).split('\n')[0].slice(0, 220)}`)
@@ -121,6 +167,12 @@ console.log('\n== no server zone (fallback) ==')
     const dialog = page.locator('[role="dialog"]').filter({ has: page.locator('text=Shortcuts').first() }).last()
     await dialog.waitFor({ state: 'visible', timeout: 5000 })
     await dialog.locator('text=asks every').waitFor({ state: 'visible', timeout: 10000 }).catch(() => {})
+    await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))).catch(() => {})
+    await page.waitForFunction(() => {
+      const content = document.querySelector('[data-slot="dialog-content"]')
+      const overlay = document.querySelector('[data-slot="dialog-overlay"]')
+      return [content, overlay].every((el) => el && getComputedStyle(el).opacity === '1')
+    }, null, { timeout: 5000 }).catch(() => {})
     const line = (await dialog.innerText()).split('\n').find((l) => l.includes('asks every')) ?? ''
     if (line.includes(WANTED_ZONE) && !line.includes('UTC')) log(`without internals.timezone the internals line falls back to ${WANTED_ZONE}, not UTC`)
     else fail(`fallback: internals line is "${line}", expected ${WANTED_ZONE}`)

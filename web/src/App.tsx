@@ -238,6 +238,12 @@ export function App() {
   const [sheetOpen, setSheetOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+
+  // One source of truth: the configured founder zone rides on every board payload
+  // (initial load, board_changed SSE, post-answer refresh), so key off the state.
+  useEffect(() => {
+    setDisplayTimeZone(board?.internals?.timezone)
+  }, [board?.internals?.timezone])
   const [intentOpen, setIntentOpen] = useState(false)
   const [pairOpen, setPairOpen] = useState(false)
   const [enroll, setEnroll] = useState<{ open: boolean; token: string }>({ open: false, token: '' })
@@ -2300,7 +2306,11 @@ export function App() {
     onSearch: openSearch,
     onIntent: openIntent,
     onSync: () => void sync(),
-    onHelp: () => setHelpOpen(true),
+    onHelp: () => {
+      // On phone the sidebar is a sheet (z-60); close it so the dialog is topmost.
+      setSheetOpen(false)
+      setHelpOpen(true)
+    },
     onEnroll: () => setEnroll((s) => ({ ...s, open: true })),
     onDetail: setDetailId,
     onNudge: setNudgeLead,

@@ -28,6 +28,16 @@ export function getDisplayTimeZone(): string {
   return configuredTimeZone
 }
 
+/** The "Today" label for the configured founder zone (e.g. "Wed, Dec 16"). */
+export function formatTodayLabel(date: Date = new Date(), timeZone: string = configuredTimeZone): string {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  }).format(date)
+}
+
 export function parseTimestamp(input?: string | number | Date | null): Date | null {
   if (input === null || input === undefined || input === '') return null
   if (input instanceof Date) {
