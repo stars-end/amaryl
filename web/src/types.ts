@@ -585,6 +585,64 @@ export interface AgyCarryoverPreview {
   preview_messages?: AgyCarryoverPreviewMessage[]
 }
 
+// --- Session widget protocol v1 ---
+// Server-attached from ```amaryl-widget fenced blocks; display only, never a gate.
+export interface WidgetColumn {
+  label: string
+  align?: 'left' | 'center' | 'right'
+}
+
+export interface WidgetChoiceOption {
+  label: string
+  detail?: string
+}
+
+export interface WidgetChoices {
+  kind: 'choices'
+  title?: string
+  prompt: string
+  options: WidgetChoiceOption[]
+}
+
+export interface WidgetCompare {
+  kind: 'compare'
+  title?: string
+  columns: WidgetColumn[]
+  rows: Array<{ label: string; left: string | number | null; right: string | number | null }>
+}
+
+export interface WidgetTable {
+  kind: 'table'
+  title?: string
+  columns: WidgetColumn[]
+  rows: Array<Array<string | number | null>>
+}
+
+export interface WidgetDiagram {
+  kind: 'diagram'
+  title?: string
+  source: string
+}
+
+export interface WidgetGallery {
+  kind: 'gallery'
+  title?: string
+  items: Array<{ src: string; caption?: string }>
+}
+
+export type WidgetV1 = WidgetChoices | WidgetCompare | WidgetTable | WidgetDiagram | WidgetGallery
+export type WidgetKind = WidgetV1['kind']
+
+export interface WidgetEntry {
+  index: number
+  widget: WidgetV1
+}
+
+export interface WidgetRejection {
+  index: number
+  reason: string
+}
+
 export interface AgyMessage {
   id: string
   role: 'user' | 'assistant' | string
@@ -597,6 +655,8 @@ export interface AgyMessage {
   optimistic?: boolean
   carried_over_from?: string
   carried_over_turns?: number
+  widgets?: WidgetEntry[]
+  widget_rejections?: WidgetRejection[]
 }
 
 export interface AgyBackgroundTask {
@@ -693,6 +753,8 @@ export interface OpenCodeMessage {
   created_at?: string
   at?: string
   optimistic?: boolean
+  widgets?: WidgetEntry[]
+  widget_rejections?: WidgetRejection[]
 }
 
 export interface OpenCodePermissionRequest {
