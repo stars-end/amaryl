@@ -325,7 +325,10 @@ def _is_background_capable_tool_call(upd: dict[str, Any]) -> bool:
 
 
 def _compact_message(msg: dict[str, Any], *, keep_full_diffs: bool = True) -> dict[str, Any]:
-    copied = attach_widgets(msg)
+    # Always a new dict: compaction rewrites `thoughts`/`tools` below and must never
+    # touch the stored record. attach_widgets returns its input when there is nothing
+    # to attach, so copy regardless.
+    copied = dict(attach_widgets(msg))
     if not keep_full_diffs and copied.get("thoughts"):
         copied["thoughts"] = _truncate_text(str(copied["thoughts"]), OLD_TURN_THOUGHTS_MAX_CHARS)
     raw_tools = copied.get("tools")

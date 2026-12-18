@@ -263,3 +263,47 @@ def test_opencode_assistant_message_carries_widgets() -> None:
     )
     assert payload["messages"][0]["role"] == "user" and "widgets" not in payload["messages"][0]
     assert [w["widget"]["kind"] for w in payload["messages"][1]["widgets"]] == ["gallery"]
+
+
+# --- compaction must not mutate the stored message ---
+
+def _sample_messages() -> list[dict]:
+    long_thoughts = "t" * 20_000
+    tool = {"id": "t1", "name": "read", "title": "Read file", "kind": "read", "status": "completed",
+            "input": "x" * 9000, "output": "o" * 9000, "summary": "s", "diffs": []}
+    return [
+        {"id": "u1", "role": "user", "text": "hello", "tools": [], "at": "2026-12-18T00:00:00Z"},
+        {"id": "a1", "role": "assistant", "text": "plain reply", "thoughts": long_thoughts, "tools": [tool], "at": ""},
+        {"id": "a2", "role": "assistant", "text": fence(VALID["choices"]), "thoughts": long_thoughts, "tools": [tool], "at": ""},
+    ]
+
+
+def test_compact_message_never_mutates_its_input() -> None:
+    import copy
+
+    from amaryl.agy_acp import _compact_message
+
+    for msg in _sample_messages():
+        before = copy.deepcopy(msg)
+        out = _compact_message(msg, keep_full_diffs=False)
+        assert msg == before, msg["id"]
+        assert out is not msg
+        assert out["tools"] is not msg["tools"]
+    assert [m["id"] for m in _sample_messages()] == ["u1", "a1", "a2"]
+
+
+def test_compact_message_still_compacts_and_attaches_widgets() -> None:
+    from amaryl.agy_acp import _compact_message
+
+    msgs = _sample_messages()
+    assert len(_compact_message(msgs[1], keep_full_diffs=False)["thoughts"]) < 20_000
+    assert "widgets" in _compact_message(msgs[2], keep_full_diffs=False)
+    assert _compact_message(msgs[1], keep_full_diffs=True)["thoughts"] == msgs[1]["thoughts"]
+
+
+def test_attach_widgets_returns_a_new_dict_or_an_untouched_original() -> None:
+    msg = {"role": "assistant", "text": fence(VALID["table"])}
+    out = W.attach_widgets(msg)
+    assert out is not msg and "widgets" not in msg
+    plain = {"role": "user", "text": fence(VALID["table"])}
+    assert W.attach_widgets(plain) is plain
