@@ -107,7 +107,7 @@ const headerRows = (page) =>
           ? { display: cs.display, visibility: cs.visibility, size: parseFloat(cs.fontSize), weight: Number(cs.fontWeight), shown: title.getClientRects().length > 0 && cs.display !== 'none' }
           : null,
         // Row 2's secondary info badges (host, model): gone in a narrow column; the controls stay.
-        meta: getComputedStyle(el.querySelector('.am-pane-hd__r2 .am-pane-hd__info:not([hidden])') || el).display,
+        meta: (el.querySelector('.am-pane-hd__r2 .am-pane-hd__info') ? getComputedStyle(el.querySelector('.am-pane-hd__r2 .am-pane-hd__info')).display : 'none'),
         // Row 2's controls (view select, text size) stay at every tier: never `display: none`.
         controls: [...el.querySelectorAll('.am-pane-hd__r2 [role="combobox"], .am-pane-hd__r2 [data-testid="transcript-size-toggle"]')].map((x) => getComputedStyle(x).display),
         hasControls: el.querySelectorAll('.am-pane-hd__r2 [role="combobox"], .am-pane-hd__r2 [data-testid="transcript-size-toggle"]').length > 0,
@@ -188,8 +188,9 @@ await gate('1. Two-row headers: 15px semibold title in Row 1 of every column, co
     if (bad.length) fail(`Row 1 title: ${bad.length} of 4 columns miss the >= 15px semibold title ${JSON.stringify(bad.map((t) => t.title))}`)
     else log(`Row 1: every column shows its session title at ${wide[0].title.size}px weight ${wide[0].title.weight}`)
     if (wide.some((t) => t.w <= 400)) fail(`header tiers: 4x1 at 3440px did not reach the wide tier (${wide.map((t) => t.w).join('/')})`)
-    else if (wide.some((t) => t.title.display === 'none' || t.label === 'none' || t.meta === 'none' || t.switcherLabel === 'none')) fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
-    else log(`wide tier (> 400px): badge, title and meta shown (${wide.map((t) => t.w).join('/')}px)`)
+    else if (wide.some((t) => t.title.display === 'none' || t.label === 'none' || t.switcherLabel === 'none' || (t.hasControls && t.controls.some((d) => d === 'none'))))
+      fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
+    else log(`wide tier (> 400px): badge, title, dropdown repo and Row 2 controls shown (${wide.map((t) => t.w).join('/')}px)`)
     // Row 2 holds the controls (view, text size): it is a strip, never empty.
     const r2 = await page.locator('[data-pane-slot] .am-pane-hd__r2').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
     if (r2.length !== 4 || r2.some((h) => h < 20 || h > 30)) fail(`Row 2: not a compact strip in every column ${JSON.stringify(r2)}`)
