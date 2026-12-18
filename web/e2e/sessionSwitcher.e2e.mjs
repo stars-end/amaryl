@@ -862,9 +862,9 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
     if (!samples.some((s) => s.toast)) fail(`${c.name}: sampler never saw the undo toast`)
     if (samples[samples.length - 1].toast) fail(`${c.name}: undo toast still visible at the end of sampling`)
 
-    // 2. The notice toast shares the same floating layer. Leave the OpenCode lead open, then reload
-    // with its browser route removed: opening that lead from Home focuses its pane in place and
-    // raises the notice toast, so every column keeps its composer for the geometry check.
+    // 2. The notice toast shares the same floating layer. Reload with the active worker's
+    // browser route removed, then open it from the sidebar while on Home: the open lands in
+    // place and raises the notice toast, so every column keeps its composer for the geometry check.
     if (c.autoDismiss) {
       await switchTo(c.oldKey)
       await page.waitForFunction(hasSlot, [[c.slot, c.oldKey]], { timeout: 5000 })
@@ -873,7 +873,9 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
       const response = await route.fetch()
       const body = await response.json()
       for (const target of body.targets ?? []) {
-        if (target.target_name === 'lumen-park:oc') delete target.session_url
+        for (const worker of target.workers ?? []) {
+          if (worker.session_id === 'w_qf_3') delete worker.session_url
+        }
       }
       await route.fulfill({ status: response.status(), headers: response.headers(), body: JSON.stringify(body) })
     })
@@ -881,9 +883,12 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
     await page.locator('[data-testid="session-toolbar"]').waitFor({ timeout: 5000 })
     await waitForSessionModel(page)
     await page.locator('.sb-item', { hasText: 'Home' }).first().click()
-    const lead = page.locator('button[title="Open Widgets Lead"]').first()
-    await lead.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${c.name}: Home lead button missing for the notice path`))
-    await lead.click()
+    const attentionRow = page.locator('[data-testid="inbox-update-row"][data-id="attn:worker:w_qf_3:permission"]').first()
+    await attentionRow.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${c.name}: Home attention update missing for the notice path`))
+    await attentionRow.locator('button').first().click()
+    const jump = page.locator('[data-testid="update-jump"][data-jump-kind="session"]').first()
+    await jump.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${c.name}: Home update session jump missing for the notice path`))
+    await jump.click()
     const notice = page.locator('[data-testid="slot-notice-toast"]')
     await notice.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail(`${c.name}: notice toast did not appear`))
     await assertToastClear('notice toast', '[data-testid="slot-notice-toast"]')
