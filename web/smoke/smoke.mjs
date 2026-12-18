@@ -91,6 +91,7 @@ const screens = [
   ['fleet', hash('#/fleet')],
   ['fleet-usage', hash('#/fleet?tab=usage')],
   ['fleet-evals', hash('#/fleet?tab=evals')],
+  ['fleet-speed', hash('#/fleet?tab=speed')],
   ['all', hash('#/all')],
   ['sessions', hash('#/s')],
   ['split', async (p) => {

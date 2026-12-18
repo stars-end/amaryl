@@ -19,7 +19,7 @@
  */
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -69,6 +69,20 @@ const ISSUE_TITLES = {
 }
 
 const now = () => new Date().toISOString()
+
+/**
+ * Fleet -> Shipping Speed: the same synthetic schema_version-1 snapshot the packaged `--demo`
+ * mode serves (amaryl/fixtures/demo_shipping_speed.json), so the e2e, the smoke and the pytest
+ * all exercise one fixture. `window` selects the rollup; the three windows are all in the file.
+ */
+const speedSnapshot = JSON.parse(readFileSync(path.resolve(HERE, '../../amaryl/fixtures/demo_shipping_speed.json'), 'utf8'))
+const SPEED_WINDOWS = new Set(['24h', '72h', '7d'])
+
+function shippingSpeed(url) {
+  const window = url.searchParams.get('window') || '24h'
+  if (!SPEED_WINDOWS.has(window)) return { status: 400, body: { detail: 'window must be one of 24h, 72h, 7d' } }
+  return { status: 200, body: { available: true, reason: null, window, snapshot: speedSnapshot, window_rollup: speedSnapshot.windows[window] } }
+}
 
 /** Targets marked needs-you through the control endpoint (cleared by /__fixture/needs-you with no target). */
 const needsYou = new Set()
@@ -412,6 +426,10 @@ const server = createServer(async (req, res) => {
   const p = url.pathname
   if (p.startsWith('/api/')) {
     if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'demo', sidebar })
+    if (p === '/api/shipping-speed') {
+      const r = shippingSpeed(url)
+      return json(res, r.body, r.status)
+    }
     if (p === '/api/review-targets') {
       return json(res, { available: true, session: 'fixture', opencode: 'ok', opencode_restart: false, default_lead: '', pin_command: '', sidebar, targets: targets() })
     }
