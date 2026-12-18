@@ -210,6 +210,20 @@ jobs:
           name: laptop-rules-shots
           path: e2e-shots/laptop-rules-*.png
           if-no-files-found: ignore
+      # Pane headers (two rows, 4x1 3440x1440) and the wide session switcher, open, at 3440x1440,
+      # 1440x900 and on the phone, taken after the surfaces settle.
+      - name: Pane header and session switcher screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pane-headers-shots
+          path: |
+            e2e-shots/pane-chrome-4x1-3440x1440.png
+            e2e-shots/pane-chrome-2x1-1440x900.png
+            e2e-shots/session-switcher-wide-4x1-3440x1440.png
+            e2e-shots/session-switcher-wide-2x1-1440x900.png
+            e2e-shots/session-switcher-wide-phone-390x844.png
+          if-no-files-found: error
           retention-days: 14
       - name: Model Evals screenshots (3440x1440, 1440x900, 390x844)
         if: always()

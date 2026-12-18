@@ -169,7 +169,8 @@
   .am-pane-hd__title { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .am-role-badge.am-pane-hd__badge { height: 22px; }
   @container am-pane (max-width: 400px) {
-    .am-pane-hd__r2 .am-pane-hd__meta { display: none; }
+    /* Narrow column: Row 2 keeps its controls (view, text size); the secondary info badges give way. */
+    .am-pane-hd__r2 .am-pane-hd__info { display: none; }
     .am-pane-hd__snippets { display: none; }
     .am-role-badge.am-pane-hd__badge { max-width: 120px; }
     .am-switcher__repo { max-width: 120px; }

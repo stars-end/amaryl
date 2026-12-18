@@ -578,7 +578,7 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
 
           {/* Row 2: connection status and text size in muted small text. */}
           <div className="am-pane-hd__r2 flex min-w-0 items-center gap-2 text-[11px]">
-            <Badge variant="outline" className="am-pane-hd__meta hidden sm:inline-flex">
+            <Badge variant="outline" className="am-pane-hd__meta am-pane-hd__info hidden sm:inline-flex">
               Cloudflare Native · Read-Only · 0 Host RAM
             </Badge>
             <Badge variant={statusVariant} className="am-pane-hd__meta gap-1.5" role="status">

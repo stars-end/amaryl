@@ -863,13 +863,13 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
           {/* Row 2: host, model, view, text size, context and cost in muted small text. */}
           <div className="am-pane-hd__r2 flex min-w-0 items-center gap-1.5 text-[11px]">
             {serverBadge && (
-              <Badge variant="outline" className="am-pane-hd__meta font-mono text-[10px]" title={`Remote pool worker host: ${serverBadge}`}>
+              <Badge variant="outline" className="am-pane-hd__meta am-pane-hd__info font-mono text-[10px]" title={`Remote pool worker host: ${serverBadge}`}>
                 {serverBadge}
               </Badge>
             )}
 
             {snap?.model && (
-              <Badge variant="secondary" className="am-pane-hd__meta max-w-44 truncate font-mono text-[10px]" title={`Model: ${snap.model}`}>
+              <Badge variant="secondary" className="am-pane-hd__meta am-pane-hd__info max-w-44 truncate font-mono text-[10px]" title={`Model: ${snap.model}`}>
                 {snap.model}
               </Badge>
             )}

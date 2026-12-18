@@ -523,7 +523,7 @@ export function SessionCanvas({
               {d.live && d.agy && <Badge variant="secondary">{d.target?.state}</Badge>}
               {d.acp && <SlotUsageMeter store={metaStore} slot={index} />}
               {!d.agy && !d.cfHarness && d.updatedAt && (
-                <Badge variant="outline" className="am-pane-hd__meta font-mono text-[10px]" title={formatPTTooltip(d.updatedAt) || undefined}>
+                <Badge variant="outline" className="am-pane-hd__meta am-pane-hd__info font-mono text-[10px]" title={formatPTTooltip(d.updatedAt) || undefined}>
                   Last msg {formatPT(d.updatedAt)}
                 </Badge>
               )}

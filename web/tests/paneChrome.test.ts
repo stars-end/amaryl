@@ -125,13 +125,14 @@ describe('pane header layout', () => {
     assert.ok(Number(wide[1]) >= 60 && Number(wide[1]) <= 72, `row header ${wide[1]}px outside 60-72`)
     assert.match(paneCss, /\.am-quad-grid\[data-arrangement='row'\] \.am-quad-cell:nth-child\(even\) \.am-pane-frame \{ --pane-base: var\(--s2\); \}/)
   })
-  it('has @container breakpoints at 400px (Row 2 meta gone) and 280px (badge dot only); the Row 1 title is never hidden', () => {
+  it('has @container breakpoints at 400px (Row 2 info badges gone, controls kept) and 280px (badge dot only); the Row 1 title is never hidden', () => {
     const css = read('../src/shell/shell.css')
     assert.match(css, /@container am-pane \(max-width: 400px\)/)
     assert.match(css, /@container am-pane \(max-width: 280px\)/)
     const wide = css.slice(css.indexOf('@container am-pane (max-width: 400px)'), css.indexOf('@container am-pane (max-width: 280px)'))
     const narrow = css.slice(css.indexOf('@container am-pane (max-width: 280px)'))
-    assert.match(wide, /\.am-pane-hd__r2 \.am-pane-hd__meta \{ display: none; \}/)
+    assert.match(wide, /\.am-pane-hd__r2 \.am-pane-hd__info \{ display: none; \}/)
+    assert.doesNotMatch(wide, /\.am-pane-hd__r2 \.am-pane-hd__meta \{ display: none; \}/)
     // The title is Row 1's whole point: no tier may hide it (it was `display: none` at <=280px and <=520px).
     assert.doesNotMatch(css, /\.am-pane-hd__title \{ display: none; \}/)
     assert.match(narrow, /\.am-switcher__repo, \.am-switcher__pill \{ display: none; \}/)

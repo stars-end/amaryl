@@ -31,7 +31,7 @@ export function PaneRoleBadge({ badge, className }: { badge?: PaneIdentity; clas
 
 /**
  * Pane actions live in one overflow menu; the header itself keeps only the badge and the
- * title. The 28px header is a size container, so the trigger hides its label below 280px.
+ * title. The pane frame is a size container, so the trigger hides its label below 280px.
  */
 export function PaneOverflowMenu({ menu, name }: { menu?: PaneMenu | null; name: string }) {
   const items = paneMenuItems(menu)

@@ -106,7 +106,11 @@ const headerRows = (page) =>
         title: title
           ? { display: cs.display, visibility: cs.visibility, size: parseFloat(cs.fontSize), weight: Number(cs.fontWeight), shown: title.getClientRects().length > 0 && cs.display !== 'none' }
           : null,
-        meta: getComputedStyle(el.querySelector('.am-pane-hd__r2 .am-pane-hd__meta') || el).display,
+        // Row 2's secondary info badges (host, model): gone in a narrow column; the controls stay.
+        meta: getComputedStyle(el.querySelector('.am-pane-hd__r2 .am-pane-hd__info:not([hidden])') || el).display,
+        // Row 2's controls (view select, text size) stay at every tier: never `display: none`.
+        controls: [...el.querySelectorAll('.am-pane-hd__r2 [role="combobox"], .am-pane-hd__r2 [data-testid="transcript-size-toggle"]')].map((x) => getComputedStyle(x).display),
+        hasControls: el.querySelectorAll('.am-pane-hd__r2 [role="combobox"], .am-pane-hd__r2 [data-testid="transcript-size-toggle"]').length > 0,
         label: getComputedStyle(el.querySelector('.am-role-badge__label') || el).display,
         // The header dropdown is the session identity now: its repo name is the "label" of the trigger.
         switcherLabel: getComputedStyle(el.querySelector('.am-switcher__repo') || el).display,
@@ -207,7 +211,8 @@ await gate('1. Two-row headers: 15px semibold title in Row 1 of every column, co
   if (mid.length === 0) fail('header tiers: no 2x2 column landed in the 280-400px band')
   else if (mid.some((t) => t.meta !== 'none' || t.label === 'none' || t.switcherLabel === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
   else if (mid.some((t) => !t.title?.shown || t.title.size < 15)) fail(`middle tier: the Row 1 title is hidden or small ${JSON.stringify(mid.map((t) => t.title))}`)
-  else log(`middle tier (<= 400px): Row 2 meta gone, badge and dropdown repo kept, the Row 1 title still shown at ${mid[0].title.size}px (${mid.map((t) => t.w).join('/')}px)`)
+  else if (mid.some((t) => t.hasControls && t.controls.some((d) => d === 'none'))) fail(`middle tier: Row 2 lost its controls ${JSON.stringify(mid.map((t) => t.controls))}`)
+  else log(`middle tier (<= 400px): Row 2 info badges gone and controls kept, badge and dropdown repo kept, the Row 1 title still shown at ${mid[0].title.size}px (${mid.map((t) => t.w).join('/')}px)`)
 
   // Narrow tier (<= 280px): 4x1 is disabled below 1800px, so reach four narrow
   // columns through 2x2 at 768px (the desktop shell is still on above 767px).
