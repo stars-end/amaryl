@@ -875,7 +875,6 @@ export function App() {
   const railDocked = !isRailOverlayWidth && feedOpen
   const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
-  const homeRailInset = railDocked ? clampRailWidth(railPrefs.width) : 0
   const setFeedPinnedPersisted = useCallback((pinned: boolean) => {
     setFeedPinned(pinned)
     saveFeedPinned(pinned)
@@ -2468,7 +2467,7 @@ export function App() {
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
         webPush={webPush}
-        onToggleFeed={() => toggleFeed()}
+        onToggleFeed={() => toggleFeedFromButton()}
         onSelect={(key) => {
           const parsed = parseSelectionKey(key)
           if (parsed.kind === 'ask' && parsed.key) openAsk(parsed.key.slice(4))
