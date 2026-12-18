@@ -218,3 +218,40 @@ def test_wheel_check_script_rejects_a_ui_less_wheel(tmp_path: Path) -> None:
     with zipfile.ZipFile(empty, "w") as zf:
         zf.writestr("amaryl/__init__.py", "")
     assert any("no amaryl/web_dist" in p for p in wheel_check.check(empty))
+
+
+def test_audit_candidates_include_the_gitignored_built_bundle(tmp_path: Path) -> None:
+    """web_dist is no longer tracked, so `git ls-files` skips it. The audit must still
+    cover the freshly built bundle (CI builds before auditing)."""
+    spec = importlib.util.spec_from_file_location("amaryl_audit_under_test", REPO / "scripts" / "audit_public_tree.py")
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    tracked = {p.relative_to(REPO).as_posix() for p in audit.candidate_files()}
+    # When the bundle has been built in this checkout it is a candidate; never tracked.
+    assert not subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "amaryl/web_dist"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    if (REPO / "amaryl" / "web_dist" / "index.html").is_file():
+        assert "amaryl/web_dist/index.html" in tracked
+        assert "amaryl/web_dist/sw.js" in tracked
+        assert any(n.startswith("amaryl/web_dist/assets/") for n in tracked)
+
+    # Without a bundle nothing under web_dist is reported (no phantom entries).
+    scratch = tmp_path / "checkout"
+    (scratch / ".git").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(scratch), *a], capture_output=True, text=True, check=True).stdout
+    git("init", "-q")
+    scratch.joinpath("README.md").write_text("hi\n")
+    git("add", "-A")
+    old_root = audit.ROOT
+    audit.ROOT = scratch
+    try:
+        names = {p.relative_to(scratch).as_posix() for p in audit.candidate_files()}
+        assert names == {"README.md"}
+        bundle = scratch / "amaryl" / "web_dist" / "assets"
+        bundle.mkdir(parents=True)
+        (bundle / "index-abc123.js").write_text("console.log(1)\n")
+        names = {p.relative_to(scratch).as_posix() for p in audit.candidate_files()}
+        assert names == {"README.md", "amaryl/web_dist/assets/index-abc123.js"}
+    finally:
+        audit.ROOT = old_root
