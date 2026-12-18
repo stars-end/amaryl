@@ -60,7 +60,11 @@ export function ThemePicker({
           <Palette size={14} />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-56" data-testid="theme-picker-menu">
+      <DropdownMenuContent
+        align="end"
+        className="z-[100] min-w-56 data-[state=closed]:animate-none data-[state=open]:animate-none"
+        data-testid="theme-picker-menu"
+      >
         <DropdownMenuLabel className={label}>Theme</DropdownMenuLabel>
         {SCHEMES.map((name) => (
           <DropdownMenuCheckboxItem

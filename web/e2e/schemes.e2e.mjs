@@ -23,8 +23,11 @@
  *      computed colours), survive a reload through the layout profile document, reset to
  *      Match global, and the picker's Distinct theme per column preset assigns four distinct
  *      palettes across slots 1..4;
- *   8. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme,
- *      plus the open picker (1440x900) and a 4-column view with two columns overridden.
+ *   8. on the phone (390x844) the picker offers no Distinct theme per column item and picking
+ *      a global scheme repaints the single session pane;
+ *   9. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme,
+ *      the opaque open picker (1440x900 and phone 390x844 with the Feed sheet closed), and a
+ *      4-column view with two columns overridden and the picker open (3440x1440).
  */
 import { chromium } from 'playwright'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -573,6 +576,18 @@ async function columnPalettes(page) {
   )
 }
 
+/** Wait for the picker menu to be fully painted (no fade-in) so screenshots are opaque. */
+async function assertMenuOpaque(page, menu, label) {
+  await menu.waitFor({ timeout: 5000 })
+  const state = await menu.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return { opacity: Number(cs.opacity), animation: cs.animationName, visibility: cs.visibility }
+  })
+  if (state.opacity !== 1 || state.visibility !== 'visible' || state.animation !== 'none') {
+    fail(`${label}: menu is not fully opaque (opacity ${state.opacity}, visibility ${state.visibility}, animation ${state.animation})`)
+  } else log(`${label}: menu is fully opaque (opacity 1, animation none)`)
+}
+
 await gate('6. Top-bar Palette picker and Cmd+K Theme commands switch the global scheme', async () => {
   const { ctx, page } = await newPage({ width: 1440, height: 900 })
   await openQuad(page, { scheme: DEFAULT_SCHEME, paneTint: 'subtle' })
@@ -595,7 +610,7 @@ await gate('6. Top-bar Palette picker and Cmd+K Theme commands switch the global
   } else log(`picker: choosing Nord sets data-scheme on the root and repaints (${headerBefore.r},${headerBefore.g},${headerBefore.b} -> ${headerAfter.r},${headerAfter.g},${headerAfter.b})`)
 
   await trigger.click()
-  await menu.waitFor({ timeout: 5000 })
+  await assertMenuOpaque(page, menu, 'picker 1440')
   const checked = await menu.locator('[data-swatch="nord"]').getAttribute('aria-checked')
   if (checked !== 'true') fail(`picker: the active Nord row does not carry the checkmark (aria-checked=${checked})`)
   else log('picker: the active scheme row carries the checkmark')
@@ -694,7 +709,12 @@ await gate('7. Per-column theme overrides retheme only that column and persist i
   const global = await root()
   if (global.scheme !== 'catppuccin' || global.paneTint !== 'subtle') fail(`column themes: an override changed the global appearance ${JSON.stringify(global)}`)
   else log('column themes: overrides leave the global scheme and pane tint alone')
+  // Screenshot the 4-column view with two overridden columns and the Palette menu open.
+  await trigger.click()
+  await assertMenuOpaque(page, menu, 'picker 3440')
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-column-themes-3440x1440.png') })
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'hidden', timeout: 5000 })
 
   // Persistence rides the layout profile document, so a reload restores the same per-column palettes.
   await page.reload()
@@ -719,6 +739,49 @@ await gate('7. Per-column theme overrides retheme only that column and persist i
   else if (reset[1].bg === after[1].bg) fail('column themes: Match global did not restore the global frame colour')
   else log('column themes: Match global clears the column back to the global palette')
   if (reset[2].scheme !== 'light') fail('column themes: clearing slot 2 disturbed slot 3')
+  await ctx.close()
+})
+
+await gate('8. Phone: no Distinct theme per column; global scheme repaints the single pane', async () => {
+  const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await openQuad(page, { scheme: DEFAULT_SCHEME, paneTint: 'subtle' }, { visible: 1, slots: [PANES[1]] })
+  // The Feed overlay sheet must be closed for the phone picker screenshot.
+  if ((await page.locator('[data-testid="feed-blockers-section"]:visible').count()) > 0) fail('phone picker: the Feed sheet is open')
+  else log('phone picker: the Feed sheet is closed')
+  const pane = page.locator('.am-pane-frame').first()
+  await pane.waitFor({ timeout: 15000 })
+  const paneBg = () => pane.evaluate((el) => ({ bg: getComputedStyle(el).backgroundColor, scheme: el.getAttribute('data-scheme') }))
+  const before = await paneBg()
+  const trigger = page.locator('.oc-phone-bar [data-testid="theme-picker"]:visible').first()
+  await trigger.waitFor({ timeout: 5000 })
+  await trigger.click()
+  const menu = page.locator('[data-testid="theme-picker-menu"]')
+  await assertMenuOpaque(page, menu, 'picker 390')
+  const distinct = menu.locator('[data-testid="theme-distinct"]')
+  if ((await distinct.count()) === 0) log('phone picker: Distinct theme per column is absent')
+  else {
+    fail('phone picker: Distinct theme per column is offered on the phone')
+    // Reproduce the old bug to show why the entry must stay off the phone picker.
+    await distinct.click()
+    await menu.waitFor({ state: 'hidden', timeout: 5000 })
+    await trigger.click()
+    await assertMenuOpaque(page, menu, 'picker 390 (reopened)')
+  }
+  await menu.locator('[data-swatch="light"]').click()
+  await menu.waitFor({ state: 'hidden', timeout: 5000 })
+  await page.waitForFunction(() => document.documentElement.dataset.scheme === 'light', null, { timeout: 5000 })
+  const after = await paneBg()
+  if (after.scheme) fail(`phone picker: picking Light left a per-column override on the single pane (data-scheme=${after.scheme})`)
+  if (after.bg === before.bg) fail(`phone picker: picking Light did not repaint the single pane (${before.bg} -> ${after.bg})`)
+  else if (!after.scheme) log(`phone picker: picking Light repaints the single pane (${before.bg} -> ${after.bg})`)
+
+  // Reopen the picker for the phone review screenshot (Feed sheet stays closed).
+  await trigger.click()
+  await assertMenuOpaque(page, menu, 'picker 390 (shot)')
+  if ((await page.locator('[data-testid="feed-blockers-section"]:visible').count()) > 0) fail('phone picker: the Feed sheet opened before the screenshot')
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-picker-open-phone-390x844.png') })
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'hidden', timeout: 5000 })
   await ctx.close()
 })
 
