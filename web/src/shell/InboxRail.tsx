@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { PinOff, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -17,6 +17,8 @@ import type { LeadRow, ProductScope, QueueItem } from '../types'
 import { InboxList } from '../views/NeedsView'
 
 interface Props {
+  /** Under 1600px the rail is a dismissible overlay rather than a docked column. */
+  overlay?: boolean
   prefs: RailPrefs
   tab: RailTab
   needs: QueueItem[]
@@ -39,6 +41,7 @@ interface Props {
  * split live under `amaryl.inbox.rail.v1`, separate from the Sessions slots key.
  */
 export function InboxRail({
+  overlay = false,
   prefs,
   tab,
   needs,
@@ -56,6 +59,20 @@ export function InboxRail({
 }: Props) {
   const width = clampRailWidth(prefs.width)
   const drag = useRef<{ x: number; width: number } | null>(null)
+  const railRef = useRef<HTMLElement>(null)
+
+  // Overlay only: a pointer press outside the rail closes it.
+  useEffect(() => {
+    if (!overlay) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (!target || railRef.current?.contains(target)) return
+      if (target instanceof Element && target.closest('dialog[open], [role="dialog"], [data-radix-popper-content-wrapper]')) return
+      onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [overlay, onClose])
 
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     drag.current = { x: e.clientX, width }
@@ -78,10 +95,15 @@ export function InboxRail({
 
   return (
     <aside
-      className="am-feed-rail am-inbox-rail relative flex h-full shrink-0 flex-col border-l border-border bg-card text-card-foreground"
-      style={{ width }}
+      ref={railRef}
+      className={cn(
+        'am-feed-rail am-inbox-rail relative flex h-full shrink-0 flex-col border-l border-border bg-card text-card-foreground',
+        overlay && 'fixed inset-y-0 right-0 z-50 shadow-[var(--shadow-popover)]',
+      )}
+      style={{ width: overlay ? `min(${width}px, 100vw)` : width }}
       data-testid="inbox-rail"
-      data-docked="true"
+      data-docked={overlay ? undefined : 'true'}
+      data-overlay={overlay ? 'true' : undefined}
       data-rail-key={INBOX_RAIL_KEY}
       data-tab={tab}
       aria-label="Decisions and recent activity"

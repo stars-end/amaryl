@@ -15,6 +15,8 @@ import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { useMediaQuery } from '../hooks/useMediaQuery'
+import { WIDE_QUERY } from '../lib/feedDock'
 import { cn } from '@/lib/utils'
 import { AGY_ACP_PREFIX, CF_HARNESS_PREFIX, ConversationDeck, REX_TERMINAL_PREFIX } from '../components/ConversationDeck'
 import { parseOpenCodeSessionUrl } from '../components/conversationDeckState'
@@ -66,6 +68,9 @@ function LayoutSwitcher({
   value: LayoutChoice
   onChange: (choice: LayoutChoice) => void
 }) {
+  const isWide = useMediaQuery(WIDE_QUERY)
+  const fourXOneTitle = '4x1 needs a wider window (at least 1800px)'
+  const fourXOneTooltip = '4x1 needs a window at least 1800px wide'
   return (
     <div
       role="radiogroup"
@@ -73,23 +78,40 @@ function LayoutSwitcher({
       data-testid="layout-switcher"
       className="inline-flex h-7 items-center rounded-full border border-border bg-muted p-0.5"
     >
-      {LAYOUT_CHOICES.map((choice) => (
-        <button
-          key={choice}
-          type="button"
-          role="radio"
-          aria-checked={value === choice}
-          data-testid={`layout-${choice}`}
-          onClick={() => onChange(choice)}
-          className={cn(
-            'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full px-2.5 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground',
-            value === choice && 'bg-background font-semibold text-foreground shadow-sm',
-          )}
-        >
-          <LayoutGlyph choice={choice} />
-          {choice}
-        </button>
-      ))}
+      {LAYOUT_CHOICES.map((choice) => {
+        const disabled = choice === '4x1' && !isWide
+        const button = (
+          <button
+            key={disabled ? undefined : choice}
+            type="button"
+            role="radio"
+            aria-checked={value === choice}
+            data-testid={`layout-${choice}`}
+            disabled={disabled}
+            title={disabled ? fourXOneTitle : undefined}
+            onClick={() => onChange(choice)}
+            className={cn(
+              'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full px-2.5 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground',
+              value === choice && 'bg-background font-semibold text-foreground shadow-sm',
+              disabled && 'cursor-not-allowed',
+            )}
+          >
+            <LayoutGlyph choice={choice} />
+            {choice}
+          </button>
+        )
+        if (!disabled) return button
+        return (
+          <Tooltip key={choice}>
+            <TooltipTrigger asChild>
+              <span data-testid="layout-4x1-disabled-wrapper" className="inline-flex cursor-not-allowed">
+                {button}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent data-testid="layout-4x1-tooltip">{fourXOneTooltip}</TooltipContent>
+          </Tooltip>
+        )
+      })}
     </div>
   )
 }

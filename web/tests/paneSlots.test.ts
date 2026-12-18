@@ -391,7 +391,7 @@ describe('paneSlots: wired into usePanes and SessionCanvas with left/right as al
   })
 
   it('four-slot presets only seed at ultrawide from config-derived agy sessions; nothing auto-swaps a slot', () => {
-    assert.match(hook, /export function usePanes\([\s\S]*opts\?: \{ isUltra\?: boolean; unreadTargets\?: ReadonlySet<string> \}/)
+    assert.match(hook, /export function usePanes\([\s\S]*opts\?: \{ isUltra\?: boolean; isWide\?: boolean; unreadTargets\?: ReadonlySet<string> \}/)
     assert.match(hook, /if \(!isUltra \|\| quadSeededRef\.current\) return/)
     // A saved four-wide layout is the user's: never re-seeded. The one exception is the ultrawide
     // tier's own fresh default (four wide, nothing open), which is filled in place.

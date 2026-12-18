@@ -150,9 +150,13 @@ export interface Panes {
 export function usePanes(
   model: SessionModel,
   targetsAvailable: boolean | null,
-  opts?: { isUltra?: boolean; unreadTargets?: ReadonlySet<string> },
+  opts?: { isUltra?: boolean; isWide?: boolean; unreadTargets?: ReadonlySet<string> },
 ): Panes {
   const isUltra = Boolean(opts?.isUltra)
+  // Default true preserves the old model for callers (and tests) that omit the width flag.
+  const isWide = opts?.isWide ?? true
+  const isWideRef = useRef(isWide)
+  isWideRef.current = isWide
   const unreadTargets = opts?.unreadTargets
   const read = (k: string): string | null => {
     try {
@@ -386,13 +390,17 @@ export function usePanes(
   }, [model, unreadVersion, resolveSession])
 
   const toggleQuad = useCallback(() => {
+    if (!isWideRef.current) return
     dispatch({ type: 'maximize', slot: null })
     if (stateRef.current.layout.visible === 4) dispatch({ type: 'layout', choice: '2x1' })
     else dispatch({ type: 'layout', choice: '4x1', fill: defaultQuadSlots() })
   }, [defaultQuadSlots, dispatch])
 
   const setLayoutChoice = useCallback(
-    (choice: LayoutChoice) => dispatch({ type: 'layout', choice, fill: defaultQuadSlots() }),
+    (choice: LayoutChoice) => {
+      if (choice === '4x1' && !isWideRef.current) return
+      dispatch({ type: 'layout', choice, fill: defaultQuadSlots() })
+    },
     [defaultQuadSlots, dispatch],
   )
 
@@ -414,6 +422,19 @@ export function usePanes(
     [dispatch],
   )
   const toggleDistinctColumnThemes = useCallback(() => dispatch({ type: 'theme-distinct' }), [dispatch])
+
+  // Four-across (row) needs at least WIDE_PX (1800px). If the window shrinks below
+  // that while 4x1 is on screen, fall back to the next allowed layout (2x1) and
+  // save that profile. 2x2 stays allowed, and a transient ultrawide tier (before
+  // the settle switches to the laptop profile) is left alone so its saved layout
+  // survives the trip to a smaller screen.
+  useEffect(() => {
+    if (isWide) return
+    if (tierRef.current === 'ultrawide') return
+    const cur = stateRef.current.layout
+    if (cur.visible !== 4 || cur.preset === 'grid') return
+    dispatch({ type: 'layout', choice: '2x1' })
+  }, [isWide, tier, dispatch])
 
   // Fresh start at ultrawide: put the four most urgent configured agy sessions side by side.
   useEffect(() => {
