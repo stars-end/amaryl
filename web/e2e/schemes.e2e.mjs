@@ -14,7 +14,10 @@
  *      on the root, change what is painted, and persist across a reload (per device);
  *   4. a filled accent control (the primary Button) paints >= 4.5:1 between its computed text
  *      colour and the colour behind the text, in every scheme, at rest and on hover;
- *   5. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme.
+ *   5. active states that paint `bg-accent` (transcript text size S/M/L, the Feed rail's active
+ *      tab, the phone harness switch's checked pill) and the composer's Send button are >= 4.5:1
+ *      in every scheme;
+ *   6. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme.
  */
 import { chromium } from 'playwright'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -70,29 +73,41 @@ async function gate(name, fn) {
 }
 
 /** Open Sessions on a fresh origin seeded before the app boots, with the four sample repos in one row. */
-async function openQuad(page, appearance) {
+const window_width = (page) => page.evaluate(() => window.innerWidth)
+
+async function openQuad(page, appearance, { visible = 4, slots = PANES } = {}) {
   // Seed on a same-origin response that does not boot the app: seeding after an app boot can
   // race the first page's own storage write, which then wins on reload.
   await page.goto(`${BASE}/api/health`)
   await page.evaluate(
-    ({ slots, appearance }) => {
+    ({ slots, appearance, visible }) => {
       // One layout per viewport tier: the four-in-a-row layout is written to the profile of the
       // tier this window is in, since the app restores that profile (and defaults the others).
       const tier = window.innerWidth >= 2200 ? 'ultrawide' : window.innerWidth >= 1024 ? 'laptop' : 'phone'
       window.localStorage.removeItem('amaryl.cockpit.slots.v3')
-      const doc = { version: 1, profiles: { [tier]: { version: 3, visible: 4, preset: 'row', slots } } }
+      const doc = { version: 1, profiles: { [tier]: { version: 3, visible, preset: 'row', slots } } }
       window.localStorage.setItem('amaryl.cockpit.profiles.v1', JSON.stringify(doc))
       // Only set the preference when asked, so the "persisted across reload" gate starts clean.
       if (appearance) window.localStorage.setItem('amaryl:appearance', JSON.stringify(appearance))
       else window.localStorage.removeItem('amaryl:appearance')
     },
-    { slots: PANES, appearance },
+    { slots, appearance, visible },
   )
   await page.goto(`${BASE}/#/s`)
-  await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
-  await waitForSessionModel(page)
-  await waitForLiveSlots(page, PANES.map((s) => s.targetName))
-  await page.waitForFunction(() => document.querySelectorAll('[data-pane-slot] .am-pane-hd').length >= 4, null, { timeout: 15000 })
+  const phone = (await window_width(page)) < 1024
+  if (!phone) {
+    if (visible === 4) await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
+    else await page.locator('[data-pane-slot] .am-pane-hd').first().waitFor({ timeout: 15000 })
+    await waitForSessionModel(page)
+    // The live document keeps all four slots (the unused ones empty), so compare against all of them.
+    const laid = [...slots, {}, {}, {}].slice(0, 4).map((s) => s.targetName ?? '')
+    await waitForLiveSlots(page, laid)
+    await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot] .am-pane-hd').length >= n, laid.filter(Boolean).length, { timeout: 15000 })
+  } else {
+    // The phone tier keeps one pane on screen, with the harness switch in the top bar; the sidebar's
+    // worker list (which proves the session model above) is a sheet here, so the switch is the signal.
+    await page.locator('.oc-phone-bar [role="radio"]').first().waitFor({ timeout: 15000 })
+  }
 }
 
 /**
@@ -396,6 +411,103 @@ await gate('4. A filled accent Button is readable in every scheme', async () => 
     if (!hover.error && hover.ratio < MIN) fail(`${scheme}: primary Button hovered: text ${hover.color} on ${hover.behind} is ${hover.ratio.toFixed(2)}:1 < ${MIN}`)
     else if (!hover.error) log(`${scheme}: primary Button text ${hover.color} on ${hover.behind} ${hover.ratio.toFixed(2)}:1 (hover)`)
     await ctx.close()
+  }
+})
+
+/**
+ * Gate 5 targets: each resolves to the one element in its ACTIVE state, on the viewport and
+ * layout where that control is shown. The contrast is the element's computed text colour
+ * against what is painted behind it.
+ *   transcript text size S/M/L (the active segment)  1440x900, two panes (one wide enough to keep its header meta)
+ *   composer Send (primary Button)                    1440x900
+ *   Feed rail's active tab                            3440x1440 (the rail is docked only on the ultrawide tier)
+ *   harness switch's checked pill (phone)             390x844, a repo with both harnesses
+ */
+const PAIR = [
+  { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
+  { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
+]
+const GATE5_VIEWPORTS = [
+  { width: 1440, height: 900, visible: 2, slots: PAIR },
+  { width: 3440, height: 1440, visible: 4, slots: PANES },
+  { width: 390, height: 844, visible: 2, slots: PAIR },
+]
+const ACTIVE_TARGETS = [
+  {
+    id: 'transcript-size',
+    at: 1440,
+    label: 'transcript text size (active segment)',
+    async ready(page) {
+      const t = page.locator('[data-testid="transcript-size-toggle"] button[aria-pressed="true"]').first()
+      await t.waitFor({ timeout: 15000 })
+      return t
+    },
+  },
+  {
+    id: 'send',
+    at: 1440,
+    label: 'composer Send',
+    async ready(page) {
+      // The composer's primary Button; enabled once the draft has text. It is in the active pane.
+      const field = page.locator('textarea:visible').first()
+      await field.waitFor({ timeout: 15000 })
+      await field.fill('ship the colour scheme gate')
+      const btn = page.locator('button:visible').filter({ hasText: /^(Send|Queue|Hold)$/ }).first()
+      await btn.waitFor({ timeout: 15000 })
+      if (await btn.isDisabled()) throw new Error('Send stayed disabled after typing a draft')
+      return btn
+    },
+  },
+  {
+    id: 'rail-tab',
+    at: 3440,
+    label: 'Feed rail active tab',
+    async ready(page) {
+      if ((await page.locator('[data-testid="inbox-rail"]').count()) === 0) {
+        await page.keyboard.press('Control+i')
+      }
+      const tab = page.locator('[data-testid="inbox-rail"] [data-testid^="inbox-rail-tab-"][aria-selected="true"]').first()
+      await tab.waitFor({ timeout: 15000 })
+      return tab
+    },
+  },
+  {
+    id: 'harness-pill',
+    at: 390,
+    label: 'phone harness switch (checked pill)',
+    async ready(page) {
+      // On the phone the harness switch sits in the top bar, next to the repo title.
+      const r = page.locator('.oc-phone-bar [role="radio"][aria-checked="true"]').first()
+      await r.waitFor({ timeout: 15000 })
+      return r
+    },
+  },
+]
+
+await gate('5. Active accent states are readable in every scheme', async () => {
+  const MIN = 4.5
+  for (const scheme of SCHEMES) {
+    for (const vp of GATE5_VIEWPORTS) {
+      const { ctx, page } = await newPage({ width: vp.width, height: vp.height })
+      try {
+        await openQuad(page, { scheme, paneTint: 'subtle' }, { visible: vp.visible, slots: vp.slots })
+      } catch (e) {
+        fail(`${scheme} ${vp.width}: layout did not settle: ${String(e.message).split('\n')[0].slice(0, 160)}`)
+        await ctx.close()
+        continue
+      }
+      for (const target of ACTIVE_TARGETS.filter((t) => t.at === vp.width)) {
+        try {
+          const c = await paintedContrast(page, await target.ready(page))
+          if (c.error) fail(`${scheme} ${vp.width}: ${target.label}: ${c.error}`)
+          else if (c.ratio < MIN) fail(`${scheme} ${vp.width}: ${target.label}: text ${c.color} on ${c.behind} is ${c.ratio.toFixed(2)}:1 < ${MIN}`)
+          else log(`${scheme} ${vp.width}: ${target.label}: text ${c.color} on ${c.behind} ${c.ratio.toFixed(2)}:1`)
+        } catch (e) {
+          fail(`${scheme} ${vp.width}: ${target.label}: ${String(e.message).split('\n')[0].slice(0, 200)}`)
+        }
+      }
+      await ctx.close()
+    }
   }
 })
 
