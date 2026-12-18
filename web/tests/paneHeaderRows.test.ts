@@ -50,6 +50,13 @@ describe('two-row pane header', () => {
     // No container tier may hide the title any more: the title is the point of Row 1.
     const tiers = shell.slice(shell.indexOf('@container am-pane'))
     assert.doesNotMatch(tiers, /\.am-pane-hd__title \{ display: none; \}/, 'no container query hides the title')
+    // The switcher trigger is Row 1's primary identity: when the adjacent title repeats it, the copy is
+    // dropped (it only truncated beside the trigger) and comes back in the narrow tier, where the
+    // trigger is down to `[N] ● ▾`.
+    assert.match(shell, /\.am-pane-hd__title\[data-redundant='true'\] \{ display: none; \}/)
+    const narrowTier = tiers.slice(tiers.indexOf('@container am-pane (max-width: 280px)'))
+    assert.match(narrowTier, /\.am-pane-hd__title\[data-redundant='true'\] \{ display: inline-flex; \}/)
+    for (const f of PANES) assert.match(read(f), /data-redundant=\{(?:chrome\?|d)\.titleRepeatsTrigger \|\| undefined\}/, `${f}: Row 1 title yields to the trigger`)
     // Inside the fixed-height header the title is one line that gives way with an ellipsis (never by
     // hiding); the full title is on the element and wraps in the dropdown rows.
     assert.match(shell, /\.am-pane-hd__title \{ max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)
@@ -97,7 +104,7 @@ describe('wide session switcher dropdown', () => {
   it('row titles are 13-14px and wrap to two lines instead of truncating', () => {
     const row = switcher.slice(switcher.indexOf("'am-switcher__row flex"), switcher.indexOf("'am-switcher__row flex") + 1600)
     const label = row.slice(0, row.indexOf('</button>'))
-    assert.match(row.slice(0, row.indexOf('role="option"')), /text-\[13px\]/, 'row text is 13px')
+    assert.match(row.slice(0, row.indexOf('role="option"')), /text-\[14px\]/, 'row text is 14px (acceptance: >= 14px)')
     assert.match(label, /am-switcher__title[^>]*line-clamp-2/, 'the title clamps at two lines (wraps, no single-line ellipsis)')
     assert.doesNotMatch(label, /<span className="truncate font-medium">\{r\.label\}<\/span>/, 'the single-line truncating label is gone')
   })

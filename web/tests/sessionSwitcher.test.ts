@@ -11,7 +11,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fc from 'fast-check'
 
-import { buildSwitcherList, filterSwitcherRows, HARNESS_PILL, switcherRollup } from '../src/sessions/sessionSwitcherModel.ts'
+import { buildSwitcherList, filterSwitcherRows, HARNESS_PILL, switcherRollup, titleRepeatsTrigger, triggerIdentity } from '../src/sessions/sessionSwitcherModel.ts'
 import { initialSlotState, slots, isVisible, slotOfSession, type OpenedSession, type SlotState } from '../src/sessions/slotReducer.ts'
 import { defaultLayout, makeSlot, MAX_SLOTS, type SlotsLayout } from '../src/sessions/paneSlots.ts'
 import { paneMenuItems } from '../src/sessions/paneMenu.ts'
@@ -359,11 +359,57 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
       assert.match(own, /\bshrink-0\b/, `${cls} keeps its size`)
     }
     const label = switcher.slice(switcher.indexOf('className="am-switcher__repo'), switcher.indexOf('data-testid="switcher-label"'))
-    assert.match(label, /min-w-0 flex-1 truncate/, 'the label alone shrinks and truncates')
+    assert.match(label, /min-w-0 flex-1 truncate font-semibold/, 'the label alone shrinks and truncates')
+    // Desktop: the trigger is Row 1's primary identity (15px semibold, h-7); the phone trigger is unchanged.
+    assert.match(switcher, /phone \? 'h-9 flex-1 px-1 text-\[13px\]' : 'h-\[28px\] px-1.5 text-\[15px\] font-semibold'/)
+    assert.match(switcher, /am-switcher__n shrink-0 font-mono text-\[11px\]/)
+    assert.match(switcher, /am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-\[11px\]/)
+    assert.match(switcher, /px-2 text-left text-\[14px\] text-foreground/, 'dropdown row titles are 14px')
     assert.match(switcher, /data-testid="switcher-label"/)
   })
 
   it('the phone trigger shows the harness pill (the phone no longer hides it)', () => {
     assert.doesNotMatch(shellCss, /\.am-switcher--phone \.am-switcher__pill \{ display: none; \}/)
+  })
+})
+
+describe('header trigger identity', () => {
+  const rows = [
+    { key: 'lumen-park:oc', repo: 'lumen-park', hue: 40, label: 'lumen-park lead', harness: 'opencode' as const, pill: 'OC', inSlot: 1, hiddenSlot: false, needsYou: false, unread: false, live: false },
+    { key: 'quill-ferry:agy', repo: 'quill-ferry', hue: 120, label: 'Ship the switcher', harness: 'agy' as const, pill: 'agy', inSlot: null, hiddenSlot: false, needsYou: false, unread: false, live: false },
+    { key: 'orchid-bay:agy', repo: 'orchid-bay', hue: 200, label: 'orchid-bay', harness: 'agy' as const, pill: 'agy', inSlot: null, hiddenSlot: false, needsYou: false, unread: false, live: false },
+  ]
+
+  it('names the session title when the row has one, else nothing extra (the trigger falls back to the repo)', () => {
+    assert.deepEqual(triggerIdentity(rows, 'quill-ferry:agy'), { repo: 'quill-ferry', hue: 120, pill: 'agy', title: 'Ship the switcher' })
+    // A row label that is only the repo name adds nothing: the trigger shows the repo either way.
+    assert.equal(triggerIdentity(rows, 'orchid-bay:agy').title, '')
+    // Not in the list (a worker, a closing session): the lead base, no hue, no pill, no title.
+    assert.deepEqual(triggerIdentity(rows, 'sable-ridge:oc'), { repo: 'sable-ridge', hue: null, pill: '', title: '' })
+  })
+
+  it('the adjacent title is redundant exactly when it repeats the trigger (its title, or the repo it falls back to)', () => {
+    assert.equal(titleRepeatsTrigger('lumen-park lead', triggerIdentity(rows, 'lumen-park:oc')), true)
+    assert.equal(titleRepeatsTrigger(' Lumen-Park Lead ', triggerIdentity(rows, 'lumen-park:oc')), true, 'case and surrounding space do not matter')
+    assert.equal(titleRepeatsTrigger('Fix the login bug', triggerIdentity(rows, 'lumen-park:oc')), false, 'a different session title is not a repeat')
+    assert.equal(titleRepeatsTrigger('orchid-bay', triggerIdentity(rows, 'orchid-bay:agy')), true, 'the repo, when the trigger falls back to it')
+    assert.equal(titleRepeatsTrigger('lumen-park', triggerIdentity(rows, 'orchid-bay:agy')), false, 'another repo is not a repeat')
+    assert.equal(titleRepeatsTrigger('something else', triggerIdentity(rows, 'orchid-bay:agy')), false)
+    assert.equal(titleRepeatsTrigger(undefined, triggerIdentity(rows, 'lumen-park:oc')), false, 'no title: nothing to drop')
+    assert.equal(titleRepeatsTrigger('', triggerIdentity(rows, 'lumen-park:oc')), false)
+    assert.equal(titleRepeatsTrigger('sable-ridge', triggerIdentity(rows, 'sable-ridge:oc')), true)
+  })
+
+  it('property: the title is redundant iff, trimmed and case-folded, it equals the trigger title or (no trigger title) the repo', () => {
+    const word = fc.stringMatching(/^[A-Za-z-]{0,12}$/)
+    fc.assert(
+      fc.property(word, word, word, (repo, label, title) => {
+        const id = triggerIdentity([{ ...rows[0], repo, label }], `${repo}:oc`)
+        const t = title.trim().toLowerCase()
+        const expected = t !== '' && (t === id.title.trim().toLowerCase() || (id.title === '' && t === repo.trim().toLowerCase()))
+        assert.equal(titleRepeatsTrigger(title, id), expected)
+      }),
+      { numRuns: 300 },
+    )
   })
 })

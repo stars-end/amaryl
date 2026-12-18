@@ -122,7 +122,8 @@
 .am-pane-frame .am-pane-hd__meta,
 .am-pane-frame .am-pane-hd__viewlabel,
 .am-pane-frame .am-pane-hd__thinklabel,
-.am-pane-frame .am-pane-hd__snippets { color: var(--pane-title-ink); }
+.am-pane-frame .am-pane-hd__snippets,
+.am-pane-frame .am-switcher__label { color: var(--pane-title-ink); }
 .am-pane-frame .am-role-badge { opacity: 0.72; }
 .am-pane-frame[data-active='true']::after {
   content: '';
@@ -141,7 +142,8 @@
 .am-pane-frame[data-active='true'] .am-pane-hd__meta,
 .am-pane-frame[data-active='true'] .am-pane-hd__viewlabel,
 .am-pane-frame[data-active='true'] .am-pane-hd__thinklabel,
-.am-pane-frame[data-active='true'] .am-pane-hd__snippets { color: var(--pane-title-ink-active); }
+.am-pane-frame[data-active='true'] .am-pane-hd__snippets,
+.am-pane-frame[data-active='true'] .am-switcher__label { color: var(--pane-title-ink-active); }
 .am-pane-frame[data-active='true'] .am-role-badge { opacity: 1; }
 /* Repo pill: bold, repo hue at the shared chroma. */
 .am-role-badge {
@@ -167,6 +169,9 @@
   .am-pane-hd__r2 { flex: 0 0 auto; min-height: 22px; overflow: hidden; }
   .am-pane-hd__lead { flex: 1 1 auto; overflow: hidden; }
   .am-pane-hd__title { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The switcher trigger is Row 1's identity. When the adjacent title repeats it, the copy is dropped
+     (it would only truncate beside the trigger); the title's own ink rule still applies when it shows. */
+  .am-pane-hd__title[data-redundant='true'] { display: none; }
   .am-role-badge.am-pane-hd__badge { height: 22px; }
   @container am-pane (max-width: 400px) {
     /* Narrow column: Row 2 keeps its controls (view, text size); the secondary info badges give way. */
@@ -180,7 +185,8 @@
     .am-role-badge.am-pane-hd__badge .am-role-badge__label { display: none; }
     /* Narrow column: the dropdown trigger keeps `[N] ● ▾` (column, repo hue, affordance); names are in the list. */
     .am-switcher__repo, .am-switcher__pill { display: none; }
-    /* The Row 1 title stays: it is the point of the header. */
+    /* The trigger is down to `[N] ● ▾` here, so the title it repeated is Row 1's name again. */
+    .am-pane-hd__title[data-redundant='true'] { display: inline-flex; }
   }
 }
 @media (max-width: 767px) {

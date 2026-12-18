@@ -162,3 +162,23 @@ export function switcherRollup(rows: readonly SwitcherRow[]): SwitcherRollup {
   return { needsYou, unread }
 }
 
+/**
+ * Which repo and harness a header trigger names: repo from the sidebar groups, harness from the row.
+ * `title` is the session's own title (the dropdown row label) when it has one, else `''`; the desktop
+ * trigger shows it as the column's primary identity in place of the bare repo name.
+ */
+export function triggerIdentity(rows: readonly SwitcherRow[], targetName: string): { repo: string; hue: number | null; pill: string; title: string } {
+  const own = rows.find((r) => r.key === targetName)
+  const repo = own ? own.repo : leadBase(targetName)
+  const title = own?.label ?? ''
+  return { repo, hue: own ? own.hue : null, pill: own?.pill ?? '', title: title && title.trim().toLowerCase() !== repo.trim().toLowerCase() ? title : '' }
+}
+
+/**
+ * The header's adjacent title is redundant with its switcher trigger (the trigger already paints the
+ * same words at 15px): the pane then drops the copy that would only truncate beside it.
+ */
+export const titleRepeatsTrigger = (title: string | undefined, identity: { title: string; repo: string }) => {
+  const t = (title ?? '').trim().toLowerCase()
+  return Boolean(t) && (t === identity.title.trim().toLowerCase() || (!identity.title && t === identity.repo.trim().toLowerCase()))
+}

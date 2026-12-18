@@ -927,7 +927,10 @@ const twoRowHeaders = (page) =>
       headers: els.map((el) => {
         const r1 = el.querySelector('.am-pane-hd__r1')
         const r2 = el.querySelector('.am-pane-hd__r2')
-        const title = el.querySelector('.am-pane-hd__title')
+        // Row 1's identity: the adjacent title, or else the switcher label (the trigger is the primary
+        // identity; the title is dropped when it repeats the trigger). Whole: its text fits its box.
+        const titleEl = el.querySelector('.am-pane-hd__title')
+        const title = titleEl && getComputedStyle(titleEl).display !== 'none' ? titleEl : el.querySelector('[data-testid="switcher-label"]')
         const cs = title ? getComputedStyle(title) : null
         return {
           slot: el.closest('[data-pane-slot]')?.getAttribute('data-pane-slot') ?? '?',
@@ -941,6 +944,7 @@ const twoRowHeaders = (page) =>
                 size: parseFloat(cs.fontSize),
                 weight: Number(cs.fontWeight),
                 ink: cs.color,
+                whole: title.scrollWidth <= title.clientWidth + 1,
               }
             : null,
         }
@@ -1008,9 +1012,9 @@ await gate('10. Wide dropdown with untruncated titles; two-row headers with a >=
       const notTwo = headers.filter((h) => !h.twoRows || !h.r2HasControls)
       if (notTwo.length) fail(`${c.name}: ${notTwo.length} header(s) are not two rows with controls in Row 2 ${JSON.stringify(notTwo)}`)
       else log(`${c.name}: all ${headers.length} pane headers are two distinct rows, Row 2 holds the controls`)
-      const bad = headers.filter((h) => !h.title?.shown || h.title.size < 15 || h.title.weight < 600 || !h.title.text)
+      const bad = headers.filter((h) => !h.title?.shown || h.title.size < 15 || h.title.weight < 600 || !h.title.text || !h.title.whole)
       if (bad.length) fail(`${c.name}: ${bad.length} column title(s) are not a visible >= 15px semibold title ${JSON.stringify(bad.map((h) => h.title))}`)
-      else log(`${c.name}: Row 1 of every column shows its title at ${headers[0].title.size}px weight ${headers[0].title.weight} (${headers.map((h) => h.title.text).join(' | ')})`)
+      else log(`${c.name}: Row 1 of every column shows its identity at ${headers[0].title.size}px weight ${headers[0].title.weight}, none truncated (${headers.map((h) => h.title.text).join(' | ')})`)
       // Readable: the title paints in the body or primary ink, never the scheme's muted or dim ink.
       const inks = await mutedInks(page)
       const dull = headers.filter((h) => {
@@ -1049,7 +1053,7 @@ await gate('10. Wide dropdown with untruncated titles; two-row headers with a >=
     else log(`${c.name}: dropdown is ${dg.w.toFixed(0)}px wide inside the viewport`)
     if (dg.rows === 0) fail(`${c.name}: the dropdown lists no sessions`)
     else {
-      if (dg.fontSize < 13) fail(`${c.name}: row titles are ${dg.fontSize}px (expected >= 13px)`)
+      if (dg.fontSize < 14) fail(`${c.name}: row titles are ${dg.fontSize}px (expected >= 14px)`)
       else log(`${c.name}: ${dg.rows} row titles at ${dg.fontSize}px, wrapping to at most ${Math.max(...dg.lines)} line(s)`)
       if (dg.truncated > 0) fail(`${c.name}: ${dg.truncated} row title(s) are truncated`)
       else log(`${c.name}: no row title is truncated`)

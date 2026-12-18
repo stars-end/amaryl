@@ -92,7 +92,10 @@ const headerRows = (page) =>
         const r = x.getBoundingClientRect()
         return { y: r.y, h: r.height, w: r.width }
       }
-      const title = el.querySelector('.am-pane-hd__title')
+      // Row 1's identity: the adjacent title, or else the switcher trigger's label (the trigger is the
+      // primary identity; the title is dropped when it repeats it). Never truncated: it fits its box.
+      const titleEl = el.querySelector('.am-pane-hd__title')
+      const title = titleEl && getComputedStyle(titleEl).display !== 'none' ? titleEl : el.querySelector('[data-testid="switcher-label"]')
       const r1 = el.querySelector('.am-pane-hd__r1')
       const r2 = el.querySelector('.am-pane-hd__r2')
       const cs = title ? getComputedStyle(title) : null
@@ -104,7 +107,13 @@ const headerRows = (page) =>
         r2Top: r2 ? box(r2).y : null,
         r2BelowR1: Boolean(r1 && r2) && box(r2).y >= box(r1).y + box(r1).h - 0.5,
         title: title
-          ? { display: cs.display, visibility: cs.visibility, size: parseFloat(cs.fontSize), weight: Number(cs.fontWeight), shown: title.getClientRects().length > 0 && cs.display !== 'none' }
+          ? {
+              display: cs.display, visibility: cs.visibility, size: parseFloat(cs.fontSize), weight: Number(cs.fontWeight),
+              shown: title.getClientRects().length > 0 && cs.display !== 'none' && cs.visibility !== 'hidden',
+              text: (title.textContent || '').trim(),
+              // The identity is cut off when its text needs more than its box (the trigger label truncates, the title ellipsises).
+              truncated: title.scrollWidth > title.clientWidth + 1,
+            }
           : null,
         // Row 2's secondary info badges (host, model): gone in a narrow column; the controls stay.
         meta: (el.querySelector('.am-pane-hd__r2 .am-pane-hd__info') ? getComputedStyle(el.querySelector('.am-pane-hd__r2 .am-pane-hd__info')).display : 'none'),
@@ -184,9 +193,9 @@ await gate('1. Two-row headers: 15px semibold title in Row 1 of every column, co
     if (wide.some((t) => t.rows !== 2 || !t.r2BelowR1)) fail(`header rows: ${JSON.stringify(wide.map((t) => ({ rows: t.rows, r2BelowR1: t.r2BelowR1 })))}`)
     else log(`every header is two distinct stacked rows (Row 1 then Row 2)`)
     // Row 1's title: >= 15px, semibold, painted, in all four columns (the old header hid it at 4x1).
-    const bad = wide.filter((t) => !t.title || !t.title.shown || t.title.size < 15 || t.title.weight < 600)
+    const bad = wide.filter((t) => !t.title || !t.title.shown || t.title.size < 15 || t.title.weight < 600 || t.title.truncated)
     if (bad.length) fail(`Row 1 title: ${bad.length} of 4 columns miss the >= 15px semibold title ${JSON.stringify(bad.map((t) => t.title))}`)
-    else log(`Row 1: every column shows its session title at ${wide[0].title.size}px weight ${wide[0].title.weight}`)
+    else log(`Row 1: every column shows its identity (${wide.map((t) => t.title.text).join(' | ')}) at ${wide[0].title.size}px weight ${wide[0].title.weight}, none truncated`)
     if (wide.some((t) => t.w <= 400)) fail(`header tiers: 4x1 at 3440px did not reach the wide tier (${wide.map((t) => t.w).join('/')})`)
     else if (wide.some((t) => t.title.display === 'none' || t.label === 'none' || t.switcherLabel === 'none' || (t.hasControls && t.controls.some((d) => d === 'none'))))
       fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
@@ -211,9 +220,9 @@ await gate('1. Two-row headers: 15px semibold title in Row 1 of every column, co
   const mid = (await headerRows(page)).filter((t) => t.w <= 400 && t.w > 280)
   if (mid.length === 0) fail('header tiers: no 2x2 column landed in the 280-400px band')
   else if (mid.some((t) => t.meta !== 'none' || t.label === 'none' || t.switcherLabel === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
-  else if (mid.some((t) => !t.title?.shown || t.title.size < 15)) fail(`middle tier: the Row 1 title is hidden or small ${JSON.stringify(mid.map((t) => t.title))}`)
+  else if (mid.some((t) => !t.title?.shown || t.title.size < 15)) fail(`middle tier: the Row 1 identity is hidden or small ${JSON.stringify(mid.map((t) => t.title))}`)
   else if (mid.some((t) => t.hasControls && t.controls.some((d) => d === 'none'))) fail(`middle tier: Row 2 lost its controls ${JSON.stringify(mid.map((t) => t.controls))}`)
-  else log(`middle tier (<= 400px): Row 2 info badges gone and controls kept, badge and dropdown repo kept, the Row 1 title still shown at ${mid[0].title.size}px (${mid.map((t) => t.w).join('/')}px)`)
+  else log(`middle tier (<= 400px): Row 2 info badges gone and controls kept, badge and dropdown repo kept, the Row 1 identity still shown at ${mid[0].title.size}px (${mid.map((t) => t.w).join('/')}px)`)
 
   // Narrow tier (<= 280px): 4x1 is disabled below 1800px, so reach four narrow
   // columns through 2x2 at 768px (the desktop shell is still on above 767px).
@@ -225,10 +234,65 @@ await gate('1. Two-row headers: 15px semibold title in Row 1 of every column, co
   const narrow = (await headerRows(page)).filter((t) => t.w <= 280)
   if (narrow.length === 0) fail('header tiers: 2x2 at 768px did not reach the narrow tier')
   else if (narrow.some((t) => t.switcherLabel !== 'none')) fail(`header tiers: narrow tier wrong ${JSON.stringify(narrow)}`)
-  else if (narrow.some((t) => !t.title?.shown || t.title.size < 15)) fail(`narrow tier: the Row 1 title is hidden or small ${JSON.stringify(narrow.map((t) => t.title))}`)
+  else if (narrow.some((t) => !t.title?.shown || t.title.size < 15)) fail(`narrow tier: the Row 1 title is hidden or small (it is Row 1's name again when the trigger is down to [N] ● ▾) ${JSON.stringify(narrow.map((t) => t.title))}`)
   else log(`narrow tier (<= 280px): dropdown down to [N] ● ▾, the Row 1 title still shown at ${narrow[0].title.size}px (${narrow.map((t) => t.w).join('/')}px)`)
   await ctx.close()
 })
+/** Row 1 identity, as painted: the switcher label's type, and whether anything in the strip is cut off. */
+const row1Identity = (page) =>
+  page.locator('[data-pane-slot] .am-pane-hd__r1').evaluateAll((els) =>
+    els.filter((el) => el.getBoundingClientRect().height > 0).map((el) => {
+      const label = el.querySelector('[data-testid="switcher-label"]')
+      const pill = el.querySelector('.am-switcher__pill')
+      const title = el.querySelector('.am-pane-hd__title')
+      const lead = el.querySelector('.am-pane-hd__lead')
+      const whole = (x) => Boolean(x) && x.scrollWidth <= x.clientWidth + 1
+      // An element that paints past its Row 1 lead (through the actions on the right) is cut off too.
+      const inside = (x) => {
+        if (!x || getComputedStyle(x).display === 'none') return true
+        const r = x.getBoundingClientRect()
+        const l = lead.getBoundingClientRect()
+        return r.left >= l.left - 0.5 && r.right <= l.right + 0.5
+      }
+      return {
+        slot: el.closest('[data-pane-slot]')?.getAttribute('data-pane-slot'),
+        labelSize: label ? parseFloat(getComputedStyle(label).fontSize) : 0,
+        labelWeight: label ? Number(getComputedStyle(label).fontWeight) : 0,
+        triggerHeight: label?.closest('[data-testid="session-switcher"]').getBoundingClientRect().height ?? 0,
+        pillSize: pill ? parseFloat(getComputedStyle(pill).fontSize) : null,
+        labelWhole: whole(label),
+        pillWhole: whole(pill),
+        titleShown: Boolean(title) && getComputedStyle(title).display !== 'none',
+        titleText: (title?.textContent || '').trim(),
+        titleWhole: whole(title),
+        leadWhole: whole(lead),
+        leadInside: inside(label) && inside(title),
+      }
+    }),
+  )
+
+await gate('1b. Row 1 identity: the switcher trigger is >= 15px semibold and nothing in Row 1 is cut off (3440x1440 4x1, 1440x900 2x1)', async () => {
+  const cases = [
+    { name: '4x1', viewport: { width: 3440, height: 1440 }, visible: 4, slots: [AGY('lumen-park'), OC('lumen-park'), AGY('quill-ferry'), AGY('orchid-bay')] },
+    { name: '2x1', viewport: { width: 1440, height: 900 }, visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')] },
+  ]
+  for (const c of cases) {
+    const { ctx, page } = await newPage(c.viewport)
+    await openSessions(page, { visible: c.visible, slots: c.slots })
+    const row1 = await row1Identity(page)
+    if (row1.length !== c.visible) fail(`identity ${c.name}: ${row1.length} of ${c.visible} Row 1 strips measured`)
+    else {
+      const small = row1.filter((t) => t.labelSize < 15 || t.labelWeight < 600 || t.triggerHeight < 28 || (t.pillSize !== null && (t.pillSize < 11 || t.pillSize > 12)))
+      if (small.length) fail(`identity ${c.name}: the switcher is not a >= 15px semibold h-7 trigger with an 11-12px pill ${JSON.stringify(small)}`)
+      else log(`${c.name}: every switcher label is ${row1[0].labelSize}px weight ${row1[0].labelWeight} in a ${row1[0].triggerHeight.toFixed(0)}px trigger, harness pill ${row1[0].pillSize}px`)
+      const cut = row1.filter((t) => !t.labelWhole || !t.pillWhole || !t.titleWhole || !t.leadWhole || !t.leadInside)
+      if (cut.length) fail(`identity ${c.name}: a Row 1 identity is cut off ${JSON.stringify(cut)}`)
+      else log(`${c.name}: no Row 1 identity is truncated (scrollWidth <= clientWidth); the adjacent title is ${row1.every((t) => !t.titleShown) ? 'dropped as a repeat of the trigger' : 'shown only where it adds to the trigger'}`)
+    }
+    await ctx.close()
+  }
+})
+
 await gate('2. The 36px toolbar holds only the switcher, Cmd+K and Inbox', async () => {
   const { ctx, page } = await newPage({ width: 1440, height: 900 })
   await openSessions(page, { visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')] })

@@ -34,6 +34,9 @@ export interface PaneChrome {
   name?: string
   /** Session id (target name) this pane shows; the header dropdown names it. */
   targetName?: string
+  /** True when the header's switcher trigger already paints this pane's name: Row 1 then drops the
+   * adjacent title (it would only truncate beside the trigger); `title` is the full name for tooltips. */
+  titleRepeatsTrigger?: boolean
   /** Role/product badge identity, derived from session/product data. */
   badge?: PaneIdentity
   showSplitControls: boolean

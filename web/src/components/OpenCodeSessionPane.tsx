@@ -831,6 +831,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             <span
               className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[15px] font-semibold leading-tight text-foreground am-pane-hd__title"
               data-testid="pane-header-title"
+              data-redundant={chrome?.titleRepeatsTrigger || undefined}
               title={`${displayName} · OpenCode (${server || 'local'})`}
             >
               <span className={cn('sb-dot', isWorking ? 'sb-dot--live' : 'sb-dot--idle')} aria-hidden />

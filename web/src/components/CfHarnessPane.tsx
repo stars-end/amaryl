@@ -526,6 +526,7 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
             <span
               className="am-pane-hd__title inline-flex min-w-0 items-center gap-1.5 text-[15px] font-semibold leading-tight text-foreground"
               data-testid="pane-header-title"
+              data-redundant={chrome?.titleRepeatsTrigger || undefined}
               title={`${displayName} · Cloudflare Native`}
             >
               <Cloud size={14} className="shrink-0 text-[var(--color-accent-ink)]" aria-hidden />

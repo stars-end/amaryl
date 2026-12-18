@@ -37,7 +37,7 @@ import {
 import { LAYOUT_CHOICES, LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, MAX_SLOTS, type LayoutChoice } from './paneSlots'
 import { planQuad } from './quadLayout'
 import type { Panes } from './usePanes'
-import { PaneSessionSwitcher } from './PaneSessionSwitcher'
+import { PaneSessionSwitcher, titleRepeatsTrigger, triggerIdentity } from './PaneSessionSwitcher'
 import { buildSwitcherList } from './sessionSwitcherModel'
 import { PaneChromeContext, PaneMetaContext, PaneSessionSwitcherContext, type HandoffDraft, type PaneChrome } from './paneMeta'
 import { createSlotMetaStore } from './paneMetaStore'
@@ -287,6 +287,7 @@ export function SessionCanvas({
       ...(slot?.label ? { label: slot.label } : {}),
     }
     const target = pane.targetName ? model.byName.get(pane.targetName) : undefined
+    const chromeName = pane.label || target?.session_title || targetLabel(pane.targetName)
     const worker = pane.targetName.startsWith('worker:')
     const workerObj = worker ? model.findWorker(pane.targetName)?.worker : undefined
     const agy = isAgy(target) || Boolean(pane.url?.startsWith(REX_TERMINAL_PREFIX) || pane.url?.startsWith(AGY_ACP_PREFIX))
@@ -311,7 +312,8 @@ export function SessionCanvas({
       agy,
       acp,
       cfHarness,
-      name: pane.label || target?.session_title || targetLabel(pane.targetName),
+      name: chromeName,
+      titleRepeatsTrigger: titleRepeatsTrigger(chromeName, triggerIdentity(switcherList.rows, pane.targetName)),
       vis,
       identity,
       live: worker ? Boolean(workerObj?.active) : isLive(target?.state),
@@ -403,6 +405,7 @@ export function SessionCanvas({
       out.push({
         name: d.name,
         targetName: d.pane.targetName,
+        titleRepeatsTrigger: d.titleRepeatsTrigger,
         badge: d.identity,
         showSplitControls: false,
         maximized: maximizedSlot === index,
@@ -490,7 +493,7 @@ export function SessionCanvas({
             <div className="am-pane-hd__r1 flex min-w-0 items-center justify-between gap-2">
               <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
                 <PaneSessionSwitcher slot={index} />
-                <span className="am-pane-hd__title min-w-0 truncate text-[15px] font-semibold leading-tight text-foreground" data-testid="pane-header-title" title={d.name}>
+                <span className="am-pane-hd__title min-w-0 truncate text-[15px] font-semibold leading-tight text-foreground" data-testid="pane-header-title" data-redundant={d.titleRepeatsTrigger || undefined} title={d.name}>
                   {d.name || 'No session'}
                 </span>
               </div>

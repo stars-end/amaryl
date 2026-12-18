@@ -6,6 +6,8 @@
  * layout and the pick handler from context (SessionCanvas provides them once), so a
  * streaming tick in one pane never rebuilds another pane's list.
  *
+ *   - desktop trigger = the column's primary identity: `[N] ● <session title | repo> agy ▾`, title 15px
+ *     semibold, number and pill 11px (phone trigger unchanged: the session label at 13px);
  *   - grouped by repo, each repo its own `--repo-h` colour dot, in sidebar order;
  *   - explicit `agy` / `OC` text pill per row (never a bare shape);
  *   - needs-you and unread badges on the rows; a quiet roll-up badge on the trigger
@@ -19,15 +21,9 @@ import { ChevronDown, Search } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { PaneChromeContext, PaneSessionSwitcherContext } from './paneMeta'
-import { filterSwitcherRows, switcherRollup, type SwitcherList, type SwitcherRow } from './sessionSwitcherModel'
-import { leadBase } from './labels'
+import { filterSwitcherRows, switcherRollup, triggerIdentity, type SwitcherList } from './sessionSwitcherModel'
 
-/** Which repo and harness a header trigger names: repo from the sidebar groups, harness from the row. */
-export function triggerIdentity(rows: readonly SwitcherRow[], targetName: string): { repo: string; hue: number | null; pill: string } {
-  const own = rows.find((r) => r.key === targetName)
-  if (own) return { repo: own.repo, hue: own.hue, pill: own.pill }
-  return { repo: leadBase(targetName), hue: null, pill: '' }
-}
+export { triggerIdentity, titleRepeatsTrigger } from './sessionSwitcherModel'
 
 /** A stable empty list for a switcher with no provider (nothing is shown; the hooks still run). */
 const EMPTY_LIST: SwitcherList = { groups: [], rows: [] }
@@ -56,12 +52,14 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
       <PopoverTrigger
           type="button"
           className={cn(
-            // The trigger keeps the size of its content and never overlaps its header neighbours: inside
-            // it only the label gives way (it truncates); outside, the pane title hides first in a narrow
+            // The trigger is Row 1's primary identity on desktop: the session title (else the repo) at 15px
+            // semibold, the slot number and harness pill at 11px. It keeps the size of its content and never
+            // overlaps its header neighbours: inside it only the label gives way (it truncates); outside,
+            // the pane's adjacent title drops first when it repeats the trigger, or gives way in a narrow
             // pane (shell.css). The slot number, repo dot, harness pill, roll-up badge and caret keep
-            // their size.
+            // their size. The phone trigger is unchanged (13px, the session label).
             'am-switcher inline-flex max-w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
-            phone ? 'h-9 flex-1 px-1 text-[13px]' : 'h-6 px-1 text-[11px]',
+            phone ? 'h-9 flex-1 px-1 text-[13px]' : 'h-[28px] px-1.5 text-[15px] font-semibold',
           )}
           aria-label={`Session in column ${slot + 1}: ${identity.repo || 'none'}. Switch session`}
           data-testid="session-switcher"
@@ -72,16 +70,16 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
           title="Switch session"
         >
           {!phone && (
-            <span className="am-switcher__n shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums" aria-hidden>
+            <span className="am-switcher__n shrink-0 font-mono text-[11px] font-normal text-muted-foreground tabular-nums" aria-hidden>
               {slot + 1}
             </span>
           )}
           {identity.hue != null && (
             <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(identity.hue) } as CSSProperties} aria-hidden />
           )}
-          <span className="am-switcher__repo am-switcher__label min-w-0 flex-1 truncate font-semibold" data-testid="switcher-label">{phone && current ? (list.rows.find((r) => r.key === current)?.label ?? identity.repo) : identity.repo}</span>
+          <span className="am-switcher__repo am-switcher__label min-w-0 flex-1 truncate font-semibold leading-tight" data-testid="switcher-label">{current ? identity.title || identity.repo : identity.repo}</span>
           {identity.pill && (
-            <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] font-semibold leading-4" data-harness-pill={identity.pill}>
+            <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[11px] font-semibold leading-4" data-harness-pill={identity.pill}>
               {identity.pill}
             </span>
           )}
@@ -153,7 +151,7 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
                     role="option"
                     aria-selected={r.key === current}
                     className={cn(
-                      'am-switcher__row flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent py-1 px-2 text-left text-[13px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+                      'am-switcher__row flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent py-1 px-2 text-left text-[14px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
                       r.key === current && 'bg-accent',
                     )}
                     data-testid="session-switcher-row"
