@@ -9,6 +9,7 @@ build/
 config.toml
 *.local.toml
 visuals/
+node_modules/
 web/node_modules/
 web/.vite/
 web/*.tsbuildinfo

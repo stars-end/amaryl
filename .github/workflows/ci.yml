@@ -22,6 +22,38 @@ permissions:
 
 
 jobs:
+  visual-library:
+    name: Visual artifact library (val check, <5s)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # val check needs sharp only for the corner-paper deltaE gate on calibrated
+      # raster outputs. Install it outside the repo so the lib stays hermetic.
+      - name: Install sharp for calibration checks
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/val-deps" --no-save --no-audit --no-fund sharp@0.35.6
+      # Cheap enough to run on every change, including docs-only PRs. The hard <5s
+      # budget covers schema, orphans, max_kb, corner deltaE, prompts and waivers.
+      - name: Run val check (hard <5s budget)
+        env:
+          NODE_PATH: ${{ runner.temp }}/val-deps/node_modules
+        run: timeout 5s node tools/val/val.bundle.mjs check
+      - name: Upload visual library preview
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-library-preview
+          path: |
+            assets/visual-library/qa/contact-sheet.png
+            web/public/brand/
+          if-no-files-found: error
+          retention-days: 14
+
   test:
     name: Tests and public-tree audit (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04

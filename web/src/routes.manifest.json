@@ -1,0 +1,9 @@
+{
+  "routes": [
+    "/",
+    "/needs",
+    "/fleet",
+    "/issues",
+    "/s"
+  ]
+}

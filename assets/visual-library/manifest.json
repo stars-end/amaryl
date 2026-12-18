@@ -1,0 +1,186 @@
+{
+  "$schema": "https://stars-end.dev/schemas/val-manifest-1.0.0.json",
+  "product": "amaryl",
+  "engine": "val@1.0.0",
+  "public_dir": "web/public/brand",
+  "ground": {
+    "paper": "#E6E1D8",
+    "dark": "#2A2A28",
+    "ink": "#1F1F1D",
+    "corner_deltaE_max": 2.0
+  },
+  "accents": {
+    "primary": "#8E9290",
+    "secondary": "#9C7A5B"
+  },
+  "routes_registry": "web/src/routes.manifest.json",
+  "anti_lexicon": [
+    "ledger",
+    "seal",
+    "gold",
+    "guilloche",
+    "coin",
+    "letterpress",
+    "botanical",
+    "pastel productivity blobs",
+    "spa wellness"
+  ],
+  "assets": [
+    {
+      "id": "mark-display",
+      "tier": 1,
+      "kind": "mark",
+      "generator": "hand-svg",
+      "master": "master.svg",
+      "prompt": null,
+      "outputs": [
+        "brand/mark.svg"
+      ],
+      "used_by_routes": [
+        "/"
+      ],
+      "max_kb": 8,
+      "corner_check": false,
+      "alt": "Amaryl monolith mark: a chamfered warm-graphite pillar with a tall rounded vertical counter.",
+      "waiver": null
+    },
+    {
+      "id": "mark-micro",
+      "tier": 1,
+      "kind": "mark",
+      "generator": "hand-svg",
+      "master": "masters/mark-micro.svg",
+      "prompt": null,
+      "outputs": [
+        "brand/mark-micro.svg"
+      ],
+      "used_by_routes": [
+        "/"
+      ],
+      "max_kb": 4,
+      "corner_check": false,
+      "alt": "Amaryl micro mark simplified for 16px with a 2px counter.",
+      "waiver": null
+    },
+    {
+      "id": "mark-ui",
+      "tier": 1,
+      "kind": "mark",
+      "generator": "hand-svg",
+      "master": "masters/mark-ui.svg",
+      "prompt": null,
+      "outputs": [
+        "brand/mark-ui.svg"
+      ],
+      "used_by_routes": [
+        "/"
+      ],
+      "max_kb": 4,
+      "corner_check": false,
+      "alt": "Amaryl UI mark aligned to a 32-unit grid with a 4px counter.",
+      "waiver": null
+    },
+    {
+      "id": "seed-travertine-relief",
+      "tier": 3,
+      "kind": "deboss-seal",
+      "generator": "code-svg",
+      "master": "masters/seed-travertine-relief.svg",
+      "prompt": "prompts/seed-travertine-relief.prompt.md",
+      "reference_svg": "master.svg",
+      "lighting_spec": "specs/lighting.md",
+      "outputs": [
+        "brand/seed-travertine-relief.webp"
+      ],
+      "used_by_routes": [
+        "*"
+      ],
+      "max_kb": 120,
+      "corner_check": false,
+      "alt": "Blind-deboss travertine plinth relief with a tall recessed aperture.",
+      "aspect_ratio": "1:1",
+      "calibrate": {
+        "mode": "deboss"
+      },
+      "waiver": null
+    },
+    {
+      "id": "seed-quarry-vein-plate",
+      "tier": 3,
+      "kind": "editorial-plate",
+      "generator": "code-svg",
+      "master": "masters/seed-quarry-vein-plate.svg",
+      "prompt": "prompts/seed-quarry-vein-plate.prompt.md",
+      "reference_svg": "master.svg",
+      "lighting_spec": "specs/lighting.md",
+      "outputs": [
+        "brand/seed-quarry-vein-plate.webp"
+      ],
+      "used_by_routes": [
+        "*"
+      ],
+      "max_kb": 160,
+      "corner_check": true,
+      "alt": "Honed travertine slab plate with horizontal umber and titanium mineral veins around a quiet aperture.",
+      "aspect_ratio": "1:1",
+      "calibrate": {
+        "mode": "passthrough",
+        "size": 640,
+        "quality": 82
+      },
+      "waiver": null
+    },
+    {
+      "id": "seed-graphite-cairn-plate",
+      "tier": 3,
+      "kind": "editorial-plate",
+      "generator": "code-svg",
+      "master": "masters/seed-graphite-cairn-plate.svg",
+      "prompt": "prompts/seed-graphite-cairn-plate.prompt.md",
+      "reference_svg": "master.svg",
+      "lighting_spec": "specs/lighting.md",
+      "outputs": [
+        "brand/seed-graphite-cairn-plate.webp"
+      ],
+      "used_by_routes": [
+        "*"
+      ],
+      "max_kb": 160,
+      "corner_check": false,
+      "alt": "Stacked warm-graphite cairn slab plate with brushed titanium bevels and a stoneware umber seam.",
+      "aspect_ratio": "1:1",
+      "calibrate": {
+        "mode": "passthrough",
+        "size": 640,
+        "quality": 82
+      },
+      "waiver": null
+    },
+    {
+      "id": "seed-titanium-aperture-watermark",
+      "tier": 3,
+      "kind": "watermark",
+      "generator": "code-svg",
+      "master": "masters/seed-titanium-aperture-watermark.svg",
+      "prompt": "prompts/seed-titanium-aperture-watermark.prompt.md",
+      "reference_svg": "master.svg",
+      "lighting_spec": "specs/lighting.md",
+      "outputs": [
+        "brand/seed-titanium-aperture-watermark.webp"
+      ],
+      "used_by_routes": [
+        "*"
+      ],
+      "max_kb": 100,
+      "corner_check": true,
+      "alt": "Concentric brushed-titanium aperture watermark with a narrow stoneware umber seam on travertine paper.",
+      "aspect_ratio": "1:1",
+      "calibrate": {
+        "mode": "passthrough",
+        "size": 512,
+        "quality": 80
+      },
+      "waiver": null
+    }
+  ]
+}

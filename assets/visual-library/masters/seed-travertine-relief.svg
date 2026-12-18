@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="travertine-face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#EFEAE2"/>
+      <stop offset="0.5" stop-color="#DED8CD"/>
+      <stop offset="1" stop-color="#C9C2B5"/>
+    </linearGradient>
+    <linearGradient id="travertine-recess" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9C9588"/>
+      <stop offset="0.55" stop-color="#B5AEA1"/>
+      <stop offset="1" stop-color="#D3CCC0"/>
+    </linearGradient>
+    <linearGradient id="bevel-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F8F5EF" stop-opacity="0.75"/>
+      <stop offset="0.5" stop-color="#F8F5EF" stop-opacity="0"/>
+      <stop offset="1" stop-color="#777167" stop-opacity="0.5"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#E6E1D8"/>
+  <path d="M512 176 L668 176 L752 260 L752 824 L272 824 L272 260 L356 176 Z" fill="#C9C2B5" opacity="0.38"/>
+  <path d="M512 196 L658 196 L732 270 L732 804 L292 804 L292 270 L366 196 Z" fill="url(#travertine-face)"/>
+  <path d="M512 196 L658 196 L732 270 L732 330 L658 240 L366 240 L292 330 L292 270 L366 196 Z" fill="url(#bevel-light)"/>
+  <path d="M440 320 L584 320 Q624 320 624 360 L624 690 Q624 730 584 730 L440 730 Q400 730 400 690 L400 360 Q400 320 440 320 Z" fill="#B8B0A3" opacity="0.72"/>
+  <path d="M444 334 L580 334 Q608 334 608 362 L608 688 Q608 716 580 716 L444 716 Q416 716 416 688 L416 362 Q416 334 444 334 Z" fill="url(#travertine-recess)"/>
+  <path d="M476 396 L548 396 Q560 396 560 408 L560 642 Q560 654 548 654 L476 654 Q464 654 464 642 L464 408 Q464 396 476 396 Z" fill="#8C8579" opacity="0.72"/>
+  <path d="M512 396 L548 396 Q560 396 560 408 L560 642 Q560 654 548 654 L512 654 Z" fill="#D9D3C7" opacity="0.5"/>
+  <g fill="none" stroke="#B4AC9E" stroke-width="3" opacity="0.45">
+    <path d="M300 446 Q420 436 512 440 Q620 444 726 436"/>
+    <path d="M302 568 Q418 574 512 566 Q618 558 724 570"/>
+    <path d="M300 704 Q430 696 512 702 Q604 708 724 698"/>
+  </g>
+  <g fill="#9C7A5B" opacity="0.18">
+    <rect x="320" y="606" width="384" height="4" rx="2"/>
+    <rect x="360" y="766" width="304" height="3" rx="1.5"/>
+  </g>
+</svg>

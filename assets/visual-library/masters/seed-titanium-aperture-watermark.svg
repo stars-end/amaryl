@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="titanium-ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8E9290" stop-opacity="0.78"/>
+      <stop offset="0.5" stop-color="#8E9290" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#8E9290" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="umber-line" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9C7A5B" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#9C7A5B" stop-opacity="0.62"/>
+      <stop offset="1" stop-color="#9C7A5B" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#E6E1D8"/>
+  <g fill="none" stroke="url(#titanium-ring)" stroke-width="6">
+    <circle cx="512" cy="512" r="316"/>
+    <circle cx="512" cy="512" r="254"/>
+    <circle cx="512" cy="512" r="192"/>
+  </g>
+  <path d="M512 232 L512 792" stroke="url(#umber-line)" stroke-width="5" fill="none"/>
+  <path d="M280 512 L744 512" stroke="#8E9290" stroke-width="3" opacity="0.35" fill="none"/>
+  <path d="M392 296 Q512 264 632 296" stroke="#8E9290" stroke-width="4" opacity="0.5" fill="none"/>
+  <path d="M392 728 Q512 760 632 728" stroke="#8E9290" stroke-width="4" opacity="0.5" fill="none"/>
+  <path d="M480 384 L544 384 Q560 384 560 400 L560 624 Q560 640 544 640 L480 640 Q464 640 464 624 L464 400 Q464 384 480 384 Z" fill="none" stroke="#2A2A28" stroke-width="4" opacity="0.28"/>
+  <g fill="#E6E1D8">
+    <circle cx="512" cy="232" r="12"/>
+    <circle cx="512" cy="792" r="12"/>
+    <circle cx="232" cy="512" r="10"/>
+    <circle cx="792" cy="512" r="10"/>
+  </g>
+  <g fill="none" stroke="#8E9290" stroke-width="3" opacity="0.5">
+    <circle cx="512" cy="232" r="12"/>
+    <circle cx="512" cy="792" r="12"/>
+    <circle cx="232" cy="512" r="10"/>
+    <circle cx="792" cy="512" r="10"/>
+  </g>
+</svg>

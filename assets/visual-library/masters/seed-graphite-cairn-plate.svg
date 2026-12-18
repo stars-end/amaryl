@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="graphite-body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A3A37"/>
+      <stop offset="0.55" stop-color="#2E2E2B"/>
+      <stop offset="1" stop-color="#262624"/>
+    </linearGradient>
+    <linearGradient id="slab-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8E9290" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#8E9290" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#1B1B19" stop-opacity="0.7"/>
+    </linearGradient>
+    <linearGradient id="umber-seam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9C7A5B" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#9C7A5B" stop-opacity="0.65"/>
+      <stop offset="1" stop-color="#9C7A5B" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#2A2A28"/>
+  <ellipse cx="512" cy="818" rx="360" ry="56" fill="#171715" opacity="0.55"/>
+  <path d="M284 300 L740 300 L804 364 L804 742 L220 742 L220 364 Z" fill="url(#graphite-body)"/>
+  <path d="M284 300 L740 300 L804 364 L804 418 L740 354 L284 354 L220 418 L220 364 Z" fill="url(#slab-edge)"/>
+  <path d="M330 402 L694 402 L742 450 L742 710 L282 710 L282 450 Z" fill="#353532"/>
+  <path d="M330 402 L694 402 L742 450 L742 486 L694 438 L330 438 L282 486 L282 450 Z" fill="url(#slab-edge)"/>
+  <path d="M380 498 L644 498 L676 530 L676 682 L348 682 L348 530 Z" fill="#3D3D39"/>
+  <path d="M380 498 L644 498 L676 530 L676 556 L644 524 L380 524 L348 556 L348 530 Z" fill="url(#slab-edge)"/>
+  <path d="M438 576 L586 576 Q604 576 604 594 L604 660 Q604 678 586 678 L438 678 Q420 678 420 660 L420 594 Q420 576 438 576 Z" fill="#262624"/>
+  <rect x="220" y="470" width="584" height="4" fill="url(#umber-seam)"/>
+  <g fill="#8E9290" opacity="0.22">
+    <rect x="246" y="392" width="532" height="2"/>
+    <rect x="306" y="488" width="412" height="2"/>
+    <rect x="372" y="568" width="280" height="2"/>
+  </g>
+  <g fill="none" stroke="#8E9290" stroke-width="3" opacity="0.28">
+    <path d="M284 300 L740 300"/>
+    <path d="M330 402 L694 402"/>
+    <path d="M380 498 L644 498"/>
+  </g>
+</svg>
