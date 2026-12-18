@@ -191,17 +191,14 @@ jobs:
         if: env.DOCS_ONLY != 'true'
         with:
           python-version: "3.13"
-          cache: pip
-          cache-dependency-path: pyproject.toml
       - uses: actions/setup-node@v4
         if: env.DOCS_ONLY != 'true'
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Install amaryl
-        if: env.DOCS_ONLY != 'true'
-        run: python -m pip install -e ".[web]"
+      # No amaryl install: build_web.py and the audit script import only the standard
+      # library plus amaryl.web.bundle, which they load straight from the checkout.
       - name: Build web bundle (runs npm ci)
         if: env.DOCS_ONLY != 'true'
         run: python scripts/build_web.py --force-ci
@@ -243,6 +240,7 @@ jobs:
       - uses: ./.github/actions/browser-setup
         with:
           docs-only: ${{ env.DOCS_ONLY }}
+          with-amaryl: "true"
       - name: Smoke every screen in demo mode
         working-directory: web
         if: env.DOCS_ONLY != 'true'
@@ -440,6 +438,7 @@ jobs:
       - uses: ./.github/actions/browser-setup
         with:
           docs-only: ${{ env.DOCS_ONLY }}
+          with-amaryl: "true"
       - name: Build wheel with the bundled web UI
         if: env.DOCS_ONLY != 'true'
         run: |
