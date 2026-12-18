@@ -587,6 +587,30 @@ export interface SidebarModelQualityRow {
   title: string
   regressions: number
   errorRate: number
+  /** Exact vendor name shown on the row's second line; empty when the payload has none. */
+  vendor: string
+}
+
+/** A trailing release date (`-1214`, `-20251214`, `-2026-01-15`) is noise once the vendor is shown separately. */
+const RELEASE_DATE_SUFFIX = /-(?:\d{4}-\d{2}-\d{2}|\d{4,8})$/
+
+/**
+ * Split a model reference into the vendor to show and the concise model name for
+ * the narrow sidebar row.
+ *
+ * `provider` is the vendor. `model` may carry an upstream org prefix
+ * (`deepseek/deepseek-v4.1-flash`), which is dropped because the row shows the
+ * vendor on its own line and the hover title keeps the verbatim reference. A
+ * reference with no vendor but a slash yields its leading segment as the vendor.
+ * A trailing release date suffix is dropped as well.
+ */
+export function splitVendorModel(provider: string, model: string): { vendor: string; label: string } {
+  const vendor = String(provider || '').trim()
+  const raw = String(model || '').trim()
+  const segments = raw.split('/').filter(Boolean)
+  const last = segments[segments.length - 1] || raw
+  const concise = RELEASE_DATE_SUFFIX.test(last) ? last.replace(RELEASE_DATE_SUFFIX, '') : last
+  return { vendor: vendor || (segments.length > 1 ? segments[0] : ''), label: concise || raw }
 }
 
 function workerScorecardFor(
@@ -597,7 +621,10 @@ function workerScorecardFor(
   const full = provider ? `${provider}/${model}` : model
   return (evals.workers ?? []).find((w) => {
     const candidate = String(w.model || '')
-    return candidate === full || candidate === model || (Boolean(model) && candidate.endsWith(`/${model}`))
+    // With a vendor the reference must match whole: another vendor's upstream id can end
+    // with the same `/model` and must not lend its first-pass to this row. Without one,
+    // any scorecard ending in the model still counts.
+    return candidate === full || (Boolean(model) && !provider && candidate.endsWith(`/${model}`))
   })
 }
 
@@ -641,7 +668,7 @@ function modelQualityRowFromTelemetry(
     .join(' · ')
   return {
     id: `${provider}/${model}`,
-    label: model,
+    label: splitVendorModel(provider, model).label,
     provider,
     role: telemetryRole(row),
     metricText,
@@ -650,6 +677,7 @@ function modelQualityRowFromTelemetry(
     title,
     regressions,
     errorRate,
+    vendor: splitVendorModel(provider, model).vendor,
   }
 }
 
@@ -679,7 +707,7 @@ export function buildModelQualityRows(
       const full = String(w.model || '')
       const slash = full.indexOf('/')
       const provider = slash > 0 ? full.slice(0, slash) : ''
-      const model = slash > 0 ? full.slice(slash + 1) : full
+      const { vendor, label: model } = splitVendorModel(provider, full.slice(slash + 1))
       if (!model) continue
       const id = `${provider}/${model}`
       if (seen.has(id)) continue
@@ -693,6 +721,7 @@ export function buildModelQualityRows(
         id,
         label: model,
         provider,
+        vendor,
         role: 'worker',
         metricText: firstPass !== null ? `${firstPass.toFixed(0)}% pass` : '—',
         metricKind: firstPass !== null ? 'first-pass' : 'error-rate',

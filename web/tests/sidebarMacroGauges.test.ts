@@ -7,6 +7,7 @@ import {
   buildQuotaProviderRows,
   extractQuotaLockouts,
   modelQualityVisible,
+  splitVendorModel,
   workerAttentionReason,
   workerNeedsSurface,
 } from '../src/shell/sidebarRailModel.ts'
@@ -419,5 +420,116 @@ describe('Quota & pool model', () => {
     }
     assert.equal(extractQuotaLockouts(stale, Date.parse('2026-12-16T00:00:00Z')).count, 0)
     assert.equal(extractQuotaLockouts(null).count, 0)
+  })
+})
+
+describe('Model quality (24h) card: vendor + concise model name (narrow sidebar)', () => {
+  // Slashed upstream ids as the telemetry reports them: the vendor, the model as sent upstream.
+  const SLASHED: Array<[string, string, string, string]> = [
+    ['commandcode', 'deepseek/deepseek-v4.1-flash', 'commandcode', 'deepseek-v4.1-flash'],
+    ['sail', 'deepseek-ai/DeepSeek-V4.1-Flash-1214', 'sail', 'DeepSeek-V4.1-Flash'],
+    ['opencode-go', 'deepseek-v4.1-flash', 'opencode-go', 'deepseek-v4.1-flash'],
+    ['zcode', 'GLM-5.4', 'zcode', 'GLM-5.4'],
+    ['anthropic', 'claude-opus-5-5', 'anthropic', 'claude-opus-5-5'],
+    ['codex', 'gpt-5.3-codex-2026-01-15', 'codex', 'gpt-5.3-codex'],
+    ['kiro', 'owner/repo/model-x', 'kiro', 'model-x'],
+  ]
+
+  const telemetryRows = (): EvalsResponse => {
+    const data = evalsFixture({ telemetry: { overall: [], by_role: [] } })
+    data.telemetry.overall = SLASHED.map(([provider, model], i) => ({
+      ...evalsFixture().telemetry.overall[0],
+      provider,
+      model,
+      calls: 500 - i * 10,
+      errors: 0,
+      error_rate: i === 0 ? 0.03 : 0,
+    }))
+    data.workers = SLASHED.map(([provider, model], i) => ({
+      ...evalsFixture().workers[0],
+      model: `${provider}/${model}`,
+      first_pass_pct: 54 + i,
+    }))
+    return data
+  }
+
+  it('splits slashed upstream ids into an exact vendor and a concise model name', () => {
+    for (const [provider, model, vendor, label] of SLASHED) {
+      assert.deepEqual(splitVendorModel(provider, model), { vendor, label }, `${provider}/${model}`)
+    }
+    // No vendor in the payload: the leading segment stands in, the rest is the model.
+    assert.deepEqual(splitVendorModel('', 'acme-widget'), { vendor: '', label: 'acme-widget' })
+    assert.deepEqual(splitVendorModel('', 'acme/widget-v2'), { vendor: 'acme', label: 'widget-v2' })
+    assert.deepEqual(splitVendorModel('acme', 'widget-v2'), { vendor: 'acme', label: 'widget-v2' })
+    // A version number is not a release date: it stays.
+    assert.deepEqual(splitVendorModel('acme', 'model-2.1-500b'), { vendor: 'acme', label: 'model-2.1-500b' })
+    // Plain ids are untouched.
+    assert.equal(splitVendorModel('zcode', 'GLM-5.4').label, 'GLM-5.4')
+    assert.equal(splitVendorModel('anthropic', 'claude-opus-5-5').label, 'claude-opus-5-5')
+  })
+
+  it('rows carry the exact vendor, the concise name, and the verbatim reference in the hover title', () => {
+    const rows = buildModelQualityRows(telemetryRows(), SLASHED.length)
+    assert.equal(rows.length, SLASHED.length)
+    for (const [provider, model, vendor, label] of SLASHED) {
+      const row = rows.find((r) => r.provider === provider)
+      assert.ok(row, `${provider} is listed`)
+      assert.equal(row?.vendor, vendor)
+      assert.equal(row?.label, label)
+      assert.equal(row?.id, `${provider}/${model}`)
+      assert.ok(row?.title.startsWith(`${provider}/${model} ·`), `title keeps ${provider}/${model}: ${row?.title}`)
+      assert.match(row?.title ?? '', new RegExp(`^${provider}/${model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} · worker · \\d+ calls · \\d+\\.\\d% error · \\d+% first-pass`))
+    }
+    // Vendors distinguish at a glance: no two rows share a vendor or a concise name here.
+    assert.equal(new Set(rows.map((r) => r.vendor)).size, rows.length)
+  })
+
+  it('keeps the full upstream reference when the concise name would otherwise collide across vendors', () => {
+    // Same concise model under different vendors: both rows are listed, each with its own vendor.
+    const data = evalsFixture({ telemetry: { overall: [], by_role: [] } })
+    data.telemetry.overall = [
+      { ...evalsFixture().telemetry.overall[0], provider: 'opencode-go', model: 'deepseek-v4.1-flash', calls: 90 },
+      { ...evalsFixture().telemetry.overall[0], provider: 'commandcode', model: 'deepseek/deepseek-v4.1-flash', calls: 80 },
+    ]
+    const rows = buildModelQualityRows(data)
+    assert.deepEqual(
+      rows.map((r) => [r.vendor, r.label]),
+      [
+        ['opencode-go', 'deepseek-v4.1-flash'],
+        ['commandcode', 'deepseek-v4.1-flash'],
+      ],
+    )
+    assert.equal(rows[0].id, 'opencode-go/deepseek-v4.1-flash')
+    assert.equal(rows[1].id, 'commandcode/deepseek/deepseek-v4.1-flash')
+  })
+
+  it('a row takes first-pass only from its own vendor: another vendor\'s upstream id ending in the same model does not count', () => {
+    const data = telemetryRows()
+    data.workers = data.workers.filter((w) => w.model !== 'opencode-go/deepseek-v4.1-flash')
+    const rows = buildModelQualityRows(data, SLASHED.length)
+    const shared = rows.find((r) => r.provider === 'opencode-go')
+    assert.ok(shared)
+    assert.equal(shared.metricKind, 'error-rate', 'no scorecard of its own: error-rate metric, not the first-pass of commandcode')
+    const own = rows.find((r) => r.provider === 'commandcode')
+    assert.equal(own?.metricText, '54% pass')
+  })
+
+  it('the fallback path (worker scorecards only) splits vendor and concise model the same way', () => {
+    const data = evalsFixture({ telemetry: { overall: [], by_role: [] } })
+    data.workers = SLASHED.map(([provider, model], i) => ({
+      ...evalsFixture().workers[0],
+      model: `${provider}/${model}`,
+      beads: 20 - i,
+      first_pass_pct: 70 + i,
+    }))
+    const rows = buildModelQualityRows(data, SLASHED.length)
+    assert.equal(rows.length, SLASHED.length)
+    for (const [provider, model, vendor, label] of SLASHED) {
+      const row = rows.find((r) => r.provider === provider)
+      assert.equal(row?.vendor, vendor)
+      assert.equal(row?.label, label)
+      assert.ok(row?.title.startsWith(`${provider}/${model} · worker ·`), row?.title)
+    }
+    assert.equal(modelQualityVisible(data), true)
   })
 })

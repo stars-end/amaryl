@@ -26,6 +26,11 @@ function pillClass(tone: SidebarGaugeTone): string {
  * Compact "Model quality (24h)" micro-card for tall desktop sidebars.
  * Reuses the existing `/api/evals` endpoint (24h window) and stays hidden when
  * eval telemetry is unconfigured or empty.
+ *
+ * Each row is a two-line left stack (concise model name over the exact vendor
+ * name) with the metric pill vertically centred on the right, so vendors stay
+ * readable and comparable in the ~220px sidebar. The full verbatim
+ * provider/model plus calls/errors/first-pass stays in the row's hover title.
  */
 export function ModelQualityCard({
   evals,
@@ -77,22 +82,35 @@ export function ModelQualityCard({
           <span
             key={row.id}
             className={cn(
-              'flex min-w-0 items-center justify-between gap-1.5 rounded-sm px-0.5 py-0.5 text-[10.5px]',
+              'flex min-w-0 items-center justify-between gap-1.5 rounded-sm px-0.5 py-0.5 text-[11px]',
               row.tone === 'attn' && 'bg-[var(--attn-bg)]',
             )}
             data-testid="model-quality-row"
             data-model={row.label}
+            data-vendor={row.vendor}
             data-model-tone={row.tone}
             data-metric={row.metricKind}
             title={row.title}
           >
-            <span
-              className={cn(
-                'min-w-0 truncate',
-                row.tone === 'attn' ? 'font-medium text-[var(--color-attn)]' : 'text-foreground/85',
+            {/* Two-line stack: concise model name, then the exact vendor underneath. */}
+            <span className="flex min-w-0 flex-1 flex-col gap-px text-left">
+              <span
+                className={cn(
+                  'min-w-0 truncate leading-tight',
+                  row.tone === 'attn' ? 'font-medium text-[var(--color-attn)]' : 'text-foreground',
+                )}
+                data-testid="model-quality-name"
+              >
+                {row.label}
+              </span>
+              {row.vendor && (
+                <span
+                  className="min-w-0 truncate font-mono text-[9.5px] leading-tight text-muted-foreground"
+                  data-testid="model-quality-vendor"
+                >
+                  {row.vendor}
+                </span>
               )}
-            >
-              {row.label}
             </span>
             <span
               className={cn(

@@ -3479,9 +3479,19 @@ async function checkTallSidebar(browser) {
       const rows = page.locator('[data-testid="model-quality-row"]')
       const n = await rows.count()
       if (n < 1 || n > 4) fail(`${tag}: expected 1-4 model quality rows, got ${n}`)
+      // Two lines: concise model name over the exact vendor, metric pill to the right, nothing clipped.
       for (let i = 0; i < n; i++) {
-        const box = await rows.nth(i).boundingBox()
-        if (box && box.height > 26) fail(`${tag}: model quality row ${i} taller than one line (${box.height.toFixed(0)}px)`)
+        const row = rows.nth(i)
+        const box = await row.boundingBox()
+        if (box && box.height > 40) fail(`${tag}: model quality row ${i} taller than two lines (${box.height.toFixed(0)}px)`)
+        const facts = await row.evaluate((el) => {
+          const pick = (sel) => el.querySelector(sel)
+          const fits = (node) => Boolean(node) && node.scrollWidth <= node.clientWidth + 0.5
+          return { model: el.getAttribute('data-model') ?? '', vendor: pick('[data-testid="model-quality-vendor"]')?.textContent ?? '', name: pick('[data-testid="model-quality-name"]')?.textContent ?? '', vendorFits: fits(pick('[data-testid="model-quality-vendor"]')), nameFits: fits(pick('[data-testid="model-quality-name"]')) }
+        })
+        if (!facts.name || facts.name !== facts.model) fail(`${tag}: model quality row ${i} lacks its model name`)
+        if (facts.vendor && !facts.vendorFits) fail(`${tag}: model quality row ${i} vendor "${facts.vendor}" is clipped`)
+        if (!facts.nameFits) fail(`${tag}: model quality row ${i} model name "${facts.name}" is clipped`)
       }
       const prov = page.locator('[data-testid="quota-provider-row"]')
       const provCount = await prov.count()

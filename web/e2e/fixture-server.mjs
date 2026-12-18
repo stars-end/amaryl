@@ -424,6 +424,35 @@ const evalsFixture = () => {
   }
 }
 
+/**
+ * The sidebar "Model quality (24h)" card's own payload. Telemetry rows name the model the
+ * way it is sent upstream (vendor in `provider`, the upstream org still on the model), so
+ * the card has to split vendor from concise model. All made up.
+ */
+const SIDEBAR_MODELS = [
+  { provider: 'commandcode', model: 'deepseek/deepseek-v4.1-flash', calls: 540, firstPass: 54, errorRate: 0.0 },
+  { provider: 'sail', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', calls: 410, firstPass: 81, errorRate: 0.002 },
+  { provider: 'opencode-go', model: 'deepseek-v4.1-flash', calls: 330, firstPass: 76, errorRate: 0.011 },
+  { provider: 'zcode', model: 'GLM-5.4', calls: 250, firstPass: 88, errorRate: 0 },
+]
+
+function sidebarEvals() {
+  const telemetry = SIDEBAR_MODELS.map((m) => ({
+    ...evalTelemetryRow(m.provider, m.model, 'all', m.calls, 1300, 140.4, 0),
+    errors: Math.round(m.calls * m.errorRate),
+    error_rate: m.errorRate,
+  }))
+  return {
+    ...evalsFixture(),
+    window: '24h',
+    summary: { ...evalsFixture().summary, active_models: SIDEBAR_MODELS.length, worker_models: SIDEBAR_MODELS.length, lead_models: 0 },
+    workers: SIDEBAR_MODELS.map((m) => evalWorkerRow(`${m.provider}/${m.model}`, { beads: 9, merged: 8, firstPass: m.firstPass })),
+    workers_by_repo: [],
+    leads: [],
+    telemetry: { overall: telemetry, by_role: telemetry.map((t) => ({ ...t, role: 'worker', roles: ['worker'] })) },
+  }
+}
+
 const sidebar = {
   primary_leads: REPOS.map((r) => `${r}:oc`),
   agy_only_leads: [],
@@ -485,7 +514,7 @@ const server = createServer(async (req, res) => {
     if (p === '/api/agy/sessions') return json(res, { available: true, sessions: [], workspaces: [] })
     if (p === '/api/alerts') return json(res, { alerts: [] })
     if (p === '/api/host-status' || p === '/api/fleet-activity' || p === '/api/ui-telemetry') return json(res, {})
-    if (p === '/api/evals') return json(res, evalsFixture())
+    if (p === '/api/evals') return json(res, url.searchParams.get('window') === '24h' ? sidebarEvals() : evalsFixture())
     if (p === '/api/push/vapid-key') return json(res, {})
     if (p === '/api/cf-harness/targets') return json(res, { targets: [] })
     const m = /^\/api\/agy\/sessions\/([^/]+)\/events$/.exec(p)

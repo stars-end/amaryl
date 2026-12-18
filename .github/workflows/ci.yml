@@ -176,6 +176,18 @@ jobs:
             e2e-shots/shipping-speed-390x844.png
           if-no-files-found: error
           retention-days: 14
+      - name: Model quality card screenshots (sidebar vendor + model)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-quality-shots
+          path: |
+            e2e-shots/model-quality-card-3440x1440.png
+            e2e-shots/model-quality-card-1440x1200.png
+            e2e-shots/model-quality-3440x1440.png
+            e2e-shots/model-quality-1440x900.png
+          if-no-files-found: error
+          retention-days: 14
       - name: E2E screenshots (3440x1440, 1440x900, 390x844)
         if: always()
         uses: actions/upload-artifact@v4
