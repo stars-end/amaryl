@@ -80,6 +80,7 @@ import {
   isFeedDocked,
   loadFeedPrefs,
   loadRailPrefs,
+  RAIL_OVERLAY_QUERY,
   resolveRailTab,
   saveFeedClosed,
   saveFeedPinned,
@@ -149,6 +150,9 @@ export function App() {
   // and is docked open by default at ultra unless the user explicitly closed or unpinned it.
   const isWide = useMedia(WIDE_QUERY)
   const isUltra = useMedia(ULTRA_QUERY)
+  // Under RAIL_DOCK_MIN_PX the tabbed Inbox | Feed rail is an overlay toggled by
+  // Cmd/Ctrl+I instead of a docked column.
+  const isRailOverlayWidth = useMedia(RAIL_OVERLAY_QUERY)
 
   const [queue, setQueue] = useState<QueueResponse | null>(null)
   const [work, setWork] = useState<WorkResponse | null>(null)
@@ -832,7 +836,7 @@ export function App() {
   // `notifications` (below) owns the finished-unread set. The ultrawide auto slots rank on it
   // through a ref, so nothing feeds back into the notifications hook (that would loop).
   const unreadForPanesRef = useRef<ReadonlySet<string>>(new Set())
-  const panes = usePanes(model, available, { isUltra, unreadTargets: unreadForPanesRef.current })
+  const panes = usePanes(model, available, { isUltra, isWide, unreadTargets: unreadForPanesRef.current })
 
   // The pin choice persists (localStorage). At ultra the Feed starts docked open unless the
   // stored choice says otherwise; below ultra it starts closed exactly as before.
@@ -860,8 +864,10 @@ export function App() {
     saveRailPrefs(next)
   }, [])
   const railTab = resolveRailTab(railPrefs, needs.length)
-  const railOpen = isUltra && feedOpen
-  const homeRailInset = railOpen ? clampRailWidth(railPrefs.width) : 0
+  const railDocked = isUltra && feedOpen
+  const railOverlay = isRailOverlayWidth && !isUltra && feedOpen
+  const railOpen = railDocked || railOverlay
+  const homeRailInset = railDocked ? clampRailWidth(railPrefs.width) : 0
   const setFeedPinnedPersisted = useCallback((pinned: boolean) => {
     setFeedPinned(pinned)
     saveFeedPinned(pinned)
@@ -888,6 +894,14 @@ export function App() {
     }
     setFeedOpen(!feedOpen)
   }, [feedOpen, feedDocked, isUltra])
+  // A Feed button/ops-pill click opens the rail on its Feed tab when the rail is
+  // the overlay; Ctrl/Cmd+I and the palette keep the Inbox-first default.
+  const toggleFeedFromButton = useCallback(() => {
+    if (isRailOverlayWidth && !feedOpen && railPrefs.tab !== 'feed') {
+      updateRailPrefs({ ...railPrefs, tab: 'feed' })
+    }
+    toggleFeed()
+  }, [feedOpen, isRailOverlayWidth, railPrefs, toggleFeed, updateRailPrefs])
   const [overdue, setOverdue] = useState<TelemetryOverdueRoute[]>([])
   const triageCount = (board?.triage || []).filter((t) => t.triage_kind === 'blocked' || t.triage_kind === 'stalled').length
   const telemetry = useUiTelemetry({
@@ -895,7 +909,7 @@ export function App() {
     demo: !!queue?.demo,
     panes,
     badges: { home: needs.length, issues: triageCount },
-    feedDocked: railOpen || feedDocked,
+    feedDocked: railDocked || feedDocked,
     wide: isWide,
     ultra: isUltra,
     tiles: panes.maximized ? 1 : panes.layout.visible,
@@ -2003,6 +2017,11 @@ export function App() {
         panes.setMaximized(null)
         return
       }
+      if (e.key === 'Escape' && railOverlay) {
+        e.preventDefault()
+        closeFeed()
+        return
+      }
       if (e.altKey && !mod && /^Digit[1-5]$/.test(e.code)) {
         const pick = rail.primaryLeads[Number(e.code.slice(5)) - 1]
         if (pick) {
@@ -2097,7 +2116,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention])
+  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay])
 
   // ---- palette ----
   const paletteItems = useMemo<PaletteItem[]>(() => {
@@ -2459,7 +2478,7 @@ export function App() {
         loading={loading}
         recentFeed={recentFeed}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => toggleFeed()}
+        onToggleFeed={() => toggleFeedFromButton()}
         railInsetPx={homeRailInset}
         overdue={overdue}
         onResolveAlert={handleResolveAlert}
@@ -2554,7 +2573,7 @@ export function App() {
         loading={loading}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => toggleFeed()}
+        onToggleFeed={() => toggleFeedFromButton()}
         onOpenDetail={openDetail}
         onBeadAction={runBeadAction}
         refreshing={globalRefreshing}
@@ -2599,7 +2618,7 @@ export function App() {
         onSwitchAgyAccount={handleSwitchAgyAccount}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => toggleFeed()}
+        onToggleFeed={() => toggleFeedFromButton()}
         onRefresh={() => void refreshFleet(true)}
         onRefreshUsage={() => void refreshUsage(true)}
         globalRefreshing={globalRefreshing}
@@ -2614,7 +2633,7 @@ export function App() {
   // One FeedDrawer, two homes: a docked column beside <main> at wide+, otherwise the overlay/sheet below.
   const feedNode = (docked: boolean, embedded = false) => (
     <FeedDrawer
-      open={feedOpen}
+      open={feedOpen && (!railOverlay || embedded)}
       pinned={feedPinned}
       docked={docked}
       embedded={embedded}
@@ -2730,7 +2749,7 @@ export function App() {
               unreadTargets={notifications.unreadTargets}
               unreadAgy={notifications.unreadAgy}
               onOpenSessions={() => setSheetOpen(true)}
-              onToggleFeed={() => toggleFeed()}
+              onToggleFeed={() => toggleFeedFromButton()}
               onNeeds={() => navigate({ name: 'needs' })}
               notificationsEnabled={notifications.browserEnabled}
               chimeEnabled={notifications.chimeEnabled}
@@ -2774,6 +2793,7 @@ export function App() {
       {feedDocked && feedNode(true)}
       {railOpen && (
         <InboxRail
+          overlay={railOverlay}
           prefs={railPrefs}
           tab={railTab}
           needs={needs}
