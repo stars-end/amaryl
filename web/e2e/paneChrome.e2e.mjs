@@ -7,8 +7,9 @@
  *   node e2e/paneChrome.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
  * Gates:
- *   1. every pane header is 38px in the four-column row (28px elsewhere), and lays out at the three container tiers
- *      (> 520px: dropdown + title (+ meta above 400px); <= 520px: title gone, the dropdown keeps its size; <= 280px: dropdown `[N] ● ▾`);
+ *   1. every pane header is two rows (Row 1: switcher + 15px semibold title + actions; Row 2: controls),
+ *      64px in the four-column row (60px elsewhere), and the Row 1 title is never hidden at any container
+ *      tier (only Row 2's meta and the switcher's repo name give way below 400px / 280px);
  *   2. the desktop toolbar is 36px and holds only the layout switcher, the
  *      Cmd+K search and the Inbox toggle (no lead switch, no split, no per-slot dropdown);
  *   3. "Open peer" from slot 1 lands in the first empty slot, never the active one;
@@ -83,11 +84,40 @@ async function openSessions(page, { visible, preset = 'row', slots }) {
   })
 }
 
-/** True when every filled pane carries the pane header (`.am-pane-hd`); reported once per gate that needs it. */
+/** A header's two rows and the Row 1 title's type, as painted. */
+const headerRows = (page) =>
+  page.locator('[data-pane-slot] .am-pane-hd').evaluateAll((els) =>
+    els.map((el) => {
+      const box = (x) => {
+        const r = x.getBoundingClientRect()
+        return { y: r.y, h: r.height, w: r.width }
+      }
+      const title = el.querySelector('.am-pane-hd__title')
+      const r1 = el.querySelector('.am-pane-hd__r1')
+      const r2 = el.querySelector('.am-pane-hd__r2')
+      const cs = title ? getComputedStyle(title) : null
+      return {
+        w: Math.round(box(el).w),
+        h: Math.round(box(el).h),
+        rows: [r1, r2].filter(Boolean).length,
+        r1Bottom: r1 ? box(r1).y + box(r1).h : null,
+        r2Top: r2 ? box(r2).y : null,
+        r2BelowR1: Boolean(r1 && r2) && box(r2).y >= box(r1).y + box(r1).h - 0.5,
+        title: title
+          ? { display: cs.display, visibility: cs.visibility, size: parseFloat(cs.fontSize), weight: Number(cs.fontWeight), shown: title.getClientRects().length > 0 && cs.display !== 'none' }
+          : null,
+        meta: getComputedStyle(el.querySelector('.am-pane-hd__r2 .am-pane-hd__meta') || el).display,
+        label: getComputedStyle(el.querySelector('.am-role-badge__label') || el).display,
+        // The header dropdown is the session identity now: its repo name is the "label" of the trigger.
+        switcherLabel: getComputedStyle(el.querySelector('.am-switcher__repo') || el).display,
+      }
+    }),
+  )
+
 async function requireHeaders(page, label) {
   const n = await page.locator('[data-pane-slot] .am-pane-hd').count()
   if (n === 0) {
-    fail(`${label}: no pane has the 28px header (.am-pane-hd); the old 40px toolbar-style header is still rendered`)
+    fail(`${label}: no pane has the two-row header (.am-pane-hd); the old header is still rendered`)
     return false
   }
   return true
@@ -109,8 +139,8 @@ const slotState = (page) =>
 
 /** A real pointer press on the pane header is what makes a slot active (Wave S: no focus stealing). */
 async function activate(page, index) {
-  // A plain spot on the header, present at every container tier (the title hides in a narrow pane;
-  // the left edge is the session dropdown trigger). Any real click on the frame makes the pane
+  // A plain spot on the header, present at every container tier (the left edge is the session
+  // dropdown trigger and the title is a child of the header, so search for a bare patch). Any real click on the frame makes the pane
   // active, so click a point whose topmost element is the header itself, never a button or trigger.
   const spot = await page.locator(`[data-pane-slot="${index}"] .am-pane-hd`).first().evaluate((el) => {
     const r = el.getBoundingClientRect()
@@ -138,31 +168,28 @@ async function paneMenu(page, index, row) {
   await content.locator(`[data-testid="pane-menu-${row}"]`).click()
 }
 
-const headerTier = (page) =>
-  page.locator('[data-pane-slot] .am-pane-hd').evaluateAll((els) =>
-    els.map((el) => ({
-      w: Math.round(el.getBoundingClientRect().width),
-      h: Math.round(el.getBoundingClientRect().height),
-      meta: getComputedStyle(el.querySelector('.am-pane-hd__meta') || el).display,
-      title: getComputedStyle(el.querySelector('.am-pane-hd__title') || el).display,
-      label: getComputedStyle(el.querySelector('.am-role-badge__label') || el).display,
-      // The header dropdown is the session identity now: its repo name is the "label" of the trigger.
-      switcherLabel: getComputedStyle(el.querySelector('.am-switcher__repo') || el).display,
-    })),
-  )
-
-await gate('1. Header heights and the three container tiers', async () => {
+await gate('1. Two-row headers: 15px semibold title in Row 1 of every column, controls in Row 2, nothing hidden at the wide tier', async () => {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
   await openSessions(page, { visible: 4, slots: [AGY('lumen-park'), OC('lumen-park'), AGY('quill-ferry'), AGY('orchid-bay')] })
-  const wide = (await headerTier(page)).filter((t) => t.h > 0)
+  const wide = (await headerRows(page)).filter((t) => t.h > 0)
   if (wide.length !== 4) fail(`header: ${wide.length} of 4 panes render the pane header (.am-pane-hd)`)
   else {
-    // The four-column row is the ultrawide band: 36-40px headers (38px in every scheme).
-    if (wide.some((t) => t.h < 36 || t.h > 40)) fail(`header height: ${wide.map((t) => t.h).join('/')} (expected four 36-40px headers in the row)`)
-    else log(`every pane header is ${wide[0].h}px at 4x1 (36-40px band)`)
+    // The four-column row is the ultrawide band: the two-row header is 64px (60-72px band) in every scheme.
+    if (wide.some((t) => t.h < 60 || t.h > 72)) fail(`header height: ${wide.map((t) => t.h).join('/')} (expected four 60-72px two-row headers in the row)`)
+    else log(`every pane header is ${wide[0].h}px at 4x1 (60-72px, two rows)`)
+    if (wide.some((t) => t.rows !== 2 || !t.r2BelowR1)) fail(`header rows: ${JSON.stringify(wide.map((t) => ({ rows: t.rows, r2BelowR1: t.r2BelowR1 })))}`)
+    else log(`every header is two distinct stacked rows (Row 1 then Row 2)`)
+    // Row 1's title: >= 15px, semibold, painted, in all four columns (the old header hid it at 4x1).
+    const bad = wide.filter((t) => !t.title || !t.title.shown || t.title.size < 15 || t.title.weight < 600)
+    if (bad.length) fail(`Row 1 title: ${bad.length} of 4 columns miss the >= 15px semibold title ${JSON.stringify(bad.map((t) => t.title))}`)
+    else log(`Row 1: every column shows its session title at ${wide[0].title.size}px weight ${wide[0].title.weight}`)
     if (wide.some((t) => t.w <= 400)) fail(`header tiers: 4x1 at 3440px did not reach the wide tier (${wide.map((t) => t.w).join('/')})`)
-    else if (wide.some((t) => t.title === 'none' || t.label === 'none' || t.meta === 'none' || t.switcherLabel === 'none')) fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
+    else if (wide.some((t) => t.title.display === 'none' || t.label === 'none' || t.meta === 'none' || t.switcherLabel === 'none')) fail(`header tiers: wide tier hides something ${JSON.stringify(wide)}`)
     else log(`wide tier (> 400px): badge, title and meta shown (${wide.map((t) => t.w).join('/')}px)`)
+    // Row 2 holds the controls (view, text size): it is a strip, never empty.
+    const r2 = await page.locator('[data-pane-slot] .am-pane-hd__r2').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
+    if (r2.length !== 4 || r2.some((h) => h < 20 || h > 30)) fail(`Row 2: not a compact strip in every column ${JSON.stringify(r2)}`)
+    else log(`Row 2: a compact ${r2[0].toFixed(0)}px controls strip in every column`)
   }
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'pane-chrome-4x1-3440x1440.png') })
 
@@ -176,10 +203,11 @@ await gate('1. Header heights and the three container tiers', async () => {
   await page.locator(`${QUAD}[data-arrangement="grid"]`).waitFor({ timeout: 5000 })
   await page.setViewportSize({ width: 1000, height: 900 })
   await page.waitForTimeout(500)
-  const mid = (await headerTier(page)).filter((t) => t.w <= 400 && t.w > 280)
+  const mid = (await headerRows(page)).filter((t) => t.w <= 400 && t.w > 280)
   if (mid.length === 0) fail('header tiers: no 2x2 column landed in the 280-400px band')
   else if (mid.some((t) => t.meta !== 'none' || t.label === 'none' || t.switcherLabel === 'none')) fail(`header tiers: middle tier wrong ${JSON.stringify(mid)}`)
-  else log(`middle tier (<= 400px): meta gone, badge and dropdown repo kept; the title gives way (<= 520px) so the shrink-proof trigger never overlaps it (${mid.map((t) => t.w).join('/')}px)`)
+  else if (mid.some((t) => !t.title?.shown || t.title.size < 15)) fail(`middle tier: the Row 1 title is hidden or small ${JSON.stringify(mid.map((t) => t.title))}`)
+  else log(`middle tier (<= 400px): Row 2 meta gone, badge and dropdown repo kept, the Row 1 title still shown at ${mid[0].title.size}px (${mid.map((t) => t.w).join('/')}px)`)
 
   // Narrow tier (<= 280px): 4x1 is disabled below 1800px, so reach four narrow
   // columns through 2x2 at 768px (the desktop shell is still on above 767px).
@@ -188,10 +216,11 @@ await gate('1. Header heights and the three container tiers', async () => {
   await page.locator('[data-testid="layout-2x2"]').click()
   await page.locator(`${QUAD}[data-arrangement="grid"]`).waitFor({ timeout: 5000 })
   await page.waitForTimeout(500)
-  const narrow = (await headerTier(page)).filter((t) => t.w <= 280)
+  const narrow = (await headerRows(page)).filter((t) => t.w <= 280)
   if (narrow.length === 0) fail('header tiers: 2x2 at 768px did not reach the narrow tier')
-  else if (narrow.some((t) => t.title !== 'none' || t.switcherLabel !== 'none')) fail(`header tiers: narrow tier wrong ${JSON.stringify(narrow)}`)
-  else log(`narrow tier (<= 280px): title gone, dropdown down to [N] ● ▾ (${narrow.map((t) => t.w).join('/')}px)`)
+  else if (narrow.some((t) => t.switcherLabel !== 'none')) fail(`header tiers: narrow tier wrong ${JSON.stringify(narrow)}`)
+  else if (narrow.some((t) => !t.title?.shown || t.title.size < 15)) fail(`narrow tier: the Row 1 title is hidden or small ${JSON.stringify(narrow.map((t) => t.title))}`)
+  else log(`narrow tier (<= 280px): dropdown down to [N] ● ▾, the Row 1 title still shown at ${narrow[0].title.size}px (${narrow.map((t) => t.w).join('/')}px)`)
   await ctx.close()
 })
 await gate('2. The 36px toolbar holds only the switcher, Cmd+K and Inbox', async () => {
@@ -294,7 +323,6 @@ await gate('5. Cmd+K opens the palette with the pane actions', async () => {
     if ((await page.locator(PALETTE).count()) > 0) fail('Cmd+K: Escape did not close the palette')
     else log('Cmd+K: Escape closed the palette')
   }
-  // The toolbar search button opens the same palette.
   // The toolbar search button opens the same palette.
   const search = page.locator('[data-testid="toolbar-search"]')
   if ((await search.count()) !== 1) fail('toolbar: the search button is missing, so the palette cannot be opened from the toolbar')

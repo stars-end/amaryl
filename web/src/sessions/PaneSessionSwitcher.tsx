@@ -104,9 +104,10 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
         className={cn(
           'am-switcher__list z-[100] p-0',
           'bg-popover data-[state=open]:animate-none data-[state=closed]:animate-none',
-          // Desktop: twice the old width (34rem = 544px), clamped to the viewport, so a full session title and its
-          // repo/harness metadata read without the ~18-character truncation. Phone keeps the full-width sheet.
-          phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-[min(34rem,calc(100vw-1rem))]',
+          // Desktop: 560px (pixels, not rem: the app's root font is 13px), clamped to the viewport, so a full
+          // session title and its repo/harness metadata read without the ~18-character truncation. Phone
+          // keeps the full-width sheet.
+          phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-[min(560px,calc(100vw-1rem))]',
         )}
         data-testid="session-switcher-list"
         onCloseAutoFocus={(e) => e.preventDefault()}

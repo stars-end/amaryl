@@ -85,7 +85,10 @@ describe('wide session switcher dropdown', () => {
 
   it('the desktop list is at least 540px wide, clamped to the viewport; phone keeps a full-width sheet', () => {
     const list = switcher.slice(switcher.indexOf('data-testid="session-switcher-list"'))
-    assert.match(switcher, /w-\[min\(34rem,calc\(100vw-1rem\)\)\]/, 'desktop width: 34rem (544px), clamped to the viewport')
+    // In pixels, not rem: the app's root font size is 13px, so `34rem` would render 442px.
+    const px = /w-\[min\((\d+)px,calc\(100vw-1rem\)\)\]/.exec(switcher)
+    assert.ok(px && Number(px[1]) >= 540, `desktop width ${px?.[1]}px is below 540px`)
+    assert.doesNotMatch(switcher, /'w-\[min\(\d+rem/, 'the desktop width is not rem-based (13px root font)')
     assert.doesNotMatch(switcher, /'w-72'/, 'the old 288px list is gone')
     assert.match(switcher, /phone \? 'w-\[min\(20\.5rem,calc\(100vw-1\.25rem\)\)\]'/, 'phone width is unchanged')
     assert.ok(list.length > 0)

@@ -20,7 +20,12 @@
  *   7. the hover `->N` ghost and the sidebar "open on the right" rule are gone;
  *   8. the open list is an opaque, bordered, shadowed top-layer surface at the trigger's left edge
  *      and inside the viewport; trigger children never overlap at 1440x900; the phone trigger
- *      shows the repo dot, the active session's label and the harness pill.
+ *      shows the repo dot, the active session's label and the harness pill;
+ *   9. in-slot switch keeps every sibling box and frame; the undo/notice toasts float below Row 2
+ *      of every pane header and clear every composer;
+ *  10. the desktop dropdown is >= 540px wide (viewport-clamped) with untruncated 13px titles that
+ *      wrap to two lines; every pane header is two rows with a >= 15px semibold Row 1 title at
+ *      3440x1440 (4x1) and 1440x900 (2x1); no horizontal overflow at 3440x1440 / 1440x900 / 390x844.
  *
  * Writes PNGs (3440x1440 4x1, 1440x900 2x1, 390x844 phone) to SHOTS_DIR for lead review.
  */
@@ -737,6 +742,11 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
           const el = document.querySelector(sel)
           if (!el) return null
           const toast = box(el)
+          // The two-row pane headers: the floating toast sits below Row 2 (controls) of every column,
+          // never over the title strip or the controls strip.
+          const headers = [...document.querySelectorAll('[data-pane-slot] .am-pane-hd')]
+            .filter(shown)
+            .map((node) => ({ ...box(node), slot: node.closest('[data-pane-slot]')?.getAttribute('data-pane-slot') ?? '?' }))
           const composers = [...document.querySelectorAll('textarea, [data-composer]')]
             .filter(shown)
             .map((node) => ({ ...box(node), slot: node.closest('[data-pane-slot]')?.getAttribute('data-pane-slot') ?? '?' }))
@@ -757,7 +767,10 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
             toast: { x: toast.left, y: toast.top, width: toast.right - toast.left, height: toast.bottom - toast.top },
             composers,
             sendButtons,
+            headers: headers.length,
+            headerBottom: headers.length ? Math.max(...headers.map((b) => b.bottom)) : NaN,
             hits: [
+              ...headers.filter((b) => overlap(toast, b)).map((b) => `pane header (Rows 1-2) in slot ${b.slot} (header bottom ${b.bottom.toFixed(0)} > toast top ${toast.top.toFixed(0)})`),
               ...composers.filter((b) => overlap(toast, b)).map((b) => `composer textarea in slot ${b.slot}`),
               ...sendButtons.filter((b) => overlap(toast, b)).map((b) => `Send button in slot ${b.slot} (${JSON.stringify(b.text)})`),
             ],
@@ -769,10 +782,13 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
             return geo
           }
           if (geo.hits.length) fail(`${c.name}: ${label} overlaps ${geo.hits.join(', ')}`)
+          if (geo.headers === 0) fail(`${c.name}: ${label}: no visible pane header to check`)
+          // Clear of the header by the 8px gap the toast layer leaves under --pane-header-h.
+          if (Number.isFinite(geo.headerBottom) && geo.toast.y - geo.headerBottom < 4) fail(`${c.name}: ${label} sits less than 4px below the headers' Row 2 (toast y=${geo.toast.y.toFixed(0)}, header bottom ${geo.headerBottom.toFixed(0)})`)
           if (geo.composers.length === 0) fail(`${c.name}: ${label}: no visible composer textarea to check`)
           if (geo.sendButtons.length === 0) fail(`${c.name}: ${label}: no visible Send button to check`)
-          if (geo.hits.length === 0 && geo.composers.length > 0 && geo.sendButtons.length > 0) {
-            log(`${c.name}: ${label} clears ${geo.composers.length} composer textarea(s) and ${geo.sendButtons.length} Send button(s) (toast x=${geo.toast.x.toFixed(0)} y=${geo.toast.y.toFixed(0)} w=${geo.toast.width.toFixed(0)} h=${geo.toast.height.toFixed(0)})`)
+          if (geo.hits.length === 0 && geo.composers.length > 0 && geo.sendButtons.length > 0 && Number.isFinite(geo.headerBottom) && geo.toast.y - geo.headerBottom >= 4) {
+            log(`${c.name}: ${label} sits ${Math.round(geo.toast.y - geo.headerBottom)}px below Row 2 of ${geo.headers} pane header(s) and clears ${geo.composers.length} composer textarea(s) and ${geo.sendButtons.length} Send button(s) (toast y=${geo.toast.y.toFixed(0)})`)
           }
           return geo
         })
@@ -895,6 +911,172 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
     const dismissNotice = page.locator('[data-testid="slot-notice-toast"] [aria-label="Dismiss notice"]')
     await dismissNotice.click()
     await notice.waitFor({ state: 'detached', timeout: 2000 }).catch(() => fail(`${c.name}: notice toast did not clear on dismiss`))
+    await ctx.close()
+  }
+})
+
+/** Painted geometry of every pane header's two rows and Row 1 title, plus the page's horizontal overflow. */
+const twoRowHeaders = (page) =>
+  page.locator('[data-pane-slot] .am-pane-hd').evaluateAll((els) => {
+    const box = (x) => {
+      const r = x.getBoundingClientRect()
+      return { y: r.y, h: r.height }
+    }
+    return {
+      overflow: document.documentElement.scrollWidth - innerWidth,
+      headers: els.map((el) => {
+        const r1 = el.querySelector('.am-pane-hd__r1')
+        const r2 = el.querySelector('.am-pane-hd__r2')
+        const title = el.querySelector('.am-pane-hd__title')
+        const cs = title ? getComputedStyle(title) : null
+        return {
+          slot: el.closest('[data-pane-slot]')?.getAttribute('data-pane-slot') ?? '?',
+          h: box(el).h,
+          twoRows: Boolean(r1 && r2) && box(r2).y >= box(r1).y + box(r1).h - 0.5 && box(r1).h > 0 && box(r2).h > 0,
+          r2HasControls: Boolean(r2 && r2.querySelector('[role="combobox"], [data-testid="transcript-size-toggle"], .am-pane-hd__meta')),
+          title: title
+            ? {
+                text: (title.textContent || '').trim(),
+                shown: title.getClientRects().length > 0 && cs.display !== 'none' && cs.visibility !== 'hidden',
+                size: parseFloat(cs.fontSize),
+                weight: Number(cs.fontWeight),
+                ink: cs.color,
+              }
+            : null,
+        }
+      }),
+    }
+  })
+
+/** Wait until every open dropdown list has held its box still across two frames (no placement animation left). */
+const settleList = (page) =>
+  page.waitForFunction(
+    (sel) => {
+      const els = [...document.querySelectorAll(sel)].filter((x) => x.getClientRects().length > 0)
+      if (!els.length) return false
+      const boxes = els.map((el) => {
+        const b = el.getBoundingClientRect()
+        return [b.x, b.y, b.width, b.height].map((n) => Math.round(n * 10) / 10)
+      })
+      const last = window.__e2eListBoxes
+      window.__e2eListBoxes = JSON.stringify(boxes)
+      return last === JSON.stringify(boxes)
+    },
+    '[data-testid="session-switcher-list"]',
+    { polling: 100, timeout: 5000 },
+  )
+
+/** The scheme's muted and dim text inks, as luminance, read from the page's own tokens. */
+const mutedInks = (page) =>
+  page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement)
+    const lum = (c) => {
+      const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c) ?? []
+      const [r, g, b] = m.slice(1, 4).map((n) => Number(n) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const toRgb = (v) => {
+      const probe = document.createElement('span')
+      probe.style.color = v
+      document.body.append(probe)
+      const c = getComputedStyle(probe).color
+      probe.remove()
+      return c
+    }
+    return { muted: lum(toRgb(cs.getPropertyValue('--t3') || 'gray')), dim: lum(toRgb(cs.getPropertyValue('--t4') || 'gray')) }
+  })
+
+const luminance = (c) => {
+  const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c) ?? []
+  const [r, g, b] = m.slice(1, 4).map((n) => Number(n) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+await gate('10. Wide dropdown with untruncated titles; two-row headers with a >= 15px Row 1 title; no horizontal overflow', async () => {
+  const cases = [
+    { name: '4x1', viewport: { width: 3440, height: 1440 }, visible: 4, slots: QUAD_START, shot: 'session-switcher-wide-4x1-3440x1440.png', openSlot: 0 },
+    { name: '2x1', viewport: { width: 1440, height: 900 }, visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')], shot: 'session-switcher-wide-2x1-1440x900.png', openSlot: 1 },
+  ]
+  for (const c of cases) {
+    const { ctx, page } = await newPage(c.viewport)
+    await openSessions(page, { visible: c.visible, slots: c.slots })
+    // Every header: two rows, Row 1 title >= 15px semibold and painted, Row 2 carries the controls.
+    const geo = await twoRowHeaders(page)
+    const headers = geo.headers.filter((h) => h.h > 0)
+    if (headers.length !== c.visible) fail(`${c.name}: ${headers.length} of ${c.visible} columns render the pane header`)
+    else {
+      const notTwo = headers.filter((h) => !h.twoRows || !h.r2HasControls)
+      if (notTwo.length) fail(`${c.name}: ${notTwo.length} header(s) are not two rows with controls in Row 2 ${JSON.stringify(notTwo)}`)
+      else log(`${c.name}: all ${headers.length} pane headers are two distinct rows, Row 2 holds the controls`)
+      const bad = headers.filter((h) => !h.title?.shown || h.title.size < 15 || h.title.weight < 600 || !h.title.text)
+      if (bad.length) fail(`${c.name}: ${bad.length} column title(s) are not a visible >= 15px semibold title ${JSON.stringify(bad.map((h) => h.title))}`)
+      else log(`${c.name}: Row 1 of every column shows its title at ${headers[0].title.size}px weight ${headers[0].title.weight} (${headers.map((h) => h.title.text).join(' | ')})`)
+      // Readable: the title paints in the body or primary ink, never the scheme's muted or dim ink.
+      const inks = await mutedInks(page)
+      const dull = headers.filter((h) => {
+        const l = luminance(h.title?.ink ?? '')
+        return Number.isNaN(l) || Math.abs(l - inks.muted) < 0.004 || Math.abs(l - inks.dim) < 0.004
+      })
+      if (dull.length) fail(`${c.name}: ${dull.length} Row 1 title(s) paint in the muted or dim ink ${JSON.stringify(dull.map((h) => h.title?.ink))}`)
+      else log(`${c.name}: every Row 1 title paints in the body/primary ink, not the muted ink`)
+    }
+    if (geo.overflow > 0) fail(`${c.name}: horizontal overflow of ${geo.overflow}px`)
+    else log(`${c.name}: no horizontal overflow (${c.viewport.width}x${c.viewport.height})`)
+
+    // The dropdown: >= 540px wide, clamped to the viewport, every row title whole (not truncated).
+    const trigger = page.locator(`[data-pane-slot="${c.openSlot}"] ${TRIGGER}`).first()
+    await trigger.click({ timeout: 5000 })
+    const list = page.locator(`${LIST}:visible`).last()
+    await list.waitFor({ timeout: 5000 })
+    await settleList(page)
+    const dg = await list.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const titles = [...el.querySelectorAll('[data-testid="session-switcher-row"] .am-switcher__title')]
+      return {
+        x: r.x,
+        right: r.right,
+        w: r.width,
+        vw: innerWidth,
+        rows: titles.length,
+        fontSize: titles[0] ? parseFloat(getComputedStyle(titles[0]).fontSize) : 0,
+        // Truncated: the text needs more lines than the two-line clamp allows.
+        truncated: titles.filter((t) => t.scrollHeight > t.clientHeight + 1).length,
+        lines: titles.map((t) => Math.round(t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).lineHeight))),
+      }
+    })
+    if (dg.w < 540) fail(`${c.name}: dropdown is ${dg.w.toFixed(0)}px wide (expected >= 540px)`)
+    else if (dg.x < 0 || dg.right > dg.vw) fail(`${c.name}: dropdown leaves the viewport (${dg.x.toFixed(0)}..${dg.right.toFixed(0)} of ${dg.vw})`)
+    else log(`${c.name}: dropdown is ${dg.w.toFixed(0)}px wide inside the viewport`)
+    if (dg.rows === 0) fail(`${c.name}: the dropdown lists no sessions`)
+    else {
+      if (dg.fontSize < 13) fail(`${c.name}: row titles are ${dg.fontSize}px (expected >= 13px)`)
+      else log(`${c.name}: ${dg.rows} row titles at ${dg.fontSize}px, wrapping to at most ${Math.max(...dg.lines)} line(s)`)
+      if (dg.truncated > 0) fail(`${c.name}: ${dg.truncated} row title(s) are truncated`)
+      else log(`${c.name}: no row title is truncated`)
+    }
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, c.shot) })
+    await page.keyboard.press('Escape')
+    await ctx.close()
+  }
+  // Phone 390x844: no horizontal overflow, and the dropdown is a full-width sheet inside the viewport.
+  {
+    const { ctx, page } = await newPage({ width: 390, height: 844 })
+    await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+    if (overflow > 0) fail(`phone: horizontal overflow of ${overflow}px`)
+    else log('phone: no horizontal overflow (390x844)')
+    const trigger = page.locator(`${TRIGGER}:visible`).first()
+    await trigger.click({ timeout: 5000 })
+    const list = page.locator(`${LIST}:visible`).last()
+    await list.waitFor({ timeout: 5000 })
+    await settleList(page)
+    const dg = await list.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return { x: r.x, right: r.right, w: r.width, vw: innerWidth, truncated: [...el.querySelectorAll('.am-switcher__title')].filter((t) => t.scrollHeight > t.clientHeight + 1).length }
+    })
+    if (dg.x < 0 || dg.right > dg.vw) fail(`phone: dropdown leaves the viewport (${dg.x.toFixed(0)}..${dg.right.toFixed(0)} of ${dg.vw})`)
+    else log(`phone: dropdown is a ${dg.w.toFixed(0)}px sheet inside the viewport, ${dg.truncated} truncated title(s)`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-wide-phone-390x844.png') })
     await ctx.close()
   }
 })
