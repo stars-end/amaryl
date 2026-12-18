@@ -4,29 +4,28 @@
 committed. Wheels and sdists must ship it so end users install with zero Node.
 This hook fails the build loudly when the bundle is missing or unusable, so no
 UI-less distribution ever gets published.
+
+The bundle check runs first and imports nothing beyond the standard library and
+``amaryl.web.bundle``, so the refusal never depends on setuptools being present.
+Everything else is setuptools' PEP 517 backend, unchanged.
 """
 
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
-
-import setuptools.build_meta as _setuptools
-
-# Re-export the rest of the PEP 517 API (get_requires_for_*, prepare_metadata_*,
-# get_requires_for_build_*) unchanged.
-__all__ = [f"get_requires_for_build_{k}" for k in ("wheel", "sdist", "editable")] + [
-    "prepare_metadata_for_build_wheel",
-    "build_editable",
-    "build_wheel",
-    "build_sdist",
-]
-for _name in __all__:
-    globals()[_name] = getattr(_setuptools, _name)
 
 # The checkout this backend lives in (works from a source tree and from an unpacked sdist).
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIST = ROOT / "amaryl" / "web_dist"
+
+# Re-exported unchanged from setuptools.build_meta (resolved lazily).
+_PASSTHROUGH = [f"get_requires_for_build_{k}" for k in ("wheel", "sdist", "editable")] + [
+    "prepare_metadata_for_build_wheel",
+    "build_editable",
+]
+__all__ = [*_PASSTHROUGH, "build_wheel", "build_sdist"]
 
 
 def _require_bundle(distribution: str) -> None:
@@ -41,11 +40,23 @@ def _require_bundle(distribution: str) -> None:
         )
 
 
+def _setuptools():
+    return importlib.import_module("setuptools.build_meta")
+
+
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):  # type: ignore[no-untyped-def]
     _require_bundle("wheel")
-    return _setuptools.build_wheel(wheel_directory, config_settings, metadata_directory)
+    return _setuptools().build_wheel(wheel_directory, config_settings, metadata_directory)
 
 
 def build_sdist(sdist_directory, config_settings=None):  # type: ignore[no-untyped-def]
     _require_bundle("sdist")
-    return _setuptools.build_sdist(sdist_directory, config_settings)
+    return _setuptools().build_sdist(sdist_directory, config_settings)
+
+
+def __getattr__(name: str):
+    # Lazy passthrough so the module imports without setuptools (the bundle check
+    # must be able to refuse first); setuptools is a declared build requirement.
+    if name in _PASSTHROUGH:
+        return getattr(_setuptools(), name)
+    raise AttributeError(name)

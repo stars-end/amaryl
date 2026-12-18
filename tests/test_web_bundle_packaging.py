@@ -117,6 +117,17 @@ def test_build_hook_refuses_a_wheel_without_bundle(tmp_path: Path, monkeypatch: 
         with pytest.raises(SystemExit, match="refusing to build.*npm run build"):
             call()
     assert list(tmp_path.iterdir()) == []  # nothing was produced
+    # The refusal imports no build dependency: it works with setuptools unavailable.
+    real_import = importlib.import_module
+
+    def _no_setuptools(name: str, *a, **k):
+        if name == "setuptools" or name.startswith("setuptools."):
+            raise ModuleNotFoundError("No module named 'setuptools'")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(importlib, "import_module", _no_setuptools)
+    with pytest.raises(SystemExit, match="refusing to build the wheel"):
+        hook.build_wheel(str(tmp_path))
 
 
 @pytest.mark.skipif(
@@ -126,9 +137,11 @@ def test_wheel_from_clean_checkout_bundles_web_dist(tmp_path: Path) -> None:
     """`python -m build` from the checkout ships a servable bundle (CI only)."""
     out = tmp_path / "dist"
     cmd = [sys.executable, "-m", "build", "--wheel", "--outdir", str(out), str(REPO)]
-    # `build`'s isolated env needs ensurepip; where it is missing, build without isolation.
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode and "ensurepip" in res.stderr:
+        # This interpreter cannot create `build`'s isolated env; build without isolation.
+        if importlib.util.find_spec("setuptools") is None:
+            pytest.skip("isolated build needs ensurepip and this env has no setuptools for --no-isolation")
         res = subprocess.run(cmd + ["--no-isolation"], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr[-2000:]
     (wheel,) = out.glob("amaryl-*.whl")
@@ -178,18 +191,34 @@ def test_deploy_script_builds_web_before_installing_and_reports_build_id(tmp_pat
     assert build_at < install_at
     assert "build id" in text
     # Dry run is side-effect free and exits 0 without touching a venv or systemd.
-    env = {k: v for k, v in os.environ.items() if k != "AMARYL_DRY_RUN"}
-    res = subprocess.run(
-        ["bash", str(REPO / "scripts" / "deploy.sh")],
-        env={**env, "AMARYL_DRY_RUN": "1", "AMARYL_VENV": str(tmp_path / "venv")},
-        capture_output=True,
-        text=True,
-        timeout=60,
+    # Both install paths: pip into the service venv when uv is absent, uv when present.
+    # Core shell tools, with any real uv taken out so presence is controlled only by the stub.
+    base_path = os.pathsep.join(
+        d for d in ("/usr/bin", "/bin", "/usr/local/bin") if Path(d).is_dir() and not (Path(d) / "uv").exists()
     )
-    assert res.returncode == 0, res.stderr
-    assert "[dry-run] python3 scripts/build_web.py" in res.stdout
-    assert "[dry-run] uv tool install --force --reinstall --no-cache ." in res.stdout
-    assert not (tmp_path / "venv").exists()
+    venv = str(tmp_path / "venv")
+    for with_uv, want in (
+        (False, f"[dry-run] {venv}/bin/python -m pip install -q --no-deps --force-reinstall"),
+        (True, "[dry-run] uv tool install --force --reinstall --no-cache ."),
+    ):
+        tools = tmp_path / f"bin-{int(with_uv)}"
+        tools.mkdir()
+        if with_uv:
+            stub = tools / "uv"
+            stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("AMARYL_DRY_RUN", "PYTHONPATH")}
+        res = subprocess.run(
+            ["bash", str(REPO / "scripts" / "deploy.sh")],
+            env={**env, "AMARYL_DRY_RUN": "1", "AMARYL_VENV": venv, "PATH": f"{tools}{os.pathsep}{base_path}"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert res.returncode == 0, res.stderr
+        assert "[dry-run] python3 scripts/build_web.py" in res.stdout, res.stdout
+        assert want in res.stdout, res.stdout
+        assert not (tmp_path / "venv").exists()
 
 
 def test_audit_script_paths_mode_scans_a_gitignored_bundle(tmp_path: Path) -> None:
