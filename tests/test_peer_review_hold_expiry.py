@@ -353,7 +353,7 @@ def test_real_shaped_requests_resolve_subject_pr_head_and_fallback_repo() -> Non
 
     rev = resolve(request=_request(
         "REVIEW_REQUEST target=2392 kind=review\n"
-        "Amaryl PR #57 (base main abc1234, head 6457926): review desktop and phone.\n"
+        "Widgets PR #57 (base main abc1234, head 6457926): review desktop and phone.\n"
         "CI: https://github.com/acme/widgets/actions/runs/12345"
     ))
     assert rev["target"] == {"repo": "acme/widgets", "number": 57, "head": "6457926"}
@@ -381,12 +381,12 @@ def test_real_shaped_requests_resolve_subject_pr_head_and_fallback_repo() -> Non
 
     # Metadata short slug / lead maps through the board's configured repo mapping.
     cfg = BoardConfig(demo=True, web_leads={
-        "amaryl": LeadMetaConfig(slug="amaryl", lead="lead-amaryl", repo="acme/widgets", aliases=["am"]),
+        "widgets": LeadMetaConfig(slug="widgets", lead="lead-one", repo="acme/widgets", aliases=["wg"]),
     })
-    assert default_repo_for_issue(cfg, {"metadata": {"repo": "amaryl"}}) == "acme/widgets"
-    assert default_repo_for_issue(cfg, {"metadata": {"lead": "lead-amaryl"}}) == "acme/widgets"
-    assert default_repo_for_issue(cfg, {"labels": ["repo:am"]}) == "acme/widgets"
-    fallback = default_repo_for_issue(cfg, {"metadata": {"repo": "amaryl"}})
+    assert default_repo_for_issue(cfg, {"metadata": {"repo": "widgets"}}) == "acme/widgets"
+    assert default_repo_for_issue(cfg, {"metadata": {"lead": "lead-one"}}) == "acme/widgets"
+    assert default_repo_for_issue(cfg, {"labels": ["repo:wg"]}) == "acme/widgets"
+    fallback = default_repo_for_issue(cfg, {"metadata": {"repo": "widgets"}})
     rev = extract_peer_reviews(
         [_request("REVIEW_REQUEST target=reviewer-name kind=review\nPR #58 (head abc1234): review."), hold],
         is_pr_merged=lambda _r, _n: False,
@@ -505,7 +505,7 @@ def test_real_shaped_replay_board_shows_phone_blocker_and_expires_only_target_me
     comments = [
         _request(
             "REVIEW_REQUEST target=reviewer-name kind=review\n"
-            "Amaryl PR #35 (base main abc1234, head a4ab794): phone trigger follow-up.\n"
+            "Widgets PR #35 (base main abc1234, head a4ab794): phone trigger follow-up.\n"
             "https://github.com/acme/widgets/actions/runs/77"
         ),
         _review(
