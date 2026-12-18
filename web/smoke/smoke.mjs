@@ -1,6 +1,6 @@
 // Smoke test: open every screen of the demo app at desktop and phone width.
 // Fails on a page error, a console error, a blank screen, or any mounted iframe.
-// Usage: node smoke/smoke.mjs   (env: AMARYL_BIN, SMOKE_PORT, SHOTS_DIR)
+// Usage: node smoke/smoke.mjs   (env: AMARYL_BIN, SMOKE_PORT, SHOTS_DIR, SHARD, SMOKE_ONLY)
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { READ_SLOTS_EXPR, seedFlatExpr } from '../e2e/slotsDocument.mjs'
@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { ensureBundle } from '../ensure-bundle.mjs'
+import { shard } from '../shard.mjs'
 
 const PORT = Number(process.env.SMOKE_PORT || 8793)
 const BASE = `http://127.0.0.1:${PORT}`
@@ -3809,35 +3810,40 @@ try {
   await waitForServer()
   const browser = await chromium.launch()
   // SMOKE_ONLY=<checkName> runs a single named check (e.g. SMOKE_ONLY=checkTallSidebar).
+  // SHARD=<i>/<n> runs only the checks at positions i, i+n, i+2n... (CI runs the
+  // smoke as parallel shards). Both select from the full list below, so adding a
+  // check needs no second edit.
   const only = process.env.SMOKE_ONLY || ''
-  const step = async (name, fn) => {
-    if (only && only !== name) return
+  const checks = [
+    ['run', () => run(browser, 1440, 900)],
+    ['run', () => run(browser, 390, 844)],
+    ['checkDemoBannerFlow', () => checkDemoBannerFlow(browser)],
+    ['checkAgyScrollSwitch', () => checkAgyScrollSwitch(browser)],
+    ['checkAgyLongTranscriptStreamStability', () => checkAgyLongTranscriptStreamStability(browser)],
+    ['checkOpenCodeInstantTabSwitch', () => checkOpenCodeInstantTabSwitch(browser)],
+    ['checkOpenCodeNativePane', () => checkOpenCodeNativePane(browser)],
+    ['checkCompactSidebarRail', () => checkCompactSidebarRail(browser)],
+    ['checkLiveScopesFlow', () => checkLiveScopesFlow(browser)],
+    ['checkSoftAlertsFlow', () => checkSoftAlertsFlow(browser)],
+    ['checkAgyAccountSwitcher', () => checkAgyAccountSwitcher(browser)],
+    ['checkAgyAccountCarryover', () => checkAgyAccountCarryover(browser)],
+    ['checkTopRightRefreshFlow', () => checkTopRightRefreshFlow(browser)],
+    ['checkWebPushUx', () => checkWebPushUx(browser)],
+    ['checkTranscriptReadability', () => checkTranscriptReadability(browser)],
+    ['checkUnicodeChallengeAndPinnedErrorBanner', () => checkUnicodeChallengeAndPinnedErrorBanner(browser)],
+    ['checkModelEvalsFlow', () => checkModelEvalsFlow(browser)],
+    ['checkRichChatBlocksFlow', () => checkRichChatBlocksFlow(browser)],
+    ['checkUltrawideFeedDock', () => checkUltrawideFeedDock(browser)],
+    ['checkUltrawideDensityBaseline', () => checkUltrawideDensityBaseline(browser)],
+    ['checkUltrawideQuad', () => checkUltrawideQuad(browser)],
+    ['checkDecisionInbox', () => checkDecisionInbox(browser)],
+    ['checkDecisionVisualBlocks', () => checkDecisionVisualBlocks(browser)],
+    ['checkTallSidebar', () => checkTallSidebar(browser)],
+  ]
+  for (const [name, fn] of shard(checks)) {
+    if (only && only !== name) continue
     await fn()
   }
-  await step('run', () => run(browser, 1440, 900))
-  await step('run', () => run(browser, 390, 844))
-  await step('checkDemoBannerFlow', () => checkDemoBannerFlow(browser))
-  await step('checkAgyScrollSwitch', () => checkAgyScrollSwitch(browser))
-  await step('checkAgyLongTranscriptStreamStability', () => checkAgyLongTranscriptStreamStability(browser))
-  await step('checkOpenCodeInstantTabSwitch', () => checkOpenCodeInstantTabSwitch(browser))
-  await step('checkOpenCodeNativePane', () => checkOpenCodeNativePane(browser))
-  await step('checkCompactSidebarRail', () => checkCompactSidebarRail(browser))
-  await step('checkLiveScopesFlow', () => checkLiveScopesFlow(browser))
-  await step('checkSoftAlertsFlow', () => checkSoftAlertsFlow(browser))
-  await step('checkAgyAccountSwitcher', () => checkAgyAccountSwitcher(browser))
-  await step('checkAgyAccountCarryover', () => checkAgyAccountCarryover(browser))
-  await step('checkTopRightRefreshFlow', () => checkTopRightRefreshFlow(browser))
-  await step('checkWebPushUx', () => checkWebPushUx(browser))
-  await step('checkTranscriptReadability', () => checkTranscriptReadability(browser))
-  await step('checkUnicodeChallengeAndPinnedErrorBanner', () => checkUnicodeChallengeAndPinnedErrorBanner(browser))
-  await step('checkModelEvalsFlow', () => checkModelEvalsFlow(browser))
-  await step('checkRichChatBlocksFlow', () => checkRichChatBlocksFlow(browser))
-  await step('checkUltrawideFeedDock', () => checkUltrawideFeedDock(browser))
-  await step('checkUltrawideDensityBaseline', () => checkUltrawideDensityBaseline(browser))
-  await step('checkUltrawideQuad', () => checkUltrawideQuad(browser))
-  await step('checkDecisionInbox', () => checkDecisionInbox(browser))
-  await step('checkDecisionVisualBlocks', () => checkDecisionVisualBlocks(browser))
-  await step('checkTallSidebar', () => checkTallSidebar(browser))
   await browser.close()
   console.log(failures.length ? `smoke: ${failures.length} failure(s)` : 'smoke: ok')
   code = failures.length ? 1 : 0

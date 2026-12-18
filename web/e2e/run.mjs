@@ -8,12 +8,15 @@
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
  *        EVALS_SHOTS_DIR   write Model Evals review PNGs here (CI artifact), default: none
+ *        SHARD=<i>/<n>   run only the specs at positions i, i+n, i+2n... (CI runs
+ *        the gates as parallel shards); unset runs every spec
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureBundle } from '../ensure-bundle.mjs'
+import { shard } from '../shard.mjs'
 
 ensureBundle() // the bundle is generated, not committed
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -43,7 +46,17 @@ if (!healthy) {
 }
 
 let code = 0
-for (const spec of ['sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'sidebarCollapse.e2e.mjs', 'schemes.e2e.mjs', 'layoutProfiles.e2e.mjs', 'laptopRules.e2e.mjs', 'sessionSwitcher.e2e.mjs', 'founderTimezone.e2e.mjs', 'unifiedInbox.e2e.mjs', 'evals.e2e.mjs', 'modelQuality.e2e.mjs', 'fleetSpeed.e2e.mjs']) {
+// Order matters for the CI shards, which take every n-th spec: the two slow
+// gates (schemes ~75s, sessionSwitcher ~100s) sit next to each other so they
+// land in different shards instead of stacking up in one.
+const SPECS = [
+  'sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'sidebarCollapse.e2e.mjs',
+  'schemes.e2e.mjs', 'sessionSwitcher.e2e.mjs',
+  'layoutProfiles.e2e.mjs', 'laptopRules.e2e.mjs', 'founderTimezone.e2e.mjs',
+  'evals.e2e.mjs', 'modelQuality.e2e.mjs', 'fleetSpeed.e2e.mjs',
+  'unifiedInbox.e2e.mjs',
+]
+for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
   const run = spawn(process.execPath, [path.join(HERE, spec)], {
     env: { ...process.env, FIXTURE_URL: BASE, ...(SHOTS ? { SHOTS_DIR: SHOTS } : {}) },

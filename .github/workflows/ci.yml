@@ -174,10 +174,12 @@ jobs:
   web-build:
     name: Web build
     if: github.event_name != 'schedule'
-    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
+      # Not `needs: changes`: the build starts at once and overlaps the classifier
+      # instead of queueing 10s behind it. Only the steps are gated, and the jobs
+      # that consume the bundle do wait for the classifier.
       DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
     steps:
       # Every step after the checkout is skipped on a docs-only change, so the
@@ -220,17 +222,26 @@ jobs:
           retention-days: 1
 
   # `npm run smoke` and `npm run e2e` are Playwright suites that each take minutes.
-  # They only need the built bundle, Chromium and the package, so they run as two
-  # parallel jobs instead of two serial steps. The smoke takes no screenshots, so
-  # every screenshot artifact still comes from the e2e job alone, under its old name.
+  # They only need the built bundle, Chromium and the package, so each runs as
+  # parallel shards on separate runners instead of one serial step list. The smoke
+  # takes no screenshots; the e2e shards upload with a shard suffix and the
+  # `screenshots` job merges them back under the original artifact names.
+  # Each suite is a list of independent checks, so it runs as matrix shards on
+  # separate runners (web/shard.mjs assigns every check to exactly one shard).
+  # Local `npm run smoke` / `npm run e2e` without SHARD still run everything.
   web-smoke:
-    name: Web smoke (every screen, desktop and phone)
+    name: Web smoke (every screen, desktop and phone, shard ${{ matrix.shard }})
     if: github.event_name != 'schedule'
     needs: [changes, web-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     env:
       DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+      SHARD: ${{ matrix.shard }}/3
     steps:
       - uses: actions/checkout@v5
         with:
@@ -247,13 +258,18 @@ jobs:
         run: npm run smoke
 
   web-e2e:
-    name: Web e2e (Sessions behavioural gate, schemes, evals, screenshots)
+    name: Web e2e (Sessions behavioural gate, schemes, evals, screenshots, shard ${{ matrix.shard }})
     if: github.event_name != 'schedule'
     needs: [changes, web-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     env:
       DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+      SHARD: ${{ matrix.shard }}/3
       SHOTS_DIR: ${{ github.workspace }}/e2e-shots
       EVALS_SHOTS_DIR: ${{ github.workspace }}/evals-shots
     steps:
@@ -273,45 +289,50 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: shipping-speed-shots
+          name: shipping-speed-shots-shard${{ matrix.shard }}
           path: |
             e2e-shots/shipping-speed-3440x1440.png
             e2e-shots/shipping-speed-1440x900.png
             e2e-shots/shipping-speed-390x844.png
-          if-no-files-found: error
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
           retention-days: 14
       - name: Model quality card screenshots (sidebar vendor + model)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: model-quality-shots
+          name: model-quality-shots-shard${{ matrix.shard }}
           path: |
             e2e-shots/model-quality-card-3440x1440.png
             e2e-shots/model-quality-card-1440x1200.png
             e2e-shots/model-quality-3440x1440.png
             e2e-shots/model-quality-1440x900.png
-          if-no-files-found: error
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
           retention-days: 14
       - name: E2E screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-shots
+          name: e2e-shots-shard${{ matrix.shard }}
           path: e2e-shots/
           if-no-files-found: ignore
           retention-days: 14
       - name: Collapsed sidebar strip screenshots (collapsed/expanded 3440x1440 and 1440x900, phone 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: sidebar-collapse-shots
+          name: sidebar-collapse-shots-shard${{ matrix.shard }}
           path: e2e-shots/sidebar-collapse-*.png
-          if-no-files-found: error
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Laptop rules screenshots (overlay open/closed, disabled 4x1 tooltip, 3440x1440 / 1440x900 / 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: laptop-rules-shots
+          name: laptop-rules-shots-shard${{ matrix.shard }}
           path: e2e-shots/laptop-rules-*.png
           if-no-files-found: ignore
       # Pane headers (two rows, 4x1 3440x1440) and the wide session switcher, open, at 3440x1440,
@@ -333,9 +354,10 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: evals-shots
+          name: evals-shots-shard${{ matrix.shard }}
           path: evals-shots/
-          if-no-files-found: error
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
           retention-days: 14
 
       # One artifact per colour scheme, named by scheme: the 3440x1440 review PNG plus
@@ -344,7 +366,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-catppuccin
+          name: scheme-catppuccin-shard${{ matrix.shard }}
           path: e2e-shots/scheme-catppuccin-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -352,7 +374,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-calm
+          name: scheme-calm-shard${{ matrix.shard }}
           path: e2e-shots/scheme-calm-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -360,7 +382,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-vivid
+          name: scheme-vivid-shard${{ matrix.shard }}
           path: e2e-shots/scheme-vivid-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -368,7 +390,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-midnight
+          name: scheme-midnight-shard${{ matrix.shard }}
           path: e2e-shots/scheme-midnight-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -376,7 +398,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-high-contrast
+          name: scheme-high-contrast-shard${{ matrix.shard }}
           path: e2e-shots/scheme-high-contrast-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -385,7 +407,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-tokyo-night
+          name: scheme-tokyo-night-shard${{ matrix.shard }}
           path: e2e-shots/scheme-tokyo-night-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -393,7 +415,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-nord
+          name: scheme-nord-shard${{ matrix.shard }}
           path: e2e-shots/scheme-nord-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -401,7 +423,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-light
+          name: scheme-light-shard${{ matrix.shard }}
           path: e2e-shots/scheme-light-*.png
           if-no-files-found: ignore
           retention-days: 14
@@ -409,7 +431,7 @@ jobs:
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: scheme-picker-and-columns
+          name: scheme-picker-and-columns-shard${{ matrix.shard }}
           path: |
             e2e-shots/scheme-picker-open-*.png
             e2e-shots/scheme-column-themes-3440x1440.png
@@ -417,6 +439,55 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+
+  # Artifacts cannot be written twice under one name, so the e2e shards upload with a
+  # shard suffix and this job merges them back under the names reviewers know. Each
+  # screenshot is written by exactly one spec, so the merge only ever appends.
+  screenshots:
+    name: Screenshot artifacts (merge e2e shards)
+    # Runs after a failed gate too, so the screenshots that show the failure are
+    # still assembled; only a cancelled run has nothing worth keeping.
+    if: github.event_name != 'schedule' && needs.web-e2e.result != 'cancelled'
+    needs: [changes, web-e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        # `strict: true` keeps the original "this artifact must exist and be non-empty"
+        # guarantee for the artifacts that had it; the rest may legitimately be empty.
+        artifact:
+          - { name: e2e-shots, strict: false }
+          - { name: evals-shots, strict: true }
+          - { name: laptop-rules-shots, strict: false }
+          - { name: sidebar-collapse-shots, strict: true }
+          - { name: shipping-speed-shots, strict: true }
+          - { name: model-quality-shots, strict: true }
+          - { name: scheme-catppuccin, strict: false }
+          - { name: scheme-calm, strict: false }
+          - { name: scheme-vivid, strict: false }
+          - { name: scheme-midnight, strict: false }
+          - { name: scheme-high-contrast, strict: false }
+          - { name: scheme-tokyo-night, strict: false }
+          - { name: scheme-nord, strict: false }
+          - { name: scheme-light, strict: false }
+          - { name: scheme-picker-and-columns, strict: false }
+    steps:
+      - name: Merge the shard uploads into ${{ matrix.artifact.name }}
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/download-artifact@v5
+        with:
+          pattern: ${{ matrix.artifact.name }}-shard*
+          path: ${{ matrix.artifact.name }}
+          merge-multiple: true
+      - name: Upload ${{ matrix.artifact.name }}
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact.name }}
+          path: ${{ matrix.artifact.name }}/
+          if-no-files-found: ${{ matrix.artifact.strict && 'error' || 'ignore' }}
+          retention-days: 14
 
   # The generated bundle only ships inside a built distribution. Build the wheel from
   # the bundle above, then prove an end user needs no Node: install it into a fresh
