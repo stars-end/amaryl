@@ -92,24 +92,27 @@ async function openQuad(page, appearance, { visible = 4, slots = PANES } = {}) {
   // Seed on a same-origin response that does not boot the app: seeding after an app boot can
   // race the first page's own storage write, which then wins on reload.
   await page.goto(`${BASE}/api/health`)
+  const rowAllowed = await page.evaluate(() => window.innerWidth >= 1800)
+  const preset = visible === 4 && !rowAllowed ? 'grid' : 'row'
   await page.evaluate(
-    ({ slots, appearance, visible }) => {
-      // One layout per viewport tier: the four-in-a-row layout is written to the profile of the
+    ({ slots, appearance, visible, preset }) => {
+      // One layout per viewport tier: the layout is written to the profile of the
       // tier this window is in, since the app restores that profile (and defaults the others).
+      // Below 1800px 4x1 is disabled, so the four-column fixture uses the allowed 2x2 preset.
       const tier = window.innerWidth >= 2200 ? 'ultrawide' : window.innerWidth >= 1024 ? 'laptop' : 'phone'
       window.localStorage.removeItem('amaryl.cockpit.slots.v3')
-      const doc = { version: 1, profiles: { [tier]: { version: 3, visible, preset: 'row', slots } } }
+      const doc = { version: 1, profiles: { [tier]: { version: 3, visible, preset, slots } } }
       window.localStorage.setItem('amaryl.cockpit.profiles.v1', JSON.stringify(doc))
       // Only set the preference when asked, so the "persisted across reload" gate starts clean.
       if (appearance) window.localStorage.setItem('amaryl:appearance', JSON.stringify(appearance))
       else window.localStorage.removeItem('amaryl:appearance')
     },
-    { slots, appearance, visible },
+    { slots, appearance, visible, preset },
   )
   await page.goto(`${BASE}/#/s`)
   const phone = (await window_width(page)) < 1024
   if (!phone) {
-    if (visible === 4) await page.locator('[data-testid="quad-grid"][data-arrangement="row"]').waitFor({ timeout: 15000 })
+    if (visible === 4) await page.locator(`[data-testid="quad-grid"][data-arrangement="${preset}"]`).waitFor({ timeout: 15000 })
     else await page.locator('[data-pane-slot] .am-pane-hd').first().waitFor({ timeout: 15000 })
     await waitForSessionModel(page)
     // The live document keeps all four slots (the unused ones empty), so compare against all of them.

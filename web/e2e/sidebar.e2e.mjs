@@ -110,6 +110,13 @@ const SLOT_DOC = {
 const OPEN_WORKER = fixtureWorkers.find((w) => w.active && !w.needs_attention && w.repoOfOwner === 'quill-ferry')
 if (OPEN_WORKER) SLOT_DOC.slots[3] = { targetName: `worker:${OPEN_WORKER.session_id}`, url: OPEN_WORKER.session_url, kind: 'opencode' }
 
+/** Below 1800px the 4x1 row layout is disabled; seed an allowed two-pane layout instead. */
+const SLOT_DOC_PAIR = {
+  ...SLOT_DOC,
+  visible: 2,
+  slots: [...SLOT_DOC.slots.slice(0, 2), ...SLOT_DOC.slots.slice(2).map(() => ({ targetName: '', url: null, kind: 'opencode' }))],
+}
+
 /** Waits for the sidebar and the session model to be ready. */
 async function openSessions(page) {
   await page.goto(`${BASE}/#/s`)
@@ -118,8 +125,8 @@ async function openSessions(page) {
   await waitForSessionModel(page)
 }
 
-async function openQuad(page) {
-  await openSeededSessions(page, `${BASE}/#/s`, SLOT_DOC, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
+async function openQuad(page, width = 3440) {
+  await openSeededSessions(page, `${BASE}/#/s`, width >= 1800 ? SLOT_DOC : SLOT_DOC_PAIR, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
   await page.locator('.am-sidebar[data-variant="side"]').waitFor({ timeout: 15000 })
   await page.locator('.am-nav').waitFor({ timeout: 15000 })
 }
@@ -162,7 +169,7 @@ async function rowFacts(page) {
 // ---- 1 + 2. No leads tree; nothing clips at the right edge ----------------------
 for (const [width, height] of [[3440, 1440], [1440, 900]]) {
   const { ctx, page } = await newPage({ width, height })
-  await openQuad(page)
+  await openQuad(page, width)
   const treeBits = await page.evaluate(() => ({
     groups: document.querySelectorAll('[data-repo-group]').length,
     leaves: document.querySelectorAll('[data-leaf-kind]').length,
@@ -501,7 +508,7 @@ async function checkWorkerTitles(page, tag, root = '.am-sidebar[data-variant="si
 {
   for (const [width, height] of [[3440, 1440], [1440, 900]]) {
     const { ctx, page } = await newPage({ width, height })
-    await openQuad(page)
+    await openQuad(page, width)
     await page.locator('[data-testid="worker-stats"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
     await checkStatsLayout(page, `${width}x${height}`)
     await checkWorkerTitles(page, `${width}x${height}`)
