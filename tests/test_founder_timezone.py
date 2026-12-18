@@ -107,3 +107,13 @@ def test_resolve_worker_adapters_get_the_configured_zone() -> None:
     assert workers.resolve_worker_adapter(cfg).timezone == "Asia/Tokyo"
     cfg = BoardConfig(timezone="Asia/Tokyo", workers_adapter="command")
     assert workers.resolve_worker_adapter(cfg).timezone == "Asia/Tokyo"
+
+
+@pytest.mark.parametrize("timezone", ["", "   ", "Mars/Olympus_Mons"])
+def test_board_internals_emit_the_validated_zone_not_the_raw_config(timezone: str) -> None:
+    """A blank or invalid [board] timezone must surface the default, never raw junk."""
+    from amaryl.web import poller
+
+    payload = poller.serialize_board_state(BoardConfig(timezone=timezone), {})
+    assert payload["internals"]["timezone"] == DEFAULT_TIMEZONE
+    assert payload["internals"]["timezone"] == BoardConfig(timezone=timezone).founder_timezone

@@ -286,7 +286,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "delivery_command": cfg.delivery_command or "",
             "focus_mode": str(st.get("focus_mode") or ""),
             "leads_mode": str(st.get("leads_mode") or ""),
-            "timezone": cfg.timezone,
+            "timezone": cfg.founder_timezone,
         },
         "as_of": st.get("queried_at") or stamp_now(),
     }
