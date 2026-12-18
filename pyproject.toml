@@ -49,6 +49,9 @@ include = ["amaryl*"]
 [tool.setuptools.package-data]
 "amaryl.fixtures" = ["*.json"]
 "amaryl.web_dist" = ["**/*"]
+# The published widget protocol (versioned JSON Schema + examples) ships in the wheel
+# so producers can validate against exactly what the installed server enforces.
+"amaryl.schemas" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

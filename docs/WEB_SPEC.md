@@ -1,6 +1,6 @@
 # Amaryl Web Screen Spec (v1)
 
-Status: proposed (`bd-qs2m6.34`, 2026-11-26). Implements [docs/SPEC.md](SPEC.md)
+Status: living spec (2026-12-18). Implements [docs/SPEC.md](SPEC.md)
 and version 1 of the founder decisions contract.
 
 ## 1. Goal and Cutover
@@ -177,6 +177,72 @@ clients:
 - **Keyboard-first on desktop, thumb-friendly on iPhone:** `j`/`k` navigate
   asks, `1`–`4` pick an option, `Enter` opens passkey confirm, `w` toggles
   Work view, `n` opens New Intent, `p`/`z` park/defer.
+
+## 6a. Home: the Unified Priority Inbox
+
+Home (`#/home`) is the founder's one inbox. `#/needs` is an alias and a
+deep-link into it (it selects the Needs Decision section), never a second list.
+The same inbox data and answer writer as [design/decision-inbox.md](design/decision-inbox.md)
+apply; this section defines where it lives and how it is laid out.
+
+### Layout
+
+Full-bleed split view: the left sidebar stays; there is no extra rail.
+
+- **Left: compact priority list.** One row per item, headline plus one quiet
+  tag and age, in this fixed order:
+  1. **Needs Decision** — open asks, bucketed and ordered as in the decision
+     inbox design (Priority, then Everything else, then Answered).
+  2. **Discussions & Artifacts** — items that came out of a session: a
+     session's latest widget or artifact awaiting a look, grouped by session.
+  3. **Briefings** — the daily repo briefs, one inbox item per repo.
+  4. **Updates** — the feed.
+- **Right: wide, full-height reading / artifact pane.** Whatever the left
+  selection points at renders here at reading width: the decision card for an
+  ask, the artifact (widget, table, diagram, gallery) for a discussion item,
+  the brief for a briefing, a feed entry for an update.
+- Phone keeps the existing list-then-detail switch; the sidebar becomes the
+  tab bar.
+
+### Briefings are one inbox item type
+
+The daily repo brief is not a separate screen inside the inbox: it is a row in
+the Briefings section. Selecting it opens the **brief in the reading pane**
+(its headline, the `Brief · <time>` clock and the daily-run state it has
+today), with **Refresh brief** on the row and in the pane, and **drill-in to
+the repo's track scopes** from the brief. Refreshing keeps the row's place in
+the list.
+
+### Boundary: gates, widgets, feed
+
+| Surface | Resolves a gate? | Where it lives |
+|---|---|---|
+| Formal gate (Bead + passkey) | **Yes — the only way** | Needs Decision → decision card → `POST /api/answer` |
+| Discussion / artifact (session widget) | No | Discussions & Artifacts → reading pane; reply is a normal user message to the owning session |
+| Briefing | No | Briefings → reading pane |
+| Update (feed) | No | Updates → reading pane |
+
+A `choices` widget in a discussion looks like an ask and must still never
+behave like one: it renders as a session widget, replying sends a normal
+message, and no passkey prompt appears because nothing is written to Beads.
+Widget validation and the protocol are in [SPEC.md](SPEC.md#session-widgets-protocol-v1).
+
+### Rendering contract
+
+- The server attaches `widgets[]` and `widget_rejections[]` to assistant
+  messages wherever it serializes a whole message: agy ACP snapshots and
+  message pages, OpenCode message payloads and stream snapshots. Streamed
+  text deltas are unchanged (raw text); a widget renders from the next
+  whole-message payload, never from client-side parsing. The client renders a
+  `widgets[]` entry by `kind` and never renders a rejected block as rich.
+- A rejected block stays as the plain markdown code block the client already
+  shows; `widget_rejections[].reason` may be shown as a quiet tooltip.
+
+*Check (UI PR):* `web/tests/` — `#/needs` and `#/home` land on the same inbox;
+the four sections render in order; selecting a brief opens it in the right
+pane with Refresh brief; a `choices` widget reply sends a session prompt and
+never calls `/api/answer`; smoke at `1440×900` and `390×844` with zero
+horizontal overflow.
 
 ## 7. Configuration (`[web]` in `config.toml`)
 

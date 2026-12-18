@@ -1,0 +1,265 @@
+"""Widget protocol v1 (strict ``amaryl-widget`` fenced JSON blocks).
+
+Covers the parser, the published JSON Schema file, and the two assistant-message
+boundaries that attach widgets (agy ACP and OpenCode)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from amaryl import widgets as W
+from amaryl.agy_acp import AgySessionRecord
+from amaryl.opencode_native import normalize_opencode_messages_payload
+
+SCHEMA_PATH = Path(W.__file__).resolve().parent / "schemas" / "amaryl-widget-v1.schema.json"
+
+
+def fence(obj: object) -> str:
+    return "```amaryl-widget\n" + json.dumps(obj) + "\n```"
+
+
+def choices(title: str = "Ship it?") -> dict:
+    return {"kind": "choices", "title": title, "prompt": "Pick one",
+            "options": [{"label": "Ship", "detail": "Fast"}, {"label": "Hold"}]}
+
+
+VALID: dict[str, dict] = {
+    "choices": choices(),
+    "compare": {"kind": "compare", "title": "A vs B", "columns": [{"label": "Before"}, {"label": "After"}],
+                "rows": [{"label": "Speed", "left": "1.2s", "right": "0.4s"}]},
+    "table": {"kind": "table", "title": "Runs", "columns": [{"label": "Suite"}, {"label": "Time", "align": "right"}],
+              "rows": [["unit", 12], ["e2e", 140.5], ["smoke", None]]},
+    "diagram": {"kind": "diagram", "title": "Flow", "source": "graph LR\n  A[Ask] --> B[Answer]"},
+    "gallery": {"kind": "gallery", "title": "Shots",
+                "items": [{"src": "https://example.com/a.png", "caption": "Before"}, {"src": "https://example.com/b.png"}]},
+}
+
+
+# --- valid examples of every kind ---
+
+@pytest.mark.parametrize("kind", sorted(VALID))
+def test_every_kind_parses(kind: str) -> None:
+    text = "Here you go.\n\n" + fence(VALID[kind]) + "\n\nDone."
+    res = W.extract_widgets(text)
+    assert [w.widget["kind"] for w in res.widgets] == [kind]
+    assert res.rejections == []
+    assert res.widgets[0].widget == VALID[kind]
+
+
+def test_multiple_widgets_keep_document_order() -> None:
+    text = "\n".join(fence(VALID[k]) for k in ("table", "choices", "diagram"))
+    res = W.extract_widgets(text)
+    assert [w.widget["kind"] for w in res.widgets] == ["table", "choices", "diagram"]
+    assert [w.index for w in res.widgets] == [0, 1, 2]
+
+
+def test_plain_markdown_and_other_fences_are_untouched() -> None:
+    text = "```python\nprint('amaryl-widget')\n```\n\n```amaryl-ui\n{}\n```\n\nno widgets here"
+    res = W.extract_widgets(text)
+    assert res.widgets == [] and res.rejections == []
+
+
+def test_validate_widget_accepts_each_kind() -> None:
+    for obj in VALID.values():
+        assert W.validate_widget(obj) == obj
+
+
+# --- rejections ---
+
+def test_oversize_block_is_rejected_before_parsing() -> None:
+    obj = choices()
+    obj["prompt"] = "x" * (W.WIDGET_BLOCK_MAX_BYTES + 100)
+    res = W.extract_widgets(fence(obj))
+    assert res.widgets == []
+    assert res.rejections[0].reason == "oversize"
+
+
+def test_unknown_kind_is_rejected() -> None:
+    res = W.extract_widgets(fence({"kind": "iframe", "src": "https://example.com"}))
+    assert res.widgets == []
+    assert res.rejections[0].reason == "unknown_kind"
+    with pytest.raises(W.WidgetError, match="unknown kind"):
+        W.validate_widget({"kind": "iframe"})
+
+
+def test_missing_kind_is_rejected() -> None:
+    with pytest.raises(W.WidgetError):
+        W.validate_widget({"title": "no kind"})
+
+
+@pytest.mark.parametrize("kind", sorted(VALID))
+def test_extra_fields_are_rejected_for_every_kind(kind: str) -> None:
+    obj = {**VALID[kind], "onclick": "alert(1)"}
+    with pytest.raises(W.WidgetError, match="unexpected field"):
+        W.validate_widget(obj)
+    res = W.extract_widgets(fence(obj))
+    assert res.widgets == []
+    assert res.rejections[0].reason == "extra_field"
+
+
+def test_nested_extra_field_is_rejected() -> None:
+    obj = choices()
+    obj["options"][0]["html"] = "<b>Ship</b>"
+    with pytest.raises(W.WidgetError, match="unexpected field"):
+        W.validate_widget(obj)
+
+
+@pytest.mark.parametrize("payload", [
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    "<div onclick=\"go()\">hi</div>",
+    "see <a href=\"javascript:alert(1)\">this</a>",
+])
+def test_raw_html_and_script_in_strings_are_rejected(payload: str) -> None:
+    for kind in ("choices", "table", "compare"):
+        obj = json.loads(json.dumps(VALID[kind]))
+        if kind == "choices":
+            obj["prompt"] = payload
+        elif kind == "table":
+            obj["rows"] = [[payload, 1]]
+        else:
+            obj["rows"][0]["left"] = payload
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+    res = W.extract_widgets(fence({"kind": "choices", "prompt": payload,
+                                   "options": [{"label": "a"}, {"label": "b"}]}))
+    assert res.widgets == []
+    assert res.rejections[0].reason in ("raw_html", "script")
+
+
+def test_diagram_source_refuses_script_and_click_javascript() -> None:
+    for source in ("<script>alert(1)</script>", "graph LR\n A-->B\nclick A \"javascript:alert(1)\"",
+                   "graph LR\n A --> B\n click B href \"javascript:x\""):
+        with pytest.raises(W.WidgetError):
+            W.validate_widget({"kind": "diagram", "source": source})
+
+
+@pytest.mark.parametrize("src", [
+    "http://example.com/a.png", "data:image/svg+xml,<svg onload=alert(1)>", "//example.com/a.png",
+    "javascript:alert(1)", "/local/a.png", "https:///a.png", "https://example.com/a b.png",
+])
+def test_gallery_refuses_non_https_and_malformed_sources(src: str) -> None:
+    with pytest.raises(W.WidgetError):
+        W.validate_widget({"kind": "gallery", "items": [{"src": src}]})
+
+
+def test_invalid_json_is_rejected() -> None:
+    for body in ("{not json", '{"kind":"choices",', '[]', '"text"', '{"kind":"choices","kind":"table"}',
+                 '{"kind":"choices","prompt":NaN,"options":[{"label":"a"},{"label":"b"}]}'):
+        res = W.extract_widgets("```amaryl-widget\n" + body + "\n```")
+        assert res.widgets == [], body
+        assert res.rejections[0].reason == "invalid_json"
+
+
+def test_shape_rules_are_enforced() -> None:
+    bad = [
+        {"kind": "choices", "prompt": "p", "options": [{"label": "only one"}]},        # too few options
+        {"kind": "compare", "columns": [{"label": "a"}], "rows": []},                  # needs two columns
+        {"kind": "table", "columns": [{"label": "a"}, {"label": "b"}], "rows": [["x"]]},  # ragged row
+        {"kind": "gallery", "items": []},                                             # empty
+        {"kind": "diagram", "source": ""},                                            # empty
+        {"kind": "choices", "prompt": "p", "options": [{"label": "a"}, {"label": "b"}], "multiple": "yes"},
+    ]
+    for obj in bad:
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+
+
+def test_too_many_widgets_in_one_message() -> None:
+    text = "\n".join(fence(choices(f"q{i}")) for i in range(W.WIDGETS_PER_MESSAGE_MAX + 2))
+    res = W.extract_widgets(text)
+    assert len(res.widgets) == W.WIDGETS_PER_MESSAGE_MAX
+    assert len(res.rejections) == 2
+    assert {r.reason for r in res.rejections} == {"too_many_widgets"}
+
+
+def test_unclosed_fence_is_not_a_widget() -> None:
+    res = W.extract_widgets("```amaryl-widget\n" + json.dumps(choices()) + "\n\nstill open")
+    assert res.widgets == [] and res.rejections == []
+
+
+def test_fence_scan_matches_the_markdown_parser() -> None:
+    # Indented openers and closes are fences; a longer backtick run is a different fence
+    # (the client reads its language as "`amaryl-widget"), so it is never a widget.
+    good = "  ```amaryl-widget\n" + json.dumps(choices()) + "\n   ```"
+    assert [w.widget["kind"] for w in W.extract_widgets(good).widgets] == ["choices"]
+    for text in ("````amaryl-widget\n{}\n````", "```amaryl-widget-extra\n{}\n```",
+                 "text ```amaryl-widget\n{}\n```", "~~~amaryl-widget\n{}\n~~~"):
+        assert W.extract_widgets(text) == W.ExtractResult(), text
+
+
+# --- the published schema ---
+
+def test_schema_file_is_versioned_and_matches_the_validator() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    assert schema["$id"].endswith("/amaryl-widget-v1.schema.json")
+    assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    # The discriminator sits on each branch; together they are exactly the v1 kinds.
+    refs = [b["$ref"].rsplit("/", 1)[1] for b in schema["oneOf"]]
+    kinds = sorted(schema["$defs"][name]["properties"]["kind"]["const"] for name in refs)
+    assert kinds == sorted(VALID)
+    for obj in VALID.values():
+        assert W.validate_against_schema(obj, schema) == []
+
+
+def test_schema_rejects_what_the_parser_rejects() -> None:
+    """The published file is the producer contract: every rule it can state, it states.
+
+    One rule JSON Schema cannot state: a table row must have exactly one cell per
+    column (no cross-field count). The server validator enforces it regardless
+    (test_shape_rules_are_enforced).
+    """
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    bad = [{"kind": "iframe"}, {"kind": "choices", "prompt": "p", "options": [{"label": "a"}, {"label": "b"}], "x": 1},
+           {"kind": "table", "columns": [{"label": "a"}], "rows": [["x", "y"]], "extra": 1},
+           {"kind": "gallery", "items": [{"src": "http://example.com/a.png"}]},
+           {"kind": "diagram", "source": "<script>alert(1)</script>"}]
+    for obj in bad:
+        assert W.validate_against_schema(obj, schema), obj
+
+
+def test_examples_file_validates_against_the_schema() -> None:
+    examples = json.loads(SCHEMA_PATH.with_name("amaryl-widget-v1.examples.json").read_text(encoding="utf-8"))
+    assert sorted(examples) == sorted(VALID)
+    for obj in examples.values():
+        assert W.validate_widget(obj) == obj
+
+
+# --- assistant message boundaries ---
+
+def _msg(text: str) -> dict:
+    return {"id": "m1", "role": "assistant", "text": text, "thoughts": "", "tools": [], "at": "2026-12-18T00:00:00Z"}
+
+
+def test_agy_assistant_message_carries_widgets() -> None:
+    rec = AgySessionRecord(target_name="demo-target", cwd="/repo")
+    rec.messages.append(_msg(fence(VALID["choices"])))
+    rec.messages.append({"id": "u1", "role": "user", "text": fence(VALID["choices"]), "at": ""})
+    page = rec.get_messages_page()
+    assert [w["widget"]["kind"] for w in page["messages"][0]["widgets"]] == ["choices"]
+    assert "widgets" not in page["messages"][1]  # user text is never promoted
+    snap = rec.to_snapshot()
+    assert snap["messages"][0]["widgets"] == page["messages"][0]["widgets"]
+
+
+def test_agy_invalid_widget_is_not_promoted() -> None:
+    rec = AgySessionRecord(target_name="demo-target", cwd="/repo")
+    rec.messages.append(_msg(fence({"kind": "script", "src": "x"}) + "\n" + fence(VALID["table"])))
+    msg = rec.get_messages_page()["messages"][0]
+    assert [w["widget"]["kind"] for w in msg["widgets"]] == ["table"]
+    assert msg["widget_rejections"] == [{"index": 0, "reason": "unknown_kind"}]
+
+
+def test_opencode_assistant_message_carries_widgets() -> None:
+    text = fence(VALID["gallery"])
+    payload = normalize_opencode_messages_payload(
+        session_id="demo-session", server_key="local", raw_messages=[
+            {"id": "u1", "type": "user", "text": text},
+            {"id": "a1", "type": "assistant", "content": [{"type": "text", "text": "before"}, {"type": "text", "text": text}]},
+        ],
+    )
+    assert payload["messages"][0]["role"] == "user" and "widgets" not in payload["messages"][0]
+    assert [w["widget"]["kind"] for w in payload["messages"][1]["widgets"]] == ["gallery"]

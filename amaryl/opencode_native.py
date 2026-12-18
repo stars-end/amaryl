@@ -23,6 +23,7 @@ import httpx
 
 from .backend import stamp_now
 from .config import BoardConfig
+from .widgets import attach_widgets
 from .opencode_client import (
     TtlCache,
     basic_auth_headers,
@@ -673,7 +674,8 @@ def normalize_opencode_messages_payload(
             if msg_tokens is not None:
                 latest_tokens = msg_tokens
 
-            msg_out: dict[str, Any] = {
+            # Widget blocks are validated here (assistant text only); user text is never promoted.
+            msg_out: dict[str, Any] = attach_widgets({
                 "id": mid,
                 "role": "assistant",
                 "text": "\n\n".join(p for p in text_parts if p),
@@ -682,7 +684,7 @@ def normalize_opencode_messages_payload(
                 "tools": tools,
                 "created_at": created_at,
                 "at": created_at,
-            }
+            })
             if msg_model:
                 msg_out["model"] = msg_model
             if msg_cost is not None:

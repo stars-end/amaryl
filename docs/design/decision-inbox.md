@@ -1,7 +1,24 @@
 # Design: Decision Inbox
 
-Status: proposed (2026-12-16). Design only; no product code changes here.
+Status: accepted (2026-12-18); ships as the Needs Decision section of Home.
 Extends [WEB_SPEC.md](../WEB_SPEC.md) §6 and [SPEC.md](../SPEC.md).
+
+## 0. Where this lives: the Unified Priority Inbox
+
+Since 2026-12-18 the inbox described here is the **Needs Decision** section of
+Home (`#/home`), the Unified Priority Inbox ([WEB_SPEC.md §6a](../WEB_SPEC.md#6a-home-the-unified-priority-inbox)).
+`#/needs` is an alias and deep-link into that section. The rows, buckets, card,
+answer writer and keyboard rules below are unchanged; only the frame moved:
+the list is the compact left column of a full-bleed split, and the card is the
+wide right reading pane. Below the ask sections sit **Discussions & Artifacts**,
+**Briefings** and **Updates** (the feed), in that order.
+
+**Boundary (invariant 10 in [SPEC.md](../SPEC.md)).** Only a native Bead gate
+resolved under passkey is a formal decision. A session widget (`amaryl-widget`
+block: choices, compare, table, diagram, gallery) is a discussion artifact
+scoped to its session; a reply to it is a normal user message to that session
+and never substitutes for a gate. §5.2's Inbox | Feed rail at ultra is
+superseded by this single inbox.
 
 ## 1. Goal
 

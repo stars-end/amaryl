@@ -197,6 +197,9 @@ def test_wheel_from_clean_checkout_bundles_web_dist(tmp_path: Path) -> None:
         names = set(zf.namelist())
         assert "amaryl/web_dist/index.html" in names
         assert "amaryl/web_dist/sw.js" in names
+        # The published widget protocol ships in the wheel (producers validate against it).
+        assert "amaryl/schemas/amaryl-widget-v1.schema.json" in names
+        assert "amaryl/schemas/amaryl-widget-v1.examples.json" in names
         assert not any(n.startswith("build_backend") for n in names)
         index = zf.read("amaryl/web_dist/index.html").decode()
         sw = zf.read("amaryl/web_dist/sw.js").decode()

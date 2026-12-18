@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/stars-end/amaryl/main/amaryl/schemas/amaryl-widget-v1.schema.json",
+  "title": "Amaryl widget protocol v1",
+  "description": "One widget: the JSON body of an ```amaryl-widget fenced block in an assistant message. Exactly one object per block; no field outside the kind's own set is allowed, at any depth. Text fields are plain text (no HTML tags, entities, script or javascript:/data: URLs). A rejected block stays ordinary markdown. A widget is display only and is never a formal gate. Limits outside this file: block body <= 16384 bytes, <= 4 widgets per message.",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/choices"
+    },
+    {
+      "$ref": "#/$defs/compare"
+    },
+    {
+      "$ref": "#/$defs/table"
+    },
+    {
+      "$ref": "#/$defs/diagram"
+    },
+    {
+      "$ref": "#/$defs/gallery"
+    }
+  ],
+  "$defs": {
+    "plainText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "pattern": "^(?!\\s*$)(?![\\s\\S]*(?:<[\\s/]*[a-zA-Z!?]|&#?\\w+;|[\\s\\S]*?[\\s'\"(=](?:javascript|data)\\s*:))",
+      "description": "Plain text: non-blank, no HTML tag, no HTML entity, no javascript: or data: URL."
+    },
+    "cell": {
+      "description": "A table cell: plain text, a finite number, or null.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/plainText"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^(?!\\s*$)(?![\\s\\S]*(?:<[\\s/]*[a-zA-Z!?]|&#?\\w+;|[\\s\\S]*?[\\s'\"(=](?:javascript|data)\\s*:))"
+    },
+    "optionalTitle": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^(?!\\s*$)(?![\\s\\S]*(?:<[\\s/]*[a-zA-Z!?]|&#?\\w+;|[\\s\\S]*?[\\s'\"(=](?:javascript|data)\\s*:))"
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/plainText"
+        },
+        "align": {
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ]
+        }
+      }
+    },
+    "choices": {
+      "description": "A short list of labelled options to pick from in the reading pane. Replying is a normal message to the owning session; this is never a formal gate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "prompt",
+        "options"
+      ],
+      "properties": {
+        "kind": {
+          "const": "choices"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "prompt": {
+          "$ref": "#/$defs/plainText"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "label": {
+                "$ref": "#/$defs/plainText"
+              },
+              "detail": {
+                "$ref": "#/$defs/plainText"
+              }
+            }
+          }
+        }
+      }
+    },
+    "compare": {
+      "description": "Two labelled columns side by side, one labelled pair per row (before/after, us/them).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "kind": {
+          "const": "compare"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "left",
+              "right"
+            ],
+            "properties": {
+              "label": {
+                "$ref": "#/$defs/plainText"
+              },
+              "left": {
+                "$ref": "#/$defs/cell"
+              },
+              "right": {
+                "$ref": "#/$defs/cell"
+              }
+            }
+          }
+        }
+      }
+    },
+    "table": {
+      "description": "A grid of plain-text or numeric cells. Every row has exactly one cell per column.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "kind": {
+          "const": "table"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/$defs/cell"
+            }
+          }
+        }
+      }
+    },
+    "diagram": {
+      "description": "One Mermaid diagram. No click or callback bindings, no HTML, no script; the renderer runs at strict security level and strips the SVG again.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "source"
+      ],
+      "properties": {
+        "kind": {
+          "const": "diagram"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000,
+          "pattern": "^(?!\\s*$)(?![\\s\\S]*(?:<[\\s/]*[a-zA-Z!?]|&#?\\w+;|[\\s'\"(=](?:javascript|data)\\s*:|^[ \\t]*(?:click|callback)\\b))"
+        }
+      }
+    },
+    "gallery": {
+      "description": "A row of images. Sources are absolute https: URLs only; images load lazily and without a referrer.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "items"
+      ],
+      "properties": {
+        "kind": {
+          "const": "gallery"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "src"
+            ],
+            "properties": {
+              "src": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "^https://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#][^\\s\\\\<>]*)?$"
+              },
+              "caption": {
+                "$ref": "#/$defs/plainText"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

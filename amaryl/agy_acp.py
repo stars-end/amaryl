@@ -57,6 +57,7 @@ from .agy_accounts import (
 )
 from .backend import stamp_now
 from .config import AgyAccountConfig, BoardConfig
+from .widgets import attach_widgets
 
 TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}$")
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{3,127}$")
@@ -324,7 +325,7 @@ def _is_background_capable_tool_call(upd: dict[str, Any]) -> bool:
 
 
 def _compact_message(msg: dict[str, Any], *, keep_full_diffs: bool = True) -> dict[str, Any]:
-    copied = dict(msg)
+    copied = attach_widgets(msg)
     if not keep_full_diffs and copied.get("thoughts"):
         copied["thoughts"] = _truncate_text(str(copied["thoughts"]), OLD_TURN_THOUGHTS_MAX_CHARS)
     raw_tools = copied.get("tools")

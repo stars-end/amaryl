@@ -1,0 +1,41 @@
+{
+  "choices": {
+    "kind": "choices",
+    "title": "Ship the retry patch?",
+    "prompt": "Pick one; your reply goes to the session as a normal message.",
+    "options": [
+      {"label": "Ship behind a flag", "detail": "Reversible, ships today"},
+      {"label": "Hold", "detail": "Wait for the audit"},
+      {"label": "Revert"}
+    ]
+  },
+  "compare": {
+    "kind": "compare",
+    "title": "Before and after the index",
+    "columns": [{"label": "Before"}, {"label": "After"}],
+    "rows": [
+      {"label": "p95 query", "left": "1.2s", "right": "0.4s"},
+      {"label": "Rows scanned", "left": 410000, "right": 1200},
+      {"label": "Cost", "left": null, "right": "unchanged"}
+    ]
+  },
+  "table": {
+    "kind": "table",
+    "title": "Test runs",
+    "columns": [{"label": "Suite"}, {"label": "Seconds", "align": "right"}, {"label": "Result"}],
+    "rows": [["unit", 12, "pass"], ["e2e", 140.5, "pass"], ["smoke", null, "skipped"]]
+  },
+  "diagram": {
+    "kind": "diagram",
+    "title": "Answer flow",
+    "source": "graph LR\n  Ask --> Answer\n  Answer --> Delivery\n  Delivery --> Beads"
+  },
+  "gallery": {
+    "kind": "gallery",
+    "title": "Screenshots",
+    "items": [
+      {"src": "https://example.com/screens/before.png", "caption": "Before"},
+      {"src": "https://example.com/screens/after.png", "caption": "After"}
+    ]
+  }
+}
