@@ -15,7 +15,7 @@
  *   4. a filled accent control (the primary Button) paints >= 4.5:1 between its computed text
  *      colour and the colour behind the text, in every scheme, at rest and on hover;
  *   5. active states that paint `bg-accent` (transcript text size S/M/L, the Feed rail's active
- *      tab, the phone session switcher's current row) and the composer's Send button are >= 4.5:1
+ *      tab, the phone harness switch's checked pill) and the composer's Send button are >= 4.5:1
  *      in every scheme;
  *   6. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme.
  */
@@ -104,10 +104,9 @@ async function openQuad(page, appearance, { visible = 4, slots = PANES } = {}) {
     await waitForLiveSlots(page, laid)
     await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot] .am-pane-hd').length >= n, laid.filter(Boolean).length, { timeout: 15000 })
   } else {
-    // The phone tier keeps one pane on screen, with the session switcher for it in the top bar; the
-    // sidebar's worker list (which proves the session model above) is a sheet here, so the switcher
-    // trigger, which names the session, is the signal.
-    await page.locator('.oc-phone-bar [data-testid="session-switcher"]').first().waitFor({ timeout: 15000 })
+    // The phone tier keeps one pane on screen, with the harness switch in the top bar; the sidebar's
+    // worker list (which proves the session model above) is a sheet here, so the switch is the signal.
+    await page.locator('.oc-phone-bar [role="radio"]').first().waitFor({ timeout: 15000 })
   }
 }
 
@@ -422,7 +421,7 @@ await gate('4. A filled accent Button is readable in every scheme', async () => 
  *   transcript text size S/M/L (the active segment)  1440x900, two panes (one wide enough to keep its header meta)
  *   composer Send (primary Button)                    1440x900
  *   Feed rail's active tab                            3440x1440 (the rail is docked only on the ultrawide tier)
- *   session switcher's current row (phone)            390x844, a repo with both harnesses
+ *   harness switch's checked pill (phone)             390x844, a repo with both harnesses
  */
 const PAIR = [
   { targetName: 'lumen-park:oc', url: '/session/ses_lumen_park', kind: 'opencode' },
@@ -473,14 +472,12 @@ const ACTIVE_TARGETS = [
     },
   },
   {
-    id: 'switcher-current-row',
+    id: 'harness-pill',
     at: 390,
-    label: 'phone session switcher (current session row)',
+    label: 'phone harness switch (checked pill)',
     async ready(page) {
-      // On the phone the top bar's title is the session switcher; open it and measure the row of the
-      // session on screen, the one row painted with the accent wash.
-      await page.locator('.oc-phone-bar [data-testid="session-switcher"]').first().click({ timeout: 15000 })
-      const r = page.locator('[data-testid="session-switcher-list"] [role="option"][aria-selected="true"]').first()
+      // On the phone the harness switch sits in the top bar, next to the repo title.
+      const r = page.locator('.oc-phone-bar [role="radio"][aria-checked="true"]').first()
       await r.waitFor({ timeout: 15000 })
       return r
     },
