@@ -148,21 +148,27 @@ def _parse_zone_class(raw: Any) -> str:
     return text if text in _VALID_ZONE_CLASSES else ""
 
 
-def _parse_option_intents(raw: Any) -> dict[str, str]:
-    """Contract v1.1 `feng_intents` JSON: option label -> resume|stop|defer|reroute."""
+def normalize_option_label(label: Any) -> str:
+    return " ".join(str(label or "").split()).strip()
+
+
+def parse_feng_intents(raw: Any) -> dict[str, str]:
+    """Contract v1.1 `feng_intents`: option label -> resume|stop|defer|reroute.
+
+    Accepts the JSON string Beads stores or an already-decoded mapping; malformed
+    input or unknown intents are ignored.
+    """
     out: dict[str, str] = {}
     for label, intent in _json_object(raw).items():
         if not isinstance(label, str) or not isinstance(intent, str):
             continue
-        normal = " ".join(label.split()).strip()
+        normal = normalize_option_label(label)
         value = intent.strip().lower()
         if normal and value in _VALID_OPTION_INTENTS:
             out[normal] = value
     return out
 
 
-def _normalize_option_label(label: Any) -> str:
-    return " ".join(str(label or "").split()).strip()
 _CI_ALIASES = {
     "green": "passing",
     "pass": "passing",
@@ -358,7 +364,7 @@ def _option_details(
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for label in options:
-        normal = _normalize_option_label(label)
+        normal = normalize_option_label(label)
         row = by_label.get(normal)
         consequence = (row or {}).get("consequence") or ""
         tags = list((row or {}).get("tags") or [])
@@ -383,12 +389,12 @@ def _option_details(
                 "consequence": row.get("consequence") or "",
                 "tags": list(row.get("tags") or []),
             }
-            intent = intents.get(_normalize_option_label(row["label"]), "")
+            intent = intents.get(normalize_option_label(row["label"]), "")
             if intent:
                 entry["intent"] = intent
             out.append(entry)
         for label, intent in intents.items():
-            if label in {_normalize_option_label(r["label"]) for r in option_rows}:
+            if label in {normalize_option_label(r["label"]) for r in option_rows}:
                 continue
             out.append({"label": label, "consequence": "", "tags": [], "intent": intent})
     return out
@@ -757,7 +763,7 @@ def ask_fields(cfg: BoardConfig, issue: dict[str, Any], comments: list[dict[str,
     issue_meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
     zone_class = _parse_zone_class(issue_meta.get("zone_class"))
     subject = _parse_subject(issue_meta.get("subject"))
-    option_intents = _parse_option_intents(issue_meta.get("feng_intents"))
+    option_intents = parse_feng_intents(issue_meta.get("feng_intents"))
     red_zone = clean(_meta(issue, cfg.red_zone_meta_key, "red_zone") or "", 200)
     kind_text = f"{ask} {ask_comment['text'] if ask_comment else ''}"
     structured = parse_structured_fields(structured_lines)
@@ -789,7 +795,6 @@ def ask_fields(cfg: BoardConfig, issue: dict[str, Any], comments: list[dict[str,
         "zone_class": zone_class,
         "subject": subject,
         "option_intents": option_intents,
-        "intents": option_intents,
         "decision_context": context,
         "red_zone": red_zone,
         "draft": clean(_meta(issue, cfg.draft_meta_key, "draft") or "", 400),

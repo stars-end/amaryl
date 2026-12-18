@@ -224,7 +224,6 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
                     "zone_class",
                     "subject",
                     "option_intents",
-                    "intents",
                     "decision_context",
                     "red_zone",
                     "draft",

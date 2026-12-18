@@ -29,6 +29,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .asks import normalize_option_label, parse_feng_intents
+
 DB_FILENAME = "board-effectiveness.sqlite3"
 KILL_SWITCH_ENV = "AMARYL_EFFECTIVENESS"
 RETENTION_DAYS = 180
@@ -79,42 +81,11 @@ def clean_id(value: Any) -> str:
     return out[:128]
 
 
-_EXPLICIT_INTENTS = frozenset({"resume", "stop", "defer", "reroute"})
-
-
-def parse_feng_intents(raw: Any) -> dict[str, str]:
-    """Contract v1.1 `feng_intents`: option label -> resume|stop|defer|reroute.
-
-    Accepts the JSON string Beads stores or an already-decoded mapping; malformed
-    input or unknown intents are ignored.
-    """
-    if isinstance(raw, dict):
-        data = raw
-    elif isinstance(raw, str) and raw.strip():
-        try:
-            data = json.loads(raw)
-        except (TypeError, ValueError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
-    else:
-        return {}
-    out: dict[str, str] = {}
-    for label, intent in data.items():
-        if not isinstance(label, str) or not isinstance(intent, str):
-            continue
-        normal = " ".join(label.split()).strip()
-        value = intent.strip().lower()
-        if normal and value in _EXPLICIT_INTENTS:
-            out[normal] = value
-    return out
-
-
 def explicit_intent(answer: Any, feng_intents: Any) -> str:
     """The explicit intent for the chosen option, or empty when the answer does not
     name a listed option (the board writes ``<choice>`` or ``<choice>: <note>``)."""
     intents = parse_feng_intents(feng_intents)
-    text = " ".join(str(answer or "").split()).strip()
+    text = normalize_option_label(answer)
     if not intents or not text:
         return ""
     if text in intents:

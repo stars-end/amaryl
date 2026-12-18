@@ -286,7 +286,7 @@ def test_v11_card_metadata_parses_zone_subject_and_per_option_intents() -> None:
     assert fields["zone_class"] == "prod_delete"
     assert fields["subject"] == {"pr": "#412", "head": "abc123def"}
     assert fields["option_intents"] == {"Approve delete": "stop", "Keep index": "defer"}
-    assert fields["intents"] == fields["option_intents"]
+    assert "intents" not in fields
     details = {row["label"]: row for row in fields["option_details"]}
     assert details["Approve delete"]["intent"] == "stop"
     assert details["Keep index"]["intent"] == "defer"
