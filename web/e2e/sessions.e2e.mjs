@@ -38,6 +38,9 @@ const QUAD_DOC = slotsDoc({
   ],
 })
 
+/** Two-pane layout for the laptop review PNG (4x1 is disabled below 1800px). */
+const PAIR_DOC = slotsDoc({ visible: 2, preset: 'row', slots: QUAD_DOC.slots.slice(0, 2) })
+
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -209,7 +212,7 @@ async function moveToSlot(page, from, to) {
 if (SHOTS) {
   {
     const { ctx, page } = await newPage({ width: 1440, height: 900 })
-    await openQuad(page)
+    await openSeededSessions(page, `${BASE}/#/s`, PAIR_DOC, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
     await page.locator('[data-pane-slot="0"] .am-pane-hd').first().waitFor({ timeout: 15000 })
     await page.waitForTimeout(800)
     await page.screenshot({ path: path.join(SHOTS, 'sessions-2x1-1440x900.png') })
