@@ -241,12 +241,8 @@ jobs:
           # that GitHub authors on behalf of an account.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/browser-setup
-        id: setup
         with:
           docs-only: ${{ env.DOCS_ONLY }}
-      - name: "Chromium cache hit: ${{ steps.setup.outputs.chromium-cache-hit }}"
-        if: env.DOCS_ONLY != 'true'
-        run: test -n "${{ steps.setup.outputs.chromium-cache-hit }}"
       - name: Smoke every screen in demo mode
         working-directory: web
         if: env.DOCS_ONLY != 'true'
@@ -269,12 +265,8 @@ jobs:
           # that GitHub authors on behalf of an account.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/browser-setup
-        id: setup
         with:
           docs-only: ${{ env.DOCS_ONLY }}
-      - name: "Chromium cache hit: ${{ steps.setup.outputs.chromium-cache-hit }}"
-        if: env.DOCS_ONLY != 'true'
-        run: test -n "${{ steps.setup.outputs.chromium-cache-hit }}"
       - name: Behavioural gates (Sessions, Model Evals, Fleet Shipping Speed) on the synthetic fixture backend
         working-directory: web
         if: env.DOCS_ONLY != 'true'

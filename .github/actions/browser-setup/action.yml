@@ -10,11 +10,6 @@ inputs:
     description: '"true" to do nothing but check out (docs-only change).'
     required: true
 
-outputs:
-  chromium-cache-hit:
-    description: '"true" when Chromium was restored from the cache instead of downloaded.'
-    value: ${{ steps.playwright-cache.outputs.cache-hit }}
-
 runs:
   using: composite
   steps:
@@ -48,7 +43,8 @@ runs:
       shell: bash
       run: npm ci
     # Chromium itself (several hundred MB) is cached for the locked Playwright version.
-    # On a hit only the system packages are installed.
+    # On a hit only the system packages are installed. Whether this was a hit is
+    # recorded by the cache step itself ("Cache restored from key: ...") in the log.
     - name: Locked Playwright version
       id: playwright
       if: inputs.docs-only != 'true'
