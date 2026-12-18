@@ -180,7 +180,7 @@ await gate('2. Picking a session open in column M swaps the two columns', async 
   await list.locator('[data-testid="session-switcher-row"][data-key="quill-ferry:agy"]').click()
   await page.waitForFunction(
     hasSlot,
-    [0, 'quill-ferry:agy'],
+    [[0, 'quill-ferry:agy']],
     { timeout: 5000 },
   )
   await page.waitForTimeout(600)
@@ -219,7 +219,7 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   await list.locator('[data-testid="session-switcher-row"][data-key="sable-ridge:oc"]').click()
   await page.waitForFunction(
     hasSlot,
-    [1, 'sable-ridge:oc'],
+    [[1, 'sable-ridge:oc']],
     { timeout: 5000 },
   )
   await page.waitForTimeout(500)
@@ -234,7 +234,7 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   await page.keyboard.press('Control+Shift+[')
   await page.waitForFunction(
     hasSlot,
-    [1, name],
+    [[1, displaced]],
     { timeout: 5000 },
   )
   const restored = await state(page)
@@ -264,7 +264,7 @@ await gate('4. Off-screen needs-you shows inside the dropdown and rolls up on th
   await list.locator('[data-testid="session-switcher-row"][data-key="sable-ridge:oc"]').click()
   await page.waitForFunction(
     hasSlot,
-    [0, 'sable-ridge:oc'],
+    [[0, 'sable-ridge:oc']],
     { timeout: 5000 },
   )
   log('picking the needs-you session brings it into column 1')
@@ -335,7 +335,7 @@ await gate('6. The phone header switches sessions with no slot chrome', async ()
   await list.locator('[data-testid="session-switcher-row"][data-key="orchid-bay:oc"]').click()
   await page.waitForFunction(
     hasSlot,
-    [0, 'orchid-bay:oc'],
+    [[0, 'orchid-bay:oc']],
     { timeout: 5000 },
   )
   const st = await state(page)
@@ -364,7 +364,7 @@ await gate('7. The hover ghost and the sidebar open-on-the-right rule are gone',
   await row.click({ modifiers: ['Shift'] })
   await page.waitForFunction(
     hasSlot,
-    [0, 'worker:w_qf_3'],
+    [[0, 'worker:w_qf_3']],
     { timeout: 5000 },
   )
   const slots7 = await state(page)

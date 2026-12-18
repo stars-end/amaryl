@@ -210,6 +210,7 @@
 .am-switcher--phone .am-switcher__repo { font-size: 13px; }
 .am-switcher--phone .am-switcher__pill { font-size: 11px; }
 /* The list is portalled outside every pane frame, so it carries the repo chroma itself (filled group dots). */
+.am-switcher__list { --repo-c: 0.12; }
 /* The pane header hides overflow (28px box). The trigger never shrinks below its content (a shrunk
    trigger paints its dot, label and caret through the title next to it): it keeps its size and the
    title gives way first, by the pane's own width (see the container queries above). */

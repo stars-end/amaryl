@@ -75,16 +75,20 @@
   /* Declared on every carrier (not :root): a custom property resolves where it is declared, so the
      ramp has to sit on the element that carries the inline --repo-h. */
   --repo-ink: oklch(var(--repo-l) var(--repo-c) var(--repo-h));
-  /* The session-switcher hue dot (trigger and list rows): the repo ramp at its own lightness, with a
-     faint ring of the same hue. Works outside a pane frame too, where only --repo-h is inline. */
-  --repo-dot: oklch(0.72 var(--repo-c) var(--repo-h));
-  --repo-dot-ring: oklch(0.82 0.05 var(--repo-h) / 0.6);
   --repo-ink-selected: oklch(0.62 var(--repo-c) var(--repo-h));
   --repo-ink-active: oklch(0.86 var(--repo-c) var(--repo-h));
   --repo-line: oklch(0.78 var(--repo-c-line) var(--repo-h));
   --repo-line-strong: oklch(0.86 var(--repo-c-line) var(--repo-h));
   --repo-working-ring: oklch(0.72 var(--repo-c-working) var(--repo-h));
   --repo-fill: oklch(0.3 var(--repo-c-line) var(--repo-h));
+}
+
+/* The session-switcher hue dot (trigger and portalled list rows) carries the inline --repo-h itself.
+   Its chroma is the shared repo chroma (declared at :root above, and on the portalled list), so the
+   dot fills outside a pane frame too (the phone trigger, the list). */
+.am-switcher__dot {
+  --repo-dot: oklch(0.72 var(--repo-c) var(--repo-h));
+  --repo-dot-ring: oklch(0.82 0.05 var(--repo-h) / 0.6);
 }
 
 /* Carriers: the pane frame and every sidebar row / rail button that sets --repo-h inline. */
