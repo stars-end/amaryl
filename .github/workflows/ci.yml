@@ -108,7 +108,7 @@ jobs:
       - name: Smoke every screen in demo mode
         working-directory: web
         run: npm run smoke
-      - name: Behavioural gates: Sessions, Model Evals, Fleet Shipping Speed (synthetic fixture backend)
+      - name: Behavioural gates (Sessions, Model Evals, Fleet Shipping Speed) on the synthetic fixture backend
         working-directory: web
         run: npm run e2e
         env:
