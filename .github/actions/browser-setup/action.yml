@@ -1,0 +1,78 @@
+name: Browser test setup
+description: >-
+  Check out the PR head, install amaryl, restore the web bundle built once by the
+  `web-build` job, install the web dependencies and get Chromium for the locked
+  Playwright version (from the cache when possible).
+
+inputs:
+  docs-only:
+    description: '"true" to do nothing but check out (docs-only change).'
+    required: true
+
+outputs:
+  chromium-cache-hit:
+    description: '"true" when Chromium was restored from the cache instead of downloaded.'
+    value: ${{ steps.playwright-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v5
+      with:
+        # Test the PR's own head, not the synthetic refs/pull/N/merge commit that
+        # GitHub authors on behalf of an account.
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+    - uses: actions/setup-python@v5
+      if: inputs.docs-only != 'true'
+      with:
+        python-version: "3.13"
+        cache: pip
+        cache-dependency-path: pyproject.toml
+    - name: Install amaryl
+      if: inputs.docs-only != 'true'
+      shell: bash
+      run: python -m pip install -e ".[web]"
+    - name: Restore the web bundle built by web-build
+      if: inputs.docs-only != 'true'
+      uses: actions/download-artifact@v5
+      with:
+        name: web-dist
+        path: amaryl/web_dist
+    - uses: actions/setup-node@v4
+      if: inputs.docs-only != 'true'
+      with:
+        node-version: "22"
+        cache: npm
+        cache-dependency-path: web/package-lock.json
+    # The harnesses import playwright from node_modules; the bundle is already built,
+    # so only the dependencies are installed here.
+    - name: Install web dependencies (no bundle build)
+      if: inputs.docs-only != 'true'
+      working-directory: web
+      shell: bash
+      run: npm ci
+    # Chromium itself (several hundred MB) is cached for the locked Playwright version.
+    # On a hit only the system packages are installed.
+    - name: Locked Playwright version
+      id: playwright
+      if: inputs.docs-only != 'true'
+      working-directory: web
+      shell: bash
+      run: echo "version=$(node -p "require('./node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+    - name: Restore Chromium from the cache
+      id: playwright-cache
+      if: inputs.docs-only != 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+    - name: Install Chromium
+      working-directory: web
+      if: inputs.docs-only != 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: npx playwright install --with-deps chromium
+    - name: Install Chromium system dependencies (browser restored from the cache)
+      working-directory: web
+      if: inputs.docs-only != 'true' && steps.playwright-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: npx playwright install-deps chromium
