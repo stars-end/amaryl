@@ -34,6 +34,16 @@ describe('mermaid theme follows the scheme', () => {
     assert.equal(theme.primaryBorderColor, '#cba6f7')
     assert.equal(theme.lineColor, '#aabbcc')
   })
+  it('uses the light Mermaid flag for the light scheme and dark for the rest', () => {
+    document.documentElement.dataset.scheme = 'light'
+    assert.equal(mermaidThemeVariables().darkMode, false)
+    for (const scheme of ['catppuccin', 'tokyo-night', 'nord']) {
+      document.documentElement.dataset.scheme = scheme
+      assert.equal(mermaidThemeVariables().darkMode, true)
+    }
+    delete document.documentElement.dataset.scheme
+    assert.equal(mermaidThemeVariables().darkMode, true)
+  })
   it('passes the resolved theme to mermaid.initialize and re-themes when data-scheme changes', async () => {
     const inits: Array<Record<string, unknown>> = []
     let scheme = 'catppuccin'

@@ -4,9 +4,24 @@
  * contrast test measures the values the browser actually loads, never a copy.
  */
 
-export const SCHEMES = ['catppuccin', 'calm', 'vivid', 'midnight', 'high-contrast'] as const
+export const SCHEMES = ['catppuccin', 'calm', 'vivid', 'midnight', 'high-contrast', 'tokyo-night', 'nord', 'light'] as const
 export type SchemeName = (typeof SCHEMES)[number]
 export const DEFAULT_SCHEME: SchemeName = 'catppuccin'
+
+/** Display labels shared by the Shortcuts dialog, the top-bar picker and the Cmd+K commands. */
+export const SCHEME_LABELS: Record<SchemeName, string> = {
+  catppuccin: 'Catppuccin',
+  calm: 'Calm',
+  vivid: 'Vivid',
+  midnight: 'Midnight',
+  'high-contrast': 'High contrast',
+  'tokyo-night': 'Tokyo Night',
+  nord: 'Nord',
+  light: 'Light',
+}
+
+/** One-click "Distinct theme per column" assigns these four palettes across slots 1..4. */
+export const DISTINCT_COLUMN_THEMES = ['catppuccin', 'tokyo-night', 'nord', 'light'] as const
 
 /** Pane tint preference (device setting) and its multiplier on the scheme's --tint-strength. */
 export const TINT_LEVELS = [
@@ -16,6 +31,7 @@ export const TINT_LEVELS = [
 ] as const
 export type PaneTint = (typeof TINT_LEVELS)[number]['id']
 export const DEFAULT_PANE_TINT: PaneTint = 'subtle'
+export const TINT_LABELS: Record<PaneTint, string> = { off: 'Off', subtle: 'Subtle', strong: 'Strong' }
 
 /** The repo tint colour (shared lightness and chroma; hue comes from the pane). Mirrors pane.css. */
 export const PANE_TINT_L = 0.78

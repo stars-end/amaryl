@@ -37,6 +37,9 @@ function bodyRgb(scheme: Record<string, string>, level: number, hue: number): Rg
 }
 
 describe('scheme files', () => {
+  it('covers the stock schemes: Catppuccin, Calm, Vivid, Midnight, High-Contrast, Tokyo Night, Nord and Light', () => {
+    assert.deepEqual([...SCHEMES], ['catppuccin', 'calm', 'vivid', 'midnight', 'high-contrast', 'tokyo-night', 'nord', 'light'])
+  })
   it('every scheme declares the full primitive set', () => {
     for (const name of SCHEMES) {
       const s = parsed[name]

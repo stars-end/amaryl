@@ -43,7 +43,7 @@
 
 /* The pane body: the repo hue washed over the page surface, so a column reads as its repo at a
    glance without tinting the content (bubbles, code and diffs keep their own surfaces). */
-.am-pane-frame { --background: var(--pane-bg); }
+.am-pane-frame.am-pane-frame { --background: var(--pane-bg); }
 
 /* Four columns in one row: an ultrawide band of four slim strips. Taller headers (36-40px) hold the
    title, meta and badge on one line at that width, and every other column sits one surface step
