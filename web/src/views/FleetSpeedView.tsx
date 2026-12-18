@@ -92,21 +92,21 @@ function Metric({
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span className="text-[11px] text-muted-foreground">{label}</span>
-      <span className="font-mono text-sm font-medium tabular-nums text-foreground" title={hint}>
-        {valueText}
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-sm font-medium tabular-nums text-foreground" title={hint}>
+        <span className="whitespace-nowrap">{valueText}</span>
         {wm && wm.delta !== null && wm.delta !== 0 && (
           <span
             className={cn(
-              'ml-1.5 text-[11px] font-normal',
+              'text-[11px] font-normal',
               tone === 'risk' ? 'text-[var(--color-risk)]' : tone === 'live' ? 'text-[var(--color-live)]' : 'text-muted-foreground',
             )}
             title={`prior window: ${wm.prior === null ? 'unknown' : format(wm.prior)}`}
           >
-            {formatSigned(wm.delta, deltaKey ?? '')} vs prior
+            <span className="whitespace-nowrap">{formatSigned(wm.delta, deltaKey ?? '')}</span>{' '}vs prior
           </span>
         )}
         {wm && wm.delta === null && wm.prior !== null && (
-          <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">prior unknown</span>
+          <span className="text-[11px] font-normal text-muted-foreground">prior unknown</span>
         )}
       </span>
     </div>
