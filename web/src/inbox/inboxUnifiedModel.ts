@@ -19,6 +19,10 @@ import { partitionInbox } from '../lib/inboxModel.ts'
 export const INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates'] as const
 export type InboxSectionId = (typeof INBOX_SECTION_ORDER)[number]
 
+/** Sections in this slice of Home: Needs Decision then Updates. */
+export const HOME_INBOX_SECTION_ORDER = ['decisions', 'updates'] as const
+export type HomeInboxSectionId = (typeof HOME_INBOX_SECTION_ORDER)[number]
+
 export const INBOX_SECTION_LABELS: Record<InboxSectionId, string> = {
   decisions: 'Needs Decision',
   discussions: 'Discussions & Artifacts',
@@ -253,6 +257,82 @@ export function buildInboxData(input: {
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
     sections: [...INBOX_SECTION_ORDER],
   }
+}
+
+export interface HomeInboxData {
+  priority: QueueItem[]
+  other: QueueItem[]
+  waiting: QueueItem[]
+  /** Open gates in list order: Priority then Everything else. */
+  gates: QueueItem[]
+  updates: InboxUpdateItem[]
+  sections: HomeInboxSectionId[]
+  gateCount: number
+  /** One-line pill copy when there are no open gates; null when gates exist. */
+  gatesPill: string | null
+}
+
+export type HomeInboxSelection =
+  | { kind: 'gate'; key: string; item: QueueItem; bucket: 'priority' | 'other' | 'answered' }
+  | { kind: 'update'; key: string; item: InboxUpdateItem }
+  | { kind: 'none'; key: null; item: null }
+
+export function gatePillLabel(count: number): string {
+  const n = Math.max(0, Math.trunc(count))
+  return `${n} ${n === 1 ? 'gate' : 'gates'}`
+}
+
+export function buildHomeInboxData(input: {
+  needs: QueueItem[]
+  waiting?: QueueItem[]
+  feed?: FeedItem[]
+  alerts?: SoftAlert[]
+}): HomeInboxData {
+  const { priority, other, waiting } = partitionInbox(input.needs, input.waiting || [])
+  const gateCount = priority.length + other.length
+  return {
+    priority,
+    other,
+    waiting,
+    gates: [...priority, ...other],
+    updates: buildUpdateItems(input.feed || [], input.alerts || []),
+    sections: [...HOME_INBOX_SECTION_ORDER],
+    gateCount,
+    gatesPill: gateCount === 0 ? gatePillLabel(0) : null,
+  }
+}
+
+export function defaultHomeInboxSelection(
+  data: Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'updates'>,
+  opts?: { routeAskId?: string },
+): string | null {
+  if (opts?.routeAskId) return askKey(opts.routeAskId)
+  if (data.priority[0]) return askKey(data.priority[0].id)
+  if (data.other[0]) return askKey(data.other[0].id)
+  if (data.waiting[0]) return askKey(data.waiting[0].id)
+  if (data.updates[0]) return data.updates[0].key
+  return null
+}
+
+export function findHomeInboxSelection(
+  data: Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'updates'>,
+  key: string | null | undefined,
+): HomeInboxSelection {
+  const sel = parseSelectionKey(key)
+  if (sel.kind === 'ask' && sel.key) {
+    const id = sel.key.slice(4)
+    const priority = data.priority.find((i) => i.id === id)
+    if (priority) return { kind: 'gate', key: sel.key, item: priority, bucket: 'priority' }
+    const other = data.other.find((i) => i.id === id)
+    if (other) return { kind: 'gate', key: sel.key, item: other, bucket: 'other' }
+    const waiting = data.waiting.find((i) => i.id === id)
+    if (waiting) return { kind: 'gate', key: sel.key, item: waiting, bucket: 'answered' }
+  }
+  if (sel.kind === 'update' && sel.key) {
+    const update = data.updates.find((i) => i.key === sel.key)
+    if (update) return { kind: 'update', key: sel.key, item: update }
+  }
+  return { kind: 'none', key: null, item: null }
 }
 
 export function defaultInboxSelection(data: InboxData, opts?: { routeAskId?: string; focusSection?: InboxSectionId | null }): string | null {

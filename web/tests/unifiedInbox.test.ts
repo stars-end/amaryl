@@ -107,7 +107,10 @@ describe('unified Home inbox slice: sections, pill and selection', () => {
     assert.equal(defaultHomeInboxSelection(withGate), askKey('prio'))
     assert.equal(defaultHomeInboxSelection(withGate, { routeAskId: 'other' }), askKey('other'))
 
-    const noGates = buildHomeInboxData({ needs: [], feed: [feedItem({ id: 'f1' }), feedItem({ id: 'f2' })] })
+    const noGates = buildHomeInboxData({
+      needs: [],
+      feed: [feedItem({ id: 'f1', ts: 1 }), feedItem({ id: 'f2', ts: 2 })],
+    })
     assert.equal(defaultHomeInboxSelection(noGates), 'update:f2')
 
     const empty = buildHomeInboxData({ needs: [], feed: [] })
