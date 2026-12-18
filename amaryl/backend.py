@@ -1604,7 +1604,7 @@ def _parse_peer_review_comment_with_meta(
     explicit_target, explicit_head, target_conflict = _parse_explicit_target(lines, kv)
     if not sha and explicit_head:
         sha = explicit_head
-    explicit_summary = ""
+    explicit_summary = str(kv.get("summary") or "").strip().strip('"').strip("'")
     marker_blockers: list[str] = []
     plain_bullets: list[str] = []
     plain_prose: list[str] = []
