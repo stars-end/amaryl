@@ -1,0 +1,2 @@
+# In-tree PEP 517 backend must be in the sdist so a wheel can be built from it.
+include build_backend/__init__.py

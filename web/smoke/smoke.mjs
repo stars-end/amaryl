@@ -6,12 +6,16 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { ensureBundle } from '../ensure-bundle.mjs'
 
 const PORT = Number(process.env.SMOKE_PORT || 8793)
 const BASE = `http://127.0.0.1:${PORT}`
 const STUB = 'http://127.0.0.1:4096'
 const SHOTS = process.env.SHOTS_DIR || ''
 const BIN = process.env.AMARYL_BIN || 'amaryl'
+
+// The bundle is generated, not committed: build it (needs Node) unless a custom AMARYL_BIN serves its own.
+if (BIN === 'amaryl') ensureBundle()
 
 const dir = mkdtempSync(path.join(tmpdir(), 'amaryl-smoke-'))
 const cfg = path.join(dir, 'demo.toml')
@@ -29,7 +33,13 @@ const fail = (msg) => {
 async function waitForServer() {
   for (let i = 0; i < 100; i++) {
     try {
-      if ((await fetch(BASE)).ok) return
+      const r = await fetch(BASE)
+      if (r.ok) return
+      if (r.status === 503) {
+        // The server is up but has no web bundle: fail with its instruction, not a timeout.
+        console.error(`server has no web bundle (503): ${(await r.text()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}`)
+        break
+      }
     } catch {}
     await new Promise((r) => setTimeout(r, 200))
   }

@@ -1,6 +1,9 @@
 [build-system]
 requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+build-backend = "build_backend"
+backend-path = ["."]
+# amaryl/web_dist is generated (never committed). The build hook refuses to produce a
+# wheel or sdist without a built bundle; run `python scripts/build_web.py` first.
 
 [project]
 name = "amaryl"

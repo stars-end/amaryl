@@ -179,7 +179,8 @@ def test_spa_cache_headers_and_build_version_header(tmp_path: Path) -> None:
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text(
-        '<!doctype html><html><head><meta name="amaryl-build" content="abc12345de" /></head><body></body></html>',
+        '<!doctype html><html><head><meta name="amaryl-build" content="abc12345de" />'
+        '<script type="module" src="/assets/index-abc12345de.js"></script></head><body></body></html>',
         encoding="utf-8",
     )
     (dist / "sw.js").write_text("const CACHE = 'amaryl-shell-abc12345de';\n", encoding="utf-8")

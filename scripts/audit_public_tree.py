@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+BUNDLE_DIR = Path("amaryl/web_dist")  # generated, gitignored; audited when built
 
 BASE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("tailscale-ipv4", re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b")),
@@ -126,22 +127,61 @@ def candidate_files() -> list[Path]:
         )
         if proc.returncode == 0:
             names = [n for n in proc.stdout.decode("utf-8", "replace").split("\0") if n]
-            return sorted({ROOT / n for n in names if (ROOT / n).is_file()})
+            files = {ROOT / n for n in names if (ROOT / n).is_file()}
+            # The generated web bundle is gitignored (never committed), so ls-files skips it.
+            # Include it whenever it has been built so the audit covers what the wheel will ship.
+            bundle = ROOT / BUNDLE_DIR
+            if bundle.is_dir():
+                files.update(p for p in bundle.rglob("*") if p.is_file())
+            return sorted(files)
     return sorted(p for p in ROOT.rglob("*") if p.is_file()
                   and p.relative_to(ROOT).parts[0] not in {".git", ".pytest_cache", "__pycache__", ".venv"})
+
+
+def explicit_paths(argv: list[str]) -> list[Path]:
+    """`--paths a b [c ...]` (must come last): audit exactly these files/dirs, e.g. a
+    gitignored build output such as amaryl/web_dist. No git-history pass."""
+    tail = argv[argv.index("--paths") + 1 :]
+    if not tail:
+        raise SystemExit("--paths needs at least one file or directory")
+    out: list[Path] = []
+    for item in tail:
+        target = Path(item) if os.path.isabs(item) else ROOT / item
+        if target.is_dir():
+            out.extend(sorted(p for p in target.rglob("*") if p.is_file()))
+        elif target.is_file():
+            out.append(target)
+        else:
+            raise SystemExit(f"--paths: {item} does not exist")
+    return out
+
+
+def _report(findings: list[str]) -> int:
+    if findings:
+        print(f"AUDIT FAILED: {len(findings)} finding(s):")
+        for item in findings[:50]:
+            print("  -", item)
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     working_tree_only = "--working-tree" in raw_argv
     all_refs = "--all-refs" in raw_argv
+    paths_only = "--paths" in raw_argv
     history_patterns, tree_only_patterns = load_patterns()
     patterns = history_patterns + tree_only_patterns
     findings: list[str] = []
-    for path in candidate_files():
-        rel = path.relative_to(ROOT)
-        # amaryl/web_dist is a committed build artifact: scan it like any other tracked text so a
-        # real target name that survives only in a compiled bundle is still caught.
+    files = explicit_paths(raw_argv) if paths_only else candidate_files()
+    for path in files:
+        try:
+            rel = path.relative_to(ROOT)
+        except ValueError:  # --paths may name a directory outside the checkout
+            rel = path
+        # amaryl/web_dist is a generated build artifact (gitignored, built before this audit in
+        # CI): scan it like any other text so a real target name that survives only in a
+        # compiled bundle is still caught.
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pyc"}:
             continue
         try:
@@ -149,6 +189,12 @@ def main(argv: list[str] | None = None) -> int:
         except UnicodeDecodeError:
             continue
         findings.extend(scan_text(str(rel), content, patterns))
+
+    if paths_only:
+        if _report(findings):
+            return 1
+        print(f"AUDIT PASSED: 0 findings across {len(files)} explicitly listed file(s).")
+        return 0
 
     if not working_tree_only and (ROOT / ".git").exists():
         # Default to HEAD's full ancestry so CI audits every commit in the checked-out
@@ -167,10 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             # working-tree-only so already-landed commits never fail a new PR.
             findings.extend(scan_text("git-history", proc.stdout, history_patterns))
 
-    if findings:
-        print(f"AUDIT FAILED: {len(findings)} finding(s):")
-        for item in findings[:50]:
-            print("  -", item)
+    if _report(findings):
         return 1
     scope = (
         "working tree"

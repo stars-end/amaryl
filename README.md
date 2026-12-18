@@ -5,21 +5,34 @@ A calm founder board that shows what needs your decision and lets you steer mult
 ![Amaryl demo screenshot](docs/demo-board.png)
 
 > **Prerequisites**
-> - **Python 3.11+** and `git` for the source install.
+> - **Python 3.11+**. Installing a release wheel needs no Node; a source checkout additionally needs **Node.js 20+** (`npm`) to build the web UI.
+> - **`git`** for the source install.
 > - **[Beads](https://github.com/steveyegge/beads) (`bd >= 1.3.4`)** for real use with your own repository. The demo does not need `bd`.
 > - OpenCode, Antigravity (`agy`), and Tailscale are optional and only needed for the always-on host setup below.
 
-## Quickstart (works today from source)
+## Quickstart
 
-1. Clone and install from source:
+1. Install. **Release wheel (no Node.js needed)** — the wheel bundles the built web UI:
+
+   ```bash
+   # Grab the .whl from https://github.com/stars-end/amaryl/releases, then:
+   uv tool install ./amaryl-<version>-py3-none-any.whl
+   # or: pipx install ./amaryl-<version>-py3-none-any.whl
+   # or: pip install ./amaryl-<version>-py3-none-any.whl
+   ```
+
+   **From source (needs Node.js 20+ and `npm`)** — the web UI is built during install and is never committed to the repo:
 
    ```bash
    git clone https://github.com/stars-end/amaryl.git
    cd amaryl
+   python3 scripts/build_web.py        # npm ci && npm run build -> amaryl/web_dist
    python3 -m venv .venv
    source .venv/bin/activate
    pip install -e .
    ```
+
+   `amaryl/web_dist/` is generated and gitignored. `pip install -e .` of a source checkout **without** building the UI still works for CLI/API use, and opening the board then shows a page telling you to run `cd web && npm ci && npm run build`. Building a wheel or sdist from a checkout without the UI fails on purpose (no UI-less wheel is ever produced).
 
 2. Open the demo. It uses bundled sample data and needs no repository, `bd`, Tailscale, or account. Pick any free port; `--open` opens your browser:
 
@@ -67,25 +80,27 @@ The canonical setup runs **Amaryl + Beads + OpenCode + Antigravity on one always
 - **Live OpenCode + Antigravity (`agy`) Session Desk:** Keep the decision rail beside two native OpenCode conversation panes and peek at the paired `agy` companion without losing unsent drafts or scroll position.
 - **Opinionated 4-Role Model Stack (`amaryl init`):** Separates **Lead** (frontier reasoning), **Worker Primary** (high-throughput coding), **Overflow/Compaction** (fast high-context), and **Interactive Companion** (`agy`) with **zero proxy required**, plus an optional **Magpie** adapter for multi-provider quota pacing and failover.
 
-## Host Install (available at release)
+## Host Install
 
-The release installer and package-index install commands below become available with the first published release. Until then, install from source using the quickstart above.
+Every [`v*` tag](https://github.com/stars-end/amaryl/releases) publishes a prebuilt wheel to this repository's GitHub Release (no PyPI, no other external publish). The wheel carries the complete web UI, so installing it needs **no Node.js**. CI proves this on every PR by installing the freshly built wheel into a venv with Node removed from `PATH` and fetching `index.html`, a hashed JS chunk, a CSS file and `sw.js`.
 
-The one-line installer installs `amaryl` (via `uv tool`, `pipx`, or an isolated venv in `~/.local/share/amaryl/venv`) **plus** SHA256-verified stock `bd >= 1.3.4` into `~/.local/bin` (pass `--skip-bd` if you already manage `bd` separately):
-
-```bash
-# Available at release:
-curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/install.sh | bash
-```
-
-Or install only the Python package via `uv` / `pipx` / `pip` (available at release; make sure [`bd`](https://github.com/steveyegge/beads) `>= 1.3.4` is also on your `PATH`):
+Install only the Python package from a release wheel (make sure [`bd`](https://github.com/steveyegge/beads) `>= 1.3.4` is also on your `PATH`):
 
 ```bash
-# Available at release:
-uv tool install amaryl
-# or: pipx install amaryl
-# or: pip install amaryl
+uv tool install ./amaryl-<version>-py3-none-any.whl
+# or: pipx install ./amaryl-<version>-py3-none-any.whl
+# or: pip install ./amaryl-<version>-py3-none-any.whl
+# or from a URL:
+uv tool install "amaryl @ https://github.com/stars-end/amaryl/releases/download/v<version>/amaryl-<version>-py3-none-any.whl"
 ```
+
+The one-line installer installs `amaryl` (via `uv tool`, `pipx`, or an isolated venv in `~/.local/share/amaryl/venv`) **plus** SHA256-verified stock `bd >= 1.3.4` into `~/.local/bin` (pass `--skip-bd` if you already manage `bd` separately). Pass a release wheel with `--from`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/install.sh | bash -s -- --from ./amaryl-<version>-py3-none-any.whl
+```
+
+Building a wheel yourself from a checkout: `python scripts/build_web.py && uv build` (or `python -m build`).
 
 ## Canonical Happy Path: Always-On Host + Tailscale + Mac/Phone PWA
 
@@ -236,8 +251,10 @@ Copy `config.example.toml` or run `amaryl init`. Every field can also be overrid
 
 ```bash
 pytest
-cd web && npm ci && npm test && npm run build
+cd web && npm ci && npm test && npm run build   # or: python scripts/build_web.py
 python3 scripts/audit_public_tree.py
+python -m build --wheel && python scripts/wheel_check.py dist/*.whl
+python scripts/isolated_install_check.py dist/*.whl
 ```
 
 ## License

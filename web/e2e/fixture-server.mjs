@@ -22,10 +22,12 @@ import { readFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ensureBundle } from '../ensure-bundle.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DIST = process.env.WEB_DIST || path.resolve(HERE, '../../amaryl/web_dist')
+if (!process.env.WEB_DIST) ensureBundle({ dist: DIST }) // the bundle is generated, not committed
 
 /** Made-up repos, in configured order. Each has one OpenCode lead and one native agy buddy. */
 export const REPOS = ['lumen-park', 'quill-ferry', 'orchid-bay', 'sable-ridge']

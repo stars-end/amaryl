@@ -19,6 +19,7 @@ on:
       - "deploy/**"
       - "scripts/**"
       - "pyproject.toml"
+      - "build_backend/**"
       - ".github/workflows/**"
   push:
     branches: [main]

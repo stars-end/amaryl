@@ -11,7 +11,9 @@ import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ensureBundle } from '../ensure-bundle.mjs'
 
+ensureBundle() // the bundle is generated, not committed
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const BASE = `http://127.0.0.1:${PORT}`

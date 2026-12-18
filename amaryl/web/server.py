@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
@@ -88,7 +88,10 @@ from .security import (
     validate_bind_config,
 )
 
-STATIC_DIST_DIR = Path(__file__).resolve().parent.parent / "web_dist"
+from .bundle import BUNDLE_DIR as STATIC_DIST_DIR
+from .bundle import BUILD_META_RE as _BUILD_META_RE
+from .bundle import SW_BUILD_RE as _SW_BUILD_RE
+from .bundle import bundle_problems, missing_bundle_html
 _NO_CACHE_HEADERS = {
     "Cache-Control": "no-cache, no-store, must-revalidate",
     "Pragma": "no-cache",
@@ -96,8 +99,6 @@ _NO_CACHE_HEADERS = {
 _IMMUTABLE_ASSET_HEADERS = {
     "Cache-Control": "public, max-age=31536000, immutable",
 }
-_BUILD_META_RE = re.compile(r'<meta\s+name="amaryl-build"\s+content="([0-9a-fA-F]{6,64})"\s*/?>')
-_SW_BUILD_RE = re.compile(r"amaryl-shell-([0-9a-fA-F]{6,64})")
 
 
 def _read_web_build_id(dist: Path) -> str:
@@ -712,7 +713,7 @@ def create_app(
                 await oc_client.aclose()
 
     dist = (static_dir or STATIC_DIST_DIR).resolve()
-    web_build_id = _read_web_build_id(dist) if dist.is_dir() else ""
+    web_build_id = "" if bundle_problems(dist) else _read_web_build_id(dist)
 
     app = FastAPI(title=cfg.title or "Amaryl", version=__version__, lifespan=lifespan)
     api_latency = ApiLatencyStats()
@@ -2753,7 +2754,8 @@ def create_app(
         return _attach_session_cookie(resp, new_session)
 
     index_html = dist / "index.html"
-    if dist.is_dir() and index_html.is_file():
+    bundle_missing_html: str | None = None
+    if web_build_id:
         # Pre-index built SPA files at startup so request strings never construct filesystem paths.
         static_index: dict[str, Path] = {
             p.relative_to(dist).as_posix(): p
@@ -2801,6 +2803,22 @@ def create_app(
                     return FileResponse(target, headers=_IMMUTABLE_ASSET_HEADERS)
                 return FileResponse(target)
             return FileResponse(index_html, headers=_NO_CACHE_HEADERS)
+    else:
+        # Not a 500 and not an empty SPA shell: say exactly what to run.
+        bundle_missing_html = missing_bundle_html(dist, bundle_problems(dist))
+
+        @app.get("/{full_path:path}")
+        async def spa_not_built(
+            full_path: str,
+            _: CallerIdentity = Depends(require_caller),
+        ):
+            if full_path.lstrip("/").startswith(("api/", "oc-pool/")):
+                raise HTTPException(status_code=404, detail="Not found")
+            return HTMLResponse(
+                bundle_missing_html or "",
+                status_code=503,
+                headers={**_NO_CACHE_HEADERS, "Retry-After": "60"},
+            )
 
     return app
 

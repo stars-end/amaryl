@@ -34,7 +34,7 @@ npm test
 npm run build
 ```
 
-`npm run build` outputs the bundled static assets to `amaryl/web_dist/`, which the Python wheel serves directly.
+`npm run build` (or `python scripts/build_web.py` from the repo root, which also runs `npm ci` when needed) outputs the bundled static assets to `amaryl/web_dist/`. **That directory is generated and gitignored: never commit it.** Wheels and sdists build it in CI and `scripts/deploy.sh`; the packaging backend refuses to build a distribution without it, and a source checkout without it serves a page saying how to build the UI. `npm run smoke` and `npm run e2e` build it on demand when it is missing.
 
 ## Mandatory Privacy & Public-Tree Audit
 
@@ -56,6 +56,7 @@ Keep commit author and committer metadata free of private emails if you are cont
 
 - [ ] `pytest` passes cleanly
 - [ ] `cd web && npm test && npm run build` passes cleanly (if touching `web/`)
+- [ ] No `amaryl/web_dist/` files in the diff (generated; wheels build it)
 - [ ] `python3 scripts/audit_public_tree.py` exits `0`
 - [ ] New optional features default to off/hidden when unconfigured
 - [ ] No private hostnames, personal names, or org-specific repo names hardcoded in source or tests
