@@ -245,3 +245,101 @@ def test_demo_fixtures_carry_one_ask_per_visual_block() -> None:
     assert len(g4["options"]) == 3
     assert all(row["consequence"] and row["tags"] for row in g4["option_details"])
     assert g4["rec_index"] == 0
+
+
+# --- Founder decision-card contract v1.1 metadata -----------------------------
+
+
+def _v11_metadata(**overrides) -> dict:
+    meta = {
+        "feng_ask": (
+            "Approve deleting the stale production index?\n"
+            "[decision]\n"
+            "before: 40 GB index\n"
+            "after: 4 GB index\n"
+            "option: Approve delete => Reclaims 36 GB | tags: recommended, destructive\n"
+            "option: Keep index => No change | tags: safe\n"
+            "evidence: pr PR #412\n"
+            "[/decision]"
+        ),
+        "feng_rec": "Approve delete",
+        "feng_options": "Approve delete|Keep index",
+        "evidence": "PR #412 https://github.com/acme/amaryl/pull/412",
+        "red_zone": "Production delete",
+        "zone_class": "prod_delete",
+        "feng_intents": '{"Approve delete": "stop", "Keep index": "defer"}',
+        "subject": '{"pr": "#412", "head": "abc123def"}',
+    }
+    meta.update(overrides)
+    return meta
+
+
+def _v11_issue(metadata: dict | None = None) -> dict:
+    """Fixture shape: v1.1 gate metadata uses feng_ask/feng_rec/feng_options only."""
+    issue = _issue("Approve deleting the stale production index?", _v11_metadata(**(metadata or {})))
+    issue["metadata"].pop("ask", None)
+    return issue
+
+
+def test_v11_card_metadata_parses_zone_subject_and_per_option_intents() -> None:
+    fields = ask_fields(CFG, _v11_issue(), [])
+    assert fields["zone_class"] == "prod_delete"
+    assert fields["subject"] == {"pr": "#412", "head": "abc123def"}
+    assert fields["option_intents"] == {"Approve delete": "stop", "Keep index": "defer"}
+    assert fields["intents"] == fields["option_intents"]
+    details = {row["label"]: row for row in fields["option_details"]}
+    assert details["Approve delete"]["intent"] == "stop"
+    assert details["Keep index"]["intent"] == "defer"
+    assert details["Approve delete"]["consequence"] == "Reclaims 36 GB"
+    assert fields["decision_context"]["pr"] == "#412"
+    assert "[decision]" not in fields["ask"]
+
+
+def test_v11_product_semantics_has_empty_red_zone_and_optional_fields() -> None:
+    issue = _v11_issue({"zone_class": "product_semantics", "red_zone": "", "evidence": "none"})
+    fields = ask_fields(CFG, issue, [])
+    assert fields["zone_class"] == "product_semantics"
+    assert fields["red_zone"] == ""
+    assert fields["options"] == ["Approve delete", "Keep index"]
+
+
+def test_legacy_only_card_still_parses_without_v11_fields() -> None:
+    issue = _issue(
+        "Approve the rollout?",
+        {
+            "ask": "Approve the rollout?",
+            "rec": "Yes",
+            "options": "Yes|No",
+            "evidence": "https://example.com/run/1",
+            "red_zone": "",
+        },
+    )
+    fields = ask_fields(CFG, issue, [])
+    assert fields["options"] == ["Yes", "No"]
+    assert fields["zone_class"] == ""
+    assert fields["subject"] == {"pr": "", "head": ""}
+    assert fields["option_intents"] == {}
+    assert all("intent" not in row for row in fields["option_details"])
+
+
+def test_malformed_v11_json_is_ignored_without_breaking_the_card() -> None:
+    issue = _v11_issue({
+        "feng_intents": "{not-json",
+        "subject": '["not", "an", "object"]',
+        "zone_class": "unknown_zone",
+    })
+    fields = ask_fields(CFG, issue, [])
+    assert fields["zone_class"] == ""
+    assert fields["subject"] == {"pr": "", "head": ""}
+    assert fields["option_intents"] == {}
+    assert fields["options"] == ["Approve delete", "Keep index"]
+    assert fields["rec_index"] == 0
+    assert "[decision]" not in fields["ask"]
+
+    bad_values = _v11_issue({
+        "feng_intents": '{"Approve delete": 7, "Keep index": "launch"}',
+        "subject": '{"pr": 412, "head": ["abc"]}',
+    })
+    values = ask_fields(CFG, bad_values, [])
+    assert values["option_intents"] == {}
+    assert values["subject"] == {"pr": "412", "head": ""}

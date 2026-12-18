@@ -11,9 +11,10 @@ These hold for every version and every agent platform.
 1. **Beads is the only record.** Amaryl keeps no store of its own beyond
    display preferences. Agents are visible only through what they write to
    Beads.
-2. **Views use native Beads fields only:** status, gates, dependencies,
-   assignee and metadata. Amaryl never reads an agent's transcript, session or
-   platform status.
+2. **Decision Core is strictly Beads-only:** status, gates, dependencies,
+   assignee and metadata. Correctness never depends on sessions. The optional
+   Cockpit/Discussion layer may read sessions for panes and widget rendering,
+   but never as a decision record or answer path.
 3. **One owner per open item.** Amaryl shows the claim's actor as the owner.
 4. **A decision is a native human gate on the item it blocks.** A gate's ask
    carries the question, 2–4 options, a recommendation that equals one option,

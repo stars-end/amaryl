@@ -30,9 +30,11 @@ All nine invariants in [docs/SPEC.md](SPEC.md) apply without exception:
 3. **Owner recommendation attribution.** The recommendation field (`rec` /
    `rec_meta_key`) is always shown as the asking owner's recommendation, never
    attributed to a hardcoded coordinator name.
-4. **No session, tab, or platform coupling in core.** Core Amaryl never renders
-   terminal/session deep links or contacts agent runtimes. Any workspace link
-   belongs strictly in optional deployment config (`[web].optional_link_template`).
+4. **Decision Core is strictly Beads-only (no session coupling in correctness).**
+   Core Amaryl correctness never depends on sessions, and it contacts no agent
+   runtime. The optional Cockpit/Discussion layer may read sessions for panes and
+   widget rendering; any terminal/session deep link belongs strictly in optional
+   deployment config (`[web].optional_link_template`).
 5. **Single locked answer writer.** Every answer flows through `rexapi.answer()`
    (`asks.answer_once()` + lock + re-read first-answer-wins + optional detached
    `delivery_command`).
@@ -154,7 +156,8 @@ All endpoints require Layers 1 & 2; all `POST` mutations also require Layer 3.
 - No side-by-side second-ask comparison pane.
 - No inline git/PR diff viewer (evidence remains clickable links).
 - No Tauri or Electron desktop wrapper.
-- No agent chat, terminal emulator, or session manager.
+- No agent chat, terminal emulator, or session manager in Decision Core;
+  the Cockpit/Discussion layer may read sessions for panes and widget rendering.
 - No work assignment, claiming, prioritization, or scheduling.
 - No `Requested-by` / `Accept 24h` triage panels (revisit only if needed after
   v1 cutover).

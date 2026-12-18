@@ -421,9 +421,25 @@ def parse_owner_options(cfg: BoardConfig, issue: dict[str, Any] | None) -> tuple
     if not isinstance(issue, dict):
         return "", "", []
     meta = issue.get("metadata") or {}
-    ask = str((meta.get(cfg.ask_meta_key) if cfg.ask_meta_key else None) or meta.get("ask") or issue.get("reason") or "").strip()
-    rec = str((meta.get(cfg.rec_meta_key) if cfg.rec_meta_key else None) or meta.get("rec") or "").strip()
-    raw_opts = str((meta.get(cfg.options_meta_key) if cfg.options_meta_key else None) or meta.get("options") or "").strip()
+    ask = str(
+        (meta.get(cfg.ask_meta_key) if cfg.ask_meta_key else None)
+        or meta.get("ask")
+        or meta.get("feng_ask")
+        or issue.get("reason")
+        or ""
+    ).strip()
+    rec = str(
+        (meta.get(cfg.rec_meta_key) if cfg.rec_meta_key else None)
+        or meta.get("rec")
+        or meta.get("feng_rec")
+        or ""
+    ).strip()
+    raw_opts = str(
+        (meta.get(cfg.options_meta_key) if cfg.options_meta_key else None)
+        or meta.get("options")
+        or meta.get("feng_options")
+        or ""
+    ).strip()
     # The recommendation names one option exactly (enforced for new structured asks);
     # an option is marked only on an exact match, never by a guess.
     rec_norm = " ".join(rec.split())

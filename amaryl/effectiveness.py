@@ -79,13 +79,64 @@ def clean_id(value: Any) -> str:
     return out[:128]
 
 
-def classify_intent(answer: Any) -> str:
+_EXPLICIT_INTENTS = frozenset({"resume", "stop", "defer", "reroute"})
+
+
+def parse_feng_intents(raw: Any) -> dict[str, str]:
+    """Contract v1.1 `feng_intents`: option label -> resume|stop|defer|reroute.
+
+    Accepts the JSON string Beads stores or an already-decoded mapping; malformed
+    input or unknown intents are ignored.
+    """
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+    else:
+        return {}
+    out: dict[str, str] = {}
+    for label, intent in data.items():
+        if not isinstance(label, str) or not isinstance(intent, str):
+            continue
+        normal = " ".join(label.split()).strip()
+        value = intent.strip().lower()
+        if normal and value in _EXPLICIT_INTENTS:
+            out[normal] = value
+    return out
+
+
+def explicit_intent(answer: Any, feng_intents: Any) -> str:
+    """The explicit intent for the chosen option, or empty when the answer does not
+    name a listed option (the board writes ``<choice>`` or ``<choice>: <note>``)."""
+    intents = parse_feng_intents(feng_intents)
+    text = " ".join(str(answer or "").split()).strip()
+    if not intents or not text:
+        return ""
+    if text in intents:
+        return intents[text]
+    for label in sorted(intents, key=len, reverse=True):
+        if text.startswith(f"{label}:"):
+            return intents[label]
+    return ""
+
+
+def classify_intent(answer: Any, feng_intents: Any = None) -> str:
     """The execution state transition an answer intends.
 
-    ``stop`` beats every other class ("stop, investigate first" is a stop);
-    otherwise the most specific non-resume class wins in the order below. A
-    plain approval, or anything unrecognised, is ``resume``.
+    When the ask carries contract v1.1 ``feng_intents`` and the answer names a
+    listed option, that explicit intent wins over text classification. Otherwise
+    ``stop`` beats every other regex class ("stop, investigate first" is a stop);
+    the most specific non-resume class wins in the order below. A plain approval,
+    or anything unrecognised, is ``resume``.
     """
+    explicit = explicit_intent(answer, feng_intents)
+    if explicit:
+        return explicit
     text = " ".join(str(answer or "").lower().split())
     if not text:
         return "resume"
@@ -295,7 +346,7 @@ class EffectivenessStore:
 
     def record_answer(
         self, cfg: Any, *, ask_id: str, body: str, blocked: dict[str, Any] | None, ask_kind: str = "",
-        answered_at: datetime | None = None,
+        answered_at: datetime | None = None, ask_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Record an answer as an intervention with its intended transition and the
         pre-answer snapshot of the Bead it unblocks (the ask itself for a label ask)."""
@@ -307,7 +358,10 @@ class EffectivenessStore:
         now = answered_at or _now()
         blocked = blocked or {"id": iid}
         b_meta = blocked.get("metadata") if isinstance(blocked.get("metadata"), dict) else {}
-        intent = classify_intent(body)
+        raw_intents = (ask_meta or {}).get("feng_intents") if isinstance(ask_meta, dict) else None
+        if raw_intents is None:
+            raw_intents = b_meta.get("feng_intents")
+        intent = classify_intent(body, raw_intents)
         row_id = f"iv-{iid}-{int(now.timestamp())}"
         with self._lock:
             conn = self._connect()

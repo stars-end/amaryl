@@ -1078,6 +1078,7 @@ def create_app(
                 await asyncio.to_thread(
                     effectiveness_store.record_answer, cfg,
                     ask_id=req.issue_id, body=body_clean, blocked=blocked, ask_kind="",
+                    ask_meta=answered_issue.get("metadata") if isinstance(answered_issue.get("metadata"), dict) else None,
                 )
         scopes_tracker.invalidate()
         poller.schedule_queue_refresh(force_broadcast=True)

@@ -8,6 +8,7 @@ to write when the ask was already answered, so the first answer wins.
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -104,6 +105,64 @@ _EVIDENCE_PR_RE = re.compile(r"(?:\bPR\s*#?|/pull/|#)(\d+)", re.IGNORECASE)
 _EVIDENCE_IMAGE_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|avif)(?:[?#].*)?$", re.IGNORECASE)
 _EVIDENCE_SPEND_RE = re.compile(r"(?:[$\u20ac\u00a3]\s?\d|\b\d+(?:\.\d+)?\s*(?:usd|eur|gbp)\b|\bspend\b|\bcost\b)", re.IGNORECASE)
 _STRUCTURED_EVIDENCE_KINDS = frozenset({"image", "mermaid", "pr", "spend", "link", "text"})
+_VALID_ZONE_CLASSES = frozenset({
+    "prod_delete",
+    "spend_over_cap",
+    "public_action",
+    "security",
+    "product_semantics",
+})
+_VALID_OPTION_INTENTS = frozenset({"resume", "stop", "defer", "reroute"})
+
+
+def _json_object(raw: Any) -> dict[str, Any]:
+    """A metadata JSON object (or an already-decoded mapping); malformed input is empty."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _subject_text(value: Any, limit: int) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    return clean(str(value).strip(), limit)
+
+
+def _parse_subject(raw: Any) -> dict[str, str]:
+    """Contract v1.1 `subject` JSON: `{"pr": "<string>", "head": "<sha>"}`."""
+    data = _json_object(raw)
+    return {
+        "pr": _subject_text(data.get("pr"), 300),
+        "head": _subject_text(data.get("head"), 80),
+    }
+
+
+def _parse_zone_class(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    return text if text in _VALID_ZONE_CLASSES else ""
+
+
+def _parse_option_intents(raw: Any) -> dict[str, str]:
+    """Contract v1.1 `feng_intents` JSON: option label -> resume|stop|defer|reroute."""
+    out: dict[str, str] = {}
+    for label, intent in _json_object(raw).items():
+        if not isinstance(label, str) or not isinstance(intent, str):
+            continue
+        normal = " ".join(label.split()).strip()
+        value = intent.strip().lower()
+        if normal and value in _VALID_OPTION_INTENTS:
+            out[normal] = value
+    return out
+
+
+def _normalize_option_label(label: Any) -> str:
+    return " ".join(str(label or "").split()).strip()
 _CI_ALIASES = {
     "green": "passing",
     "pass": "passing",
@@ -288,31 +347,50 @@ def parse_structured_fields(lines: list[str] | None) -> dict[str, Any]:
     return {"before": before, "after": after, "option_rows": option_rows, "evidence_rows": evidence_rows}
 
 
-def _option_details(option_rows: list[dict[str, Any]], options: list[str]) -> list[dict[str, Any]]:
-    """Per-option consequence/tags keyed by exact option label; absent means no chrome."""
+def _option_details(
+    option_rows: list[dict[str, Any]],
+    options: list[str],
+    option_intents: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Per-option consequence/tags/intent keyed by exact option label; absent means no chrome."""
     by_label = {row["label"]: row for row in option_rows}
+    intents = option_intents or {}
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for label in options:
-        normal = " ".join(str(label).split()).strip()
+        normal = _normalize_option_label(label)
         row = by_label.get(normal)
-        if not row or normal in seen or not (row.get("consequence") or row.get("tags")):
+        consequence = (row or {}).get("consequence") or ""
+        tags = list((row or {}).get("tags") or [])
+        intent = intents.get(normal, "")
+        if normal in seen or not (consequence or tags or intent):
             continue
         seen.add(normal)
-        out.append({
+        entry = {
             "label": str(label),
-            "consequence": row.get("consequence") or "",
-            "tags": list(row.get("tags") or []),
-        })
+            "consequence": consequence,
+            "tags": tags,
+        }
+        if intent:
+            entry["intent"] = intent
+        out.append(entry)
     if not options:
         for row in option_rows:
             if not (row.get("consequence") or row.get("tags")):
                 continue
-            out.append({
+            entry = {
                 "label": row["label"],
                 "consequence": row.get("consequence") or "",
                 "tags": list(row.get("tags") or []),
-            })
+            }
+            intent = intents.get(_normalize_option_label(row["label"]), "")
+            if intent:
+                entry["intent"] = intent
+            out.append(entry)
+        for label, intent in intents.items():
+            if label in {_normalize_option_label(r["label"]) for r in option_rows}:
+                continue
+            out.append({"label": label, "consequence": "", "tags": [], "intent": intent})
     return out
 
 
@@ -396,6 +474,20 @@ def _pr_context(
                 number = match.group(1)
         if url and number:
             break
+    if not url or not number:
+        for source in sources:
+            subject = _parse_subject(source.get("subject"))
+            cand = subject["pr"].strip()
+            if not cand:
+                continue
+            if not url and cand.lower().startswith(("http://", "https://")):
+                url = clean(cand, 300)
+            if not number:
+                match = re.search(r"(\d+)", cand)
+                if match:
+                    number = match.group(1)
+            if url and number:
+                break
     for item in evidence_items or []:
         if not isinstance(item, dict) or item.get("kind") != "pr":
             continue
@@ -662,6 +754,10 @@ def ask_fields(cfg: BoardConfig, issue: dict[str, Any], comments: list[dict[str,
     headline, ask_context, rec_why = split_ask_copy(raw_ask, str(issue.get("title") or ""))
     if ask_comment:
         headline, ask_context = clean(issue.get("title"), 200) or headline, ""
+    issue_meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    zone_class = _parse_zone_class(issue_meta.get("zone_class"))
+    subject = _parse_subject(issue_meta.get("subject"))
+    option_intents = _parse_option_intents(issue_meta.get("feng_intents"))
     red_zone = clean(_meta(issue, cfg.red_zone_meta_key, "red_zone") or "", 200)
     kind_text = f"{ask} {ask_comment['text'] if ask_comment else ''}"
     structured = parse_structured_fields(structured_lines)
@@ -689,7 +785,11 @@ def ask_fields(cfg: BoardConfig, issue: dict[str, Any], comments: list[dict[str,
         "evidence_items": evidence_items,
         "ask_before": structured["before"],
         "ask_after": structured["after"],
-        "option_details": _option_details(structured["option_rows"], options),
+        "option_details": _option_details(structured["option_rows"], options, option_intents),
+        "zone_class": zone_class,
+        "subject": subject,
+        "option_intents": option_intents,
+        "intents": option_intents,
         "decision_context": context,
         "red_zone": red_zone,
         "draft": clean(_meta(issue, cfg.draft_meta_key, "draft") or "", 400),

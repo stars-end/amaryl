@@ -302,3 +302,49 @@ def test_maintain_finds_a_disappeared_blocker_on_the_next_sample(tmp_path: Path)
     # It unblocks with no founder answer in between.
     maintain(store, issues=[{"id": "w-10", "status": "in_progress"}], cfg=None, now=NOW + timedelta(hours=7))
     assert [s["kind"] for s in store.samples()] == ["disappeared_blocker"]
+
+
+# --- Contract v1.1 explicit intents --------------------------------------------
+
+
+def test_explicit_feng_intent_beats_regex_classification(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    ask_meta = {"feng_intents": '{"Proceed": "stop", "Hold": "defer"}'}
+    rec = store.record_answer(
+        None,
+        ask_id="g-20",
+        body="Proceed: looks safe to me",
+        blocked=_bead("in_progress"),
+        answered_at=NOW,
+        ask_meta=ask_meta,
+    )
+    assert rec and rec["intent"] == "stop"
+    # An answer that names no listed option still falls back to text classification.
+    fallback = store.record_answer(
+        None,
+        ask_id="g-21",
+        body="Stop the migration",
+        blocked=_bead("in_progress"),
+        answered_at=NOW,
+        ask_meta=ask_meta,
+    )
+    assert fallback and fallback["intent"] == "stop"
+    unresolved = store.record_answer(
+        None,
+        ask_id="g-22",
+        body="Yes, ship it",
+        blocked=_bead("open"),
+        answered_at=NOW,
+        ask_meta=ask_meta,
+    )
+    assert unresolved and unresolved["intent"] == "resume"
+
+
+def test_explicit_intent_uses_label_prefix_and_ignores_malformed_json() -> None:
+    from amaryl.effectiveness import classify_intent
+
+    intents = '{"Hold": "defer", "Hold longer": "stop"}'
+    assert classify_intent("Hold: not now, stop changes first", intents) == "defer"
+    assert classify_intent("Hold longer: revisit next quarter", intents) == "stop"
+    assert classify_intent("Stop the deploy", "{bad json") == "stop"
+    assert classify_intent("Ship it", '{"Ship it": "not-a-contract-intent"}') == "resume"
