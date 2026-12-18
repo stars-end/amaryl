@@ -43,7 +43,7 @@
           "deploy": {"p50_s": null, "p90_s": null, "n": 0, "status": "unknown", "reason": "no_deploy_duration"}
         }}
       ],
-      "source_errors": ["missing"]
+      "source_errors": {"git_history": "missing"}
     },
     "ci_burn": {
       "status": "ok",
@@ -73,7 +73,7 @@
           {"step": "Unit tests", "avg_s": 47.0, "samples": 8}
         ]}
       ],
-      "source_errors": []
+      "source_errors": {}
     },
     "queue_capacity": {
       "status": "red",
@@ -90,7 +90,7 @@
         "stale_in_progress": 2,
         "pool_saturated_events": 12
       },
-      "source_errors": []
+      "source_errors": {}
     },
     "friction": {
       "status": "warn",
@@ -116,14 +116,18 @@
         {"kind": "worker_restarted", "count": 5},
         {"kind": "delivery_timeout", "count": 2}
       ],
-      "top_synthetic_wakes": [
-        {"total": 6, "sessions": [{"ref": "sha256:0a1b2c3d4e5f", "count": 4}, {"ref": "sha256:9f8e7d6c5b4a", "count": 2}]}
-      ],
+      "top_synthetic_wakes": {
+        "count": 6,
+        "top_sessions": [
+          {"session": "lead-one", "count": 4},
+          {"session": "lead-two", "count": 2}
+        ]
+      },
       "top_thrashing_beads": [
-        {"bead": "fx-212", "score": 14},
-        {"bead": "fx-231", "score": 11}
+        {"bead_id": "bead-alpha", "repo": "lumen-park", "ci_red_runs": 3, "resumes": 2, "max_turns": 9, "score": 14},
+        {"bead_id": "bead-beta", "repo": "quill-ferry", "ci_red_runs": 1, "resumes": 1, "max_turns": 6, "score": 11}
       ],
-      "source_errors": ["worker_db"]
+      "source_errors": {"worker_db": "missing"}
     },
     "control_plane": {
       "status": "unknown",
@@ -142,7 +146,7 @@
       "units": [],
       "daemons": [],
       "amaryl_api_p95": [],
-      "source_errors": ["unavailable"]
+      "source_errors": {"control_plane": "unavailable"}
     }
   },
   "windows": {

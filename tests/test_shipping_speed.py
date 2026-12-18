@@ -34,12 +34,12 @@ def _snapshot(**overrides) -> dict:
                     "ci": {"p50_s": None, "p90_s": None, "n": 0, "status": "unknown", "reason": "no_pr_check_runs"},
                 },
                 "repos": [{"repo": "lumen-park", "merged_count": 12, "ttm_p50_s": 900, "ttm_p90_s": 3600.5, "stages": {}}],
-                "source_errors": [],
+                "source_errors": {},
             },
-            "ci_burn": {"status": "warn", "status_reasons": [{"rule": "ci_burn_usd_per_day_warn", "observed": 31.5, "threshold": 25}], "metrics": {"gross_usd_per_day": 31.5, "std_minutes": 3000, "slim_minutes": None}, "top_workflows": [], "slowest_steps": [], "source_errors": []},
-            "queue_capacity": {"status": "unknown", "status_reasons": [{"rule": "no_queue_samples", "observed": None, "threshold": None}], "metrics": {"ready_p0": None, "active_workers": None}, "source_errors": ["missing"]},
-            "friction": {"status": "red", "status_reasons": [{"rule": "worker_tool_errors_red", "observed": 140, "threshold": 100}], "metrics": {"blocked_pct": 41.0, "worker_tool_errors": 140, "anomalies": None}, "source_errors": ["worker_db"]},
-            "control_plane": {"status": "ok", "status_reasons": [], "metrics": {"daemons_unhealthy": 0, "amaryl_p95_ms": 0.0}, "source_errors": []},
+            "ci_burn": {"status": "warn", "status_reasons": [{"rule": "ci_burn_usd_per_day_warn", "observed": 31.5, "threshold": 25}], "metrics": {"gross_usd_per_day": 31.5, "std_minutes": 3000, "slim_minutes": None}, "top_workflows": [], "slowest_steps": [], "source_errors": {}},
+            "queue_capacity": {"status": "unknown", "status_reasons": [{"rule": "no_queue_samples", "observed": None, "threshold": None}], "metrics": {"ready_p0": None, "active_workers": None}, "source_errors": {"queue_source": "missing"}},
+            "friction": {"status": "red", "status_reasons": [{"rule": "worker_tool_errors_red", "observed": 140, "threshold": 100}], "metrics": {"blocked_pct": 41.0, "worker_tool_errors": 140, "anomalies": None}, "top_synthetic_wakes": {"count": 4, "top_sessions": [{"session": "lead-one", "count": 4}]}, "top_thrashing_beads": [{"bead_id": "bead-alpha", "repo": "lumen-park", "ci_red_runs": 2, "resumes": 1, "max_turns": 7, "score": 9}], "source_errors": {"worker_db": "missing"}},
+            "control_plane": {"status": "ok", "status_reasons": [], "metrics": {"daemons_unhealthy": 0, "amaryl_p95_ms": 0.0}, "source_errors": {}},
         },
         "windows": {},
         "alerts": {"raised": ["shipping-speed:friction"], "resolved": [], "suppressed": ["shipping-speed:ci_burn"], "hysteresis_ticks": 2},
@@ -108,7 +108,7 @@ def test_null_metrics_pass_through_unknown_never_zero(tmp_path: Path) -> None:
     assert snap["primitives"]["queue_capacity"]["metrics"]["ready_p0"] is None
     # A real zero stays a zero.
     assert snap["primitives"]["control_plane"]["metrics"]["amaryl_p95_ms"] == 0
-    assert snap["primitives"]["queue_capacity"]["source_errors"] == ["missing"]
+    assert snap["primitives"]["queue_capacity"]["source_errors"] == {"queue_source": "missing"}
 
 
 def test_window_rollup_from_snapshot_windows_is_passed_through(tmp_path: Path) -> None:
@@ -208,6 +208,21 @@ def test_demo_endpoint_serves_synthetic_fixture(tmp_path: Path) -> None:
             assert prim["status_reasons"], name
     flat = json.dumps(snap)
     assert "null" in flat and "source_errors" in flat
+    # the demo fixture matches the live dx-shipping-speed producer shape:
+    # dict source_errors, object top_synthetic_wakes, and bead_id thrashing rows
+    for prim in snap["primitives"].values():
+        assert isinstance(prim["source_errors"], dict), prim["source_errors"]
+    friction = snap["primitives"]["friction"]
+    assert friction["source_errors"] == {"worker_db": "missing"}
+    assert friction["top_synthetic_wakes"] == {
+        "count": 6,
+        "top_sessions": [
+            {"session": "lead-one", "count": 4},
+            {"session": "lead-two", "count": 2},
+        ],
+    }
+    assert friction["top_thrashing_beads"][0]["bead_id"] == "bead-alpha"
+    assert "bead" not in friction["top_thrashing_beads"][0]
     assert body["window_rollup"]["delta"]
     assert client.get("/api/shipping-speed?window=30d").status_code == 400
 

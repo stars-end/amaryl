@@ -110,9 +110,22 @@ for (const [w, h] of VIEWPORTS) {
     return label?.nextElementSibling?.textContent ?? ''
   })
   if (!wte.startsWith('unknown')) fail(`${tag}: worker tool errors render as "${wte}", expected unknown`)
-  if (body.includes('source: missing')) log(`${tag}: waterfall source_errors surfaced`)
+  // live producer shape: source_errors is a dict {source: message}, not string[]
+  if (!body.includes('source: git_history: missing')) fail(`${tag}: waterfall dict source_errors not rendered`)
+  const wteEmpty = await page.locator('[data-speed-panel="friction"] [data-testid="speed-list-top-worker-tool-errors"]').innerText()
+  if (!wteEmpty.includes('worker DB source is unavailable')) fail(`${tag}: worker_db source_errors key not checked safely (got "${wteEmpty}")`)
+  // live producer shape: top_synthetic_wakes is {count, top_sessions:[{session,count}]}, not an array
+  const wakes = await page.locator('[data-speed-panel="friction"] [data-testid="speed-list-top-synthetic-wakes"]').innerText()
+  for (const expected of ['6', 'wakes', 'lead-one', 'lead-two', '4', '2']) {
+    if (!wakes.includes(expected)) fail(`${tag}: synthetic wakes missing "${expected}" (got "${wakes}")`)
+  }
+  // live producer shape: top_thrashing_beads items carry bead_id, not bead
+  const thrash = await page.locator('[data-speed-panel="friction"] [data-testid="speed-list-top-thrashing-beads"]').innerText()
+  if (!thrash.includes('bead-alpha') || !thrash.includes('bead-beta') || !thrash.includes('14')) {
+    fail(`${tag}: thrashing beads missing bead_id/score (got "${thrash}")`)
+  }
 
-  await page.screenshot({ path: SHOTS ? path.join(SHOTS, `fleet-speed-${w}.png`) : undefined, fullPage: true }).catch(() => {})
+  await page.screenshot({ path: SHOTS ? path.join(SHOTS, `shipping-speed-${w}x${h}.png`) : undefined, fullPage: true }).catch(() => {})
 
   // window toggle refetches
   const before = await page.locator('[data-testid="fleet-speed-provenance"]').innerText()

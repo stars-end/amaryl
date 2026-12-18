@@ -8,17 +8,23 @@ import type { ShippingSpeedResponse } from '../src/types.ts'
 import {
   PRIMITIVE_LABELS,
   STAGE_ORDER,
+  asArray,
   bannerStatus,
   bottleneck,
   deltaTone,
   formatSeconds,
   formatSigned,
   hasPrimitiveData,
+  hasSourceError,
   metricValue,
   panelStatus,
   reasonText,
+  sourceErrorList,
+  sourceErrorsText,
   speedBadgeVariant,
   stageDurations,
+  syntheticWakeSummary,
+  thrashingBeads,
   unknown,
   windowMetrics,
   WINDOW_LABELS,
@@ -83,7 +89,7 @@ describe('Shipping Speed: status is the snapshot, never recomputed', () => {
     assert.equal(reasonText(fixture.primitives.control_plane), 'source unavailable')
     assert.equal(reasonText(fixture.primitives.waterfall), 'ttm_p90_warn 4.3h ≥ 4.0h · clean_dirty_penalty_warn 40m ≥ 30m')
     // a null observed (source unavailable) never prints as 0
-    assert.equal(reasonText({ status: 'unknown', status_reasons: [{ rule: 'x_warn', observed: null, threshold: 5 }], metrics: {}, source_errors: [] }), 'x_warn unknown ≥ 5')
+    assert.equal(reasonText({ status: 'unknown', status_reasons: [{ rule: 'x_warn', observed: null, threshold: 5 }], metrics: {}, source_errors: {} }), 'x_warn unknown ≥ 5')
   })
 
   it('never turns null into zero', () => {
@@ -111,7 +117,7 @@ describe('Shipping Speed: status is the snapshot, never recomputed', () => {
   it('collapses a panel with no data to a muted line, never an empty card', () => {
     assert.equal(hasPrimitiveData(fixture.primitives.control_plane), false)
     assert.equal(hasPrimitiveData(fixture.primitives.friction), true)
-    assert.equal(hasPrimitiveData({ status: 'unknown', status_reasons: [], metrics: { a: null }, source_errors: [] }), false)
+    assert.equal(hasPrimitiveData({ status: 'unknown', status_reasons: [], metrics: { a: null }, source_errors: {} }), false)
     assert.equal(panelStatus(available, 'control_plane'), 'unknown')
   })
 })
@@ -157,5 +163,88 @@ describe('Shipping Speed: windows and deltas', () => {
   it('labels every primitive and window', () => {
     assert.deepEqual(Object.keys(PRIMITIVE_LABELS).sort(), ['ci_burn', 'control_plane', 'friction', 'queue_capacity', 'waterfall'])
     assert.deepEqual(Object.keys(WINDOW_LABELS), ['24h', '72h', '7d'])
+  })
+})
+
+describe('Shipping Speed: live dx-shipping-speed producer schema (dict source_errors, object wakes, bead_id)', () => {
+  it('fixture matches the live producer shape, not the old synthetic arrays', () => {
+    const friction = fixture.primitives.friction
+    assert.equal(Array.isArray(friction.source_errors), false)
+    assert.deepEqual(friction.source_errors, { worker_db: 'missing' })
+    assert.equal(Array.isArray(friction.top_synthetic_wakes), false)
+    assert.deepEqual(friction.top_synthetic_wakes, {
+      count: 6,
+      top_sessions: [
+        { session: 'lead-one', count: 4 },
+        { session: 'lead-two', count: 2 },
+      ],
+    } as never)
+    const beads = friction.top_thrashing_beads as Array<Record<string, unknown>>
+    assert.equal(beads[0].bead_id, 'bead-alpha')
+    assert.equal(beads[0].bead, undefined)
+    assert.equal(beads[0].score, 14)
+  })
+
+  it('normalizes dict and legacy array source_errors without crashing or dropping entries', () => {
+    assert.deepEqual(sourceErrorList(fixture.primitives.friction), [{ source: 'worker_db', message: 'missing' }])
+    assert.equal(sourceErrorsText(fixture.primitives.friction), 'source: worker_db: missing')
+    assert.equal(hasSourceError(fixture.primitives.friction, 'worker_db'), true)
+    assert.equal(hasSourceError(fixture.primitives.friction, 'amaryl_latency'), false)
+    assert.deepEqual(sourceErrorList({ status: 'unknown', status_reasons: [], metrics: {}, source_errors: { amaryl_latency: 'missing' } }), [
+      { source: 'amaryl_latency', message: 'missing' },
+    ])
+    // Legacy string[] still renders.
+    const legacy = { status: 'unknown' as const, status_reasons: [], metrics: {}, source_errors: ['missing', 'worker_db'] }
+    assert.deepEqual(sourceErrorList(legacy), [
+      { source: 'missing', message: null },
+      { source: 'worker_db', message: null },
+    ])
+    assert.equal(sourceErrorsText(legacy), 'source: missing, worker_db')
+    assert.equal(hasSourceError(legacy, 'worker_db'), true)
+    assert.deepEqual(sourceErrorList({ status: 'ok', status_reasons: [], metrics: {} }), [])
+    assert.equal(sourceErrorsText({ status: 'ok', status_reasons: [], metrics: {} }), '')
+  })
+
+  it('normalizes object top_synthetic_wakes ({count, top_sessions}) and legacy arrays', () => {
+    assert.deepEqual(syntheticWakeSummary(fixture.primitives.friction), {
+      total: 6,
+      sessions: [
+        { session: 'lead-one', count: 4 },
+        { session: 'lead-two', count: 2 },
+      ],
+    })
+    const legacy = {
+      status: 'warn' as const,
+      status_reasons: [],
+      metrics: {},
+      top_synthetic_wakes: [{ total: 5, sessions: [{ ref: 'lead-one', count: 5 }] }],
+    }
+    assert.deepEqual(syntheticWakeSummary(legacy), { total: 5, sessions: [{ session: 'lead-one', count: 5 }] })
+    assert.equal(syntheticWakeSummary({ status: 'ok', status_reasons: [], metrics: {} }), null)
+    assert.deepEqual(syntheticWakeSummary({ status: 'ok', status_reasons: [], metrics: {}, top_synthetic_wakes: [] }), { total: 0, sessions: [] })
+  })
+
+  it('normalizes top_thrashing_beads with bead_id and falls back to legacy bead', () => {
+    const normalized = thrashingBeads(fixture.primitives.friction)
+    assert.equal(normalized[0].id, 'bead-alpha')
+    assert.equal(normalized[0].repo, 'lumen-park')
+    assert.equal(normalized[0].score, 14)
+    assert.equal(normalized[1].id, 'bead-beta')
+    const legacy = {
+      status: 'warn' as const,
+      status_reasons: [],
+      metrics: {},
+      top_thrashing_beads: [{ bead: 'bead-legacy', score: 9 }],
+    }
+    assert.deepEqual(thrashingBeads(legacy), [{ id: 'bead-legacy', repo: null, score: 9, ci_red_runs: null, resumes: null, max_turns: null }])
+    assert.deepEqual(thrashingBeads({ status: 'ok', status_reasons: [], metrics: {}, top_thrashing_beads: {} as never }), [])
+  })
+
+  it('guards every list with asArray so objects degrade to empty instead of throwing', () => {
+    assert.deepEqual(asArray([1, 2]), [1, 2])
+    assert.deepEqual(asArray({ length: 2 }), [])
+    assert.deepEqual(asArray('abc'), [])
+    assert.deepEqual(asArray(null), [])
+    assert.deepEqual(asArray(undefined), [])
   })
 })
