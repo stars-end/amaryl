@@ -40,7 +40,7 @@
   --scrollbar-track: transparent;
   --scrollbar-thumb: var(--color-line-2);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-  accent-color: var(--color-accent);
+  accent-color: var(--color-accent-fill);
 }
 
 @supports not (scrollbar-color: auto) {
@@ -100,7 +100,7 @@ body,
 }
 
 .stripe-btn-primary {
-  background: var(--color-accent);
+  background: var(--color-accent-fill);
   color: var(--c-on-accent);
   border: 1px solid var(--color-accent-border);
   transition: background-color var(--duration-fast) var(--ease-out), transform 60ms var(--ease-out);

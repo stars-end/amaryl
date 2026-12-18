@@ -132,8 +132,14 @@ describe('Obsidian-plum semantic tokens and Tailwind v4 wiring', () => {
 
     // Legacy Juice tokens preserved, resolved through the scheme layer to the shipped colours
     assert.equal(resolve('--color-bg-0') + ';', '#09080b;')
-    assert.equal(resolve('--color-accent') + ';', '#8835df;')
     assert.equal(resolve('--color-sidebar') + ';', '#161318;')
+    // The Tailwind `accent` palette is the raised surface (the same one as --accent), so bg-accent
+    // hover washes and active segments never paint the saturated fill under light ink; the brand
+    // fill is `accent-fill`, with the on-accent ink as its foreground.
+    assert.equal(resolve('--color-accent') + ';', resolve('--accent') + ';')
+    assert.equal(resolve('--color-accent-foreground') + ';', resolve('--accent-foreground') + ';')
+    assert.equal(resolve('--color-accent-fill') + ';', '#8835df;')
+    assert.equal(resolve('--color-accent-fill-foreground') + ';', calm['--c-on-accent'] + ';')
 
     assert.ok(stylesCss.includes('@import "tw-animate-css";'), 'styles.css missing tw-animate-css import')
     assert.match(mainTsx, /<TooltipProvider delayDuration=\{250\}>/)

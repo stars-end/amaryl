@@ -39,8 +39,15 @@
   --color-ink-3: var(--t3);
   --color-ink-4: var(--t4);
 
-  /* Amethyst: agy, Neon, primary send. */
-  --color-accent: var(--c-accent);
+  /* Amethyst: agy, Neon, primary send.
+     The Tailwind `accent` palette (bg-accent, bg-accent/50, text-accent-foreground) is the NEUTRAL
+     raised surface, as in shadcn/ui: hover washes, menu focus, selected rows and active segments
+     paint it under light ink, so it must never be the saturated fill. The brand fill has its own
+     name: `accent-fill`, with `accent-fill-foreground` (the scheme's on-accent ink) on top of it. */
+  --color-accent: var(--s5);
+  --color-accent-foreground: var(--t1);
+  --color-accent-fill: var(--c-accent);
+  --color-accent-fill-foreground: var(--c-on-accent);
   --color-accent-border: var(--accent-line-strong);
   --color-accent-deep: var(--c-accent-hover);
   --color-accent-ink: var(--c-info);
@@ -94,8 +101,10 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--c-accent);
+  --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-accent-fill: var(--primary);
+  --color-accent-fill-foreground: var(--primary-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
@@ -117,7 +126,8 @@
    No literal colour may appear here (scripts/check-colors.mjs). */
 :root {
   /* Legacy Juice names kept for the components that still read them. */
-  --color-accent: var(--c-accent);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
 
   /* shadcn/ui semantic map */
   --background: var(--s1);
@@ -179,7 +189,7 @@
   /* Shared transcript reading typography (OpenCode + Agy) */
   --transcript-font-size: 15px;
   --transcript-line-height: 1.65;
-  --transcript-user-bg: color-mix(in srgb, var(--color-accent) 11%, var(--color-reply));
+  --transcript-user-bg: color-mix(in srgb, var(--color-accent-fill) 11%, var(--color-reply));
   --transcript-user-border: color-mix(in srgb, var(--color-accent-border) 38%, var(--color-line-3));
 }
 
