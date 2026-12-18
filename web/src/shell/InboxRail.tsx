@@ -165,17 +165,19 @@ export function InboxRail({
           </button>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-6 text-muted-foreground hover:text-foreground"
-            title="Unpin the rail"
-            aria-label="Unpin feedbar"
-            onClick={onTogglePin}
-          >
-            <PinOff size={13} />
-          </Button>
+          {!overlay && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-6 text-muted-foreground hover:text-foreground"
+              title="Unpin the rail"
+              aria-label="Unpin feedbar"
+              onClick={onTogglePin}
+            >
+              <PinOff size={13} />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

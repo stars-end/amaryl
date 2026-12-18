@@ -144,13 +144,20 @@ describe('ultrawide Inbox | Feed rail', () => {
     assert.doesNotThrow(() => saveRailPrefs({ tab: 'feed', width: 460, split: 50 }, null))
   })
 
-  it('renders one tabbed rail at ultra, with Inbox active by default and a vertical split', () => {
+  it('renders one tabbed rail at every width, docked at 1600px and above', () => {
     const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
     const rail = readFileSync(new URL('../src/shell/InboxRail.tsx', import.meta.url), 'utf8')
     const needs = readFileSync(new URL('../src/views/NeedsView.tsx', import.meta.url), 'utf8')
     assert.equal((app.match(/<InboxRail\b/g) || []).length, 1)
-    assert.match(app, /const feedDocked = !isUltra && isFeedDocked\(feedPinned, isWide\)/)
-    assert.match(app, /\{!isUltra && !feedDocked && feedNode\(false\)\}/)
+    assert.match(app, /const railDocked = !isRailOverlayWidth && feedOpen/)
+    assert.match(app, /const railOverlay = isRailOverlayWidth && feedOpen/)
+    // The legacy standalone feed drawer never renders beside the tabbed rail.
+    assert.doesNotMatch(app, /feedNode\(false\)/)
+    assert.doesNotMatch(app, /\{feedDocked && feedNode\(true\)\}/)
+    // The overlay hides the docked pin control and never writes the pinned preference.
+    assert.match(rail, /\{!overlay && \(/)
+    assert.match(rail, /aria-label="Unpin feedbar"/)
+    assert.match(app, /const unpinInboxRail = useCallback\(\(\) => \{[\s\S]*?if \(railOverlay\) return/)
     assert.match(rail, /direction="vertical"/)
     assert.match(rail, /INBOX_RAIL_KEY/)
     assert.match(rail, /role="tab"/)

@@ -3096,9 +3096,9 @@ async function checkUltrawideFeedDock(browser) {
     const homeCap = await maxWidthPx(page, '[data-testid="home-content"]')
     const fleetCap = await maxWidthPx(page, '[data-testid="fleet-content"]')
     if (label === 'home') {
-      // The open ultrawide Inbox | Feed rail shrinks the Home cap by exactly its width.
+      // An open docked Inbox | Feed rail shrinks the Home cap by exactly its width.
       const railW = await page.locator(RAIL).evaluate((el) => el.getBoundingClientRect().width).catch(() => 0)
-      const expectedHome = ultra ? 2040 - Math.round(railW) : 1680
+      const expectedHome = railW > 0 ? 2040 - Math.round(railW) : 1680
       assertNear(homeCap, expectedHome, `density-${width} home: expected content cap ${expectedHome}px, got ${homeCap}`)
       const cols = await gridColumns(page, '[data-testid="home-scope-grid"]')
       if (cols !== 3) fail(`density-${width} home: expected 3 scope columns, got ${cols}`)
@@ -3219,8 +3219,9 @@ async function checkUltrawideFeedDock(browser) {
     await ctx.close()
   }
 
-  // Wide (>=1800px, <2200px): nothing opens by default, but pinning docks the Feed as a column.
-  // Also covers the wide density tier (3-col Home/Fleet Usage, 3-col quotas card, shared caps).
+  // Wide (>=1800px, <2200px): nothing opens by default, but the tabbed Inbox | Feed rail docks
+  // when opened with Cmd/Ctrl+I. Also covers the wide density tier (3-col Home/Fleet Usage,
+  // 3-col quotas card, shared caps).
   {
     const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -3229,14 +3230,14 @@ async function checkUltrawideFeedDock(browser) {
     await page.waitForLoadState('networkidle')
     if ((await page.locator(PINNED).count()) !== 0) fail('wide-1920: Feed open by default below ultra')
     await page.keyboard.press('Control+i')
-    const pinBtn = page.getByRole('button', { name: 'Pin feedbar' })
-    await pinBtn.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920: Pin feedbar button not found'))
-    if (await pinBtn.isVisible().catch(() => false)) await pinBtn.click()
-    await page.waitForTimeout(400)
     const rail = page.locator(RAIL)
+    await rail.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920: Cmd+I did not dock the Inbox rail'))
     const r = (await rail.count()) ? await rail.boundingBox() : null
-    if (!r) fail('wide-1920: pinned Feed not docked at 1920px')
-    else if ((await rail.evaluate((el) => getComputedStyle(el).position)) === 'fixed') fail('wide-1920: pinned Feed still a fixed overlay at 1920px')
+    if (!r) fail('wide-1920: Inbox rail not docked at 1920px')
+    else if ((await rail.evaluate((el) => getComputedStyle(el).position)) === 'fixed') fail('wide-1920: Inbox rail still a fixed overlay at 1920px')
+    if ((await page.locator('[data-testid="inbox-rail"]').count()) !== 1) fail('wide-1920: expected one tabbed Inbox rail at 1920px')
+    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-docked')) !== 'true') fail('wide-1920: Inbox rail not marked data-docked=true')
+    if ((await page.locator('aside[aria-label="Decisions and recent activity"]').count()) !== 1) fail('wide-1920: legacy Feed drawer double-rendered beside the Inbox rail')
     await assertDensity(page, 1920, 'home')
     await hashNav(page, '#/fleet?tab=usage')
     await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920 fleet-usage: grid not visible'))
@@ -3246,7 +3247,7 @@ async function checkUltrawideFeedDock(browser) {
     await page.locator('[data-testid="fleet-content"][data-fleet-view="evals"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920 fleet-evals: content not visible'))
     await page.waitForTimeout(300)
     await assertDensity(page, 1920, 'fleet-evals')
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'ultrawide-home-pinned-1920.png') })
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'ultrawide-home-rail-1920.png') })
     await ctx.close()
   }
 }

@@ -77,7 +77,6 @@ import { describeNotNeeded } from './lib/notNeededModel'
 import {
   clampRailWidth,
   initialFeedState,
-  isFeedDocked,
   loadFeedPrefs,
   loadRailPrefs,
   RAIL_OVERLAY_QUERY,
@@ -837,9 +836,6 @@ export function App() {
   const [feedInit] = useState(() => initialFeedState(feedPrefs, isUltra))
   const [feedOpen, setFeedOpen] = useState(feedInit.open)
   const [feedPinned, setFeedPinned] = useState(feedInit.pinned)
-  // Wide (1800-2199) keeps the legacy docked Feed; at ultra the one tabbed rail
-  // replaces it, so the Feed never becomes a second rail beside the Inbox.
-  const feedDocked = !isUltra && isFeedDocked(feedPinned, isWide)
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
   const [appearance, updateAppearance] = useAppearance()
   const updateRailPrefs = useCallback((next: RailPrefs) => {
@@ -847,8 +843,11 @@ export function App() {
     saveRailPrefs(next)
   }, [])
   const railTab = resolveRailTab(railPrefs, needs.length)
-  const railDocked = isUltra && feedOpen
-  const railOverlay = isRailOverlayWidth && !isUltra && feedOpen
+  // The one tabbed Inbox | Feed rail is the right rail at every width: at and above
+  // RAIL_DOCK_MIN_PX it docks as a column when open, below it it is a dismissible
+  // overlay. The legacy Feed drawer never renders beside it.
+  const railDocked = !isRailOverlayWidth && feedOpen
+  const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
   const homeRailInset = railDocked ? clampRailWidth(railPrefs.width) : 0
   const setFeedPinnedPersisted = useCallback((pinned: boolean) => {
@@ -859,24 +858,23 @@ export function App() {
   }, [])
   const closeFeed = useCallback(() => {
     setFeedOpen(false)
-    if (isUltra || feedDocked) saveFeedClosed(true)
-  }, [isUltra, feedDocked])
+    if (railDocked) saveFeedClosed(true)
+  }, [railDocked])
   const unpinInboxRail = useCallback(() => {
+    // The overlay control is hidden; never let it (or any other path) write the docked pin pref.
+    if (railOverlay) return
     setFeedPinned(false)
     saveFeedPinned(false)
     setFeedOpen(false)
     saveFeedClosed(true)
-  }, [])
+  }, [railOverlay])
   // Every open/close entry point (⌘I, "d", Feed button, palette) goes through here so an explicit
   // close of the docked rail is remembered and wins over the ultra default on the next load.
+  // The under-1600 overlay is transient and never writes the persisted Feed prefs.
   const toggleFeed = useCallback(() => {
-    if (feedOpen) {
-      if (isUltra || feedDocked) saveFeedClosed(true)
-    } else {
-      saveFeedClosed(false)
-    }
+    if (!railOverlay) saveFeedClosed(feedOpen)
     setFeedOpen(!feedOpen)
-  }, [feedOpen, feedDocked, isUltra])
+  }, [feedOpen, railOverlay])
   // A Feed button/ops-pill click opens the rail on its Feed tab when the rail is
   // the overlay; Ctrl/Cmd+I and the palette keep the Inbox-first default.
   const toggleFeedFromButton = useCallback(() => {
@@ -892,7 +890,7 @@ export function App() {
     demo: !!queue?.demo,
     panes,
     badges: { home: needs.length, issues: triageCount },
-    feedDocked: railDocked || feedDocked,
+    feedDocked: railDocked,
     wide: isWide,
     ultra: isUltra,
     tiles: panes.maximized ? 1 : panes.layout.visible,
@@ -2609,7 +2607,9 @@ export function App() {
 
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
 
-  // One FeedDrawer, two homes: a docked column beside <main> at wide+, otherwise the overlay/sheet below.
+  // One FeedDrawer, always embedded in the tabbed Inbox | Feed rail. The rail itself is
+  // docked at >= RAIL_DOCK_MIN_PX and an overlay below it, so no legacy standalone drawer
+  // renders beside it.
   const feedNode = (docked: boolean, embedded = false) => (
     <FeedDrawer
       open={feedOpen && (!railOverlay || embedded)}
@@ -2769,7 +2769,6 @@ export function App() {
         )}
       </main>
 
-      {feedDocked && feedNode(true)}
       {railOpen && (
         <InboxRail
           overlay={railOverlay}
@@ -2891,7 +2890,6 @@ export function App() {
           showToast(`Started ${snap.label}.`)
         }}
       />
-      {!isUltra && !feedDocked && feedNode(false)}
       {pairOpen && <PairLauncher onClose={() => setPairOpen(false)} onStarted={showToast} />}
       <IssueDetailModal
         issueId={detailId}

@@ -9,8 +9,8 @@ export const WIDE_QUERY = `(min-width: ${WIDE_PX}px)`
 export const ULTRA_QUERY = `(min-width: ${ULTRA_PX}px)`
 
 // Below this width the tabbed Inbox | Feed rail is a dismissible overlay instead of
-// a docked column beside the shell. At and above it the rail keeps its existing
-// docking rules (WIDE_PX / ULTRA_PX).
+// a docked column beside the shell. At and above it the rail docks as a column
+// whenever open (closed by default below ultra; open by default at ultra).
 export const RAIL_DOCK_MIN_PX = 1600
 export const RAIL_OVERLAY_QUERY = `(max-width: ${RAIL_DOCK_MIN_PX - 1}px)`
 
