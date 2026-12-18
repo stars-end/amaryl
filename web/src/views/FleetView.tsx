@@ -36,6 +36,7 @@ import { summarizeTabBadge } from './fleetEvalsModel'
 import { FleetUsageView } from './FleetUsageView'
 import { formatCompactCount, summarizeLogins } from './fleetUsageModel'
 import { FleetSpeedView } from './FleetSpeedView'
+import { ViewErrorBoundary } from '../components/ViewErrorBoundary'
 import { bannerStatus, type SpeedWindow } from './fleetSpeedModel'
 
 interface Props {
@@ -307,15 +308,17 @@ export function FleetView({
       </header>
 
       {tab === 'speed' ? (
-        <FleetSpeedView
-          data={speed}
-          window={speedWindow}
-          loading={speedLoading}
-          refreshing={speedRefreshing}
-          error={speedError}
-          onChangeWindow={onChangeSpeedWindow ?? (() => {})}
-          onRefresh={onRefreshSpeed ?? (() => {})}
-        />
+        <ViewErrorBoundary key={`${speedWindow}:${speed?.snapshot?.generated_at ?? ''}`} title="Shipping Speed">
+          <FleetSpeedView
+            data={speed}
+            window={speedWindow}
+            loading={speedLoading}
+            refreshing={speedRefreshing}
+            error={speedError}
+            onChangeWindow={onChangeSpeedWindow ?? (() => {})}
+            onRefresh={onRefreshSpeed ?? (() => {})}
+          />
+        </ViewErrorBoundary>
       ) : tab === 'usage' ? (
         <FleetUsageView
           data={usage}

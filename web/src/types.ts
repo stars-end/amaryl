@@ -1761,14 +1761,50 @@ export interface ShippingSpeedPrimitive {
   top_blocking_shells?: Array<{ pattern: string; total_ms: number; count: number }>
   top_worker_tool_errors?: Array<{ tool: string; count: number }>
   top_anomalies?: Array<{ kind: string; count: number }>
-  top_synthetic_wakes?: Array<{ total: number; sessions?: Array<{ ref: string; count: number }> }>
-  top_thrashing_beads?: Array<{ bead: string; score: number }>
+  /**
+   * Live dx-shipping-speed shape is `{ count, top_sessions: [{ session, count }] }`;
+   * the legacy synthetic shape was an array of `{ total, sessions: [{ ref, count }] }`.
+   * Both are accepted and normalized in `fleetSpeedModel.ts`.
+   */
+  top_synthetic_wakes?: ShippingSpeedTopSyntheticWakes
+  /** Live rows carry `bead_id` (plus repo/ci_red_runs/resumes/max_turns/score); legacy rows used `bead`. */
+  top_thrashing_beads?: Array<{
+    bead_id?: string
+    bead?: string
+    repo?: string | null
+    ci_red_runs?: number | null
+    resumes?: number | null
+    max_turns?: number | null
+    score?: number | null
+  }>
   units?: Array<{ unit: string; active_state: string; failed: boolean; operator_stopped: boolean; fail_pct: number | null; duration_p90_s: number | null; last_run_age_s: number | null }>
   daemons?: Array<{ name: string; active: boolean | 'not_managed'; threads: number | null; rss_mb: number | null; restarts_24h: number | null }>
   amaryl_api_p95?: Array<{ endpoint: string; p95_ms: number | null }>
-  /** Generic enums (`missing`, `parse_error`, `timeout`, `unavailable`, `disabled`). */
-  source_errors?: string[]
+  /**
+   * Live producer emits a `dict[str, str]` of source name → reason (e.g. `{"worker_db": "missing"}`);
+   * legacy fixtures emitted a `string[]` of source names. Both are accepted and normalized.
+   */
+  source_errors?: ShippingSpeedSourceErrors
 }
+
+export interface ShippingSpeedWakeSession {
+  session?: string
+  ref?: string
+  count: number
+}
+
+export interface ShippingSpeedSyntheticWakesObject {
+  count?: number | null
+  total?: number | null
+  top_sessions?: ShippingSpeedWakeSession[]
+  sessions?: ShippingSpeedWakeSession[]
+}
+
+export type ShippingSpeedTopSyntheticWakes =
+  | ShippingSpeedSyntheticWakesObject
+  | Array<{ total: number; sessions?: ShippingSpeedWakeSession[] }>
+
+export type ShippingSpeedSourceErrors = string[] | Record<string, string | null> | null
 
 export interface ShippingSpeedWindowRollup {
   samples: number

@@ -25,6 +25,7 @@ import {
   SPEED_WINDOWS,
   STAGE_ORDER,
   WINDOW_LABELS,
+  asArray,
   bannerStatus,
   bottleneck,
   deltaTone,
@@ -34,12 +35,16 @@ import {
   formatSigned,
   formatUsd,
   hasPrimitiveData,
+  hasSourceError,
   metricValue,
   panelStatus,
   reasonText,
+  sourceErrorsText,
   speedBadgeVariant,
   stageDurations,
   statusDotClass,
+  syntheticWakeSummary,
+  thrashingBeads,
   unavailableText,
   waterfallScale,
   windowMetrics,
@@ -128,7 +133,8 @@ function Panel({
   const hasData = hasPrimitiveData(prim)
   const Icon = PRIMITIVE_ICONS[name]
   const reasons = hasData ? reasonText(prim) : ''
-  const errors = prim?.source_errors ?? []
+  const errors = sourceErrorsText(prim)
+  const headerNote = [reasons, errors].filter(Boolean).join(' · ')
   return (
     <Card data-speed-panel={name} data-status={status} className="min-w-0">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
@@ -139,9 +145,9 @@ function Panel({
           </CardTitle>
           <Badge variant={speedBadgeVariant(status)}>{status}</Badge>
         </div>
-        {hasData && reasons && (
-          <span className="min-w-0 break-words font-mono text-[11px] text-muted-foreground" title={reasons}>
-            {reasons}
+        {hasData && headerNote && (
+          <span className="min-w-0 break-words font-mono text-[11px] text-muted-foreground" title={headerNote}>
+            {headerNote}
           </span>
         )}
       </CardHeader>
@@ -149,7 +155,7 @@ function Panel({
         {!hasData ? (
           <p className="text-xs text-muted-foreground">
             No {PRIMITIVE_LABELS[name].toLowerCase()} data in this snapshot.
-            {errors.length > 0 ? ` Source: ${errors.join(', ')}.` : ''}
+            {errors ? ` ${errors.charAt(0).toUpperCase()}${errors.slice(1)}.` : ''}
           </p>
         ) : (
           children({ prim: prim as ShippingSpeedPrimitive, data })
@@ -160,9 +166,10 @@ function Panel({
 }
 
 /** The labelled value rows of a top-N list; collapses to one muted line when the list is empty. */
-function TopN<T>({ items, render, empty = 'No entries in this window.' }: { items: readonly T[] | undefined; render: (item: T) => React.ReactNode; empty?: string }) {
-  if (!items || items.length === 0) return <p className="text-xs text-muted-foreground">{empty}</p>
-  return <ul className="flex min-w-0 flex-col divide-y divide-border">{items.map((item, i) => <li key={i} className="min-w-0 py-1.5 first:pt-0 last:pb-0">{render(item)}</li>)}</ul>
+function TopN<T>({ items, render, empty = 'No entries in this window.' }: { items: readonly T[] | null | undefined; render: (item: T) => React.ReactNode; empty?: string }) {
+  const list = asArray<T>(items)
+  if (list.length === 0) return <p className="text-xs text-muted-foreground">{empty}</p>
+  return <ul className="flex min-w-0 flex-col divide-y divide-border">{list.map((item, i) => <li key={i} className="min-w-0 py-1.5 first:pt-0 last:pb-0">{render(item)}</li>)}</ul>
 }
 
 /** A labelled bar with an accessible name, scaled to `max` (never a one-bug gauge: the scale is the data's own max). */
@@ -193,7 +200,7 @@ const BAR_TONE_BY_STATUS: Record<SpeedStatus, 'default' | 'live' | 'attn' | 'ris
 function WaterfallBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: ShippingSpeedResponse | null }) {
   const stages = stageDurations(prim.stages)
   const scale = waterfallScale(stages)
-  const repos = prim.repos ?? []
+  const repos = asArray<NonNullable<ShippingSpeedPrimitive['repos']>[number]>(prim.repos)
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="grid grid-cols-2 gap-x-4 gap-y-3 min-sm:grid-cols-3 lg:grid-cols-5">
@@ -263,8 +270,8 @@ function WaterfallBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Shi
 }
 
 function CiBurnBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: ShippingSpeedResponse | null }) {
-  const workflows = prim.top_workflows ?? []
-  const steps = prim.slowest_steps ?? []
+  const workflows = asArray<NonNullable<ShippingSpeedPrimitive['top_workflows']>[number]>(prim.top_workflows)
+  const steps = asArray<NonNullable<ShippingSpeedPrimitive['slowest_steps']>[number]>(prim.slowest_steps)
   const maxMinutes = Math.max(0, ...workflows.map((w) => w.minutes ?? 0))
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
@@ -368,7 +375,12 @@ function QueueBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Shippin
 }
 
 function FrictionBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: ShippingSpeedResponse | null }) {
-  const maxMs = Math.max(0, ...(prim.top_blocking_shells ?? []).map((s) => s.total_ms ?? 0))
+  const shells = asArray<NonNullable<ShippingSpeedPrimitive['top_blocking_shells']>[number]>(prim.top_blocking_shells)
+  const toolErrors = asArray<NonNullable<ShippingSpeedPrimitive['top_worker_tool_errors']>[number]>(prim.top_worker_tool_errors)
+  const anomalies = asArray<NonNullable<ShippingSpeedPrimitive['top_anomalies']>[number]>(prim.top_anomalies)
+  const wakes = syntheticWakeSummary(prim)
+  const beads = thrashingBeads(prim)
+  const maxMs = Math.max(0, ...shells.map((s) => s.total_ms ?? 0))
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="grid grid-cols-2 gap-x-4 gap-y-3 min-sm:grid-cols-3 lg:grid-cols-6">
@@ -382,7 +394,7 @@ function FrictionBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Ship
       <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <ListColumn title="Top blocking shells">
           <TopN
-            items={prim.top_blocking_shells}
+            items={shells}
             empty="No blocking shell patterns recorded."
             render={(s) => (
               <div className="flex min-w-0 flex-col gap-1">
@@ -401,8 +413,8 @@ function FrictionBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Ship
         </ListColumn>
         <ListColumn title="Top worker tool errors">
           <TopN
-            items={prim.top_worker_tool_errors}
-            empty={prim.source_errors?.includes('worker_db') ? 'Worker tool errors are unknown: the worker DB source is unavailable.' : 'No worker tool errors recorded.'}
+            items={toolErrors}
+            empty={hasSourceError(prim, 'worker_db') ? 'Worker tool errors are unknown: the worker DB source is unavailable.' : 'No worker tool errors recorded.'}
             render={(e) => (
               <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
                 <span className="min-w-0 truncate font-mono text-foreground">{e.tool}</span>
@@ -413,7 +425,7 @@ function FrictionBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Ship
         </ListColumn>
         <ListColumn title="Top anomalies">
           <TopN
-            items={prim.top_anomalies}
+            items={anomalies}
             empty="No anomalies recorded."
             render={(a) => (
               <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
@@ -426,37 +438,37 @@ function FrictionBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Ship
         <ListColumn
           title="Top synthetic wakes"
         >
-          <TopN
-            items={prim.top_synthetic_wakes}
-            empty={prim.top_synthetic_wakes === undefined ? 'Not reported by this collector.' : 'No synthetic wakes recorded.'}
-            render={(w) => (
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="font-mono text-xs tabular-nums text-foreground">
-                  {w.total} <span className="font-sans text-muted-foreground">wakes</span>
-                </span>
-                {w.sessions && w.sessions.length > 0 && (
-                  <TopN
-                    items={w.sessions}
-                    render={(s) => (
-                      <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
-                        <span className="min-w-0 truncate font-mono text-muted-foreground">{s.ref}</span>
-                        <span className="shrink-0 font-mono tabular-nums text-foreground">{s.count}</span>
-                      </div>
-                    )}
-                  />
-                )}
-              </div>
-            )}
-          />
+          {wakes === null ? (
+            <p className="text-xs text-muted-foreground">Not reported by this collector.</p>
+          ) : wakes.total === 0 && wakes.sessions.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No synthetic wakes recorded.</p>
+          ) : (
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="font-mono text-xs tabular-nums text-foreground">
+                {wakes.total === null ? 'unknown' : wakes.total} <span className="font-sans text-muted-foreground">wakes</span>
+              </span>
+              {wakes.sessions.length > 0 && (
+                <TopN
+                  items={wakes.sessions}
+                  render={(s) => (
+                    <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
+                      <span className="min-w-0 truncate font-mono text-muted-foreground">{s.session}</span>
+                      <span className="shrink-0 font-mono tabular-nums text-foreground">{s.count}</span>
+                    </div>
+                  )}
+                />
+              )}
+            </div>
+          )}
         </ListColumn>
         <ListColumn title="Top thrashing beads">
           <TopN
-            items={prim.top_thrashing_beads}
+            items={beads}
             empty="No thrashing beads recorded."
             render={(b) => (
               <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
-                <span className="min-w-0 truncate font-mono text-foreground">{b.bead}</span>
-                <span className="shrink-0 font-mono tabular-nums text-foreground">{b.score}</span>
+                <span className="min-w-0 truncate font-mono text-foreground" title={b.repo ? `${b.id} · ${b.repo}` : b.id}>{b.id}</span>
+                <span className="shrink-0 font-mono tabular-nums text-foreground">{b.score === null ? 'unknown' : b.score}</span>
               </div>
             )}
           />
@@ -476,9 +488,9 @@ function ListColumn({ title, children }: { title: string; children: React.ReactN
 }
 
 function ControlPlaneBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: ShippingSpeedResponse | null }) {
-  const units = prim.units ?? []
-  const daemons = prim.daemons ?? []
-  const apiRows = prim.amaryl_api_p95 ?? []
+  const units = asArray<NonNullable<ShippingSpeedPrimitive['units']>[number]>(prim.units)
+  const daemons = asArray<NonNullable<ShippingSpeedPrimitive['daemons']>[number]>(prim.daemons)
+  const apiRows = asArray<NonNullable<ShippingSpeedPrimitive['amaryl_api_p95']>[number]>(prim.amaryl_api_p95)
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="grid grid-cols-2 gap-x-4 gap-y-3 min-sm:grid-cols-3 lg:grid-cols-4">

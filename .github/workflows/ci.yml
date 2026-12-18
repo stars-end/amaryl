@@ -165,6 +165,17 @@ jobs:
         env:
           SHOTS_DIR: ${{ github.workspace }}/e2e-shots
           EVALS_SHOTS_DIR: ${{ github.workspace }}/evals-shots
+      - name: Shipping Speed screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shipping-speed-shots
+          path: |
+            e2e-shots/shipping-speed-3440x1440.png
+            e2e-shots/shipping-speed-1440x900.png
+            e2e-shots/shipping-speed-390x844.png
+          if-no-files-found: error
+          retention-days: 14
       - name: E2E screenshots (3440x1440, 1440x900, 390x844)
         if: always()
         uses: actions/upload-artifact@v4

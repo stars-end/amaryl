@@ -147,7 +147,7 @@ function formatReasonNumber(value: number): string {
  * reads as the human form of its rule id.
  */
 export function reasonText(prim: ShippingSpeedPrimitive | null | undefined): string {
-  const reasons = prim?.status_reasons ?? []
+  const reasons = asArray<NonNullable<ShippingSpeedPrimitive['status_reasons']>[number]>(prim?.status_reasons)
   if (reasons.length === 0) return prim?.status === 'ok' ? '' : 'no reasons reported'
   const parts = reasons.map((r) => {
     if (r.threshold === null || r.threshold === undefined) return reasonRuleLabel(r.rule)
@@ -181,7 +181,7 @@ export function hasPrimitiveData(prim: ShippingSpeedPrimitive | null | undefined
   if (prim.status === 'ok' || prim.status === 'warn' || prim.status === 'red') return true
   const metrics = prim.metrics
   if (metrics && Object.values(metrics).some((v) => typeof v === 'number' && Number.isFinite(v))) return true
-  const lists: Array<readonly unknown[] | undefined> = [
+  const lists: unknown[] = [
     prim.top_workflows,
     prim.slowest_steps,
     prim.top_blocking_shells,
@@ -194,7 +194,10 @@ export function hasPrimitiveData(prim: ShippingSpeedPrimitive | null | undefined
     prim.amaryl_api_p95,
     (prim as { repos?: unknown[] }).repos,
   ]
-  return lists.some((list) => Array.isArray(list) && list.length > 0)
+  if (lists.some((list) => Array.isArray(list) && list.length > 0)) return true
+  // The live producer reports synthetic wakes as an object, not an array.
+  const wakes = prim.top_synthetic_wakes
+  return Boolean(wakes && typeof wakes === 'object' && !Array.isArray(wakes) && (wakes.count != null || wakes.total != null || asArray(wakes.top_sessions).length > 0 || asArray(wakes.sessions).length > 0))
 }
 
 /** The primitive's own status for its panel header. */
@@ -306,10 +309,139 @@ export function waterfallScale(rows: Record<StageName, StageRow> | null): number
   return max > 0 ? max : 1
 }
 
-/** `source_errors` rendered as one muted suffix, e.g. `source: missing`. */
+/**
+ * Runtime guard for every top-N list: a producer field that drifts from an
+ * array (object/string/null) degrades to an empty list instead of throwing.
+ */
+export function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : []
+}
+
+export interface SourceError {
+  source: string
+  message: string | null
+}
+
+/**
+ * `source_errors` accepts both shapes: the live producer's `dict[str, str]`
+ * (`{"worker_db": "missing"}`) and the legacy `string[]` (`["worker_db"]`).
+ */
+export function sourceErrorList(prim: ShippingSpeedPrimitive | null | undefined): SourceError[] {
+  const raw = prim?.source_errors
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is string => typeof item === 'string').map((source) => ({ source, message: null }))
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw as Record<string, unknown>).map(([source, message]) => ({
+      source,
+      message: typeof message === 'string' ? message : message == null ? null : String(message),
+    }))
+  }
+  return []
+}
+
+/** True when the source named `key` reported an error (safely checks dict keys and legacy arrays). */
+export function hasSourceError(prim: ShippingSpeedPrimitive | null | undefined, key: string): boolean {
+  return sourceErrorList(prim).some((entry) => entry.source === key)
+}
+
+/** `source_errors` rendered as one muted suffix, e.g. `source: worker_db: missing`. */
 export function sourceErrorsText(prim: ShippingSpeedPrimitive | null | undefined): string {
-  const errors = prim?.source_errors ?? []
-  return errors.length > 0 ? `source: ${errors.join(', ')}` : ''
+  const errors = sourceErrorList(prim)
+  if (errors.length === 0) return ''
+  return `source: ${errors.map((entry) => (entry.message ? `${entry.source}: ${entry.message}` : entry.source)).join(', ')}`
+}
+
+export interface SyntheticWakeSessionRow {
+  session: string
+  count: number
+}
+
+export interface SyntheticWakeSummary {
+  total: number | null
+  sessions: SyntheticWakeSessionRow[]
+}
+
+function wakeSession(raw: unknown): SyntheticWakeSessionRow | null {
+  if (!raw || typeof raw !== 'object') return null
+  const row = raw as Record<string, unknown>
+  const session = typeof row.session === 'string' ? row.session : typeof row.ref === 'string' ? row.ref : ''
+  if (!session) return null
+  const count = typeof row.count === 'number' && Number.isFinite(row.count) ? row.count : 0
+  return { session, count }
+}
+
+/**
+ * Normalizes `top_synthetic_wakes`: the live producer shape is
+ * `{ count, top_sessions: [{ session, count }] }`; the legacy shape was
+ * `Array<{ total, sessions: [{ ref, count }] }>`. `null` means not reported.
+ */
+export function syntheticWakeSummary(prim: ShippingSpeedPrimitive | null | undefined): SyntheticWakeSummary | null {
+  const raw: unknown = prim?.top_synthetic_wakes
+  if (raw === null || raw === undefined) return null
+  if (Array.isArray(raw)) {
+    let total: number | null = null
+    const sessions: SyntheticWakeSessionRow[] = []
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue
+      const row = item as Record<string, unknown>
+      if (typeof row.total === 'number' && Number.isFinite(row.total)) total = (total ?? 0) + row.total
+      for (const rawSession of asArray<unknown>(row.sessions)) {
+        const session = wakeSession(rawSession)
+        if (session) sessions.push(session)
+      }
+    }
+    return { total: total ?? 0, sessions }
+  }
+  if (typeof raw === 'object') {
+    const row = raw as Record<string, unknown>
+    const rawTotal = typeof row.count === 'number' ? row.count : typeof row.total === 'number' ? row.total : null
+    const total = rawTotal !== null && Number.isFinite(rawTotal) ? rawTotal : null
+    const rawSessions = Array.isArray(row.top_sessions) ? row.top_sessions : asArray<unknown>(row.sessions)
+    const sessions: SyntheticWakeSessionRow[] = []
+    for (const rawSession of rawSessions) {
+      const session = wakeSession(rawSession)
+      if (session) sessions.push(session)
+    }
+    return { total, sessions }
+  }
+  return null
+}
+
+export interface ThrashingBeadRow {
+  id: string
+  repo: string | null
+  score: number | null
+  ci_red_runs: number | null
+  resumes: number | null
+  max_turns: number | null
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/**
+ * Normalizes `top_thrashing_beads`: live rows carry `bead_id` (plus repo,
+ * ci_red_runs, resumes, max_turns, score); legacy rows carried `bead`.
+ */
+export function thrashingBeads(prim: ShippingSpeedPrimitive | null | undefined): ThrashingBeadRow[] {
+  const rows: ThrashingBeadRow[] = []
+  for (const item of asArray<unknown>(prim?.top_thrashing_beads)) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const id = typeof row.bead_id === 'string' ? row.bead_id : typeof row.bead === 'string' ? row.bead : ''
+    if (!id) continue
+    rows.push({
+      id,
+      repo: typeof row.repo === 'string' ? row.repo : null,
+      score: finiteNumber(row.score),
+      ci_red_runs: finiteNumber(row.ci_red_runs),
+      resumes: finiteNumber(row.resumes),
+      max_turns: finiteNumber(row.max_turns),
+    })
+  }
+  return rows
 }
 
 export function formatMs(ms: number | null | undefined): string {
