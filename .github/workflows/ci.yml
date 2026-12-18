@@ -89,7 +89,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
+          # Pip caching only when this job will install something: with no
+          # install the cache directory never exists and the action's save step
+          # fails on it. The docs-only audit needs only the standard library.
+          cache: ${{ env.DOCS_ONLY != 'true' && 'pip' || '' }}
           cache-dependency-path: pyproject.toml
       # Guards against the matrix label and the installed interpreter drifting
       # apart (a shared step list once hard-coded 3.13 for the 3.11 leg).
