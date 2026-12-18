@@ -87,6 +87,54 @@ def test_unstamped_or_dangling_bundle_is_rejected(tmp_path: Path) -> None:
     assert bundle_problems(dist) == []
 
 
+def test_bundle_problems_requires_matching_build_id_stamps(tmp_path: Path) -> None:
+    """bundle_problems() and the server's _read_web_build_id() must never disagree: a
+    bundle with no build stamp would otherwise be served with an empty build id (no
+    x-amaryl-build header, and sw.js keeping one cache name across deploys)."""
+    from amaryl.web.server import _read_web_build_id
+
+    counter = iter(range(100))
+
+    def bundle(*, index_meta: str | None, sw_cache: str) -> Path:
+        dist = tmp_path / f"dist-{next(counter)}"  # one dir each: the server reads from disk
+        (dist / "assets").mkdir(parents=True, exist_ok=True)
+        (dist / "assets" / "index-abc123.js").write_text("console.log(1)", encoding="utf-8")
+        (dist / "index.html").write_text(
+            f"{index_meta or ''}<script type=\"module\" src=\"/assets/index-abc123.js\"></script>",
+            encoding="utf-8",
+        )
+        (dist / "sw.js").write_text(f"const CACHE = '{sw_cache}';", encoding="utf-8")
+        return dist
+
+    # Good: both stamped with the same id, exactly what the server reports.
+    good = bundle(index_meta='<meta name="amaryl-build" content="abc12345de" />', sw_cache="amaryl-shell-abc12345de")
+    assert bundle_problems(good) == []
+    assert _read_web_build_id(good) == "abc12345de"
+
+    # No stamp in index.html: rejected (was accepted, and served with build id "").
+    no_index = bundle(index_meta=None, sw_cache="amaryl-shell-abc12345de")
+    assert any("no <meta name=\"amaryl-build\"> stamp" in p for p in bundle_problems(no_index))
+    # No stamp in sw.js: rejected.
+    no_sw = bundle(index_meta='<meta name="amaryl-build" content="abc12345de" />', sw_cache="something-else")
+    assert any("no amaryl-shell-<build id>" in p for p in bundle_problems(no_sw))
+    # Stamps that disagree: the service worker would purge the wrong cache.
+    mismatch = bundle(index_meta='<meta name="amaryl-build" content="abc12345de" />', sw_cache="amaryl-shell-ffffffff00")
+    assert any("build id mismatch" in p for p in bundle_problems(mismatch))
+
+    # Either way the server refuses the bundle rather than serving it unstamped.
+    page = TestClient(_app(tmp_path, static_dir=no_index))
+    resp = page.get("/")
+    assert resp.status_code == 503
+    # The explanation page lists the reason, escaped (a reason may quote markup from a
+    # broken bundle, which must never become live HTML), and how to build.
+    assert "&lt;meta name=&quot;amaryl-build&quot;&gt;" in resp.text
+    # …and the reason never becomes live markup: only the page's own meta tags exist.
+    live_metas = re.findall(r"<meta\b[^>]*>", resp.text)
+    assert all('name="amaryl-build"' not in m for m in live_metas), live_metas
+    assert "<script" not in resp.text
+    assert BUILD_HINT in resp.text
+
+
 def test_committed_tree_has_no_web_dist_and_ignores_it() -> None:
     """No generated bundle may be committed again; the wheel builds it instead."""
     tracked = subprocess.run(
@@ -213,12 +261,22 @@ def _deploy_fixture(tmp_path: Path, *, polls: int = 2) -> tuple[Path, Path, Path
     (root / "scripts").mkdir(parents=True)
     shutil.copy(REPO / "scripts" / "deploy.sh", root / "scripts" / "deploy.sh")
     (root / "scripts" / "build_web.py").write_text(_STUB_BUILD_WEB, encoding="utf-8")
+    # The real package files deploy.sh imports to read the build id, so the import can
+    # only succeed through the script's own cwd/PYTHONPATH handling, never the test env.
+    for rel in ("amaryl/__init__.py", "amaryl/web/__init__.py", "amaryl/web/bundle.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, root / rel)
     calls = tmp_path / "calls.log"
     venv = tmp_path / "venv"
     (venv / "bin").mkdir(parents=True)
     tools = tmp_path / "tools"
     tools.mkdir()
+    # The test's own interpreter as python3, exec'd with all arguments (a bare
+    # `#!python` shebang would drop -c). -S drops site-packages, so the editable
+    # amaryl installed in the test env cannot leak in: the script can only import
+    # amaryl.web.bundle by pointing python at the fixture checkout itself.
     stubs = {
+        "python3": (tools, f'#!{sys.executable}\nimport os, sys; os.execv({sys.executable!r}, [{sys.executable!r}, "-S", *sys.argv[1:]])\n'),
         "python": (venv / "bin", f'#!/bin/sh\nprintf \'python %s\\n\' "$*" >> {calls}\n'),
         "systemctl": (tools, f'#!/bin/sh\nprintf \'systemctl %s\\n\' "$*" >> {calls}\n'),
         "curl": (tools, '#!/bin/sh\nprintf "<html>old bundle</html>\\n"\n'),
@@ -230,14 +288,17 @@ def _deploy_fixture(tmp_path: Path, *, polls: int = 2) -> tuple[Path, Path, Path
         target = folder / name
         target.write_text(body, encoding="utf-8")
         target.chmod(0o755)
-    subprocess.run([sys.executable, str(root / "scripts" / "build_web.py")], check=True)
+    subprocess.run([sys.executable, str(root / "scripts" / "build_web.py")], cwd=root, check=True)
     return root, calls, tools
 
 
 def _run_deploy(tmp_path: Path, root: Path, tools: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run deploy.sh the way a person does: by absolute path, from a directory that is
+    NOT the checkout, with no PYTHONPATH. The script must locate its own package."""
     clean = {k: v for k, v in os.environ.items() if k not in ("AMARYL_DRY_RUN", "AMARYL_INSTALLER", "AMARYL_URL", "PYTHONPATH")}
     return subprocess.run(
         ["bash", str(root / "scripts" / "deploy.sh")],
+        cwd=tmp_path,
         env={**clean, "PATH": f"{tools}{os.pathsep}{_tool_path()}", "AMARYL_VENV": str(tmp_path / "venv"), **env},
         capture_output=True,
         text=True,
@@ -280,6 +341,27 @@ def test_deploy_script_builds_web_before_installing_and_reports_build_id(tmp_pat
     # An unknown installer is rejected instead of silently falling back.
     res = _run_deploy(tmp_path, root, tools, AMARYL_INSTALLER="pipx")
     assert res.returncode == 2 and "unknown AMARYL_INSTALLER 'pipx'" in res.stderr
+
+
+def test_deploy_script_reads_build_id_from_any_cwd(tmp_path: Path) -> None:
+    """deploy.sh is run by absolute path from an unrelated directory. It used to read
+    the build id with `python3 -c 'from amaryl.web.bundle import ...'` from the
+    CALLER's cwd (only the build ran inside the checkout), so it died with
+    ModuleNotFoundError after building and before installing or restarting."""
+    root, calls, tools = _deploy_fixture(tmp_path)
+    stub = tools / "uv"
+    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    stub.chmod(0o755)
+    for installer, command in (
+        ("pip", f"[dry-run] {tmp_path}/venv/bin/python -m pip install -q --no-deps --force-reinstall"),
+        ("uv-tool", "[dry-run] uv tool install --force --reinstall --no-cache ."),
+    ):
+        res = _run_deploy(tmp_path, root, tools, AMARYL_DRY_RUN="1", AMARYL_INSTALLER=installer)
+        assert res.returncode == 0, (installer, res.stderr)
+        assert "ModuleNotFoundError" not in res.stderr, (installer, res.stderr)
+        # The real build id, not the empty one an import failure used to leave behind.
+        assert "built index-cafe1234.js (build id cafe1234)" in res.stdout, (installer, res.stdout)
+        assert command in res.stdout, (installer, res.stdout)
 
 
 def test_deploy_script_failure_path_names_build_id_without_set_u_abort(tmp_path: Path) -> None:

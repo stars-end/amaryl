@@ -8,6 +8,7 @@ a "built" bundle is, so the server, the build hook and the deploy script agree.
 
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
 
@@ -33,6 +34,19 @@ def bundle_problems(dist: Path) -> list[str]:
     sw_text = sw.read_text(encoding="utf-8", errors="ignore")
     if UNSTAMPED_RE.search(index_text) or UNSTAMPED_RE.search(sw_text):
         problems.append("build stamp __AMARYL_BUILD__ was not replaced (incomplete Vite build)")
+    # The server keys its build id and the sw.js cache-busting on these stamps. A
+    # bundle without them would be served with no build id at all, so require both
+    # here and require them to agree; this is the same check _read_web_build_id makes.
+    index_stamp = BUILD_META_RE.search(index_text)
+    sw_stamp = SW_BUILD_RE.search(sw_text)
+    if not index_stamp:
+        problems.append('index.html has no <meta name="amaryl-build"> stamp')
+    if not sw_stamp:
+        problems.append("sw.js has no amaryl-shell-<build id> cache name stamp")
+    if index_stamp and sw_stamp and index_stamp.group(1) != sw_stamp.group(1):
+        problems.append(
+            f"build id mismatch: index.html says {index_stamp.group(1)}, sw.js says {sw_stamp.group(1)}"
+        )
     scripts = re.findall(r'<script[^>]+src="([^"]+)"', index_text)
     styles = re.findall(r'<link[^>]+href="([^"]+\.css)"', index_text)
     if not any(s.startswith("/assets/") and s.endswith(".js") for s in scripts):
@@ -45,7 +59,8 @@ def bundle_problems(dist: Path) -> list[str]:
 
 def missing_bundle_html(dist: Path, problems: list[str]) -> str:
     """Plain explanation page served instead of the UI when the bundle is absent."""
-    detail = "".join(f"  <li>{p}</li>\n" for p in problems) or "  <li>no web bundle was built</li>\n"
+    # Reasons can quote markup from a broken bundle; never let that become live HTML.
+    detail = "".join(f"  <li>{html.escape(p)}</li>\n" for p in problems) or "  <li>no web bundle was built</li>\n"
     return f"""<!doctype html>
 <html lang="en">
   <head>
@@ -61,7 +76,7 @@ def missing_bundle_html(dist: Path, problems: list[str]) -> str:
   </head>
   <body>
     <h1>Amaryl is running, but the web UI is not built.</h1>
-    <p>This install has no usable web bundle at <code>{dist}</code>:</p>
+    <p>This install has no usable web bundle at <code>{html.escape(str(dist))}</code>:</p>
     <ul>
 {detail}    </ul>
     <p>From a source checkout, build it (needs Node.js&nbsp;20+):</p>

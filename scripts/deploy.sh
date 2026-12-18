@@ -50,8 +50,12 @@ run() {
 # build with the sw.js cache stamp). Prints the build id it produced.
 (cd "$root" && run python3 scripts/build_web.py)
 # Build id stamped into index.html and sw.js by web/vite.config.ts; what the
-# service should end up serving. Same reader the server uses.
-read_build_id() { python3 -c 'import sys; from pathlib import Path; from amaryl.web.bundle import BUILD_META_RE; print(BUILD_META_RE.search(Path(sys.argv[1]).read_text()).group(1))' "$root/amaryl/web_dist/index.html"; }
+# service should end up serving. Same reader the server uses. The checkout is put
+# on sys.path explicitly: this script is run by absolute path from any directory,
+# so the caller's cwd must never decide whether amaryl.web.bundle is importable.
+read_build_id() {
+  PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'import sys; from pathlib import Path; from amaryl.web.bundle import BUILD_META_RE; print(BUILD_META_RE.search(Path(sys.argv[1]).read_text()).group(1))' "$root/amaryl/web_dist/index.html"
+}
 asset=""
 for f in "$root"/amaryl/web_dist/assets/index-*.js; do
   [[ -f "$f" ]] && asset="$(basename "$f")" && break
