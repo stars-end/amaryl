@@ -50,7 +50,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "push" ]; then
             # Fall back to the fork point from main when the base commit is not
             # reachable (force-push, newly created branch).
-            base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" || git merge-base HEAD origin/main)"
+            base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" 2>/dev/null || git merge-base HEAD origin/main)"
             # Renames are not folded together, so code moved under a docs path
             # still counts as a code change.
             code="$(git diff --no-renames --name-only "$base" HEAD -- . \
