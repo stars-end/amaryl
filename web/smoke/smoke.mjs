@@ -398,16 +398,20 @@ async function checkCompactSidebarRail(browser) {
 
    // Clicking the alpha-app worker is one reducer open: it lands in slot 1, nothing else moves.
    const aw = page.locator('[data-testid="active-workers"] [data-worker-row="worker:ses_aw1"]')
+   const names = (doc) => (doc.slots ?? []).map((x) => x?.targetName ?? '')
+   const before = names(await page.evaluate(READ_SLOTS_EXPR))
    await aw.click()
    await page.waitForTimeout(300)
    const badge = page.locator('[data-testid="active-workers"] [data-worker-row="worker:ses_aw1"] [data-testid="slot-badge"][data-on-screen]')
    await badge.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('repo-rail-configured: the worker should carry a solid slot badge after the click'))
    if ((await badge.getAttribute('data-slot')) !== '0') fail(`repo-rail-configured: the worker should land in slot 1, got ${await badge.getAttribute('data-slot')}`)
    const doc = await page.evaluate(READ_SLOTS_EXPR)
-   const filledAfter = doc.slots?.filter((x) => x && x.targetName).length ?? 0
-  if (doc.slots?.[0]?.targetName !== 'worker:ses_aw1') fail(`repo-rail-configured: the worker must land in slot 1: ${JSON.stringify(doc.slots)}`)
-  // Nothing else moved: the click opened one slot (the board here lists no fresh-start pair).
-  if (doc.slots?.filter((x) => x && x.targetName).length !== 1) fail(`repo-rail-configured: one click must open exactly one slot: ${JSON.stringify(doc.slots)}`)
+   const after = names(doc)
+  if (after[0] !== 'worker:ses_aw1') fail(`repo-rail-configured: the worker must land in slot 1: ${JSON.stringify(doc.slots)}`)
+  // Nothing else moved: the click replaced slot 1 only. Whether the fresh start put the lead's
+  // pair in slot 2 before the click depends on which board the boot happened to see, so the
+  // check is that slots 2..4 read exactly as they did before it.
+  if (JSON.stringify(after.slice(1)) !== JSON.stringify(before.slice(1))) fail(`repo-rail-configured: one click must touch slot 1 only: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`)
     await ctx.close()
   }
 
