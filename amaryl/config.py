@@ -99,10 +99,6 @@ def render_comment(template: str, **values: str) -> str:
 DEFAULT_TIMEZONE = "America/Los_Angeles"
 
 
-# Default founder-facing timezone (Pacific Time); overridable with [board] timezone.
-DEFAULT_TIMEZONE = "America/Los_Angeles"
-
-
 @dataclass(slots=True)
 class BoardConfig:
     title: str = "Amaryl"
