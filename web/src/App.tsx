@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
-import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
@@ -42,9 +42,17 @@ import { TabBar } from './shell/TabBar'
 import './shell/shell.css'
 import { FleetView } from './views/FleetView'
 import type { SpeedWindow } from './views/fleetSpeedModel'
-import { HomeView } from './views/HomeView'
+import { UnifiedInboxView } from './inbox/UnifiedInboxView'
+import {
+  askKey,
+  buildHomeInboxData,
+  defaultHomeInboxSelection,
+  findHomeInboxSelection,
+  parseSelectionKey,
+  type HomeInboxSelection,
+} from './inbox/inboxUnifiedModel'
+import { partitionInbox } from './lib/inboxModel'
 import { IssuesView } from './views/IssuesView'
-import { NeedsView } from './views/NeedsView'
 import {
   blockerToContextChip,
   decisionToContextChip,
@@ -75,7 +83,6 @@ import { useWebPush } from './hooks/useWebPush'
 import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
 import { describeNotNeeded } from './lib/notNeededModel'
 import {
-  clampRailWidth,
   initialFeedState,
   loadFeedPrefs,
   loadRailPrefs,
@@ -143,6 +150,7 @@ function useMedia(query: string) {
 
 export function App() {
   const [route, navigate] = useRoute()
+  const [inboxSelectedKey, setInboxSelectedKey] = useState<string | null>(null)
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
@@ -157,13 +165,7 @@ export function App() {
   const [work, setWork] = useState<WorkResponse | null>(null)
   const [board, setBoard] = useState<BoardResponse | null>(null)
   const [scopes, setScopes] = useState<ScopesResponse | null>(null)
-  const [scopesLoading, setScopesLoading] = useState(false)
-  const [scopesRefreshingRepos, setScopesRefreshingRepos] = useState<Set<string>>(() => new Set())
-  const [scopesRefreshErrors, setScopesRefreshErrors] = useState<Record<string, string>>({})
-  const [scopesJustRefreshed, setScopesJustRefreshed] = useState<Record<string, number>>({})
-  const [scopesRefreshingAll, setScopesRefreshingAll] = useState<{ current: number; total: number } | null>(null)
-  const scopesRefreshingRef = useRef<Set<string>>(new Set())
-  const scopesAllInFlightRef = useRef(false)
+  const [, setScopesLoading] = useState(false)
   const hasScopesRef = useRef(false)
   const scopesInFlightRef = useRef(false)
   const [composerItemsByTarget, setComposerItemsByTarget] = useState<Record<string, ComposerContextItem[]>>({})
@@ -791,10 +793,17 @@ export function App() {
   )
   const askList = useMemo(() => [...needs, ...waiting], [needs, waiting])
   const routeAskId = route.name === 'needs' ? route.id : undefined
-  const selectedItem = useMemo(
-    () => askList.find((i) => i.id === routeAskId) || (routeAskId ? null : needs[0] || waiting[0] || null),
-    [askList, needs, waiting, routeAskId],
-  )
+  const selectedItem = useMemo(() => {
+    if (routeAskId) return askList.find((i) => i.id === routeAskId) || null
+    const { priority, other } = partitionInbox(needs, waiting)
+    return priority[0] || other[0] || waiting[0] || null
+  }, [askList, needs, waiting, routeAskId])
+
+  // A local selection only survives while the user stays on the same inbox route;
+  // deep links and route changes always win.
+  useEffect(() => {
+    setInboxSelectedKey(null)
+  }, [route.name, routeAskId])
 
   useEffect(() => {
     const ids = new Set(waiting.map((i) => i.id))
@@ -1154,66 +1163,6 @@ export function App() {
     [scopes?.products, board?.leads, openDiscussion],
   )
 
-  const handleRefreshProductScope = useCallback(
-    async (repo: string, opts?: { silentToast?: boolean }): Promise<{ ok: boolean; error?: string }> => {
-      if (scopesRefreshingRef.current.has(repo)) return { ok: false, error: 'Already refreshing' }
-      scopesRefreshingRef.current.add(repo)
-      setScopesRefreshingRepos(new Set(scopesRefreshingRef.current))
-      setScopesRefreshErrors((prev) => {
-        if (!(repo in prev)) return prev
-        const next = { ...prev }
-        delete next[repo]
-        return next
-      })
-      try {
-        const res = await refreshProductScope(repo)
-        if (!res || res.ok === false) {
-          const errMsg =
-            (typeof res?.reason === 'string' && res.reason) ||
-            "Couldn't refresh"
-          setScopesRefreshErrors((prev) => ({ ...prev, [repo]: errMsg }))
-          return { ok: false, error: errMsg }
-        }
-        await refreshScopes(true)
-        setScopesJustRefreshed((prev) => ({ ...prev, [repo]: Date.now() }))
-        if (!opts?.silentToast) showToast(`Refreshed ${repo} brief`)
-        return { ok: true }
-      } catch (err) {
-        const errMsg = err instanceof Error && err.message ? err.message : "Couldn't refresh"
-        setScopesRefreshErrors((prev) => ({ ...prev, [repo]: errMsg }))
-        return { ok: false, error: errMsg }
-      } finally {
-        scopesRefreshingRef.current.delete(repo)
-        setScopesRefreshingRepos(new Set(scopesRefreshingRef.current))
-      }
-    },
-    [refreshScopes, showToast],
-  )
-
-  const handleRefreshAllBriefs = useCallback(async () => {
-    const list = scopes?.products ?? []
-    if (scopesAllInFlightRef.current || list.length === 0) return
-    scopesAllInFlightRef.current = true
-    let okCount = 0
-    try {
-      for (let i = 0; i < list.length; i++) {
-        setScopesRefreshingAll({ current: i + 1, total: list.length })
-        const res = await handleRefreshProductScope(list[i].repo, { silentToast: true })
-        if (res.ok) okCount++
-      }
-      if (okCount === list.length) {
-        showToast(`Refreshed ${okCount} ${okCount === 1 ? 'brief' : 'briefs'}`)
-      } else if (okCount > 0) {
-        showToast(`Refreshed ${okCount}/${list.length} briefs`)
-      } else {
-        showToast("Couldn't refresh briefs")
-      }
-    } finally {
-      scopesAllInFlightRef.current = false
-      setScopesRefreshingAll(null)
-    }
-  }, [scopes?.products, handleRefreshProductScope, showToast])
-
   const composerBridge = useMemo<ComposerContextBridge>(
     () => ({
       itemsByTarget: composerItemsByTarget,
@@ -1417,6 +1366,22 @@ export function App() {
       ),
     [board, targets, notifications.unreadAgy, notifications.sessionAlerts, dismissedFeed],
   )
+
+  const homeInboxData = useMemo(
+    () => buildHomeInboxData({ needs, waiting, feed: recentFeed, alerts }),
+    [needs, waiting, recentFeed, alerts],
+  )
+
+  const inboxExplicitKey = routeAskId ? askKey(routeAskId) : inboxSelectedKey
+  const inboxSelection = useMemo<HomeInboxSelection>(() => {
+    if (route.name !== 'home' && route.name !== 'needs') return { kind: 'none', key: null, item: null }
+    if (inboxExplicitKey) {
+      const explicit = findHomeInboxSelection(homeInboxData, inboxExplicitKey)
+      if (explicit.kind !== 'none') return explicit
+    }
+    if (isNarrow) return { kind: 'none', key: null, item: null }
+    return findHomeInboxSelection(homeInboxData, defaultHomeInboxSelection(homeInboxData))
+  }, [route.name, inboxExplicitKey, homeInboxData, isNarrow])
 
   const settleAgy = useCallback(
     (targetName: string) => {
@@ -2424,7 +2389,7 @@ export function App() {
 
   const askView = (
     <AskView
-      item={selectedItem}
+      item={inboxSelection.kind === 'gate' ? inboxSelection.item : selectedItem}
       detail={detail}
       askListIds={askListIds}
       authMode={queue?.auth_mode || 'webauthn'}
@@ -2452,105 +2417,64 @@ export function App() {
     />
   )
 
+  const demoBanner = shouldShowDemoBanner(queue?.demo, demoBannerDismissed) ? (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+      data-testid="demo-banner"
+      role="status"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
+          Synthetic demo
+        </span>
+        <span>
+          Viewing sample data. Next: run <code className="font-mono text-foreground">bd init</code> in your repo, then{' '}
+          <code className="font-mono text-foreground">amaryl init</code> &amp; <code className="font-mono text-foreground">amaryl up</code>.
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="cursor-pointer rounded-sm border border-border bg-background px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-accent"
+          onClick={() => setHelpOpen(true)}
+        >
+          Shortcuts
+        </button>
+        <button
+          type="button"
+          className="cursor-pointer rounded-sm border-0 bg-transparent px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+          aria-label="Dismiss demo banner"
+          onClick={() => {
+            setDemoBannerDismissed(true)
+            saveDemoBannerDismissed(true)
+          }}
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>
+  ) : null
+
   let view: React.ReactNode = null
-  if (route.name === 'home')
+  if (route.name === 'home' || route.name === 'needs')
     view = (
-      <HomeView
-        scopes={scopes}
-        scopesLoading={scopesLoading}
-        scopesRefreshingRepos={scopesRefreshingRepos}
-        scopesRefreshErrors={scopesRefreshErrors}
-        scopesJustRefreshed={scopesJustRefreshed}
-        scopesRefreshingAll={scopesRefreshingAll}
-        activeTrackParam={route.track}
-        needs={needs}
-        alerts={alerts}
-        waiting={waiting}
-        board={board}
-        model={model}
-        loading={loading}
-        recentFeed={recentFeed}
-        unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => toggleFeedFromButton()}
-        railInsetPx={homeRailInset}
-        overdue={overdue}
-        onResolveAlert={handleResolveAlert}
-        onApproveRecommendation={answer}
-        onDiscussDecisionAgy={discussDecisionAgy}
-        onDiscussBlockerAgy={discussBlockerAgy}
-        onDiscussWithTarget={({ role, repo, chips, initialPrompt }) =>
-          openDiscussion({ role, repo, chips, initialPrompt })
-        }
-        onAddToDiscussion={({ repo, chips }) => openDiscussion({ role: 'agy', repo, chips, addOnly: true })}
-        onRefreshProductScope={(repo) => void handleRefreshProductScope(repo)}
-        onRefreshAllBriefs={() => void handleRefreshAllBriefs()}
-        reconnecting={queueBrieflyReconnecting}
-        onNavigate={navigate}
-        onOpenAsk={openAsk}
-        onOpenSession={(t, label, url) => openSession(t, 'left', label, url)}
-        onDetail={setDetailId}
-        onNudge={setNudgeLead}
-        onReview={review}
-        refreshing={globalRefreshing}
-        onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
-        onToast={showToast}
-        webPush={webPush}
-        demoBanner={
-          shouldShowDemoBanner(queue?.demo, demoBannerDismissed) ? (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
-              data-testid="demo-banner"
-              role="status"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
-                  Synthetic demo
-                </span>
-                <span>
-                  Viewing sample data. Next: run <code className="font-mono text-foreground">bd init</code> in your repo, then{' '}
-                  <code className="font-mono text-foreground">amaryl init</code> &amp; <code className="font-mono text-foreground">amaryl up</code>.
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  className="cursor-pointer rounded-sm border border-border bg-background px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-accent"
-                  onClick={() => setHelpOpen(true)}
-                >
-                  Shortcuts
-                </button>
-                <button
-                  type="button"
-                  className="cursor-pointer rounded-sm border-0 bg-transparent px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
-                  aria-label="Dismiss demo banner"
-                  onClick={() => {
-                    setDemoBannerDismissed(true)
-                    saveDemoBannerDismissed(true)
-                  }}
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          ) : null
-        }
-      />
-    )
-  else if (route.name === 'needs')
-    view = (
-      <NeedsView
-        needs={needs}
-        waiting={waiting}
-        products={scopes?.products}
-        leads={board?.leads}
-        selectedId={selectedItem?.id ?? null}
-        showList={!isNarrow || !routeAskId}
-        showAsk={!isNarrow || Boolean(routeAskId)}
-        onSelect={(id) => openAsk(id)}
-        onDiscussAgy={discussDecisionAgy}
+      <UnifiedInboxView
+        data={homeInboxData}
+        selected={inboxSelection}
+        isNarrow={isNarrow}
         ask={askView}
+        timeZone={board?.internals?.timezone}
+        demoBanner={route.name === 'home' ? demoBanner : null}
         refreshing={globalRefreshing}
         onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+        onSelect={(key) => {
+          const parsed = parseSelectionKey(key)
+          if (parsed.kind === 'ask' && parsed.key) openAsk(parsed.key.slice(4))
+          else setInboxSelectedKey(key)
+        }}
+        onBack={() => setInboxSelectedKey(null)}
+        onOpenSession={(targetName) => openSession(targetName, 'left')}
+        onDetail={(issueId) => setDetailId(issueId)}
       />
     )
   else if (route.name === 'issues')

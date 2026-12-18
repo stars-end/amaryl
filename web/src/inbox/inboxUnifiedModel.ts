@@ -3,7 +3,6 @@
 // order come from lib/inboxModel.ts.
 import type {
   AgyMessage,
-  FeedItem,
   OpenCodeMessage,
   ProductScope,
   QueueItem,
@@ -14,6 +13,7 @@ import type {
   WidgetRejection,
   WidgetV1,
 } from '../types'
+import type { FeedItem } from '../shell/feedModel.ts'
 import { partitionInbox } from '../lib/inboxModel.ts'
 
 export const INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates'] as const
@@ -397,7 +397,7 @@ export function artifactHeadline(item: Pick<InboxArtifactItem, 'widgets'>): stri
 }
 
 /** Resolve repo/harness for a session list; target names use `<repo>:agy|:oc`. */
-export function sessionMeta(target: ReviewTarget, harness: 'agy' | 'opencode'): { repo: string; label: string } {
+export function sessionMeta(target: ReviewTarget, _harness: 'agy' | 'opencode'): { repo: string; label: string } {
   const base = target.target_name.split(':')[0] || target.window_label || target.target_name
   const repo = target.window_label || base
   const label = target.session_title || base
