@@ -21,6 +21,7 @@ const css = readFileSync(new URL('../src/schemes/primitives.css', import.meta.ur
   + readFileSync(new URL('../src/schemes/surfaces.css', import.meta.url), 'utf8')
 const parsed = parseSchemes(css)
 
+const tokens = readFileSync(new URL('../src/tokens.css', import.meta.url), 'utf8')
 const tintOf = (hue: number): Oklch => ({ l: PANE_TINT_L, c: PANE_TINT_C, h: hue })
 
 /** The header strip: the repo tint at the given alpha over the pane body surface (what the browser composites). */
@@ -96,7 +97,6 @@ describe('WCAG contrast on tinted panes', () => {
 })
 
 describe('filled accent controls are readable', () => {
-  const tokens = readFileSync(new URL('../src/tokens.css', import.meta.url), 'utf8')
   it('the foreground of a filled accent control is the scheme on-accent ink, in both shadcn names', () => {
     // Button (default), Badge and Checkbox all paint `bg-primary text-primary-foreground`; the
     // selection highlight and inputs use `selection:bg-primary selection:text-primary-foreground`.
@@ -113,6 +113,62 @@ describe('filled accent controls are readable', () => {
       for (const fill of ['--c-accent', '--c-accent-hover']) {
         const c = contrast(on, hexToRgb(s[fill]))
         assert.ok(c >= 4.5, `${name} ${ink} ${s[ink]} on ${fill} ${s[fill]} ${c.toFixed(2)}:1 < 4.5`)
+      }
+    })
+  }
+})
+
+describe('the accent palette is readable as a surface', () => {
+  /**
+   * Resolve a custom property through the token files (each `--x: var(--y)` edge followed to a
+   * scheme literal), the way the browser does for the current scheme.
+   */
+  const tokenMap = (): Record<string, string> => {
+    const out: Record<string, string> = {}
+    const source = tokens.replace(/\/\*[\s\S]*?\*\//g, '')
+    for (const m of source.matchAll(/(--[\w-]+):\s*([^;]+);/g)) out[m[1]] = m[2].trim()
+    return out
+  }
+  const resolve = (name: string, scheme: Record<string, string>, seen = new Set<string>()): string | null => {
+    if (seen.has(name)) return null
+    const literal = scheme[name] ?? tokenMap()[name]
+    if (literal === undefined) return null
+    const ref = /^var\((--[\w-]+)\)$/.exec(literal)
+    if (!ref) return /^#[0-9a-f]{6}$/i.test(literal) ? literal : null
+    return resolve(ref[1], scheme, new Set([...seen, name]))
+  }
+
+  it('the Tailwind accent palette is the neutral raised surface, never the saturated fill', () => {
+    // `bg-accent` paints hover washes, menu focus and active segments with `text-accent-foreground`
+    // or `text-foreground` on top; a saturated fill under that light ink is unreadable in four schemes.
+    for (const name of SCHEMES) {
+      const s = parsed[name]
+      const accent = resolve('--color-accent', s)
+      const shadcnAccent = resolve('--accent', s)
+      assert.equal(accent, s['--s5'], `${name}: --color-accent should paint the raised surface --s5, got ${accent}`)
+      assert.equal(shadcnAccent, s['--s5'], `${name}: --accent should paint the raised surface --s5, got ${shadcnAccent}`)
+    }
+  })
+
+  for (const name of SCHEMES) {
+    const s = parsed[name]
+    it(`${name}: text on the accent palette's surface and on the accent fill both clear 4.5:1`, () => {
+      const pairs: Array<[string, string]> = [
+        ['--color-accent-foreground', '--color-accent'],
+        ['--accent-foreground', '--accent'],
+        ['--primary-foreground', '--primary'],
+        ['--color-accent-fill-foreground', '--color-accent-fill'],
+      ]
+      for (const [fg, bg] of pairs) {
+        const f = resolve(fg, s)
+        const b = resolve(bg, s)
+        if (!f || !b) {
+          // A fill pair only counts where the fill exists; every other pair must resolve.
+          assert.ok(bg === '--color-accent-fill' && !b, `${name}: ${fg} / ${bg} do not resolve (${f} / ${b})`)
+          continue
+        }
+        const c = contrast(hexToRgb(f), hexToRgb(b))
+        assert.ok(c >= 4.5, `${name} ${fg} ${f} on ${bg} ${b} ${c.toFixed(2)}:1 < 4.5`)
       }
     })
   }
