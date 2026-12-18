@@ -28,7 +28,7 @@ import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
-import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
+import { READ_SLOTS_EXPR, hasSlot, waitForSessionModel } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -723,6 +723,59 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
       await list.locator(`[data-testid="session-switcher-row"][data-key="${key}"]`).click()
       await page.waitForFunction(hasSlot, [[c.slot, key]], { timeout: 5000 })
     }
+    // The floating toast must clear every composer textarea and Send button in every slot.
+    const assertToastClear = (label, selector) =>
+      page
+        .evaluate((sel) => {
+          const shown = (el) => el.getClientRects().length > 0
+          const box = (el) => {
+            const r = el.getBoundingClientRect()
+            return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+          }
+          const overlap = (a, b) =>
+            a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
+          const el = document.querySelector(sel)
+          if (!el) return null
+          const toast = box(el)
+          const composers = [...document.querySelectorAll('textarea, [data-composer]')]
+            .filter(shown)
+            .map((node) => ({ ...box(node), slot: node.closest('[data-pane-slot]')?.getAttribute('data-pane-slot') ?? '?' }))
+          const sendButtons = [...document.querySelectorAll('button')]
+            .filter(shown)
+            .filter((node) => {
+              const text = (node.textContent || '').trim()
+              const aria = node.getAttribute('aria-label') || ''
+              const title = node.getAttribute('title') || ''
+              return /^(send|queue|hold|send now|steer|running)/i.test(text) || /\bsend\b/i.test(aria) || /\bsend\b/i.test(title)
+            })
+            .map((node) => ({
+              ...box(node),
+              slot: node.closest('[data-pane-slot]')?.getAttribute('data-pane-slot') ?? '?',
+              text: (node.textContent || '').trim(),
+            }))
+          return {
+            toast: { x: toast.left, y: toast.top, width: toast.right - toast.left, height: toast.bottom - toast.top },
+            composers,
+            sendButtons,
+            hits: [
+              ...composers.filter((b) => overlap(toast, b)).map((b) => `composer textarea in slot ${b.slot}`),
+              ...sendButtons.filter((b) => overlap(toast, b)).map((b) => `Send button in slot ${b.slot} (${JSON.stringify(b.text)})`),
+            ],
+          }
+        }, selector)
+        .then((geo) => {
+          if (!geo) {
+            fail(`${c.name}: ${label} missing before the clear-of-composers check`)
+            return geo
+          }
+          if (geo.hits.length) fail(`${c.name}: ${label} overlaps ${geo.hits.join(', ')}`)
+          if (geo.composers.length === 0) fail(`${c.name}: ${label}: no visible composer textarea to check`)
+          if (geo.sendButtons.length === 0) fail(`${c.name}: ${label}: no visible Send button to check`)
+          if (geo.hits.length === 0 && geo.composers.length > 0 && geo.sendButtons.length > 0) {
+            log(`${c.name}: ${label} clears ${geo.composers.length} composer textarea(s) and ${geo.sendButtons.length} Send button(s) (toast x=${geo.toast.x.toFixed(0)} y=${geo.toast.y.toFixed(0)} w=${geo.toast.width.toFixed(0)} h=${geo.toast.height.toFixed(0)})`)
+          }
+          return geo
+        })
     // Reference node identities of the switched slot's outer cell/frame and every sibling.
     const switchedRefsBefore = baseline.containers.length
     if (!switchedRefsBefore) fail(`${c.name}: no column containers found`)
@@ -762,6 +815,7 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
       if (!/Undo/.test(overlay.undoText)) fail(`${c.name}: toast has no Undo button (${JSON.stringify(overlay.undoText)})`)
       else log(`${c.name}: undo toast is a ${overlay.position} z-${overlay.z} overlay with a reachable Undo button`)
     }
+    await assertToastClear('undo toast', '[data-testid="slot-undo-toast"]')
     await page.waitForTimeout(600)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, c.shot) })
 
@@ -807,6 +861,35 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
     else log(`${c.name}: ${samples.length} animation-frame samples over ${(samples[samples.length - 1].t - samples[0].t).toFixed(0)}ms stayed byte-for-byte stable`)
     if (!samples.some((s) => s.toast)) fail(`${c.name}: sampler never saw the undo toast`)
     if (samples[samples.length - 1].toast) fail(`${c.name}: undo toast still visible at the end of sampling`)
+
+    // 2. The notice toast shares the same floating layer. Leave the OpenCode lead open, then reload
+    // with its browser route removed: opening that lead from Home focuses its pane in place and
+    // raises the notice toast, so every column keeps its composer for the geometry check.
+    if (c.autoDismiss) {
+      await switchTo(c.oldKey)
+      await page.waitForFunction(hasSlot, [[c.slot, c.oldKey]], { timeout: 5000 })
+    }
+    await page.route('**/api/review-targets', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      for (const target of body.targets ?? []) {
+        if (target.target_name === 'lumen-park:oc') delete target.session_url
+      }
+      await route.fulfill({ status: response.status(), headers: response.headers(), body: JSON.stringify(body) })
+    })
+    await page.reload()
+    await page.locator('[data-testid="session-toolbar"]').waitFor({ timeout: 5000 })
+    await waitForSessionModel(page)
+    await page.locator('.sb-item', { hasText: 'Home' }).first().click()
+    const lead = page.locator('button[title="Open Widgets Lead"]').first()
+    await lead.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${c.name}: Home lead button missing for the notice path`))
+    await lead.click()
+    const notice = page.locator('[data-testid="slot-notice-toast"]')
+    await notice.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail(`${c.name}: notice toast did not appear`))
+    await assertToastClear('notice toast', '[data-testid="slot-notice-toast"]')
+    const dismissNotice = page.locator('[data-testid="slot-notice-toast"] [aria-label="Dismiss notice"]')
+    await dismissNotice.click()
+    await notice.waitFor({ state: 'detached', timeout: 2000 }).catch(() => fail(`${c.name}: notice toast did not clear on dismiss`))
     await ctx.close()
   }
 })

@@ -563,6 +563,7 @@ export function SessionCanvas({
         data-maximized={maximized || ''}
         data-overlay={overlay}
         data-quad={quadOn || undefined}
+        data-quad-arrangement={quad?.arrangement}
         data-slots={panes.layout.visible}
         data-tier={panes.tier}
         aria-label="Sessions"
@@ -858,7 +859,7 @@ export function SessionCanvas({
         </div>
         {!opencodeDown && (panes.undo || panes.notice) && (
           <div
-            className="pointer-events-none absolute inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2 px-4"
+            className="pointer-events-none absolute inset-x-0 top-[calc(var(--toolbar-h)+var(--pane-header-h)+8px)] z-50 flex flex-col items-center gap-2 px-4"
             data-testid="slot-toast-layer"
           >
             {panes.undo && (
