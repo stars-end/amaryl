@@ -2662,8 +2662,6 @@ export function App() {
             <ThemePicker
               appearance={appearance}
               onChange={updateAppearance}
-              distinctThemes={panes.distinctThemes}
-              onToggleDistinctThemes={panes.toggleDistinctColumnThemes}
               className="size-9 md:size-6"
             />
             <PushNotificationBell webPush={webPush} variant="phone" />

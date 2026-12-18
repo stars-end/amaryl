@@ -650,7 +650,9 @@ export function SessionCanvas({
               appearance={appearance}
               onChange={onAppearanceChange}
               distinctThemes={panes.distinctThemes}
-              onToggleDistinctThemes={panes.toggleDistinctColumnThemes}
+              onToggleDistinctThemes={
+                !isPhone && panes.layout.visible > 1 ? panes.toggleDistinctColumnThemes : undefined
+              }
             />
             {webPush ? (
               <PushNotificationBell
@@ -773,8 +775,6 @@ export function SessionCanvas({
             <ThemePicker
               appearance={appearance}
               onChange={onAppearanceChange}
-              distinctThemes={panes.distinctThemes}
-              onToggleDistinctThemes={panes.toggleDistinctColumnThemes}
               className="size-9 md:size-6"
             />
             {webPush && <PushNotificationBell webPush={webPush} variant="phone" />}
