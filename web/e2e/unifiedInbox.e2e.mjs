@@ -16,7 +16,9 @@
  *   4. an empty Needs Decision section collapses to the one-line `0 gates` pill;
  *   5. phone is list -> detail with a Back control for gates and updates;
  *   6. zero horizontal overflow and review PNGs at 3440x1440, 1440x900, 390x844
- *      after animations have settled.
+ *      after animations have settled: inbox-home-3440x1440.png,
+ *      inbox-home-1440x900.png, inbox-home-390x844-list.png and
+ *      inbox-home-390x844-detail.png.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -327,7 +329,10 @@ const reportErrors = (label, errors) => {
       const overflow = await OVERFLOW(page)
       if (overflow) fail(`${vp.name} home: horizontal overflow (${overflow})`)
       else log(`${vp.name} home: no horizontal overflow`)
-      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-home-${vp.name}.png`) })
+      if (SHOTS) {
+        const shot = vp.width === 390 ? 'inbox-home-390x844-list.png' : `inbox-home-${vp.name}.png`
+        await page.screenshot({ path: path.join(SHOTS, shot) })
+      }
 
       if (vp.width > 768) {
         const update = page.locator('[data-testid="inbox-update-row"][data-id="shipped:fx-shipped-1"]')
@@ -345,7 +350,7 @@ const reportErrors = (label, errors) => {
         const detailOverflow = await OVERFLOW(page)
         if (detailOverflow) fail(`${vp.name} gate detail: horizontal overflow (${detailOverflow})`)
         else log(`${vp.name} gate detail: no horizontal overflow`)
-        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-home-detail-${vp.name}.png`) })
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-home-390x844-detail.png') })
       }
     } finally {
       reportErrors(vp.name, errors)

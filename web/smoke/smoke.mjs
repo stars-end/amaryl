@@ -2527,7 +2527,7 @@ async function checkLiveScopesFlow(browser) {
     await feedBtn.waitFor({ state: 'visible', timeout: 5000 })
 
     // 1-click "Discuss with <repo> · agy" from the Needs Decision card, then return via breadcrumb.
-    const discuss = page.locator('[data-testid="discuss-agy-decision"]:visible').first()
+    const discuss = page.locator('[data-testid="ask-discuss"]:visible').first()
     await discuss.waitFor({ state: 'visible', timeout: 5000 })
     await discuss.click()
     await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 8000 })
@@ -2952,24 +2952,33 @@ async function checkUltrawideFeedDock(browser) {
   }
   const assertDensity = async (page, width, label) => {
     const ultra = width >= 2200
-    const homeCap = await maxWidthPx(page, '[data-testid="home-content"]')
     const fleetCap = await maxWidthPx(page, '[data-testid="fleet-content"]')
     if (label === 'home') {
-      // An open docked Inbox | Feed rail shrinks the Home cap by exactly its width.
-      const railW = await page.locator(RAIL).evaluate((el) => el.getBoundingClientRect().width).catch(() => 0)
-      const expectedHome = railW > 0 ? 2040 - Math.round(railW) : 1680
-      assertNear(homeCap, expectedHome, `density-${width} home: expected content cap ${expectedHome}px, got ${homeCap}`)
-      const cols = await gridColumns(page, '[data-testid="home-scope-grid"]')
-      if (cols !== 3) fail(`density-${width} home: expected 3 scope columns, got ${cols}`)
-      const card = page.locator('[data-testid="home-decision-card"]').first()
-      if ((await card.count()) === 0) {
-        fail(`density-${width} home: missing Needs you row`)
+      // Home is the full-bleed Unified Priority Inbox: no content cap, no old
+      // scope grid, and the split fills the main area to the docked rail.
+      const inbox = page.locator('[data-testid="unified-inbox"]')
+      if ((await inbox.count()) === 0) {
+        fail(`density-${width} home: missing Unified Priority Inbox`)
       } else {
-        const lastCol = await card.evaluate((el) => {
-          const cols = getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/)
-          return Number.parseFloat(cols[cols.length - 1] || '0')
-        })
-        assertNear(lastCol, 292, `density-${width} home: expected Needs you row fixed 292px column, got ${lastCol}`)
+        const box = await inbox.boundingBox()
+        const mainBox = await page.locator('main.am-main').boundingBox()
+        if (!box || !mainBox) {
+          fail(`density-${width} home: missing inbox or main bounds`)
+        } else {
+          assertNear(box.x, mainBox.x, `density-${width} home: inbox left ${box.x} != main left ${mainBox.x}`)
+          assertNear(box.x + box.width, mainBox.x + mainBox.width, `density-${width} home: inbox right ${box.x + box.width} != main right ${mainBox.x + mainBox.width}`)
+        }
+        const grid = await inbox.evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim())
+        if (!/^340px\s/.test(grid)) fail(`density-${width} home: expected 340px inbox list column, got ${grid}`)
+        if ((await page.locator('[data-testid="inbox-reading-pane"]').count()) === 0) {
+          fail(`density-${width} home: inbox reading pane missing`)
+        }
+      }
+      if ((await page.locator('[data-testid="home-content"]').count()) !== 0) {
+        fail(`density-${width} home: legacy Home content cap should be removed`)
+      }
+      if ((await page.locator('[data-testid="home-scope-grid"]').count()) !== 0) {
+        fail(`density-${width} home: legacy Home scope grid should not render on the inbox Home`)
       }
     } else if (label === 'fleet-usage') {
       assertNear(fleetCap, ultra ? 2400 : 1760, `density-${width} fleet-usage: expected shared fleet cap ${ultra ? 2400 : 1760}px, got ${fleetCap}`)
@@ -3418,17 +3427,18 @@ async function checkUltrawideDensityBaseline(browser) {
     })
     await page.goto(`${BASE}/#/`)
     await page.waitForLoadState('networkidle')
-    const homeMax = await page.locator('[data-testid="home-content"]').evaluate((el) => getComputedStyle(el).maxWidth)
-    if (homeMax !== '1224px') fail(`density-1440 home: expected 1224px content cap, got ${homeMax}`)
-    if ((await cols('[data-testid="home-scope-grid"]')) !== 2) fail('density-1440 home: expected 2 scope columns')
-    const needCard = page.locator('[data-testid="home-decision-card"]').first()
-    if ((await needCard.count()) > 0) {
-      const lastCol = await needCard.evaluate((el) => {
-        const parts = getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/)
-        return Number.parseFloat(parts[parts.length - 1] || '0')
-      })
-      if (Math.abs(lastCol - 292) > 1) fail(`density-1440 home: expected Needs you fixed 292px column, got ${lastCol}`)
+    const inbox = page.locator('[data-testid="unified-inbox"]')
+    await inbox.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('[data-testid="home-content"]').count()) !== 0) fail('density-1440 home: legacy Home content cap should be removed')
+    if ((await page.locator('[data-testid="home-scope-grid"]').count()) !== 0) fail('density-1440 home: legacy Home scope grid should not render on the inbox Home')
+    const inboxBox = await inbox.boundingBox()
+    const mainBox = await page.locator('main.am-main').boundingBox()
+    if (!inboxBox || !mainBox || Math.abs(inboxBox.x - mainBox.x) > 1 || Math.abs(inboxBox.x + inboxBox.width - mainBox.x - mainBox.width) > 1) {
+      fail(`density-1440 home: inbox should be full-bleed inside main (inbox=${JSON.stringify(inboxBox)} main=${JSON.stringify(mainBox)})`)
     }
+    const homeGrid = await inbox.evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim())
+    if (!/^340px\s/.test(homeGrid)) fail(`density-1440 home: expected 340px inbox list column, got ${homeGrid}`)
+    await page.locator('[data-testid="inbox-reading-pane"]').waitFor({ state: 'visible', timeout: 5000 })
     await page.evaluate(() => { window.location.hash = '#/fleet?tab=usage' })
     await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 })
     if ((await cols('[data-testid="fleet-usage-grid"]')) !== 2) fail('density-1440 fleet-usage: expected 2 top-grid columns')
@@ -3448,7 +3458,12 @@ async function checkUltrawideDensityBaseline(browser) {
     await page.goto(`${BASE}/#/`)
     await page.waitForLoadState('networkidle')
     if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail('density-390 home: horizontal overflow')
-    await page.locator('.am-scopes-phone').waitFor({ state: 'visible', timeout: 5000 })
+    const mobileInbox = page.locator('[data-testid="unified-inbox"]')
+    await mobileInbox.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await mobileInbox.getAttribute('data-list')) !== 'true' || (await mobileInbox.getAttribute('data-detail')) !== 'false') {
+      fail('density-390 home: expected the inbox list before a row is selected')
+    }
+    if ((await page.locator('[data-testid="inbox-reading-pane"]').count()) !== 0) fail('density-390 home: reading pane rendered before selection')
     await page.evaluate(() => { window.location.hash = '#/fleet?tab=usage' })
     await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 })
     if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail('density-390 fleet-usage: horizontal overflow')
