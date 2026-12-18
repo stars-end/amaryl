@@ -29,7 +29,7 @@ function layout(slots: string[], visible: 1 | 2 | 4): SlotsLayout {
 describe('repo contrast: pane and sidebar share one chroma, below amber', () => {
   const css = read('../src/shell/shell.css') + read('../src/schemes/pane.css')
   const chroma = (sel: string) => {
-    const m = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \{[^}]*--repo-c: ([\\d.]+);`).exec(css)
+    const m = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} {[^}]*--repo-c: ([\\d.]+);`).exec(css)
     assert.ok(m, `${sel} should set --repo-c`)
     return Number(m[1])
   }

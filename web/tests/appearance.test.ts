@@ -91,7 +91,11 @@ describe('appearance preference', () => {
  */
 describe('pre-paint script', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
-  const script = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? ''
+  // The first inline block: everything between the bare <script> opener and the closer that
+  // ends it (the module tag that boots the app comes after, with its own attributes).
+  const open = html.indexOf('<script>')
+  const close = html.indexOf('</script>', open)
+  const script = open >= 0 && close >= 0 ? html.slice(open + '<script>'.length, close) : ''
   const run = (stored: string | null) => {
     const ds: Record<string, string> = {}
     const get = (el: unknown, name: string) => (el === rootEl && name.startsWith('--') ? '' : '')
