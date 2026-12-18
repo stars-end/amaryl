@@ -1482,7 +1482,7 @@ def _normalize_ledger_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
         row.get("decode_tps") if row.get("decode_tps") is not None else row.get("decode_tok_s")
     )
     decode_out_tokens = _to_int(row.get("decode_out_tokens"), 0)
-    decode_ms = _to_float(row.get("decode_ms")) or 0.0
+    decode_ms = _to_float(row.get("decode_ms"))
 
     cache_hit_pct = _to_float(row.get("cache_hit_pct"))
     if cache_hit_pct is None:
@@ -1687,8 +1687,16 @@ def _aggregate_worker_cohort(model: str, rows: Sequence[Mapping[str, Any]], *, r
     merge_times = sorted(float(r["merge_s"]) for r in rows if r["merge_s"] is not None and r["merge_s"] >= 0)
     ttfts = sorted(float(r["ttft_p50_ms"]) for r in rows if r["ttft_p50_ms"] is not None and r["ttft_p50_ms"] > 0)
 
-    dec_out_sum = sum(int(r["decode_out_tokens"]) for r in rows if r["decode_out_tokens"] > 0 and r["decode_ms"] > 0)
-    dec_ms_sum = sum(float(r["decode_ms"]) for r in rows if r["decode_out_tokens"] > 0 and r["decode_ms"] > 0)
+    dec_out_sum = sum(
+        int(r["decode_out_tokens"])
+        for r in rows
+        if r["decode_out_tokens"] > 0 and r["decode_ms"] is not None and r["decode_ms"] > 0
+    )
+    dec_ms_sum = sum(
+        float(r["decode_ms"])
+        for r in rows
+        if r["decode_out_tokens"] > 0 and r["decode_ms"] is not None and r["decode_ms"] > 0
+    )
     if dec_out_sum > 0 and dec_ms_sum > 0:
         decode_tps = round(dec_out_sum / (dec_ms_sum / 1000.0), 1)
     else:
@@ -2885,11 +2893,8 @@ def _build_leads_scorecard(
         overseen_merged = [r for r in matched_rows if r.get("merged")]
         fpc_n = sum(1 for r in overseen_merged if r.get("first_pass_clean"))
         tax_src = overseen_merged if overseen_merged else matched_rows
-        overseen_tax = (
-            round(sum(float(r.get("rework_tax") or 0.0) for r in tax_src) / len(tax_src), 2)
-            if tax_src
-            else None
-        )
+        tax_vals = [v for v in (_to_float(r.get("rework_tax")) for r in tax_src) if v is not None]
+        overseen_tax = round(sum(tax_vals) / len(tax_vals), 2) if tax_vals else None
         leads.append({
             **row,
             "overseen_beads": overseen_beads,
@@ -2916,6 +2921,7 @@ def _build_leads_scorecard(
         overseen_merged = [r for r in items if r.get("merged")]
         fpc_n = sum(1 for r in overseen_merged if r.get("first_pass_clean"))
         tax_src = overseen_merged if overseen_merged else items
+        tax_vals = [v for v in (_to_float(r.get("rework_tax")) for r in tax_src) if v is not None]
         leads.append({
             "provider": prov,
             "model": mod,
@@ -2942,8 +2948,8 @@ def _build_leads_scorecard(
                 round((fpc_n / len(overseen_merged)) * 100.0, 1) if overseen_merged else None
             ),
             "overseen_rework_tax_avg": (
-                round(sum(float(r.get("rework_tax") or 0.0) for r in tax_src) / len(tax_src), 2)
-                if tax_src
+                round(sum(tax_vals) / len(tax_vals), 2)
+                if tax_vals
                 else None
             ),
         })

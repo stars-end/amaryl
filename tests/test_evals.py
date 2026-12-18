@@ -1456,8 +1456,12 @@ def test_projection_v2_finalized_and_legacy_mixed_payload_keeps_known_facts(tmp_
             "canary": {"arms": []},
         }
     })
-    (eval_dir / "summary.json").write_text(json.dumps(doc), encoding="utf-8")
     ledger_path.write_text("", encoding="utf-8")
+    summary_path = eval_dir / "summary.json"
+    summary_path.write_text(json.dumps(doc), encoding="utf-8")
+    # Make the fresh summary deterministically newer than the ledger, independent of fs mtime ticks.
+    ledger_mtime = ledger_path.stat().st_mtime
+    os.utime(summary_path, (ledger_mtime + 10.0, ledger_mtime + 10.0))
     cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
 
     snap = build_evals_snapshot(cfg, window="7d", now=NOW)
@@ -1759,3 +1763,56 @@ def test_evals_tracker_swr_serves_stale_without_blocking_and_refreshes_in_backgr
     fresh = tracker.snapshot(window="7d")
     assert fresh["revision"] == 2 and fresh["cached"] is True
     assert revisions == [1, 2]
+
+
+def test_leads_scorecard_rework_tax_avg_ignores_missing_values_and_nulls_all_missing() -> None:
+    telemetry = [
+        {"provider": "anthropic", "model": "claude-opus-4-5", "role": "lead", "calls": 1},
+    ]
+    ledger_rows = [
+        # Matched lead model: one merged row with a known value, one missing,
+        # one known, one missing the key entirely.
+        {"lead_model": "anthropic/claude-opus-4-5", "merged": True, "rework_tax": 2.0},
+        {"lead_model": "anthropic/claude-opus-4-5", "merged": True, "rework_tax": None},
+        {"lead_model": "anthropic/claude-opus-4-5", "merged": True, "rework_tax": 1.0},
+        {"lead_model": "anthropic/claude-opus-4-5", "merged": True},
+        # Ledger-only lead (no routing telemetry): missing rows excluded from average.
+        {"lead_model": "openai/gpt-5-lead", "merged": True, "rework_tax": 4.0},
+        {"lead_model": "openai/gpt-5-lead", "merged": True, "rework_tax": None},
+        # Ledger-only lead with no known rework_tax at all: average must be null, not 0.0.
+        {"lead_model": "provider-c/offline-lead", "merged": True, "rework_tax": None},
+        {"lead_model": "provider-c/offline-lead", "merged": True},
+    ]
+    leads = evals_mod._build_leads_scorecard(telemetry, ledger_rows, [])
+    by_model = {l["model"]: l for l in leads}
+    assert by_model["claude-opus-4-5"]["overseen_rework_tax_avg"] == 1.5
+    assert by_model["gpt-5-lead"]["overseen_rework_tax_avg"] == 4.0
+    assert by_model["offline-lead"]["overseen_rework_tax_avg"] is None
+
+
+def test_normalize_ledger_row_missing_decode_ms_stays_null_and_aggregates_safely() -> None:
+    base = {
+        "schema_version": 2,
+        "bead_id": "bd-missing-decode",
+        "repo": "repo-a",
+        "closed_at": (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "served_model": "provider-a/model-x",
+        "merged": True,
+        "loc": 120,
+        "lead_review_rounds": 0,
+        "rework_commits": 0,
+        "ci_red_runs": 0,
+        "decode_out_tokens": 100,
+        "decode_tps": 42.0,
+    }
+    assert evals_mod._normalize_ledger_row(base)["decode_ms"] is None
+    legacy_no_schema = evals_mod._normalize_ledger_row({k: v for k, v in base.items() if k != "schema_version"})
+    assert legacy_no_schema["decode_ms"] is None
+    # Explicit values (including a real 0) are preserved.
+    assert evals_mod._normalize_ledger_row({**base, "decode_ms": 0})["decode_ms"] == 0.0
+    assert evals_mod._normalize_ledger_row({**base, "decode_ms": 250})["decode_ms"] == 250.0
+    # Aggregation falls back to decode_tps instead of treating missing decode_ms as 0.
+    cohort = evals_mod._aggregate_worker_cohort(
+        "provider-a/model-x", [evals_mod._normalize_ledger_row(base)]
+    )
+    assert cohort["decode_tps"] == 42.0
