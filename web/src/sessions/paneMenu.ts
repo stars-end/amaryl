@@ -1,5 +1,6 @@
 /** The rows of a pane's overflow menu, in order. Pure so the palette and tests share one list. */
 import type { PaneMenu, PaneMenuItem } from './paneMeta.ts'
+import { SCHEME_LABELS, SCHEMES } from '../lib/schemes.ts'
 
 export function paneMenuItems(menu: PaneMenu | null | undefined): PaneMenuItem[] {
   if (!menu) return []
@@ -17,6 +18,21 @@ export function paneMenuItems(menu: PaneMenu | null | undefined): PaneMenuItem[]
         disabled: i === menu.slot,
         onSelect: () => menu.onMoveTo!(i),
       })),
+    })
+  }
+  if (menu.onSetTheme) {
+    items.push({
+      id: 'column-theme',
+      label: 'Column theme',
+      children: [
+        { label: 'Match global', value: 'global', checked: !menu.theme, onSelect: () => menu.onSetTheme!(null) },
+        ...SCHEMES.map((s) => ({
+          label: SCHEME_LABELS[s],
+          value: s,
+          checked: menu.theme === s,
+          onSelect: () => menu.onSetTheme!(s),
+        })),
+      ],
     })
   }
   if (menu.onCopyId) items.push({ id: 'copy-id', label: 'Copy session ID', onSelect: menu.onCopyId })

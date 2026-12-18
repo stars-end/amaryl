@@ -27,11 +27,14 @@ import {
   emptySlot,
   makeSlot,
   MAX_SLOTS,
+  setSlotTheme,
   slotIndexVisible,
+  toggleDistinctColumnThemes,
   type LayoutAction,
   type PaneSlot,
   type SlotsLayout,
 } from './paneSlots.ts'
+import type { SchemeName } from '../lib/schemes.ts'
 
 export const FLASH_MS = 400
 export const UNDO_MS = 4_000
@@ -96,6 +99,10 @@ export type SlotAction =
   | { type: 'reload'; slot: number }
   /** Column widths from the resizable panel group. */
   | { type: 'panels'; panels: Record<string, unknown>; sizes?: number[] }
+  /** Per-column scheme override; null resets the column to match the global scheme. */
+  | { type: 'theme'; slot: number; theme: SchemeName | null }
+  /** Toggle the four-column distinct-theme preset across slots 1..4. */
+  | { type: 'theme-distinct' }
   /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). */
   /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). The rule
    * reads the layout *at reduce time*, so a seed dispatched earlier in the same effect pass
@@ -132,7 +139,7 @@ export function initialSlotState(layoutIn: SlotsLayout, back: readonly (readonly
 const sessionOf = (slot: PaneSlot | undefined): OpenedSession | null =>
   slot?.targetName ? { sessionId: slot.targetName, url: slot.url, ...(slot.label ? { label: slot.label } : {}) } : null
 
-const toSlot = (s: OpenedSession): PaneSlot => makeSlot(s.sessionId, s.url, s.label)
+const toSlot = (s: OpenedSession, theme?: SchemeName): PaneSlot => makeSlot(s.sessionId, s.url, s.label, theme)
 
 /** Index of the slot showing `sessionId`, or -1. */
 export function slotOfSession(layout: SlotsLayout, sessionId: string): number {
@@ -199,8 +206,9 @@ function replaceInSlot(state: SlotState, slot: number, session: OpenedSession, n
   const slots = state.layout.slots.slice()
   // No session in two slots: a move pulls it out of wherever it was.
   const from = slotOfSession(state.layout, session.sessionId)
-  if (from >= 0 && from !== slot) slots[from] = emptySlot(from)
-  slots[slot] = toSlot(session)
+  if (from >= 0 && from !== slot) slots[from] = emptySlot(from, slots[from]?.theme)
+  // The column keeps its own theme when its session changes.
+  slots[slot] = toSlot(session, cur?.theme)
   const replaced = sessionOf(cur)
   const back = replaced ? pushBack(state, slot, replaced, now) : state.back
   const undo: UndoToast | null = replaced ? { slot, entry: back[slot][back[slot].length - 1], tick: now } : null
@@ -221,8 +229,10 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
         const target = actionActive(state)
         const displaced = sessionOf(state.layout.slots[target])
         const slotsArr = state.layout.slots.slice()
-        slotsArr[target] = toSlot(session)
-        slotsArr[at] = displaced ? toSlot(displaced) : emptySlot(at)
+        slotsArr[target] = toSlot(session, slotsArr[target]?.theme)
+        slotsArr[at] = displaced ? toSlot(displaced, slotsArr[at]?.theme) : emptySlot(at, slotsArr[at]?.theme)
+        // A swap loses nothing (the displaced session moves to the hidden slot), so it
+        // is not a replace: nothing is pushed and any earlier toast is spent.
         return withActive({ ...state, layout: { ...state.layout, slots: slotsArr }, undo: null, flash: { slot: target, tick: now } }, target)
       }
       const empty = state.layout.slots.findIndex((s, i) => isVisible(state, i) && !s.targetName)
@@ -266,8 +276,8 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
       const entry = stack[stack.length - 1]
       const slotsArr = state.layout.slots.slice()
       const from = slotOfSession(state.layout, entry.sessionId)
-      if (from >= 0 && from !== slot) slotsArr[from] = emptySlot(from)
-      slotsArr[slot] = toSlot(entry)
+      if (from >= 0 && from !== slot) slotsArr[from] = emptySlot(from, slotsArr[from]?.theme)
+      slotsArr[slot] = toSlot(entry, slotsArr[slot]?.theme)
       const back = state.back.slice()
       back[slot] = stack.slice(0, -1)
       // Back is an undo, not a new replace: nothing is pushed, the toast clears.
@@ -277,11 +287,11 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
       const slot = action.slot ?? state.active
       if (!state.layout.slots[slot]?.targetName) return state
       const slotsArr = state.layout.slots.slice()
-      slotsArr[slot] = emptySlot(slot)
+      slotsArr[slot] = emptySlot(slot, slotsArr[slot]?.theme)
       return withActive({ ...state, layout: { ...state.layout, slots: slotsArr }, undo: null })
     }
     case 'layout': {
-      const next = applyLayoutChoice(state.layout, action.choice, () => (action.fill ?? []).map(toSlot))
+      const next = applyLayoutChoice(state.layout, action.choice, () => (action.fill ?? []).map((s) => toSlot(s)))
       // Hidden slots are kept in `layout.slots`, so growing back restores them.
       return withLayout(state, next)
     }
@@ -302,6 +312,13 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
     }
     case 'panels': {
       return { ...state, layout: { ...state.layout, panels: action.panels, ...(action.sizes ? { sizes: action.sizes } : {}) } }
+    }
+    case 'theme': {
+      const next = setSlotTheme(state.layout, action.slot, action.theme)
+      return next === state.layout ? state : { ...state, layout: next }
+    }
+    case 'theme-distinct': {
+      return { ...state, layout: toggleDistinctColumnThemes(state.layout) }
     }
     case 'heal': {
       let changed = false

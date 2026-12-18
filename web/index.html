@@ -13,7 +13,7 @@
         try {
           var raw = localStorage.getItem('amaryl:appearance')
           var saved = raw ? JSON.parse(raw) : null
-          var schemes = ['catppuccin', 'calm', 'vivid', 'midnight', 'high-contrast']
+          var schemes = ['catppuccin', 'calm', 'vivid', 'midnight', 'high-contrast', 'tokyo-night', 'nord', 'light']
           var tints = ['off', 'subtle', 'strong']
           var pick = function (list, value) {
             var v = typeof value === 'string' ? value.trim().toLowerCase() : ''

@@ -193,6 +193,41 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Tokyo Night screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-tokyo-night
+          path: e2e-shots/scheme-tokyo-night-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Nord screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-nord
+          path: e2e-shots/scheme-nord-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Light screenshots (3440x1440, 1440x900, 390x844)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-light
+          path: e2e-shots/scheme-light-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Theme picker and per-column override screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-picker-and-columns
+          path: |
+            e2e-shots/scheme-picker-open-1440x900.png
+            e2e-shots/scheme-column-themes-3440x1440.png
+          if-no-files-found: ignore
+          retention-days: 14
+
       # The generated bundle only ships inside a built distribution. Build the wheel from
       # the bundle above, then prove an end user needs no Node: install it into a fresh
       # venv with Node removed from PATH and fetch the shell over HTTP.
@@ -216,5 +251,3 @@ jobs:
         run: |
           python -m pip install -q ".[dev]"
           python -m pytest -q tests/test_web_bundle_packaging.py -rs
-
-

@@ -17,7 +17,14 @@
  *   5. active states that paint `bg-accent` (transcript text size S/M/L, the Feed rail's active
  *      tab, the phone session switcher's current row) and the composer's Send button are >= 4.5:1
  *      in every scheme;
- *   6. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme.
+ *   6. the top-bar Palette picker changes the global scheme (with a checkmark on the active
+ *      row) and persists across a reload; Cmd+K exposes Theme: <name> commands that switch it;
+ *   7. per-column Column theme overrides retheme only that pane frame (siblings keep their
+ *      computed colours), survive a reload through the layout profile document, reset to
+ *      Match global, and the picker's Distinct theme per column preset assigns four distinct
+ *      palettes across slots 1..4;
+ *   8. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme,
+ *      plus the open picker (1440x900) and a 4-column view with two columns overridden.
  */
 import { chromium } from 'playwright'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -41,6 +48,9 @@ const schemesSrc = readFileSync(new URL('../src/lib/schemes.ts', import.meta.url
 const between = (re) => re.exec(schemesSrc)?.[1]
 const SCHEMES = /\[([^\]]+)\] as const/.exec(schemesSrc)[1].replace(/['\s]/g, '').split(',')
 const DEFAULT_SCHEME = /DEFAULT_SCHEME: SchemeName = '([\w-]+)'/.exec(schemesSrc)[1]
+const SCHEME_LABELS = Object.fromEntries(
+  [.../SCHEME_LABELS[\s\S]*?=\s*\{([\s\S]*?)\}/.exec(schemesSrc)[1].matchAll(/(?:'([\w-]+)'|([\w-]+)):\s*'([^']+)'/g)].map((m) => [m[1] ?? m[2], m[3]]),
+)
 const HEADER_DELTA = Number(/\bHEADER_DELTA = ([\d.]+)/.exec(schemesSrc)[1])
 const PANES = [
   { targetName: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy' },
@@ -512,6 +522,207 @@ await gate('5. Active accent states are readable in every scheme', async () => {
       await ctx.close()
     }
   }
+})
+
+/** Open one pane's overflow menu and pick a Column theme entry (label: Match global or a scheme label). */
+async function setColumnTheme(page, slot, label) {
+  const frame = page.locator(`[data-pane-slot="${slot}"]`).first()
+  await frame.locator('[data-testid="pane-menu"]').first().click()
+  const menu = page.locator('[data-testid="pane-menu-content"]:visible')
+  await menu.waitFor({ timeout: 5000 })
+  const sub = menu.locator('[role="menuitem"]').filter({ hasText: 'Column theme' }).first()
+  await sub.hover()
+  const item = page.locator('[role="menuitem"]').filter({ hasText: label }).first()
+  await item.waitFor({ state: 'visible', timeout: 5000 })
+  await item.click()
+  // Radix keeps the closing menu mounted briefly; wait it out so the next pane's menu is the only one.
+  await page.waitForFunction(
+    () => ![...document.querySelectorAll('[data-testid="pane-menu-content"]')].some((el) => el.checkVisibility()),
+    null,
+    { timeout: 5000 },
+  )
+  await page.waitForFunction(
+    ({ slot, label }) => {
+      const frame = document.querySelector(`[data-pane-slot="${slot}"]`)
+      if (!frame) return false
+      const scheme = frame.getAttribute('data-scheme')
+      if (label === 'Match global') return scheme === null
+      return Boolean(scheme)
+    },
+    { slot, label },
+    { timeout: 5000 },
+  )
+}
+
+/** Per-pane computed palette snapshot: scheme attribute plus resolved background/header/composer tokens. */
+async function columnPalettes(page) {
+  return page.locator('[data-pane-slot]').evaluateAll((els) =>
+    els.map((el) => {
+      const cs = getComputedStyle(el)
+      const hd = el.querySelector('.am-pane-hd')
+      const title = el.querySelector('.am-pane-hd__title')
+      return {
+        slot: el.getAttribute('data-pane-slot'),
+        scheme: el.getAttribute('data-scheme'),
+        bg: cs.backgroundColor,
+        composer: cs.getPropertyValue('--color-composer').trim(),
+        reply: cs.getPropertyValue('--color-reply').trim(),
+        border: cs.getPropertyValue('--color-line-pane').trim(),
+        ring: cs.getPropertyValue('--color-accent-border').trim(),
+        headerBg: hd ? getComputedStyle(hd).backgroundColor : null,
+        headerInk: title ? getComputedStyle(title).color : null,
+      }
+    }),
+  )
+}
+
+await gate('6. Top-bar Palette picker and Cmd+K Theme commands switch the global scheme', async () => {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await openQuad(page, { scheme: DEFAULT_SCHEME, paneTint: 'subtle' })
+  const root = () => page.evaluate(() => ({ ...document.documentElement.dataset }))
+  const trigger = page.locator('[data-testid="theme-picker"]:visible').first()
+  await trigger.waitFor({ timeout: 5000 })
+  await trigger.click()
+  const menu = page.locator('[data-testid="theme-picker-menu"]')
+  await menu.waitFor({ timeout: 5000 })
+  const swatches = await menu.locator('[data-swatch]').evaluateAll((els) => els.map((e) => e.getAttribute('data-swatch')))
+  for (const scheme of SCHEMES) {
+    if (!swatches.includes(scheme)) fail(`picker: ${scheme} missing from the top-bar Palette menu (${swatches.join(', ')})`)
+  }
+  const headerBefore = (await headerColors(page))[0]
+  await menu.locator('[data-swatch="nord"]').click()
+  await page.waitForFunction(() => document.documentElement.dataset.scheme === 'nord', null, { timeout: 5000 })
+  const headerAfter = (await headerColors(page))[0]
+  if (headerAfter.r === headerBefore.r && headerAfter.g === headerBefore.g && headerAfter.b === headerBefore.b) {
+    fail(`picker: the header did not repaint after choosing Nord`)
+  } else log(`picker: choosing Nord sets data-scheme on the root and repaints (${headerBefore.r},${headerBefore.g},${headerBefore.b} -> ${headerAfter.r},${headerAfter.g},${headerAfter.b})`)
+
+  await trigger.click()
+  await menu.waitFor({ timeout: 5000 })
+  const checked = await menu.locator('[data-swatch="nord"]').getAttribute('aria-checked')
+  if (checked !== 'true') fail(`picker: the active Nord row does not carry the checkmark (aria-checked=${checked})`)
+  else log('picker: the active scheme row carries the checkmark')
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-picker-open-1440x900.png') })
+
+  await menu.locator('[data-swatch="light"]').click()
+  await menu.waitFor({ state: 'hidden', timeout: 5000 })
+  await page.waitForFunction(() => document.documentElement.dataset.scheme === 'light', null, { timeout: 5000 })
+  const colorScheme = await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)
+  if (!colorScheme.includes('light')) fail(`picker: Light did not set color-scheme: light (${colorScheme})`)
+  else log(`picker: Light sets color-scheme: ${colorScheme} on the root`)
+
+  await page.reload()
+  await page.locator('[data-testid="quad-grid"]').waitFor({ timeout: 15000 })
+  let ds = await root()
+  if (ds.scheme !== 'light') fail(`picker: after a reload the global scheme is ${ds.scheme} (expected light)`)
+  else log('picker: the picked scheme survives a reload')
+
+  // Cmd+K exposes one Theme: <name> action per scheme.
+  await page.keyboard.press('Control+k')
+  const input = page.locator('[cmdk-input]')
+  await input.waitFor({ timeout: 5000 })
+  await input.fill('Theme')
+  const tokyo = page.locator('[cmdk-item]').filter({ hasText: 'Theme: Tokyo Night' }).first()
+  await tokyo.waitFor({ timeout: 5000 })
+  for (const scheme of SCHEMES) {
+    const label = `Theme: ${SCHEME_LABELS[scheme]}`
+    if ((await page.locator('[cmdk-item]').filter({ hasText: label }).count()) === 0) fail(`Cmd+K: "${label}" command missing`)
+  }
+  await tokyo.click()
+  await page.waitForFunction(() => document.documentElement.dataset.scheme === 'tokyo-night', null, { timeout: 5000 })
+  ds = await root()
+  if (ds.scheme !== 'tokyo-night') fail(`Cmd+K: choosing Theme: Tokyo Night left the scheme at ${ds.scheme}`)
+  else log('Cmd+K: Theme: Tokyo Night switches the global scheme and closes the palette')
+  await ctx.close()
+})
+
+await gate('7. Per-column theme overrides retheme only that column and persist in the layout document', async () => {
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+  await openQuad(page, { scheme: 'catppuccin', paneTint: 'subtle' })
+  const root = () => page.evaluate(() => ({ ...document.documentElement.dataset }))
+  const before = await columnPalettes(page)
+  if (before.some((p) => p.scheme)) fail(`column themes: seeded layout unexpectedly has overrides ${JSON.stringify(before.map((p) => p.scheme))}`)
+
+  // One-click Distinct theme per column preset: four distinct palettes on slots 1..4.
+  const trigger = page.locator('[data-testid="theme-picker"]:visible').first()
+  await trigger.click()
+  const menu = page.locator('[data-testid="theme-picker-menu"]')
+  await menu.waitFor({ timeout: 5000 })
+  await menu.locator('[data-testid="theme-distinct"]').click()
+  await menu.waitFor({ state: 'hidden', timeout: 5000 })
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('[data-pane-slot]')].every((el) => el.getAttribute('data-scheme')),
+    null,
+    { timeout: 5000 },
+  )
+  const distinct = (await columnPalettes(page)).map((p) => p.scheme)
+  if (new Set(distinct).size !== 4) fail(`column themes: Distinct theme per column assigned ${JSON.stringify(distinct)} (expected 4 distinct)`)
+  else log(`column themes: Distinct theme per column assigns ${distinct.join(' / ')} across slots 1..4`)
+  if ((await root()).scheme !== 'catppuccin') fail('column themes: the per-column preset changed the global scheme')
+
+  // Toggle it back off: every column matches the global scheme again.
+  await trigger.click()
+  await menu.waitFor({ timeout: 5000 })
+  await menu.locator('[data-testid="theme-distinct"]').click()
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('[data-pane-slot]')].every((el) => !el.getAttribute('data-scheme')),
+    null,
+    { timeout: 5000 },
+  )
+  log('column themes: toggling the preset off clears every column back to Match global')
+
+  // Manual overrides on two columns: only those columns repaint; siblings keep their computed colours.
+  const base = await columnPalettes(page)
+  await setColumnTheme(page, 1, 'Nord')
+  await page.waitForFunction(() => document.querySelector('[data-pane-slot="1"]')?.getAttribute('data-scheme') === 'nord', null, { timeout: 5000 })
+  await setColumnTheme(page, 2, 'Light')
+  await page.waitForFunction(() => document.querySelector('[data-pane-slot="2"]')?.getAttribute('data-scheme') === 'light', null, { timeout: 5000 })
+  const after = await columnPalettes(page)
+  // Header ink is the active/inactive state (opening a menu moves focus), so sibling equality
+  // compares the scheme-derived tokens only.
+  const tokenKeys = ['bg', 'composer', 'reply', 'border', 'ring', 'headerBg']
+  const same = (a, b) => tokenKeys.every((key) => a[key] === b[key])
+  if (after[1].scheme !== 'nord' || after[2].scheme !== 'light') fail(`column themes: slot 2/3 data-scheme is ${after[1].scheme}/${after[2].scheme}`)
+  if (same(base[0], after[0]) && same(base[3], after[3])) log('column themes: unmodified sibling columns keep their computed colours')
+  else fail(`column themes: sibling columns repainted (slot 1 ${JSON.stringify(base[0])} -> ${JSON.stringify(after[0])}, slot 4 ${JSON.stringify(base[3])} -> ${JSON.stringify(after[3])})`)
+  for (const i of [1, 2]) {
+    const b = base[i]
+    const a = after[i]
+    for (const key of ['bg', 'composer', 'reply', 'border', 'ring', 'headerInk']) {
+      if (!a[key] || a[key] === b[key]) fail(`column themes: slot ${i + 1} did not repaint its ${key} (${b[key]} -> ${a[key]})`)
+    }
+  }
+  if (after[1].bg !== after[2].bg) log(`column themes: overridden columns paint their own frames (Nord ${after[1].bg}, Light ${after[2].bg})`)
+  else fail('column themes: Nord and Light columns painted the same frame background')
+  const global = await root()
+  if (global.scheme !== 'catppuccin' || global.paneTint !== 'subtle') fail(`column themes: an override changed the global appearance ${JSON.stringify(global)}`)
+  else log('column themes: overrides leave the global scheme and pane tint alone')
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-column-themes-3440x1440.png') })
+
+  // Persistence rides the layout profile document, so a reload restores the same per-column palettes.
+  await page.reload()
+  await page.locator('[data-testid="quad-grid"]').waitFor({ timeout: 15000 })
+  await waitForSessionModel(page)
+  const reloaded = await columnPalettes(page)
+  if (reloaded[1]?.scheme !== 'nord' || reloaded[2]?.scheme !== 'light' || reloaded[0]?.scheme || reloaded[3]?.scheme) {
+    fail(`column themes: after a reload the columns are ${JSON.stringify(reloaded.map((p) => p.scheme))} (expected [null, nord, light, null])`)
+  } else log('column themes: both overrides survive a reload through the layout profile document')
+  const stored = await page.evaluate(() => {
+    const doc = JSON.parse(window.localStorage.getItem('amaryl.cockpit.profiles.v1') || '{}')
+    const profile = doc.profiles?.ultrawide ?? doc.profiles?.laptop ?? {}
+    return (profile.slots || []).map((s) => s.theme ?? null)
+  })
+  if (stored[1] !== 'nord' || stored[2] !== 'light') fail(`column themes: saved profile slots carry ${JSON.stringify(stored)}`)
+  else log(`column themes: the saved slots/layout document stores ${JSON.stringify(stored)}`)
+
+  // Match global resets one column and leaves the other override in place.
+  await setColumnTheme(page, 1, 'Match global')
+  const reset = await columnPalettes(page)
+  if (reset[1].scheme !== null) fail(`column themes: Match global left slot 2 at ${reset[1].scheme}`)
+  else if (reset[1].bg === after[1].bg) fail('column themes: Match global did not restore the global frame colour')
+  else log('column themes: Match global clears the column back to the global palette')
+  if (reset[2].scheme !== 'light') fail('column themes: clearing slot 2 disturbed slot 3')
+  await ctx.close()
 })
 
 await browser.close()

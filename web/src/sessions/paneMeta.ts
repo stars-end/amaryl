@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useSyncExternalStore } from 'reac
 import type { ComposerContextItem } from '../types'
 import type { PaneIdentity } from './paneIdentity'
 import type { SlotMetaStore, SlotPaneMeta } from './paneMetaStore'
+import type { SchemeName } from '../lib/schemes.ts'
 
 /** What a native pane reports to its header: the context window it has used. */
 export interface PaneMeta {
@@ -55,7 +56,7 @@ export interface PaneMenuItem {
   hint?: string
   disabled?: boolean
   /** Sub-choices; rendered as a sub-menu. */
-  children?: Array<{ label: string; disabled?: boolean; onSelect: () => void }>
+  children?: Array<{ label: string; disabled?: boolean; checked?: boolean; value?: string; onSelect: () => void }>
   onSelect?: () => void
 }
 
@@ -75,6 +76,10 @@ export interface PaneMenu {
   slotCount?: number
   /** The slot this pane is in, so the menu can mark it. */
   slot?: number
+  /** The column's scheme override (null = match global). */
+  theme?: SchemeName | null
+  /** Set or clear this column's scheme override. */
+  onSetTheme?: (theme: SchemeName | null) => void
 }
 
 export interface QueuedAutoSubmit {

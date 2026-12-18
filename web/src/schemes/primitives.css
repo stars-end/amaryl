@@ -166,3 +166,97 @@
   --divider-strength: 0.22;
   --divider-w: 1px;
 }
+
+/* Tokyo Night: deep indigo ground with a soft periwinkle accent and neon accents for state. */
+[data-scheme='tokyo-night'] {
+  --s0: #16161e;
+  --s1: #1a1b26;
+  --s2: #1f2335;
+  --s3: #24283b;
+  --s4: #292e42;
+  --s5: #3b4261;
+
+  --t1: #c0caf5;
+  --t2: #a9b1d6;
+  --t3: #828bb3;
+  --t4: #565f89;
+
+  --line: #292e42;
+  --line-strong: #3b4261;
+
+  --c-accent: #7aa2f7;
+  --c-accent-hover: #89b0ff;
+  --c-on-accent: #16161e;
+  --c-attention: #f3bd60;
+  --c-live: #9ece6a;
+  --c-danger: #f7768e;
+
+  --tint-strength: 0.14;
+  --divider-strength: 0.25;
+  --divider-w: 1px;
+}
+
+/* Nord: cool arctic slate with a frost cyan accent and muted aurora state colours. */
+[data-scheme='nord'] {
+  --s0: #242933;
+  --s1: #2e3440;
+  --s2: #3b4252;
+  --s3: #3f4759;
+  --s4: #434c5e;
+  --s5: #4c566a;
+
+  --t1: #eceff4;
+  --t2: #d8dee9;
+  --t3: #9aa5b8;
+  --t4: #7b88a1;
+
+  --line: #3b4252;
+  --line-strong: #4c566a;
+
+  --c-accent: #88c0d0;
+  --c-accent-hover: #8fbcbb;
+  --c-on-accent: #242933;
+  --c-attention: #f3bd60;
+  --c-live: #a3be8c;
+  --c-danger: #bf616a;
+
+  --tint-strength: 0.14;
+  --divider-strength: 0.25;
+  --divider-w: 1px;
+}
+
+/* Light (Daylight): paper-white ground, ink text, a clear blue accent. */
+[data-scheme='light'] {
+  color-scheme: light;
+  --s0: #f3f5f8;
+  --s1: #ffffff;
+  --s2: #eef2f7;
+  --s3: #e8edf3;
+  --s4: #e0e7ef;
+  --s5: #d3dbe5;
+
+  --t1: #1f2328;
+  --t2: #32383f;
+  --t3: #4f5b67;
+  --t4: #6e7a87;
+
+  --line: #c9d1d9;
+  --line-strong: #aeb8c4;
+
+  --c-accent: #0969da;
+  --c-accent-hover: #0550ae;
+  --c-on-accent: #ffffff;
+  --c-attention: #9a6700;
+  --c-live: #1a7f37;
+  --c-danger: #cf222e;
+
+  --tint-strength: 0.14;
+  --divider-strength: 0.25;
+  --divider-w: 1px;
+}
+
+/* styles.css's :root sets color-scheme: dark later in the cascade at equal specificity;
+   give the Light root a higher-specificity rule so native controls and scrollbars follow it. */
+html[data-scheme='light'] {
+  color-scheme: light;
+}

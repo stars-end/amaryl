@@ -16,8 +16,9 @@ export function mermaidThemeVariables(root?: HTMLElement | null): Record<string,
     const v = el ? getComputedStyle(el).getPropertyValue(name).trim() : ''
     return v || fallback
   }
+  const scheme = (el as HTMLElement | null)?.dataset?.scheme ?? ''
   return {
-    darkMode: true,
+    darkMode: scheme !== 'light',
     background: read('--s2', 'transparent'),
     primaryColor: read('--s5', 'transparent'),
     primaryTextColor: read('--t1', 'inherit'),

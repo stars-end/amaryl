@@ -97,6 +97,8 @@ import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import { RefreshButton } from '../shell/RefreshButton'
 import type { WebPushHandle } from '../hooks/useWebPush'
+import type { Appearance } from '../hooks/appearance'
+import { ThemePicker } from '../shell/ThemePicker'
 import { formatPT, formatPTTooltip } from '../utils/time'
 
 interface Props {
@@ -138,6 +140,9 @@ interface Props {
   onDiscuss?: (targetName: string) => void
   /** Copy a session id to the clipboard. */
   onCopyId?: (id: string) => void
+  /** Device-local colour scheme + pane tint (the top-bar picker shares the Shortcuts dialog hook). */
+  appearance: Appearance
+  onAppearanceChange: (patch: Partial<Appearance>) => void
 }
 
 // OpenCode switches to its phone layout below 768px; keep the conversation pane above that in Split.
@@ -176,6 +181,8 @@ export function SessionCanvas({
   onSearch,
   onDiscuss,
   onCopyId,
+  appearance,
+  onAppearanceChange,
 }: Props) {
   // Per-slot metadata lives outside SessionCanvas state: token/usage ticks wake only
   // the tiny meter subscribed to their own slot, never the whole four-pane canvas.
@@ -390,6 +397,8 @@ export function SessionCanvas({
             const slot = panes.slots[index]
             if (slot?.targetName && to !== index) panes.place(to, slot.targetName, slot.url, slot.label)
           },
+          theme: panes.slots[index]?.theme ?? null,
+          onSetTheme: (theme) => panes.setSlotTheme(index, theme),
           onCopyId: d.target ? () => onCopyId?.(d.target!.session_id || d.target!.target_name) : undefined,
           onToggleMaximize: () => panes.setMaximizedSlot(index),
           maximized: maximizedSlot === index,
@@ -410,6 +419,7 @@ export function SessionCanvas({
     panes.closeSlot,
     panes.closeRight,
     panes.place,
+    panes.setSlotTheme,
     openPeer,
     onHandoff,
     onDiscuss,
@@ -428,12 +438,14 @@ export function SessionCanvas({
     const isOcNative = Boolean(ocParsed)
     const mergedAcp = Boolean((d.acp || d.cfHarness || isOcNative) && url && !problem)
     const chrome = slotChromes[index]
+    const columnTheme = panes.slots[index]?.theme
     return (
       <div
         className={cn(
           'am-pane-frame relative flex h-full min-h-0 flex-col',
           d.agy ? 'bg-card' : 'bg-background',
         )}
+        data-scheme={columnTheme || undefined}
         data-side={sideKey}
         data-pane-slot={index}
         data-slot-group={index < 2 ? 'lead' : 'watch'}
@@ -634,6 +646,12 @@ export function SessionCanvas({
           </div>
 
           <div className="oc-topbar__right flex items-center justify-end gap-1.5">
+            <ThemePicker
+              appearance={appearance}
+              onChange={onAppearanceChange}
+              distinctThemes={panes.distinctThemes}
+              onToggleDistinctThemes={panes.toggleDistinctColumnThemes}
+            />
             {webPush ? (
               <PushNotificationBell
                 webPush={webPush}
@@ -752,6 +770,13 @@ export function SessionCanvas({
                 <PanelLeftOpen size={18} />
               </Button>
             )}
+            <ThemePicker
+              appearance={appearance}
+              onChange={onAppearanceChange}
+              distinctThemes={panes.distinctThemes}
+              onToggleDistinctThemes={panes.toggleDistinctColumnThemes}
+              className="size-9 md:size-6"
+            />
             {webPush && <PushNotificationBell webPush={webPush} variant="phone" />}
             <RefreshButton
               variant="phone"
