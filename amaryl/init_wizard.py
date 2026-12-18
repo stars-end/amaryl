@@ -17,6 +17,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from .config import DEFAULT_TIMEZONE
+
 
 @dataclass(frozen=True, slots=True)
 class ModelPreset:
@@ -222,7 +224,7 @@ def render_config_toml(
     *,
     preset_id: str = DEFAULT_PRESET,
     owner_name: str = "Human",
-    timezone: str = "UTC",
+    timezone: str = DEFAULT_TIMEZONE,
     workspace_repo: str = "",
     enable_agy: bool = True,
     with_magpie: bool = False,
@@ -378,7 +380,7 @@ def write_init_config(
     *,
     preset_id: str = DEFAULT_PRESET,
     owner_name: str = "Human",
-    timezone: str = "UTC",
+    timezone: str = DEFAULT_TIMEZONE,
     workspace_repo: str = "",
     enable_agy: bool = True,
     with_magpie: bool = False,

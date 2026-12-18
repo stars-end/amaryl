@@ -392,7 +392,7 @@ def start_delivery(cfg: BoardConfig, issue: dict[str, Any]) -> Delivery:
         msg = f"delivery unavailable ({name} not found)"
         _record_start_error(cfg, ask_id, target, "unavailable", msg)
         return Delivery(ask_id, target, "unavailable", msg)
-    env = cfg.bd_env()
+    env = cfg.agent_env(cfg.bd_env())
     env.pop(BOARD_TOKEN_ENV, None)  # the board credential stays with the board
     state_key = (str(cfg.state_dir), target)
     try:

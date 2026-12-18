@@ -86,7 +86,7 @@ import type {
   ScopeWorker,
   SoftAlert,
 } from '../types'
-import { formatPTTooltip } from '../utils/time'
+import { formatPTTooltip, getDisplayTimeZone } from '../utils/time'
 import {
   alertAudience,
   blockerToContextChip,
@@ -613,7 +613,7 @@ export function HomeView({
   const todayLabel = useMemo(
     () =>
       new Intl.DateTimeFormat('en-US', {
-        timeZone: 'America/Los_Angeles',
+        timeZone: getDisplayTimeZone(),
         weekday: 'short',
         month: 'short',
         day: 'numeric',
@@ -1529,7 +1529,7 @@ export function HomeView({
             <div className="flex min-w-0 flex-1 items-center gap-3 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:pr-6 max-sm:[scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_0,black_calc(100%-24px),transparent_100%)]">
               <div className="am-desktop-only flex shrink-0 items-baseline gap-2">
                 <h1 className="m-0 text-[13px] font-semibold text-foreground">Home</h1>
-                <span className="text-[11.5px] text-muted-foreground">{todayLabel}</span>
+                <span data-testid="home-today" className="text-[11.5px] text-muted-foreground">{todayLabel}</span>
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums whitespace-nowrap text-muted-foreground">

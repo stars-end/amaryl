@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
-from .config import BoardConfig
+from .config import BoardConfig, DEFAULT_TIMEZONE
 
 VALID_WORKER_ADAPTERS: frozenset[str] = frozenset({"local", "command", "colab"})
 VALID_WORKER_STATES: frozenset[str] = frozenset({"running", "done", "failed", "stalled"})
@@ -34,10 +34,15 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _sanitized_env() -> dict[str, str]:
-    """Subprocess env with interactive founder write tokens stripped."""
+def _sanitized_env(timezone: str = DEFAULT_TIMEZONE) -> dict[str, str]:
+    """Subprocess env with interactive founder write tokens stripped.
+
+    TZ is the founder's clock, not the host VM's, so a spawned agent's notion of
+    "now" matches what the founder sees.
+    """
     env = dict(os.environ)
     env.pop("BDX_BOARD_TOKEN", None)
+    env["TZ"] = (timezone or DEFAULT_TIMEZONE).strip() or DEFAULT_TIMEZONE
     return env
 
 
@@ -199,7 +204,9 @@ class LocalWorktreeWorkerAdapter:
         state_file: Path,
         max_parallel: int = 2,
         runner_cmd: Sequence[str] | None = None,
+        timezone: str = DEFAULT_TIMEZONE,
     ) -> None:
+        self.timezone = timezone
         self.base_dir = base_dir.expanduser()
         self.state_file = state_file.expanduser()
         self.max_parallel = max(1, int(max_parallel))
@@ -284,7 +291,7 @@ class LocalWorktreeWorkerAdapter:
                 ["git", "-C", str(repo_path), "worktree", "add", "-b", branch_name, str(wt_dir), "HEAD"],
                 capture_output=True,
                 text=True,
-                env=_sanitized_env(),
+                env=_sanitized_env(self.timezone),
                 check=False,
             )
             if proc.returncode != 0:
@@ -306,7 +313,7 @@ class LocalWorktreeWorkerAdapter:
                 for tok in cmd
             ]
 
-        env = _sanitized_env()
+        env = _sanitized_env(self.timezone)
         env["AMARYL_BEAD_ID"] = bead_id
         env["AMARYL_WORKTREE"] = str(wt_dir)
         env["AMARYL_PROMPT"] = prompt
@@ -401,7 +408,9 @@ class CommandWorkerAdapter:
         status_cmd: Sequence[str],
         stop_cmd: Sequence[str],
         timeout_seconds: float = 30.0,
+        timezone: str = DEFAULT_TIMEZONE,
     ) -> None:
+        self.timezone = timezone
         self.launch_cmd = [str(x) for x in launch_cmd if str(x).strip()]
         self.status_cmd = [str(x) for x in status_cmd if str(x).strip()]
         self.stop_cmd = [str(x) for x in stop_cmd if str(x).strip()]
@@ -417,7 +426,7 @@ class CommandWorkerAdapter:
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
-                env=_sanitized_env(),
+                env=_sanitized_env(self.timezone),
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -592,12 +601,14 @@ def resolve_worker_adapter(cfg: BoardConfig) -> WorkerAdapter:
             state_file=cfg.state_dir / "local-workers.json",
             max_parallel=cfg.workers_local_max_parallel,
             runner_cmd=cfg.workers_local_runner_cmd,
+            timezone=cfg.founder_timezone,
         )
     if kind == "command":
         return CommandWorkerAdapter(
             launch_cmd=cfg.workers_command_launch_cmd,
             status_cmd=cfg.workers_command_status_cmd,
             stop_cmd=cfg.workers_command_stop_cmd,
+            timezone=cfg.founder_timezone,
         )
     if kind == "colab":
         return ColabWorkerAdapter(

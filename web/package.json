@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts && TZ=Europe/Berlin node --experimental-strip-types --test tests/founderTimezone.test.ts && TZ=UTC node --experimental-strip-types --test tests/founderTimezone.test.ts",
     "smoke": "node smoke/smoke.mjs",
     "e2e": "node e2e/run.mjs"
   },

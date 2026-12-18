@@ -220,7 +220,8 @@ const emptyBoard = {
   activity: [],
   all_issues: Object.entries(ISSUE_TITLES).map(([id, title]) => ({ id, title, status: 'in_progress', priority: 1 })),
   lanes: [],
-  internals: { version: 'fixture' },
+  // The board reports the configured founder timezone; the UI renders it (never UTC).
+  internals: { version: 'fixture', timezone: 'America/Los_Angeles' },
   as_of: now(),
 }
 

@@ -9,7 +9,9 @@ owner_name = "Human"
 owner_actors = []
 # Actor name passed on explicitly confirmed writes
 actor = "amaryl"
-timezone = "UTC"
+# Founder-facing timezone (IANA): every rendered timestamp and every agent/worker
+# process Amaryl spawns uses it, whatever the host VM clock is.
+timezone = "America/Los_Angeles"
 # The board refreshes its asks on its own timer every refresh_seconds,
 # and the other panels every full_refresh_seconds.
 refresh_seconds = 30

@@ -23,7 +23,7 @@ from .agy_accounts import (
     write_carryover_store,
 )
 from .backend import load_state
-from .config import BoardConfig, load_config
+from .config import DEFAULT_TIMEZONE, BoardConfig, load_config
 from . import rexapi
 from .asks import write_draft
 
@@ -343,6 +343,7 @@ def _run_acp_account_subcommand(argv: list[str]) -> int:
         proc = subprocess.run(
             [agy_bin, "acp", "--app-data-dir", acct.app_data_dir, "--login"],
             check=False,
+            env=cfg.agent_env(),
         )
         return int(proc.returncode)
 
@@ -388,7 +389,7 @@ def _run_init_subcommand(argv: list[str]) -> int:
         help=f"Opinionated model-role preset (default: {DEFAULT_PRESET})",
     )
     parser.add_argument("--owner", default="Human", help="Display name for the human owner (default: Human)")
-    parser.add_argument("--timezone", default="UTC", help="IANA timezone name (default: UTC)")
+    parser.add_argument("--timezone", default=DEFAULT_TIMEZONE, help="IANA timezone name (default: America/Los_Angeles)")
     parser.add_argument("--repo", default="", help="Default repository slug (default: current directory name)")
     parser.add_argument(
         "--output",

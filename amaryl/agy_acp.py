@@ -1749,6 +1749,7 @@ class AgyAcpManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=16 * 1024 * 1024,
+                env=self.cfg.agent_env(),
             )
             self._reader_task = asyncio.create_task(self._reader_loop())
             self._stderr_task = asyncio.create_task(self._stderr_loop())
@@ -4061,6 +4062,7 @@ async def fetch_latest_conversations_for_account(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         limit=16 * 1024 * 1024,
+        env=cfg.agent_env(),
     )
     next_id = 1
     results: dict[str, dict[str, Any]] = {}

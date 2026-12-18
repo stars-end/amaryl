@@ -86,7 +86,7 @@ import {
   type RailPrefs,
 } from './lib/feedDock'
 import { InboxRail } from './shell/InboxRail'
-import { formatPT } from './utils/time'
+import { formatPT, setDisplayTimeZone } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
 type Feedback = AskFeedback
@@ -355,6 +355,7 @@ export function App() {
       ])
       setQueue(q)
       setBoard(b)
+      setDisplayTimeZone(b.internals?.timezone)
       setWork({ lanes: b.lanes || [], as_of: b.as_of })
       if (sc) {
         hasScopesRef.current = true

@@ -755,7 +755,7 @@ def launch_pair(cfg: BoardConfig, key: str) -> dict[str, Any]:
             pair_launcher = shutil.which(raw_launcher)
         if not pair_launcher:
             return {"ok": False, "message": f"{raw_launcher} was not found in PATH."}
-        env = os.environ.copy()
+        env = cfg.agent_env()
         env["REX_PAIR_SESSION"] = cfg.pair_rex_session
         env["OC_DESKTOP_BIN"] = cfg.pair_desktop_cli
         try:
@@ -1480,7 +1480,7 @@ def request_review(
     try:
         proc = subprocess.run(
             argv,
-            env=cfg.bd_env(write=True),
+            env=cfg.agent_env(cfg.bd_env(write=True)),
             capture_output=True,
             text=True,
             timeout=30,

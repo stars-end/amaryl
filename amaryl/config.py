@@ -95,13 +95,23 @@ def render_comment(template: str, **values: str) -> str:
     return template.format_map({key: str(values.get(key, "")) for key in COMMENT_PLACEHOLDERS})
 
 
+# Default founder-facing timezone (Pacific Time); overridable with [board] timezone.
+DEFAULT_TIMEZONE = "America/Los_Angeles"
+
+
+# Default founder-facing timezone (Pacific Time); overridable with [board] timezone.
+DEFAULT_TIMEZONE = "America/Los_Angeles"
+
+
 @dataclass(slots=True)
 class BoardConfig:
     title: str = "Amaryl"
     owner_name: str = "Human"
     owner_actors: list[str] = field(default_factory=list)
     actor: str = "amaryl"
-    timezone: str = "UTC"
+    # Founder-facing timezone (IANA). Rendered timestamps and every agent/worker
+    # environment Amaryl spawns follow it, never the host VM clock.
+    timezone: str = DEFAULT_TIMEZONE
     # The board re-reads its asks on this Textual timer; the other panels every full_refresh_seconds.
     refresh_seconds: int = 30
     full_refresh_seconds: int = 300
@@ -417,7 +427,22 @@ class BoardConfig:
         try:
             return ZoneInfo(self.timezone)
         except Exception:
-            return ZoneInfo("UTC")
+            return ZoneInfo(DEFAULT_TIMEZONE)
+
+    @property
+    def founder_timezone(self) -> str:
+        """Validated IANA name for display and for TZ= in spawned agent processes."""
+        return str(self.tz.key)
+
+    def agent_env(self, base: dict[str, str] | None = None) -> dict[str, str]:
+        """Environment for an agent/worker/session process Amaryl spawns or relays.
+
+        The host VM may run in any zone; the founder clock wins so injected local
+        time matches what the founder sees.
+        """
+        env = dict(os.environ if base is None else base)
+        env["TZ"] = self.founder_timezone
+        return env
 
     @property
     def selected_file(self) -> Path:

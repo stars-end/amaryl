@@ -1,4 +1,5 @@
 import { isAgy, isCfHarness, leadBase } from '../sessions/labels.ts'
+import { getDisplayTimeZone } from '../utils/time.ts'
 import type {
   ComposerContextItem,
   LeadRow,
@@ -95,7 +96,7 @@ export function formatBriefTime(isoOrNull?: string | null, nowMs = Date.now()): 
   const ageSec = Math.max(0, Math.round((nowMs - ts) / 1000))
   if (ageSec < 90) return 'just now'
 
-  const tz = 'America/Los_Angeles'
+  const tz = getDisplayTimeZone()
   const dateFmt = new Intl.DateTimeFormat('en-US', {
     timeZone: tz,
     year: 'numeric',

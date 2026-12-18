@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { enrollPasskey, exportTelemetry, restartOpencode, submitAnswer, submitIntent, submitNudge, submitParkOrDefer, submitReviewRequest, wipeTelemetry } from '../api'
 import { ModalDialog } from '../components/ModalDialog'
 import { detectStaleRevision } from '../hooks/staleRevisionGuard'
+import { getDisplayTimeZone } from '../utils/time'
 import type { InternalsInfo, LeadRow, QueueItem, TelemetryStatus } from '../types'
 
 type Result = { status: number; data: Record<string, unknown> }
@@ -787,7 +788,7 @@ export function HelpDialog({
         </dl>
         <p className="m-0 text-xs text-muted-foreground tabular-nums">
           Amaryl {internals?.version || ''} · {demo ? 'demo' : 'live'} · auth {authMode}
-          {internals && ` · asks every ${internals.refresh_seconds ?? 15}s, board every ${internals.full_refresh_seconds ?? 60}s · ${internals.timezone || 'UTC'}`}
+          {internals && ` · asks every ${internals.refresh_seconds ?? 15}s, board every ${internals.full_refresh_seconds ?? 60}s · ${getDisplayTimeZone()}`}
         </p>
         {open && <p className="m-0 font-mono text-[11px] text-muted-foreground tabular-nums">{screenFacts()}</p>}
         {telemetry && <TelemetrySection status={telemetry.status} onWiped={telemetry.onWiped} />}
