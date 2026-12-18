@@ -95,7 +95,16 @@ const noHorizontalOverflow = (page) =>
 // ---- 1. Overlay under 1600px: closed by default, Cmd/Ctrl+I, Esc, click outside ----
 {
   const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  // Seed the docked rail's persisted pin preference to prove the overlay never rewrites it.
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem('amaryl.feed.pinned.v1', '1')
+    } catch {
+      /* ignore */
+    }
+  })
   await openPair(page)
+  const pinnedPref = () => page.evaluate(() => localStorage.getItem('amaryl.feed.pinned.v1'))
   if ((await page.locator(RAIL).count()) !== 0) fail('overlay-1440: rail is not closed by default')
   else log('overlay-1440: rail starts closed')
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'laptop-rules-rail-overlay-closed-1440x900.png') })
@@ -114,12 +123,27 @@ const noHorizontalOverflow = (page) =>
     if ((await page.locator(RAIL).getAttribute('data-overlay')) !== 'true') fail('overlay-1440: overlay rail is not marked data-overlay=true')
     if (!(await noHorizontalOverflow(page))) fail('overlay-1440: horizontal overflow with the overlay open')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'laptop-rules-rail-overlay-open-1440x900.png') })
+    // The overlay has a close button but never the docked rail's unpin control, and never writes its pin pref.
+    if ((await page.locator(RAIL).locator('button[aria-label="Unpin feedbar"]').count()) !== 0) {
+      fail('overlay-1440: the Unpin feedbar control is rendered in the overlay')
+    } else if ((await page.locator(RAIL).locator('button[title="Unpin the rail"]').count()) !== 0) {
+      fail('overlay-1440: the Unpin the rail control is rendered in the overlay')
+    } else {
+      log('overlay-1440: the unpin control is hidden while the rail is an overlay')
+    }
+    if ((await page.locator(RAIL).locator('button[aria-label="Close feedbar"]').count()) !== 1) {
+      fail('overlay-1440: the overlay rail is missing its Close control')
+    } else {
+      log('overlay-1440: the Close control stays available on the overlay')
+    }
+    if ((await pinnedPref()) !== '1') fail(`overlay-1440: opening the overlay rewrote the pinned preference (${await pinnedPref()})`)
   }
 
   await page.keyboard.press('Escape')
   await page.waitForTimeout(250)
   if ((await page.locator(RAIL).count()) !== 0) fail('overlay-1440: Escape did not close the overlay')
   else log('overlay-1440: Escape closes the overlay')
+  if ((await pinnedPref()) !== '1') fail(`overlay-1440: closing the overlay with Escape rewrote the pinned preference (${await pinnedPref()})`)
 
   // Cmd+I also opens it (Meta+i on the desktop shortcut), and a click outside closes it.
   await page.keyboard.press('Meta+i')
@@ -128,11 +152,80 @@ const noHorizontalOverflow = (page) =>
     fail('overlay-1440: rail missing after Cmd+I')
   } else {
     log('overlay-1440: Cmd+I opens the rail')
+    // Switching the overlay's tabs is still overlay state and must not touch the pinned preference.
+    await page.locator('[data-testid="inbox-rail-tab-feed"]').click()
+    await page.waitForTimeout(150)
+    if ((await pinnedPref()) !== '1') fail(`overlay-1440: switching overlay tabs rewrote the pinned preference (${await pinnedPref()})`)
+    if ((await page.locator(RAIL).locator('button[aria-label="Unpin feedbar"]').count()) !== 0) {
+      fail('overlay-1440: the Unpin feedbar control appeared on the overlay Feed tab')
+    }
     await page.mouse.click(40, 300)
     await page.waitForTimeout(250)
     if ((await page.locator(RAIL).count()) !== 0) fail('overlay-1440: clicking outside did not close the overlay')
     else log('overlay-1440: clicking outside closes the overlay')
+    if ((await pinnedPref()) !== '1') fail(`overlay-1440: clicking outside rewrote the pinned preference (${await pinnedPref()})`)
   }
+
+  // The X close button dismisses the overlay without writing the pinned preference either.
+  await page.keyboard.press('Meta+i')
+  await page.locator(RAIL).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('overlay-1440: Cmd+I did not reopen the rail'))
+  if ((await page.locator(RAIL).count()) > 0) {
+    await page.locator(RAIL).locator('button[aria-label="Close feedbar"]').click()
+    await page.waitForTimeout(250)
+    if ((await page.locator(RAIL).count()) !== 0) fail('overlay-1440: the Close button did not close the overlay')
+    else log('overlay-1440: the Close button closes the overlay')
+    if ((await pinnedPref()) !== '1') fail(`overlay-1440: closing the overlay with X rewrote the pinned preference (${await pinnedPref()})`)
+  }
+  await ctx.close()
+}
+
+// ---- 1b. At >= 1600px the tabbed Inbox rail docks when open (including 1600-2199) ----
+for (const width of [1600, 1728, 2000]) {
+  const { ctx, page } = await newPage({ width, height: 900 })
+  await page.addInitScript(() => {
+    try {
+      // Pinned preference set: the docked rail must still be the one Inbox | Feed rail, never
+      // double-rendered with the legacy Feed drawer.
+      localStorage.setItem('amaryl.feed.pinned.v1', '1')
+    } catch {
+      /* ignore */
+    }
+  })
+  await openRoute(page, '/needs')
+  if ((await page.locator(RAIL).count()) !== 0) fail(`docked-${width}: rail is not closed by default`)
+  else log(`docked-${width}: rail starts closed`)
+
+  await page.keyboard.press('Control+i')
+  await page.locator(RAIL).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`docked-${width}: Ctrl+I did not open the docked rail`))
+  if ((await page.locator(RAIL).count()) !== 1) {
+    fail(`docked-${width}: expected one tabbed Inbox rail after Ctrl+I, found ${await page.locator(RAIL).count()}`)
+  } else {
+    const pos = await railPosition(page)
+    if (pos === 'fixed') fail(`docked-${width}: rail is fixed instead of docked`)
+    else log(`docked-${width}: Ctrl+I opens the rail docked (position ${pos})`)
+    if ((await page.locator(RAIL).getAttribute('data-docked')) !== 'true') fail(`docked-${width}: docked rail is not marked data-docked=true`)
+    if ((await page.locator(RAIL).getAttribute('data-overlay')) === 'true') fail(`docked-${width}: docked rail is marked as an overlay`)
+    const box = await railBox(page)
+    if (!box || box.width < 440 || box.width > 481 || Math.abs(box.x + box.width - width) > 1) {
+      fail(`docked-${width}: rail not 440-480px flush right (${JSON.stringify(box)})`)
+    } else {
+      log(`docked-${width}: docked rail sits flush right`)
+    }
+    const rails = await page.locator('aside[aria-label="Decisions and recent activity"]').count()
+    if (rails !== 1) fail(`docked-${width}: expected exactly one right rail, found ${rails} (legacy Feed drawer double-render?)`)
+    if (!(await noHorizontalOverflow(page))) fail(`docked-${width}: horizontal overflow with the docked rail open`)
+    else log(`docked-${width}: no horizontal overflow with the docked rail open`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `laptop-rules-rail-docked-open-${width}x900.png`) })
+  }
+
+  // Cmd+I still toggles the docked rail closed and back open.
+  await page.keyboard.press('Meta+i')
+  await page.waitForTimeout(300)
+  if ((await page.locator(RAIL).count()) !== 0) fail(`docked-${width}: Cmd+I did not close the docked rail`)
+  else log(`docked-${width}: Cmd+I closes the docked rail`)
+  await page.keyboard.press('Meta+i')
+  await page.locator(RAIL).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`docked-${width}: Cmd+I did not reopen the docked rail`))
+  if ((await page.locator(RAIL).count()) === 1) log(`docked-${width}: Cmd+I reopens the docked rail`)
   await ctx.close()
 }
 
@@ -213,6 +306,51 @@ const noHorizontalOverflow = (page) =>
     const tip = page.locator('[data-testid="layout-4x1-tooltip"]')
     await tip.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('quad-1440: tooltip did not appear on hover'))
     if ((await tip.count()) > 0) {
+      // Capture the tooltip only after its fade/zoom animation has finished at full opacity.
+      await page
+        .waitForFunction(
+          () => {
+            const el = document.querySelector('[data-testid="layout-4x1-tooltip"]')
+            if (!el) return false
+            const s = getComputedStyle(el)
+            const animations = el.getAnimations ? el.getAnimations({ subtree: true }) : []
+            return s.opacity === '1' && s.visibility !== 'hidden' && animations.every((a) => a.playState === 'finished')
+          },
+          null,
+          { timeout: 5000 },
+        )
+        .catch(() => fail('quad-1440: tooltip did not finish its fade-in at opacity 1'))
+      const paint = await tip.evaluate((el) => {
+        const s = getComputedStyle(el)
+        const parse = (c) => {
+          const m = c.match(/rgba?\(([^)]+)\)/)
+          if (!m) return null
+          const parts = m[1].split(/[,\s/]+/).map(Number)
+          return { r: parts[0], g: parts[1], b: parts[2], a: parts[3] ?? 1 }
+        }
+        const lum = ({ r, g, b }) => {
+          const [R, G, B] = [r, g, b].map((v) => {
+            const n = v / 255
+            return n <= 0.03928 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4)
+          })
+          return 0.2126 * R + 0.7152 * G + 0.0722 * B
+        }
+        const fg = parse(s.color)
+        const bg = parse(s.backgroundColor)
+        const L1 = fg ? lum(fg) : 0
+        const L2 = bg ? lum(bg) : 0
+        return {
+          opacity: Number(s.opacity),
+          color: s.color,
+          backgroundColor: s.backgroundColor,
+          bgAlpha: bg ? bg.a : 0,
+          contrast: fg && bg ? (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05) : 0,
+        }
+      })
+      if (paint.opacity !== 1) fail(`quad-1440: tooltip screenshot would catch opacity ${paint.opacity}`)
+      if (paint.bgAlpha < 1) fail(`quad-1440: tooltip background is not solid (${paint.backgroundColor})`)
+      if (paint.contrast < 4.5) fail(`quad-1440: tooltip contrast ${paint.contrast.toFixed(2)} is below 4.5 (${paint.color} on ${paint.backgroundColor})`)
+      else log(`quad-1440: tooltip settled at opacity ${paint.opacity} with solid contrast ${paint.contrast.toFixed(1)}:1`)
       const text = await tip.innerText()
       if (!/1800/.test(text) || !/wide|wider|window|screen/i.test(text)) fail(`quad-1440: tooltip copy does not explain the minimum (${JSON.stringify(text)})`)
       else log(`quad-1440: tooltip explains the minimum (${JSON.stringify(text)})`)
