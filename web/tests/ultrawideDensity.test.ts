@@ -39,10 +39,12 @@ describe('ultrawide density layout (bd-l0134.2)', () => {
     assert.match(usage, /grid-cols-1 gap-4 pt-3 lg:grid-cols-2 min-wide:grid-cols-3!/)
   })
 
-  it('smoke asserts the ultrawide column counts and fixed Needs you column', () => {
+  it('smoke asserts the ultrawide column counts and full-bleed inbox Home', () => {
     assert.match(smoke, /home-scope-grid/)
     assert.match(smoke, /fleet-usage-grid/)
     assert.match(smoke, /fleet-quotas-grid/)
-    assert.match(smoke, /expected Needs you row fixed 292px column/)
+    assert.match(smoke, /expected 340px inbox list column/)
+    assert.match(smoke, /legacy Home scope grid should not render/)
+    assert.match(smoke, /inbox should be full-bleed inside main/)
   })
 })
