@@ -1,8 +1,9 @@
 name: Browser test setup
 description: >-
-  Check out the PR head, install amaryl, restore the web bundle built once by the
-  `web-build` job, install the web dependencies and get Chromium for the locked
-  Playwright version (from the cache when possible).
+  Install amaryl, restore the web bundle built once by the `web-build` job, install
+  the web dependencies and get Chromium for the locked Playwright version (from the
+  cache when possible). The caller checks out first: a local action path is resolved
+  before any step runs, so the checkout cannot live inside the action.
 
 inputs:
   docs-only:
@@ -17,11 +18,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@v5
-      with:
-        # Test the PR's own head, not the synthetic refs/pull/N/merge commit that
-        # GitHub authors on behalf of an account.
-        ref: ${{ github.event.pull_request.head.sha || github.sha }}
     - uses: actions/setup-python@v5
       if: inputs.docs-only != 'true'
       with:

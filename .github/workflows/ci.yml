@@ -235,6 +235,11 @@ jobs:
     env:
       DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          # Test the PR's own head, not the synthetic refs/pull/N/merge commit
+          # that GitHub authors on behalf of an account.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/browser-setup
         id: setup
         with:
@@ -258,6 +263,11 @@ jobs:
       SHOTS_DIR: ${{ github.workspace }}/e2e-shots
       EVALS_SHOTS_DIR: ${{ github.workspace }}/evals-shots
     steps:
+      - uses: actions/checkout@v5
+        with:
+          # Test the PR's own head, not the synthetic refs/pull/N/merge commit
+          # that GitHub authors on behalf of an account.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/browser-setup
         id: setup
         with:
@@ -430,6 +440,11 @@ jobs:
     env:
       DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          # Test the PR's own head, not the synthetic refs/pull/N/merge commit
+          # that GitHub authors on behalf of an account.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/browser-setup
         with:
           docs-only: ${{ env.DOCS_ONLY }}
