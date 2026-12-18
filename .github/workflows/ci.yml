@@ -223,7 +223,7 @@ jobs:
         with:
           name: scheme-picker-and-columns
           path: |
-            e2e-shots/scheme-picker-open-1440x900.png
+            e2e-shots/scheme-picker-open-*.png
             e2e-shots/scheme-column-themes-3440x1440.png
           if-no-files-found: ignore
           retention-days: 14

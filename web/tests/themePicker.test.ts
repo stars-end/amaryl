@@ -181,10 +181,28 @@ describe('column theme menu and markup wiring', () => {
     assert.match(picker, /DropdownMenu/)
     assert.match(picker, /data-scheme=\{scheme\}/)
     assert.match(picker, /Distinct theme per column/)
+    // The popup opens opaque (no inherited fade-in) and above the docked rail.
+    assert.match(picker, /data-\[state=open\]:animate-none/)
+    assert.match(picker, /data-\[state=closed\]:animate-none/)
+    assert.match(picker, /z-\[100\]/)
     const dialogs = read('../src/dialogs/ActionDialogs.tsx')
     assert.match(dialogs, /SCHEME_LABELS, SCHEMES, TINT_LABELS, TINT_LEVELS/)
     const bits = read('../src/sessions/PaneChromeBits.tsx')
     assert.match(bits, /ThemeSwatch scheme=\{c\.value as SchemeName\}/)
     assert.match(bits, /data-theme=\{c\.value\}/)
+  })
+
+  it('omits the Distinct theme per column toggle on phone and when only one slot is visible', () => {
+    const canvas = read('../src/sessions/SessionCanvas.tsx')
+    const mounts = [...canvas.matchAll(/<ThemePicker[\s\S]*?\/>/g)].map((m) => m[0])
+    assert.equal(mounts.length, 2, 'desktop toolbar and phone bar each mount the picker')
+    const withToggle = mounts.filter((m) => m.includes('onToggleDistinctThemes'))
+    assert.equal(withToggle.length, 1, 'only the desktop picker offers the column preset')
+    assert.match(withToggle[0], /!isPhone && panes\.layout\.visible > 1 \? panes\.toggleDistinctColumnThemes : undefined/)
+    const app = read('../src/App.tsx')
+    const appPicker = /<ThemePicker[\s\S]*?\/>/.exec(app)?.[0] ?? ''
+    assert.ok(appPicker, 'App phone bar mounts the picker')
+    assert.doesNotMatch(appPicker, /onToggleDistinctThemes/)
+    assert.doesNotMatch(appPicker, /distinctThemes=/)
   })
 })
