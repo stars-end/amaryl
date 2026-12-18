@@ -259,9 +259,7 @@ await gate('1. Four adjacent 4x1 headers are distinct in every scheme', async ()
 
 await gate('2. The active pane frame is visible', async () => {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
-  // Seed the uniform default explicitly: a fresh 4x1 now defaults to four distinct column
-  // themes (including light), so an inactive light column's edge would out-brighten the ring.
-  await openQuad(page, { scheme: DEFAULT_SCHEME, paneTint: 'subtle' })
+  await openQuad(page, null)
   // Activate slot 2 (an even column) with a real pointer press, then read the frame's painted ring.
   await page.locator('[data-pane-slot="1"] .am-pane-hd').first().click({ position: { x: 24, y: 14 }, timeout: 5000 })
   await page.waitForFunction(() => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === '1', null, { timeout: 5000 })

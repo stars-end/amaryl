@@ -162,7 +162,7 @@ describe('default distinct theme per column', () => {
   it('assigns the four preset palettes to an untouched multi-column desktop layout', () => {
     const on = applyDefaultColumnThemes(four(), true)
     assert.deepEqual(on.slots.map((s) => s.theme), [...DISTINCT_COLUMN_THEMES])
-    assert.deepEqual([...DISTINCT_COLUMN_THEMES], ['catppuccin', 'tokyo-night', 'nord', 'light'])
+    assert.deepEqual([...DISTINCT_COLUMN_THEMES], ['catppuccin', 'tokyo-night', 'nord', 'midnight'])
     assert.equal(on.themeChoice, 'default')
     assert.equal(hasColumnThemeChoice(on), true)
     assert.equal(distinctColumnThemesActive(on), true)

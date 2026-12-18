@@ -21,7 +21,7 @@ export const SCHEME_LABELS: Record<SchemeName, string> = {
 }
 
 /** One-click "Distinct theme per column" assigns these four palettes across slots 1..4. */
-export const DISTINCT_COLUMN_THEMES = ['catppuccin', 'tokyo-night', 'nord', 'light'] as const
+export const DISTINCT_COLUMN_THEMES = ['catppuccin', 'tokyo-night', 'nord', 'midnight'] as const
 
 /** Pane tint preference (device setting) and its multiplier on the scheme's --tint-strength. */
 export const TINT_LEVELS = [
