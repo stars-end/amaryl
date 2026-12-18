@@ -879,19 +879,20 @@ export function App() {
   }, [railDocked])
   const unpinInboxRail = useCallback(() => {
     // The overlay control is hidden; never let it (or any other path) write the docked pin pref.
-    if (railOverlay) return
+    if (isRailOverlayWidth) return
     setFeedPinned(false)
     saveFeedPinned(false)
     setFeedOpen(false)
     saveFeedClosed(true)
-  }, [railOverlay])
+  }, [isRailOverlayWidth])
   // Every open/close entry point (⌘I, "d", Feed button, palette) goes through here so an explicit
   // close of the docked rail is remembered and wins over the ultra default on the next load.
-  // The under-1600 overlay is transient and never writes the persisted Feed prefs.
+  // The under-1600 overlay is transient and never writes the persisted Feed prefs: the guard is the
+  // viewport width, because the overlay is only open *after* this toggle, not while it closes.
   const toggleFeed = useCallback(() => {
-    if (!railOverlay) saveFeedClosed(feedOpen)
+    if (!isRailOverlayWidth) saveFeedClosed(feedOpen)
     setFeedOpen(!feedOpen)
-  }, [feedOpen, railOverlay])
+  }, [feedOpen, isRailOverlayWidth])
   // A Feed button/ops-pill click opens the rail on its Feed tab when the rail is
   // the overlay; Ctrl/Cmd+I and the palette keep the Inbox-first default.
   const toggleFeedFromButton = useCallback(() => {
@@ -1944,7 +1945,7 @@ export function App() {
           return
         }
       }
-      if (mod && key === 'b' && !e.shiftKey) {
+      if (mod && e.key === '\\' && !e.shiftKey) {
         e.preventDefault()
         setCollapsed((v) => !v)
         return
@@ -1952,12 +1953,6 @@ export function App() {
       if (mod && key === 'i' && !e.shiftKey) {
         e.preventDefault()
         toggleFeed()
-        return
-      }
-      if (mod && e.key === '\\') {
-        e.preventDefault()
-        panes.toggleSplit()
-        navigate({ name: 'session' })
         return
       }
       if (mod && e.key === '.') {

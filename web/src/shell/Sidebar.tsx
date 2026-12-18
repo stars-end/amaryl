@@ -145,7 +145,7 @@ export function Sidebar(props: SidebarProps) {
     return m
   }, [props.board])
 
-  // Repo groups in stable config order; only the collapsed icon rail still draws them (as repo dots).
+  // Repo groups in stable config order; only the collapsed dot strip still draws them (as repo dots).
   const groups = useMemo<RepoGroup[]>(
     () =>
       buildRepoGroups({
@@ -193,7 +193,7 @@ export function Sidebar(props: SidebarProps) {
     return (
       <TooltipProvider>
         <aside
-          className="oc-sidebar am-sidebar flex h-full w-12 shrink-0 flex-col items-center gap-1.5 border-r border-sidebar-border bg-sidebar py-2 text-sidebar-foreground"
+          className="oc-sidebar am-sidebar sb-strip flex h-full w-12 shrink-0 flex-col items-center gap-1.5 border-r border-sidebar-border bg-sidebar py-2 text-sidebar-foreground"
           data-open="false"
           aria-label="Navigation"
         >
@@ -210,7 +210,7 @@ export function Sidebar(props: SidebarProps) {
                 <PanelLeftOpen size={15} />
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="right">Expand sidebar (⌘B)</TooltipContent>
+            <TooltipContent side="right">Expand sidebar (⌘\\)</TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -398,7 +398,7 @@ export function Sidebar(props: SidebarProps) {
                 variant="ghost"
                 size="icon"
                 className="size-6 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-                title="Collapse sidebar (⌘B)"
+                title="Collapse sidebar (⌘\\)"
                 aria-label="Collapse sidebar"
                 onClick={props.onToggleCollapsed}
               >
@@ -631,7 +631,7 @@ export function Sidebar(props: SidebarProps) {
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span>Search / Sidebar</span>
-                      <kbd className="font-mono text-[10px]">⌘K ⌘B</kbd>
+                      <kbd className="font-mono text-[10px]">⌘K ⌘\\</kbd>
                     </div>
                   </div>
                   <div className="mt-1.5 border-t border-border pt-1 text-[10.5px] text-muted-foreground">

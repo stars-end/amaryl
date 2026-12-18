@@ -221,8 +221,12 @@ test('sidebar: the repo hue source stays shared by the collapsed rail and the wo
   const model_ = read('shell/activeWorkersModel.ts')
   assert.match(model_, /from '\.\/sidebarRepoModel\.ts'/)
   const sidebar = read('shell/Sidebar.tsx')
-  // The collapsed 52px rail is untouched: same width, same class names.
+  // The collapsed strip: same class names plus `sb-strip`, the hook for its fixed 48px width and
+  // filled repo dots (e2e/sidebarCollapse.e2e.mjs gates the behaviour).
   assert.match(sidebar, /h-full w-12 shrink-0 flex-col items-center gap-1\.5 border-r border-sidebar-border bg-sidebar py-2 text-sidebar-foreground/)
+  assert.match(sidebar, /oc-sidebar am-sidebar sb-strip /)
+  const css = read('shell/shell.css')
+  assert.match(css, /\.sb-strip\s*\{\s*width:\s*48px;/)
   assert.match(sidebar, /data-open="false"/)
   assert.match(sidebar, /className="sb-repo__swatch" aria-hidden/)
 })

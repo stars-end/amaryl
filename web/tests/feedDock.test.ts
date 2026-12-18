@@ -157,7 +157,13 @@ describe('ultrawide Inbox | Feed rail', () => {
     // The overlay hides the docked pin control and never writes the pinned preference.
     assert.match(rail, /\{!overlay && \(/)
     assert.match(rail, /aria-label="Unpin feedbar"/)
-    assert.match(app, /const unpinInboxRail = useCallback\(\(\) => \{[\s\S]*?if \(railOverlay\) return/)
+    // The overlay guards key on the viewport width, never on `railOverlay`: the overlay is only open
+    // *after* the toggle, so `if (!railOverlay) saveFeedClosed(feedOpen)` wrote the docked "closed"
+    // preference on every overlay open. A width guard is true before and after the toggle.
+    assert.match(app, /const unpinInboxRail = useCallback\(\(\) => \{[\s\S]*?if \(isRailOverlayWidth\) return/)
+    assert.match(app, /const toggleFeed = useCallback\(\(\) => \{\s*if \(!isRailOverlayWidth\) saveFeedClosed\(feedOpen\)/)
+    assert.doesNotMatch(app, /if \(!railOverlay\) saveFeedClosed/)
+    assert.doesNotMatch(app, /if \(railOverlay\) return/)
     assert.match(rail, /direction="vertical"/)
     assert.match(rail, /INBOX_RAIL_KEY/)
     assert.match(rail, /role="tab"/)

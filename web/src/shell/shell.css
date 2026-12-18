@@ -277,6 +277,17 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--repo-line) 60%, transparent);
 }
 .sb-repo__rail .sb-repo__swatch { width: 12px; height: 12px; }
+/* Collapsed strip: a fixed 48px regardless of the root font size (w-12 is 3rem, 39px at the 13px root),
+   holding one filled 16px repo-hued dot per repo. Labels arrive on hover/focus as a tooltip, never inline. */
+.sb-strip { width: 48px; }
+.sb-strip .sb-repo__rail { width: 36px; height: 36px; }
+.sb-strip .sb-repo__rail .sb-repo__swatch {
+  width: 16px;
+  height: 16px;
+  background: var(--repo-ink);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--sidebar) 35%, transparent);
+}
+.sb-strip .sb-repo__rail[data-selected='true'] .sb-repo__swatch { background: var(--repo-ink-selected); }
 
 /* Harness = shape + font. Colour follows the repo hue at the shared chroma. */
 .sb-harness {

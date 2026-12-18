@@ -530,33 +530,6 @@ async function checkWorkerTitles(page, tag, root = '.am-sidebar[data-variant="si
   }
 }
 
-// ---- Collapsed icon rail is unchanged ------------------------------------------------
-// The spec calls it "52px": that is `w-12` (3rem) at a 16px root. Amaryl sets a 13px root, so the rail
-// measures 39px + its 1px border. The gate pins the rail to that same rule rather than a number, so
-// it cannot drift, and checks the rail still draws the repo dots and no worker rows.
-{
-  const { ctx, page } = await newPage({ width: 1440, height: 900 })
-  await openSessions(page)
-  const expanded = await page.locator('.am-sidebar[data-variant="side"]').evaluate((el) => el.getBoundingClientRect().width)
-  if (Math.round(expanded) !== 220) fail(`collapsed rail: expanded sidebar is ${expanded}px, expected 220`)
-  const repoCount = await page.locator('[data-testid="active-workers"] [data-worker-dot]').evaluateAll((els) => new Set(els.map((e) => getComputedStyle(e).getPropertyValue('--repo-h').trim())).size)
-  await page.getByRole('button', { name: 'Collapse sidebar' }).click()
-  await page.locator('.am-sidebar[data-open="false"]').waitFor({ timeout: 5000 })
-  const rail = await page.evaluate(() => {
-    const el = document.querySelector('.am-sidebar[data-open="false"]')
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
-    return { width: el.getBoundingClientRect().width, expected: rem * 3, workerRows: el.querySelectorAll('[data-worker-row]').length, swatches: el.querySelectorAll('.sb-repo__swatch').length, expandedNodes: el.querySelectorAll('[data-testid="active-workers"], [data-testid="worker-stats"], .am-nav').length }
-  })
-  if (Math.abs(rail.width - rail.expected) > 1) fail(`collapsed rail: width ${rail.width.toFixed(1)} != w-12 (${rail.expected}px at this root)`)
-  else if (rail.workerRows !== 0 || rail.expandedNodes !== 0) fail(`collapsed rail: expanded-only content rendered in the icon rail (${rail.workerRows} worker rows, ${rail.expandedNodes} sections)`)
-  else if (rail.swatches < 1) fail('collapsed rail: repo dots missing')
-  else log(`collapsed icon rail unchanged: w-12 (${rail.width.toFixed(0)}px at a ${rail.expected / 3}px root), ${rail.swatches} repo dots for ${repoCount} repos with workers, no worker rows`)
-  // Expanding restores the Active Workers section.
-  await page.getByRole('button', { name: 'Expand sidebar' }).click()
-  await page.locator('[data-testid="active-workers"]').waitFor({ timeout: 5000 }).catch(() => fail('collapsed rail: expanding did not restore Active Workers'))
-  await ctx.close()
-}
-
 // ---- Screenshots for lead review -------------------------------------------------------
 if (SHOTS) {
   {

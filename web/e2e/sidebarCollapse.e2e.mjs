@@ -36,7 +36,8 @@ const fail = (msg) => {
   failures.push(msg)
   console.error(`FAIL ${msg}`)
 }
-const log = (msg) => console.log(`  ok ${msg}`)
+// Synchronous: an uncaught exception would otherwise drop everything still buffered on stdout.
+const log = (msg) => process.stdout.write(`  ok ${msg}\n`)
 
 const browser = await chromium.launch()
 const errors = []
@@ -66,12 +67,14 @@ async function openRoute(page, hash) {
   await page.waitForTimeout(250)
 }
 
+/** Width of whichever sidebar is mounted (the expanded column or the strip). */
 const sidebarWidth = (page) =>
   page
-    .locator(SIDE)
+    .locator('.am-sidebar')
+    .first()
     .evaluate((el) => el.getBoundingClientRect().width)
     .catch(() => NaN)
-const isCollapsed = (page) => page.locator(STRIP).count() === 1
+const isCollapsed = async (page) => (await page.locator(STRIP).count()) === 1
 const storedCollapsed = (page) => page.evaluate((k) => localStorage.getItem(k), SIDEBAR_KEY)
 const noHorizontalOverflow = (page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
@@ -121,15 +124,21 @@ function checkStrip(tag, facts, repoCount) {
   if (hues.size !== facts.dots.length) fail(`${tag}: repo dots share a hue ${JSON.stringify([...hues])}`)
 }
 
-/** Focus the first repo dot with the keyboard alone (Tab from the expand control). */
+/**
+ * Focus the first repo dot with the keyboard alone (Tab from the expand control). Resolves to the
+ * dot's accessible name, or null when Tab never reaches a dot.
+ */
 async function focusFirstDotByKeyboard(page) {
   await page.getByRole('button', { name: 'Expand sidebar' }).focus()
   for (let i = 0; i < 6; i += 1) {
     await page.keyboard.press('Tab')
-    const focused = await page.evaluate(() => document.activeElement?.classList.contains('sb-repo__rail') || false)
-    if (focused) return true
+    const name = await page.evaluate(() => {
+      const el = document.activeElement
+      return el?.classList.contains('sb-repo__rail') ? el.getAttribute('aria-label') : null
+    })
+    if (name) return name
   }
-  return false
+  return null
 }
 
 // ---- 1-3. Collapse, expand, remembered state (1440x900) -----------------------------
@@ -154,10 +163,14 @@ async function focusFirstDotByKeyboard(page) {
     else log('collapse-1440: no horizontal overflow while collapsed')
 
     // The dots are keyboard focusable and show their label on focus.
-    if (await focusFirstDotByKeyboard(page)) {
-      const tip = page.getByRole('tooltip')
+    const firstDot = await focusFirstDotByKeyboard(page)
+    if (firstDot) {
+      // Radix keeps closed tooltips in the DOM; only the open one is the label.
+      const tip = page.locator('[role="tooltip"][data-state="instant-open"], [role="tooltip"][data-state="delayed-open"]')
       await tip.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('collapse-1440: focusing a repo dot showed no label'))
-      if (await tip.count()) log(`collapse-1440: a focused repo dot shows its label ("${(await tip.innerText()).trim()}")`)
+      const label = await tip.count() ? (await tip.innerText()).trim() : ''
+      if (label !== firstDot) fail(`collapse-1440: the focused dot's label is "${label}", expected "${firstDot}"`)
+      else log(`collapse-1440: a focused repo dot shows its label ("${label}")`)
     } else {
       fail('collapse-1440: Tab from the expand control never reaches a repo dot')
     }
@@ -170,11 +183,10 @@ async function focusFirstDotByKeyboard(page) {
     await page.keyboard.press('Control+\\')
     await page.locator(STRIP).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('collapse-1440: Ctrl+Backslash did not re-collapse the sidebar'))
     if (await isCollapsed(page)) log('collapse-1440: Ctrl+Backslash collapses again')
-    // Cmd+Backslash expands.
+    // Cmd+Backslash expands; Cmd+B is no longer the sidebar shortcut.
     await page.keyboard.press('Meta+\\')
     await page.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('collapse-1440: Cmd+Backslash did not expand the sidebar'))
     if (!(await isCollapsed(page))) log('collapse-1440: Cmd+Backslash expands the sidebar')
-    // Cmd+B is no longer the sidebar shortcut.
     await page.keyboard.press('Meta+b')
     await page.waitForTimeout(300)
     if (await isCollapsed(page)) fail('collapse-1440: Cmd+B still toggles the sidebar')

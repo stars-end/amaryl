@@ -223,8 +223,8 @@ BEADS_DIR=/path/to/.beads BEADS_DOLT_SERVER_HOST=127.0.0.1 amaryl up
 | `G H` / `G S` / `G F` / `G I` | Go to Home, Sessions, Fleet, Issues |
 | `j` / `k` · `1`–`4` | Next/previous ask · pick an answer option (Needs you) |
 | `p` / `z` · `i` · `r` | Park / Defer ask · New intent · Sync now |
-| `Cmd+.` / `Cmd+\` / `Cmd+Shift+M` | Toggle paired `agy` · Split/unsplit sessions · Maximize pane |
-| `Cmd+B` | Collapse or expand sidebar |
+| `Cmd+.` / `Cmd+Shift+M` | Toggle paired `agy` · Maximize pane |
+| `Cmd+\` | Collapse or expand the sidebar (a 48px strip of repo dots, remembered per device) |
 | `?` | Open shortcuts & screen info dialog |
 
 ## Configuration Reference (All Optional)
