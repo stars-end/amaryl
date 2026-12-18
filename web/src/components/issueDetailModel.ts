@@ -158,6 +158,24 @@ export function extractEvidenceLinks(detail: DetailResponse, maxLinks = 8): Evid
   return links.slice(0, maxLinks)
 }
 
+const PASS_LINE_RE =
+  /^(?:\[(?:pass|passed|passing|ok|okay|verified|green|success)\]\s*|(?:pass|passed|passing|ok|okay|verified|green|success)\b)/i
+
+function meaningfulHoldBlocker(review: PeerReviewItem): string {
+  const blockers = (review.blockers || []).map((b) => (b || '').trim()).filter(Boolean)
+  const failed = blockers.find((b) => !PASS_LINE_RE.test(b))
+  if (failed) return failed
+  const summary = (review.summary || '').trim()
+  if (summary && !PASS_LINE_RE.test(summary)) return summary
+  return 'Review hold active'
+}
+
+function meaningfulHoldBlockers(review: PeerReviewItem): string[] {
+  return (review.blockers || [])
+    .map((b) => (b || '').trim())
+    .filter((b) => Boolean(b) && !PASS_LINE_RE.test(b))
+}
+
 function isOpenStatus(status?: string): boolean {
   const s = (status || '').toLowerCase()
   return s !== 'closed' && s !== 'done' && s !== 'tombstone'
@@ -177,7 +195,7 @@ export function resolveDominantSignal(detail: DetailResponse): DominantSignal | 
     !(latestReview as { expired?: boolean }).expired &&
     rawStatus !== 'closed'
   ) {
-    const firstBlocker = latestReview.blockers?.[0] || latestReview.summary || 'Review hold active'
+    const firstBlocker = meaningfulHoldBlocker(latestReview)
     return {
       tone: 'risk',
       badge: 'Peer review HOLD',
@@ -310,8 +328,9 @@ export function buildContinuationDraft(
   )
   if (latestHold) {
     lines.push('', '## Active peer-review HOLD')
-    if (latestHold.summary) lines.push(`- Summary: ${clipText(latestHold.summary, 220)}`)
-    for (const b of (latestHold.blockers || []).slice(0, 3)) {
+    const summary = (latestHold.summary || '').trim()
+    if (summary && !PASS_LINE_RE.test(summary)) lines.push(`- Summary: ${clipText(summary, 220)}`)
+    for (const b of meaningfulHoldBlockers(latestHold).slice(0, 3)) {
       lines.push(`- Blocker: ${clipText(b, 180)}`)
     }
   }

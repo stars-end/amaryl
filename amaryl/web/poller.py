@@ -50,6 +50,32 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
         rows = peer_reviews_by_id.get(iid) or []
         return rows[0] if rows else None
 
+    def _hold_fields(rev: dict[str, Any]) -> dict[str, Any]:
+        blockers = [str(b) for b in (rev.get("blockers") or []) if str(b).strip()]
+        first_blocker = blockers[0] if blockers else ""
+        summary = str(rev.get("summary") or "").strip() or first_blocker
+        target = rev.get("target")
+        pr_ref = str(rev.get("pr_ref") or "").strip()
+        if not pr_ref:
+            pr_ref = (
+                f"{target.get('repo')}#{target.get('number')}"
+                if isinstance(target, dict) and target.get("repo") and target.get("number")
+                else "target unknown"
+            )
+        sha = str(rev.get("sha") or "").strip()
+        if not sha and isinstance(target, dict):
+            sha = str(target.get("head") or "")
+        return {
+            "sha": sha,
+            "summary": summary,
+            "blocker_count": int(rev.get("blocker_count") or len(blockers) or 0),
+            "blockers": blockers,
+            "first_blocker": first_blocker or summary,
+            "pr_ref": pr_ref,
+            "target": target if isinstance(target, dict) else None,
+            "target_unknown": bool(rev.get("target_unknown", True)),
+        }
+
     focus_now = []
     review_holds = []
     seen_holds: set[str] = set()
@@ -83,9 +109,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
                 "title": str(issue.get("title") or ""),
                 "assignee": str(issue.get("assignee") or ""),
                 "reviewer": str(latest_rev.get("reviewer") or ""),
-                "sha": str(latest_rev.get("sha") or ""),
-                "summary": str(latest_rev.get("summary") or ""),
-                "blocker_count": int(latest_rev.get("blocker_count") or 0),
+                **_hold_fields(latest_rev),
                 "created_at": latest_rev.get("created_at"),
             })
 
@@ -111,9 +135,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
                 "title": str(cur.get("title") or ""),
                 "assignee": str(r.get("lead") or r.get("slug") or ""),
                 "reviewer": str(cur_rev.get("reviewer") or ""),
-                "sha": str(cur_rev.get("sha") or ""),
-                "summary": str(cur_rev.get("summary") or ""),
-                "blocker_count": int(cur_rev.get("blocker_count") or 0),
+                **_hold_fields(cur_rev),
                 "created_at": cur_rev.get("created_at"),
             })
         slug = str(r.get("slug") or "")

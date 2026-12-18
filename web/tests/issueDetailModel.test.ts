@@ -91,6 +91,40 @@ describe('issueDetailModel (bd-wyf4q)', () => {
     assert.match(depSignal?.headline || '', /bd-dep1/)
   })
 
+  it('uses the first non-PASS blocker for a HOLD and never labels an expired merge as fixed', () => {
+    const holdReview = {
+      verdict: 'HOLD',
+      reviewer: 'peer-a',
+      sha: 'abc1234',
+      summary: 'desktop clean',
+      blockers: ['PASS on desktop', 'phone trigger regressed'],
+      notes: [],
+      blocker_count: 2,
+      created_at: '2026-12-10T10:00:00Z',
+    }
+    const active = resolveDominantSignal(sampleDetail({ peer_reviews: [holdReview] }))
+    assert.equal(active?.badge, 'Peer review HOLD')
+    assert.equal(active?.headline, 'phone trigger regressed')
+
+    const expired = resolveDominantSignal(
+      sampleDetail({ peer_reviews: [{ ...holdReview, expired: true } as typeof holdReview] }),
+    )
+    assert.notEqual(expired?.badge, 'Peer review HOLD')
+    assert.notEqual(expired?.badge, 'Fixed')
+
+    const activeDraft = buildContinuationDraft(
+      sampleDetail({ peer_reviews: [holdReview] }),
+      'continue',
+    )
+    assert.match(activeDraft, /Blocker: phone trigger regressed/)
+    assert.doesNotMatch(activeDraft, /Blocker: PASS/)
+    const expiredDraft = buildContinuationDraft(
+      sampleDetail({ peer_reviews: [{ ...holdReview, expired: true } as typeof holdReview] }),
+      'continue',
+    )
+    assert.doesNotMatch(expiredDraft, /Active peer-review HOLD/)
+  })
+
   it('builds compact continuation drafts for all 4 modes with goal, blockers, evidence, and comments', () => {
     const detail = sampleDetail({
       blocked_by: [{ id: 'bd-dep1', title: 'Need token', status: 'open' }],
