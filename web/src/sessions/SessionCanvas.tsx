@@ -485,24 +485,19 @@ export function SessionCanvas({
       >
         <MountProbe slot={index} />
         {!mergedAcp && (
-          <div className="am-pane-toolbar am-pane-hd flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border px-2 pl-3 max-md:hidden">
-            <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
-              <PaneSessionSwitcher slot={index} />
-              <span className="am-pane-hd__title truncate text-[11px] font-normal text-muted-foreground" title={d.name}>
-                {d.name || 'No session'}
-              </span>
-              {d.live && d.agy && <Badge variant="secondary">{d.target?.state}</Badge>}
-              {d.acp && <SlotUsageMeter store={metaStore} slot={index} />}
-            </div>
-            <div className="am-pane-hd__tail flex shrink-0 items-center gap-1">
+          <div className="am-pane-toolbar am-pane-hd am-pane-hd--canvas am-pane-hd--rows flex shrink-0 flex-col gap-0 border-b border-border px-2 pl-3 max-md:hidden">
+            {/* Row 1: column identity (the switcher), the session title, and the pane actions. */}
+            <div className="am-pane-hd__r1 flex min-w-0 items-center justify-between gap-2">
+              <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
+                <PaneSessionSwitcher slot={index} />
+                <span className="am-pane-hd__title min-w-0 truncate text-[15px] font-semibold leading-tight text-foreground" data-testid="pane-header-title" title={d.name}>
+                  {d.name || 'No session'}
+                </span>
+              </div>
+              <div className="am-pane-hd__tail flex shrink-0 items-center gap-1">
               {!d.agy && !d.cfHarness && d.needsAttention && (
                 <Badge variant="attn" title={d.attentionSummary || `Waiting on ${d.needsAttention}`}>
                   {d.needsAttention === 'permission' ? 'Needs permission' : 'Needs input'}
-                </Badge>
-              )}
-              {!d.agy && !d.cfHarness && d.updatedAt && (
-                <Badge variant="outline" className="am-pane-hd__meta font-mono text-[10px]" title={formatPTTooltip(d.updatedAt) || undefined}>
-                  Last msg {formatPT(d.updatedAt)}
                 </Badge>
               )}
               <Tooltip>
@@ -521,6 +516,17 @@ export function SessionCanvas({
                 <TooltipContent>Reload</TooltipContent>
               </Tooltip>
               <PaneOverflowMenu menu={chrome.menu} name={d.name} />
+              </div>
+            </div>
+            {/* Row 2: secondary information in muted small text. */}
+            <div className="am-pane-hd__r2 flex min-w-0 items-center gap-2 text-[11px]">
+              {d.live && d.agy && <Badge variant="secondary">{d.target?.state}</Badge>}
+              {d.acp && <SlotUsageMeter store={metaStore} slot={index} />}
+              {!d.agy && !d.cfHarness && d.updatedAt && (
+                <Badge variant="outline" className="am-pane-hd__meta font-mono text-[10px]" title={formatPTTooltip(d.updatedAt) || undefined}>
+                  Last msg {formatPT(d.updatedAt)}
+                </Badge>
+              )}
             </div>
           </div>
         )}

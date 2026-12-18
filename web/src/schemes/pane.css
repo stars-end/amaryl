@@ -34,7 +34,8 @@
   --pane-divider-active: color-mix(in srgb, var(--pane-tint-bright) 70%, transparent);
   /* Body wash: mixed in OKLCH so a repo hue keeps its hue on the darker card surface. */
   --pane-bg: color-mix(in oklch, var(--pane-tint) calc(var(--pane-tint-a) * 30%), var(--pane-base));
-  --pane-header-h: 28px;
+  /* Two-row header: Row 1 (identity, 15px title, actions) + Row 2 (model/effort/view/size/tokens). */
+  --pane-header-h: 60px;
   --pane-active-ring: var(--pane-tint-bright);
   /* Active frame: a 2px ring in the bright repo tint, drawn as an overlay inside the frame (the quad
      cells clip an outward ring; the pane body paints over an inset shadow). */
@@ -45,17 +46,19 @@
    glance without tinting the content (bubbles, code and diffs keep their own surfaces). */
 .am-pane-frame.am-pane-frame { --background: var(--pane-bg); }
 
-/* Four columns in one row: an ultrawide band of four slim strips. Taller headers (36-40px) hold the
-   title, meta and badge on one line at that width, and every other column sits one surface step
-   higher so adjacent columns never read as one band. This also covers two panes of the same repo
-   side by side (the lead pair is, by design); Off/Strong rescale the tint, the step stays. */
-.am-quad-grid[data-arrangement='row'] .am-pane-frame { --pane-header-h: 38px; }
+/* Four columns in one row: an ultrawide band of four slim strips. The same two-row header, a
+   little taller so the title reads across the 860px columns, and every other column sits one
+   surface step higher so adjacent columns never read as one band. This also covers two panes of
+   the same repo side by side (the lead pair is, by design); Off/Strong rescale the tint, the
+   step stays. */
+.am-quad-grid[data-arrangement='row'] .am-pane-frame { --pane-header-h: 64px; }
 .am-quad-grid[data-arrangement='row'] .am-quad-cell:nth-child(even) .am-pane-frame { --pane-base: var(--s2); }
 
-/* Header text: body and header text at the ink tokens; muted text never below --t3. */
+/* Header text: body and header text at the ink tokens; muted text never below --t3. Row 1's
+   title is the primary ink (active) or the body ink (inactive): always readable, never muted. */
 .am-pane-frame {
-  --pane-title-ink: var(--t3);
-  --pane-title-ink-active: var(--t2);
+  --pane-title-ink: var(--t2);
+  --pane-title-ink-active: var(--t1);
   --pane-meta-ink: var(--t3);
   --pane-meta-ink-active: var(--t2);
   --pane-badge-ink: var(--pane-tint-bright);

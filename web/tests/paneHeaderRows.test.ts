@@ -1,0 +1,101 @@
+/**
+ * Two-row pane headers and the wide session dropdown (founder decision, sessions view).
+ *
+ * Pinned by source assertions, so a refactor of the panes cannot quietly bring back the
+ * single cramped 38px strip where the title was 11px muted and hidden at 4x1:
+ *
+ *   header   Row 1 = switcher + session title (>= 15px semibold, always shown) + actions;
+ *            Row 2 = model / effort / view / size / tokens and secondary controls (11px).
+ *   token    --pane-header-h names the full two-row height, so the floating slot toast
+ *            layer (toolbar + header + gap) stays below Row 2.
+ *   switcher the desktop list is >= 540px wide (clamped to the viewport) and the row
+ *            title wraps to two lines instead of truncating.
+ */
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
+const PANES = ['../src/sessions/SessionCanvas.tsx', '../src/components/OpenCodeSessionPane.tsx', '../src/components/AgySessionPane.tsx', '../src/components/CfHarnessPane.tsx']
+
+describe('two-row pane header', () => {
+  it('every pane surface splits its header into a Row 1 (identity + title + actions) and a Row 2 (controls)', () => {
+    for (const f of PANES) {
+      const src = read(f)
+      // The header box no longer carries the fixed 28px (h-7) height: it holds two rows and is sized by the token.
+      const header = /className="am-pane-hd am-pane-hd--[a-z]+[^"]*"/.exec(src)?.[0] ?? /className="am-pane-toolbar am-pane-hd[^"]*"/.exec(src)?.[0] ?? ''
+      assert.match(header, /\bam-pane-hd--rows\b/, `${f}: header declares the two-row layout`)
+      assert.doesNotMatch(header, /\bh-7\b|\bh-\[/, `${f}: the fixed single-row h-7 header is gone`)
+      assert.match(src, /am-pane-hd__r1/, `${f}: Row 1`)
+      assert.match(src, /am-pane-hd__r2/, `${f}: Row 2`)
+      // Row 1 comes first in the header and holds the title; Row 2 follows with the controls.
+      const r1 = src.indexOf('am-pane-hd__r1')
+      const r2 = src.indexOf('am-pane-hd__r2')
+      const headerStart = src.indexOf('am-pane-hd--rows')
+      assert.ok(headerStart < r1 && r1 < r2, `${f}: Row 1 precedes Row 2`)
+    }
+  })
+
+  it('Row 1 shows the session title at >= 15px semibold in the foreground ink, never hidden by a container query', () => {
+    for (const f of PANES) {
+      const src = read(f)
+      const at = src.indexOf('data-testid="pane-header-title"')
+      const title = src.slice(Math.max(0, at - 260), at + 60)
+      assert.ok(at > 0, `${f}: Row 1 carries the title test id`)
+      assert.match(title, /text-\[(15|16)px\]/, `${f}: title is 15-16px`)
+      assert.match(title, /font-semibold|font-bold/, `${f}: title is semibold`)
+      assert.match(title, /text-foreground/, `${f}: title uses the foreground ink, not muted`)
+    }
+    const shell = read('../src/shell/shell.css')
+    // No container tier may hide the title any more: the title is the point of Row 1.
+    const tiers = shell.slice(shell.indexOf('@container am-pane'))
+    assert.doesNotMatch(tiers, /\.am-pane-hd__title \{ display: none; \}/, 'no container query hides the title')
+    // Inside the fixed-height header the title is one line that gives way with an ellipsis (never by
+    // hiding); the full title is on the element and wraps in the dropdown rows.
+    assert.match(shell, /\.am-pane-hd__title \{ max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)
+  })
+
+  it('the header token names the two-row height and the toast layer still clears it', () => {
+    const pane = read('../src/schemes/pane.css')
+    const shell = read('../src/shell/shell.css')
+    const base = /--pane-header-h: (\d+)px;/.exec(pane.slice(0, pane.indexOf("data-arrangement='row'")))
+    const row = /\.am-quad-grid\[data-arrangement='row'\] \.am-pane-frame \{ --pane-header-h: (\d+)px; \}/.exec(pane)
+    assert.ok(base && Number(base[1]) >= 56, `base header ${base?.[1]}px: two rows need at least 56px`)
+    assert.ok(row && Number(row[1]) >= 60, `4x1 header ${row?.[1]}px: two rows need at least 60px`)
+    // The shell mirrors the token for the portalled toast layer; it must match the pane values.
+    const shellBase = /\.oc-shell \{ --pane-header-h: (\d+)px; \}/.exec(shell)
+    const shellRow = /\.oc-shell\[data-quad-arrangement='row'\] \{ --pane-header-h: (\d+)px; \}/.exec(shell)
+    assert.equal(shellBase?.[1], base?.[1], 'shell --pane-header-h mirrors the pane token')
+    assert.equal(shellRow?.[1], row?.[1], 'shell 4x1 --pane-header-h mirrors the pane token')
+    assert.match(read('../src/sessions/SessionCanvas.tsx'), /top-\[calc\(var\(--toolbar-h\)\+var\(--pane-header-h\)\+8px\)\]/)
+  })
+
+  it('the header is a fixed-height two-row box on desktop, and may wrap on phone', () => {
+    const shell = read('../src/shell/shell.css')
+    assert.match(shell, /\.am-pane-hd \{ height: var\(--pane-header-h\); min-height: var\(--pane-header-h\);/)
+    assert.match(shell, /\.am-pane-hd__r1 \{ flex: 1 1 auto; min-height: 0;/)
+    assert.match(shell, /\.am-pane-hd__r2 \{ flex: 0 0 auto;/)
+    const phone = shell.slice(shell.indexOf('@media (max-width: 767px)', shell.indexOf('Pane headers')))
+    assert.match(phone, /\.am-pane-hd\.am-pane-hd \{ height: auto;/)
+  })
+})
+
+describe('wide session switcher dropdown', () => {
+  const switcher = read('../src/sessions/PaneSessionSwitcher.tsx')
+
+  it('the desktop list is at least 540px wide, clamped to the viewport; phone keeps a full-width sheet', () => {
+    const list = switcher.slice(switcher.indexOf('data-testid="session-switcher-list"'))
+    assert.match(switcher, /w-\[min\(34rem,calc\(100vw-1rem\)\)\]/, 'desktop width: 34rem (544px), clamped to the viewport')
+    assert.doesNotMatch(switcher, /'w-72'/, 'the old 288px list is gone')
+    assert.match(switcher, /phone \? 'w-\[min\(20\.5rem,calc\(100vw-1\.25rem\)\)\]'/, 'phone width is unchanged')
+    assert.ok(list.length > 0)
+  })
+
+  it('row titles are 13-14px and wrap to two lines instead of truncating', () => {
+    const row = switcher.slice(switcher.indexOf("'am-switcher__row flex"), switcher.indexOf("'am-switcher__row flex") + 1600)
+    const label = row.slice(0, row.indexOf('</button>'))
+    assert.match(row.slice(0, row.indexOf('role="option"')), /text-\[13px\]/, 'row text is 13px')
+    assert.match(label, /am-switcher__title[^>]*line-clamp-2/, 'the title clamps at two lines (wraps, no single-line ellipsis)')
+    assert.doesNotMatch(label, /<span className="truncate font-medium">\{r\.label\}<\/span>/, 'the single-line truncating label is gone')
+  })
+})

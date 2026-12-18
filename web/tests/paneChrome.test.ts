@@ -113,32 +113,35 @@ describe('repo contrast: pane and sidebar share one chroma, below amber', () => 
 })
 
 describe('pane header layout', () => {
-  it('is 28px tall, 38px in the four-column row, and the pane frame is the size container', () => {
+  it('is two rows tall (60px, 64px in the four-column row), and the pane frame is the size container', () => {
     const css = read('../src/shell/shell.css')
     assert.match(css, /\.am-pane-frame \{ container-type: inline-size; container-name: am-pane; \}/)
     assert.match(css, /\.am-pane-hd \{ height: var\(--pane-header-h\); min-height: var\(--pane-header-h\);/)
-    assert.match(read('../src/schemes/pane.css'), /--pane-header-h: 28px;/)
-    // The ultrawide row: 36-40px through the token, and every other column one surface step higher.
+    assert.match(read('../src/schemes/pane.css'), /--pane-header-h: 60px;/)
+    // The ultrawide row: 64px through the token, and every other column one surface step higher.
     const paneCss = read('../src/schemes/pane.css')
     const wide = /\.am-quad-grid\[data-arrangement='row'\] \.am-pane-frame \{ --pane-header-h: (\d+)px; \}/.exec(paneCss)
     assert.ok(wide, 'the four-column row should raise the header through the token')
-    assert.ok(Number(wide[1]) >= 36 && Number(wide[1]) <= 40, `row header ${wide[1]}px outside 36-40`)
+    assert.ok(Number(wide[1]) >= 60 && Number(wide[1]) <= 72, `row header ${wide[1]}px outside 60-72`)
     assert.match(paneCss, /\.am-quad-grid\[data-arrangement='row'\] \.am-quad-cell:nth-child\(even\) \.am-pane-frame \{ --pane-base: var\(--s2\); \}/)
   })
-  it('has @container breakpoints at 400px (meta gone) and 280px (title gone, badge dot only)', () => {
+  it('has @container breakpoints at 400px (Row 2 meta gone) and 280px (badge dot only); the Row 1 title is never hidden', () => {
     const css = read('../src/shell/shell.css')
     assert.match(css, /@container am-pane \(max-width: 400px\)/)
     assert.match(css, /@container am-pane \(max-width: 280px\)/)
     const wide = css.slice(css.indexOf('@container am-pane (max-width: 400px)'), css.indexOf('@container am-pane (max-width: 280px)'))
     const narrow = css.slice(css.indexOf('@container am-pane (max-width: 280px)'))
-    assert.match(wide, /\.am-pane-hd__meta \{ display: none; \}/)
-    assert.match(narrow, /\.am-pane-hd__title \{ display: none; \}/)
+    assert.match(wide, /\.am-pane-hd__r2 \.am-pane-hd__meta \{ display: none; \}/)
+    // The title is Row 1's whole point: no tier may hide it (it was `display: none` at <=280px and <=520px).
+    assert.doesNotMatch(css, /\.am-pane-hd__title \{ display: none; \}/)
+    assert.match(narrow, /\.am-switcher__repo, \.am-switcher__pill \{ display: none; \}/)
     assert.match(narrow, /\.am-role-badge__label \{ display: none; \}/)
   })
-  it('every pane surface uses the 28px header class (common header, OpenCode, agy, CF)', () => {
+  it('every pane surface uses the two-row header class (common header, OpenCode, agy, CF)', () => {
     for (const f of ['../src/sessions/SessionCanvas.tsx', '../src/components/OpenCodeSessionPane.tsx', '../src/components/AgySessionPane.tsx', '../src/components/CfHarnessPane.tsx']) {
       const src = read(f)
-      assert.match(src, /className="[^"]*\bam-pane-hd\b[^"]*\bh-7\b[^"]*shrink-0/, f)
+      assert.match(src, /className="[^"]*\bam-pane-hd\b[^"]*\bam-pane-hd--rows\b[^"]*shrink-0/, f)
+      assert.doesNotMatch(src, /className="[^"]*\bam-pane-hd\b[^"]*\bh-7\b/, `${f}: the single-row 28px header is back`)
       assert.doesNotMatch(src, /min-h-10 shrink-0/, `${f}: old 40px header`)
     }
   })

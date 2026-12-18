@@ -823,17 +823,45 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
         data-transcript-size={transcriptSize}
       >
         {/* Pane Toolbar */}
-        <div className="am-pane-hd am-pane-hd--oc flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3 max-md:px-2">
-          <div className="am-pane-hd__lead flex min-w-0 items-center gap-1.5">
+        <div className="am-pane-hd am-pane-hd--oc am-pane-hd--rows flex shrink-0 flex-col gap-0 border-b border-border bg-card px-2 pl-3 max-md:px-2">
+          {/* Row 1: column identity (the switcher), the session title, and the pane actions. */}
+          <div className="am-pane-hd__r1 flex min-w-0 items-center justify-between gap-2">
+            <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
             <PaneSessionSwitcher slot={chrome?.menu?.slot ?? 0} />
             <span
-              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground am-pane-hd__title"
+              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[15px] font-semibold leading-tight text-foreground am-pane-hd__title"
+              data-testid="pane-header-title"
               title={`${displayName} · OpenCode (${server || 'local'})`}
             >
               <span className={cn('sb-dot', isWorking ? 'sb-dot--live' : 'sb-dot--idle')} aria-hidden />
-              <span className="max-w-36 truncate">{displayName}</span>
+              <span className="truncate">{displayName}</span>
             </span>
+            </div>
 
+            {chrome && (
+              <span className="am-pane-hd__tail flex shrink-0 items-center gap-0.5 max-md:hidden">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="am-pane-hd__btn size-6"
+                      aria-label={`Reload ${displayName}`}
+                      onClick={chrome.onReload}
+                    >
+                      <RefreshCw size={12} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Reload</TooltipContent>
+                </Tooltip>
+                <PaneOverflowMenu menu={chrome.menu} name={displayName} />
+              </span>
+            )}
+          </div>
+
+          {/* Row 2: host, model, view, text size, context and cost in muted small text. */}
+          <div className="am-pane-hd__r2 flex min-w-0 items-center gap-1.5 text-[11px]">
             {serverBadge && (
               <Badge variant="outline" className="am-pane-hd__meta font-mono text-[10px]" title={`Remote pool worker host: ${serverBadge}`}>
                 {serverBadge}
@@ -865,13 +893,10 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             <span className="am-pane-hd__meta inline-flex">
               <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
             </span>
-          </div>
-
-          <div className="am-pane-hd__tail flex items-center gap-1.5">
             {(tokenText || costText) && (
               <Badge
                 variant="outline"
-                className="am-pane-hd__meta gap-1.5 font-mono text-[10px]"
+                className="am-pane-hd__meta ml-auto gap-1.5 font-mono text-[10px]"
                 title="Context window used and session cost"
               >
                 {tokenText && (
@@ -886,26 +911,6 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
                 )}
                 {costText && <span>{tokenText ? `· ${costText}` : costText}</span>}
               </Badge>
-            )}
-            {chrome && (
-              <span className="am-pane-hd__tail flex items-center gap-0.5 max-md:hidden">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="am-pane-hd__btn size-6"
-                      aria-label={`Reload ${displayName}`}
-                      onClick={chrome.onReload}
-                    >
-                      <RefreshCw size={12} />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Reload</TooltipContent>
-                </Tooltip>
-                <PaneOverflowMenu menu={chrome.menu} name={displayName} />
-              </span>
             )}
           </div>
         </div>

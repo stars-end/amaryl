@@ -973,16 +973,67 @@ export const AgySessionPane = memo(function AgySessionPane({
         data-transcript-size={transcriptSize}
       >
         {/* Pane Toolbar */}
-        <div className="am-pane-hd am-pane-hd--agy flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3 max-md:px-2">
-          <div className="am-pane-hd__lead flex min-w-0 items-center gap-1.5">
+        <div className="am-pane-hd am-pane-hd--agy am-pane-hd--rows flex shrink-0 flex-col gap-0 border-b border-border bg-card px-2 pl-3 max-md:px-2">
+          {/* Row 1: column identity (the switcher), the session title, and the pane actions. */}
+          <div className="am-pane-hd__r1 flex min-w-0 items-center justify-between gap-2">
+            <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
             <PaneSessionSwitcher slot={chrome?.menu?.slot ?? 0} />
             <span
-              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground am-pane-hd__title"
-              title={`${label} · native ACP`}
+              className="agy-bar__title inline-flex min-w-0 items-center gap-1.5 text-[15px] font-semibold leading-tight text-foreground am-pane-hd__title"
+              data-testid="pane-header-title"
+              title={`${chrome?.name || label} · native ACP`}
             >
-              <span className="max-w-36 truncate">{chrome?.name || label}</span>
+              <span className="truncate">{chrome?.name || label}</span>
             </span>
+            </div>
 
+            <div className="am-pane-hd__tail flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant={historyOpen ? 'secondary' : 'ghost'}
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                aria-expanded={historyOpen}
+                onClick={() => void toggleHistory()}
+                title="Switch or resume a conversation"
+              >
+                Threads
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => void onSwitch('new')}
+                title="Start a fresh conversation"
+              >
+                + New
+              </Button>
+              {chrome && (
+                <span className="am-pane-hd__tail flex items-center gap-0.5 max-md:hidden">
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="am-pane-hd__btn size-6"
+                        aria-label={`Reload ${label}`}
+                        onClick={chrome.onReload}
+                      >
+                        <RefreshCw size={12} />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>Reload</TooltipContent>
+                  </Tooltip>
+                  <PaneOverflowMenu menu={menuChrome?.menu} name={label} />
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Row 2: model, thinking level, view, text size and context in muted small text. */}
+          <div className="am-pane-hd__r2 flex min-w-0 items-center gap-1.5 text-[11px]">
             {modelOpt && modelOpt.options && (
               <Select
                 value={modelOpt.currentValue || undefined}
@@ -1045,13 +1096,10 @@ export const AgySessionPane = memo(function AgySessionPane({
             <span className="am-pane-hd__meta inline-flex">
               <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
             </span>
-          </div>
-
-          <div className="am-pane-hd__tail flex items-center gap-1.5">
             {tokenText && (
               <Badge
                 variant="outline"
-                className="am-pane-hd__meta hidden gap-1.5 font-mono text-[10px] sm:inline-flex"
+                className="am-pane-hd__meta ml-auto gap-1.5 font-mono text-[10px]"
                 title="Context window used"
               >
                 <Progress
@@ -1061,47 +1109,6 @@ export const AgySessionPane = memo(function AgySessionPane({
                 />
                 <span>{tokenText}</span>
               </Badge>
-            )}
-            <Button
-              type="button"
-              variant={historyOpen ? 'secondary' : 'ghost'}
-              size="sm"
-              className="h-6 px-2 text-[11px]"
-              aria-expanded={historyOpen}
-              onClick={() => void toggleHistory()}
-              title="Switch or resume a conversation"
-            >
-              Threads
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-6 px-2 text-[11px]"
-              onClick={() => void onSwitch('new')}
-              title="Start a fresh conversation"
-            >
-              + New
-            </Button>
-            {chrome && (
-              <span className="am-pane-hd__tail flex items-center gap-0.5 max-md:hidden">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="am-pane-hd__btn size-6"
-                      aria-label={`Reload ${label}`}
-                      onClick={chrome.onReload}
-                    >
-                      <RefreshCw size={12} />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Reload</TooltipContent>
-                </Tooltip>
-                <PaneOverflowMenu menu={menuChrome?.menu} name={label} />
-              </span>
             )}
           </div>
         </div>

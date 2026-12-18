@@ -202,14 +202,14 @@ describe('pane header identity is derived from session/product data', () => {
     assert.equal(p.tone, 'amber')
   })
 
-  it('every pane header leads with the session dropdown and demotes the title; the focus ring covers all four slots', () => {
+  it('every pane header leads with the session dropdown and a prominent Row 1 title; the focus ring covers all four slots', () => {
     const canvas = readFileSync(new URL('../src/sessions/SessionCanvas.tsx', import.meta.url), 'utf8')
     assert.match(canvas, /data-active=\{panes\.layout\.visible > 1 && activeIndex === index\}/)
     assert.doesNotMatch(canvas, /data-active=\{paneCount === 2 && activeIndex === index\}/)
     assert.match(canvas, /data-slot-group=\{index < 2 \? 'lead' : 'watch'\}/)
     const oc = readFileSync(new URL('../src/components/OpenCodeSessionPane.tsx', import.meta.url), 'utf8')
-    // `.agy-bar__title` stays as the stable smoke/test hook, now on the demoted subtitle.
-    const demoted = /<PaneSessionSwitcher slot=\{chrome\?\.menu\?\.slot \?\? 0\} \/>\s*\n\s*<span\s*\n\s*className="agy-bar__title inline-flex min-w-0 items-center gap-1\.5 text-\[11px\] font-normal text-muted-foreground(?: am-pane-hd__title)?"/
+    // `.agy-bar__title` stays as the stable smoke/test hook, now on Row 1's prominent 15px semibold title.
+    const demoted = /<PaneSessionSwitcher slot=\{chrome\?\.menu\?\.slot \?\? 0\} \/>\s*\n\s*<span\s*\n\s*className="agy-bar__title inline-flex min-w-0 items-center gap-1\.5 text-\[15px\] font-semibold leading-tight text-foreground am-pane-hd__title"/
     assert.match(oc, demoted)
     assert.match(oc, /<PaneOverflowMenu menu=\{chrome\.menu\} name=\{displayName\} \/>/)
     const agy = readFileSync(new URL('../src/components/AgySessionPane.tsx', import.meta.url), 'utf8')

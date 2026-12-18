@@ -518,13 +518,66 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
         data-conn={conn}
         data-transcript-size={transcriptSize}
       >
-        <div className="am-pane-hd am-pane-hd--cf flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 pl-3">
-          <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
+        <div className="am-pane-hd am-pane-hd--cf am-pane-hd--rows flex shrink-0 flex-col gap-0 border-b border-border bg-card px-2 pl-3">
+          {/* Row 1: column identity (the switcher), the session title, and the pane actions. */}
+          <div className="am-pane-hd__r1 flex min-w-0 items-center justify-between gap-2">
+            <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
             <PaneSessionSwitcher slot={chrome?.menu?.slot ?? 0} />
-            <span className="am-pane-hd__title inline-flex min-w-0 items-center gap-1.5 text-[11px] font-normal text-muted-foreground">
-              <Cloud size={13} className="shrink-0 text-[var(--color-accent-ink)]" aria-hidden />
+            <span
+              className="am-pane-hd__title inline-flex min-w-0 items-center gap-1.5 text-[15px] font-semibold leading-tight text-foreground"
+              data-testid="pane-header-title"
+              title={`${displayName} · Cloudflare Native`}
+            >
+              <Cloud size={14} className="shrink-0 text-[var(--color-accent-ink)]" aria-hidden />
               <span className="truncate">{displayName}</span>
             </span>
+            </div>
+
+            <div className="am-pane-hd__tail flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="am-pane-hd__meta h-6 px-2 text-[11px]"
+                disabled={conn === 'disabled'}
+                aria-expanded={snippetsOpen}
+                onClick={() => setSnippetsOpen((v) => !v)}
+                title="Re-run promoted deterministic snippets at 0 LLM tokens"
+              >
+                <Zap size={11} aria-hidden />
+                <span className="am-pane-hd__snippets">Saved Snippets (0-token)</span>
+                <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                  {snippets.length}
+                </Badge>
+                {snippetsOpen ? <ChevronDown size={11} aria-hidden /> : <ChevronRight size={11} aria-hidden />}
+              </Button>
+
+              <div className="am-pane-hd__tail flex items-center gap-0.5">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="am-pane-hd__btn size-6"
+                      aria-label={`Reload ${displayName}`}
+                      onClick={() => {
+                        if (chrome?.onReload) chrome.onReload()
+                        void refreshSnapshot(false)
+                      }}
+                    >
+                      <RefreshCw size={13} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Reload snapshot</TooltipContent>
+                </Tooltip>
+                <PaneOverflowMenu menu={chrome?.menu} name={displayName} />
+              </div>
+            </div>
+          </div>
+
+          {/* Row 2: connection status and text size in muted small text. */}
+          <div className="am-pane-hd__r2 flex min-w-0 items-center gap-2 text-[11px]">
             <Badge variant="outline" className="am-pane-hd__meta hidden sm:inline-flex">
               Cloudflare Native · Read-Only · 0 Host RAM
             </Badge>
@@ -547,48 +600,6 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
             <span className="am-pane-hd__meta inline-flex">
               <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
             </span>
-          </div>
-
-          <div className="am-pane-hd__tail flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="am-pane-hd__meta h-6 px-2 text-[11px]"
-              disabled={conn === 'disabled'}
-              aria-expanded={snippetsOpen}
-              onClick={() => setSnippetsOpen((v) => !v)}
-              title="Re-run promoted deterministic snippets at 0 LLM tokens"
-            >
-              <Zap size={11} aria-hidden />
-              <span className="am-pane-hd__snippets">Saved Snippets (0-token)</span>
-              <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
-                {snippets.length}
-              </Badge>
-              {snippetsOpen ? <ChevronDown size={11} aria-hidden /> : <ChevronRight size={11} aria-hidden />}
-            </Button>
-
-            <div className="am-pane-hd__tail flex items-center gap-0.5">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="am-pane-hd__btn size-6"
-                    aria-label={`Reload ${displayName}`}
-                    onClick={() => {
-                      if (chrome?.onReload) chrome.onReload()
-                      void refreshSnapshot(false)
-                    }}
-                  >
-                    <RefreshCw size={13} />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Reload snapshot</TooltipContent>
-              </Tooltip>
-              <PaneOverflowMenu menu={chrome?.menu} name={displayName} />
-            </div>
           </div>
         </div>
 

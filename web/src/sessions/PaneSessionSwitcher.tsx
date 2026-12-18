@@ -104,7 +104,9 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
         className={cn(
           'am-switcher__list z-[100] p-0',
           'bg-popover data-[state=open]:animate-none data-[state=closed]:animate-none',
-          phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-72',
+          // Desktop: twice the old width (34rem = 544px), clamped to the viewport, so a full session title and its
+          // repo/harness metadata read without the ~18-character truncation. Phone keeps the full-width sheet.
+          phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-[min(34rem,calc(100vw-1rem))]',
         )}
         data-testid="session-switcher-list"
         onCloseAutoFocus={(e) => e.preventDefault()}
@@ -118,7 +120,7 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
           <input
             type="text"
             autoFocus
-            className="h-6 w-full border-0 bg-transparent text-[12px] text-foreground outline-none placeholder:text-muted-foreground"
+            className="h-6 w-full border-0 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
             placeholder="Filter sessions"
             aria-label="Filter sessions"
             data-testid="session-switcher-search"
@@ -132,7 +134,7 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
             }}
           />
         </div>
-        <div className="max-h-80 overflow-y-auto p-1" role="listbox" aria-label="Sessions">
+        <div className="max-h-[26rem] overflow-y-auto p-1" role="listbox" aria-label="Sessions">
           {shown.length === 0 && <p className="px-2 py-3 text-[11px] text-muted-foreground">No session matches.</p>}
           {list.groups.map((g) => {
             const rows = shown.filter((r) => r.repo === g.repo)
@@ -150,7 +152,7 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
                     role="option"
                     aria-selected={r.key === current}
                     className={cn(
-                      'am-switcher__row flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-1.5 text-left text-[12px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+                      'am-switcher__row flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent py-1 px-2 text-left text-[13px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
                       r.key === current && 'bg-accent',
                     )}
                     data-testid="session-switcher-row"
@@ -162,7 +164,8 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
                     title={r.label}
                     onClick={() => onPick(slot, r)}
                   >
-                    <span className="truncate font-medium">{r.label}</span>
+                    {/* The session title: wraps to two lines rather than truncating. */}
+                    <span className="am-switcher__title line-clamp-2 min-w-0 flex-1 font-semibold leading-snug">{r.label}</span>
                     <span className="ml-auto inline-flex shrink-0 items-center gap-1">
                       {r.live && <span className="sb-dot sb-dot--live" aria-label="working" />}
                       {r.unread && <span className="sb-dot sb-dot--unread-dot size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-label="unread update" data-testid="switcher-unread" />}

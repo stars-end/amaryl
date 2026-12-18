@@ -154,17 +154,22 @@
 .am-role-badge[data-harness='cf'] { border-style: dashed; }
 .am-role-badge[data-harness='opencode'] { font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: 0; }
 
-/* Pane headers (28px, 38px in the four-column row; desktop only, phone keeps its wrapping header). Each pane frame is a size
-   container, so the header sheds chrome by the pane's own width (not the viewport): full at >400px,
-   titles only at <=400px, badge dot only at <=280px. */
+/* Pane headers (two rows: 60px, 64px in the four-column row; desktop only, phone keeps its wrapping
+   header). Each pane frame is a size container, so the header sheds secondary chrome by the pane's
+   own width (not the viewport): the Row 1 title is ALWAYS shown at every tier; only Row 2's meta
+   and the switcher's own extras give way (repo name at <=280px). */
 @media (min-width: 768px) {
   .am-pane-frame { container-type: inline-size; container-name: am-pane; }
   .am-pane-hd { height: var(--pane-header-h); min-height: var(--pane-header-h); overflow: hidden; }
+  /* Two rows: Row 1 takes the remaining height (title, one line, ellipsis), Row 2 is its content height. */
+  .am-pane-hd--rows { padding-top: 0; padding-bottom: 0; }
+  .am-pane-hd__r1 { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .am-pane-hd__r2 { flex: 0 0 auto; min-height: 22px; overflow: hidden; }
   .am-pane-hd__lead { flex: 1 1 auto; overflow: hidden; }
-  .am-pane-hd__title { max-width: 100%; }
+  .am-pane-hd__title { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .am-role-badge.am-pane-hd__badge { height: 22px; }
   @container am-pane (max-width: 400px) {
-    .am-pane-hd .am-pane-hd__meta { display: none; }
+    .am-pane-hd__r2 .am-pane-hd__meta { display: none; }
     .am-pane-hd__snippets { display: none; }
     .am-role-badge.am-pane-hd__badge { max-width: 120px; }
     .am-switcher__repo { max-width: 120px; }
@@ -174,21 +179,22 @@
     .am-role-badge.am-pane-hd__badge .am-role-badge__label { display: none; }
     /* Narrow column: the dropdown trigger keeps `[N] ● ▾` (column, repo hue, affordance); names are in the list. */
     .am-switcher__repo, .am-switcher__pill { display: none; }
-    .am-pane-hd__title { display: none; }
+    /* The Row 1 title stays: it is the point of the header. */
   }
 }
 @media (max-width: 767px) {
-  /* The panes carry `h-7`; undo it so the phone header can wrap and grow like before. */
+  /* The rows stack and the header can wrap and grow. */
   .am-pane-hd.am-pane-hd { height: auto; min-height: 40px; flex-wrap: wrap; padding-top: 6px; padding-bottom: 6px; }
   .am-pane-hd__lead { flex-wrap: wrap; }
+  .am-pane-hd--rows .am-pane-hd__r1 { flex-wrap: wrap; }
 }
 /* The desktop toolbar above the panes: 36px, no title, layout switcher + search in the middle. */
 .am-toolbar { height: var(--toolbar-h); }
 /* Floating slot toasts sit just below the toolbar and pane headers, clearing every composer.
-   The header token mirrors the pane frame default (28px) and the 4x1 row (38px), so the overlay
+   The header token mirrors the pane frame default (60px) and the 4x1 row (64px), so the overlay
    toasts never touch the layout or cover a pane's controls. */
-.oc-shell { --pane-header-h: 28px; }
-.oc-shell[data-quad-arrangement='row'] { --pane-header-h: 38px; }
+.oc-shell { --pane-header-h: 60px; }
+.oc-shell[data-quad-arrangement='row'] { --pane-header-h: 64px; }
 
 /* Lead pair (Slots 1+2) reads as one group; watch panes (Slots 3+4) sit apart with a recessed background. */
 .am-quad-grid[data-arrangement='row'] .am-quad-cell[data-slot-group='watch'] { background: var(--surface-rail); }
@@ -216,19 +222,14 @@
 .am-switcher--phone .am-switcher__pill { font-size: 11px; }
 /* The list is portalled outside every pane frame, so it carries the repo chroma itself (filled group dots). */
 .am-switcher__list { --repo-c: 0.12; }
-/* The pane header hides overflow (28px box). The trigger never shrinks below its content (a shrunk
+/* The pane header hides overflow (the two-row box). The trigger never shrinks below its content (a shrunk
    trigger paints its dot, label and caret through the title next to it): it keeps its size and the
    title gives way first, by the pane's own width (see the container queries above). */
 .am-pane-frame .am-pane-hd__lead .am-switcher { flex: 0 0 auto; max-width: 100%; }
 .am-pane-frame .am-pane-hd__lead { gap: 6px; }
 .am-pane-frame .am-pane-hd__title { min-width: 0; }
-@media (min-width: 768px) {
-  /* A pane this narrow cannot hold both: the dropdown trigger stays (it is the only session switcher),
-     the title hides. Names are in the dropdown list. */
-  @container am-pane (max-width: 520px) {
-    .am-pane-hd__title { display: none; }
-  }
-}
+/* Row 1's session title is 15px semibold in --pane-title-ink (body ink; the primary ink on the active
+   column, see src/schemes/pane.css): always readable, shown in every layout and container tier. */
 @media (max-width: 767px) {
   .am-pane-frame .am-pane-hd .am-switcher { display: none; }
   .am-pane-frame .am-pane-hd__lead .am-role-badge { display: inline-flex; }
