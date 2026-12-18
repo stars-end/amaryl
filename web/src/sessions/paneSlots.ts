@@ -38,6 +38,8 @@ export interface PaneSlot {
 }
 
 export type PanePreset = 'row' | 'grid'
+/** Column-theme state: default-applied preset, explicitly chosen preset, uniform match-global, or user-picked columns. */
+export type ColumnThemeChoice = 'default' | 'distinct' | 'uniform' | 'custom'
 
 export interface SlotsLayout {
   version: typeof SLOTS_VERSION
@@ -45,6 +47,10 @@ export interface SlotsLayout {
   slots: PaneSlot[]
   /** How many slots are on screen: 1, 2, or 4. */
   visible: 1 | 2 | 4
+  /** Set once column themes were chosen (or defaulted); omitted on untouched layouts. */
+  themeChoice?: ColumnThemeChoice
+  /** Indices with explicit pane-menu column choices; default-assigned presets are not listed. */
+  themeOverrides?: number[]
   /** Percent width of each visible slot, in order; omitted when untouched. */
   sizes?: number[]
   /**
@@ -150,12 +156,23 @@ export function cleanLayout(raw: unknown): SlotsLayout {
   const panels = v.panels && typeof v.panels === 'object' && !Array.isArray(v.panels) ? (v.panels as Record<string, unknown>) : undefined
   // A four-slot document without a preset is the default row; grid is only persisted when chosen.
   const preset: PanePreset | undefined = v.preset === 'grid' ? 'grid' : undefined
+  const themeChoice: ColumnThemeChoice | undefined =
+    v.themeChoice === 'default' || v.themeChoice === 'distinct' || v.themeChoice === 'uniform' || v.themeChoice === 'custom'
+      ? v.themeChoice
+      : undefined
+  const themeOverrides = Array.isArray(v.themeOverrides)
+    ? [...new Set(v.themeOverrides.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < MAX_SLOTS))].sort(
+        (a, b) => a - b,
+      )
+    : []
   // Three slots on screen is not a layout we render: fall back to the nearest lower count.
   const fixedVisible = visible === 4 && slots.slice(2).every((s) => !s.targetName) ? 2 : visible
   return {
     version: SLOTS_VERSION,
     slots,
     visible: fixedVisible,
+    ...(themeChoice ? { themeChoice } : {}),
+    ...(themeOverrides.length ? { themeOverrides } : {}),
     ...(sizes ? { sizes } : {}),
     ...(panels ? { panels } : {}),
     ...(preset && fixedVisible === 4 ? { preset } : {}),
@@ -412,6 +429,52 @@ export function makeSlot(targetName: string, url: string | null, label?: string,
   }
 }
 
+/** True when the layout carries an explicit theme choice or any per-column override. */
+export function hasColumnThemeChoice(layout: SlotsLayout): boolean {
+  return Boolean(layout.themeChoice) || Boolean(layout.themeOverrides?.length) || layout.slots.some((s) => Boolean(s.theme))
+}
+
+/** Apply the default distinct-per-column preset to an untouched multi-column desktop layout. */
+export function applyDefaultColumnThemes(layout: SlotsLayout, eligible: boolean): SlotsLayout {
+  if (!eligible || layout.visible <= 1 || hasColumnThemeChoice(layout)) return layout
+  const slots = layout.slots.slice()
+  while (slots.length < MAX_SLOTS) slots.push(emptySlot(slots.length))
+  for (let i = 0; i < MAX_SLOTS; i += 1) {
+    slots[i] = { ...slots[i], theme: DISTINCT_COLUMN_THEMES[i] }
+  }
+  const { themeOverrides: _overrides, ...rest } = layout
+  return { ...rest, slots: slots.slice(0, MAX_SLOTS), themeChoice: 'default' }
+}
+
+/** Clear the default-applied preset when a global scheme is chosen; explicit choices stay. */
+export function clearDefaultColumnThemes(layout: SlotsLayout): SlotsLayout {
+  if (layout.themeChoice === 'default') return clearColumnThemes(layout)
+  const pinned = new Set(layout.themeOverrides ?? [])
+  if (layout.themeChoice !== 'custom' || pinned.size === 0) return layout
+  let changed = false
+  const slots = layout.slots.map((slot, i) => {
+    if (pinned.has(i) || !slot.theme) return slot
+    changed = true
+    const copy: PaneSlot = { ...slot }
+    delete copy.theme
+    return copy
+  })
+  return changed ? { ...layout, slots } : layout
+}
+
+/** Clear every per-column override and remember the explicit uniform (match global) choice. */
+export function clearColumnThemes(layout: SlotsLayout): SlotsLayout {
+  const none = layout.slots.every((s) => !s.theme)
+  if (none && layout.themeChoice === 'uniform' && !layout.themeOverrides?.length) return layout
+  const slots = layout.slots.map((s) => {
+    const copy: PaneSlot = { ...s }
+    delete copy.theme
+    return copy
+  })
+  const { themeOverrides: _overrides, ...rest } = layout
+  return { ...rest, slots, themeChoice: 'uniform' }
+}
+
 /** Set or clear one column's scheme override. Returns the same layout when nothing changes. */
 export function setSlotTheme(layout: SlotsLayout, index: number, theme: SchemeName | null): SlotsLayout {
   if (index < 0 || index >= MAX_SLOTS) return layout
@@ -424,7 +487,27 @@ export function setSlotTheme(layout: SlotsLayout, index: number, theme: SchemeNa
   if (next) copy.theme = next
   else delete copy.theme
   slots[index] = copy
-  return { ...layout, slots }
+  const overrides = new Set(layout.themeOverrides ?? [])
+  if (next) overrides.add(index)
+  else overrides.delete(index)
+  const themeOverrides = [...overrides].sort((a, b) => a - b)
+  const trimmed = slots.slice(0, MAX_SLOTS)
+  const anyTheme = trimmed.some((s) => Boolean(s.theme))
+  const preset = trimmed.every((s, i) => s.theme === DISTINCT_COLUMN_THEMES[i])
+  const themeChoice: ColumnThemeChoice = !anyTheme
+    ? 'uniform'
+    : preset
+      ? themeOverrides.length
+        ? 'distinct'
+        : 'default'
+      : 'custom'
+  const { themeOverrides: _old, ...rest } = layout
+  return {
+    ...rest,
+    slots,
+    themeChoice,
+    ...(themeOverrides.length ? { themeOverrides } : {}),
+  }
 }
 
 /** True when every column already carries the four distinct preset palettes. */
@@ -443,5 +526,6 @@ export function toggleDistinctColumnThemes(layout: SlotsLayout): SlotsLayout {
     else copy.theme = DISTINCT_COLUMN_THEMES[i]
     slots[i] = copy
   }
-  return { ...layout, slots: slots.slice(0, MAX_SLOTS) }
+  const { themeOverrides: _overrides, ...rest } = layout
+  return { ...rest, slots: slots.slice(0, MAX_SLOTS), themeChoice: clear ? 'uniform' : 'distinct' }
 }

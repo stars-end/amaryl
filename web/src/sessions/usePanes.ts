@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  applyDefaultColumnThemes,
   distinctColumnThemesActive,
   emptySlot,
   indexOf,
@@ -43,6 +44,7 @@ import {
   type UndoToast,
 } from './slotReducer.ts'
 import type { SchemeName } from '../lib/schemes.ts'
+import { hasExplicitScheme } from '../hooks/appearance.ts'
 import { sessionStore, type SessionStore } from './sessionStore.ts'
 import { rankByAttention, type AttentionCandidate } from './attentionRanking'
 import {
@@ -129,6 +131,8 @@ export interface Panes {
   setSlotTheme: (slot: number, theme: SchemeName | null) => void
   /** Toggle the one-click distinct theme per column preset across slots 1..4. */
   toggleDistinctColumnThemes: () => void
+  /** Clear a default-applied column preset when the user explicitly chooses a global scheme. */
+  clearDefaultColumnThemes: () => void
   /** True while the four columns carry four distinct preset themes. */
   distinctThemes: boolean
   /** Storage adapter for the PanelGroup: column widths live in the v3 document. */
@@ -168,10 +172,17 @@ export function usePanes(
   const [booted] = useState(() => {
     const flat = read(SLOTS_KEY)
     const legacy = flat == null ? migrateLayout(read) : null
-    return {
-      profiles: migrateProfiles(flat, read(PROFILES_KEY), bootWidth(), legacy ?? undefined),
-      tier: tierForWidth(bootWidth()),
+    const migrated = migrateProfiles(flat, read(PROFILES_KEY), bootWidth(), legacy ?? undefined)
+    // Desktop tiers default to distinct column themes when this device has no explicit
+    // global scheme stored. Phone and single-slot layouts never take the preset.
+    let profiles = migrated
+    if (!hasExplicitScheme()) {
+      for (const desktopTier of ['ultrawide', 'laptop'] as const) {
+        const themed = applyDefaultColumnThemes(profiles.profiles[desktopTier], true)
+        if (themed !== profiles.profiles[desktopTier]) profiles = withProfile(profiles, desktopTier, themed)
+      }
     }
+    return { profiles, tier: tierForWidth(bootWidth()) }
   })
   const [state, setState] = useState<SlotState>(() => initialSlotState(booted.profiles.profiles[booted.tier]))
   // Every tier's layout. The reducer only ever sees the active one; the others wait here untouched.
@@ -414,6 +425,15 @@ export function usePanes(
     [dispatch],
   )
   const toggleDistinctColumnThemes = useCallback(() => dispatch({ type: 'theme-distinct' }), [dispatch])
+  const clearDefaultColumnThemes = useCallback(() => dispatch({ type: 'theme-clear-default' }), [dispatch])
+
+  // A desktop layout that becomes multi-column (a fresh tier, or 2x1/4x1/2x2 chosen from one slot)
+  // defaults to the distinct preset until the user explicitly picks uniform or per-column themes.
+  useEffect(() => {
+    if (tier === 'phone' || state.layout.visible <= 1) return
+    if (hasExplicitScheme()) return
+    dispatch({ type: 'theme-default', eligible: true })
+  }, [tier, state.layout, dispatch])
 
   // Fresh start at ultrawide: put the four most urgent configured agy sessions side by side.
   useEffect(() => {
@@ -560,6 +580,7 @@ export function usePanes(
     reloadSlot,
     setSlotTheme,
     toggleDistinctColumnThemes,
+    clearDefaultColumnThemes,
     distinctThemes: distinctColumnThemesActive(layout),
     toggleSplit,
     setActivePane,

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   DEFAULT_PANE_TINT,
   DEFAULT_SCHEME,
+  SCHEMES,
   normalizePaneTint,
   normalizeScheme,
   type PaneTint,
@@ -37,6 +38,23 @@ export function loadAppearance(storage?: Pick<Storage, 'getItem'> | null): Appea
     if (ds.scheme || ds.paneTint) return normalizeAppearance({ scheme: ds.scheme, paneTint: ds.paneTint })
   }
   return DEFAULT_APPEARANCE
+}
+
+/** True when the device stores an explicit, valid global scheme choice. */
+export function hasExplicitScheme(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  try {
+    const store = storage !== undefined ? storage : typeof window !== 'undefined' ? window.localStorage : null
+    const stored = store?.getItem(APPEARANCE_STORAGE_KEY)
+    if (stored == null || stored.trim() === '') return false
+    const parsed = JSON.parse(stored)
+    if (!parsed || typeof parsed !== 'object') return false
+    const raw = (parsed as Record<string, unknown>).scheme
+    if (typeof raw !== 'string') return false
+    const v = raw.trim().toLowerCase()
+    return (SCHEMES as readonly string[]).includes(v)
+  } catch {
+    return false
+  }
 }
 
 export function saveAppearance(next: Appearance, storage?: Pick<Storage, 'setItem'> | null): Appearance {

@@ -23,7 +23,10 @@
  * actions that need it so the reducer stays trivially testable.
  */
 import {
+  applyDefaultColumnThemes,
   applyLayoutChoice,
+  clearColumnThemes,
+  clearDefaultColumnThemes,
   emptySlot,
   makeSlot,
   MAX_SLOTS,
@@ -103,6 +106,12 @@ export type SlotAction =
   | { type: 'theme'; slot: number; theme: SchemeName | null }
   /** Toggle the four-column distinct-theme preset across slots 1..4. */
   | { type: 'theme-distinct' }
+  /** Apply the default distinct-column preset when this device/layout is eligible. */
+  | { type: 'theme-default'; eligible: boolean }
+  /** Clear per-column overrides and remember an explicit uniform (match global) choice. */
+  | { type: 'theme-uniform' }
+  /** Clear only a default-applied column preset (an explicit global scheme choice). */
+  | { type: 'theme-clear-default' }
   /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). */
   /** Boot healing: rewrite slot content in place (moved URLs, vanished sessions). The rule
    * reads the layout *at reduce time*, so a seed dispatched earlier in the same effect pass
@@ -319,6 +328,18 @@ export function slots(state: SlotState, action: SlotAction): SlotState {
     }
     case 'theme-distinct': {
       return { ...state, layout: toggleDistinctColumnThemes(state.layout) }
+    }
+    case 'theme-default': {
+      const next = applyDefaultColumnThemes(state.layout, action.eligible)
+      return next === state.layout ? state : { ...state, layout: next }
+    }
+    case 'theme-uniform': {
+      const next = clearColumnThemes(state.layout)
+      return next === state.layout ? state : { ...state, layout: next }
+    }
+    case 'theme-clear-default': {
+      const next = clearDefaultColumnThemes(state.layout)
+      return next === state.layout ? state : { ...state, layout: next }
     }
     case 'heal': {
       let changed = false

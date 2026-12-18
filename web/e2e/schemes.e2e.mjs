@@ -25,8 +25,12 @@
  *      palettes across slots 1..4;
  *   8. on the phone (390x844) the picker offers no Distinct theme per column item and picking
  *      a global scheme repaints the single session pane;
- *   9. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme,
- *      the opaque open picker (1440x900 and phone 390x844 with the Feed sheet closed), and a
+ *   9. fresh desktop 3440x1440 4x1 and 1440x900 2x1 default to distinct column themes with
+ *      no clicks; the phone stays Catppuccin Mocha; explicit uniform and per-column choices
+ *      win and persist across reloads;
+ *  10. with SHOTS_DIR: three PNGs per scheme (3440x1440, 1440x900, 390x844), named by scheme,
+ *      the fresh default distinct-column views (3440x1440, 1440x900, phone 390x844), the
+ *      opaque open picker (1440x900 and phone 390x844 with the Feed sheet closed), and a
  *      4-column view with two columns overridden and the picker open (3440x1440).
  */
 import { chromium } from 'playwright'
@@ -51,6 +55,7 @@ const schemesSrc = readFileSync(new URL('../src/lib/schemes.ts', import.meta.url
 const between = (re) => re.exec(schemesSrc)?.[1]
 const SCHEMES = /\[([^\]]+)\] as const/.exec(schemesSrc)[1].replace(/['\s]/g, '').split(',')
 const DEFAULT_SCHEME = /DEFAULT_SCHEME: SchemeName = '([\w-]+)'/.exec(schemesSrc)[1]
+const DISTINCT_COLUMN_THEMES = /DISTINCT_COLUMN_THEMES = \[([^\]]+)\] as const/.exec(schemesSrc)[1].replace(/['\s]/g, '').split(',')
 const SCHEME_LABELS = Object.fromEntries(
   [.../SCHEME_LABELS[\s\S]*?=\s*\{([\s\S]*?)\}/.exec(schemesSrc)[1].matchAll(/(?:'([\w-]+)'|([\w-]+)):\s*'([^']+)'/g)].map((m) => [m[1] ?? m[2], m[3]]),
 )
@@ -254,7 +259,9 @@ await gate('1. Four adjacent 4x1 headers are distinct in every scheme', async ()
 
 await gate('2. The active pane frame is visible', async () => {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
-  await openQuad(page, null)
+  // Seed the uniform default explicitly: a fresh 4x1 now defaults to four distinct column
+  // themes (including light), so an inactive light column's edge would out-brighten the ring.
+  await openQuad(page, { scheme: DEFAULT_SCHEME, paneTint: 'subtle' })
   // Activate slot 2 (an even column) with a real pointer press, then read the frame's painted ring.
   await page.locator('[data-pane-slot="1"] .am-pane-hd').first().click({ position: { x: 24, y: 14 }, timeout: 5000 })
   await page.waitForFunction(() => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === '1', null, { timeout: 5000 })
@@ -679,6 +686,7 @@ await gate('7. Per-column theme overrides retheme only that column and persist i
   await trigger.click()
   await menu.waitFor({ timeout: 5000 })
   await menu.locator('[data-testid="theme-distinct"]').click()
+  await menu.waitFor({ state: 'hidden', timeout: 5000 })
   await page.waitForFunction(
     () => [...document.querySelectorAll('[data-pane-slot]')].every((el) => !el.getAttribute('data-scheme')),
     null,
@@ -786,6 +794,127 @@ await gate('8. Phone: no Distinct theme per column; global scheme repaints the s
   await page.keyboard.press('Escape')
   await menu.waitFor({ state: 'hidden', timeout: 5000 })
   await ctx.close()
+})
+
+await gate('9. Fresh desktop defaults to distinct column themes; phone stays Catppuccin; explicit choices persist', async () => {
+  // 3440x1440 fresh 4x1: no stored appearance, no stored per-column themes, no clicks.
+  {
+    const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+    await openQuad(page, null, { visible: 4, slots: PANES })
+    const before = await columnPalettes(page)
+    const got = before.map((p) => p.scheme)
+    if (JSON.stringify(got) !== JSON.stringify([...DISTINCT_COLUMN_THEMES])) {
+      fail(`default columns 3440: schemes ${JSON.stringify(got)}, expected ${JSON.stringify(DISTINCT_COLUMN_THEMES)}`)
+    } else log(`default columns 3440: distinct presets ${got.join(' / ')} with no clicks`)
+    if (new Set(before.map((p) => p.bg)).size !== 4) fail(`default columns 3440: painted backgrounds are not four distinct colours (${before.map((p) => p.bg).join(', ')})`)
+    else log('default columns 3440: all four columns paint distinct backgrounds')
+    const trigger = page.locator('[data-testid="theme-picker"]:visible').first()
+    await trigger.click()
+    const menu = page.locator('[data-testid="theme-picker-menu"]')
+    await menu.waitFor({ timeout: 5000 })
+    const checked = await menu.locator('[data-testid="theme-distinct"]').getAttribute('aria-checked')
+    if (checked !== 'true') fail(`default columns 3440: Distinct theme per column is not checked by default (aria-checked=${checked})`)
+    else log('default columns 3440: the picker shows Distinct theme per column active')
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden', timeout: 5000 })
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-catppuccin-default-columns-3440x1440.png') })
+
+    // An explicit pane-menu override survives reload and leaves the other default columns alone.
+    await setColumnTheme(page, 1, 'Light')
+    await page.waitForFunction(() => document.querySelector('[data-pane-slot="1"]')?.getAttribute('data-scheme') === 'light', null, { timeout: 5000 })
+    await page.reload()
+    await page.locator('[data-testid="quad-grid"]').waitFor({ timeout: 15000 })
+    await waitForSessionModel(page)
+    const reloaded = await columnPalettes(page)
+    const want = [...DISTINCT_COLUMN_THEMES]
+    want[1] = 'light'
+    if (JSON.stringify(reloaded.map((p) => p.scheme)) !== JSON.stringify(want)) {
+      fail(`default columns reload: schemes ${JSON.stringify(reloaded.map((p) => p.scheme))}, expected ${JSON.stringify(want)}`)
+    } else log('default columns reload: explicit per-column override survives reload; other columns keep their presets')
+
+    // An explicit global scheme replaces the default preset on the untouched columns but does
+    // not wipe the column override the user chose explicitly.
+    const picker = page.locator('[data-testid="theme-picker"]:visible').first()
+    await picker.click()
+    const pickerMenu = page.locator('[data-testid="theme-picker-menu"]')
+    await pickerMenu.waitFor({ timeout: 5000 })
+    await pickerMenu.locator('[data-swatch="vivid"]').click()
+    await pickerMenu.waitFor({ state: 'hidden', timeout: 5000 })
+    await page.waitForFunction(() => document.documentElement.dataset.scheme === 'vivid', null, { timeout: 5000 })
+    const afterPick = await columnPalettes(page)
+    if (afterPick[1]?.scheme !== 'light' || afterPick[0]?.scheme || afterPick[2]?.scheme || afterPick[3]?.scheme) {
+      fail(`default columns global pick: ${JSON.stringify(afterPick.map((p) => p.scheme))} (expected [null, light, null, null])`)
+    } else log('default columns global pick: Vivid replaces untouched presets and keeps the explicit column override')
+    await page.reload()
+    await page.locator('[data-testid="quad-grid"]').waitFor({ timeout: 15000 })
+    await waitForSessionModel(page)
+    const afterPickReload = await columnPalettes(page)
+    const afterRoot = await page.evaluate(() => ({ ...document.documentElement.dataset }))
+    if (afterRoot.scheme !== 'vivid' || afterPickReload[1]?.scheme !== 'light' || afterPickReload.some((p, i) => i !== 1 && p.scheme)) {
+      fail(`default columns global pick reload: root ${afterRoot.scheme}, columns ${JSON.stringify(afterPickReload.map((p) => p.scheme))}`)
+    } else log('default columns global pick reload: the explicit global scheme and per-column override both persist')
+    await ctx.close()
+  }
+
+  // 1440x900 fresh 2x1: default distinct pair; an explicit uniform picker choice clears and persists.
+  {
+    const { ctx, page } = await newPage({ width: 1440, height: 900 })
+    await openQuad(page, null, { visible: 2, slots: PANES.slice(0, 2) })
+    const pair = await columnPalettes(page)
+    if (pair[0].scheme !== DISTINCT_COLUMN_THEMES[0] || pair[1].scheme !== DISTINCT_COLUMN_THEMES[1] || pair[0].bg === pair[1].bg) {
+      fail(`default columns 1440: got ${JSON.stringify(pair.map((p) => ({ scheme: p.scheme, bg: p.bg })))}`)
+    } else log(`default columns 1440: 2x1 defaults to ${pair[0].scheme} / ${pair[1].scheme} with no clicks`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-catppuccin-default-columns-1440x900.png') })
+
+    // Picking a uniform global scheme is explicit: every column matches it, and reload keeps it uniform.
+    const trigger = page.locator('[data-testid="theme-picker"]:visible').first()
+    await trigger.click()
+    const menu = page.locator('[data-testid="theme-picker-menu"]')
+    await menu.waitFor({ timeout: 5000 })
+    await menu.locator('[data-swatch="vivid"]').click()
+    await menu.waitFor({ state: 'hidden', timeout: 5000 })
+    await page.waitForFunction(() => document.documentElement.dataset.scheme === 'vivid', null, { timeout: 5000 })
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('[data-pane-slot]')].every((el) => !el.getAttribute('data-scheme')),
+      null,
+      { timeout: 5000 },
+    )
+    log('uniform picker: choosing Vivid clears the default per-column presets')
+    await page.reload()
+    await page.locator('.oc-panel-group').waitFor({ timeout: 15000 })
+    await waitForSessionModel(page)
+    const after = await columnPalettes(page)
+    const root = await page.evaluate(() => ({ ...document.documentElement.dataset }))
+    if (root.scheme !== 'vivid' || after.some((p) => p.scheme)) {
+      fail(`uniform picker reload: root ${root.scheme}, columns ${JSON.stringify(after.map((p) => p.scheme))}`)
+    } else log('uniform picker reload: the explicit uniform Vivid choice wins and survives reload')
+    await ctx.close()
+  }
+
+  // Phone 390x844 fresh: stays Catppuccin Mocha, no per-column override, no Distinct theme item.
+  {
+    const { ctx, page } = await newPage({ width: 390, height: 844 })
+    await openQuad(page, null, { visible: 1, slots: [PANES[1]] })
+    const pane = page.locator('.am-pane-frame').first()
+    await pane.waitFor({ timeout: 15000 })
+    const phone = await page.evaluate(() => ({
+      root: { ...document.documentElement.dataset },
+      paneScheme: document.querySelector('.am-pane-frame')?.getAttribute('data-scheme'),
+    }))
+    if (phone.root.scheme !== DEFAULT_SCHEME || phone.paneScheme) {
+      fail(`default columns phone: root ${phone.root.scheme}, pane scheme ${phone.paneScheme} (expected ${DEFAULT_SCHEME} with no override)`)
+    } else log(`default columns phone: fresh phone stays ${DEFAULT_SCHEME} with no per-column override`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'scheme-catppuccin-default-columns-phone-390x844.png') })
+    const trigger = page.locator('.oc-phone-bar [data-testid="theme-picker"]:visible').first()
+    await trigger.waitFor({ timeout: 5000 })
+    await trigger.click()
+    const menu = page.locator('[data-testid="theme-picker-menu"]')
+    await menu.waitFor({ timeout: 5000 })
+    if ((await menu.locator('[data-testid="theme-distinct"]').count()) !== 0) fail('default columns phone: Distinct theme per column is offered on a fresh phone')
+    else log('default columns phone: the picker omits Distinct theme per column')
+    await page.keyboard.press('Escape')
+    await ctx.close()
+  }
 })
 
 await browser.close()

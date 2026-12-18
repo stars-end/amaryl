@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
-import { useAppearance } from './hooks/appearance'
+import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
 import { ThemePicker } from './shell/ThemePicker'
 import { useUiTelemetry } from './hooks/useUiTelemetry'
@@ -845,6 +845,16 @@ export function App() {
   const feedDocked = !isUltra && isFeedDocked(feedPinned, isWide)
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
   const [appearance, updateAppearance] = useAppearance()
+  // An explicit global scheme choice replaces the default column preset; explicit column
+  // overrides stay on their columns and apply the chosen global scheme everywhere else.
+  const clearDefaultColumnThemes = panes.clearDefaultColumnThemes
+  const handleAppearanceChange = useCallback(
+    (patch: Partial<Appearance>) => {
+      if (patch.scheme !== undefined) clearDefaultColumnThemes()
+      updateAppearance(patch)
+    },
+    [clearDefaultColumnThemes, updateAppearance],
+  )
   const updateRailPrefs = useCallback((next: RailPrefs) => {
     setRailPrefs(next)
     saveRailPrefs(next)
@@ -2204,7 +2214,7 @@ export function App() {
         sub: appearance.scheme === scheme ? 'Current theme' : undefined,
         keywords: `theme appearance colour scheme ${scheme} ${SCHEME_LABELS[scheme]}`,
         icon: <PaletteIcon size={14} />,
-        run: () => updateAppearance({ scheme }),
+        run: () => handleAppearanceChange({ scheme }),
       })
     }
     if (restartable)
@@ -2274,7 +2284,7 @@ export function App() {
       items.push(...pane)
     }
     return items
-  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, updateAppearance])
+  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, handleAppearanceChange])
 
   // ---- render ----
   const loading = !board && !loadError
@@ -2661,7 +2671,7 @@ export function App() {
             </button>
             <ThemePicker
               appearance={appearance}
-              onChange={updateAppearance}
+              onChange={handleAppearanceChange}
               className="size-9 md:size-6"
             />
             <PushNotificationBell webPush={webPush} variant="phone" />
@@ -2737,7 +2747,7 @@ export function App() {
               }}
               onCopyId={copyId}
               appearance={appearance}
-              onAppearanceChange={updateAppearance}
+              onAppearanceChange={handleAppearanceChange}
               onHandoff={(draft) => {
                 setHandoffDraft(draft)
                 setAgyTaskOpen(true)
@@ -2863,7 +2873,7 @@ export function App() {
         authMode={queue?.auth_mode || 'webauthn'}
         telemetry={{ status: telemetry.status, onWiped: () => setOverdue([]) }}
         appearance={appearance}
-        onAppearanceChange={updateAppearance}
+        onAppearanceChange={handleAppearanceChange}
       />
       <PanePeek target={peek} onClose={() => setPeek(null)} onRex={focusRex} />
       <NewAgyTaskDialog

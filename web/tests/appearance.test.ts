@@ -10,6 +10,7 @@ import {
   APPEARANCE_STORAGE_KEY,
   DEFAULT_APPEARANCE,
   applyAppearanceToDom,
+  hasExplicitScheme,
   loadAppearance,
   normalizeAppearance,
   saveAppearance,
@@ -49,6 +50,23 @@ describe('appearance preference', () => {
     assert.deepEqual(loadAppearance(store), DEFAULT_APPEARANCE, 'a corrupt value falls back to the default')
     // One device's storage never leaks into another's.
     assert.deepEqual(loadAppearance(memory()), DEFAULT_APPEARANCE)
+  })
+
+  it('detects an explicit stored scheme choice, ignoring missing, tint-only, invalid or corrupt values', () => {
+    const store = memory()
+    assert.equal(hasExplicitScheme(store), false)
+    store.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ paneTint: 'strong' }))
+    assert.equal(hasExplicitScheme(store), false)
+    store.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ scheme: 'nord' }))
+    assert.equal(hasExplicitScheme(store), true)
+    store.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ scheme: ' Catppuccin ', paneTint: 'off' }))
+    assert.equal(hasExplicitScheme(store), true)
+    store.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ scheme: 'bogus' }))
+    assert.equal(hasExplicitScheme(store), false)
+    store.setItem(APPEARANCE_STORAGE_KEY, '{not json')
+    assert.equal(hasExplicitScheme(store), false)
+    store.setItem(APPEARANCE_STORAGE_KEY, '')
+    assert.equal(hasExplicitScheme(store), false)
   })
 
   it('applies data-scheme and data-pane-tint to the root, normalised', () => {

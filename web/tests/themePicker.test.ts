@@ -16,12 +16,16 @@ import {
   parseSchemes,
 } from '../src/lib/schemes.ts'
 import {
+  applyDefaultColumnThemes,
   cleanLayout,
   cleanSlot,
   cleanSlotTheme,
+  clearColumnThemes,
+  clearDefaultColumnThemes,
   defaultLayout,
   distinctColumnThemesActive,
   emptySlot,
+  hasColumnThemeChoice,
   makeSlot,
   setSlotTheme,
   toggleDistinctColumnThemes,
@@ -151,6 +155,92 @@ describe('per-column theme persistence', () => {
   it('emptySlot carries an optional column theme', () => {
     assert.equal(emptySlot(0, 'nord').theme, 'nord')
     assert.equal('theme' in emptySlot(0), false)
+  })
+})
+
+describe('default distinct theme per column', () => {
+  it('assigns the four preset palettes to an untouched multi-column desktop layout', () => {
+    const on = applyDefaultColumnThemes(four(), true)
+    assert.deepEqual(on.slots.map((s) => s.theme), [...DISTINCT_COLUMN_THEMES])
+    assert.deepEqual([...DISTINCT_COLUMN_THEMES], ['catppuccin', 'tokyo-night', 'nord', 'light'])
+    assert.equal(on.themeChoice, 'default')
+    assert.equal(hasColumnThemeChoice(on), true)
+    assert.equal(distinctColumnThemesActive(on), true)
+  })
+
+  it('never overrides phone/single-slot layouts or explicit uniform and per-column choices', () => {
+    const base = four()
+    const single = { ...base, visible: 1 as const }
+    assert.equal(applyDefaultColumnThemes(single, true), single)
+    assert.equal(applyDefaultColumnThemes(base, false), base)
+    const uniform = clearColumnThemes(four())
+    assert.equal(uniform.themeChoice, 'uniform')
+    assert.equal(uniform.slots.every((s) => !s.theme), true)
+    assert.equal(applyDefaultColumnThemes(uniform, true), uniform)
+    const custom = setSlotTheme(four(), 1, 'nord')
+    assert.equal(custom.themeChoice, 'custom')
+    assert.equal(applyDefaultColumnThemes(custom, true), custom)
+  })
+
+  it('toggling the preset off from the default persists uniform so the default cannot come back', () => {
+    const on = applyDefaultColumnThemes(four(), true)
+    const off = toggleDistinctColumnThemes(on)
+    assert.equal(off.themeChoice, 'uniform')
+    assert.equal(off.slots.every((s) => !s.theme), true)
+    assert.equal(applyDefaultColumnThemes(off, true), off)
+    const again = toggleDistinctColumnThemes(off)
+    assert.equal(again.themeChoice, 'distinct')
+    assert.deepEqual(again.slots.map((s) => s.theme), [...DISTINCT_COLUMN_THEMES])
+  })
+
+  it('an explicit global scheme clears only default-assigned columns, never explicit column choices', () => {
+    const def = applyDefaultColumnThemes(four(), true)
+    const cleared = clearDefaultColumnThemes(def)
+    assert.equal(cleared.themeChoice, 'uniform')
+    assert.equal(cleared.slots.every((s) => !s.theme), true)
+    assert.equal(applyDefaultColumnThemes(cleared, true), cleared)
+
+    const custom = setSlotTheme(def, 1, 'nord')
+    assert.equal(custom.themeChoice, 'custom')
+    assert.deepEqual(custom.themeOverrides, [1])
+    const afterPick = clearDefaultColumnThemes(custom)
+    assert.deepEqual(afterPick.slots.map((s) => s.theme), [undefined, 'nord', undefined, undefined])
+    assert.deepEqual(afterPick.themeOverrides, [1])
+    assert.equal(afterPick.themeChoice, 'custom')
+    assert.equal(clearDefaultColumnThemes(afterPick), afterPick)
+
+    const explicitDistinct = toggleDistinctColumnThemes(toggleDistinctColumnThemes(def))
+    assert.equal(explicitDistinct.themeChoice, 'distinct')
+    assert.equal(clearDefaultColumnThemes(explicitDistinct), explicitDistinct)
+  })
+
+  it('clears per-column overrides to uniform and round-trips themeChoice through storage', () => {
+    const mixed = setSlotTheme(applyDefaultColumnThemes(four(), true), 1, 'light')
+    assert.equal(mixed.themeChoice, 'custom')
+    const cleared = clearColumnThemes(mixed)
+    assert.equal(cleared.themeChoice, 'uniform')
+    assert.equal(cleared.slots.every((s) => !s.theme), true)
+    assert.equal(cleanLayout(JSON.parse(serializeProfiles(cleared))).themeChoice, 'uniform')
+    const def = cleanLayout(JSON.parse(serializeProfiles(applyDefaultColumnThemes(four(), true))))
+    assert.equal(def.themeChoice, 'default')
+    assert.deepEqual(def.slots.map((s) => s.theme), [...DISTINCT_COLUMN_THEMES])
+  })
+
+  it('reducer applies the default preset and clears only default on an explicit global pick', () => {
+    let st = initialSlotState(four())
+    st = slots(st, { type: 'theme-default', eligible: true })
+    assert.equal(st.layout.themeChoice, 'default')
+    assert.deepEqual(st.layout.slots.map((s) => s.theme), [...DISTINCT_COLUMN_THEMES])
+    let explicit = slots(st, { type: 'theme', slot: 1, theme: 'nord' })
+    explicit = slots(explicit, { type: 'theme-clear-default' })
+    assert.equal(explicit.layout.themeChoice, 'custom')
+    assert.equal(explicit.layout.slots[1].theme, 'nord')
+    st = slots(st, { type: 'theme-clear-default' })
+    assert.equal(st.layout.slots.every((s) => !s.theme), true)
+    assert.equal(st.layout.themeChoice, 'uniform')
+    assert.equal(applyDefaultColumnThemes(st.layout, true), st.layout)
+    st = slots(st, { type: 'theme-uniform' })
+    assert.equal(st.layout.themeChoice, 'uniform')
   })
 })
 
