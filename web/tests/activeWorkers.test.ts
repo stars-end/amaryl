@@ -227,6 +227,12 @@ test('sidebar: the repo hue source stays shared by the collapsed rail and the wo
   assert.match(sidebar, /oc-sidebar am-sidebar sb-strip /)
   const css = read('shell/shell.css')
   assert.match(css, /\.sb-strip\s*\{\s*width:\s*48px;/)
+  // JSX text/attributes do not process escapes: the shortcut's backslash must be spliced from a
+  // constant, never written as `\\` inside JSX (that renders two).
+  assert.equal(/="[^"]*⌘\\\\[^"]*"/.test(sidebar), false, 'a literal ⌘\\\\ in a JSX attribute renders two backslashes')
+  assert.equal(/<kbd[^>]*>[^<{]*⌘\\\\/.test(sidebar), false, 'a literal ⌘\\\\ in JSX text renders two backslashes')
+  assert.equal(/>[^<{]*⌘\\\\[^<{]*</.test(sidebar), false, 'a literal ⌘\\\\ in JSX text renders two backslashes')
+  assert.match(sidebar, /const TOGGLE_KEY = '⌘\\\\'/)
   assert.match(sidebar, /data-open="false"/)
   assert.match(sidebar, /className="sb-repo__swatch" aria-hidden/)
 })

@@ -124,6 +124,13 @@ function checkStrip(tag, facts, repoCount) {
   if (hues.size !== facts.dots.length) fail(`${tag}: repo dots share a hue ${JSON.stringify([...hues])}`)
 }
 
+/** The text of the one open tooltip whose text starts with `prefix`, or null when none is open. */
+async function openTooltipText(page, prefix) {
+  await page.locator('[role="tooltip"][data-state="instant-open"], [role="tooltip"][data-state="delayed-open"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => null)
+  const texts = await page.locator('[role="tooltip"][data-state="instant-open"], [role="tooltip"][data-state="delayed-open"]').allInnerTexts()
+  return texts.find((t) => t.trim().startsWith(prefix)) ?? null
+}
+
 /**
  * Focus the first repo dot with the keyboard alone (Tab from the expand control). Resolves to the
  * dot's accessible name, or null when Tab never reaches a dot.
@@ -149,12 +156,23 @@ async function focusFirstDotByKeyboard(page) {
   if (Math.round(expanded) !== EXPANDED_WIDTH) fail(`collapse-1440: sidebar is ${expanded}px expanded, expected ${EXPANDED_WIDTH}px`)
   const repoCount = await page.locator('[data-testid="active-workers"] [data-worker-dot]').evaluateAll((els) => new Set(els.map((e) => getComputedStyle(e).getPropertyValue('--repo-h').trim())).size)
   if ((await page.locator(STRIP).count()) !== 0) fail('collapse-1440: a fresh device starts collapsed')
+  // The control's shortcut hint carries exactly one backslash (JSX does not process escapes).
+  const collapseTitle = (await page.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('title')) ?? ''
+  if ((collapseTitle.match(/\\/g) || []).length !== 1 || !collapseTitle.includes('⌘\\')) fail(`collapse-1440: the collapse control's title is "${collapseTitle}", expected exactly one backslash`)
+  else log(`collapse-1440: the collapse control's title is "${collapseTitle}"`)
 
   // Ctrl+Backslash (the shortcut outside macOS) collapses.
   await page.keyboard.press('Control+\\')
   await page.locator(STRIP).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('collapse-1440: Ctrl+Backslash did not collapse the sidebar'))
   if (await isCollapsed(page)) {
     log('collapse-1440: Ctrl+Backslash collapses the sidebar')
+    // The strip's expand tooltip and the help hover card's "Search / Sidebar" hint each carry one backslash.
+    await page.getByRole('button', { name: 'Expand sidebar' }).hover()
+    await page.keyboard.press('Tab') // leave the trigger so its tooltip closes again
+    const expandTip = (await openTooltipText(page, 'Expand sidebar')) ?? ''
+    if ((expandTip.match(/\\/g) || []).length !== 1) fail(`collapse-1440: the expand tooltip renders "${expandTip}", expected exactly one backslash`)
+    else log(`collapse-1440: the expand tooltip reads "${expandTip}"`)
+    await page.mouse.move(0, 0)
     await settle(page)
     checkStrip('collapse-1440', await stripFacts(page), repoCount)
     if ((await storedCollapsed(page)) !== '1') fail(`collapse-1440: the collapsed state is not remembered (${await storedCollapsed(page)})`)
@@ -191,6 +209,13 @@ async function focusFirstDotByKeyboard(page) {
     await page.waitForTimeout(300)
     if (await isCollapsed(page)) fail('collapse-1440: Cmd+B still toggles the sidebar')
     else log('collapse-1440: Cmd+B no longer toggles the sidebar')
+    // The help hover card's "Search / Sidebar" hint renders one backslash in its kbd.
+    await page.getByRole('button', { name: 'Shortcuts and help' }).hover()
+    await page.locator('[role="tooltip"][data-state="instant-open"], [role="tooltip"][data-state="delayed-open"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('collapse-1440: the help hover card did not open'))
+    const kbd = await page.locator('[role="tooltip"] kbd').filter({ hasText: '⌘K' }).first().textContent().catch(() => null)
+    if (kbd !== '⌘K ⌘\\') fail(`collapse-1440: the help card's sidebar hint kbd is "${kbd}", expected "⌘K ⌘\\"`)
+    else log(`collapse-1440: the help card's sidebar hint reads "${kbd}"`)
+    await page.mouse.move(0, 0)
   }
   // The collapse control collapses; a reload starts collapsed.
   await page.getByRole('button', { name: 'Collapse sidebar' }).click()

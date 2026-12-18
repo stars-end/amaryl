@@ -103,6 +103,10 @@ export interface SidebarProps {
   version?: string
 }
 
+/** The sidebar toggle shortcut. JSX text and string attributes do not process escapes, so the
+ *  backslash is spliced in from this constant; a literal `\` in JSX would render two. */
+const TOGGLE_KEY = '⌘\\'
+
 const NAV: { name: RouteName; label: string; short: string; icon: typeof Home; key: string }[] = [
   { name: 'home', label: 'Home', short: 'Home', icon: Home, key: 'G H' },
   { name: 'session', label: 'Sessions', short: 'Sessions', icon: MessagesSquare, key: 'G S' },
@@ -210,7 +214,7 @@ export function Sidebar(props: SidebarProps) {
                 <PanelLeftOpen size={15} />
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="right">Expand sidebar (⌘\\)</TooltipContent>
+            <TooltipContent side="right">Expand sidebar ({TOGGLE_KEY})</TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -398,7 +402,7 @@ export function Sidebar(props: SidebarProps) {
                 variant="ghost"
                 size="icon"
                 className="size-6 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-                title="Collapse sidebar (⌘\\)"
+                title={`Collapse sidebar (${TOGGLE_KEY})`}
                 aria-label="Collapse sidebar"
                 onClick={props.onToggleCollapsed}
               >
@@ -631,7 +635,7 @@ export function Sidebar(props: SidebarProps) {
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span>Search / Sidebar</span>
-                      <kbd className="font-mono text-[10px]">⌘K ⌘\\</kbd>
+                      <kbd className="font-mono text-[10px]">⌘K {TOGGLE_KEY}</kbd>
                     </div>
                   </div>
                   <div className="mt-1.5 border-t border-border pt-1 text-[10.5px] text-muted-foreground">
