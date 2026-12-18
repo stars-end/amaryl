@@ -196,6 +196,13 @@ jobs:
           path: e2e-shots/
           if-no-files-found: ignore
           retention-days: 14
+      - name: Collapsed sidebar strip screenshots (collapsed/expanded 3440x1440 and 1440x900, phone 390x844)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidebar-collapse-shots
+          path: e2e-shots/sidebar-collapse-*.png
+          if-no-files-found: error
+
       - name: Laptop rules screenshots (overlay open/closed, disabled 4x1 tooltip, 3440x1440 / 1440x900 / 390x844)
         if: always()
         uses: actions/upload-artifact@v4
