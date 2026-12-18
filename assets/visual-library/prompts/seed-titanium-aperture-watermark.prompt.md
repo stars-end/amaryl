@@ -7,13 +7,13 @@ aspect: 1:1
 ---
 
 ## SUBJECT
-One geometric aperture watermark formed by three concentric brushed titanium rings around a narrow vertical monolith slot, centered with at least seventy percent empty paper field.
+One rectilinear brushed titanium registration frame with stepped chamfered corner brackets around a narrow vertical stoneware umber seam and recessed monolith aperture, centered with at least seventy percent empty paper field.
 
 ## MATERIAL
-Brushed titanium hairline rings {{accents.primary}}, matte stoneware umber vertical seam {{accents.secondary}}, subtle warm graphite slot outline {{ground.dark}}, and flat matte paper finish.
+Brushed titanium stepped bars {{accents.primary}}, matte stoneware umber vertical seam {{accents.secondary}}, subtle warm graphite slot outline {{ground.dark}}, and flat matte paper finish.
 
 ## CRAFT
-Deterministic geometric construction on a circular grid, uniform hairline weight, precise concentric spacing, crisp machined edges and no shading.
+Deterministic rectilinear geometric construction on a square grid, uniform stepped bar weight, chamfered corner brackets, crisp machined edges and no shading.
 
 ## LIGHTING
 Flat 6000K overcast skylight reading as even ambient illumination with no cast shadow, no glare, and zero specular hotspots.

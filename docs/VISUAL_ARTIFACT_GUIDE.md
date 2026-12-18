@@ -49,6 +49,7 @@ Machine-readable lighting note: `assets/visual-library/specs/lighting.md`.
   - `ui` (`21-47px`): `assets/visual-library/masters/mark-ui.svg` — aligned to a 32-unit grid, counter at least 4px.
   - `display` (`>=48px`): canonical `master.svg` — full chamfered monolith geometry.
 - **Hard rule:** Never generate or modify Tier-1 marks with an image model. No strokes, gradients, shadows, or decorative details in the mark.
+- **Dark-theme rendering:** Dark-theme UI must tint or inline the Tier-1 mark via `currentColor`; the raw master fill `#2A2A28` is invisible on `ground.dark`, so never render the untinted raw mark directly on the dark ground.
 
 ---
 
@@ -68,6 +69,23 @@ Machine-readable lighting note: `assets/visual-library/specs/lighting.md`.
 
 ---
 
-## 7. Changelog
+## 7. Local Verification Commands
+
+Run the hermetic gate (with `sharp` available on `NODE_PATH`, as CI does):
+
+```bash
+node tools/val/val.bundle.mjs check
+```
+
+Rebuild the paper/dark 1×/3× contact sheet after changing any master or output:
+
+```bash
+node tools/val/val.bundle.mjs sheet --out assets/visual-library/qa/contact-sheet.png
+```
+
+---
+
+## 8. Changelog
 
 - `2026-12-18` — Initial material world specification: travertine/graphite ground, brushed titanium and stoneware umber accents, 6000K overcast lighting, monolithic Tier-1 mark, anti-lexicon firewall, and calibrated Tier-3 seed assets.
+- `2026-12-18` — Refined Tier-3 seed masters: rectilinear titanium registration watermark, symmetric overhead travertine relief without text-like lines, matte graphite recessed seam with a flush contact shadow; documented dark-theme `currentColor` rendering and local val commands.
