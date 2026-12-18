@@ -60,3 +60,5 @@ Keep commit author and committer metadata free of private emails if you are cont
 - [ ] `python3 scripts/audit_public_tree.py` exits `0`
 - [ ] New optional features default to off/hidden when unconfigured
 - [ ] No private hostnames, personal names, or org-specific repo names hardcoded in source or tests
+
+<!-- ci docs-only demo: safe to revert, this branch is throwaway -->
