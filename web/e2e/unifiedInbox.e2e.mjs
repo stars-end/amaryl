@@ -219,6 +219,69 @@ const reportErrors = (label, errors) => {
   }
 }
 
+// ---- 3b. Gate -> update -> same gate selection precedence --------------------------
+{
+  const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
+  try {
+    const gate = page.locator('[data-testid="inbox-row"][data-id="fx-gate-other"] button')
+    const update = page.locator('[data-testid="inbox-update-row"][data-id="shipped:fx-shipped-1"] button')
+    const reading = page.locator('[data-testid="inbox-reading-pane"]')
+
+    await gate.click()
+    await page.waitForFunction(() => window.location.hash.includes('#/needs/fx-gate-other'), null, { timeout: 5000 })
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Rename the feature flag?'),
+      null,
+      { timeout: 5000 },
+    )
+
+    await update.scrollIntoViewIfNeeded()
+    await update.click()
+    const receipt = page.locator('[data-testid="update-receipt"]')
+    await receipt.waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await update.locator('..').getAttribute('data-selected'))?.includes('true')) {
+      fail('selection precedence: update row did not become selected after clicking it from a gate route')
+    } else if (!(await reading.innerText()).includes('Retry fixture sync')) {
+      fail('selection precedence: reading pane stayed on the gate after clicking an update')
+    } else {
+      log('selection precedence: clicking an update from a gate route opens the update receipt')
+    }
+
+    await gate.click()
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Rename the feature flag?'),
+      null,
+      { timeout: 5000 },
+    )
+    if ((await page.locator('[data-testid="update-receipt"]').count()) !== 0) {
+      fail('selection precedence: update receipt stayed after re-clicking the same gate')
+    } else {
+      log('selection precedence: re-clicking the same gate returns to the decision card')
+    }
+
+    await page.goto(`${BASE}/#/needs/fx-gate-other`)
+    await page.locator('[data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 10000 })
+    await settle(page)
+    if (!(await reading.innerText()).includes('Rename the feature flag?')) {
+      fail('deep link: #/needs/fx-gate-other did not open the gate decision card')
+    } else {
+      log('deep link: #/needs/fx-gate-other opens the gate decision card')
+    }
+    const deepUpdate = page.locator('[data-testid="inbox-update-row"][data-id="shipped:fx-shipped-1"] button')
+    await deepUpdate.scrollIntoViewIfNeeded()
+    await deepUpdate.click()
+    await page.locator('[data-testid="update-receipt"]').waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await reading.innerText()).includes('Retry fixture sync')) {
+      fail('deep link: clicking an update from #/needs/<id> did not open the update receipt')
+    } else {
+      log('deep link: clicking an update from #/needs/<id> opens the update receipt')
+    }
+  } finally {
+    reportErrors('selection-precedence', errors)
+    await ctx.close()
+  }
+}
+
 // ---- 4. Empty gates collapse to the one-line 0 gates pill --------------------------
 {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
@@ -304,6 +367,46 @@ const reportErrors = (label, errors) => {
     await page.locator('[data-testid="inbox-list"]').waitFor({ state: 'visible', timeout: 5000 })
     if ((await page.locator('[data-testid="update-receipt"]').count()) !== 0) fail('phone update back: receipt stayed after Back')
     else log('phone: selecting and backing out of an update returns to the list')
+
+    await page.locator('[data-testid="inbox-row"][data-id="fx-gate-other"] button').click()
+    await page.waitForFunction(() => window.location.hash.includes('#/needs/fx-gate-other'), null, { timeout: 5000 })
+    await page.locator('[data-testid="inbox-reading-pane"]').waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await page.locator('[data-testid="inbox-reading-pane"]').innerText()).includes('Rename the feature flag?')) {
+      fail('phone re-click gate: same gate did not return to the decision card after viewing an update')
+    } else {
+      log('phone: re-clicking the same gate after an update returns to the decision card')
+    }
+    await page.locator('[data-testid="inbox-reading-pane"] header button').first().click()
+    await page.locator('[data-testid="inbox-list"]').waitFor({ state: 'visible', timeout: 5000 })
+
+    await page.goto(`${BASE}/#/needs/fx-gate-other`)
+    await page.locator('[data-testid="inbox-reading-pane"]').waitFor({ state: 'visible', timeout: 10000 })
+    if (!(await page.locator('[data-testid="inbox-reading-pane"]').innerText()).includes('Rename the feature flag?')) {
+      fail('phone deep link: #/needs/fx-gate-other did not open the gate decision card')
+    } else {
+      log('phone deep link: #/needs/fx-gate-other opens the gate decision card')
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await settle(page)
+    const deepUpdate = page.locator('[data-testid="inbox-update-row"][data-id="shipped:fx-shipped-1"] button')
+    await deepUpdate.scrollIntoViewIfNeeded()
+    await deepUpdate.click()
+    await page.locator('[data-testid="update-receipt"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await settle(page)
+    if ((await page.locator('[data-testid="update-receipt"]').count()) !== 1) {
+      fail('phone deep link: update selected from #/needs/<id> disappeared at phone width')
+    } else {
+      log('phone deep link: update selected from #/needs/<id> stays open at phone width')
+    }
+    await page.locator('[data-testid="inbox-back"]').click()
+    await page.locator('[data-testid="inbox-list"]').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.evaluate(() => window.location.hash)).includes('#/needs')) {
+      fail(`phone update back: deep-linked gate route should return Home, hash=${await page.evaluate(() => window.location.hash)}`)
+    } else {
+      log('phone update back: deep-linked gate route returns Home list')
+    }
 
     await page.goto(`${BASE}/#/needs`)
     await page.locator('[data-testid="inbox-list"]').waitFor({ state: 'visible', timeout: 10000 })

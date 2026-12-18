@@ -1285,10 +1285,10 @@ export function AskView({
                         data-testid="ask-discuss"
                         onClick={() => runGuardedRef.current(() => onDiscussAgy(item))}
                         title={`Discuss with ${discussRepoLabel || 'workspace'} · agy`}
-                        className="max-sm:min-h-11 border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
+                        className="max-w-full min-w-0 max-sm:h-auto max-sm:min-h-11 max-sm:whitespace-normal max-sm:py-2 max-sm:leading-tight border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
                       >
                         <Sparkles className="size-3.5 shrink-0" />
-                        <span>Discuss with {discussRepoLabel || 'workspace'} · agy</span>
+                        <span className="min-w-0 break-words">Discuss with {discussRepoLabel || 'workspace'} · agy</span>
                       </Button>
                     )}
                     {onMarkNotNeeded && canMarkNotNeeded(item.id, notNeeded === 'busy') && (

@@ -1371,7 +1371,7 @@ export function App() {
     [needs, waiting, recentFeed, alerts],
   )
 
-  const inboxExplicitKey = routeAskId ? askKey(routeAskId) : inboxSelectedKey
+  const inboxExplicitKey = inboxSelectedKey ?? (routeAskId ? askKey(routeAskId) : null)
   const inboxSelection = useMemo<HomeInboxSelection>(() => {
     if (route.name !== 'home' && route.name !== 'needs') return { kind: 'none', key: null, item: null }
     if (inboxExplicitKey) {
@@ -2470,10 +2470,15 @@ export function App() {
         onToggleFeed={() => toggleFeedFromButton()}
         onSelect={(key) => {
           const parsed = parseSelectionKey(key)
-          if (parsed.kind === 'ask' && parsed.key) openAsk(parsed.key.slice(4))
-          else setInboxSelectedKey(key)
+          if (parsed.kind === 'ask' && parsed.key) {
+            setInboxSelectedKey(null)
+            openAsk(parsed.key.slice(4))
+          } else setInboxSelectedKey(key)
         }}
-        onBack={() => setInboxSelectedKey(null)}
+        onBack={() => {
+          setInboxSelectedKey(null)
+          if (routeAskId) navigate({ name: 'home' })
+        }}
         onOpenSession={(targetName) => openSession(targetName, 'left')}
         onDetail={(issueId) => setDetailId(issueId)}
       />
