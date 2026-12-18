@@ -9,7 +9,7 @@ on:
   schedule:
     - cron: "27 2 * * *"
   pull_request:
-    paths: &security-paths
+    paths:
       - "amaryl/**"
       - "web/src/**"
       - "web/public/sw.js"
@@ -23,7 +23,18 @@ on:
       - ".github/workflows/**"
   push:
     branches: [main]
-    paths: *security-paths
+    paths:
+      - "amaryl/**"
+      - "web/src/**"
+      - "web/public/sw.js"
+      - "web/index.html"
+      - "web/package.json"
+      - "web/package-lock.json"
+      - "deploy/**"
+      - "scripts/**"
+      - "pyproject.toml"
+      - "build_backend/**"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 concurrency:
@@ -61,6 +72,8 @@ jobs:
         if: matrix.language == 'python'
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install amaryl (so CodeQL resolves the package's imports)
         if: matrix.language == 'python'
         run: python -m pip install -e ".[dev]"
