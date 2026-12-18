@@ -43,10 +43,18 @@ describe('SessionCanvas: active slot only changes on pointer/focus/shortcut', ()
   })
 })
 
-describe('SessionCanvas: quad cells keyed by session, equal tracks', () => {
-  it('keys each quad cell by the session in that slot, never the slot index', () => {
-    assert.equal(canvas.includes('<div key={i} className="am-quad-cell'), false)
-    assert.ok(canvas.includes('key={panes.slots[i]?.targetName || `empty-${i}`}'))
+describe('SessionCanvas: quad cells keyed by stable slot index, equal tracks', () => {
+  it('keys each quad cell by its slot index, never the session it shows', () => {
+    assert.equal(canvas.includes('key={panes.slots[i]?.targetName'), false)
+    assert.ok(canvas.includes('key={`slot-${i}`}'))
+    assert.match(canvas, /<div\s+key=\{`slot-\$\{i\}`\}\s+className="am-quad-cell/)
+  })
+  it('renders slot undo and notice as floating overlay toasts, never in-flow banners', () => {
+    assert.match(canvas, /className="pointer-events-none absolute[^"]*"[\s\S]*?data-testid="slot-toast-layer"/)
+    assert.match(canvas, /data-testid="slot-undo-toast"[^>]*aria-live="polite"/)
+    assert.match(canvas, /data-testid="slot-notice-toast"[^>]*aria-live="polite"/)
+    // The in-flow banner styling (border-b + px-4 py-1.5 inside the canvas column) is gone.
+    assert.equal(/border-b border-border bg-muted px-4 py-1\.5/.test(canvas), false)
   })
   it('plans the quad without per-harness minimum widths', () => {
     assert.equal(canvas.includes('slotMinPx'), false)

@@ -616,6 +616,201 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
   await fetch(`${BASE}/__fixture/needs-you`)
 })
 
+await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mounted; the undo toast floats over the layout', async () => {
+  const cases = [
+    {
+      name: '4x1',
+      viewport: { width: 3440, height: 1440 },
+      visible: 4,
+      slots: QUAD_START,
+      slot: 1,
+      oldKey: 'lumen-park:oc',
+      key: 'sable-ridge:oc',
+      shot: 'sessions-switch-toast-4x1-3440x1440.png',
+      autoDismiss: true,
+    },
+    {
+      name: '2x1',
+      viewport: { width: 1440, height: 900 },
+      visible: 2,
+      slots: [OC('lumen-park'), AGY('lumen-park')],
+      slot: 1,
+      oldKey: 'lumen-park:agy',
+      key: 'sable-ridge:oc',
+      shot: 'sessions-switch-toast-2x1-1440x900.png',
+      autoDismiss: false,
+    },
+  ]
+  for (const c of cases) {
+    const { ctx, page } = await newPage(c.viewport)
+    await openSessions(page, { visible: c.visible, slots: c.slots })
+    await page.waitForTimeout(700)
+    const baseline = await page.evaluate(() => {
+      const rect = (el) => {
+        const r = el.getBoundingClientRect()
+        return { x: r.x, y: r.y, width: r.width, height: r.height }
+      }
+      const containers = [...document.querySelectorAll('.am-quad-cell, .oc-panel')]
+      const frames = [...document.querySelectorAll('[data-pane-slot]')]
+      window.__switchRefs = { containers, frames }
+      window.__switchBaseline = { containers: containers.map(rect), frames: frames.map(rect) }
+      window.__switchSamples = []
+      window.__switchSampling = true
+      const tick = () => {
+        if (!window.__switchSampling) return
+        window.__switchSamples.push({
+          t: performance.now(),
+          containers: [...document.querySelectorAll('.am-quad-cell, .oc-panel')].map(rect),
+          frames: [...document.querySelectorAll('[data-pane-slot]')].map(rect),
+          mounts: { ...(window.__amarylMounts ?? {}) },
+          toast: Boolean(document.querySelector('[data-testid="slot-undo-toast"]')),
+          toastLayer: (() => {
+            const el = document.querySelector('[data-testid="slot-toast-layer"]')
+            if (!el) return null
+            const cs = getComputedStyle(el)
+            return { position: cs.position, z: Number(cs.zIndex) || 0, ...rect(el), toastPointer: (() => {
+              const t = document.querySelector('[data-testid="slot-undo-toast"]')
+              return t ? getComputedStyle(t).pointerEvents : ''
+            })() }
+          })(),
+        })
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+      return {
+        containers: window.__switchBaseline.containers,
+        frames: window.__switchBaseline.frames,
+        mounts: { ...(window.__amarylMounts ?? {}) },
+      }
+    })
+    const read = () =>
+      page.evaluate(() => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect()
+          return { x: r.x, y: r.y, width: r.width, height: r.height }
+        }
+        const containers = [...document.querySelectorAll('.am-quad-cell, .oc-panel')]
+        const frames = [...document.querySelectorAll('[data-pane-slot]')]
+        return {
+          containers: containers.map(rect),
+          frames: frames.map(rect),
+          sameContainers: containers.map((el, i) => el === window.__switchRefs.containers[i]),
+          sameFrames: frames.map((el, i) => el === window.__switchRefs.frames[i]),
+          mounts: { ...(window.__amarylMounts ?? {}) },
+          toast: Boolean(document.querySelector('[data-testid="slot-undo-toast"]')),
+        }
+      })
+    const sameMounts = (a, b) =>
+      Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v)
+    const assertStable = (label, snap) => {
+      const badBoxes = (want, got, what) =>
+        JSON.stringify(want) !== JSON.stringify(got) &&
+        `${label}: ${what} boxes moved ${JSON.stringify(want)} -> ${JSON.stringify(got)}`
+      const boxProblem = badBoxes(baseline.containers, snap.containers, 'column') || badBoxes(baseline.frames, snap.frames, 'pane-frame')
+      if (boxProblem) fail(`${c.name} ${boxProblem}`)
+      if (snap.sameContainers.some((x) => !x) || snap.sameFrames.some((x) => !x)) {
+        fail(`${c.name}: ${label}: an outer cell or pane frame was replaced (containers ${JSON.stringify(snap.sameContainers)}, frames ${JSON.stringify(snap.sameFrames)})`)
+      }
+      if (!sameMounts(baseline.mounts, snap.mounts)) {
+        fail(`${c.name}: ${label}: a pane frame remounted (${JSON.stringify(baseline.mounts)} -> ${JSON.stringify(snap.mounts)})`)
+      }
+      if (!boxProblem && snap.sameContainers.every(Boolean) && snap.sameFrames.every(Boolean) && sameMounts(baseline.mounts, snap.mounts)) {
+        log(`${c.name}: ${label}: column/frame boxes, DOM nodes and mount counts unchanged`)
+      }
+    }
+    const switchTo = async (key) => {
+      const list = await openSwitcher(page, c.slot)
+      await list.locator(`[data-testid="session-switcher-row"][data-key="${key}"]`).click()
+      await page.waitForFunction(hasSlot, [[c.slot, key]], { timeout: 5000 })
+    }
+    // Reference node identities of the switched slot's outer cell/frame and every sibling.
+    const switchedRefsBefore = baseline.containers.length
+    if (!switchedRefsBefore) fail(`${c.name}: no column containers found`)
+
+    // 1. Replace slot 2 with an unopened session: nothing outside the inner deck moves.
+    await switchTo(c.key)
+    assertStable('immediately after switch', await read())
+    const toast = page.locator('[data-testid="slot-undo-toast"]')
+    await toast.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail(`${c.name}: undo toast did not appear`))
+    const afterToast = await read()
+    if (!afterToast.toast) fail(`${c.name}: undo toast not in the DOM after switch`)
+    assertStable('after undo toast appears', afterToast)
+    const overlay = await page.evaluate(() => {
+      const layer = document.querySelector('[data-testid="slot-toast-layer"]')
+      const t = document.querySelector('[data-testid="slot-undo-toast"]')
+      if (!layer || !t) return null
+      const cs = getComputedStyle(layer)
+      const lr = layer.getBoundingClientRect()
+      const tr = t.getBoundingClientRect()
+      const btn = t.querySelector('button')
+      return {
+        position: cs.position,
+        z: Number(cs.zIndex) || 0,
+        pointer: cs.pointerEvents,
+        toastPointer: getComputedStyle(t).pointerEvents,
+        inViewport: tr.x >= 0 && tr.y >= 0 && tr.right <= innerWidth && tr.bottom <= innerHeight,
+        layerBox: { x: lr.x, y: lr.y, width: lr.width, height: lr.height },
+        undoText: (btn?.textContent || '').trim(),
+      }
+    })
+    if (!overlay) fail(`${c.name}: floating toast layer missing`)
+    else {
+      if (overlay.position !== 'absolute' && overlay.position !== 'fixed') fail(`${c.name}: toast layer position is ${overlay.position}, expected absolute/fixed`)
+      if (overlay.z < 30) fail(`${c.name}: toast layer z-index ${overlay.z} is below the panes`)
+      if (overlay.pointer !== 'none' || overlay.toastPointer !== 'auto') fail(`${c.name}: toast layer pointer-events ${overlay.pointer}/${overlay.toastPointer} blocks or loses clicks`)
+      if (!overlay.inViewport) fail(`${c.name}: toast sits outside the viewport`)
+      if (!/Undo/.test(overlay.undoText)) fail(`${c.name}: toast has no Undo button (${JSON.stringify(overlay.undoText)})`)
+      else log(`${c.name}: undo toast is a ${overlay.position} z-${overlay.z} overlay with a reachable Undo button`)
+    }
+    await page.waitForTimeout(600)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, c.shot) })
+
+    if (c.autoDismiss) {
+      // Undo via keyboard while the toast floats above the panes.
+      await page.keyboard.press('Control+Shift+[')
+      await page.waitForFunction(hasSlot, [[c.slot, c.oldKey]], { timeout: 5000 })
+      await page.waitForFunction(() => !document.querySelector('[data-testid="slot-undo-toast"]'), null, { timeout: 2000 }).catch(() => fail(`${c.name}: undo toast did not clear on Cmd+[`))
+      assertStable('after Cmd+[ undo', await read())
+      // Replace again and let the 4s toast dismiss on its own; the sampler spans the whole lifetime.
+      await switchTo(c.key)
+      await toast.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail(`${c.name}: undo toast did not reappear`))
+      await page.waitForTimeout(800)
+      await page.waitForFunction(() => !document.querySelector('[data-testid="slot-undo-toast"]'), null, { timeout: 6000 }).catch(() => fail(`${c.name}: undo toast did not auto-dismiss`))
+      await page.waitForTimeout(150)
+      assertStable('after toast auto-dismiss', await read())
+    } else {
+      // Undo through the floating toast's focusable button.
+      const undoBtn = page.locator('[data-testid="slot-undo-toast"] button')
+      await undoBtn.focus()
+      const focused = await page.evaluate(() => (document.activeElement?.textContent || '').trim())
+      if (!/Undo/.test(focused)) fail(`${c.name}: Undo button could not receive keyboard focus (${JSON.stringify(focused)})`)
+      await undoBtn.click()
+      await page.waitForFunction(hasSlot, [[c.slot, c.oldKey]], { timeout: 5000 })
+      await page.waitForFunction(() => !document.querySelector('[data-testid="slot-undo-toast"]'), null, { timeout: 2000 }).catch(() => fail(`${c.name}: undo toast did not clear on Undo click`))
+      assertStable('after Undo button', await read())
+    }
+
+    const sampled = await page.evaluate(() => {
+      window.__switchSampling = false
+      return { samples: window.__switchSamples, baseline: window.__switchBaseline }
+    })
+    const { samples } = sampled
+    const badSample = samples.find(
+      (s) =>
+        JSON.stringify(s.containers) !== JSON.stringify(baseline.containers) ||
+        JSON.stringify(s.frames) !== JSON.stringify(baseline.frames) ||
+        !sameMounts(baseline.mounts, s.mounts) ||
+        (s.toastLayer && !['absolute', 'fixed'].includes(s.toastLayer.position)),
+    )
+    if (samples.length < 20) fail(`${c.name}: sampler captured only ${samples.length} frames`)
+    else if (badSample) fail(`${c.name}: layout/remount changed during sampling at +${(badSample.t - samples[0].t).toFixed(0)}ms (${JSON.stringify(badSample.containers)} / ${JSON.stringify(badSample.frames)} / ${JSON.stringify(badSample.mounts)})`)
+    else log(`${c.name}: ${samples.length} animation-frame samples over ${(samples[samples.length - 1].t - samples[0].t).toFixed(0)}ms stayed byte-for-byte stable`)
+    if (!samples.some((s) => s.toast)) fail(`${c.name}: sampler never saw the undo toast`)
+    if (samples[samples.length - 1].toast) fail(`${c.name}: undo toast still visible at the end of sampling`)
+    await ctx.close()
+  }
+})
+
 await browser.close()
 
 const realErrors = errors.filter((e) => !/favicon|404|net::ERR|Failed to load resource/.test(e))

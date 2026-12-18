@@ -45,10 +45,11 @@ import { buildRepoGroups } from '../shell/sidebarRepoModel'
 import { LayoutGlyph, PaneOverflowMenu, SlotUsageMeter } from './PaneChromeBits'
 
 /**
- * Test-only mount probe. Lives inside each quad cell, which is keyed by the
- * session it shows: a swap moves the whole cell, so this does not re-run. The
- * Playwright gate reads `window.__amarylMounts[slot]` to prove slots 2-3 stayed
- * mounted while another pane streamed. Inert outside tests.
+ * Test-only mount probe. Lives inside each pane frame, which stays mounted per
+ * slot index while only the inner conversation deck swaps: a sibling or outer
+ * frame remount bumps its slot. The Playwright gate reads `window.__amarylMounts`
+ * to prove slots 2-3 stayed mounted while another pane streamed or switched.
+ * Inert outside tests.
  */
 function MountProbe({ slot }: { slot: number }) {
   useEffect(() => {
@@ -460,6 +461,7 @@ export function SessionCanvas({
         onFocusCapture={() => panes.setActiveIndex(index)}
         onPointerDownCapture={() => panes.setActiveIndex(index)}
       >
+        <MountProbe slot={index} />
         {!mergedAcp && (
           <div className="am-pane-toolbar am-pane-hd flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border px-2 pl-3 max-md:hidden">
             <div className="am-pane-hd__lead flex min-w-0 items-center gap-2">
@@ -555,7 +557,7 @@ export function SessionCanvas({
      <PaneSessionSwitcherContext.Provider value={switcherCtx}>
       <ActiveSlotContext.Provider value={activeIndex}>
       <section
-        className="oc-shell oc-session flex h-full min-h-0 min-w-0 w-full flex-col bg-background text-foreground"
+        className="oc-shell oc-session relative flex h-full min-h-0 min-w-0 w-full flex-col bg-background text-foreground"
         data-pane-count={paneCount}
         data-active-pane={activePane}
         data-maximized={maximized || ''}
@@ -785,7 +787,7 @@ export function SessionCanvas({
             />
           </div>
 
-          {opencodeDown ? (
+          {opencodeDown && (
             <div
               className="flex items-center justify-between gap-3 border-b border-[var(--attn-border)] bg-[var(--attn-bg)] px-4 py-2 text-xs text-[var(--color-attn)]"
               role="status"
@@ -797,41 +799,6 @@ export function SessionCanvas({
                 </Button>
               )}
             </div>
-          ) : (
-            <>
-            {panes.undo && (
-              <div
-                className="flex items-center justify-between gap-3 border-b border-border bg-muted px-4 py-1.5 text-xs text-foreground"
-                role="status"
-                data-testid="slot-undo-toast"
-              >
-                <span>
-                  Replaced <strong>{panes.undo.entry.label || panes.undo.entry.sessionId}</strong> in slot {panes.undo.slot + 1}.
-                </span>
-                <Button type="button" variant="ghost" size="sm" className="h-6 text-xs" onClick={() => panes.back(panes.undo!.slot)}>
-                  Undo (⌘[)
-                </Button>
-              </div>
-            )}
-            {panes.notice && (
-              <div
-                className="flex items-center justify-between gap-3 border-b border-[var(--attn-border)] bg-[var(--attn-bg)] px-4 py-1.5 text-xs text-[var(--color-attn)]"
-                role="status"
-              >
-                <span>{panes.notice}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 text-[var(--color-attn)]"
-                  onClick={panes.clearNotice}
-                  aria-label="Dismiss notice"
-                >
-                  <X size={12} />
-                </Button>
-              </div>
-            )}
-            </>
           )}
 
           {quad ? (
@@ -842,15 +809,14 @@ export function SessionCanvas({
               style={{ gridTemplateColumns: quad.columns }}
             >
               {quad.visible.map((i) => (
-                // Keyed by the session in the slot (never the index): a swap re-parents the
-                // same mounted pane, so its scroll position and drafts survive.
+                // Keyed by the stable slot index: a session switch swaps only the inner
+                // ConversationDeck, so the outer cell/frame and sibling columns never remount.
                 <div
-                  key={panes.slots[i]?.targetName || `empty-${i}`}
+                  key={`slot-${i}`}
                   className="am-quad-cell min-h-0 min-w-0"
                   data-slot-group={i < 2 ? 'lead' : 'watch'}
                   data-quad-slot={i}
                 >
-                  <MountProbe slot={i} />
                   {renderPane(i)}
                 </div>
               ))}
@@ -890,6 +856,48 @@ export function SessionCanvas({
           </PanelGroup>
           )}
         </div>
+        {!opencodeDown && (panes.undo || panes.notice) && (
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2 px-4"
+            data-testid="slot-toast-layer"
+          >
+            {panes.undo && (
+              <div
+                className="pointer-events-auto flex max-w-[min(36rem,100%)] items-center justify-between gap-3 rounded-md border border-border bg-muted px-4 py-1.5 text-xs text-foreground shadow-[var(--shadow-popover)]"
+                role="status"
+                data-testid="slot-undo-toast"
+                aria-live="polite"
+              >
+                <span>
+                  Replaced <strong>{panes.undo.entry.label || panes.undo.entry.sessionId}</strong> in slot {panes.undo.slot + 1}.
+                </span>
+                <Button type="button" variant="ghost" size="sm" className="h-6 text-xs" onClick={() => panes.back(panes.undo!.slot)}>
+                  Undo (⌘[)
+                </Button>
+              </div>
+            )}
+            {panes.notice && (
+              <div
+                className="pointer-events-auto flex max-w-[min(36rem,100%)] items-center justify-between gap-3 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-4 py-1.5 text-xs text-[var(--color-attn)] shadow-[var(--shadow-popover)]"
+                role="status"
+                data-testid="slot-notice-toast"
+                aria-live="polite"
+              >
+                <span>{panes.notice}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-6 text-[var(--color-attn)]"
+                  onClick={panes.clearNotice}
+                  aria-label="Dismiss notice"
+                >
+                  <X size={12} />
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
         {peerPicker && (
           <div
             className="fixed inset-0 z-40 flex items-start justify-center bg-background/40 pt-[14vh]"
