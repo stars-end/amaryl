@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
-import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getHealth, getQueue, getTelemetryStatus, getScopes, getShippingSpeed, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useUiTelemetry } from './hooks/useUiTelemetry'
 import { AskView, type AskFeedback } from './components/AskView'
@@ -38,6 +38,7 @@ import { nextAttentionStop, buildRepoGroups } from './shell/sidebarRepoModel'
 import { TabBar } from './shell/TabBar'
 import './shell/shell.css'
 import { FleetView } from './views/FleetView'
+import type { SpeedWindow } from './views/fleetSpeedModel'
 import { HomeView } from './views/HomeView'
 import { IssuesView } from './views/IssuesView'
 import { NeedsView } from './views/NeedsView'
@@ -86,7 +87,7 @@ import {
 } from './lib/feedDock'
 import { InboxRail } from './shell/InboxRail'
 import { formatPT } from './utils/time'
-import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
+import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
 type Feedback = AskFeedback
 type ToastAction = { label: string; onClick: () => void }
@@ -179,6 +180,8 @@ export function App() {
   const [usageRefreshing, setUsageRefreshing] = useState(false)
   const [usageError, setUsageError] = useState<string | null>(null)
   const hasUsageRef = useRef(false)
+  const speedReqSeqRef = useRef(0)
+  const hasSpeedRef = useRef(false)
   const [evalsWindow, setEvalsWindow] = useState<EvalsWindow>('7d')
   const evalsWindowRef = useRef<EvalsWindow>('7d')
   evalsWindowRef.current = evalsWindow
@@ -186,6 +189,13 @@ export function App() {
   const [evalsLoading, setEvalsLoading] = useState(false)
   const [evalsRefreshing, setEvalsRefreshing] = useState(false)
   const [evalsError, setEvalsError] = useState<string | null>(null)
+  const [speedWindow, setSpeedWindow] = useState<SpeedWindow>('24h')
+  const speedWindowRef = useRef<SpeedWindow>('24h')
+  speedWindowRef.current = speedWindow
+  const [speed, setSpeed] = useState<ShippingSpeedResponse | null>(null)
+  const [speedLoading, setSpeedLoading] = useState(false)
+  const [speedRefreshing, setSpeedRefreshing] = useState(false)
+  const [speedError, setSpeedError] = useState<string | null>(null)
   const evalsCacheRef = useRef<Partial<Record<EvalsWindow, EvalsResponse>>>({})
   const hasEvalsRef = useRef(false)
   const evalsReqSeqRef = useRef(0)
@@ -439,6 +449,27 @@ export function App() {
     }
   }, [])
 
+  const refreshSpeed = useCallback(async (win: SpeedWindow, force = false) => {
+    const seq = ++speedReqSeqRef.current
+    if (force || hasSpeedRef.current) setSpeedRefreshing(true)
+    else setSpeedLoading(true)
+    try {
+      const next = await getShippingSpeed(win)
+      hasSpeedRef.current = true
+      if (seq === speedReqSeqRef.current) {
+        setSpeed(next)
+        setSpeedError(null)
+      }
+    } catch (err) {
+      if (seq === speedReqSeqRef.current) setSpeedError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (seq === speedReqSeqRef.current) {
+        setSpeedLoading(false)
+        setSpeedRefreshing(false)
+      }
+    }
+  }, [])
+
   const handleChangeEvalsWindow = useCallback(
     (nextWin: EvalsWindow) => {
       setEvalsWindow(nextWin)
@@ -457,6 +488,16 @@ export function App() {
     }, 60_000)
     return () => window.clearInterval(timer)
   }, [refreshUsage])
+
+  // The shipping snapshot is re-written by its collector every 15 minutes; a 60s poll of a <5ms endpoint is cheap.
+  useEffect(() => {
+    if (route.name !== 'fleet' || route.tab !== 'speed') return
+    void refreshSpeed(speedWindowRef.current)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshSpeed(speedWindowRef.current, true)
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [route.name, route.name === 'fleet' ? route.tab : undefined, refreshSpeed])
 
   // Seamless default auto-updates for Live Product Scopes (silent 30s poll + focus/visibility)
   useEffect(() => {
@@ -1524,6 +1565,7 @@ export function App() {
       if (routeNameRef.current === 'fleet') {
         if (routeTabRef.current === 'usage') await refreshUsage(true)
         else if (routeTabRef.current === 'evals') await refreshEvals(evalsWindowRef.current, true)
+        else if (routeTabRef.current === 'speed') await refreshSpeed(speedWindowRef.current, true)
         else await refreshFleet(true)
       }
       showToast('Synced')
@@ -1594,6 +1636,7 @@ export function App() {
 
         if (routeNameRef.current === 'fleet') {
           if (routeTabRef.current === 'evals') tasks.push(refreshEvals(evalsWindowRef.current, true))
+          else if (routeTabRef.current === 'speed') tasks.push(refreshSpeed(speedWindowRef.current, true))
           else if (routeTabRef.current !== 'usage') tasks.push(refreshFleet(true))
         }
 
@@ -2503,6 +2546,17 @@ export function App() {
         evalsError={evalsError}
         onChangeEvalsWindow={handleChangeEvalsWindow}
         onRefreshEvals={(force) => void refreshEvals(evalsWindowRef.current, Boolean(force))}
+        speed={speed}
+        speedWindow={speedWindow}
+        speedLoading={speedLoading}
+        speedRefreshing={speedRefreshing}
+        speedError={speedError}
+        onChangeSpeedWindow={(next) => {
+          setSpeedWindow(next)
+          speedWindowRef.current = next
+          void refreshSpeed(next)
+        }}
+        onRefreshSpeed={(force) => void refreshSpeed(speedWindowRef.current, Boolean(force))}
         agyAccounts={agyAccounts}
         switchingAgyAccount={switchingAgyAccount}
         agySwitchError={agySwitchError}

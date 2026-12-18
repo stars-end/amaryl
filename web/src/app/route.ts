@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-export type FleetTab = 'activity' | 'usage' | 'evals'
+export type FleetTab = 'activity' | 'usage' | 'evals' | 'speed'
 export type IssuesFilter = 'active' | 'focus' | 'triage' | 'all'
 
 export type Route =
@@ -43,7 +43,8 @@ export function parseHash(hash: string): Route {
       return { name: 'issues', filter: 'all' }
     case 'fleet': {
       const rawTab = params.get('tab')
-      const tab: FleetTab = rawTab === 'usage' ? 'usage' : rawTab === 'evals' ? 'evals' : 'activity'
+      const tab: FleetTab =
+        rawTab === 'usage' ? 'usage' : rawTab === 'evals' ? 'evals' : rawTab === 'speed' ? 'speed' : 'activity'
       return { name: 'fleet', tab }
     }
     case 's':
@@ -62,6 +63,7 @@ export function routeHash(route: Route): string {
     case 'fleet':
       if (route.tab === 'usage') return '#/fleet?tab=usage'
       if (route.tab === 'evals') return '#/fleet?tab=evals'
+      if (route.tab === 'speed') return '#/fleet?tab=speed'
       return '#/fleet'
     case 'issues':
       if (route.filter && route.filter !== 'active') return `#/issues?filter=${encodeURIComponent(route.filter)}`

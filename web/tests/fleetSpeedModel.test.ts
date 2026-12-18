@@ -8,6 +8,7 @@ import type { ShippingSpeedResponse } from '../src/types.ts'
 import {
   PRIMITIVE_LABELS,
   STAGE_ORDER,
+  bannerStatus,
   bottleneck,
   deltaTone,
   formatSeconds,
@@ -48,8 +49,28 @@ describe('Shipping Speed: status is the snapshot, never recomputed', () => {
   it('picks the worst primitive as the deterministic bottleneck', () => {
     assert.equal(bottleneck(available)?.name, 'queue_capacity')
     assert.equal(bottleneck(available)?.primitive.status, 'red')
-    assert.equal(bottleneck({ ...available, snapshot: { ...fixture, status: 'ok' } }), null)
+    // all ok (or nothing known): no bottleneck to name, even if a stale top-level status says otherwise
+    const setStatus = (status: 'ok' | 'red') => ({
+      ...fixture,
+      status,
+      primitives: Object.fromEntries(
+        Object.entries(fixture.primitives).map(([name, prim]) => [name, { ...prim, status, status_reasons: [] }]),
+      ) as typeof fixture.primitives,
+    })
+    const allOk = setStatus('ok')
+    assert.equal(bottleneck({ ...available, snapshot: allOk }), null)
     assert.equal(bottleneck({ ...available, snapshot: { ...fixture, primitives: {} } }), null)
+    // ties break by reading order, so the banner is deterministic
+    const allRed = setStatus('red')
+    assert.equal(bottleneck({ ...available, snapshot: allRed })?.name, 'waterfall')
+    // the banner follows the primitives over a stale top-level status
+    assert.equal(bannerStatus({ ...available, snapshot: allOk }), 'ok')
+    // every primitive unknown -> unknown (the contract: top-level status is unknown then too)
+    const allUnknown = { ...setStatus('ok'), status: 'unknown' as const, primitives: { control_plane: fixture.primitives.control_plane } }
+    assert.equal(bannerStatus({ ...available, snapshot: allUnknown }), 'unknown')
+    assert.equal(bannerStatus(null), 'unknown')
+    assert.equal(bannerStatus({ available: false, reason: 'missing', window: '24h', snapshot: null, window_rollup: null }), 'unknown')
+    assert.equal(bannerStatus({ ...available, snapshot: { ...fixture, status: 'unknown' } }), 'red')
   })
 
   it('explains every non-ok status from status_reasons', () => {
@@ -57,10 +78,12 @@ describe('Shipping Speed: status is the snapshot, never recomputed', () => {
     assert.ok(b)
     const text = reasonText(b.primitive)
     assert.match(text, /oldest_open_pr_age_s_red/)
-    assert.match(text, /187200/)
-    assert.match(text, /172800/)
+    assert.match(text, /52\.0h/)
+    assert.match(text, /48\.0h/)
     assert.equal(reasonText(fixture.primitives.control_plane), 'source unavailable')
-    assert.equal(reasonText(fixture.primitives.waterfall), 'ttm_p90_warn 15480 ≥ 14400 · clean_dirty_penalty_warn 2400 ≥ 1800')
+    assert.equal(reasonText(fixture.primitives.waterfall), 'ttm_p90_warn 4.3h ≥ 4.0h · clean_dirty_penalty_warn 40m ≥ 30m')
+    // a null observed (source unavailable) never prints as 0
+    assert.equal(reasonText({ status: 'unknown', status_reasons: [{ rule: 'x_warn', observed: null, threshold: 5 }], metrics: {}, source_errors: [] }), 'x_warn unknown ≥ 5')
   })
 
   it('never turns null into zero', () => {
@@ -100,9 +123,8 @@ describe('Shipping Speed: windows and deltas', () => {
     assert.equal(m?.prior, 13200)
     assert.equal(m?.delta, 3000)
     // a null in the snapshot is unknown, with no delta
-    const nul = windowMetrics(available, 'friction.worker_tool_errors')
-    assert.equal(nul?.current, null)
-    assert.equal(nul, null)
+    // a null current with no prior and no delta is no metric at all
+    assert.equal(windowMetrics(available, 'friction.worker_tool_errors'), null)
   })
 
   it('has no delta without a prior-window rollup', () => {
@@ -128,6 +150,7 @@ describe('Shipping Speed: windows and deltas', () => {
     assert.equal(formatSeconds(null), 'unknown')
     assert.equal(formatSigned(3000, 'waterfall.ttm_p90_s'), '+50m')
     assert.equal(formatSigned(-2, 'queue_capacity.stale_in_progress'), '-2')
+    assert.equal(formatSigned(-600, 'waterfall.ttm_p90_s'), '-10m')
     assert.equal(formatSigned(null, 'x'), 'unknown')
   })
 

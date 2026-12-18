@@ -16,6 +16,7 @@ import type {
   DetailResponse,
   EvalsResponse,
   EvalsWindow,
+  ShippingSpeedResponse,
   FleetActivityResponse,
   HealthResponse,
   HostStatusResponse,
@@ -31,6 +32,7 @@ import type {
   UsageResponse,
   WorkResponse,
 } from './types'
+import type { SpeedWindow } from './views/fleetSpeedModel'
 import { buildBeadActionCanonicalPayload } from './hooks/beadActionModel.ts'
 import { NOT_NEEDED_LABEL, type NotNeededResult } from './lib/notNeededModel.ts'
 
@@ -890,6 +892,13 @@ export async function getEvals(window: EvalsWindow = '7d', refresh = false): Pro
   if (refresh) params.set('refresh', 'true')
   const { status, data } = await fetchRetry<EvalsResponse & { detail?: string }>(`/api/evals?${params.toString()}`)
   if (status >= 400) throw failure(status, data.detail, 'Failed to load model evals')
+  return data
+}
+
+export async function getShippingSpeed(window: SpeedWindow = '24h'): Promise<ShippingSpeedResponse> {
+  const params = new URLSearchParams({ window })
+  const { status, data } = await fetchRetry<ShippingSpeedResponse & { detail?: string }>(`/api/shipping-speed?${params.toString()}`)
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load shipping speed')
   return data
 }
 

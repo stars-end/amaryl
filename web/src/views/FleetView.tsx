@@ -17,6 +17,7 @@ import type {
   EvalsResponse,
   EvalsWindow,
   FleetActivityResponse,
+  ShippingSpeedResponse,
   UsageResponse,
 } from '../types'
 import { formatPT, formatPTTooltip } from '../utils/time'
@@ -34,6 +35,8 @@ import { FleetEvalsView } from './FleetEvalsView'
 import { summarizeTabBadge } from './fleetEvalsModel'
 import { FleetUsageView } from './FleetUsageView'
 import { formatCompactCount, summarizeLogins } from './fleetUsageModel'
+import { FleetSpeedView } from './FleetSpeedView'
+import { bannerStatus, type SpeedWindow } from './fleetSpeedModel'
 
 interface Props {
   tab?: FleetTab
@@ -53,6 +56,13 @@ interface Props {
   evalsError?: string | null
   onChangeEvalsWindow?: (window: EvalsWindow) => void
   onRefreshEvals?: (force?: boolean) => void
+  speed?: ShippingSpeedResponse | null
+  speedWindow?: SpeedWindow
+  speedLoading?: boolean
+  speedRefreshing?: boolean
+  speedError?: string | null
+  onChangeSpeedWindow?: (window: SpeedWindow) => void
+  onRefreshSpeed?: (force?: boolean) => void
   agyAccounts?: AgyAccountsResponse | null
   switchingAgyAccount?: string | null
   agySwitchError?: string | null
@@ -110,6 +120,13 @@ export function FleetView({
   evalsError = null,
   onChangeEvalsWindow,
   onRefreshEvals,
+  speed = null,
+  speedWindow = '24h',
+  speedLoading = false,
+  speedRefreshing = false,
+  speedError = null,
+  onChangeSpeedWindow,
+  onRefreshSpeed,
   agyAccounts = null,
   switchingAgyAccount = null,
   agySwitchError = null,
@@ -134,21 +151,27 @@ export function FleetView({
   const pool = data?.worker_pool
   const hosts = pool?.hosts ?? []
   const cuLabel = formatCuBalance(pool?.cu_balance, pool?.cu_floor)
-  const acpTargets = data?.acp.targets ?? []
-  const pendingNudges = data?.acp.queue.pending ?? []
+  // `acp` is optional in a sparse payload (an empty /api/fleet-activity must never crash the view).
+  const acpTargets = data?.acp?.targets ?? []
+  const pendingNudges = data?.acp?.queue?.pending ?? []
   const deliveries = data?.deliveries ?? []
   const automations = data?.automations
   const loginsSummary = summarizeLogins(usage?.logins)
   const evalsBadge = summarizeTabBadge(evals)
+  const speedStatus = bannerStatus(speed)
+  // A dot on the tab only when something is known to be wrong; unknown never pages.
+  const speedBadge = speed?.available && (speedStatus === 'warn' || speedStatus === 'red') ? speedStatus : null
 
   const activeRefreshing =
-    tab === 'usage' ? usageRefreshing : tab === 'evals' ? evalsRefreshing : refreshing
+    tab === 'usage' ? usageRefreshing : tab === 'evals' ? evalsRefreshing : tab === 'speed' ? speedRefreshing : refreshing
   const handleRefresh =
     tab === 'usage' && onRefreshUsage
       ? onRefreshUsage
       : tab === 'evals' && onRefreshEvals
         ? () => onRefreshEvals(true)
-        : onRefresh
+        : tab === 'speed' && onRefreshSpeed
+          ? () => onRefreshSpeed(true)
+          : onRefresh
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-background text-foreground">
@@ -172,6 +195,16 @@ export function FleetView({
                     </span>
                   )}
                 </TabsTrigger>
+                <TabsTrigger value="speed" data-testid="fleet-tab-speed">
+                  <span>Shipping Speed</span>
+                  {speedBadge && (
+                    <span
+                      className={cn('size-1.5 rounded-full', toneToDotClass(speedBadge === 'warn' ? 'warn' : 'risk'))}
+                      role="img"
+                      aria-label={`${speedBadge} status`}
+                    />
+                  )}
+                </TabsTrigger>
               </TabsList>
             </Tabs>
           )}
@@ -191,6 +224,11 @@ export function FleetView({
           {tab === 'evals' && evals && (
             <span className="text-xs text-muted-foreground tabular-nums">
               {evals.summary.active_models} models · {formatCompactCount(evals.summary.total_calls)} calls
+            </span>
+          )}
+          {tab === 'speed' && speed?.available && (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {speed.window} · {speed.window_rollup?.samples ?? 'unknown'} hourly samples
             </span>
           )}
         </div>
@@ -238,6 +276,15 @@ export function FleetView({
                 {formatPT(evals.generated_at)}
               </span>
             )
+          ) : tab === 'speed' ? (
+            speed?.snapshot?.generated_at && (
+              <span
+                className="font-mono text-[11px] text-muted-foreground tabular-nums"
+                title={formatPTTooltip(speed.snapshot.generated_at) || undefined}
+              >
+                {formatPT(speed.snapshot.generated_at)}
+              </span>
+            )
           ) : (
             usage?.as_of && (
               <span
@@ -259,7 +306,17 @@ export function FleetView({
         </div>
       </header>
 
-      {tab === 'usage' ? (
+      {tab === 'speed' ? (
+        <FleetSpeedView
+          data={speed}
+          window={speedWindow}
+          loading={speedLoading}
+          refreshing={speedRefreshing}
+          error={speedError}
+          onChangeWindow={onChangeSpeedWindow ?? (() => {})}
+          onRefresh={onRefreshSpeed ?? (() => {})}
+        />
+      ) : tab === 'usage' ? (
         <FleetUsageView
           data={usage}
           loading={usageLoading}

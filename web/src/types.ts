@@ -1720,3 +1720,82 @@ export interface ComposerContextItem {
   severity?: string
   source?: string
 }
+
+// --- Fleet -> Shipping Speed (/api/shipping-speed), snapshot schema_version: 1 -------------
+// Snake_case keys are the collector contract's own; missing numbers are `null` (never a zero).
+
+export type ShippingSpeedStatus = 'ok' | 'warn' | 'red' | 'unknown'
+
+export interface ShippingSpeedReason {
+  rule: string
+  observed: number | null
+  threshold: number | null
+}
+
+export interface ShippingSpeedStage {
+  p50_s: number | null
+  p90_s: number | null
+  n: number | null
+  status: ShippingSpeedStatus | null
+  reason: string | null
+}
+
+export interface ShippingSpeedPrimitive {
+  status: ShippingSpeedStatus
+  /** Explains every non-ok status; empty for ok. */
+  status_reasons: ShippingSpeedReason[]
+  metrics: Record<string, number | null>
+  // Top-N detail lists; only the ones this primitive carries are non-empty.
+  stages?: Record<string, ShippingSpeedStage>
+  repos?: Array<{
+    repo: string
+    merged_count?: number | null
+    ttm_p50_s?: number | null
+    ttm_p90_s?: number | null
+    first_pass_clean_pct?: number | null
+    clean_dirty_penalty_s?: number | null
+    stages?: Record<string, ShippingSpeedStage>
+  }>
+  top_workflows?: Array<{ workflow: string; trigger: string; runs: number; minutes: number; usd_per_day: number; p90_duration_s: number }>
+  slowest_steps?: Array<{ repo: string; steps: Array<{ step: string; avg_s: number; samples: number }> }>
+  top_blocking_shells?: Array<{ pattern: string; total_ms: number; count: number }>
+  top_worker_tool_errors?: Array<{ tool: string; count: number }>
+  top_anomalies?: Array<{ kind: string; count: number }>
+  top_synthetic_wakes?: Array<{ total: number; sessions?: Array<{ ref: string; count: number }> }>
+  top_thrashing_beads?: Array<{ bead: string; score: number }>
+  units?: Array<{ unit: string; active_state: string; failed: boolean; operator_stopped: boolean; fail_pct: number | null; duration_p90_s: number | null; last_run_age_s: number | null }>
+  daemons?: Array<{ name: string; active: boolean | 'not_managed'; threads: number | null; rss_mb: number | null; restarts_24h: number | null }>
+  amaryl_api_p95?: Array<{ endpoint: string; p95_ms: number | null }>
+  /** Generic enums (`missing`, `parse_error`, `timeout`, `unavailable`, `disabled`). */
+  source_errors?: string[]
+}
+
+export interface ShippingSpeedWindowRollup {
+  samples: number
+  from?: string
+  to?: string
+  status_counts?: Record<string, Record<string, number>>
+  metrics?: Record<string, number | null>
+  prior?: { samples?: number; metrics?: Record<string, number | null> } | null
+  delta?: Record<string, number | null>
+  source?: string
+}
+
+export interface ShippingSpeedSnapshot {
+  schema_version: number
+  generated_at: string
+  status: ShippingSpeedStatus
+  elapsed_ms: number | null
+  primitives: Record<'waterfall' | 'ci_burn' | 'queue_capacity' | 'friction' | 'control_plane', ShippingSpeedPrimitive>
+  windows?: Record<string, ShippingSpeedWindowRollup>
+  alerts?: { raised?: string[]; resolved?: string[]; suppressed?: string[] }
+}
+
+export interface ShippingSpeedResponse {
+  available: boolean
+  /** Why not: `missing` | `corrupt` | `unsupported_schema`. */
+  reason: string | null
+  window: string
+  snapshot: ShippingSpeedSnapshot | null
+  window_rollup: ShippingSpeedWindowRollup | null
+}

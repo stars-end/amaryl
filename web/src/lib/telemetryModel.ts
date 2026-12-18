@@ -6,6 +6,7 @@ export const TELEMETRY_SUBTABS = [
   'activity',
   'usage',
   'evals',
+  'speed',
   'active',
   'focus',
   'triage',
@@ -115,7 +116,7 @@ export function telemetryRouteFromHash(hash: string): { route: TelemetryRoute; s
     case 'all':
       return { route: 'issues', subtab: 'triage' }
     case 'fleet':
-      return { route: 'fleet', subtab: tab === 'usage' ? 'usage' : tab === 'evals' ? 'evals' : 'activity' }
+      return { route: 'fleet', subtab: tab === 'usage' ? 'usage' : tab === 'evals' ? 'evals' : tab === 'speed' ? 'speed' : 'activity' }
     case 's':
       return { route: 'session', subtab: parts.length > 2 ? 'split' : 'single' }
     default:
@@ -148,7 +149,7 @@ export function overdueHash(item: TelemetryOverdueRoute): string {
     case 'issues':
       return '#/issues?filter=triage'
     case 'fleet':
-      return item.subtab === 'evals' ? '#/fleet?tab=evals' : item.subtab === 'usage' ? '#/fleet?tab=usage' : '#/fleet'
+      return item.subtab === 'evals' ? '#/fleet?tab=evals' : item.subtab === 'speed' ? '#/fleet?tab=speed' : item.subtab === 'usage' ? '#/fleet?tab=usage' : '#/fleet'
     case 'session':
       return '#/s'
     default:
