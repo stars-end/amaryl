@@ -1,20 +1,17 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { PinOff, X } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import {
   INBOX_RAIL_KEY,
   INBOX_RAIL_MAX_WIDTH,
   INBOX_RAIL_MIN_WIDTH,
-  clampRailSplit,
   clampRailWidth,
   type RailPrefs,
-  type RailTab,
 } from '../lib/feedDock'
-import type { LeadRow, ProductScope, QueueItem } from '../types'
-import { InboxList } from '../views/NeedsView'
+import type { WebPushHandle } from '../hooks/useWebPush'
+import type { HomeInboxData, HomeInboxSelection } from '../inbox/inboxUnifiedModel'
+import { UnifiedInboxView } from '../inbox/UnifiedInboxView'
 
 interface Props {
   /** Under 1600px the rail is a dismissible overlay rather than a docked column. */
@@ -22,40 +19,54 @@ interface Props {
   /** Overlay only: close on a pointer press outside the rail. */
   autoHide?: boolean
   prefs: RailPrefs
-  tab: RailTab
-  needs: QueueItem[]
-  waiting: QueueItem[]
-  products?: ProductScope[]
-  leads?: LeadRow[]
-  selectedId: string | null
-  onSelect: (id: string) => void
-  onDiscussAgy?: (item: QueueItem) => void
+  data: HomeInboxData
+  selected: HomeInboxSelection
   ask: ReactNode
-  feed: ReactNode
+  timeZone?: string
+  alertsCount?: number
+  unreadFeed?: boolean
+  webPush?: WebPushHandle | null
+  refreshingBriefs?: ReadonlySet<string>
+  briefRefreshErrors?: Record<string, string>
+  repoHues?: Record<string, number>
+  onToggleFeed?: () => void
+  onSettings?: () => void
+  onSelect: (key: string) => void
+  onBack: () => void
+  onOpenSession: (targetName: string) => void
+  onDetail: (issueId: string) => void
+  onRefreshBrief?: (repo: string) => void
   onPrefsChange: (next: RailPrefs) => void
   onClose: () => void
   onTogglePin: () => void
 }
 
 /**
- * The one ultrawide right rail: Inbox | Feed tabs, 440-480px wide, with the Inbox
- * tab split vertically into the bucket list and the decision card. Width, tab and
- * split live under `amaryl.inbox.rail.v1`, separate from the Sessions slots key.
+ * The one right rail: the unified inbox list above its reading pane, 440-480px
+ * wide. Width lives under `amaryl.inbox.rail.v1`, separate from the Sessions
+ * slots key. Docked at 1600px and above; a dismissible overlay below.
  */
 export function InboxRail({
   overlay = false,
   autoHide = true,
   prefs,
-  tab,
-  needs,
-  waiting,
-  products = [],
-  leads = [],
-  selectedId,
-  onSelect,
-  onDiscussAgy,
+  data,
+  selected,
   ask,
-  feed,
+  timeZone,
+  alertsCount,
+  unreadFeed,
+  webPush,
+  refreshingBriefs,
+  briefRefreshErrors,
+  repoHues,
+  onToggleFeed,
+  onSettings,
+  onSelect,
+  onBack,
+  onOpenSession,
+  onDetail,
+  onRefreshBrief,
   onPrefsChange,
   onClose,
   onTogglePin,
@@ -91,11 +102,6 @@ export function InboxRail({
     e.currentTarget.releasePointerCapture?.(e.pointerId)
   }
 
-  const selectTab = (next: RailTab) => {
-    if (next === tab && prefs.tab === next) return
-    onPrefsChange({ ...prefs, tab: next })
-  }
-
   return (
     <aside
       ref={railRef}
@@ -108,7 +114,6 @@ export function InboxRail({
       data-docked={overlay ? undefined : 'true'}
       data-overlay={overlay ? 'true' : undefined}
       data-rail-key={INBOX_RAIL_KEY}
-      data-tab={tab}
       aria-label="Decisions and recent activity"
     >
       <div
@@ -127,122 +132,56 @@ export function InboxRail({
         onPointerCancel={endResize}
       />
 
-      <header className="flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-2">
-        <div role="tablist" aria-label="Right rail" className="flex min-w-0 flex-1 items-center gap-1">
-          <button
-            type="button"
-            role="tab"
-            aria-label="Inbox"
-            aria-selected={tab === 'inbox'}
-            data-testid="inbox-rail-tab-inbox"
-            onClick={() => selectTab('inbox')}
-            className={cn(
-              'flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors',
-              tab === 'inbox'
-                ? 'bg-accent text-foreground'
-                : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
-            )}
-          >
-            <span>Inbox</span>
-            {needs.length > 0 && (
-              <Badge variant="risk" className="px-1 py-0 text-[10px]" aria-hidden>
-                {needs.length}
-              </Badge>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-label="Feed"
-            aria-selected={tab === 'feed'}
-            data-testid="inbox-rail-tab-feed"
-            onClick={() => selectTab('feed')}
-            className={cn(
-              'flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors',
-              tab === 'feed'
-                ? 'bg-accent text-foreground'
-                : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
-            )}
-          >
-            <span>Feed</span>
-          </button>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          {!overlay && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-6 text-muted-foreground hover:text-foreground"
-              title="Unpin the rail"
-              aria-label="Unpin feedbar"
-              onClick={onTogglePin}
-            >
-              <PinOff size={13} />
-            </Button>
-          )}
+      <header className="flex h-9 shrink-0 items-center justify-end gap-0.5 border-b border-border px-2.5">
+        {!overlay && (
           <Button
             type="button"
             variant="ghost"
             size="icon"
             className="size-6 text-muted-foreground hover:text-foreground"
-            title="Close (⌘I or Esc)"
-            aria-label="Close feedbar"
-            onClick={onClose}
+            title="Unpin the rail"
+            aria-label="Unpin feedbar"
+            onClick={onTogglePin}
           >
-            <X size={13} />
+            <PinOff size={13} />
           </Button>
-        </div>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-6 text-muted-foreground hover:text-foreground"
+          title="Close (⌘I or Esc)"
+          aria-label="Close feedbar"
+          onClick={onClose}
+        >
+          <X size={13} />
+        </Button>
       </header>
 
-      {tab === 'inbox' ? (
-        <PanelGroup
-          direction="vertical"
-          className="min-h-0 flex-1"
-          onLayout={(sizes) => {
-            const top = clampRailSplit(sizes[0])
-            if (top !== prefs.split) onPrefsChange({ ...prefs, split: top })
-          }}
-        >
-          <Panel
-            id="inbox-rail-list"
-            data-testid="inbox-rail-list"
-            order={1}
-            defaultSize={prefs.split}
-            minSize={20}
-            className="min-h-0 min-w-0 overflow-hidden"
-          >
-            <div className="h-full min-h-0 overflow-y-auto">
-              <InboxList
-                needs={needs}
-                waiting={waiting}
-                products={products}
-                leads={leads}
-                selectedId={selectedId}
-                onSelect={onSelect}
-                onDiscussAgy={onDiscussAgy}
-                className="border-0 p-2"
-              />
-            </div>
-          </Panel>
-          <PanelResizeHandle
-            className="am-inbox-rail__split h-1.5 shrink-0 border-y border-border bg-card transition-colors hover:bg-input data-[resize-handle-active]:bg-input"
-            data-testid="inbox-rail-split-handle"
-          />
-          <Panel
-            id="inbox-rail-detail"
-            data-testid="inbox-rail-detail"
-            order={2}
-            defaultSize={100 - clampRailSplit(prefs.split)}
-            minSize={20}
-            className="min-h-0 min-w-0 overflow-hidden"
-          >
-            <div className="h-full min-h-0 overflow-y-auto bg-background">{ask}</div>
-          </Panel>
-        </PanelGroup>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{feed}</div>
-      )}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <UnifiedInboxView
+          layout="stacked"
+          isNarrow={false}
+          data={data}
+          selected={selected}
+          ask={ask}
+          timeZone={timeZone}
+          alertsCount={alertsCount}
+          unreadFeed={unreadFeed}
+          webPush={webPush}
+          onToggleFeed={onToggleFeed}
+          onSettings={onSettings}
+          refreshingBriefs={refreshingBriefs}
+          briefRefreshErrors={briefRefreshErrors}
+          repoHues={repoHues}
+          onSelect={onSelect}
+          onBack={onBack}
+          onOpenSession={onOpenSession}
+          onDetail={onDetail}
+          onRefreshBrief={onRefreshBrief}
+        />
+      </div>
 
       <span className="sr-only" data-testid="inbox-rail-bounds">
         {INBOX_RAIL_MIN_WIDTH}-{INBOX_RAIL_MAX_WIDTH}

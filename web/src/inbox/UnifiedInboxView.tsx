@@ -96,7 +96,7 @@ export function UnifiedInboxView({
         'grid h-full min-h-0 w-full min-w-0 overflow-hidden bg-background',
         showList && showDetail
           ? stacked
-            ? 'grid-cols-1 grid-rows-[auto_minmax(0,1fr)]'
+            ? 'grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(0,1fr)]'
             : 'grid-cols-[340px_minmax(0,1fr)]'
           : 'grid-cols-1',
       )}

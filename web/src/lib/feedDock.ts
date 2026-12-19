@@ -99,24 +99,18 @@ export function initialFeedState(prefs: FeedPrefs, isUltra: boolean): { pinned: 
 }
 
 
-// ---- Ultrawide decision inbox rail (bd-hdmub.2) ----
-// One right rail beside Sessions at ULTRA_PX, tabbed Inbox | Feed. Its tab,
-// width and vertical split share this key; sessions keep amaryl.cockpit.slots.v3.
+// ---- Right rail width ----
+// One right rail beside Sessions; its width lives under this key, separate
+// from the sessions' amaryl.cockpit.slots.v3. Older stored values that carried
+// a tab or split are tolerated on read and rewritten width-only on save.
 export const INBOX_RAIL_KEY = 'amaryl.inbox.rail.v1'
 export const INBOX_RAIL_DEFAULT_WIDTH = 460
 export const INBOX_RAIL_MIN_WIDTH = 440
 export const INBOX_RAIL_MAX_WIDTH = 480
-export const INBOX_RAIL_DEFAULT_SPLIT = 50
-
-export type RailTab = 'inbox' | 'feed'
 
 export interface RailPrefs {
-  /** Remembered tab, or null when the user never chose one. */
-  tab: RailTab | null
   /** Rail width in px, clamped to 440–480. */
   width: number
-  /** Top-list percentage of the vertical Inbox split, clamped to 20–80. */
-  split: number
 }
 
 export function clampRailWidth(value: unknown): number {
@@ -125,61 +119,28 @@ export function clampRailWidth(value: unknown): number {
   return Math.min(INBOX_RAIL_MAX_WIDTH, Math.max(INBOX_RAIL_MIN_WIDTH, Math.round(n)))
 }
 
-export function clampRailSplit(value: unknown): number {
-  const n = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(n)) return INBOX_RAIL_DEFAULT_SPLIT
-  return Math.min(80, Math.max(20, Math.round(n)))
-}
-
 export function loadRailPrefs(storage: ReadableStorage | null = defaultStorage()): RailPrefs {
   try {
     const raw = storage?.getItem(INBOX_RAIL_KEY)
-    if (!raw) return { tab: null, width: INBOX_RAIL_DEFAULT_WIDTH, split: INBOX_RAIL_DEFAULT_SPLIT }
+    if (!raw) return { width: INBOX_RAIL_DEFAULT_WIDTH }
     let parsed: unknown = raw
     try {
       parsed = JSON.parse(raw)
     } catch {
-      if (raw === 'inbox' || raw === 'feed') parsed = { tab: raw }
+      if (raw === 'inbox' || raw === 'feed') parsed = {}
     }
-    if (typeof parsed === 'string') return { tab: parsed === 'inbox' || parsed === 'feed' ? parsed : null, width: INBOX_RAIL_DEFAULT_WIDTH, split: INBOX_RAIL_DEFAULT_SPLIT }
-    if (typeof parsed === 'number') return { tab: null, width: clampRailWidth(parsed), split: INBOX_RAIL_DEFAULT_SPLIT }
+    if (typeof parsed === 'number') return { width: clampRailWidth(parsed) }
     const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
-    return {
-      tab: obj.tab === 'inbox' || obj.tab === 'feed' ? obj.tab : null,
-      width: clampRailWidth(obj.width ?? INBOX_RAIL_DEFAULT_WIDTH),
-      split: clampRailSplit(obj.split ?? INBOX_RAIL_DEFAULT_SPLIT),
-    }
+    return { width: clampRailWidth(obj.width ?? INBOX_RAIL_DEFAULT_WIDTH) }
   } catch {
-    return { tab: null, width: INBOX_RAIL_DEFAULT_WIDTH, split: INBOX_RAIL_DEFAULT_SPLIT }
+    return { width: INBOX_RAIL_DEFAULT_WIDTH }
   }
 }
 
 export function saveRailPrefs(prefs: RailPrefs, storage: WritableStorage | null = defaultStorage()): void {
   try {
-    storage?.setItem(
-      INBOX_RAIL_KEY,
-      JSON.stringify({
-        tab: prefs.tab,
-        width: clampRailWidth(prefs.width),
-        split: clampRailSplit(prefs.split),
-      }),
-    )
+    storage?.setItem(INBOX_RAIL_KEY, JSON.stringify({ width: clampRailWidth(prefs.width) }))
   } catch {
     /* ignore */
   }
-}
-
-/** Inbox is the default tab when open asks exist; otherwise Feed. */
-export function defaultRailTab(needsCount: number): RailTab {
-  return needsCount > 0 ? 'inbox' : 'feed'
-}
-
-/** A remembered tab choice wins; otherwise fall back to the default for this poll. */
-export function resolveRailTab(prefs: RailPrefs, needsCount: number): RailTab {
-  return prefs.tab ?? defaultRailTab(needsCount)
-}
-
-/** True when the ultrawide right rail is the docked home instead of the old Feed dock. */
-export function isInboxRailDocked(isUltra: boolean, railOpen: boolean): boolean {
-  return isUltra && railOpen
 }
