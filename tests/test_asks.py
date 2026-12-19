@@ -42,7 +42,11 @@ def test_gate_ask_fields_reach_the_rex_queue(store) -> None:
     assert item["options"] == ["Yes, 2 GB", "No, keep 1 GB", "Ask again after load test"]
     assert item["rec_index"] == 0, "lumen-park sees the same recommended option as the board"
     assert item["evidence"] == ["https://github.com/o/r/pull/1", "https://ci/run/2"]
-    assert item["red_zone"] == "PROD setting" and item["detail"] == "Red Zone"
+    assert item["red_zone"] == "PROD setting", "the Red Zone copy reaches the card"
+    # v1.1 (bd-hdmub.11): one flat list. `detail` is the effective priority (the gate blocks
+    # P1 work), and risk is only a caution badge (`tag` / `risk`), never a bucket or a rank.
+    assert item["detail"] == "P1" and item["effective_priority"] == 1
+    assert item["tag"] == "Red Zone" and item["risk"] == "red_zone"
 
 
 def test_first_answer_wins_on_a_gate(store) -> None:
