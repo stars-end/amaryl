@@ -176,14 +176,70 @@ function LivePool({ result }: { result: LiveArtifactResult }) {
   const memory = (host.memory && typeof host.memory === 'object'
     ? (host.memory as Record<string, unknown>)
     : {}) as Record<string, unknown>
+  const hosts = Array.isArray(result.hosts)
+    ? (result.hosts as Array<Record<string, unknown>>).filter((h) => h && typeof h === 'object')
+    : []
+  const finiteNumber = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined
+  const cuBalance = finiteNumber(result.cu_balance)
+  const cuFloor = finiteNumber(result.cu_floor)
+  const maxVms = finiteNumber(result.max_vms)
+  const maxWorkersPerHost = finiteNumber(result.max_workers_per_host)
+  const activeCount = finiteNumber(result.active_count)
+  const totalActiveWorkers = finiteNumber(result.total_active_workers)
+  const hostedActiveWorkers = hosts.reduce((sum, h) => sum + (finiteNumber(h.active_workers) ?? 0), 0)
+  const hostedCapacity = hosts.reduce((sum, h) => sum + (finiteNumber(h.max_workers) ?? 0), 0)
+  const usedSlots = totalActiveWorkers ?? (hosts.length > 0 ? hostedActiveWorkers : undefined)
+  const totalSlots = maxVms !== undefined && maxVms > 0 && maxWorkersPerHost !== undefined && maxWorkersPerHost > 0
+    ? maxVms * maxWorkersPerHost
+    : hostedCapacity > 0 ? hostedCapacity : undefined
+  const cuText = cuBalance !== undefined
+    ? `${cuBalance.toFixed(1)} CU${cuFloor !== undefined && cuFloor > 0 ? ` (floor ${Math.round(cuFloor)})` : ''}`
+    : undefined
+  const slotsText = usedSlots !== undefined
+    ? `${usedSlots}/${totalSlots !== undefined && totalSlots > 0 ? totalSlots : '—'}`
+    : undefined
+  const vmsText = activeCount !== undefined
+    ? `${activeCount}/${maxVms !== undefined && maxVms > 0 ? maxVms : '—'}`
+    : undefined
+  const metrics: Array<[string, unknown]> = [
+    ['CU balance', cuText],
+    ['used / total slots', slotsText],
+    ['VMs', vmsText],
+    ['workers', counts.total ?? totalActiveWorkers ?? (workers.length > 0 ? workers.length : undefined)],
+    ['running', counts.running],
+    ['host memory', memory.total_gb !== undefined ? `${formatValue(memory.total_gb)} GB` : undefined],
+    ['used', memory.used_pct !== undefined ? `${formatValue(memory.used_pct)}%` : undefined],
+  ]
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="grid min-w-0 grid-cols-2 gap-2 @[560px]:grid-cols-4">
-        <Metric label="workers" value={counts.total} />
-        <Metric label="running" value={counts.running} />
-        <Metric label="host memory" value={memory.total_gb !== undefined ? `${formatValue(memory.total_gb)} GB` : undefined} />
-        <Metric label="used" value={memory.used_pct !== undefined ? `${formatValue(memory.used_pct)}%` : undefined} />
+        {metrics
+          .filter(([, value]) => value !== undefined && value !== null && value !== '')
+          .map(([label, value]) => (
+            <Metric key={label} label={label} value={value} />
+          ))}
       </div>
+      {hosts.length > 0 && (
+        <ul className="m-0 flex list-none flex-col gap-1 p-0">
+          {hosts.map((poolHost, i) => (
+            <li
+              key={`${formatValue(poolHost.name)}-${i}`}
+              data-testid="decision-live-pool-host"
+              className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-[11.5px]"
+            >
+              <span className="font-mono text-foreground">{formatValue(poolHost.name)}</span>
+              <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-muted-foreground">
+                {formatValue(poolHost.state)}
+              </span>
+              {poolHost.backend !== undefined && <span className="text-muted-foreground">{formatValue(poolHost.backend)}</span>}
+              <span className="font-mono text-muted-foreground tabular-nums">
+                workers {formatValue(poolHost.active_workers)}/{formatValue(poolHost.max_workers)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {workers.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-1 p-0">
           {workers.map((worker, i) => (

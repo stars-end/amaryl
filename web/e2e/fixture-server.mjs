@@ -643,6 +643,16 @@ const decisionViewFixture = {
       status: 'ok',
       as_of: '2026-12-19T12:00:00Z',
       scope: 'all',
+      cu_balance: 1599.58,
+      cu_floor: 100,
+      max_vms: 3,
+      max_workers_per_host: 4,
+      active_count: 1,
+      total_active_workers: 2,
+      hosts: [
+        { name: 'worker-1', slot: 1, backend: 'colab', state: 'ACTIVE', healthy: true, active_workers: 2, max_workers: 4 },
+        { name: 'worker-2', slot: 2, backend: 'colab', state: 'STOPPED', healthy: false, active_workers: 0, max_workers: 4 },
+      ],
       workers: [
         { session_id: 'demo-local-worker-1', bead_id: 'fx-211', state: 'running', backend: 'local' },
         { session_id: 'demo-colab-worker-1', bead_id: 'fx-212', state: 'running', backend: 'colab', host: 'demo-colab' },

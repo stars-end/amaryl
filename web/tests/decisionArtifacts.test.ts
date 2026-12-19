@@ -179,6 +179,50 @@ describe('DecisionArtifactView', () => {
     assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
   })
 
+  it('shows CU balance and used/total slots for live_pool', () => {
+    const artifacts = [{ id: 'pool', kind: 'live_pool', title: 'Worker pool', scope: 'all' }]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a'] },
+          a: { type: 'Artifact', artifact_ref: 'pool', children: [] },
+        },
+      },
+      resolved_live: {
+        pool: {
+          status: 'ok',
+          as_of: '2026-12-19T12:00:00Z',
+          scope: 'all',
+          cu_balance: 1599.58,
+          cu_floor: 100,
+          max_vms: 3,
+          max_workers_per_host: 4,
+          active_count: 1,
+          total_active_workers: 2,
+          hosts: [
+            { name: 'worker-1', slot: 1, backend: 'colab', state: 'ACTIVE', healthy: true, active_workers: 2, max_workers: 4 },
+            { name: 'worker-2', slot: 2, backend: 'colab', state: 'STOPPED', healthy: false, active_workers: 0, max_workers: 4 },
+          ],
+          host: { as_of: '2026-12-19T12:00:00Z', hostname: 'demo-host', memory: { total_gb: 32, used_gb: 10.6, used_pct: 33 } },
+        },
+      },
+    })
+    const html = render({ view })
+    assert.match(html, /CU balance/)
+    assert.match(html, /1599\.6 CU \(floor 100\)/)
+    assert.match(html, /used \/ total slots/)
+    assert.match(html, /2\/12/)
+    assert.match(html, /1\/3/)
+    assert.match(html, /worker-1/)
+    assert.match(html, /workers 2\/4/)
+    assert.match(html, /data-testid="decision-live-pool-host"/)
+  })
+
   it('renders approval_matrix items (key/label/detail/default) display-only', () => {
     const artifacts = [
       {
