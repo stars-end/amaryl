@@ -924,15 +924,22 @@ const reportErrors = (label, errors) => {
 
 // ---- 8b. The rail's decision card is its own: detail, stepper, Back and option state ----
 // The rail reads a decision in place, so its card must not lean on the main view: it loads
-// its own detail. Only /api/detail carries the Bead description and the comments; the fixture
-// gives both to fx-gate-blocks alone, so seeing them in its card is proof that gate's own
-// detail was fetched, not another card's.
+// its own detail, its stepper and Back move only the rail's selection, and its option and
+// unsent-note guard state stay apart from the main card's.
+// Only /api/detail carries the Bead description and the comments; the fixture gives both to
+// fx-gate-blocks alone, so seeing them in its card is proof that gate's own detail was fetched.
 {
   const RAIL = '[data-testid="inbox-rail"]'
   const RAIL_PANE = `${RAIL} [data-testid="inbox-reading-pane"]`
   const HOME_PANE = 'main.am-main > .am-view [data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]'
   // A decision row is InboxRow: its id is the gate id.
   const railRow = (page, id) => page.locator(`${RAIL} [data-testid="inbox-list"] [data-testid="inbox-row"][data-id="${id}"] button`)
+  // The card names its gate in the header, the only place the id shows at the rail's width.
+  const railCardId = async (page) => {
+    const txt = await page.locator(`${RAIL_PANE} header`).first().innerText().catch(() => '')
+    const m = /fx-gate-[a-z]+/.exec(txt)
+    return m ? m[0] : ''
+  }
   const openRailAt = async (hash) => {
     const ctx = await browser.newContext({ viewport: { width: 3440, height: 1440 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -945,6 +952,7 @@ const reportErrors = (label, errors) => {
     await settle(page)
     return { ctx, page, errors, rail }
   }
+  const chosen = (scope) => scope.locator('[role="radio"]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-checked')))
 
   // 1. A decision selected in the rail loads its own detail while the main view is Sessions.
   {
@@ -987,8 +995,112 @@ const reportErrors = (label, errors) => {
     }
   }
 
-}
+  // 2. The stepper and Back move the rail's selection only: the main view stays on Sessions.
+  {
+    const { ctx, page, errors, rail } = await openRailAt('#/s')
+    try {
+      await railRow(page, 'fx-gate-blocks').click()
+      const stepper = page.locator(`${RAIL_PANE} [data-testid="ask-stepper"]`)
+      await stepper.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('rail-card: the stepper is missing from the rail card'))
+      if ((await stepper.count()) === 1) {
+        const before = await railCardId(page)
+        if (before !== 'fx-gate-blocks') fail(`rail-card: the rail card did not open fx-gate-blocks (got "${before}")`)
+        await stepper.getByRole('button', { name: 'Next ask (j)' }).click()
+        await page.waitForTimeout(500)
+        const afterNext = await railCardId(page)
+        if (!(before && afterNext && afterNext !== before)) fail(`rail-card: stepper Next did not move the rail's selection ("${before}" -> "${afterNext}")`)
+        else log(`rail-card: stepper Next moves the rail selection ${before} -> ${afterNext}`)
+        if (!page.url().endsWith('/#/s')) fail(`rail-card: stepper Next navigated the main view away from Sessions (${page.url()})`)
+        else log('rail-card: stepper Next keeps the main view on Sessions')
+        if ((await page.locator('.oc-session').count()) !== 1) fail('rail-card: the Sessions canvas was replaced after stepper Next in the rail')
+        await stepper.getByRole('button', { name: 'Previous ask (k)' }).click()
+        await page.waitForTimeout(500)
+        const afterPrev = await railCardId(page)
+        if (afterPrev !== before) fail(`rail-card: stepper Previous did not bring the rail back to ${before} (got "${afterPrev}")`)
+        else log('rail-card: stepper Previous moves the rail selection back')
+      }
+      // Back leaves the rail's own choice and falls back to the rail's default card, in place.
+      // By accessible name: at the rail's width the Back label is hidden, so the name is what
+      // a screen reader and a voice user get.
+      const back = page.locator(RAIL_PANE).getByRole('button', { name: /^Back/ })
+      if ((await back.count()) !== 1) fail(`rail-card: the rail card needs one Back control with an accessible name (got ${await back.count()})`)
+      else {
+        await back.click()
+        await page.waitForTimeout(500)
+        if (!page.url().endsWith('/#/s')) fail(`rail-card: Back in the rail navigated the main view away from Sessions (${page.url()})`)
+        else log('rail-card: Back in the rail keeps the main view on Sessions')
+        const stillSelected = await page.locator(`${RAIL} [data-testid="inbox-list"] [data-selected="true"]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-id') || e.getAttribute('data-key')))
+        if (stillSelected.includes('fx-gate-blocks')) fail('rail-card: Back in the rail left fx-gate-blocks selected')
+        else log(`rail-card: Back in the rail drops the rail's own choice (selected now: ${JSON.stringify(stillSelected)})`)
+        if ((await page.locator('.oc-session').count()) !== 1) fail('rail-card: Back in the rail replaced the Sessions canvas')
+      }
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-rail-after-back-3440x1440.png') })
+    } finally {
+      reportErrors('rail-card-stepper', errors)
+      await ctx.close()
+    }
+  }
 
+  // 3. Both cards are on screen at once and each holds its own choice. On the decision page
+  //    the rail follows the deep link, so both cards show one gate, which is the worst case
+  //    for shared state: keys 1-4 pick an option for the main card and must reach that card
+  //    alone, and a click lands only in the card that took it.
+  {
+    const { ctx, page, errors, rail } = await openRailAt('#/needs/fx-gate-blocks')
+    const mainPane = page.locator('main.am-main > .am-view [data-testid="inbox-reading-pane"]')
+    const railCard = page.locator(RAIL_PANE)
+    try {
+      await mainPane.locator('[role="radio"]').first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('rail-card: the main card shows no choices to compare against'))
+      await railCard.locator('[role="radio"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('rail-card: the rail card shows no choices'))
+      const mainId = (await mainPane.locator('header').first().innerText().catch(() => '')).match(/fx-gate-[a-z]+/)?.[0]
+      const railId = await railCardId(page)
+      log(`rail-card: the main card reads ${mainId}, the rail card reads ${railId}`)
+      const mainBefore = await chosen(mainPane)
+      const railBefore = await chosen(railCard)
+      if (mainBefore.length < 3 || railBefore.length < 3) {
+        fail(`rail-card: need three choices in each card to compare (main ${mainBefore.length}, rail ${railBefore.length})`)
+      } else {
+        // a) Keys are the main card's: key 2 picks there and nowhere else.
+        await page.keyboard.press('2')
+        await page.waitForTimeout(300)
+        const mainAfterKey = await chosen(mainPane)
+        const railAfterKey = await chosen(railCard)
+        if (mainAfterKey[1] !== 'true') fail(`rail-card: key 2 did not pick the second option on the main card (${JSON.stringify(mainAfterKey)})`)
+        else log('rail-card: key 2 picks the second option on the main card')
+        if (JSON.stringify(railAfterKey) !== JSON.stringify(railBefore)) {
+          fail(`rail-card: key 2 for the main card also picked an option in the rail card (${JSON.stringify(railBefore)} -> ${JSON.stringify(railAfterKey)})`)
+        } else log('rail-card: a number key for the main card leaves the rail card choice alone')
+
+        // b) A click in the rail card stays in the rail card.
+        const railRadios = railCard.locator('[role="radio"]')
+        await railRadios.last().click()
+        await page.waitForTimeout(300)
+        const railAfterClick = await chosen(railCard)
+        const n = railBefore.length
+        if (railAfterClick[n - 1] !== 'true') fail(`rail-card: the rail card did not take its own click (${JSON.stringify(railAfterClick)})`)
+        const mainAfterRailClick = await chosen(mainPane)
+        if (JSON.stringify(mainAfterRailClick) !== JSON.stringify(mainAfterKey)) {
+          fail(`rail-card: clicking an option in the rail changed the main card's choice (${JSON.stringify(mainAfterKey)} -> ${JSON.stringify(mainAfterRailClick)})`)
+        } else log('rail-card: clicking an option in the rail leaves the main card choice alone')
+
+        // c) A click in the main card stays in the main card.
+        await mainPane.locator('[role="radio"]').nth(2).click()
+        await page.waitForTimeout(300)
+        const mainAfterClick = await chosen(mainPane)
+        if (mainAfterClick[2] !== 'true') fail(`rail-card: the main card did not take its own click (${JSON.stringify(mainAfterClick)})`)
+        const railAfterMainClick = await chosen(railCard)
+        if (JSON.stringify(railAfterMainClick) !== JSON.stringify(railAfterClick)) {
+          fail(`rail-card: clicking an option on the main card changed the rail card's choice (${JSON.stringify(railAfterClick)} -> ${JSON.stringify(railAfterMainClick)})`)
+        } else log('rail-card: clicking an option on the main card leaves the rail card choice alone')
+      }
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-rail-two-cards-3440x1440.png') })
+    } finally {
+      reportErrors('rail-card-options', errors)
+      await ctx.close()
+    }
+  }
+
+}
 
 // ---- 9. No horizontal overflow + review PNGs across viewports ----------------------
 {

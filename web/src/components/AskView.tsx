@@ -879,6 +879,8 @@ export function AskView({
             type="button"
             variant="ghost"
             size="sm"
+            // Named for the widths where the label below is hidden (the rail's card).
+            aria-label="Back"
             onClick={() => runGuardedRef.current(onBackToBoard, 'switch_ask')}
             className="shrink-0 px-1.5"
           >

@@ -155,8 +155,11 @@ export function App() {
   const [route, navigate] = useRoute()
   const [inboxSelectedKey, setInboxSelectedKey] = useState<string | null>(null)
   const [railSelectedKey, setRailSelectedKey] = useState<string | null>(null)
-  // The rail's gate is not the main view's, so its detail is the rail's own as well.
+  // The rail's card leans on nothing the main view owns: it fetches its own detail and keeps
+  // its own option choice and unsent-note guard, so two cards on screen never share state.
   const [railDetail, setRailDetail] = useState<DetailResponse | null>(null)
+  const [railSelectedOption, setRailSelectedOption] = useState<number | null>(null)
+  const railNavGuardRef = useRef<((proceed: () => void) => void) | null>(null)
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
@@ -1479,10 +1482,10 @@ export function App() {
     return findHomeInboxSelection(homeInboxData, defaultHomeInboxSelection(homeInboxData))
   }, [railExplicitKey, homeInboxData])
 
-  // The rail's gate is not the main view's, so the main fetch does not cover it: left alone the
-  // rail rendered a list row, without description or comments. Fetch the rail's own detail,
-  // reusing the main one when both read the same gate. It only loads while the rail is open,
-  // and only for a gate: a reading row (brief, artifact, update) has none.
+  // The rail's gate is not the main view's, so the main fetch above does not cover it: left
+  // alone the rail rendered a list row, without description or comments. Fetch the rail's
+  // own detail, reusing the main one when both read the same gate. It only loads while the
+  // rail is open, and only for a gate: a reading row (brief, artifact, update) has none.
   const railGateId = railOpen && railSelection.kind === 'gate' ? railSelection.item.id : null
   useEffect(() => {
     if (!railGateId) {
@@ -2455,15 +2458,16 @@ export function App() {
     },
   }
 
-  const askDiscussRepoLabel = selectedItem
-    ? resolveRepoShortNameForItem({
-        repo: selectedItem.repo,
-        lead: selectedItem.lead || selectedItem.owner,
-        beadId: selectedItem.blocked_work?.[0]?.id || selectedItem.id,
-        products: scopes?.products,
-        leads: board?.leads,
-      })
-    : undefined
+  const discussRepoLabelFor = (item: QueueItem | null) =>
+    item
+      ? resolveRepoShortNameForItem({
+          repo: item.repo,
+          lead: item.lead || item.owner,
+          beadId: item.blocked_work?.[0]?.id || item.id,
+          products: scopes?.products,
+          leads: board?.leads,
+        })
+      : undefined
 
   const reloadAsk = useCallback(async (issueId: string) => {
     const [detRes, qRes] = await Promise.allSettled([getDetail(issueId), getQueue()])
@@ -2534,38 +2538,57 @@ export function App() {
     [detailId, board, queue?.items],
   )
 
-  const renderAsk = (item: QueueItem | null, rail = false) => (
-    <AskView
-      item={item}
-      detail={rail ? railDetail : detail}
-      askListIds={askListIds}
-      authMode={queue?.auth_mode || 'webauthn'}
-      optionalLinkTemplate={queue?.optional_link_template}
-      discussRepoLabel={askDiscussRepoLabel}
-      onDiscussAgy={discussDecisionAgy}
-      submitting={submitting}
-      feedback={feedback}
-      onSubmitAnswer={answer}
-      onAskQuestion={question}
-      onOpenPark={(item) => setParkDefer({ kind: 'park', item })}
-      onOpenDefer={(item) => setParkDefer({ kind: 'defer', item })}
-      onDismissAsk={setDismissItem}
-      onOpenDetail={setDetailId}
-      onSelectAsk={(id) => openAsk(id)}
-      onReloadAsk={rail ? reloadRailAsk : reloadAsk}
-      onBackToBoard={() => navigate(isNarrow ? { name: 'needs' } : { name: 'home' })}
-      onCopyId={copyId}
-      onSendAgain={sendAgain}
-      onMarkNotNeeded={markNotNeededFor}
-      selectedOptionIndex={selectedOption}
-      onSelectOption={setSelectedOption}
-      navGuardRef={askNavGuardRef}
-      refreshing={globalRefreshing}
-      onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
-    />
-  )
-  const askView = renderAsk(inboxSelection.kind === 'gate' ? inboxSelection.item : selectedItem)
-  const railAskView = renderAsk(railSelection.kind === 'gate' ? railSelection.item : selectedItem, true)
+  // One decision card, two surfaces. Everything a card can change while the founder reads it
+  // is owned by the surface it sits in: the main view keeps its option choice and unsent-note
+  // guard, and the rail keeps its own, so two cards on one screen never share that state. The
+  // rail only reads: its stepper and Back move the rail's selection, never the main route.
+  const renderAsk = (item: QueueItem | null, surface: 'main' | 'rail') => {
+    const rail = surface === 'rail'
+    const discussLabel = discussRepoLabelFor(item)
+    return (
+      <AskView
+        item={item}
+        detail={rail ? railDetail : detail}
+        askListIds={askListIds}
+        authMode={queue?.auth_mode || 'webauthn'}
+        optionalLinkTemplate={queue?.optional_link_template}
+        discussRepoLabel={discussLabel}
+        onDiscussAgy={discussDecisionAgy}
+        submitting={submitting}
+        feedback={feedback}
+        onSubmitAnswer={answer}
+        onAskQuestion={question}
+        onOpenPark={(item) => setParkDefer({ kind: 'park', item })}
+        onOpenDefer={(item) => setParkDefer({ kind: 'defer', item })}
+        onDismissAsk={setDismissItem}
+        onOpenDetail={setDetailId}
+        onSelectAsk={rail ? (id) => setRailSelectedKey(askKey(id)) : (id) => openAsk(id)}
+        onReloadAsk={rail ? reloadRailAsk : reloadAsk}
+        onBackToBoard={
+          rail
+            ? () => {
+                setRailSelectedKey(null)
+                // A gate deep link is the main view's; leaving it from the rail stays put.
+                if (routeAskId) navigate({ name: 'home' })
+              }
+            : () => navigate(isNarrow ? { name: 'needs' } : { name: 'home' })
+        }
+        onCopyId={copyId}
+        onSendAgain={sendAgain}
+        onMarkNotNeeded={markNotNeededFor}
+        selectedOptionIndex={rail ? railSelectedOption : selectedOption}
+        onSelectOption={rail ? setRailSelectedOption : setSelectedOption}
+        navGuardRef={rail ? railNavGuardRef : askNavGuardRef}
+        refreshing={globalRefreshing}
+        onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+      />
+    )
+  }
+  const askView = renderAsk(inboxSelection.kind === 'gate' ? inboxSelection.item : selectedItem, 'main')
+  // The rail's card is the gate it reads, and nothing when it reads a row that is not a gate:
+  // it used to get the main view's item there, mounting a second card for a gate the rail
+  // was not even showing.
+  const railAskView = railSelection.kind === 'gate' ? renderAsk(railSelection.item, 'rail') : null
 
   const demoBanner = shouldShowDemoBanner(queue?.demo, demoBannerDismissed) ? (
     <div
