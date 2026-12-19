@@ -1161,64 +1161,163 @@ def _local_adapter_workers(cfg: Any) -> list[dict[str, Any]]:
     return [item.to_dict() for item in adapter.status()]
 
 
+def _worker_counts(workers: list[dict[str, Any]]) -> dict[str, Any]:
+    by_backend: dict[str, int] = {}
+    for worker in workers:
+        by_backend[worker["backend"]] = by_backend.get(worker["backend"], 0) + 1
+    return {
+        "total": len(workers),
+        "running": sum(1 for w in workers if w["state"] == "running"),
+        "by_backend": by_backend,
+    }
+
+
+_LIVE_POOL_STALE_HOURS = 24
+
+
+def _parse_utc_iso(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _read_fresh_worker_pool(cfg: Any) -> tuple[dict[str, Any] | None, str]:
+    """Read local worker-pool state via Fleet Activity, failing closed when missing/unreadable/stale."""
+    try:
+        from .fleet_activity import _read_worker_pool_activity
+
+        pool = _read_worker_pool_activity(cfg)
+    except Exception as exc:
+        return None, f"worker pool state unavailable ({type(exc).__name__})"
+    if not isinstance(pool, dict):
+        return None, "worker pool state unavailable"
+    if not pool.get("available"):
+        try:
+            exists = cfg.resolved_worker_pool_state.expanduser().is_file()
+        except Exception:
+            exists = False
+        return None, "worker pool state is unreadable" if exists else "worker pool state not found"
+    updated_at = pool.get("updated_at")
+    if not isinstance(updated_at, str) or not updated_at.strip():
+        return None, "worker pool state is missing updated_at"
+    updated_dt = _parse_utc_iso(updated_at)
+    if updated_dt is None:
+        return None, "worker pool state has invalid updated_at"
+    age_seconds = (datetime.now(timezone.utc) - updated_dt).total_seconds()
+    if age_seconds > _LIVE_POOL_STALE_HOURS * 3600:
+        return None, f"worker pool state is stale (older than {_LIVE_POOL_STALE_HOURS}h)"
+    return pool, ""
+
+
 def _resolve_live_pool(
     cfg: Any, artifact: dict[str, Any], *, issue_id: str, readers: dict[str, Any]
 ) -> dict[str, Any]:
     scope = str(artifact.get("scope") or "all")
     if scope not in ("all", "colab", "local"):
         return _unavailable("invalid live_pool scope")
-    try:
-        if "host_status" in readers and readers["host_status"] is not None:
-            reader = readers["host_status"]
-            if not callable(reader):
-                raise TypeError("host_status reader is not callable")
-            host = _sanitize_host(reader())
-        else:
-            host = _sanitize_host(_default_host_snapshot(cfg))
-    except Exception as exc:
-        return _unavailable(f"host status unavailable ({type(exc).__name__})")
 
+    if scope == "local":
+        # Local scope keeps only the host snapshot and local adapter workers, but still
+        # fails closed when the worker-pool state itself is missing/unreadable/stale.
+        pool, reason = _read_fresh_worker_pool(cfg)
+        if pool is None:
+            return _unavailable(reason)
+        try:
+            if "host_status" in readers and readers["host_status"] is not None:
+                reader = readers["host_status"]
+                if not callable(reader):
+                    raise TypeError("host_status reader is not callable")
+                host = _sanitize_host(reader())
+            else:
+                host = _sanitize_host(_default_host_snapshot(cfg))
+        except Exception as exc:
+            return _unavailable(f"host status unavailable ({type(exc).__name__})")
+        try:
+            if "workers" in readers and readers["workers"] is not None:
+                reader = readers["workers"]
+                if not callable(reader):
+                    raise TypeError("workers reader is not callable")
+                workers = [w for w in _normalize_workers(reader()) if w["backend"] == "local"]
+            elif cfg.demo:
+                workers = _normalize_workers(list(_DEMO_LOCAL_WORKERS))
+            else:
+                workers = _normalize_workers(_local_adapter_workers(cfg))
+        except Exception as exc:
+            return _unavailable(f"worker status unavailable ({type(exc).__name__})")
+        return {
+            "status": "ok",
+            "as_of": str(pool["updated_at"]).strip()[:40],
+            "scope": scope,
+            "workers": workers,
+            "counts": _worker_counts(workers),
+            "host": host,
+        }
+
+    pool, reason = _read_fresh_worker_pool(cfg)
+    if pool is None:
+        return _unavailable(reason)
+
+    hosts = [h for h in (pool.get("hosts") or []) if isinstance(h, dict)]
+    if scope == "colab":
+        hosts = [h for h in hosts if str(h.get("backend") or "").lower() != "local"]
+
+    out: dict[str, Any] = {
+        "status": "ok",
+        "as_of": str(pool["updated_at"]).strip()[:40],
+        "scope": scope,
+        "cu_balance": pool.get("cu_balance"),
+        "cu_floor": pool.get("cu_floor"),
+        "max_vms": pool.get("max_vms", 0),
+        "max_workers_per_host": pool.get("max_workers_per_host", 0),
+        "active_count": pool.get("active_count", 0),
+        "total_active_workers": pool.get("total_active_workers", 0),
+        "hosts": hosts,
+    }
+
+    if scope == "all":
+        try:
+            if "host_status" in readers and readers["host_status"] is not None:
+                reader = readers["host_status"]
+                if not callable(reader):
+                    raise TypeError("host_status reader is not callable")
+                out["host"] = _sanitize_host(reader())
+            else:
+                out["host"] = _sanitize_host(_default_host_snapshot(cfg))
+        except Exception as exc:
+            return _unavailable(f"host status unavailable ({type(exc).__name__})")
+
+    workers: list[dict[str, Any]] | None = None
     try:
         if "workers" in readers and readers["workers"] is not None:
             reader = readers["workers"]
             if not callable(reader):
                 raise TypeError("workers reader is not callable")
             workers = _normalize_workers(reader())
-            if scope != "all":
-                workers = [w for w in workers if w["backend"] == scope]
-                if not workers:
-                    return _unavailable(f"no {scope} workers reported")
-        elif cfg.demo:
-            if scope == "local":
-                workers = _normalize_workers(list(_DEMO_LOCAL_WORKERS))
-            elif scope == "colab":
-                workers = _normalize_workers(_demo_colab_workers())
-            else:
-                workers = _normalize_workers([*_DEMO_LOCAL_WORKERS, *_demo_colab_workers()])
-        else:
             if scope == "colab":
-                # Colab worker status is an authenticated HTTP call; never make it from a detail read.
-                return _unavailable("colab worker status requires a network reader; local-only mode unavailable")
-            workers = _normalize_workers(_local_adapter_workers(cfg))
+                workers = [w for w in workers if w["backend"] == "colab"]
+        elif scope == "all":
+            if cfg.demo:
+                workers = _normalize_workers([*_DEMO_LOCAL_WORKERS, *_demo_colab_workers()])
+            else:
+                workers = _normalize_workers(_local_adapter_workers(cfg))
+        elif cfg.demo:
+            workers = _normalize_workers(_demo_colab_workers())
     except Exception as exc:
         return _unavailable(f"worker status unavailable ({type(exc).__name__})")
 
-    by_backend: dict[str, int] = {}
-    for worker in workers:
-        by_backend[worker["backend"]] = by_backend.get(worker["backend"], 0) + 1
-    counts = {
-        "total": len(workers),
-        "running": sum(1 for w in workers if w["state"] == "running"),
-        "by_backend": by_backend,
-    }
-    return {
-        "status": "ok",
-        "as_of": host["as_of"],
-        "scope": scope,
-        "workers": workers,
-        "counts": counts,
-        "host": host,
-    }
+    if workers is not None:
+        out["workers"] = workers
+        out["counts"] = _worker_counts(workers)
+    return out
 
 
 def _default_usage_snapshot(cfg: Any) -> dict[str, Any]:

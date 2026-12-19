@@ -883,10 +883,20 @@ def test_live_pool_hydrates_worker_pool_state_fields_and_scopes(tmp_path: Path) 
     local_art["scope"] = "local"
     local = D.resolve_live_artifact(cfg, local_art, issue_id="gate-1")
     assert local["status"] == "ok"
+    assert local["as_of"] == stamp
     assert local["workers"] and all(w["backend"] == "local" for w in local["workers"])
     assert local["host"]["memory"]["total_gb"] > 0
     assert "hosts" not in local
     assert "cu_balance" not in local
+
+    missing_local_cfg = BoardConfig(
+        demo=False,
+        state_dir=state_dir,
+        web_worker_pool_state=tmp_path / "no-pool" / "hosts.json",
+    )
+    missing_local = D.resolve_live_artifact(missing_local_cfg, local_art, issue_id="gate-1")
+    assert missing_local["status"] == "unavailable" and missing_local["reason"]
+    assert set(missing_local) == {"status", "reason"}
 
 
 def test_live_pool_unavailable_when_pool_state_missing_unreadable_or_stale(tmp_path: Path) -> None:
