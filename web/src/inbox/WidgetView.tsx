@@ -41,9 +41,9 @@ function alignClass(align?: 'left' | 'center' | 'right'): string {
   return 'text-left'
 }
 
-function cellText(cell: string | number | null | undefined): string {
+function cellText(cell: string | number | boolean | null | undefined): string {
   if (cell === null || cell === undefined) return '—'
-  return typeof cell === 'number' ? String(cell) : cell
+  return String(cell)
 }
 
 /** Mermaid diagram, lazy-loaded, strict, sanitized; falls back to its source. */
@@ -131,8 +131,12 @@ function ChoicesWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'choices'
   )
 }
 
-type CompareObjectRow = { label: string; left: string | number | null; right: string | number | null }
-type CompareCell = string | number | null
+type CompareObjectRow = {
+  label: string
+  left: string | number | boolean | null
+  right: string | number | boolean | null
+}
+type CompareCell = string | number | boolean | null
 
 function compareCellText(cell: CompareCell | undefined): string {
   return cellText(cell)
@@ -227,10 +231,10 @@ function CompareWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'compare'
   )
 }
 
-function sortKey(value: string | number | null | undefined): [number, string | number] {
+function sortKey(value: string | number | boolean | null | undefined): [number, string | number] {
   if (value === null || value === undefined) return [2, '']
   if (typeof value === 'number') return [0, value]
-  return [1, value]
+  return [1, typeof value === 'boolean' ? (value ? 'true' : 'false') : value]
 }
 
 function TableWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'table' }> }) {

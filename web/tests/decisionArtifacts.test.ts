@@ -179,6 +179,48 @@ describe('DecisionArtifactView', () => {
     assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
   })
 
+  it('renders boolean cells in table and compare artifacts', () => {
+    const artifacts = [
+      {
+        id: 'tbl',
+        kind: 'table',
+        title: 'Flags',
+        columns: [{ label: 'Name' }, { label: 'On' }],
+        rows: [['alpha', true], ['beta', false]],
+      },
+      {
+        id: 'cmp',
+        kind: 'compare',
+        title: 'Before and after',
+        columns: [{ label: 'Before' }, { label: 'After' }],
+        rows: [{ label: 'Enabled', left: false, right: true }],
+      },
+    ]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a', 'b'] },
+          a: { type: 'Artifact', artifact_ref: 'tbl', children: [] },
+          b: { type: 'Artifact', artifact_ref: 'cmp', children: [] },
+        },
+      },
+    })
+    const html = render({ view })
+    const tableStart = html.indexOf('data-testid="widget-table"')
+    const compareStart = html.indexOf('data-testid="widget-compare"')
+    assert.ok(tableStart >= 0 && compareStart > tableStart)
+    const tableHtml = html.slice(tableStart, compareStart)
+    assert.match(tableHtml, /true/)
+    assert.match(tableHtml, /false/)
+    assert.match(html.slice(compareStart), /true/)
+    assert.match(html.slice(compareStart), /false/)
+  })
+
   it('shows CU balance and used/total slots for live_pool', () => {
     const artifacts = [{ id: 'pool', kind: 'live_pool', title: 'Worker pool', scope: 'all' }]
     const view = fixtureView({

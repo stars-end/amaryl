@@ -68,13 +68,16 @@
       "description": "Unique artifact id: lowercase letters, digits, underscore or hyphen, starting with a letter or digit."
     },
     "cell": {
-      "description": "A cell: plain text, a finite number, or null.",
+      "description": "A cell: plain text, a finite number, a boolean, or null.",
       "oneOf": [
         {
           "$ref": "#/$defs/plainText"
         },
         {
           "type": "number"
+        },
+        {
+          "type": "boolean"
         },
         {
           "type": "null"

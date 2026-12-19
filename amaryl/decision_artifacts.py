@@ -225,10 +225,8 @@ def _check_bool(obj: dict[str, Any], key: str, where: str) -> None:
 
 
 def _check_cell(value: Any, where: str) -> None:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return
-    if isinstance(value, bool):
-        raise DecisionArtifactError(f"{where} must be plain text, a finite number, or null")
     if isinstance(value, (int, float)):
         if not math.isfinite(float(value)):
             raise DecisionArtifactError(f"{where} must be a finite number")

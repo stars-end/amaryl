@@ -162,6 +162,30 @@ def test_every_kind_rejects_extra_fields_at_every_depth(kind: str) -> None:
     assert D.validate_against_schema(obj, schema), kind
 
 
+def test_boolean_cells_are_valid_in_table_and_compare() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    table = {
+        "id": "bool-table",
+        "kind": "table",
+        "columns": [{"label": "Flag"}, {"label": "Count"}],
+        "rows": [["on", True], ["off", False]],
+    }
+    compare = {
+        "id": "bool-compare",
+        "kind": "compare",
+        "columns": [{"label": "Before"}, {"label": "After"}],
+        "rows": [
+            {"label": "Enabled", "left": False, "right": True},
+            [True, False],
+        ],
+    }
+    for artifact in (table, compare):
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == []
+
+
 def test_schema_rejects_what_the_validator_rejects() -> None:
     from amaryl import decision_artifacts as D
 

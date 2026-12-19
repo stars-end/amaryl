@@ -628,8 +628,8 @@ export interface WidgetCompare {
   title?: string
   columns: WidgetColumn[]
   rows: Array<
-    | { label: string; left: string | number | null; right: string | number | null }
-    | Array<string | number | null>
+    | { label: string; left: string | number | boolean | null; right: string | number | boolean | null }
+    | Array<string | number | boolean | null>
   >
   /** Decision artifact only: highlight cells that differ between columns. */
   highlight_diff?: boolean
@@ -639,7 +639,7 @@ export interface WidgetTable {
   kind: 'table'
   title?: string
   columns: WidgetColumn[]
-  rows: Array<Array<string | number | null>>
+  rows: Array<Array<string | number | boolean | null>>
   /** Decision artifact only: render client-side column sort controls. */
   sortable?: boolean
 }
@@ -662,7 +662,7 @@ export type WidgetV1 = WidgetChoices | WidgetCompare | WidgetTable | WidgetDiagr
 export type WidgetKind = WidgetV1['kind']
 
 // --- Decision Artifact v1 (decision-card-layout.v1 + live refs) ---
-export type DecisionCell = string | number | null
+export type DecisionCell = string | number | boolean | null
 
 export interface DecisionArtifactBase {
   id: string
