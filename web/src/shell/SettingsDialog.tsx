@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Fingerprint } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { exportTelemetry, wipeTelemetry } from '../api'
 import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
 import { ModalDialog } from '../components/ModalDialog'
 import { useTranscriptSize, TRANSCRIPT_SIZE_OPTIONS, type TranscriptSize } from '../hooks/transcriptSize'
@@ -11,7 +12,8 @@ import type { WebPushHandle } from '../hooks/useWebPush'
 import { SCHEME_LABELS, SCHEMES, TINT_LABELS, TINT_LEVELS, type PaneTint, type SchemeName } from '../lib/schemes'
 import { TIERS, defaultProfile, type LayoutTier } from '../sessions/layoutProfiles'
 import type { Panes } from '../sessions/usePanes'
-import type { AgyAccountsResponse } from '../types'
+import type { AgyAccountsResponse, InternalsInfo, TelemetryStatus } from '../types'
+import { getDisplayTimeZone } from '../utils/time'
 import { useRailPrefs } from './ActiveWorkers'
 import { PushAlertCard } from './PushNotificationControl'
 import { workersDisplayMode, type WorkersDisplayMode } from './sidebarRailModel'
@@ -37,6 +39,10 @@ interface SettingsDialogProps {
   switchingAgyAccount?: string | null
   agySwitchError?: string | null
   onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
+  internals?: InternalsInfo
+  demo: boolean
+  authMode: string
+  telemetry?: { status: TelemetryStatus | null; onWiped?: () => void }
 }
 
 const segment = (on: boolean) =>
@@ -342,6 +348,123 @@ function SidebarLayoutSection({
   )
 }
 
+/** Local usage telemetry controls, moved from the Shortcuts dialog into Settings > System. */
+function TelemetrySection({
+  status,
+  onWiped,
+}: {
+  status: TelemetryStatus | null
+  onWiped?: () => void
+}): ReactNode {
+  const [exported, setExported] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const enabled = status?.enabled === true
+  let downloadUrl = ''
+  if (exported) downloadUrl = URL.createObjectURL(new Blob([exported], { type: 'application/json' }))
+  useEffect(() => () => {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl)
+  }, [downloadUrl])
+  return (
+    <section
+      className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-2.5 py-2 text-xs"
+      aria-label="Usage telemetry"
+      data-testid="settings-telemetry"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-foreground">Usage telemetry</span>
+        <span className="font-mono text-[11px] text-muted-foreground">{enabled ? 'on' : 'off'}</span>
+      </div>
+      <p className="m-0 text-muted-foreground">
+        Counts which views you open, for how long, and which actions you take. Stored only on this computer for{' '}
+        {status?.retention_days ?? 90} days. No page contents, titles, or addresses leave this device.
+        {!enabled && (status?.demo ? ' Off in demo mode.' : ' Off (AMARYL_UI_TELEMETRY=0).')}
+      </p>
+      {enabled && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            onClick={() => {
+              setError(null)
+              void exportTelemetry()
+                .then((data) => setExported(JSON.stringify(data, null, 2)))
+                .catch((e: Error) => setError(e.message))
+            }}
+          >
+            Export my data
+          </Button>
+          {exported && (
+            <a href={downloadUrl} download="amaryl-ui-telemetry.json" className="text-[var(--color-accent-ink)] underline">
+              Download
+            </a>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 text-xs"
+            onClick={() => {
+              setError(null)
+              void wipeTelemetry()
+                .then(() => {
+                  setExported(null)
+                  onWiped?.()
+                })
+                .catch((e: Error) => setError(e.message))
+            }}
+          >
+            Wipe stored events
+          </Button>
+        </div>
+      )}
+      {error && <p className="m-0 text-destructive">{error}</p>}
+    </section>
+  )
+}
+
+function SystemSection({
+  internals,
+  demo,
+  authMode,
+  telemetry,
+}: {
+  internals?: InternalsInfo
+  demo: boolean
+  authMode: string
+  telemetry?: { status: TelemetryStatus | null; onWiped?: () => void }
+}): ReactNode {
+  const legend = 'm-0 text-xs font-medium text-foreground'
+  const refresh = internals
+    ? `asks every ${internals.refresh_seconds ?? 15}s, board every ${internals.full_refresh_seconds ?? 60}s`
+    : 'refresh cadence unavailable'
+  return (
+    <section
+      className="flex flex-col gap-2 rounded-md border border-border bg-muted px-2.5 py-2 text-xs"
+      aria-label="System"
+      data-testid="system-section"
+    >
+      <span className={legend}>System</span>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium text-foreground">Version &amp; refresh</span>
+          <span className="font-mono text-[11px] text-muted-foreground" data-testid="settings-internals">
+            {`Amaryl ${internals?.version || ''} · ${demo ? 'demo' : 'live'} · auth ${authMode} · ${refresh}`}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium text-foreground">Board timezone</span>
+          <span className="font-mono text-[11px] text-muted-foreground" data-testid="settings-timezone">
+            {getDisplayTimeZone()}
+          </span>
+        </div>
+      </div>
+      {telemetry && <TelemetrySection status={telemetry.status} onWiped={telemetry.onWiped} />}
+    </section>
+  )
+}
+
 /** One Settings dialog for the whole app: opaque modal above every view and the phone sheet. */
 export function SettingsDialog({
   open,
@@ -364,6 +487,10 @@ export function SettingsDialog({
   switchingAgyAccount,
   agySwitchError,
   onSwitchAgyAccount,
+  internals,
+  demo,
+  authMode,
+  telemetry,
 }: SettingsDialogProps) {
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
   const [railPrefs, toggleRailPref] = useRailPrefs()
@@ -410,6 +537,7 @@ export function SettingsDialog({
           onFeedAutoHideChange={onFeedAutoHideChange}
           panes={panes}
         />
+        <SystemSection internals={internals} demo={demo} authMode={authMode} telemetry={telemetry} />
       </div>
     </ModalDialog>
   )

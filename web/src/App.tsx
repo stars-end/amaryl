@@ -2912,14 +2912,7 @@ export function App() {
         }}
       />
       <EnrollDialog open={enroll.open} initialToken={enroll.token} onClose={() => setEnroll({ open: false, token: '' })} onEnrolled={() => void getQueue().then(setQueue)} />
-      <HelpDialog
-        open={helpOpen}
-        onClose={() => setHelpOpen(false)}
-        internals={board?.internals}
-        demo={!!queue?.demo}
-        authMode={queue?.auth_mode || 'webauthn'}
-        telemetry={{ status: telemetry.status, onWiped: () => setOverdue([]) }}
-      />
+      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
       <SettingsDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -2941,6 +2934,10 @@ export function App() {
         switchingAgyAccount={switchingAgyAccount}
         agySwitchError={agySwitchError}
         onSwitchAgyAccount={handleSwitchAgyAccount}
+        internals={board?.internals}
+        demo={!!queue?.demo}
+        authMode={queue?.auth_mode || 'webauthn'}
+        telemetry={{ status: telemetry.status, onWiped: () => setOverdue([]) }}
       />
       <PanePeek target={peek} onClose={() => setPeek(null)} onRex={focusRex} />
       <NewAgyTaskDialog

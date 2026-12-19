@@ -3917,6 +3917,49 @@ async function checkDecisionVisualBlocks(browser) {
   }
 }
 
+async function checkSettingsAndShortcuts(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => fail(`settings-smoke: page error ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') fail(`settings-smoke: console error ${m.text()}`)
+  })
+  try {
+    await page.goto(`${BASE}/#/`)
+    await page.waitForLoadState('networkidle')
+    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
+    const settings = page.locator('[data-testid="settings-dialog"]')
+    await settings.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('settings-smoke: Settings dialog missing'))
+    for (const id of ['appearance-section', 'alerts-auth-section', 'sidebar-layout-section', 'system-section']) {
+      if ((await settings.locator(`[data-testid="${id}"]`).count()) !== 1) fail(`settings-smoke: ${id} missing`)
+    }
+    const system = settings.locator('[data-testid="system-section"]')
+    if ((await system.count()) === 1) {
+      const zone = (await system.locator('[data-testid="settings-timezone"]').innerText().catch(() => '')).trim()
+      if (!zone || /^(UTC|GMT)/.test(zone)) fail(`settings-smoke: board timezone reads ${JSON.stringify(zone)}`)
+      const internals = (await system.locator('[data-testid="settings-internals"]').innerText().catch(() => '')).trim()
+      if (!/Amaryl/.test(internals)) fail(`settings-smoke: version/refresh internals missing: ${JSON.stringify(internals)}`)
+      if (!(await system.locator('[data-testid="settings-telemetry"]').innerText().catch(() => '')).includes('Usage telemetry')) {
+        fail('settings-smoke: usage telemetry section missing from System')
+      }
+    }
+    await page.keyboard.press('Escape')
+    await settings.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+    await page.locator('.am-sidebar[data-variant="side"] [aria-label="Shortcuts and help"]').first().click()
+    const help = page.locator('[role="dialog"]').filter({ has: page.locator('text=Shortcuts').first() }).last()
+    await help.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('settings-smoke: Shortcuts dialog missing'))
+    const helpText = await help.innerText().catch(() => '')
+    if (!helpText.includes('Quick Search')) fail('settings-smoke: Shortcuts dialog missing keyboard shortcuts')
+    if (/asks every|Usage telemetry|Export my data|Wipe stored events/.test(helpText)) {
+      fail('settings-smoke: Shortcuts dialog still carries internals or telemetry')
+    }
+    await page.keyboard.press('Escape')
+    await help.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+  } finally {
+    await ctx.close()
+  }
+}
+
 let code = 0
 try {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -3951,6 +3994,7 @@ try {
     ['checkUltrawideQuad', () => checkUltrawideQuad(browser)],
     ['checkDecisionInbox', () => checkDecisionInbox(browser)],
     ['checkDecisionVisualBlocks', () => checkDecisionVisualBlocks(browser)],
+    ['checkSettingsAndShortcuts', () => checkSettingsAndShortcuts(browser)],
     ['checkTallSidebar', () => checkTallSidebar(browser)],
   ]
   for (const [name, fn] of shard(checks)) {
