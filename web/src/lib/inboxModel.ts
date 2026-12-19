@@ -8,11 +8,13 @@ import type { QueueItem } from '../types'
 export type InboxBucket = 'priority' | 'other'
 
 export interface InboxGroups {
-  /** Every open ask in the server's flat order. */
+  /** Open asks in the server's flat order, withdrawn ones removed. */
   priority: QueueItem[]
   /** Always empty: v1.1 replaced the second bucket with one list. Kept so the list, pane and rail keep their prop shape. */
   other: QueueItem[]
   waiting: QueueItem[]
+  /** Open asks a lead asked to withdraw; the client collapses them into one strip. */
+  withdrawn: QueueItem[]
 }
 
 const WAIT_MISSING = Number.POSITIVE_INFINITY
@@ -110,15 +112,16 @@ export function splitWithdrawn(needs: QueueItem[]): WithdrawnSplit {
 
 /**
  * One Needs Decision list in the server's flat order. `priority` holds every
- * open ask (the legacy field name the list, pane and rail read); `other` stays
- * empty. Withdrawn asks are removed here so the list renders one strip for them.
+ * live open ask (the legacy field name the list, pane and rail read); `other`
+ * stays empty. Withdrawn asks are removed here so the list renders one strip.
  */
 export function partitionInbox(needs: QueueItem[], waiting: QueueItem[] = []): InboxGroups {
-  const { live } = splitWithdrawn(needs)
+  const { live, withdrawn } = splitWithdrawn(needs)
   return {
     priority: sortInboxFlat(live),
     other: [],
     waiting,
+    withdrawn: sortInboxFlat(withdrawn),
   }
 }
 

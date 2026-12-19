@@ -70,6 +70,17 @@ export function UnifiedInboxView({
   // Owned here rather than by the list: the list unmounts on a phone whenever a
   // pane opens, and Answered should stay as the founder left it after Back.
   const [answeredOpen, setAnsweredOpen] = useState(false)
+  // Collapsed by default; dismissed for the session only (a lead still cannot close the gate).
+  const [withdrawnOpen, setWithdrawnOpen] = useState(false)
+  const [withdrawnDismissed, setWithdrawnDismissed] = useState<ReadonlySet<string>>(new Set())
+  // Dismissal is for this session and hides rows only: the gates stay open until the owner resolves them.
+  const listData = useMemo(
+    () =>
+      withdrawnDismissed.size === 0
+        ? data
+        : { ...data, withdrawn: (data.withdrawn || []).filter((g) => !withdrawnDismissed.has(g.id)) },
+    [data, withdrawnDismissed],
+  )
   const todayLabel = useMemo(
     () => formatTodayLabel(new Date(), timeZone || getDisplayTimeZone()),
     [timeZone],
@@ -95,7 +106,7 @@ export function UnifiedInboxView({
     >
       {showList && (
         <UnifiedInboxList
-          data={data}
+          data={listData}
           selected={selected}
           todayLabel={todayLabel}
           demoBanner={demoBanner}
@@ -106,6 +117,11 @@ export function UnifiedInboxView({
           onSettings={onSettings}
           answeredOpen={answeredOpen}
           onToggleAnswered={() => setAnsweredOpen((v) => !v)}
+          withdrawnOpen={withdrawnOpen}
+          onToggleWithdrawn={() => setWithdrawnOpen((v) => !v)}
+          onDismissWithdrawn={() =>
+            setWithdrawnDismissed((prev) => new Set([...prev, ...(listData.withdrawn || []).map((g) => g.id)]))
+          }
           refreshingBriefs={refreshingBriefs}
           briefRefreshErrors={briefRefreshErrors}
           repoHues={repoHues}

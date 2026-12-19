@@ -103,6 +103,8 @@ export interface InboxData {
   priority: QueueItem[]
   other: QueueItem[]
   waiting: QueueItem[]
+  /** Open gates a lead asked to withdraw; collapsed into one strip, never counted as live. */
+  withdrawn: QueueItem[]
   artifacts: InboxArtifactItem[]
   briefs: InboxBriefItem[]
   updates: InboxUpdateItem[]
@@ -273,11 +275,12 @@ export function buildInboxData(input: {
   feed?: FeedItem[]
   alerts?: SoftAlert[]
 }): InboxData {
-  const { priority, other, waiting } = partitionInbox(input.needs, input.waiting || [])
+  const { priority, other, waiting, withdrawn } = partitionInbox(input.needs, input.waiting || [])
   return {
     priority,
     other,
     waiting,
+    withdrawn,
     artifacts: buildArtifactItems(input.sessions || []),
     briefs: buildBriefItems(input.products || []),
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
@@ -289,7 +292,9 @@ export interface HomeInboxData {
   priority: QueueItem[]
   other: QueueItem[]
   waiting: QueueItem[]
-  /** Open gates in list order: Priority then Everything else. */
+  /** Open gates a lead asked to withdraw; collapsed into one strip, never counted as live. */
+  withdrawn: QueueItem[]
+  /** Open gates in the server's flat order (one list). */
   gates: QueueItem[]
   /** Latest session widget per session, one row each. */
   artifacts: InboxArtifactItem[]
@@ -324,12 +329,13 @@ export function buildHomeInboxData(input: {
   feed?: FeedItem[]
   alerts?: SoftAlert[]
 }): HomeInboxData {
-  const { priority, other, waiting } = partitionInbox(input.needs, input.waiting || [])
+  const { priority, other, waiting, withdrawn } = partitionInbox(input.needs, input.waiting || [])
   const gateCount = priority.length + other.length
   return {
     priority,
     other,
     waiting,
+    withdrawn,
     gates: [...priority, ...other],
     artifacts: buildArtifactItems(input.sessions || []),
     briefs: buildBriefItems(input.products || []),
@@ -342,8 +348,9 @@ export function buildHomeInboxData(input: {
 
 /**
  * Default reading selection, most urgent first. A route deep link to a gate
- * wins, then open gates (Priority, Everything else, Answered), then a session
- * artifact, a brief, and only then the newest update.
+ * wins, then open gates (the one list, then Answered), then a session
+ * artifact, a brief, and only then the newest update. Withdrawn gates are never
+ * the default: a lead asked to withdraw them, so they only open on purpose.
  */
 export function defaultHomeInboxSelection(
   data: HomeInboxLookup,
