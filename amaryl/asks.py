@@ -885,7 +885,9 @@ def answer_once(
             expected_rev = (expected_updated_at or "").strip()
             current_rev = str(issue.get("updated_at") or "").strip()
             # Comments do not bump updated_at; a new one since the card opened is still a change.
-            count = comment_counts_for(cfg, [issue]).get(str(issue.get("id") or ""))
+            # Write-time check, so the comments are read fresh: the read-through cache is keyed by
+            # updated_at and would still hold the pre-reply count.
+            count = comment_counts_for(cfg, [issue], fresh=True).get(str(issue.get("id") or ""))
             if expected_rev and not force and current_rev and revision_is_stale(expected_rev, current_rev, count):
                 return {
                     "ok": False,

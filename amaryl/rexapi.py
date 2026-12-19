@@ -441,7 +441,9 @@ def check_expected_updated_at(cfg: BoardConfig, issue_id: str, expected_updated_
     if not shown:
         return None
     current_rev = str(shown[0].get("updated_at") or "").strip()
-    count = comment_counts_for(cfg, [shown[0]]).get(safe_id)
+    # Write-time check: read the comments fresh. A reply posted since the card opened does
+    # not bump updated_at, so the read-through cache would still hold the pre-reply count.
+    count = comment_counts_for(cfg, [shown[0]], fresh=True).get(safe_id)
     if current_rev and revision_is_stale(expected_rev, current_rev, count):
         return {
             "ok": False,

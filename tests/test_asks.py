@@ -508,3 +508,110 @@ def test_revision_follows_comment_count_and_rejects_a_stale_card(monkeypatch) ->
     assert stale and stale["stale_revision"] and stale["current_updated_at"] == "2026-01-05T00:00:00Z"
     assert check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z#1") is None
     assert check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z") is None
+
+
+def test_write_time_stale_checks_see_an_external_comment_that_leaves_updated_at_alone(monkeypatch, tmp_path: Path) -> None:
+    """`bd comments add` does not bump `updated_at`. A lead can reply to the founder's question
+    from outside the board (another terminal, the agent itself) and the Bead's `updated_at`
+    stays put, so an `(id, updated_at)`-keyed comment cache would serve the pre-reply count
+    forever and the write-time stale checks (`answer_once`, `check_expected_updated_at`) would
+    let an answer composed on the pre-reply card through. The write path must read the
+    comments fresh every time."""
+    import amaryl.asks as asks
+    import amaryl.backend as backend
+    from amaryl.rexapi import answer, check_expected_updated_at
+
+    shown = [{"id": "gate-9", "status": "open", "issue_type": "gate", "await_type": "human", "updated_at": "2026-01-05T00:00:00Z",
+              "metadata": {"ask": "Ship it?"}}]
+    comments: list[dict] = []
+    reads: list[str] = []
+
+    def fake_bd_json(_cfg, args, strict=True):
+        reads.append(args[1])
+        if args[1] == "show":
+            return [dict(shown[0])]
+        if args[1] == "comments":
+            return [dict(c) for c in comments]
+        return []
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json_result", lambda c, args: backend._BdJsonResult(fake_bd_json(c, args), True))
+    monkeypatch.setattr(asks, "_recent_duplicate", lambda *_a: False)
+    monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "")
+    written: list[str] = []
+    monkeypatch.setattr(asks, "write_confirmed_answer", lambda _cfg, _issue, _mode, body: (written.append(body), (True, "written"))[1])
+    monkeypatch.setattr("amaryl.rexapi.start_delivery", lambda *_a: _StubDelivery())
+    backend.clear_read_caches()
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    opened = "2026-01-05T00:00:00Z#0"
+
+    # The board read the card once at zero comments: the cache is primed at the opened revision.
+    assert backend.comment_counts_for(cfg, shown) == {"gate-9": 0}
+    assert check_expected_updated_at(cfg, "gate-9", opened) is None
+
+    # An external reply lands. updated_at is untouched, so the cache key is unchanged.
+    comments.append({"id": "c-1", "author": "lead", "created_at": "2026-01-06T00:00:00Z", "text": "us-east-1 only."})
+    assert shown[0]["updated_at"] == "2026-01-05T00:00:00Z"
+
+    reads.clear()
+    conflict = check_expected_updated_at(cfg, "gate-9", opened)
+    assert conflict is not None and conflict["stale_revision"] is True, (
+        f"the write-time stale check missed the external comment: {conflict}"
+    )
+    assert "comments" in reads, "the stale check must read the comments, not trust the (id, updated_at) cache"
+
+    reads.clear()
+    refused = answer(cfg, "gate-9", "Approve", expected_updated_at=opened)
+    assert refused["ok"] is False and refused["stale_revision"] is True, refused
+    assert written == [], "an answer composed before the external reply must not be written"
+    assert "comments" in reads, "answer_once must read the comments fresh"
+
+    # A card opened AFTER the reply carries #1 and goes through.
+    assert check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z#1") is None
+    ok = answer(cfg, "gate-9", "Approve", expected_updated_at="2026-01-05T00:00:00Z#1")
+    assert ok["ok"] is True and written == ["Approve"], ok
+
+
+def test_open_need_comments_cache_expires_so_a_comment_only_change_is_seen(monkeypatch, tmp_path: Path) -> None:
+    """The board's own reads (queue, state) go through the cache. It used to be keyed on
+    `updated_at` alone with no expiry, so a reply that leaves `updated_at` alone was invisible
+    until something else bumped the Bead. It now expires after a short TTL: the next board
+    read after the reply re-reads the comments and the card revision follows the count."""
+    import amaryl.backend as backend
+
+    shown = [{"id": "gate-9", "status": "open", "updated_at": "2026-01-05T00:00:00Z"}]
+    comments: list[dict] = []
+    comment_reads: list[int] = []
+
+    def fake_bd_json(_cfg, args, strict=True):
+        if args[1] == "show":
+            return [dict(shown[0])]
+        if args[1] == "comments":
+            comment_reads.append(len(comments))
+            return [dict(c) for c in comments]
+        return []
+
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json_result", lambda c, args: backend._BdJsonResult(fake_bd_json(c, args), True))
+    backend.clear_read_caches()
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+
+    assert backend.comment_counts_for(cfg, shown) == {"gate-9": 0}
+    # Inside the TTL the cached count is reused: no second read.
+    assert backend.comment_counts_for(cfg, shown) == {"gate-9": 0}
+    assert comment_reads == [0], "the cache should serve a repeat read inside the TTL"
+
+    comments.append({"id": "c-1", "author": "lead", "created_at": "2026-01-06T00:00:00Z", "text": "us-east-1 only."})
+    # Still inside the TTL: unchanged updated_at alone would have served 0 forever.
+    assert backend.comment_counts_for(cfg, shown) == {"gate-9": 0}
+    # Past the TTL the comments are re-read, and the count follows.
+    clock = [backend.time.monotonic()]
+    monkeypatch.setattr(backend.time, "monotonic", lambda: clock[0])
+    clock[0] += backend._COMMENTS_TTL_SECONDS + 1
+    assert backend.comment_counts_for(cfg, shown) == {"gate-9": 1}
+    assert len(comment_reads) == 2, "the expired entry must be re-read, not served from the cache"

@@ -42,12 +42,20 @@ def validate_bead_id(issue_id: str) -> str:
     return clean_id
 
 _CACHE_LOCK = threading.Lock()
-_COMMENTS_CACHE: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+# Comment rows keyed `(scope, id, updated_at)`. `bd comments add` does not bump
+# `updated_at`, so the key alone cannot see a new comment: every entry also
+# carries the monotonic time it was read and is re-read after a short TTL.
+_COMMENTS_CACHE: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 _GATE_DEPS_CACHE: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 _MAX_COMMENTS_CACHE = 512
 _MAX_GATE_DEPS_CACHE = 256
+_COMMENTS_TTL_SECONDS = 15.0
 _GATE_DEPS_TTL_SECONDS = 120.0
 _CLOSED_GATE_DEPS_TTL_SECONDS = 600.0
+# A comments read that failed: the count is unknown (-1), never a guess and never an
+# empty thread that would read as "no reply yet". Identity-compared, so it cannot be
+# confused with a genuine empty comment list.
+UNKNOWN_COMMENTS: list[dict[str, Any]] = []
 _BEADS_API_CLIENTS: dict[str, httpx.Client] = {}
 _BEADS_API_TOKEN_CACHE: dict[str, tuple[int, int, str]] = {}
 _BEADS_API_DOWN_UNTIL: dict[str, float] = {}
@@ -391,25 +399,35 @@ def revision_is_stale(expected: Any, current_updated_at: Any, current_comment_co
     return expected_rev not in {stamp, issue_revision(stamp, current_comment_count)}
 
 
-def comment_counts_for(cfg: BoardConfig, issues: list[dict[str, Any]]) -> dict[str, int]:
-    """Comment count per Bead id (`bd comments add` does not bump `updated_at`, so
-    the count is the card revision's second half). Rows are cached by
-    `(scope, id, updated_at)`; a failed read yields -1 (unknown), never a guess."""
+def comments_for(
+    cfg: BoardConfig,
+    issues: list[dict[str, Any]],
+    *,
+    fresh: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
+    """Comment rows per Bead id. A failed read yields `UNKNOWN_COMMENTS`, never a guess.
+
+    Read-through cache keyed `(scope, id, updated_at)` with a short TTL: `bd
+    comments add` does not bump `updated_at`, so the key alone never sees a new
+    comment. `fresh=True` bypasses the cache entirely, which every write-time
+    stale check must do: a reply posted since the card opened is exactly what
+    that check exists to catch, so it may never be served from memory."""
     if cfg.demo:
         by_id = load_demo_raw()["comments_by_id"]
-        return {str(i.get("id")): len(by_id.get(str(i.get("id")), [])) for i in issues if i.get("id")}
+        return {str(i.get("id")): list(by_id.get(str(i.get("id")), [])) for i in issues if i.get("id")}
     scope = _cache_scope(cfg)
-    counts: dict[str, int] = {}
+    out: dict[str, list[dict[str, Any]]] = {}
     to_fetch: list[tuple[str, str]] = []
+    now = time.monotonic()
     with _CACHE_LOCK:
         for issue in issues:
             iid = str(issue.get("id") or "")
-            if not iid or iid in counts:
+            if not iid or iid in out:
                 continue
             stamp = str(issue.get("updated_at") or "").strip()
-            cached = _COMMENTS_CACHE.get((scope, iid, stamp)) if stamp else None
-            if cached is not None:
-                counts[iid] = len(cached)
+            cached = _COMMENTS_CACHE.get((scope, iid, stamp)) if (stamp and not fresh) else None
+            if cached is not None and now - cached[0] < _COMMENTS_TTL_SECONDS:
+                out[iid] = list(cached[1])
             else:
                 to_fetch.append((iid, stamp))
     if to_fetch:
@@ -421,16 +439,25 @@ def comment_counts_for(cfg: BoardConfig, issues: list[dict[str, Any]]) -> dict[s
                 try:
                     rows = fut.result()
                 except Exception:
-                    rows = []
-                    counts[iid] = -1
+                    # A failed read is "unknown", never an empty thread that would read as "no reply".
+                    out[iid] = UNKNOWN_COMMENTS
                     continue
-                counts.setdefault(iid, len(rows))
+                out.setdefault(iid, list(rows))
                 if stamp:
                     with _CACHE_LOCK:
                         if len(_COMMENTS_CACHE) >= _MAX_COMMENTS_CACHE:
                             _COMMENTS_CACHE.pop(next(iter(_COMMENTS_CACHE)))
-                        _COMMENTS_CACHE[(scope, iid, stamp)] = list(rows)
-    return counts
+                        _COMMENTS_CACHE[(scope, iid, stamp)] = (now, list(rows))
+    return out
+
+
+def comment_counts_for(cfg: BoardConfig, issues: list[dict[str, Any]], *, fresh: bool = False) -> dict[str, int]:
+    """Comment count per Bead id (`bd comments add` does not bump `updated_at`, so
+    the count is the card revision's second half). A failed read yields -1
+    (unknown), never a guess. `fresh=True` re-reads instead of trusting the cache;
+    write-time stale checks must pass it."""
+    rows = comments_for(cfg, issues, fresh=fresh)
+    return {iid: (-1 if r is UNKNOWN_COMMENTS else len(r)) for iid, r in rows.items()}
 
 
 def dedupe_by_id(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1170,35 +1197,7 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
         reverse=True,
     )
     candidates = union_by_id(vals["human_gates"], vals["human_labeled"], vals["extra_needs"], vals["focus_labeled"], recent_wip[:12])[:18]
-    comments_by_id: dict[str, list[dict[str, Any]]] = {}
-    scope = _cache_scope(cfg)
-    to_fetch: list[tuple[str, str]] = []
-    with _CACHE_LOCK:
-        for it in candidates:
-            iid = str(it.get("id") or "")
-            if not iid:
-                continue
-            stamp = str(it.get("updated_at") or "").strip()
-            cached = _COMMENTS_CACHE.get((scope, iid, stamp)) if stamp else None
-            if cached is not None:
-                comments_by_id[iid] = list(cached)
-            else:
-                to_fetch.append((iid, stamp))
-    if to_fetch:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            cfuts = {
-                pool.submit(_bd_json, cfg, ["--readonly", "comments", iid, "--json"], strict=False): (iid, stamp)
-                for iid, stamp in to_fetch
-            }
-            for fut in as_completed(cfuts):
-                iid, stamp = cfuts[fut]
-                rows = fut.result()
-                comments_by_id[iid] = rows
-                if stamp:
-                    with _CACHE_LOCK:
-                        if len(_COMMENTS_CACHE) >= _MAX_COMMENTS_CACHE:
-                            _COMMENTS_CACHE.pop(next(iter(_COMMENTS_CACHE)))
-                        _COMMENTS_CACHE[(scope, iid, stamp)] = list(rows)
+    comments_by_id = comments_for(cfg, [c for c in candidates if c.get("id")])
 
     return _assemble_state(
         cfg,
