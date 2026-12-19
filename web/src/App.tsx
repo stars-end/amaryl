@@ -791,31 +791,6 @@ export function App() {
     () => visibleSoftAlerts(queue?.alerts, optimisticResolvedAlerts),
     [queue?.alerts, optimisticResolvedAlerts],
   )
-
-  const handleResolveAlert = useCallback(
-    async (key: string): Promise<boolean> => {
-      const cleanKey = key.trim()
-      if (!cleanKey) return false
-      inFlightAlertResolvesRef.current.add(cleanKey)
-      setOptimisticResolvedAlerts((prev) => applyOptimisticResolve(prev, cleanKey))
-      try {
-        const res = await resolveAlert(cleanKey)
-        if (res.alerts) {
-          setQueue((prev) => (prev ? { ...prev, alerts: res.alerts } : prev))
-        }
-        showToast('Resolved blocker alert')
-        void refreshScopes(true)
-        return true
-      } catch (err) {
-        setOptimisticResolvedAlerts((prev) => rollbackOptimisticResolve(prev, cleanKey))
-        showToast(err instanceof Error ? err.message : 'Failed to resolve alert')
-        return false
-      } finally {
-        inFlightAlertResolvesRef.current.delete(cleanKey)
-      }
-    },
-    [showToast, refreshScopes],
-  )
   const blockerAlertsCount = useMemo(
     () => splitFeedAlerts(alerts).blockers.length,
     [alerts],
@@ -1944,6 +1919,32 @@ export function App() {
       }
     },
     [showToast],
+  )
+
+
+  const handleResolveAlert = useCallback(
+    async (key: string): Promise<boolean> => {
+      const cleanKey = key.trim()
+      if (!cleanKey) return false
+      inFlightAlertResolvesRef.current.add(cleanKey)
+      setOptimisticResolvedAlerts((prev) => applyOptimisticResolve(prev, cleanKey))
+      try {
+        const res = await resolveAlert(cleanKey)
+        if (res.alerts) {
+          setQueue((prev) => (prev ? { ...prev, alerts: res.alerts } : prev))
+        }
+        showToast('Resolved blocker alert')
+        void refreshScopes(true)
+        return true
+      } catch (err) {
+        setOptimisticResolvedAlerts((prev) => rollbackOptimisticResolve(prev, cleanKey))
+        showToast(err instanceof Error ? err.message : 'Failed to resolve alert')
+        return false
+      } finally {
+        inFlightAlertResolvesRef.current.delete(cleanKey)
+      }
+    },
+    [showToast, refreshScopes],
   )
 
   const runBeadAction = useCallback(
