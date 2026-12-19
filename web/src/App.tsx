@@ -2932,9 +2932,16 @@ export function App() {
           // below the list without taking over the main view. (Home's list still navigates
           // to the decision page.) A gate deep link shown in the rail gives way to the
           // founder's own choice.
+          // A row switch goes through the rail card's unsent-note guard, as its stepper and
+          // Back do: a typed note must not be dropped by a click on another row. The card
+          // registers the guard while a decision is mounted; any other row reads unguarded.
           onSelect={(key) => {
-            setRailSelectedKey(key)
-            if (routeAskId) navigate({ name: 'home' })
+            const proceed = () => {
+              setRailSelectedKey(key)
+              if (routeAskId) navigate({ name: 'home' })
+            }
+            if (railNavGuardRef.current) railNavGuardRef.current(proceed)
+            else proceed()
           }}
           onBack={() => {
             setRailSelectedKey(null)

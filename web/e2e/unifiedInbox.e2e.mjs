@@ -1379,6 +1379,65 @@ const reportErrors = (label, errors) => {
       }
     }
 
+    // E. Clicking another row with an unsent note goes through the rail card's note guard, as
+    //    the card's own stepper and Back do. The row click used to switch straight away and drop
+    //    the typed note.
+    {
+      await resetFixture().then((r) => r.json())
+      const { ctx, page, errors } = await openRailAt('#/home')
+      const railCard = page.locator(RAIL_PANE)
+      const cardGate = async (scope) => ((await scope.locator('header').first().innerText({ timeout: 1500 }).catch(() => '')).match(/fx-gate-[a-z0-9]+/)?.[0]) || ''
+      const NOTE = 'A note the founder is still writing.'
+      const noteBox = railCard.getByPlaceholder('What do you need to know? (required)')
+      // The guard is a dialog, portalled to the body: it is not under the rail pane.
+      const guard = page.locator('[data-testid="ask-note-guard"]')
+      try {
+        await railRow(page, 'fx-gate-other').click()
+        await page.waitForTimeout(500)
+        if ((await cardGate(railCard)) !== 'fx-gate-other') fail(`rail-card-note-guard: the rail did not open fx-gate-other (got "${await cardGate(railCard)}")`)
+        const choice = railCard.getByRole('radio', { name: /Need more information/ })
+        await choice.scrollIntoViewIfNeeded()
+        await choice.click()
+        await noteBox.scrollIntoViewIfNeeded()
+        await noteBox.fill(NOTE)
+        // Another row, with the note unsent: the guard opens and the rail stays put.
+        await railRow(page, 'fx-gate-p0').click()
+        await guard.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+        if ((await guard.count()) !== 1) fail('rail-card-note-guard: a row click with an unsent note switched without the note guard')
+        else log('rail-card-note-guard: a row click with an unsent note opens the rail card\'s note guard')
+        if ((await cardGate(railCard)) !== 'fx-gate-other') fail(`rail-card-note-guard: the guard opened but the rail had already switched (got "${await cardGate(railCard)}")`)
+        // Keep editing: the note and the row are exactly as they were.
+        const keep = guard.getByRole('button', { name: /Keep editing/ })
+        if ((await keep.count()) !== 1) fail('rail-card-note-guard: the guard has no "Keep editing" button')
+        else await keep.click()
+        await page.waitForTimeout(400)
+        if ((await guard.count()) !== 0) fail('rail-card-note-guard: "Keep editing" left the guard open')
+        if ((await noteBox.count()) !== 1) fail('rail-card-note-guard: "Keep editing" lost the note composer')
+        else if ((await noteBox.inputValue()) !== NOTE) fail(`rail-card-note-guard: "Keep editing" lost the note (${JSON.stringify(await noteBox.inputValue())})`)
+        if ((await cardGate(railCard)) !== 'fx-gate-other') fail('rail-card-note-guard: "Keep editing" switched the rail anyway')
+        else log('rail-card-note-guard: "Keep editing" keeps the note and the gate')
+        // Discard and continue: now the rail switches, and the next gate starts clean.
+        await railRow(page, 'fx-gate-p0').click()
+        await guard.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+        if ((await guard.count()) !== 1) fail('rail-card-note-guard: the second row click did not open the guard')
+        const discard = guard.getByRole('button', { name: /Discard note and continue/ })
+        if ((await discard.count()) !== 1) fail('rail-card-note-guard: the guard has no "Discard note and continue" button')
+        else await discard.click()
+        await page.waitForTimeout(700)
+        if ((await guard.count()) !== 0) fail('rail-card-note-guard: "Discard note and continue" left the guard open')
+        if ((await cardGate(railCard)) !== 'fx-gate-p0') fail(`rail-card-note-guard: "Discard note and continue" did not switch the rail (got "${await cardGate(railCard)}")`)
+        else log('rail-card-note-guard: "Discard note and continue" switches the rail to the clicked row')
+        // The composer on the new gate starts clean: no note carried into it.
+        if ((await noteBox.count()) === 1 && (await noteBox.inputValue()) !== '') fail(`rail-card-note-guard: the discarded note was carried into the next gate (${JSON.stringify(await noteBox.inputValue())})`)
+        // Nothing was written on the way: the note was discarded, not sent.
+        const detail = await (await fetch(`${BASE}/api/detail/fx-gate-other`)).json()
+        const leaked = (detail.comments || []).filter((c) => String(c.text).includes(NOTE)).length
+        if (leaked !== 0) fail(`rail-card-note-guard: the discarded note reached the gate (${leaked} comment(s))`)
+      } finally {
+        reportErrors('rail-card-note-guard', errors)
+        await ctx.close()
+      }
+    }
   }
 
   // 4. Stacked, the rail carries one chrome: not Home's title bar again under the rail's own.
