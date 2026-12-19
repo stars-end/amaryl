@@ -106,6 +106,16 @@ describe('HomeView and App keep the display zone in sync with the board', () => 
     const src = read('../src/App.tsx')
     assert.match(src, /useEffect\(\(\)\s*=>\s*\{\s*setDisplayTimeZone\(board\?\.internals\?\.timezone\)/)
   })
+  it('Settings System hosts the board timezone and version/refresh internals, not the Shortcuts dialog', () => {
+    const settings = read('../src/shell/SettingsDialog.tsx')
+    assert.match(settings, /getDisplayTimeZone\(\)/)
+    assert.match(settings, /data-testid="settings-timezone"/)
+    assert.match(settings, /data-testid="settings-internals"/)
+    const dialogs = read('../src/dialogs/ActionDialogs.tsx')
+    assert.doesNotMatch(dialogs, /getDisplayTimeZone/)
+    assert.doesNotMatch(dialogs, /refresh_seconds/)
+    assert.doesNotMatch(dialogs, /telemetry/)
+  })
   it('the phone sheet closes before the Shortcuts dialog opens and dialogs stack above it', () => {
     const app = read('../src/App.tsx')
     assert.match(app, /onHelp: \(\) => \{\s*(\/\/[^\n]*\n\s*)?setSheetOpen\(false\)\s*setHelpOpen\(true\)/)

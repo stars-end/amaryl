@@ -23,11 +23,15 @@
  *      EnrollDialog, stacked above Settings), and the Antigravity account
  *      switcher (gone from Fleet usage and the host popover) - all surviving a
  *      reload where device-prefs/account-state apply;
- *   7. the Feed rail no longer renders the persistent Push alerts card.
+ *   7. the Feed rail no longer renders the persistent Push alerts card;
+ *   8. the System section hosts the board timezone, version / refresh cadence
+ *      internals and the usage-telemetry export/wipe controls, while the
+ *      Shortcuts dialog lists keyboard shortcuts only.
  *
- * Writes PNGs (settings-appearance-* and settings-alerts-auth-* at
- * 3440x1440, 1440x900, 390x844) to SHOTS_DIR for lead review; they are CI
- * artifacts, never committed.
+ * Writes PNGs (settings-appearance-*, settings-alerts-auth-*,
+ * settings-sidebar-layout-* and settings-system-* at 3440x1440, 1440x900,
+ * 390x844) to SHOTS_DIR for lead review; they are CI artifacts, never
+ * committed.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -100,6 +104,11 @@ async function waitSettingsOpen(page, label) {
   const sidebarLayout = page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
   if ((await sidebarLayout.count()) !== 1) {
     fail(`${label}: Sidebar & Layout section missing from Settings`)
+    return false
+  }
+  const system = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
+  if ((await system.count()) !== 1) {
+    fail(`${label}: System section missing from Settings`)
     return false
   }
   if ((await alerts.locator('[data-testid="settings-enroll-passkey"]').count()) !== 1) {
@@ -187,6 +196,10 @@ for (const vp of VIEWPORTS) {
         await layoutSection.scrollIntoViewIfNeeded().catch(() => {})
         await waitAnimations(page)
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-sidebar-layout-${vp.width}x${vp.height}.png`) })
+        const systemSection = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
+        await systemSection.scrollIntoViewIfNeeded().catch(() => {})
+        await waitAnimations(page)
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-system-${vp.width}x${vp.height}.png`) })
         // focus is trapped inside the dialog
         for (let i = 0; i < 8; i += 1) await page.keyboard.press('Tab')
         const trapped = await page.evaluate(() => {
@@ -251,6 +264,10 @@ for (const vp of VIEWPORTS) {
           await layoutSection.scrollIntoViewIfNeeded().catch(() => {})
           await waitAnimations(page)
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-sidebar-layout-${vp.width}x${vp.height}.png`) })
+          const systemSection = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
+          await systemSection.scrollIntoViewIfNeeded().catch(() => {})
+          await waitAnimations(page)
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-system-${vp.width}x${vp.height}.png`) })
           await escapeClose(page, 'phone header gear Esc')
           log('phone: header gear opens Settings')
         }
@@ -1054,6 +1071,97 @@ for (const vp of VIEWPORTS) {
         log('sidebar-layout: resetting Phone restores the 1-column default')
       }
       await escapeClose(page, 'sidebar-layout reset close')
+    }
+  } finally {
+    await ctx.close()
+  }
+}
+
+// ---- System: board timezone, internals, telemetry export/wipe, Shortcuts stays shortcuts-only ----
+{
+  console.log('\n== System (1440x900) ==')
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => errors.push(`system pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`system console: ${m.text()}`)
+  })
+  const requests = { export: 0, wipe: 0 }
+  page.on('request', (req) => {
+    const url = req.url()
+    if (req.method() === 'DELETE' && url.endsWith('/api/ui-telemetry')) requests.wipe += 1
+    else if (req.method() === 'GET' && url.endsWith('/api/ui-telemetry/export')) requests.export += 1
+  })
+  try {
+    await page.goto(`${BASE}/?fresh=system-${Date.now()}#/`)
+    await page.locator('.am-app').waitFor({ timeout: 15000 })
+    await page.waitForLoadState('networkidle')
+    await page.waitForTimeout(300)
+    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
+    if (await waitSettingsOpen(page, 'system open')) {
+      const system = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
+      await system.scrollIntoViewIfNeeded().catch(() => {})
+      await waitAnimations(page)
+      await page
+        .waitForFunction(
+          () => (document.querySelector('[data-testid="settings-timezone"]')?.textContent || '').includes('America/Los_Angeles'),
+          null,
+          { timeout: 10000 },
+        )
+        .catch(() => {})
+      const zone = (await system.locator('[data-testid="settings-timezone"]').innerText()).trim()
+      if (zone !== 'America/Los_Angeles') fail(`system: board timezone reads ${JSON.stringify(zone)}`)
+      else log('system: board timezone names the configured board zone')
+      const internals = (await system.locator('[data-testid="settings-internals"]').innerText()).replace(/\s+/g, ' ').trim()
+      if (!internals.includes('fixture')) fail(`system: internals missing board version: ${JSON.stringify(internals)}`)
+      else if (!/asks every 15s, board every 60s/.test(internals)) fail(`system: internals missing refresh cadence: ${JSON.stringify(internals)}`)
+      else log(`system: version / refresh cadence internals read ${JSON.stringify(internals)}`)
+
+      const telemetry = system.locator('[data-testid="settings-telemetry"]')
+      if ((await telemetry.count()) !== 1) {
+        fail('system: usage telemetry section missing')
+      } else {
+        const telemetryText = (await telemetry.innerText()).replace(/\s+/g, ' ').trim()
+        if (!telemetryText.includes('on') || !telemetryText.includes('90 days')) {
+          fail(`system: telemetry status/retention reads ${JSON.stringify(telemetryText.slice(0, 180))}`)
+        }
+        await telemetry.locator('button:has-text("Export my data")').click()
+        const download = telemetry.locator('a[download="amaryl-ui-telemetry.json"]')
+        await download.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+        if ((await download.count()) !== 1 || requests.export !== 1) {
+          fail(`system: Export my data did not fetch and expose Download (requests ${requests.export})`)
+        } else {
+          log('system: Export my data fetches telemetry and exposes Download')
+        }
+        await telemetry.locator('button:has-text("Wipe stored events")').click()
+        await page.waitForTimeout(250)
+        if (requests.wipe !== 1 || (await telemetry.locator('a[download="amaryl-ui-telemetry.json"]').count()) !== 0) {
+          fail(`system: Wipe stored events did not DELETE telemetry and clear the download (requests ${requests.wipe})`)
+        } else {
+          log('system: Wipe stored events DELETEs telemetry and clears the download')
+        }
+      }
+      await escapeClose(page, 'system close')
+
+      // The Shortcuts dialog lists keyboard shortcuts only.
+      await page.locator('.am-sidebar[data-variant="side"] [aria-label="Shortcuts and help"]').first().click()
+      const help = page.locator('[role="dialog"]').filter({ has: page.locator('text=Shortcuts').first() }).last()
+      await help.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      const helpText = await help.innerText().catch(() => '')
+      if (
+        helpText.includes('Usage telemetry') ||
+        helpText.includes('asks every') ||
+        helpText.includes('America/Los_Angeles') ||
+        helpText.includes('Export my data')
+      ) {
+        fail('system: Shortcuts dialog still carries internals or telemetry')
+      } else if (helpText.includes('Quick Search')) {
+        log('system: Shortcuts dialog lists keyboard shortcuts only')
+      } else {
+        fail('system: Shortcuts dialog missing keyboard shortcut list')
+      }
+      await page.keyboard.press('Escape')
+      await help.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
     }
   } finally {
     await ctx.close()

@@ -304,3 +304,75 @@ describe('Settings Sidebar & Layout section', () => {
     assert.match(panes, /resetLayout,/)
   })
 })
+
+describe('Settings System section', () => {
+  it('hosts board timezone, version/refresh internals and usage telemetry controls', () => {
+    const settings = read('../src/shell/SettingsDialog.tsx')
+    assert.match(settings, /data-testid="system-section"/)
+    assert.match(settings, /aria-label="System"/)
+    assert.match(settings, />System</)
+
+    // Board timezone reads the configured display zone, never storage or a raw host clock.
+    assert.match(settings, /from '\.\.\/utils\/time'/)
+    assert.match(settings, /getDisplayTimeZone/)
+    assert.match(settings, /Board timezone/)
+    assert.match(settings, /data-testid="settings-timezone"/)
+
+    // Version and refresh cadence internals live beside it.
+    assert.match(settings, /internals\?: InternalsInfo/)
+    assert.match(settings, /data-testid="settings-internals"/)
+    assert.match(settings, /internals\?\.version/)
+    assert.match(settings, /internals\.refresh_seconds \?\? 15/)
+    assert.match(settings, /internals\.full_refresh_seconds \?\? 60/)
+    assert.match(settings, /demo: boolean/)
+    assert.match(settings, /authMode: string/)
+
+    // Usage telemetry export/wipe moves here from the Shortcuts dialog.
+    assert.match(settings, /exportTelemetry/)
+    assert.match(settings, /wipeTelemetry/)
+    assert.match(settings, /data-testid="settings-telemetry"/)
+    assert.match(settings, /aria-label="Usage telemetry"/)
+    assert.match(settings, /Export my data/)
+    assert.match(settings, /Wipe stored events/)
+    assert.doesNotMatch(settings, /localStorage/)
+  })
+
+  it('wires System state from App and leaves the Shortcuts dialog with keyboard shortcuts only', () => {
+    const app = read('../src/App.tsx')
+    const settings = /<SettingsDialog[\s\S]*?\/>/.exec(app)?.[0] ?? ''
+    assert.ok(settings, 'SettingsDialog mount present')
+    assert.match(settings, /internals=\{board\?\.internals\}/)
+    assert.match(settings, /demo=\{!!queue\?\.demo\}/)
+    assert.match(settings, /authMode=\{queue\?\.auth_mode \|\| 'webauthn'\}/)
+    assert.match(settings, /telemetry=\{\{ status: telemetry\.status, onWiped: \(\) => setOverdue\(\[\]\) \}\}/)
+
+    const help = /<HelpDialog[\s\S]*?\/>/.exec(app)?.[0] ?? ''
+    assert.ok(help, 'HelpDialog mount present')
+    assert.match(help, /open=\{helpOpen\}/)
+    assert.match(help, /onClose=\{\(\) => setHelpOpen\(false\)\}/)
+    assert.doesNotMatch(help, /internals=/)
+    assert.doesNotMatch(help, /telemetry=/)
+    assert.doesNotMatch(help, /authMode=/)
+
+    const dialogs = read('../src/dialogs/ActionDialogs.tsx')
+    assert.match(dialogs, /const SHORTCUTS:/)
+    for (const gone of [
+      /TelemetrySection/,
+      /exportTelemetry/,
+      /wipeTelemetry/,
+      /getDisplayTimeZone/,
+      /refresh_seconds/,
+      /full_refresh_seconds/,
+      /internals\?:/,
+      /authMode/,
+      /Screen \$\{screen\.width\}/,
+      /Usage telemetry/,
+      /Export my data/,
+      /Wipe stored events/,
+    ]) {
+      assert.doesNotMatch(dialogs, gone, `Shortcuts dialog still carries ${gone}`)
+    }
+    assert.match(dialogs, /title="Shortcuts"/)
+    assert.match(dialogs, /Keys work when focus is in Amaryl/)
+  })
+})

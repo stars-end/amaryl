@@ -9,16 +9,15 @@
  *   node e2e/founderTimezone.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
  * Gates, at 3440x1440, 1440x900 and 390x844:
- *   1. the Shortcuts dialog's internals line names the configured zone
- *      (`America/Los_Angeles`) and never contains `UTC`;
- *   2. the Home "today" label is the Pacific calendar day (the browser context
- *      runs on a Europe/Berlin clock, like the host VM).
+ *   1. the Settings > System panel names the configured zone (`America/Los_Angeles`)
+ *      next to the version / refresh cadence internals (asks 15s, board 60s), never
+ *      leaks a host or UTC marker, and the Shortcuts dialog no longer carries it;
+ *   2. on phone the Settings dialog is topmost and the Sessions sheet closed;
+ *   3. the Home "today" label is the Pacific calendar day (the browser context
+ *      runs on a Europe/Berlin clock, like the host VM);
+ *   4. an older backend that omits `internals.timezone` falls back to PT, not UTC.
  *
- * Home is the Unified Priority Inbox; its product-brief grid belongs to the
- * Briefings/Discussions slice, so this gate no longer asserts a brief card.
- *
- * Writes PNGs (3440x1440, 1440x900, 390x844 phone) to SHOTS_DIR for lead
- * review; they are CI artifacts, never committed.
+ * Writes PNGs to SHOTS_DIR for lead review; they are CI artifacts, never committed.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -51,67 +50,129 @@ async function openPage(viewport) {
   const page = await ctx.newPage()
   await page.goto(`${BASE}/#/`)
   await page.locator('.am-sidebar[data-variant="side"], section[aria-label="Home"], main').first().waitFor({ timeout: 15000 })
+  await page.waitForLoadState('networkidle')
   return { ctx, page }
+}
+
+async function openSettings(page, phone) {
+  if (phone) {
+    // The phone sidebar is the Sessions sheet; its footer Settings gear closes the sheet first.
+    await page.goto(`${BASE}/#/s`)
+    await page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
+    await page.waitForLoadState('networkidle')
+    await page.locator('[data-testid="phone-sessions"]').click()
+    await page.locator('.am-sheet').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('.am-sheet [data-testid="settings-open-footer"]').first().click()
+  } else {
+    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
+  }
+  const dialog = page.locator('[data-testid="settings-dialog"]')
+  await dialog.waitFor({ state: 'visible', timeout: 5000 })
+  return dialog
+}
+
+async function settleDialog(page) {
+  await page
+    .locator('[data-slot="dialog-content"]')
+    .evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+    .catch(() => {})
+  await page
+    .waitForFunction(
+      () => {
+        const content = document.querySelector('[data-slot="dialog-content"]')
+        const overlay = document.querySelector('[data-slot="dialog-overlay"]')
+        return [content, overlay].every((el) => el && getComputedStyle(el).opacity === '1')
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .catch(() => {})
+}
+
+async function assertSystemZone(page, label, wantVersion = true) {
+  const system = page.locator('[data-testid="system-section"]')
+  await system.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: System section missing from Settings`))
+  const timezone = system.locator('[data-testid="settings-timezone"]')
+  await timezone.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: board timezone row missing`))
+  // The board arrives with the first fetch; wait for the configured zone rather than racing it.
+  await page
+    .waitForFunction(
+      (want) => (document.querySelector('[data-testid="settings-timezone"]')?.textContent || '').includes(want),
+      WANTED_ZONE,
+      { timeout: 10000 },
+    )
+    .catch(() => {})
+  const zoneText = (await timezone.innerText().catch(() => '')).trim()
+  if (zoneText.includes(WANTED_ZONE)) log(`${label}: System board timezone names ${WANTED_ZONE} (${zoneText})`)
+  else fail(`${label}: board timezone row does not name ${WANTED_ZONE}: "${zoneText}"`)
+
+  const internals = system.locator('[data-testid="settings-internals"]')
+  await internals.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: version/refresh internals missing`))
+  if (wantVersion) {
+    await page
+      .waitForFunction(
+        () => (document.querySelector('[data-testid="settings-internals"]')?.textContent || '').includes('fixture'),
+        null,
+        { timeout: 10000 },
+      )
+      .catch(() => {})
+  }
+  const internalsText = (await internals.innerText().catch(() => '')).replace(/\s+/g, ' ').trim()
+  if (/asks every 15s, board every 60s/.test(internalsText)) log(`${label}: internals line shows ${internalsText}`)
+  else fail(`${label}: internals line does not show the refresh cadence: "${internalsText}"`)
+  if (wantVersion && !internalsText.includes('fixture')) fail(`${label}: internals line does not name the board version: "${internalsText}"`)
+
+  const systemText = await system.innerText().catch(() => '')
+  if (LEAK.test(systemText)) fail(`${label}: System leaks a host/UTC marker: "${systemText.slice(0, 220)}"`)
+  else log(`${label}: System has no UTC/CET leak`)
 }
 
 for (const vp of VIEWPORTS) {
   console.log(`\n== ${vp.name} ==`)
   const { ctx, page } = await openPage(vp)
   try {
-    // 1. internals line
-    // Phone: the sidebar is the Sessions sheet, so open it first (as sidebar.e2e.mjs does).
-    if (vp.width <= 390) {
-      await page.goto(`${BASE}/#/s`)
-      await page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
-      await page.locator('[data-testid="phone-sessions"]').click()
-      await page.locator('.am-sheet').waitFor({ state: 'visible', timeout: 5000 })
-    }
-    const trigger = page.locator('[aria-label="Shortcuts and help"], button:has-text("Shortcuts")').first()
-    await trigger.click()
-    // On phone the sidebar sheet is also a dialog; the Shortcuts dialog is the one with the title.
-    const dialog = page.locator('[role="dialog"]').filter({ has: page.locator('text=Shortcuts').first() }).last()
-    await dialog.waitFor({ state: 'visible', timeout: 5000 })
-    // On phone the Sessions sheet is a fixed full-screen layer; the dialog must be
-    // the topmost element (it closes the sheet on open, and dialogs stack above it).
-    if (vp.width <= 390) {
-      const topmost = await dialog.evaluate((el) => {
-        const content = el.matches('[data-slot="dialog-content"]') ? el : el.querySelector('[data-slot="dialog-content"]') || el
+    const phone = vp.width <= 390
+    const dialog = await openSettings(page, phone)
+    if (phone) {
+      // On phone the Sessions sheet is a fixed full-screen layer; the dialog must be
+      // the topmost element (it closes the sheet on open, and dialogs stack above it).
+      const topmost = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="settings-dialog"]')
+        const content = el?.closest('[data-slot="dialog-content"]') || el
+        if (!content) return { hitSelf: false, sheetOpen: false }
         const r = content.getBoundingClientRect()
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
         const sheet = document.querySelector('.am-sheet')
         return { hitSelf: !!hit && content.contains(hit), sheetOpen: !!sheet && getComputedStyle(sheet).display !== 'none' }
       })
-      if (topmost.hitSelf && !topmost.sheetOpen) log('Shortcuts dialog is topmost and the phone sheet is closed')
-      else fail(`${vp.name}: Shortcuts dialog is not topmost (hit self: ${topmost.hitSelf}, sheet open: ${topmost.sheetOpen})`)
+      if (topmost.hitSelf && !topmost.sheetOpen) log('Settings dialog is topmost and the phone sheet is closed')
+      else fail(`${vp.name}: Settings dialog is not topmost (hit self: ${topmost.hitSelf}, sheet open: ${topmost.sheetOpen})`)
     }
-    // Wait for the open fade/zoom animation to finish so screenshots are not mid-fade.
-    await dialog
-      .evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
-      .catch(() => {})
-    await page
-      .waitForFunction(
-        () => {
-          const content = document.querySelector('[data-slot="dialog-content"]')
-          const overlay = document.querySelector('[data-slot="dialog-overlay"]')
-          return [content, overlay].every((el) => el && getComputedStyle(el).opacity === '1')
-        },
-        null,
-        { timeout: 5000 },
-      )
-      .catch(() => {})
-    // The internals line arrives with the first board fetch; wait for it rather than racing it.
-    const lineLocator = dialog.locator('text=asks every')
-    await lineLocator.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {})
-    const line = (await dialog.innerText()).split('\n').find((l) => l.includes('asks every')) ?? ''
-    if (line.includes(WANTED_ZONE)) log(`internals line names the configured zone: ${line.trim()}`)
-    else fail(`${vp.name}: internals line does not name ${WANTED_ZONE}: "${line}"`)
-    if (LEAK.test(line)) fail(`${vp.name}: internals line leaks a host/UTC marker: "${line}"`)
-    else log('internals line has no UTC/CET leak')
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `founder-tz-shortcuts-${vp.name}.png`) })
+    await settleDialog(page)
+    await assertSystemZone(page, vp.name)
+    const system = page.locator('[data-testid="system-section"]')
+    await system.scrollIntoViewIfNeeded().catch(() => {})
+    await settleDialog(page)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `founder-tz-settings-${vp.name}.png`) })
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
 
-    if (vp.width <= 390) {
+    // The Shortcuts dialog lists keyboard shortcuts only: no internals/zone line.
+    if (!phone) {
+      await page.locator('[aria-label="Shortcuts and help"]').first().click()
+      const help = page.locator('[role="dialog"]').filter({ has: page.locator('text=Shortcuts').first() }).last()
+      await help.waitFor({ state: 'visible', timeout: 5000 })
+      const helpText = await help.innerText()
+      if (helpText.includes('asks every') || helpText.includes(WANTED_ZONE) || helpText.includes('Usage telemetry')) {
+        fail(`${vp.name}: Shortcuts dialog still carries internals/telemetry`)
+      } else {
+        log(`${vp.name}: Shortcuts dialog lists keyboard shortcuts only`)
+      }
+      await page.keyboard.press('Escape')
+      await help.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+    }
+
+    if (phone) {
       await page.goto(`${BASE}/#/`)
       await page.locator('[data-testid="home-today"], main').first().waitFor({ timeout: 15000 })
     }
@@ -148,20 +209,17 @@ console.log('\n== no server zone (fallback) ==')
       await route.fulfill({ response: res, json: body })
     })
     await page.reload()
-    await page.locator('[aria-label="Shortcuts and help"], button:has-text("Shortcuts")').first().click()
-    const dialog = page.locator('[role="dialog"]').filter({ has: page.locator('text=Shortcuts').first() }).last()
-    await dialog.waitFor({ state: 'visible', timeout: 5000 })
-    await dialog.locator('text=asks every').waitFor({ state: 'visible', timeout: 10000 }).catch(() => {})
-    await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))).catch(() => {})
-    await page.waitForFunction(() => {
-      const content = document.querySelector('[data-slot="dialog-content"]')
-      const overlay = document.querySelector('[data-slot="dialog-overlay"]')
-      return [content, overlay].every((el) => el && getComputedStyle(el).opacity === '1')
-    }, null, { timeout: 5000 }).catch(() => {})
-    const line = (await dialog.innerText()).split('\n').find((l) => l.includes('asks every')) ?? ''
-    if (line.includes(WANTED_ZONE) && !line.includes('UTC')) log(`without internals.timezone the internals line falls back to ${WANTED_ZONE}, not UTC`)
-    else fail(`fallback: internals line is "${line}", expected ${WANTED_ZONE}`)
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'founder-tz-shortcuts-fallback-1440x900.png') })
+    await page.locator('.am-app').waitFor({ timeout: 15000 })
+    await page.waitForLoadState('networkidle')
+    const dialog = await openSettings(page, false)
+    await settleDialog(page)
+    await assertSystemZone(page, 'fallback', false)
+    const zoneText = (await dialog.locator('[data-testid="settings-timezone"]').innerText()).trim()
+    if (zoneText.includes(WANTED_ZONE)) log(`without internals.timezone the System row falls back to ${WANTED_ZONE}, not UTC`)
+    else fail(`fallback: board timezone row is "${zoneText}", expected ${WANTED_ZONE}`)
+    const system = dialog.locator('[data-testid="system-section"]')
+    await system.scrollIntoViewIfNeeded().catch(() => {})
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'founder-tz-settings-fallback-1440x900.png') })
   } catch (e) {
     fail(`fallback: ${String(e.message).split('\n')[0].slice(0, 220)}`)
   }

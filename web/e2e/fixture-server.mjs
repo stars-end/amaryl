@@ -808,7 +808,28 @@ const server = createServer(async (req, res) => {
     if (p === '/api/agy/accounts') return json(res, { ok: true, active_account: '', accounts: [] })
     if (p === '/api/agy/sessions') return json(res, { available: true, sessions: [], workspaces: [] })
     if (p === '/api/alerts') return json(res, { alerts: [] })
-    if (p === '/api/host-status' || p === '/api/fleet-activity' || p === '/api/ui-telemetry') return json(res, {})
+    if (p === '/api/ui-events') return json(res, { ok: true })
+    if (p === '/api/ui-telemetry') {
+      if (req.method === 'DELETE') return json(res, { ok: true, deleted: 3 })
+      return json(res, {
+        enabled: true,
+        retention_days: 90,
+        route_policy: [],
+        overdue: [],
+        demo: false,
+      })
+    }
+    if (p === '/api/ui-telemetry/export') {
+      return json(res, {
+        version: 1,
+        exported_at: now(),
+        retention_days: 90,
+        route_policy: [],
+        events: [],
+        view_daily: [],
+      })
+    }
+    if (p === '/api/host-status' || p === '/api/fleet-activity') return json(res, {})
     if (p === '/api/evals') return json(res, url.searchParams.get('window') === '24h' ? sidebarEvals() : evalsFixture())
     if (p === '/api/push/vapid-key') return json(res, {})
     if (p === '/api/cf-harness/targets') return json(res, { targets: [] })
