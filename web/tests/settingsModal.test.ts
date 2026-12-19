@@ -98,7 +98,11 @@ describe('Settings openers', () => {
   })
 
   it('places a Settings gear in each view header right cluster on desktop', () => {
-    const inbox = read('../src/inbox/UnifiedInboxView.tsx')
+    // The Home inbox's header lives in the list component; the view forwards the opener.
+    const inboxView = read('../src/inbox/UnifiedInboxView.tsx')
+    assert.match(inboxView, /onSettings\?: \(\) => void/)
+    assert.match(inboxView, /onSettings=\{onSettings\}/)
+    const inbox = read('../src/inbox/UnifiedInboxList.tsx')
     assert.match(inbox, /onSettings\?: \(\) => void/)
     assert.match(inbox, /ml-auto hidden items-center gap-1 md:flex/)
     assert.match(inbox, /data-testid="settings-open-header"/)
