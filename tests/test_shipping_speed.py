@@ -11,7 +11,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from amaryl.config import load_config
-from amaryl.shipping_speed import ApiLatencyStats, ShippingSpeedReader, WINDOWS
+from amaryl.shipping_speed import (
+    METRIC_UNITS,
+    RULE_METRIC_KEYS,
+    ApiLatencyStats,
+    ShippingSpeedReader,
+    WINDOWS,
+    metric_unit_for_rule,
+)
 from amaryl.web.server import create_app
 
 HOUR = 3600
@@ -111,23 +118,90 @@ def test_null_metrics_pass_through_unknown_never_zero(tmp_path: Path) -> None:
     assert snap["primitives"]["queue_capacity"]["source_errors"] == {"queue_source": "missing"}
 
 
+COLLECTOR_RULE_UNITS = {
+    "amaryl_p95_ms_red": "milliseconds",
+    "amaryl_p95_ms_warn": "milliseconds",
+    "anomalies_red": "count",
+    "anomalies_warn": "count",
+    "blocked_pct_red": "percent",
+    "blocked_pct_warn": "percent",
+    "ci_burn_repo_unavailable_warn": "count",
+    "ci_burn_usd_per_day_red": "usd_per_day",
+    "ci_burn_usd_per_day_warn": "usd_per_day",
+    "clean_dirty_penalty_red": "seconds",
+    "clean_dirty_penalty_warn": "seconds",
+    "collector_error": "count",
+    "daemons_unhealthy_red": "count",
+    "deadline_timeout": "count",
+    "first_pass_clean_below_red": "ratio",
+    "first_pass_clean_below_warn": "ratio",
+    "friction_backfilling": "percent",
+    "insufficient_merged_samples": "count",
+    "max_restarts_24h_red": "count",
+    "max_restarts_24h_warn": "count",
+    "max_rss_mb_red": "megabytes",
+    "max_rss_mb_warn": "megabytes",
+    "no_ci_runs": "count",
+    "no_control_samples": "count",
+    "no_friction_samples": "count",
+    "no_queue_samples": "count",
+    "oldest_open_pr_age_red": "seconds",
+    "oldest_open_pr_age_warn": "seconds",
+    "pool_saturated_red": "count",
+    "pool_saturated_warn": "count",
+    "queued_while_busy_red": "count",
+    "queued_while_busy_warn": "count",
+    "source_unavailable": "count",
+    "stale_in_progress_red": "count",
+    "stale_in_progress_warn": "count",
+    "thrash_top_score_red": "score",
+    "thrash_top_score_warn": "score",
+    "ttm_p90_red": "seconds",
+    "ttm_p90_warn": "seconds",
+    "unit_fail_pct_max_red": "percent",
+    "unit_fail_pct_max_warn": "percent",
+    "worker_tool_errors_red": "count",
+    "worker_tool_errors_warn": "count",
+    "zero_worker_pct_red": "percent",
+    "zero_worker_pct_warn": "percent",
+}
+
+
+def test_every_live_collector_reason_rule_has_an_explicit_unit() -> None:
+    assert len(COLLECTOR_RULE_UNITS) == 45
+    for rule, expected in COLLECTOR_RULE_UNITS.items():
+        stem = rule.rsplit("_", 1)[0] if rule.endswith(("_warn", "_red")) else rule
+        assert stem in RULE_METRIC_KEYS, f"{rule} is missing from RULE_METRIC_KEYS"
+        key = RULE_METRIC_KEYS[stem]
+        assert key in METRIC_UNITS, f"{rule} maps to unknown metric key {key!r}"
+        assert metric_unit_for_rule(rule) == expected, rule
+
+
 def test_status_reasons_carry_the_metric_unit(tmp_path: Path) -> None:
     snap = _snapshot()
     snap["primitives"]["queue_capacity"]["status_reasons"] = [
+        {"rule": "oldest_open_pr_age_red", "observed": 172800, "threshold": 86400},
         {"rule": "oldest_open_pr_age_s_red", "observed": 172800, "threshold": 86400},
         {"rule": "pool_saturated_warn", "observed": 120, "threshold": 50},
         {"rule": "mystery_warn", "observed": 7, "threshold": 3},
     ]
+    snap["primitives"]["ci_burn"]["status_reasons"] = [
+        {"rule": "ci_burn_repo_unavailable_warn", "observed": "2/3", "threshold": 3},
+        {"rule": "ci_burn_usd_per_day_warn", "observed": 31.5, "threshold": 25},
+    ]
+    snap["primitives"]["friction"]["status_reasons"] = [
+        {"rule": "friction_backfilling", "observed": 88.4, "threshold": 100.0},
+    ]
     state = _write_state(tmp_path, snap)
     primitives = _reader(state).snapshot("24h")["snapshot"]["primitives"]
-    assert [r["unit"] for r in primitives["queue_capacity"]["status_reasons"]] == ["seconds", "count", "count"]
-    # a count rule stays a count even when its name mentions errors
-    assert primitives["friction"]["status_reasons"][0] == {
-        "rule": "worker_tool_errors_red",
-        "observed": 140,
-        "threshold": 100,
-        "unit": "count",
-    }
+    assert [r["unit"] for r in primitives["queue_capacity"]["status_reasons"]] == ["seconds", "seconds", "count", "count"]
+    assert primitives["ci_burn"]["status_reasons"] == [
+        {"rule": "ci_burn_repo_unavailable_warn", "observed": "2/3", "threshold": 3, "unit": "count"},
+        {"rule": "ci_burn_usd_per_day_warn", "observed": 31.5, "threshold": 25, "unit": "usd_per_day"},
+    ]
+    assert primitives["friction"]["status_reasons"] == [
+        {"rule": "friction_backfilling", "observed": 88.4, "threshold": 100.0, "unit": "percent"},
+    ]
     assert primitives["waterfall"]["status_reasons"] == []
 
 
@@ -221,7 +295,7 @@ def test_demo_endpoint_serves_synthetic_fixture(tmp_path: Path) -> None:
     snap = body["snapshot"]
     assert snap["schema_version"] == 1
     assert set(snap["primitives"]) == {"waterfall", "ci_burn", "queue_capacity", "friction", "control_plane"}
-    assert {snap["primitives"][k]["status"] for k in snap["primitives"]} >= {"ok", "warn", "red"}
+    assert {snap["primitives"][k]["status"] for k in snap["primitives"]} >= {"warn", "red", "unknown"}
     # status_reasons explain every non-ok primitive; the demo fixture exercises source_errors and nulls
     for name, prim in snap["primitives"].items():
         if prim["status"] != "ok":
@@ -237,9 +311,17 @@ def test_demo_endpoint_serves_synthetic_fixture(tmp_path: Path) -> None:
     # the server annotates each reason with its metric's unit
     units = {r["rule"]: r["unit"] for prim in snap["primitives"].values() for r in prim["status_reasons"]}
     assert units["ttm_p90_warn"] == "seconds"
-    assert units["oldest_open_pr_age_s_red"] == "seconds"
+    assert units["oldest_open_pr_age_red"] == "seconds"
+    assert "oldest_open_pr_age_s_red" not in units
+    assert units["first_pass_clean_below_warn"] == "ratio"
+    assert units["ci_burn_repo_unavailable_warn"] == "count"
+    assert units["friction_backfilling"] == "percent"
+    assert units["blocked_pct_warn"] == "percent"
     assert units["queued_while_busy_warn"] == "count"
     assert units["pool_saturated_warn"] == "count"
+    ci_reason = snap["primitives"]["ci_burn"]["status_reasons"][0]
+    assert ci_reason["rule"] == "ci_burn_repo_unavailable_warn"
+    assert ci_reason["observed"] == "2/3" and ci_reason["threshold"] == 3
     assert friction["top_synthetic_wakes"] == {
         "count": 6,
         "top_sessions": [
