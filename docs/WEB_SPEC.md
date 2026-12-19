@@ -135,6 +135,7 @@ All endpoints require Layers 1 & 2; all `POST` mutations also require Layer 3.
 | `GET /api/events` | Server-Sent Events stream | Emits `queue_changed`, `work_changed`, `heartbeat` |
 | `POST /api/auth/challenge` | Issue single-use bound WebAuthn challenge | `{action, issue_id, payload_sha256}` → `PublicKeyCredentialRequestOptions` |
 | `POST /api/answer` | Resolve gate or post confirmed answer | `rexapi.answer(cfg, issue_id, body, mode, lead)`; returns `200` on write, `409 Conflict` if `already_answered` |
+| `POST /api/question` | "Need more information": post a `FENG_QUESTION` comment on the gate and its blocked Bead, wake the owner, gate stays open | `rexapi.ask_question(cfg, issue_id, body)`; caller allowlist only (no passkey: it cannot resolve anything); `200`, `409` stale revision, `400` empty |
 | `POST /api/intent` | Create one `founder-intent` item (`bd-bbu72.2`) | Create-only: label `founder-intent`, metadata `requested_by`, optional `repo`, founder text as description. Never assigns, prioritizes, or starts work. |
 | `POST /api/park` | Park open ask(s) | `rexapi.park(cfg, issue_ids, reason)` |
 | `POST /api/defer` | Defer open ask(s) | `rexapi.defer(cfg, issue_ids, reason)` |

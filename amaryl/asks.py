@@ -24,6 +24,7 @@ from .backend import (
     _run_bd,
     classify_blocked_kind,
     clean,
+    clear_read_caches,
     is_open_ask,
     parse_owner_options,
     parse_time,
@@ -675,6 +676,8 @@ def founder_ask_comment(cfg: BoardConfig, comments: list[dict[str, Any]] | None)
     open_rows: list[dict[str, Any]] = []
     for comment in rows:
         text = str(comment.get("text") or "")
+        if is_question_comment(comment):
+            continue  # the owner asking back neither asks nor answers
         if str(comment.get("author") or "") == cfg.actor or text.lstrip().startswith(answer_markers):
             best = [None, None, None]  # an answer closes every earlier ask
             open_rows = []
@@ -725,7 +728,7 @@ def recorded_answer(cfg: BoardConfig, comments: list[dict[str, Any]] | None) -> 
         text = str(comment.get("text") or "")
         if str(comment.get("author") or "") != cfg.actor and not text.lstrip().startswith(non_nudge_markers):
             continue
-        if text.lstrip().startswith("NUDGE to="):
+        if text.lstrip().startswith("NUDGE to=") or is_question_comment(comment):
             continue
         match = re.search(r"^Answer:\s*(.*)", text, re.MULTILINE | re.DOTALL)
         body = match.group(1) if match else "\n".join(text.splitlines()[2:]) or text
@@ -942,6 +945,62 @@ def _mark_blocked_answered(cfg: BoardConfig, gate_id: str) -> str:
     return note
 
 
+def question_comment_body(body: str) -> str:
+    """The comment the board writes for a "Need more information" reply."""
+    return f"{QUESTION_PREFIX} {clean(body, 2000)}"
+
+
+def ask_question_once(cfg: BoardConfig, issue_id: str, body: str) -> dict[str, Any]:
+    """Post the owner's question back to the lead without consuming the ask.
+
+    One `FENG_QUESTION` comment goes on the gate and is mirrored onto the Bead it
+    blocks. The gate stays open in NEEDS YOU, so no label moves and nothing is
+    resolved; the caller starts the delivery that wakes the owner.
+    """
+    body = " ".join(str(body or "").split())
+    if not body:
+        return {"ok": False, "id": issue_id, "message": "Empty question: nothing written."}
+    payload = question_comment_body(body)
+    if cfg.demo:
+        return {"ok": True, "id": issue_id, "gate_open": True, "resolved": False, "mirrored": [],
+                "comment": payload, "message": f"Question posted to {issue_id} (demo mode).",
+                "delivery": {"target": issue_id, "status": "started", "message": "delivery started (demo mode)"}}
+    from .delivery import delivery_target  # local: delivery imports this module
+
+    with _answer_lock(cfg):
+        issue = _fresh(cfg, issue_id)
+        reason = already_answered(cfg, issue)
+        if reason:
+            return {"ok": False, "id": issue_id, "already_answered": True, "duplicate": False, "gate_open": False,
+                    "message": f"{issue_id} was {reason}. Nothing written."}
+        blocked = [b for b in issue.get("_blocked_work") or [] if isinstance(b, dict) and b.get("id")]
+        if not blocked and is_gate(issue):
+            blocked = _bd_json(cfg, ["--readonly", "dep", "list", issue_id, "--direction", "up", "--json"], strict=False)
+        targets = [issue_id]
+        for row in blocked:
+            iid = str(row.get("id"))
+            if iid and iid not in targets and str(row.get("dependency_type") or "blocks") == "blocks":
+                targets.append(iid)
+        mirrored: list[str] = []
+        for target in targets:
+            proc = _run_bd(cfg, ["comments", "add", target, payload, "--actor", cfg.actor], timeout=45, write=True)
+            clear_read_caches(target)
+            if proc.returncode != 0:
+                if target == issue_id:
+                    return {"ok": False, "id": issue_id, "gate_open": True, "resolved": False,
+                            "message": clean(proc.stderr or proc.stdout, 260) or "bd comments add failed."}
+                continue
+            mirrored.append(target)
+    try:
+        deliver_to = delivery_target(cfg, {**issue, "_blocked_work": blocked})
+    except Exception:
+        deliver_to = issue_id
+    return {"ok": True, "id": issue_id, "gate_open": True, "resolved": False, "already_answered": False,
+            "mirrored": mirrored, "comment": payload, "issue": {**issue, "_blocked_work": blocked},
+            "delivery_target": deliver_to,
+            "message": f"Question posted to {', '.join(mirrored)}; the gate stays open."}
+
+
 def write_draft(cfg: BoardConfig, issue_id: str, body: str) -> dict[str, Any]:
     """Store a draft answer on an open ask. The owner confirms it on the board."""
     body = " ".join(body.split())
@@ -964,6 +1023,15 @@ def write_draft(cfg: BoardConfig, issue_id: str, body: str) -> dict[str, Any]:
 _AUTOMATED_COMMENT_RE = re.compile(
     r"^(?:[A-Z][A-Z0-9_-]*_ANSWER(?:_V\d+)?|HUMAN_ANSWER|FOUNDER_ANSWER|[A-Z][A-Z0-9_-]*_NUDGE|NUDGE|HANDOFF|WORKER_STALL)(?=$|[\s:=])"
 )
+# "Need more information": the owner's question back to the lead. It is not an
+# answer, so it never resolves the gate, and the board's own actor never counts
+# it as owner action.
+QUESTION_PREFIX = "FENG_QUESTION"
+_QUESTION_RE = re.compile(rf"^{QUESTION_PREFIX}(?=$|[\s:=])")
+
+
+def is_question_comment(comment: dict[str, Any]) -> bool:
+    return bool(_QUESTION_RE.match(str(comment.get("text") or "").lstrip()))
 
 
 def _is_automated_comment(comment: dict[str, Any], cfg: BoardConfig | None = None) -> bool:

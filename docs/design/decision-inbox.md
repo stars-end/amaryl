@@ -1,7 +1,9 @@
 # Design: Decision Inbox
 
 Status: accepted (2026-12-18); ships as the Needs Decision section of Home.
-Extends [WEB_SPEC.md](../WEB_SPEC.md) §6 and [SPEC.md](../SPEC.md).
+v1.1 (§11) replaces the two open buckets with one flat list and makes "Need
+more information" a non-consuming reply. Extends
+[WEB_SPEC.md](../WEB_SPEC.md) §6 and [SPEC.md](../SPEC.md).
 
 ## 0. Where this lives: the Unified Priority Inbox
 
@@ -438,3 +440,55 @@ with consequence subtitles and tags).
 fallback; `tests/test_decision_card.py` for the new fields; smoke at
 `390×844`, `1440×900` and `2560×1440` in `#/needs` split and the tabbed rail
 with every block visible and zero horizontal overflow.
+
+## 11. v1.1: one flat list, a non-consuming reply, provenance, withdrawn strip
+
+Supersedes §3.1–3.2 (the two open buckets) and the "Need more information"
+path in §9.3 (which composed `<choice>: <note>` into `/api/answer`).
+
+### 11.1 One flat list
+
+Open asks are **one list** ordered strictly by
+`(effective_priority, repo_rank, created_at)`; the server computes all three
+(`rexapi.queue_items`) and the client consumes the order it is given.
+
+| Key | Value | Source |
+|---|---|---|
+| `effective_priority` | `min(priority)` over the **open** blocked work rows; `P2` when the gate blocks nothing. The gate's own `priority` is never read. | `_blocked_work` from the gate-dep map |
+| `repo_rank` | Index of the ask's repo in `[inbox] repo_order`, else `[sidebar] repos`; unlisted or empty repos sort after the list, first-seen. | `BoardConfig.inbox_repo_order` / `sidebar_repos` |
+| `created_at` | Gate `created_at` (the `wait_since` clock), oldest first; ties keep `_founder_asks()` order. | Beads |
+
+Risk never sorts. `risk` (`red_zone` for PROD / Red Zone copy, `irreversible`
+when `decision_context.reversibility` is `irreversible`, else empty) only
+colours the row's caution badge (`tag`: `Red Zone`, `Irreversible`, `PROD`,
+`blocks N`) and weights the passkey. A regular P0 ask ranks above a P2 Red
+Zone ask.
+
+### 11.2 "Need more information" is not an answer
+
+`POST /api/question` `{issue_id, body, expected_updated_at?}` posts one
+`FENG_QUESTION <text>` comment on the gate and mirrors it onto the blocked
+Bead (`rexapi.ask_question` → `asks.ask_question_once`), then starts the
+delivery command so the owner is woken. It **never** calls `/api/answer`,
+never moves a label and never resolves the gate: the row stays in Needs
+Decision. Because the write can only add a comment, the Tailscale device
+allowlist alone admits it — no WebAuthn challenge. `FENG_QUESTION` is not an
+answer for `recorded_answer`, and the board's own actor never counts it as
+owner action for WAITING. Owner replies (the lead's next comment) render inline
+on the card from `GET /api/detail/<id>`.
+
+**Card revision.** `bd comments add` does not bump `updated_at`, so each
+Needs Decision row carries `comment_count` and `revision =
+"<updated_at>#<comment_count>"`; the card's stale check compares `revision`.
+
+### 11.3 Provenance labels
+
+The CI, diff-impact and spend receipt strips each end with `per <owner> · <age>`,
+where `<owner>` is `owner_label` and `<age>` is the wait age of the ask.
+
+### 11.4 Withdrawn by owner
+
+A gate whose metadata carries `withdraw_requested` (set by a lead) renders
+`withdraw_requested: true` and is collapsed into one expandable
+**Withdrawn by owner** strip with a 1-tap dismiss (client-side, per session).
+Leads still cannot close gates: the gate stays open until the owner resolves it.
