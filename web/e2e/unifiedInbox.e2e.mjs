@@ -535,8 +535,18 @@ const reportErrors = (label, errors) => {
     await page.route('**/api/scopes/orchid-bay%2Fledger/refresh', (route) =>
       route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'fixture: brief source unavailable' }) }),
     )
+    // The injected 500 is the point of this gate, so the one console line the browser logs for it is
+    // expected. Ignore exactly that, only while the route is in place; every other error still fails.
+    const injectedFailure = (m) =>
+      m.type() === 'error' && m.text().includes('Failed to load resource') && m.location().url.includes('/orchid-bay%2Fledger/refresh')
+    const errorsBefore = errors.length
+    const consoleTap = (m) => {
+      if (injectedFailure(m)) errors.pop() // openInbox's own console listener just pushed this line
+    }
+    page.on('console', consoleTap)
     await ledgerRefresh.click()
     await ledgerRow.locator('[data-testid="brief-row-refresh"][data-refresh-error="true"]').waitFor({ state: 'attached', timeout: 8000 })
+    page.off('console', consoleTap)
     const failedButton = await ledgerRefresh.evaluate((el) => ({
       text: el.textContent.replace(/\s+/g, ' ').trim(),
       title: el.getAttribute('title'),
@@ -547,6 +557,8 @@ const reportErrors = (label, errors) => {
     if (!failedButton.text.includes('Couldn’t refresh')) fail(`brief refresh error: the row does not say it failed: ${JSON.stringify(failedButton)}`)
     if (!failedButton.title?.includes('fixture: brief source unavailable')) fail(`brief refresh error: the reason is not on the row: ${JSON.stringify(failedButton)}`)
     else log('brief refresh error: a failed refresh is said on its row, with the reason, and the button can be retried')
+    // Nothing else was logged while the request failed: only the expected line was let through.
+    if (errors.length !== errorsBefore) fail(`brief refresh error: unexpected errors during the failed refresh: ${JSON.stringify(errors.slice(errorsBefore))}`)
     await page.unroute('**/api/scopes/orchid-bay%2Fledger/refresh')
     const retried = page.waitForResponse((r) => r.request().method() === 'POST' && refreshPath(r.url()) === '/api/scopes/orchid-bay/ledger/refresh')
     await ledgerRefresh.click()
