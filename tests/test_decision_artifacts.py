@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -769,6 +770,165 @@ def test_producer_full_v1_2_card_round_trips_with_zero_warnings() -> None:
 
 def _view_issue(artifacts, layout=None, issue_id="gate-1"):
     return _issue(artifacts, layout or _layout_one_row([a["id"] for a in artifacts]), issue_id=issue_id)
+
+
+def _worker_pool_state_file(tmp_path: Path, *, updated_at: str | None = None) -> Path:
+    pool_file = tmp_path / "pool" / "hosts.json"
+    pool_file.parent.mkdir(parents=True, exist_ok=True)
+    stamp = updated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = {
+        "version": 1,
+        "backend": "colab",
+        "auto_boot": True,
+        "cu_floor": 100.0,
+        "last_cu_balance": 842.5,
+        "max_vms": 3,
+        "max_workers_per_host": 4,
+        "failover_order": ["colab", "local"],
+        "updated_at": stamp,
+        "hosts": {
+            "worker-1": {
+                "name": "worker-1",
+                "slot": 1,
+                "backend": "colab",
+                "state": "ACTIVE",
+                "healthy": True,
+                "active_workers": 2,
+                "max_workers": 4,
+                "born_at": stamp,
+                "url": "http://127.0.0.1:4101",
+                "remote_worktree_root": "/root/private-worktrees",
+                "tunnel_pid": 98765,
+            },
+            "worker-2": {
+                "name": "worker-2",
+                "slot": 2,
+                "backend": "colab",
+                "state": "STOPPED",
+                "healthy": False,
+                "active_workers": 0,
+                "max_workers": 4,
+                "stop_reason": "idle_timeout",
+            },
+        },
+    }
+    pool_file.write_text(json.dumps(payload), encoding="utf-8")
+    return pool_file
+
+
+def _local_workers_state(state_dir: Path) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "local-workers.json").write_text(
+        json.dumps({
+            "local-1": {
+                "session_id": "local-1",
+                "bead_id": "bd-local-1",
+                "state": "done",
+            }
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_live_pool_hydrates_worker_pool_state_fields_and_scopes(tmp_path: Path) -> None:
+    from amaryl import decision_artifacts as D
+
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pool_file = _worker_pool_state_file(tmp_path, updated_at=stamp)
+    state_dir = tmp_path / "state"
+    _local_workers_state(state_dir)
+    cfg = BoardConfig(demo=False, state_dir=state_dir, web_worker_pool_state=pool_file)
+    base_art = copy.deepcopy(VALID["live_pool"])
+
+    all_res = D.resolve_live_artifact(cfg, base_art, issue_id="gate-1")
+    assert all_res["status"] == "ok"
+    assert all_res["as_of"] == stamp
+    assert all_res["cu_balance"] == 842.5
+    assert all_res["cu_floor"] == 100.0
+    assert all_res["max_vms"] == 3
+    assert all_res["max_workers_per_host"] == 4
+    assert all_res["active_count"] == 1
+    assert all_res["total_active_workers"] == 2
+    assert [h["name"] for h in all_res["hosts"]] == ["worker-1", "worker-2"]
+    for host in all_res["hosts"]:
+        assert "url" not in host
+        assert "remote_worktree_root" not in host
+        assert "tunnel_pid" not in host
+    assert all_res["host"]["memory"]["total_gb"] > 0
+    assert any(w["backend"] == "local" and w["bead_id"] == "bd-local-1" for w in all_res["workers"])
+    assert all_res["counts"]["total"] == len(all_res["workers"])
+
+    colab_art = copy.deepcopy(base_art)
+    colab_art["scope"] = "colab"
+    colab = D.resolve_live_artifact(cfg, colab_art, issue_id="gate-1")
+    assert colab["status"] == "ok"
+    assert colab["as_of"] == stamp
+    for key in (
+        "cu_balance",
+        "cu_floor",
+        "max_vms",
+        "max_workers_per_host",
+        "active_count",
+        "total_active_workers",
+        "hosts",
+    ):
+        assert key in colab
+    assert colab["cu_balance"] == 842.5
+    assert colab["total_active_workers"] == 2
+    assert colab["hosts"] and all(h["backend"] == "colab" for h in colab["hosts"])
+    assert "host" not in colab
+    assert "workers" not in colab or all(w["backend"] == "colab" for w in colab["workers"])
+
+    local_art = copy.deepcopy(base_art)
+    local_art["scope"] = "local"
+    local = D.resolve_live_artifact(cfg, local_art, issue_id="gate-1")
+    assert local["status"] == "ok"
+    assert local["workers"] and all(w["backend"] == "local" for w in local["workers"])
+    assert local["host"]["memory"]["total_gb"] > 0
+    assert "hosts" not in local
+    assert "cu_balance" not in local
+
+
+def test_live_pool_unavailable_when_pool_state_missing_unreadable_or_stale(tmp_path: Path) -> None:
+    from amaryl import decision_artifacts as D
+
+    state_dir = tmp_path / "state"
+    _local_workers_state(state_dir)
+    art = copy.deepcopy(VALID["live_pool"])
+
+    missing_cfg = BoardConfig(
+        demo=False,
+        state_dir=state_dir,
+        web_worker_pool_state=tmp_path / "pool" / "missing.json",
+    )
+    missing = D.resolve_live_artifact(missing_cfg, art, issue_id="gate-1")
+    assert missing["status"] == "unavailable" and missing["reason"]
+
+    bad_file = tmp_path / "pool-bad" / "hosts.json"
+    bad_file.parent.mkdir(parents=True, exist_ok=True)
+    bad_file.write_text("{not valid json", encoding="utf-8")
+    unreadable_cfg = BoardConfig(demo=False, state_dir=state_dir, web_worker_pool_state=bad_file)
+    unreadable = D.resolve_live_artifact(unreadable_cfg, art, issue_id="gate-1")
+    assert unreadable["status"] == "unavailable" and unreadable["reason"]
+
+    stale_stamp = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale_file = _worker_pool_state_file(tmp_path / "stale", updated_at=stale_stamp)
+    stale_cfg = BoardConfig(demo=False, state_dir=state_dir, web_worker_pool_state=stale_file)
+    stale = D.resolve_live_artifact(stale_cfg, art, issue_id="gate-1")
+    assert stale["status"] == "unavailable" and stale["reason"]
+
+    for res in (missing, unreadable, stale):
+        assert set(res) == {"status", "reason"}
+        for key in (
+            "cu_balance",
+            "cu_floor",
+            "max_vms",
+            "max_workers_per_host",
+            "active_count",
+            "total_active_workers",
+            "hosts",
+        ):
+            assert key not in res
 
 
 def test_live_pool_demo_happy_and_scopes() -> None:
