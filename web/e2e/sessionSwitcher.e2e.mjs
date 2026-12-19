@@ -19,8 +19,9 @@
  *   6. the phone header switches sessions with no slot chrome;
  *   7. the hover `->N` ghost and the sidebar "open on the right" rule are gone;
  *   8. the open list is an opaque, bordered, shadowed top-layer surface at the trigger's left edge
- *      and inside the viewport; trigger children never overlap at 1440x900; the phone trigger
- *      shows the repo dot, the active session's label and the harness pill;
+ *      and inside the viewport; trigger children never overlap at 1440x900; the phone title
+ *      shows the repo dot, the active session's label and the harness pill and opens the bottom
+ *      sheet of the repo's sibling sessions (gated in full in phoneLayout.e2e.mjs);
  *   9. in-slot switch keeps every sibling box and frame; the undo/notice toasts float below Row 2
  *      of every pane header and clear every composer;
  *  10. the desktop dropdown is >= 540px wide (viewport-clamped) with untruncated 13px titles that
@@ -331,16 +332,18 @@ await gate('6. The phone header switches sessions with no slot chrome', async ()
   })
   if (chrome.triggers + chrome.header > 0) fail(`phone: slot chrome present ${JSON.stringify(chrome)}`)
   else log('phone: no layout switcher, no desktop toolbar, no slot numbers')
-  // The phone header title is the dropdown.
+  // The phone title opens the bottom sheet of the repo's sibling sessions (not the popover list);
+  // the full sheet behaviour is gated in phoneLayout.e2e.mjs.
   const trigger = page.locator(`${TRIGGER}:visible`).first()
   await trigger.waitFor({ timeout: 5000 })
   await trigger.click()
-  const list = page.locator(`${LIST}:visible`).last()
-  await list.waitFor({ timeout: 5000 })
-  await list.locator('[data-testid="session-switcher-row"][data-key="orchid-bay:oc"]').click()
+  const sheet = page.locator('[data-testid="phone-repo-sheet"]')
+  await sheet.waitFor({ state: 'visible', timeout: 5000 })
+  if ((await page.locator(`${LIST}`).count()) !== 0) fail('phone: the title opened the desktop popover list')
+  await sheet.locator('[data-key="lumen-park:agy"]').click()
   await page.waitForFunction(
     hasSlot,
-    [[0, 'orchid-bay:oc']],
+    [[0, 'lumen-park:agy']],
     { timeout: 5000 },
   )
   const st = await state(page)
@@ -567,7 +570,8 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-2x1-1440x900.png') })
     await ctx.close()
   }
-  // Phone 390x844: the top-bar trigger shows the repo dot, the active session's repo/label and the harness pill.
+  // Phone 390x844: the top-bar title shows the repo dot, the active session's label and the harness pill,
+  // and opens the repo sibling sheet below itself (phoneLayout.e2e.mjs gates the sheet).
   {
     const { ctx, page } = await newPage({ width: 390, height: 844 })
     await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
@@ -584,37 +588,22 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
     if (dot.alpha < 0.95) fail(`phone trigger: repo dot is not filled (alpha ${dot.alpha.toFixed(2)}, ${dot.raw})`)
     else log(`phone trigger: repo dot is filled (${dot.raw}, alpha ${dot.alpha.toFixed(2)})`)
     await trigger.click()
-    const list = page.locator(`${LIST}:visible`).last()
-    await list.waitFor({ timeout: 5000 })
-    await page.waitForTimeout(400)
-    // Exactly one list is open, and it hangs below the phone trigger, never at the viewport's origin over the bar.
-    const surface = await phoneSurface(page)
-    if (surface.visibleLists !== 1) fail(`phone list: ${surface.visibleLists} lists are visible (expected exactly one)`)
-    else if (surface.visibleTriggers !== 1) fail(`phone list: ${surface.visibleTriggers} triggers are visible (expected exactly one)`)
-    else log('phone list: exactly one listbox and one trigger are visible')
-    if (surface.list && surface.trigger) {
-      // Every visible list hangs below the trigger (top >= trigger bottom - 2); one anchored at the
-      // viewport's origin (a hidden trigger's) fails this.
-      const stray = surface.listBoxes.filter((l) => l.y < surface.trigger.bottom - 2)
-      if (stray.length > 0) fail(`phone list: ${stray.length} list(s) open above the trigger's bottom ${surface.trigger.bottom.toFixed(1)} (top ${stray.map((l) => l.y.toFixed(1)).join(', ')}): anchored at the viewport origin, not the trigger`)
-      else log(`phone list: every list hangs below the trigger (trigger bottom ${surface.trigger.bottom.toFixed(1)}, list top ${surface.list.y.toFixed(1)})`)
-      if (surface.covered > 0) fail(`phone list: ${surface.covered} open list(s) are painted over (the top bar sits on top)`)
-    }
-    // One list, one search field with focus.
-    const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
-    if (focused !== 'session-switcher-search') fail(`phone list: focus is on ${JSON.stringify(focused)}, expected the list's search field`)
+    const sheet = page.locator('[data-testid="phone-repo-sheet"]')
+    await sheet.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator(`${LIST}`).count()) !== 0) fail('phone: the title opened the desktop popover list')
+    await page.waitForTimeout(700)
     const geo = await page.evaluate(
-      ({ listSel, trigSel }) => {
-        const list = [...document.querySelectorAll(listSel)].find((x) => x.getClientRects().length > 0)
+      ({ sheetSel, trigSel }) => {
+        const sheet = document.querySelector(sheetSel)
         const t = [...document.querySelectorAll(trigSel)].find((x) => x.getClientRects().length > 0).getBoundingClientRect()
-        const l = list.getBoundingClientRect()
-        return { left: l.x, right: l.right, top: l.y, triggerLeft: t.x, vw: innerWidth }
+        const l = sheet.getBoundingClientRect()
+        return { left: l.x, right: l.right, top: l.y, bottom: l.bottom, vw: innerWidth, vh: innerHeight, triggerBottom: t.bottom }
       },
-      { listSel: LIST, trigSel: TRIGGER },
+      { sheetSel: '[data-testid="phone-repo-sheet"]', trigSel: TRIGGER },
     )
-    if (geo.left < geo.triggerLeft - 4 || geo.left > geo.triggerLeft + 4) fail(`phone list: left ${geo.left.toFixed(1)} is not the trigger's left edge (${geo.triggerLeft.toFixed(1)})`)
-    else if (geo.left < 0 || geo.right > geo.vw) fail(`phone list: leaves the viewport (${geo.left.toFixed(0)}..${geo.right.toFixed(0)} of ${geo.vw})`)
-    else log(`phone list: left edge on the trigger's, inside the viewport (${geo.left.toFixed(0)}..${geo.right.toFixed(0)})`)
+    if (geo.top < geo.triggerBottom - 2) fail(`phone sheet: it covers the title bar (sheet top ${geo.top.toFixed(1)}, trigger bottom ${geo.triggerBottom.toFixed(1)})`)
+    else if (geo.left < 0 || geo.right > geo.vw || Math.abs(geo.bottom - geo.vh) > 1) fail(`phone sheet: it does not span the bottom of the viewport (${JSON.stringify(geo)})`)
+    else log(`phone sheet: below the title bar, spanning the bottom of the viewport (${geo.left | 0}..${geo.right | 0} of ${geo.vw})`)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-phone-390x844.png') })
     await ctx.close()
   }
@@ -1062,7 +1051,8 @@ await gate('10. Wide dropdown with untruncated titles; two-row headers with a >=
     await page.keyboard.press('Escape')
     await ctx.close()
   }
-  // Phone 390x844: no horizontal overflow, and the dropdown is a full-width sheet inside the viewport.
+  // Phone 390x844: no horizontal overflow; the title opens no dropdown (the repo sibling sheet
+  // is gated in phoneLayout.e2e.mjs), and no pane header shows a Row 1 title that would repeat it.
   {
     const { ctx, page } = await newPage({ width: 390, height: 844 })
     await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
@@ -1071,15 +1061,15 @@ await gate('10. Wide dropdown with untruncated titles; two-row headers with a >=
     else log('phone: no horizontal overflow (390x844)')
     const trigger = page.locator(`${TRIGGER}:visible`).first()
     await trigger.click({ timeout: 5000 })
-    const list = page.locator(`${LIST}:visible`).last()
-    await list.waitFor({ timeout: 5000 })
-    await settleList(page)
-    const dg = await list.evaluate((el) => {
+    await page.locator('[data-testid="phone-repo-sheet"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(700)
+    const dg = await page.locator('[data-testid="phone-repo-sheet"]').evaluate((el) => {
       const r = el.getBoundingClientRect()
-      return { x: r.x, right: r.right, w: r.width, vw: innerWidth, truncated: [...el.querySelectorAll('.am-switcher__title')].filter((t) => t.scrollHeight > t.clientHeight + 1).length }
+      return { x: r.x, right: r.right, w: r.width, vw: innerWidth }
     })
-    if (dg.x < 0 || dg.right > dg.vw) fail(`phone: dropdown leaves the viewport (${dg.x.toFixed(0)}..${dg.right.toFixed(0)} of ${dg.vw})`)
-    else log(`phone: dropdown is a ${dg.w.toFixed(0)}px sheet inside the viewport, ${dg.truncated} truncated title(s)`)
+    if (dg.x < 0 || dg.right > dg.vw) fail(`phone: sibling sheet leaves the viewport (${dg.x.toFixed(0)}..${dg.right.toFixed(0)} of ${dg.vw})`)
+    else log(`phone: the sibling sheet is a ${dg.w.toFixed(0)}px sheet inside the viewport, no dropdown opens`)
+    if ((await page.locator(`${LIST}`).count()) !== 0) fail('phone: the title opened the desktop dropdown')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-wide-phone-390x844.png') })
     await ctx.close()
   }

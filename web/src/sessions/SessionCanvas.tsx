@@ -995,7 +995,7 @@ function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
       onClick={onOpen}
     >
       {hue != null && <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(hue) } as CSSProperties} aria-hidden />}
-      <span className="truncate" data-testid="switcher-label">{label}</span>
+      <span className="am-switcher__repo min-w-0 flex-1 truncate" data-testid="switcher-label">{label}</span>
       {pill && (
         <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] font-semibold leading-4" data-harness-pill={pill}>
           {pill}
