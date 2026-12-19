@@ -160,6 +160,10 @@ export function App() {
   const [railDetail, setRailDetail] = useState<DetailResponse | null>(null)
   const [railSelectedOption, setRailSelectedOption] = useState<number | null>(null)
   const railNavGuardRef = useRef<((proceed: () => void) => void) | null>(null)
+  // The result banner and the sending state of a decision sent from the rail card. One slot
+  // for both cards showed the rail's "Answered" on the main card and greyed its Approve out.
+  const [railFeedback, setRailFeedback] = useState<Feedback | null>(null)
+  const [railSubmitting, setRailSubmitting] = useState(false)
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
@@ -274,7 +278,8 @@ export function App() {
   const [enroll, setEnroll] = useState<{ open: boolean; token: string }>({ open: false, token: '' })
   const [nudgeLead, setNudgeLead] = useState<LeadRow | null>(null)
   const [reviewTarget, setReviewTarget] = useState<ReviewTargetRef | null>(null)
-  const [parkDefer, setParkDefer] = useState<{ kind: 'park' | 'defer'; item: QueueItem } | null>(null)
+  // `surface` names the card that opened it, so the result lands on that card alone.
+  const [parkDefer, setParkDefer] = useState<{ kind: 'park' | 'defer'; item: QueueItem; surface?: 'main' | 'rail' } | null>(null)
   const [dismissItem, setDismissItem] = useState<QueueItem | null>(null)
   const [peek, setPeek] = useState<string | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -1786,12 +1791,17 @@ export function App() {
       id: string,
       body: string,
       opts?: { expectedUpdatedAt?: string; force?: boolean },
+      surface: 'main' | 'rail' = 'main',
     ): Promise<boolean> => {
       const cleanBody = body.trim()
       if (!cleanBody) return false
-      const wasOnAskRoute = route.name === 'needs' && route.id === id
-      setSubmitting(true)
-      setFeedback(null)
+      // The rail's card sends in place: its state is its own and it never moves the route.
+      const onMain = surface === 'main'
+      const wasOnAskRoute = onMain && route.name === 'needs' && route.id === id
+      const setSending = onMain ? setSubmitting : setRailSubmitting
+      const setResult = onMain ? setFeedback : setRailFeedback
+      setSending(true)
+      setResult(null)
       // Optimistically remove from Needs you immediately for snappy feedback; rollback on error.
       const remaining = needs.filter((i) => i.id !== id)
       setPendingAnswered((prev) => ({ ...prev, [id]: { body: cleanBody, at: new Date().toISOString() } }))
@@ -1813,7 +1823,7 @@ export function App() {
               navigate({ name: 'needs', id })
             }
             const msg = String(data.message || 'This ask changed since you opened it.')
-            setFeedback({
+            setResult({
               kind: 'conflict',
               conflictKind: 'stale_revision',
               currentUpdatedAt: typeof data.current_updated_at === 'string' ? data.current_updated_at : undefined,
@@ -1822,7 +1832,7 @@ export function App() {
             showToast(msg)
             return false
           }
-          setFeedback({
+          setResult({
             kind: 'conflict',
             conflictKind: 'already_answered',
             text: String(data.message || 'Already answered (first answer wins).'),
@@ -1836,12 +1846,12 @@ export function App() {
             return next
           })
           const msg = String(data.detail || data.message || `Write failed (${status})`)
-          setFeedback({ kind: 'error', text: msg })
+          setResult({ kind: 'error', text: msg })
           showToast(msg)
           return false
         } else {
           const delivery = (data.delivery as { message?: string } | undefined)?.message
-          setFeedback({ kind: 'ok', text: String(data.message || `Answered ${id}.`), delivery })
+          setResult({ kind: 'ok', text: String(data.message || `Answered ${id}.`), delivery })
           showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
           // SSE queue_changed already delivers the updated queue; refresh board quietly in background.
           void getBoard().then((b) => {
@@ -1858,11 +1868,11 @@ export function App() {
           return next
         })
         const msg = err instanceof Error ? err.message : String(err)
-        setFeedback({ kind: 'error', text: msg })
+        setResult({ kind: 'error', text: msg })
         showToast(msg)
         return false
       } finally {
-        setSubmitting(false)
+        setSending(false)
       }
     },
     [needs, route, navigate, showToast, refreshScopes],
@@ -1876,15 +1886,20 @@ export function App() {
       id: string,
       body: string,
       opts?: { expectedUpdatedAt?: string; force?: boolean },
+      surface: 'main' | 'rail' = 'main',
     ): Promise<boolean> => {
       const cleanBody = body.trim()
       if (!cleanBody) return false
-      setSubmitting(true)
+      // A question sends from the card that asked it, and never moves the route.
+      const onMain = surface === 'main'
+      const setSending = onMain ? setSubmitting : setRailSubmitting
+      const setResult = onMain ? setFeedback : setRailFeedback
+      setSending(true)
       try {
         const { status, data } = await askQuestion(id, cleanBody, opts)
         if (status === 409 && data.stale_revision) {
           const msg = String(data.message || 'This ask changed since you opened it.')
-          setFeedback({
+          setResult({
             kind: 'conflict',
             conflictKind: 'stale_revision',
             currentUpdatedAt: typeof data.current_updated_at === 'string' ? data.current_updated_at : undefined,
@@ -1895,21 +1910,21 @@ export function App() {
         }
         if (status >= 400 || data.ok === false) {
           const msg = String(data.detail || data.message || `Question not sent (${status})`)
-          setFeedback({ kind: 'error', text: msg })
+          setResult({ kind: 'error', text: msg })
           showToast(msg)
           return false
         }
         const delivery = (data.delivery as { message?: string } | undefined)?.message
-        setFeedback({ kind: 'ok', text: String(data.message || `Question sent on ${id}.`), delivery })
+        setResult({ kind: 'ok', text: String(data.message || `Question sent on ${id}.`), delivery })
         showToast(delivery ? `Question sent · ${delivery}` : 'Question sent')
         return true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        setFeedback({ kind: 'error', text: msg })
+        setResult({ kind: 'error', text: msg })
         showToast(msg)
         return false
       } finally {
-        setSubmitting(false)
+        setSending(false)
       }
     },
     [showToast],
@@ -2554,12 +2569,12 @@ export function App() {
         optionalLinkTemplate={queue?.optional_link_template}
         discussRepoLabel={discussLabel}
         onDiscussAgy={discussDecisionAgy}
-        submitting={submitting}
-        feedback={feedback}
-        onSubmitAnswer={answer}
-        onAskQuestion={question}
-        onOpenPark={(item) => setParkDefer({ kind: 'park', item })}
-        onOpenDefer={(item) => setParkDefer({ kind: 'defer', item })}
+        submitting={rail ? railSubmitting : submitting}
+        feedback={rail ? railFeedback : feedback}
+        onSubmitAnswer={(id, body, opts) => answer(id, body, opts, surface)}
+        onAskQuestion={(id, body, opts) => question(id, body, opts, surface)}
+        onOpenPark={(item) => setParkDefer({ kind: 'park', item, surface })}
+        onOpenDefer={(item) => setParkDefer({ kind: 'defer', item, surface })}
         onDismissAsk={setDismissItem}
         onOpenDetail={setDetailId}
         onSelectAsk={rail ? (id) => setRailSelectedKey(askKey(id)) : (id) => openAsk(id)}
@@ -2974,7 +2989,9 @@ export function App() {
         passkey={passkey}
         onClose={() => setParkDefer(null)}
         onDone={(msg, ok) => {
-          setFeedback({ kind: ok ? 'ok' : 'error', text: msg })
+          const result: Feedback = { kind: ok ? 'ok' : 'error', text: msg }
+          if (parkDefer?.surface === 'rail') setRailFeedback(result)
+          else setFeedback(result)
           if (ok) {
             showToast(msg)
             void loadAll()

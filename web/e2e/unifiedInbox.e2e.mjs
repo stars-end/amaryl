@@ -1100,6 +1100,108 @@ const reportErrors = (label, errors) => {
     }
   }
 
+  // 3b. A decision sent from the rail card is the rail's own. Answering used to reach past
+  //     its card three ways: one sending state greyed the other card's Approve out, one result
+  //     banner showed the rail's result on the main card, and the "move on to the next ask"
+  //     an answer does for the main view took the main route off its gate. The writes are
+  //     answered at the page layer (the fixture has no write endpoint): nothing is recorded.
+  {
+    const T = { timeout: 1500 }
+    const RESULT = 'RAIL_CARD_RESULT_MARKER'
+    const banner = (scope, text) => scope.locator('[role="status"]').filter({ hasText: text })
+    const approveLabel = async (scope) => (await scope.getByTestId('ask-approve').innerText(T).catch(() => '<gone>')).replace(/\s+/g, ' ').trim()
+    const approveEnabled = async (scope) => (await scope.getByTestId('ask-approve').count()) === 1 ? !(await scope.getByTestId('ask-approve').isDisabled()) : null
+    const cardGate = async (scope) => ((await scope.locator('header').first().innerText(T).catch(() => '')).match(/fx-gate-[a-z]+/)?.[0]) || ''
+    const url = (page) => page.url().replace(BASE, '')
+    // The challenge signs the write; the fixture has no signer, so demo mode stands in.
+    const stubChallenge = (ctx) =>
+      ctx.route('**/api/auth/challenge', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ challenge_id: 'fixture-challenge', demo_bypass: true }),
+        }),
+      )
+    // A held, then refused write: the only in-flight state a card can show. The console logs
+    // the 500 this test asked for, so that one line is not counted against the product.
+    const holdThenRefuse = (ctx) => {
+      let release = null
+      const gate = new Promise((resolve) => { release = resolve })
+      ctx.route('**/api/answer', async (route) => {
+        await gate
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: RESULT }) })
+      })
+      return release
+    }
+
+    // A. Two cards on two gates: the rail sends, and the main card neither knows nor shows it.
+    {
+      const { ctx, page, errors } = await openRailAt('#/home')
+      const mainPane = page.locator('main.am-main > .am-view [data-testid="inbox-reading-pane"]')
+      const railCard = page.locator(RAIL_PANE)
+      const release = holdThenRefuse(ctx)
+      try {
+        await stubChallenge(ctx)
+        await railRow(page, 'fx-gate-blocks').click()
+        await page.waitForTimeout(500)
+        const mainGate = await cardGate(mainPane)
+        const railGate = await cardGate(railCard)
+        if (!mainGate || !railGate || mainGate === railGate) {
+          fail(`rail-card: need the two cards on different gates to tell their states apart (main "${mainGate}", rail "${railGate}")`)
+        } else {
+          log(`rail-card: the main card reads ${mainGate}, the rail card reads ${railGate}`)
+          if ((await approveLabel(railCard)) === '<gone>') fail('rail-card: the rail card has no Approve to send from')
+          await railCard.getByTestId('ask-approve').click(T)
+          await page.waitForTimeout(350)
+          // In flight: the main card's Approve is not the rail's sending state.
+          const mainLabel = await approveLabel(mainPane)
+          if (/sending/i.test(mainLabel)) fail(`rail-card: sending from the rail put the main card into "Sending…" (${JSON.stringify(mainLabel)})`)
+          else log(`rail-card: sending from the rail leaves the main card's Approve as "${mainLabel}"`)
+          if ((await approveEnabled(mainPane)) !== true) fail('rail-card: sending from the rail disabled the main card\'s Approve')
+          if (url(page) !== '/#/home') fail(`rail-card: sending from the rail moved the main route while sending (${url(page)})`)
+          release()
+          await banner(railCard, RESULT).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+          await page.waitForTimeout(300)
+          if ((await banner(railCard, RESULT).count()) < 1) fail('rail-card: the result of a decision sent from the rail is not shown on the rail card')
+          else log('rail-card: a decision sent from the rail shows its result on the rail card')
+          if ((await banner(mainPane, RESULT).count()) !== 0) fail('rail-card: the result of a decision sent from the rail is also shown on the main card')
+          else log('rail-card: a decision sent from the rail puts no result banner on the main card')
+          if ((await cardGate(mainPane)) !== mainGate) fail(`rail-card: a decision sent from the rail changed the main card's gate ("${mainGate}" -> "${await cardGate(mainPane)}")`)
+          if (url(page) !== '/#/home') fail(`rail-card: a decision sent from the rail moved the main route (${url(page)})`)
+          else log('rail-card: a decision sent from the rail keeps the main route where it was')
+        }
+      } finally {
+        release()
+        reportErrors('rail-card-submit', errors.filter((e) => !/status of 500/.test(e)))
+        await ctx.close()
+      }
+    }
+
+    // B. Both cards on one gate, deep-linked: an answer for the main view moves it on to the
+    //    next ask. An answer from the rail must not.
+    {
+      const { ctx, page, errors } = await openRailAt('#/needs/fx-gate-blocks')
+      const railCard = page.locator(RAIL_PANE)
+      try {
+        await stubChallenge(ctx)
+        await ctx.route('**/api/answer', (route) =>
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, message: RESULT }) }),
+        )
+        if ((await approveLabel(railCard)) === '<gone>') fail('rail-card: the rail card has no Approve to send from')
+        await railCard.getByTestId('ask-approve').click(T)
+        await banner(railCard, RESULT).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+        await page.waitForTimeout(500)
+        if (url(page) !== '/#/needs/fx-gate-blocks') fail(`rail-card: answering from the rail took the main view off the gate it is reading (${url(page)})`)
+        else log('rail-card: answering from the rail keeps the main view on the gate it is reading')
+        const railResults = await banner(railCard, RESULT).count()
+        if (railResults !== 1) fail(`rail-card: the rail card does not show its own result (${railResults})`)
+      } finally {
+        reportErrors('rail-card-submit-deep', errors)
+        await ctx.close()
+      }
+    }
+  }
+
   // 4. Stacked, the rail carries one chrome: not Home's title bar again under the rail's own.
   //    Home's bar is the "Home" title with today, the Feed toggle, the bell and Settings.
   for (const [width, height, hash, label] of [[3440, 1440, '#/s', 'sessions-3440'], [3440, 1440, '#/home', 'home-3440'], [1920, 1080, '#/home', 'home-1920']]) {

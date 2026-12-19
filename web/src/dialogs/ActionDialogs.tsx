@@ -254,7 +254,9 @@ export function ParkDeferDialog({
   onClose,
   onDone,
 }: {
-  target: { kind: 'park' | 'defer'; item: QueueItem } | null
+  /** `surface` names the card that opened it (the main view's, or the rail's); the result
+   *  is reported back to that card. Defaults to the main view. */
+  target: { kind: 'park' | 'defer'; item: QueueItem; surface?: 'main' | 'rail' } | null
   liveItem?: QueueItem | null
   onReloadItem?: (issueId: string) => Promise<QueueItem | null>
   passkey: boolean
