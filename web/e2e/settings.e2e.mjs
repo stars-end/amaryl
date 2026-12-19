@@ -97,6 +97,11 @@ async function waitSettingsOpen(page, label) {
     fail(`${label}: Alerts & Auth section missing from Settings`)
     return false
   }
+  const sidebarLayout = page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
+  if ((await sidebarLayout.count()) !== 1) {
+    fail(`${label}: Sidebar & Layout section missing from Settings`)
+    return false
+  }
   if ((await alerts.locator('[data-testid="settings-enroll-passkey"]').count()) !== 1) {
     fail(`${label}: Enroll a passkey control missing from Settings Alerts & Auth`)
     return false
@@ -178,6 +183,10 @@ for (const vp of VIEWPORTS) {
         await alertsSection.scrollIntoViewIfNeeded().catch(() => {})
         await waitAnimations(page)
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-alerts-auth-${vp.width}x${vp.height}.png`) })
+        const layoutSection = page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
+        await layoutSection.scrollIntoViewIfNeeded().catch(() => {})
+        await waitAnimations(page)
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-sidebar-layout-${vp.width}x${vp.height}.png`) })
         // focus is trapped inside the dialog
         for (let i = 0; i < 8; i += 1) await page.keyboard.press('Tab')
         const trapped = await page.evaluate(() => {
@@ -238,6 +247,10 @@ for (const vp of VIEWPORTS) {
           await alertsSection.scrollIntoViewIfNeeded().catch(() => {})
           await waitAnimations(page)
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-alerts-auth-${vp.width}x${vp.height}.png`) })
+          const layoutSection = page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
+          await layoutSection.scrollIntoViewIfNeeded().catch(() => {})
+          await waitAnimations(page)
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-sidebar-layout-${vp.width}x${vp.height}.png`) })
           await escapeClose(page, 'phone header gear Esc')
           log('phone: header gear opens Settings')
         }
@@ -770,6 +783,277 @@ for (const vp of VIEWPORTS) {
       } else {
         log('alerts-auth: account switcher is gone from Fleet usage and the host popover')
       }
+    }
+  } finally {
+    await ctx.close()
+  }
+}
+
+// ---- Sidebar & Layout: active workers display, feed rail auto-hide, per-viewport reset ----
+{
+  console.log('\n== Sidebar & Layout (1440x900) ==')
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => errors.push(`sidebar-layout pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`sidebar-layout console: ${m.text()}`)
+  })
+
+  const settle = async () => {
+    await page.locator('.am-app').waitFor({ timeout: 15000 })
+    await page.waitForLoadState('networkidle')
+    await page.waitForTimeout(300)
+  }
+  const reload = async () => {
+    await page.reload()
+    await settle()
+  }
+  const openFresh = async (tag) => {
+    await fetch(`${BASE}/__fixture/workers?mix=default`)
+    await page.goto(`${BASE}/?fresh=sidebar-${tag}-${Date.now()}#/`)
+    await settle()
+  }
+  const openGear = async (label) => {
+    await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
+    return waitSettingsOpen(page, label)
+  }
+  const layoutSection = () => page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
+  const sideWorkers = () => page.locator('.am-sidebar[data-variant="side"] [data-testid="active-workers"]')
+  const workerFacts = () =>
+    sideWorkers().evaluate((el) => {
+      const shown = (n) => n.getClientRects().length > 0
+      return {
+        expanded: el.querySelector('[data-testid="worker-summary"]')?.getAttribute('aria-expanded') ?? null,
+        summary: el.querySelector('[data-testid="active-workers-summary"]')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+        rows: [...el.querySelectorAll('[data-worker-row]:not([data-worker-row$=":recent"])')]
+          .filter(shown)
+          .map((r) => r.getAttribute('data-worker-row')),
+      }
+    })
+
+  try {
+    // 1. Active workers display defaults to Needs attention only and switches to All.
+    await openFresh('workers')
+    let wf = await workerFacts()
+    if (wf.expanded !== 'false' || wf.rows.length !== 2) {
+      fail(`sidebar-layout: fresh workers should be summary + 2 exception rows (${JSON.stringify(wf)})`)
+    } else {
+      log(`sidebar-layout: fresh sidebar defaults to Needs attention only (${wf.summary}; ${wf.rows.length} exception rows)`)
+    }
+    if (await openGear('sidebar-layout workers open')) {
+      const section = layoutSection()
+      const group = section.locator('[role="radiogroup"][aria-label="Active workers display"]')
+      if ((await group.count()) !== 1) {
+        fail('sidebar-layout: Active workers display radiogroup missing')
+      } else {
+        const attention = group.locator('[role="radio"][data-workers-display="attention"]')
+        const all = group.locator('[role="radio"][data-workers-display="all"]')
+        if ((await attention.count()) !== 1 || (await all.count()) !== 1) {
+          fail('sidebar-layout: active workers display radios missing')
+        } else {
+          if ((await attention.getAttribute('aria-checked')) !== 'true') {
+            fail('sidebar-layout: Needs attention only is not the default choice')
+          }
+          if (!/Needs attention only/.test(await attention.innerText())) {
+            fail(`sidebar-layout: attention radio reads ${JSON.stringify(await attention.innerText())}`)
+          }
+          if ((await all.innerText()).trim() !== 'All') {
+            fail(`sidebar-layout: All radio reads ${JSON.stringify(await all.innerText())}`)
+          }
+          await all.click()
+          await page.waitForTimeout(200)
+          if ((await all.getAttribute('aria-checked')) !== 'true') fail('sidebar-layout: All did not become selected')
+          const stored = JSON.parse((await page.evaluate(() => localStorage.getItem('amaryl.sidebar.sections.v1'))) ?? '{}')
+          if (stored.workers !== true) {
+            fail(`sidebar-layout: All did not persist under the sidebar sections key (${JSON.stringify(stored)})`)
+          }
+          wf = await workerFacts()
+          if (wf.expanded !== 'true' || wf.rows.length !== 6) {
+            fail(`sidebar-layout: All did not expand the mounted sidebar to 6 workers (${JSON.stringify(wf)})`)
+          } else {
+            log('sidebar-layout: choosing All expands the sidebar workers and persists in the existing rail prefs')
+          }
+          await escapeClose(page, 'sidebar-layout workers Esc')
+          await reload()
+          wf = await workerFacts()
+          if (wf.expanded !== 'true' || wf.rows.length !== 6) {
+            fail(`sidebar-layout: All did not survive a reload (${JSON.stringify(wf)})`)
+          } else {
+            log('sidebar-layout: All survives a reload')
+          }
+          if (await openGear('sidebar-layout workers reopen')) {
+            const all2 = layoutSection().locator('[role="radiogroup"][aria-label="Active workers display"] [role="radio"][data-workers-display="all"]')
+            if ((await all2.getAttribute('aria-checked')) !== 'true') {
+              fail('sidebar-layout: Settings did not reflect stored All after reload')
+            }
+            await layoutSection().locator('[role="radio"][data-workers-display="attention"]').click()
+            await page.waitForTimeout(200)
+            wf = await workerFacts()
+            if (wf.expanded !== 'false' || wf.rows.length !== 2) {
+              fail(`sidebar-layout: Needs attention only did not return to summary + 2 exception rows (${JSON.stringify(wf)})`)
+            } else {
+              log('sidebar-layout: choosing Needs attention only restores the summary + exception rows')
+            }
+            const stored2 = JSON.parse((await page.evaluate(() => localStorage.getItem('amaryl.sidebar.sections.v1'))) ?? '{}')
+            if (stored2.workers !== false) {
+              fail(`sidebar-layout: Needs attention only did not persist (${JSON.stringify(stored2)})`)
+            }
+            await escapeClose(page, 'sidebar-layout workers close')
+          }
+        }
+      }
+    }
+
+    // 2. Feed rail auto-hide: default on, off keeps the overlay open on click away, persists.
+    await openFresh('feed')
+    if (await openGear('sidebar-layout feed open')) {
+      const autoHide = layoutSection().locator('[data-testid="settings-feed-auto-hide"]')
+      if ((await autoHide.count()) !== 1) {
+        fail('sidebar-layout: feed rail auto-hide switch missing')
+      } else {
+        if ((await autoHide.getAttribute('aria-checked')) !== 'true') {
+          fail('sidebar-layout: feed rail auto-hide is not on by default')
+        }
+        await autoHide.click()
+        await page.waitForTimeout(150)
+        if ((await autoHide.getAttribute('aria-checked')) !== 'false') fail('sidebar-layout: feed rail auto-hide did not toggle off')
+        const pref = await page.evaluate(() => localStorage.getItem('amaryl.feed.autoHide.v1'))
+        if (pref !== '0') fail(`sidebar-layout: auto-hide off stored as ${pref}`)
+        await escapeClose(page, 'sidebar-layout feed Esc')
+
+        await page.keyboard.press('Control+i')
+        await page
+          .locator('[data-testid="inbox-rail"]')
+          .waitFor({ state: 'visible', timeout: 5000 })
+          .catch(() => fail('sidebar-layout: Ctrl+I did not open the feed rail overlay'))
+        await page.mouse.click(40, 300)
+        await page.waitForTimeout(300)
+        if ((await page.locator('[data-testid="inbox-rail"]').count()) !== 1) {
+          fail('sidebar-layout: click outside closed the rail even with auto-hide off')
+        } else {
+          log('sidebar-layout: auto-hide off keeps the overlay open on click away')
+        }
+        await page.keyboard.press('Escape')
+        await page.waitForTimeout(250)
+        if ((await page.locator('[data-testid="inbox-rail"]').count()) !== 0) {
+          fail('sidebar-layout: Escape did not close the overlay with auto-hide off')
+        }
+
+        await reload()
+        if (await openGear('sidebar-layout feed reload')) {
+          const autoHide2 = layoutSection().locator('[data-testid="settings-feed-auto-hide"]')
+          if ((await autoHide2.getAttribute('aria-checked')) !== 'false') {
+            fail('sidebar-layout: auto-hide off did not survive a reload')
+          }
+          await autoHide2.click()
+          await page.waitForTimeout(150)
+          const pref2 = await page.evaluate(() => localStorage.getItem('amaryl.feed.autoHide.v1'))
+          if (pref2 !== '1') fail(`sidebar-layout: auto-hide on stored as ${pref2}`)
+          await escapeClose(page, 'sidebar-layout feed reload Esc')
+
+          await page.keyboard.press('Control+i')
+          await page
+            .locator('[data-testid="inbox-rail"]')
+            .waitFor({ state: 'visible', timeout: 5000 })
+            .catch(() => fail('sidebar-layout: Ctrl+I did not reopen the overlay after reload'))
+          await page.mouse.click(40, 300)
+          await page.waitForTimeout(300)
+          if ((await page.locator('[data-testid="inbox-rail"]').count()) !== 0) {
+            fail('sidebar-layout: click outside did not close the overlay with auto-hide on')
+          } else {
+            log('sidebar-layout: auto-hide on closes the overlay on click away and the choice persists')
+          }
+        }
+      }
+    }
+
+    // 3. Per-viewport layout defaults and reset (only the chosen tier changes).
+    await page.evaluate(() => {
+      const s = (targetName, url, kind = 'opencode') => ({ kind, targetName, url })
+      const e = { kind: 'opencode', targetName: '', url: null }
+      localStorage.setItem(
+        'amaryl.cockpit.profiles.v1',
+        JSON.stringify({
+          version: 1,
+          profiles: {
+            ultrawide: {
+              version: 3,
+              visible: 4,
+              preset: 'row',
+              slots: [
+                s('lumen-park:oc', '/session/ses_lumen_park'),
+                s('lumen-park:agy', 'agy-acp://lumen-park%3Aagy', 'agy'),
+                s('quill-ferry:oc', '/session/ses_quill_ferry'),
+                s('quill-ferry:agy', 'agy-acp://quill-ferry%3Aagy', 'agy'),
+              ],
+              sizes: [20, 30, 25, 25],
+            },
+            laptop: {
+              version: 3,
+              visible: 2,
+              preset: 'row',
+              slots: [
+                s('lumen-park:oc', '/session/ses_lumen_park'),
+                s('lumen-park:agy', 'agy-acp://lumen-park%3Aagy', 'agy'),
+                e,
+                e,
+              ],
+              sizes: [40, 60],
+            },
+            phone: {
+              version: 3,
+              visible: 1,
+              slots: [s('lumen-park:oc', '/session/ses_lumen_park'), e, e, e],
+              sizes: [100],
+            },
+          },
+        }),
+      )
+    })
+    await reload()
+    if (await openGear('sidebar-layout reset open')) {
+      const readProfiles = () => page.evaluate(() => JSON.parse(localStorage.getItem('amaryl.cockpit.profiles.v1') || 'null'))
+      const resetBtn = (tier) => layoutSection().locator(`[data-testid="settings-reset-layout-${tier}"]`)
+      for (const tier of ['ultrawide', 'laptop', 'phone']) {
+        if ((await resetBtn(tier).count()) !== 1) {
+          fail(`sidebar-layout: reset button missing for ${tier}`)
+        } else {
+          log(`sidebar-layout: ${tier} exposes a reset control`)
+        }
+      }
+
+      await resetBtn('ultrawide').click()
+      await page.waitForTimeout(250)
+      let profiles = await readProfiles()
+      if (profiles.profiles.ultrawide.visible !== 4 || profiles.profiles.ultrawide.slots.some((s) => s.targetName)) {
+        fail(`sidebar-layout: ultrawide reset is ${JSON.stringify(profiles.profiles.ultrawide)}`)
+      } else if (
+        profiles.profiles.laptop.slots[0]?.targetName !== 'lumen-park:oc' ||
+        profiles.profiles.phone.slots[0]?.targetName !== 'lumen-park:oc'
+      ) {
+        fail('sidebar-layout: resetting ultrawide disturbed another viewport profile')
+      } else {
+        log('sidebar-layout: resetting Ultrawide restores its default and leaves Laptop and Phone intact')
+      }
+
+      await resetBtn('laptop').click()
+      await page.waitForTimeout(400)
+      profiles = await readProfiles()
+      if (profiles.profiles.laptop.visible !== 2 || profiles.profiles.laptop.slots.some((s) => s.targetName)) {
+        fail(`sidebar-layout: laptop reset is ${JSON.stringify(profiles.profiles.laptop)}`)
+      } else {
+        log('sidebar-layout: resetting the current Laptop layout restores the 2-column default')
+      }
+
+      await resetBtn('phone').click()
+      await page.waitForTimeout(250)
+      profiles = await readProfiles()
+      if (profiles.profiles.phone.visible !== 1 || profiles.profiles.phone.slots.some((s) => s.targetName)) {
+        fail(`sidebar-layout: phone reset is ${JSON.stringify(profiles.profiles.phone)}`)
+      } else {
+        log('sidebar-layout: resetting Phone restores the 1-column default')
+      }
+      await escapeClose(page, 'sidebar-layout reset close')
     }
   } finally {
     await ctx.close()

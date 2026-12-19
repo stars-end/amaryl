@@ -240,3 +240,67 @@ describe('Settings Alerts & Auth section', () => {
     assert.doesNotMatch(read('../src/views/FleetView.tsx'), /onSwitchAgyAccount/)
   })
 })
+
+describe('Settings Sidebar & Layout section', () => {
+  it('hosts active workers display, feed rail auto-hide and per-viewport layout resets', () => {
+    const settings = read('../src/shell/SettingsDialog.tsx')
+    assert.match(settings, /data-testid="sidebar-layout-section"/)
+    assert.match(settings, /aria-label="Sidebar & Layout"/)
+    assert.match(settings, /Sidebar &amp; Layout/)
+
+    // Active workers display reuses the existing rail fold store; Needs attention only is the default.
+    assert.match(settings, /useRailPrefs/)
+    assert.match(settings, /workersDisplayMode/)
+    assert.match(settings, /role="radiogroup" aria-label="Active workers display"/)
+    assert.match(settings, /data-workers-display="attention"/)
+    assert.match(settings, /data-workers-display="all"/)
+    assert.match(settings, /Needs attention only/)
+    assert.match(settings, />All</)
+    assert.doesNotMatch(settings, /localStorage/)
+
+    // Feed rail auto-hide is a switch owned by App and persisted in feedDock.
+    assert.match(settings, /feedAutoHide: boolean/)
+    assert.match(settings, /onFeedAutoHideChange: \(next: boolean\) => void/)
+    assert.match(settings, /Auto-hide the feed rail/)
+    assert.match(settings, /data-testid="settings-feed-auto-hide"/)
+
+    // Per-viewport defaults and a reset control for each tier.
+    assert.match(settings, /from '\.\.\/sessions\/layoutProfiles'/)
+    assert.match(settings, /TIERS\.map/)
+    assert.match(settings, /defaultProfile\(tier\)/)
+    assert.match(settings, /panes\.tier/)
+    assert.match(settings, /panes\.resetLayout\(tier\)/)
+    assert.match(settings, /data-testid=\{`settings-reset-layout-\$\{tier\}`\}/)
+  })
+
+  it('wires the section from App through the rail prefs, feed prefs and pane stores', () => {
+    const settings = read('../src/shell/SettingsDialog.tsx')
+    assert.match(settings, /feedAutoHide=\{feedAutoHide\}/)
+    assert.match(settings, /onFeedAutoHideChange=\{onFeedAutoHideChange\}/)
+
+    const app = read('../src/App.tsx')
+    assert.match(app, /const \[feedAutoHide, setFeedAutoHide\] = useState\(\(\) => loadFeedAutoHide\(\)\)/)
+    assert.match(app, /saveFeedAutoHide\(next\)/)
+    assert.match(app, /feedAutoHide=\{feedAutoHide\}[\s\S]{0,160}onFeedAutoHideChange=\{updateFeedAutoHide\}/)
+    assert.match(app, /<InboxRail[\s\S]*?autoHide=\{feedAutoHide\}/)
+
+    // Same-tab changes from Settings reach the mounted sidebar without a reload.
+    const active = read('../src/shell/ActiveWorkers.tsx')
+    assert.match(active, /RAIL_PREFS_EVENT/)
+    assert.match(active, /addEventListener\(RAIL_PREFS_EVENT, sync\)/)
+
+    const rail = read('../src/shell/InboxRail.tsx')
+    assert.match(rail, /autoHide\?: boolean/)
+    assert.match(rail, /if \(!overlay \|\| !autoHide\) return/)
+  })
+
+  it('resets per-viewport layouts through usePanes using the pure reset helper', () => {
+    const panes = read('../src/sessions/usePanes.ts')
+    assert.match(panes, /resetLayout: \(tier: LayoutTier\) => void/)
+    assert.match(panes, /resetProfile/)
+    assert.match(panes, /const resetLayout = useCallback/)
+    assert.match(panes, /setState\(initialSlotState\(/)
+    assert.match(panes, /if \(tierRef\.current === targetTier\)/)
+    assert.match(panes, /resetLayout,/)
+  })
+})
