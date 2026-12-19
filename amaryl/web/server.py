@@ -1163,8 +1163,12 @@ def create_app(
                 "delivery": {"target": safe_id, "status": "started", "message": "delivery started (demo mode)"},
             }), None)
 
+        # `force` is the owner's explicit "Send anyway" on a stale card; the writer skips its
+        # stale check for it, as `/api/answer` does. The writer also refuses an id that is not
+        # an open gate or ask (ok=False -> 400) before anything is written.
         result = await asyncio.to_thread(
             rexapi.ask_question, cfg, req.issue_id, body_clean, expected_updated_at=expected_rev,
+            force=req.force,
         )
         if result.get("ok"):
             scopes_tracker.invalidate()

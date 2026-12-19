@@ -470,6 +470,137 @@ def test_question_reply_refuses_a_closed_gate_and_empty_text(monkeypatch, tmp_pa
     assert refused["ok"] is False and refused["already_answered"] is True
 
 
+def test_question_force_skips_the_stale_check_like_an_answer(monkeypatch, tmp_path: Path) -> None:
+    """"Send anyway" on a stale card: `force` reaches `rexapi.ask_question` and skips its
+    stale check, exactly as `answer` does. The server used to drop the flag on the live
+    path, so the stale refusal came back anyway and a question could never be forced."""
+    import amaryl.asks as asks
+    from amaryl.rexapi import ask_question
+
+    gate = {"id": "gate-7", "status": "open", "issue_type": "gate", "await_type": "human",
+            "updated_at": "2026-01-05T00:00:00Z", "metadata": {"ask": "Approve the rollout?"}}
+    stale_checks: list[tuple[str, str]] = []
+    writes: list[list[str]] = []
+
+    def run_bd(_cfg, args, timeout=30, *, write=False):
+        if write:
+            writes.append(list(args))
+        return subprocess.CompletedProcess(args, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr("amaryl.backend._run_bd", run_bd)
+    monkeypatch.setattr(asks, "_run_bd", run_bd)
+    monkeypatch.setattr(asks, "_fresh", lambda _cfg, _iid: dict(gate))
+    monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "")
+    monkeypatch.setattr("amaryl.rexapi._bd_json", lambda _cfg, _args, strict=True: [dict(gate)])
+    monkeypatch.setattr("amaryl.rexapi.start_delivery", lambda _cfg, _issue: _StubDelivery())
+
+    def stale(_cfg, iid, expected):
+        stale_checks.append((iid, expected))
+        return {"ok": False, "id": iid, "conflict": True, "stale_revision": True, "current_updated_at": gate["updated_at"],
+                "message": f"{iid} changed since you opened it."}
+
+    monkeypatch.setattr("amaryl.rexapi.check_expected_updated_at", stale)
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    opened = "2026-01-05T00:00:00Z#0"
+
+    refused = ask_question(cfg, "gate-7", "Which region?", expected_updated_at=opened)
+    assert refused["ok"] is False and refused["stale_revision"] is True and refused["gate_open"] is True
+    assert writes == [], "a stale question must not be written"
+    assert stale_checks == [("gate-7", opened)]
+
+    forced = ask_question(cfg, "gate-7", "Which region?", expected_updated_at=opened, force=True)
+    assert forced["ok"] is True and forced["gate_open"] is True, forced
+    assert stale_checks == [("gate-7", opened)], "force must skip the stale check"
+    added = [args for args in writes if args[:2] == ["comments", "add"]]
+    assert [args[2] for args in added] == ["gate-7"] and added[0][3].startswith("FENG_QUESTION Which region?")
+
+
+def test_question_refuses_an_id_that_is_not_an_open_gate_or_ask(monkeypatch, tmp_path: Path) -> None:
+    """`/api/question` needs no passkey, so "is this an open gate or ask?" is the only thing
+    between a caller and a FENG_QUESTION comment on an arbitrary Bead. A closed gate, a parked
+    ask, a non-human gate and a plain work Bead are refused before anything is written, and
+    `force` (a stale-revision override) does not get past it. The check rides the writer's own
+    locked re-read, so a question costs one `bd show`, not one for the check and one for the write."""
+    import amaryl.asks as asks
+    from amaryl.rexapi import ask_question
+
+    shown: dict[str, dict] = {}
+    writes: list[list[str]] = []
+    stale_checks: list[str] = []
+    shows: list[str] = []
+
+    def run_bd(_cfg, args, timeout=30, *, write=False):
+        if write:
+            writes.append(list(args))
+        return subprocess.CompletedProcess(args, 0, stdout="ok\n", stderr="")
+
+    def fresh(_cfg, iid):
+        shows.append(iid)
+        if iid not in shown:
+            raise RuntimeError(f"Issue not found: {iid}")
+        return dict(shown[iid])
+
+    monkeypatch.setattr(asks, "_run_bd", run_bd)
+    monkeypatch.setattr(asks, "_fresh", fresh)
+    monkeypatch.setattr("amaryl.rexapi.start_delivery", lambda _cfg, _issue: _StubDelivery())
+    monkeypatch.setattr("amaryl.rexapi.check_expected_updated_at",
+                        lambda _cfg, iid, _exp: stale_checks.append(iid) or None)
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.needs_label = "needs-me"
+    cfg.park_state = "parked"
+    cfg.state_dir = tmp_path / "state"
+
+    open_gate = {"id": "gate-open", "status": "open", "issue_type": "gate", "await_type": "human",
+                 "updated_at": "2026-01-05T00:00:00Z"}
+    shown.update({
+        "gate-open": open_gate,
+        "ask-label": {"id": "ask-label", "status": "open", "labels": ["needs-me"], "updated_at": "2026-01-05T00:00:00Z"},
+        "gate-closed": {**open_gate, "id": "gate-closed", "status": "closed"},
+        "gate-deferred": {**open_gate, "id": "gate-deferred", "status": "deferred"},
+        "ask-parked": {"id": "ask-parked", "status": "open", "labels": ["needs-me", "parked"], "updated_at": "2026-01-05T00:00:00Z"},
+        "gate-nonhuman": {**open_gate, "id": "gate-nonhuman", "await_type": "agent"},
+        "work-item": {"id": "work-item", "status": "open", "issue_type": "task", "updated_at": "2026-01-05T00:00:00Z"},
+        "gate-unflagged": {**open_gate, "id": "gate-unflagged", "await_type": ""},
+    })
+
+    # An open human gate and an open labelled ask both take a question.
+    for good in ("gate-open", "ask-label"):
+        ok = ask_question(cfg, good, "Which region?")
+        assert ok["ok"] is True, (good, ok)
+    assert [args[2] for args in writes if args[:2] == ["comments", "add"]] == ["gate-open", "ask-label"]
+    assert shows == ["gate-open", "ask-label"], "one locked re-read per question"
+
+    # Everything else is refused with nothing written and no stale verdict offered.
+    for bad in ("gate-deferred", "ask-parked", "gate-nonhuman", "work-item", "gate-unflagged"):
+        writes.clear()
+        refused = ask_question(cfg, bad, "Which region?")
+        assert refused["ok"] is False and refused.get("not_an_ask") is True, (bad, refused)
+        assert "not an open gate or ask" in refused["message"]
+        assert writes == [], f"{bad}: a question was written to a Bead that is not an open gate or ask"
+    assert stale_checks == [], "a non-ask is refused before the stale check, so no 409 is offered"
+    # A closed gate is a consumed ask: it keeps the specific "already answered" verdict (so the
+    # owner is told what happened to it), still with nothing written.
+    writes.clear()
+    closed = ask_question(cfg, "gate-closed", "Which region?")
+    assert closed["ok"] is False and closed["already_answered"] is True and closed.get("not_an_ask") is None, closed
+    assert writes == []
+    # `force` overrides a stale revision, never the ask check. A missing Bead is refused too.
+    forced = ask_question(cfg, "work-item", "Which?", force=True)
+    assert forced["ok"] is False and forced["not_an_ask"] is True and writes == []
+    missing = ask_question(cfg, "ghost-1", "Which?")
+    assert missing["ok"] is False and missing["not_an_ask"] is True and "not found" in missing["message"]
+    assert shows.count("work-item") == 2 and shows[-1] == "ghost-1", shows
+    # A malformed id never reaches `bd` at all: this route has no passkey binding the id the
+    # owner opened, so flag injection is stopped before the locked re-read.
+    shows.clear()
+    bad = ask_question(cfg, "--flag", "Which?")
+    assert bad["ok"] is False and bad["not_an_ask"] is True and "Invalid Bead ID" in bad["message"]
+    assert shows == [] and stale_checks == []
+
+
 def test_revision_follows_comment_count_and_rejects_a_stale_card(monkeypatch) -> None:
     """`bd comments add` does not bump updated_at, so the card revision is
     `<updated_at>#<comment_count>`. A comment posted since the card opened makes

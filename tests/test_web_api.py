@@ -602,3 +602,86 @@ def test_question_bumps_the_demo_revision_so_a_stale_card_cannot_answer(tmp_path
         # The same stale revision is refused for a second question too, and `force` is the explicit override.
         forced = client.post("/api/question", json={"issue_id": "demo-g1", "body": "And the budget?", "expected_updated_at": opened, "force": True})
         assert forced.status_code == 200 and row()["comment_count"] == 2
+
+
+def _live_question_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list[dict]):
+    """A non-demo app whose writer is replaced by a recorder, so the live `/api/question`
+    path can be exercised without `bd`. The recorder mirrors `rexapi.ask_question`'s
+    contract: it refuses a stale revision unless `force` was passed, and refuses an id that is
+    not an open gate or ask. Only `gate-live-1` is an open gate on this board."""
+    from amaryl.web import server as server_mod
+
+    cfg = _demo_cfg(tmp_path)
+    cfg.demo = False
+    cfg.web_local_only = True
+    cfg.web_local_token = "tok-live-question"
+    cfg.state_dir = tmp_path / "live-state"
+
+    def fake_ask_question(_cfg, issue_id, body, *, expected_updated_at="", force=False):
+        # Mirrors the real writer's order: validate the id, then the ask check, then stale.
+        if issue_id.startswith("-"):
+            return {"ok": False, "id": issue_id, "not_an_ask": True, "gate_open": False, "resolved": False,
+                    "message": f"Invalid Bead ID: {issue_id!r}"}
+        calls.append({"issue_id": issue_id, "body": body, "expected": expected_updated_at, "force": force})
+        if issue_id != "gate-live-1":
+            return {"ok": False, "id": issue_id, "not_an_ask": True, "gate_open": False, "resolved": False,
+                    "message": f"{issue_id} is not an open gate or ask. Nothing written."}
+        if expected_updated_at and not force and expected_updated_at != "2026-01-05T00:00:00Z#1":
+            return {"ok": False, "id": issue_id, "conflict": True, "stale_revision": True, "resolved": False,
+                    "gate_open": True, "current_updated_at": "2026-01-05T00:00:00Z#1",
+                    "message": f"{issue_id} changed since you opened it."}
+        return {"ok": True, "id": issue_id, "gate_open": True, "resolved": False, "already_answered": False,
+                "mirrored": [issue_id], "comment": f"FENG_QUESTION {body}",
+                "message": f"Question posted to {issue_id}; the gate stays open.",
+                "delivery": {"status": "started", "message": "delivery started"}}
+
+    # The server calls the writer through its `rexapi` module reference.
+    monkeypatch.setattr(server_mod.rexapi, "ask_question", fake_ask_question)
+    app = create_app(cfg, unsafe_demo_auth=False, start_poller=False)
+    return app, {"authorization": "Bearer tok-live-question"}
+
+
+def test_question_live_path_threads_force_so_send_anyway_is_not_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """"Send anyway" on a stale card posts `force: true`. On the live (non-demo) path the server
+    used to drop it: `/api/question` passed only `expected_updated_at` to the writer, so the
+    stale check refused the write anyway and the owner could never force a question through.
+    `force` is threaded api_question -> rexapi.ask_question, which skips the stale check like
+    `answer` does."""
+    calls: list[dict] = []
+    app, auth = _live_question_app(tmp_path, monkeypatch, calls)
+    with TestClient(app) as client:
+        stale = {"issue_id": "gate-live-1", "body": "Which region?", "expected_updated_at": "2026-01-05T00:00:00Z#0"}
+        refused = client.post("/api/question", json=stale, headers=auth)
+        assert refused.status_code == 409 and refused.json()["stale_revision"] is True
+        assert calls[-1]["force"] is False, "a plain stale question is refused"
+
+        forced = client.post("/api/question", json={**stale, "force": True}, headers=auth)
+        assert forced.status_code == 200, forced.text
+        assert forced.json()["ok"] is True and forced.json()["gate_open"] is True
+        assert calls[-1]["force"] is True, "the server dropped `force` before it reached the writer"
+        assert calls[-1]["expected"] == "2026-01-05T00:00:00Z#0", "force carries the revision the card opened at"
+
+
+def test_question_live_path_rejects_an_id_that_is_not_an_open_gate_or_ask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """/api/question needs no passkey, so its only guard on what it writes to is "is this an
+    open gate or ask?". The writer refuses that on its own locked re-read (pinned by the asks
+    tests); this gate pins the server's half of the contract: the refusal is a 400 that carries
+    the reason, never a 409 that would offer "Send anyway", and `force` cannot turn it into a write."""
+    calls: list[dict] = []
+    app, auth = _live_question_app(tmp_path, monkeypatch, calls)
+    with TestClient(app) as client:
+        ok = client.post("/api/question", json={"issue_id": "gate-live-1", "body": "Which region?"}, headers=auth)
+        assert ok.status_code == 200 and len(calls) == 1
+        # A well-formed id that is not an open gate/ask: closed gate, unrelated work Bead.
+        for bad_id in ("gate-closed-7", "work-item-9"):
+            resp = client.post("/api/question", json={"issue_id": bad_id, "body": "Which region?"}, headers=auth)
+            assert resp.status_code == 400, (bad_id, resp.status_code, resp.text)
+            body = resp.json()
+            assert body["ok"] is False and body["not_an_ask"] is True and body["resolved"] is False, body
+            assert "stale_revision" not in body, "a non-ask must not be offered as a stale card the owner can force past"
+        # `force` is about a stale revision, not about the id check: it cannot smuggle one past.
+        resp = client.post("/api/question", json={"issue_id": "work-item-9", "body": "Which?", "force": True}, headers=auth)
+        assert resp.status_code == 400 and resp.json()["not_an_ask"] is True
+        # A malformed id maps to 400 too (the id rule itself is pinned unmocked in the asks tests).
+        resp = client.post("/api/question", json={"issue_id": "--flag", "body": "Which?"}, headers=auth)
+        assert resp.status_code == 400

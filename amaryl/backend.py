@@ -487,6 +487,20 @@ def _is_nonhuman_gate(item: dict[str, Any]) -> bool:
     return bool(await_type) and await_type != "human"
 
 
+def is_founder_ask(cfg: BoardConfig, item: dict[str, Any]) -> bool:
+    """True when one Bead, as `bd show` returns it, is waiting on the founder's decision
+    now: an open human gate, or an open ask carrying the needs or human label. This is
+    the one-item form of `_founder_asks`, so a writer that re-reads a Bead under its
+    lock applies the same rule the board lists by."""
+    if not item.get("id") or not is_open_ask(item, cfg.park_state) or _is_nonhuman_gate(item):
+        return False
+    if str(item.get("issue_type") or "").lower() == "gate":
+        return str(item.get("await_type") or "").strip().lower() == "human"
+    labels = {str(lbl).lower() for lbl in (item.get("labels") or [])}
+    wanted = {lbl.lower() for lbl in (cfg.needs_label, "human") if lbl}
+    return bool(wanted & labels)
+
+
 def _founder_asks(cfg: BoardConfig, gates, human, extra, dependencies):
     """One ranking for both refreshes. A label cannot turn a native timer into an ask."""
     gate_ids = {str(g["id"]) for g in gates if g.get("id")}

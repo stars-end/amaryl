@@ -26,6 +26,7 @@ from .backend import (
     clean,
     clear_read_caches,
     comment_counts_for,
+    is_founder_ask,
     is_open_ask,
     parse_owner_options,
     revision_is_stale,
@@ -962,6 +963,9 @@ def ask_question_once(cfg: BoardConfig, issue_id: str, body: str) -> dict[str, A
     One `FENG_QUESTION` comment goes on the gate and is mirrored onto the Bead it
     blocks. The gate stays open in NEEDS YOU, so no label moves and nothing is
     resolved; the caller starts the delivery that wakes the owner.
+
+    Only an open gate or ask takes a question. The route needs no passkey, so this
+    check, on the locked re-read, is what keeps the comment off an arbitrary Bead.
     """
     body = " ".join(str(body or "").split())
     if not body:
@@ -974,11 +978,19 @@ def ask_question_once(cfg: BoardConfig, issue_id: str, body: str) -> dict[str, A
     from .delivery import delivery_target  # local: delivery imports this module
 
     with _answer_lock(cfg):
-        issue = _fresh(cfg, issue_id)
+        try:
+            issue = _fresh(cfg, issue_id)
+        except RuntimeError:
+            return {"ok": False, "id": issue_id, "gate_open": False, "resolved": False, "not_an_ask": True,
+                    "message": f"{issue_id} was not found. Nothing written."}
         reason = already_answered(cfg, issue)
         if reason:
             return {"ok": False, "id": issue_id, "already_answered": True, "duplicate": False, "gate_open": False,
                     "message": f"{issue_id} was {reason}. Nothing written."}
+        # A consumed ask was an ask (answered above); this is a Bead that never waited on the founder.
+        if not is_founder_ask(cfg, issue):
+            return {"ok": False, "id": issue_id, "gate_open": False, "resolved": False, "not_an_ask": True,
+                    "message": f"{issue_id} is not an open gate or ask. Nothing written."}
         blocked = [b for b in issue.get("_blocked_work") or [] if isinstance(b, dict) and b.get("id")]
         if not blocked and is_gate(issue):
             blocked = _bd_json(cfg, ["--readonly", "dep", "list", issue_id, "--direction", "up", "--json"], strict=False)

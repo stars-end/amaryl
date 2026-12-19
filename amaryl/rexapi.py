@@ -383,11 +383,24 @@ def ask_question(
     body: str,
     *,
     expected_updated_at: str = "",
+    force: bool = False,
 ) -> dict[str, Any]:
     """"Need more information": a non-consuming reply. The question is posted on the
     gate and its blocked Bead, the delivery command wakes the owner, and the gate
-    stays open. A stale revision refuses the write like an answer would."""
-    if expected_updated_at:
+    stays open. A stale revision refuses the write like an answer would; `force`
+    is the owner's explicit "Send anyway" and skips that check, as for `answer`.
+
+    Only an open gate or ask can take a question: this route needs no passkey, so
+    "is this a founder ask?" is what keeps a FENG_QUESTION comment off an arbitrary
+    Bead. The writer checks it on its own locked re-read, so there is one read."""
+    # No passkey binds this route to an id the owner opened, so the id is validated here
+    # before anything is passed to `bd` (the same guard the demo route applies).
+    try:
+        validate_bead_id(issue_id)
+    except ValueError as exc:
+        return {"ok": False, "id": str(issue_id), "gate_open": False, "resolved": False, "not_an_ask": True,
+                "message": str(exc)}
+    if expected_updated_at and not force:
         conflict = check_expected_updated_at(cfg, issue_id, expected_updated_at)
         if conflict is not None:
             return {**conflict, "resolved": False, "gate_open": True}
