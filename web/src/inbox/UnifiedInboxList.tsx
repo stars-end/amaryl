@@ -1,7 +1,8 @@
 // The unified inbox list: Needs Decision on top, then the reading sections in
-// the order inboxUnifiedModel.ts fixes. The collapsible Answered state belongs
-// to the caller, so it survives the list unmounting (a phone shows the list or
-// the pane, never both).
+// the order inboxUnifiedModel.ts fixes. Each reading section maps its items
+// through UnifiedInboxRow, which renders by the item's kind. The collapsible
+// Answered state belongs to the caller, so it survives the list unmounting (a
+// phone shows the list or the pane, never both).
 import type { CSSProperties, ReactNode } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, GitPullRequest, MessageSquare, RefreshCw, ScrollText, Settings } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -13,7 +14,7 @@ import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatBriefTime } from '../views/homeScopesModel'
-import type { InboxArtifactItem, InboxUpdateItem } from './inboxUnifiedModel'
+import type { HomeInboxData, HomeInboxSectionId, HomeInboxSelection, InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
 import {
   askKey,
   artifactHeadline,
@@ -22,8 +23,6 @@ import {
   emptySectionCopy,
   gatePillLabel,
   HOME_INBOX_SECTION_LABELS,
-  type HomeInboxData,
-  type HomeInboxSelection,
 } from './inboxUnifiedModel'
 
 export interface UnifiedInboxListProps {
@@ -45,12 +44,30 @@ export interface UnifiedInboxListProps {
   briefRefreshErrors?: Record<string, string>
   /** Repo name -> OKLCH hue in degrees, the same hue the sidebar gives that repo. */
   repoHues?: Record<string, number>
-  /** A reading pane is showing beside this list. */
-  paneVisible?: boolean
+  /** A reading pane shares this view with the list: the list carries the rule between them. */
+  divided?: boolean
+  /** Which edge of the list the pane is on. Defaults to `right`. */
+  dividedFrom?: 'right' | 'below'
   onSelect: (key: string) => void
   /** Re-runs the daily brief for one repo (`POST /api/scopes/<repo>/refresh`). */
   onRefreshBrief?: (repo: string) => void
 }
+
+/** A reading row of the list: anything selectable that is not a gate. */
+export type UnifiedInboxReadingItem = InboxArtifactItem | InboxBriefItem | InboxUpdateItem
+
+export interface UnifiedInboxRowProps {
+  item: UnifiedInboxReadingItem
+  selected: HomeInboxSelection
+  repoHues?: Record<string, number>
+  refreshingBriefs?: ReadonlySet<string>
+  briefRefreshErrors?: Record<string, string>
+  onSelect: (key: string) => void
+  onRefreshBrief?: (repo: string) => void
+}
+
+/** Selected border, else a hover rule: every reading row shares this tone. */
+const rowTone = (isSelected: boolean): string => (isSelected ? 'border-input bg-muted' : 'hover:border-border hover:bg-accent/40')
 
 function UpdateKindIcon({ item }: { item: InboxUpdateItem }) {
   if (item.alert) return <AlertTriangle className="size-3.5 shrink-0 text-[var(--color-attn)]" aria-hidden />
@@ -73,6 +90,207 @@ function ArtifactDot({ harness, hue }: { harness: InboxArtifactItem['harness']; 
   )
 }
 
+/**
+ * The row's button. `markTop` is the leading mark's top offset: each kind sits
+ * its mark against its own first line (the artifact dot lower, an update's icon
+ * higher), so the caller names it rather than share one.
+ */
+function RowButton({
+  isSelected,
+  onClick,
+  mark,
+  markTop,
+  children,
+}: {
+  isSelected: boolean
+  onClick: () => void
+  mark: ReactNode
+  /** Tailwind top-margin utility for the leading mark. */
+  markTop: string
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      aria-current={isSelected ? 'true' : undefined}
+      onClick={onClick}
+    >
+      <span className={`${markTop} flex size-4 shrink-0 items-center justify-center`}>{mark}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children}</span>
+    </button>
+  )
+}
+
+/**
+ * One reading row, rendered by its kind. The testid, the data attributes and
+ * the class strings are the e2e gates' contract: change them there too.
+ */
+export function UnifiedInboxRow({ item, selected, repoHues, refreshingBriefs, briefRefreshErrors, onSelect, onRefreshBrief }: UnifiedInboxRowProps) {
+  const isSelected = selected.kind === item.kind && selected.key === item.key
+  if (item.kind === 'artifact') {
+    const meta = artifactMeta(item)
+    return (
+      <div
+        className={cn('mb-1 flex flex-col rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
+        data-selected={isSelected ? 'true' : undefined}
+        data-testid="inbox-artifact-row"
+        data-key={item.key}
+        data-harness={item.harness}
+      >
+        <RowButton isSelected={isSelected} onClick={() => onSelect(item.key)} mark={<ArtifactDot harness={item.harness} hue={repoHues?.[item.repo]} />} markTop="mt-1">
+          <span className="line-clamp-2 text-[12.5px] leading-4.5 font-medium text-foreground">{artifactHeadline(item)}</span>
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+            {item.harness === 'agy' && <AgyStar size={9} className="shrink-0 text-muted-foreground" />}
+            <span className="min-w-0 truncate">
+              {item.repo} · {item.label}
+            </span>
+            {meta.age && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="shrink-0 font-mono tabular-nums">{meta.age}</span>
+              </>
+            )}
+          </span>
+        </RowButton>
+      </div>
+    )
+  }
+  if (item.kind === 'brief') {
+    const refreshing = refreshingBriefs?.has(item.repo) ?? false
+    const refreshError = briefRefreshErrors?.[item.repo]
+    const stale = briefStale(item.product)
+    const name = item.product.product_name || item.repo
+    return (
+      <div
+        className={cn('mb-1 flex items-center rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
+        data-selected={isSelected ? 'true' : undefined}
+        data-testid="inbox-brief-row"
+        data-key={item.key}
+        data-repo={item.repo}
+      >
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          aria-current={isSelected ? 'true' : undefined}
+          onClick={() => onSelect(item.key)}
+        >
+          <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+            <span
+              className={cn(
+                'size-2.5 shrink-0 rounded-full',
+                item.product.active_workers_count > 0 ? 'bg-[var(--color-live)]' : 'bg-muted-foreground/45',
+              )}
+              aria-hidden
+            />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="line-clamp-1 text-[12.5px] leading-4.5 font-medium text-foreground">{name}</span>
+            <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+              <span className={cn('min-w-0 truncate tabular-nums', stale && !refreshing && 'text-[var(--color-attn)]')} data-stale={stale ? 'true' : undefined}>
+                Brief · {formatBriefTime(item.product.updated_at)}
+              </span>
+              {!refreshing && item.product.deltas_since_summary > 0 && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span className="shrink-0 tabular-nums">{item.product.deltas_since_summary} new</span>
+                </>
+              )}
+            </span>
+          </span>
+        </button>
+        {onRefreshBrief && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={cn(
+              'mr-1.5 h-7 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground',
+              refreshError && !refreshing && 'text-[var(--color-risk)] hover:text-[var(--color-risk)]',
+            )}
+            data-testid="brief-row-refresh"
+            data-refresh-error={refreshError && !refreshing ? 'true' : undefined}
+            aria-label={refreshError && !refreshing ? `Couldn't refresh ${name} brief. Retry` : `Refresh ${name} brief`}
+            title={refreshError && !refreshing ? `Couldn't refresh: ${refreshError}` : undefined}
+            disabled={refreshing}
+            onClick={() => onRefreshBrief(item.repo)}
+          >
+            {refreshing ? (
+              <RefreshCw size={11} className="motion-safe:animate-spin" aria-hidden />
+            ) : refreshError ? (
+              <AlertTriangle size={11} aria-hidden />
+            ) : (
+              <ScrollText size={11} aria-hidden />
+            )}
+            <span className="max-sm:hidden">
+              {refreshing ? 'Refreshing…' : refreshError ? 'Couldn’t refresh' : 'Refresh brief'}
+            </span>
+          </Button>
+        )}
+      </div>
+    )
+  }
+  return (
+    <div
+      className={cn('mb-1 flex flex-col rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
+      data-selected={isSelected ? 'true' : undefined}
+      data-testid="inbox-update-row"
+      data-key={item.key}
+      data-id={item.id}
+    >
+      <RowButton isSelected={isSelected} onClick={() => onSelect(item.key)} mark={<UpdateKindIcon item={item} />} markTop="mt-0.5">
+        <span className="line-clamp-2 text-[12.5px] leading-4.5 font-medium text-foreground">{item.title}</span>
+        <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+          <span className="min-w-0 truncate">{item.meta}</span>
+          {item.age && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="shrink-0 font-mono tabular-nums">{item.age}</span>
+            </>
+          )}
+        </span>
+      </RowButton>
+    </div>
+  )
+}
+
+/** Section heading with its count badge. */
+function SectionHeading({ label, count, className }: { label: string; count: number; className?: string }) {
+  return (
+    <div className={cn('flex items-center gap-2 px-2 pb-1.5', className)}>
+      <h2 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">{label}</h2>
+      <Badge variant="outline" className="text-[10.5px]">
+        {count}
+      </Badge>
+    </div>
+  )
+}
+
+/** A reading section: its heading, an empty line, or one UnifiedInboxRow per item. */
+function ReadingSection({
+  section,
+  label,
+  items,
+  emptyCopy,
+  ...row
+}: {
+  section: HomeInboxSectionId
+  label: string
+  items: UnifiedInboxReadingItem[]
+  emptyCopy: string
+} & Omit<UnifiedInboxRowProps, 'item'>) {
+  return (
+    <section aria-label={label} data-testid={`inbox-section-${section}`} data-section={section} className="mt-3 border-t border-border pt-2.5">
+      <SectionHeading label={label} count={items.length} />
+      {items.length === 0 ? (
+        <p className="m-0 px-2 py-1 text-[12px] text-muted-foreground">{emptyCopy}</p>
+      ) : (
+        items.map((item) => <UnifiedInboxRow key={item.key} item={item} {...row} />)
+      )}
+    </section>
+  )
+}
+
 export function UnifiedInboxList({
   data,
   selected,
@@ -88,23 +306,21 @@ export function UnifiedInboxList({
   refreshingBriefs,
   briefRefreshErrors,
   repoHues,
-  paneVisible = false,
+  divided = false,
+  dividedFrom = 'right',
   onSelect,
   onRefreshBrief,
 }: UnifiedInboxListProps) {
   const selectedGateId = selected.kind === 'gate' ? selected.item.id : null
-  const priority = data.priority
-  const other = data.other
-  const waiting = data.waiting
-  const updates = data.updates
-  const artifacts = data.artifacts
-  const briefs = data.briefs
+  const gateRow = (tone: 'risk' | 'muted') => (item: (typeof data.priority)[number]) => (
+    <InboxRow key={item.id} item={item} selectedId={selectedGateId} onSelect={(id) => onSelect(askKey(id))} tone={tone} />
+  )
 
   return (
     <nav
       className={cn(
         'am-needs__list flex min-h-0 min-w-0 flex-col overflow-y-auto bg-card p-3',
-        paneVisible && 'border-r border-border',
+        divided && (dividedFrom === 'below' ? 'border-b border-border' : 'border-r border-border'),
       )}
       aria-label="Inbox"
       data-testid="inbox-list"
@@ -138,14 +354,7 @@ export function UnifiedInboxList({
       {demoBanner}
 
       <section aria-label="Needs Decision" data-testid="inbox-section-decisions" data-section="decisions">
-        <div className="flex items-center gap-2 px-2 pb-1.5 pt-2">
-          <h2 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
-            Needs Decision
-          </h2>
-          <Badge variant="outline" className="text-[10.5px]">
-            {data.gateCount}
-          </Badge>
-        </div>
+        <SectionHeading label="Needs Decision" count={data.gateCount} className="pt-2" />
         {data.gateCount === 0 ? (
           <div
             data-testid="inbox-gates-pill"
@@ -156,35 +365,19 @@ export function UnifiedInboxList({
           </div>
         ) : (
           <>
-            {priority.length > 0 && (
+            {data.priority.length > 0 && (
               <section aria-label="Priority" data-testid="inbox-priority">
-                {priority.map((item) => (
-                  <InboxRow
-                    key={item.id}
-                    item={item}
-                    selectedId={selectedGateId}
-                    onSelect={(id) => onSelect(askKey(id))}
-                    tone="risk"
-                  />
-                ))}
+                {data.priority.map(gateRow('risk'))}
               </section>
             )}
-            {other.length > 0 && (
+            {data.other.length > 0 && (
               <section aria-label="Everything else" data-testid="inbox-other">
-                {other.map((item) => (
-                  <InboxRow
-                    key={item.id}
-                    item={item}
-                    selectedId={selectedGateId}
-                    onSelect={(id) => onSelect(askKey(id))}
-                    tone="risk"
-                  />
-                ))}
+                {data.other.map(gateRow('risk'))}
               </section>
             )}
           </>
         )}
-        {waiting.length > 0 && (
+        {data.waiting.length > 0 && (
           <section aria-label="Answered" data-testid="inbox-answered" className="mt-2">
             <button
               type="button"
@@ -201,251 +394,42 @@ export function UnifiedInboxList({
                 Answered
               </span>
               <Badge variant="outline" className="text-[10.5px]">
-                {waiting.length}
+                {data.waiting.length}
               </Badge>
             </button>
-            {answeredOpen &&
-              waiting.map((item) => (
-                <InboxRow
-                  key={item.id}
-                  item={item}
-                  selectedId={selectedGateId}
-                  onSelect={(id) => onSelect(askKey(id))}
-                  tone="muted"
-                />
-              ))}
+            {answeredOpen && data.waiting.map(gateRow('muted'))}
           </section>
         )}
       </section>
 
-      <section
-        aria-label={HOME_INBOX_SECTION_LABELS.discussions}
-        data-testid="inbox-section-discussions"
-        data-section="discussions"
-        className="mt-3 border-t border-border pt-2.5"
-      >
-        <div className="flex items-center gap-2 px-2 pb-1.5">
-          <h2 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
-            {HOME_INBOX_SECTION_LABELS.discussions}
-          </h2>
-          <Badge variant="outline" className="text-[10.5px]">
-            {artifacts.length}
-          </Badge>
-        </div>
-        {artifacts.length === 0 ? (
-          <p className="m-0 px-2 py-1 text-[12px] text-muted-foreground">{emptySectionCopy('discussions')}</p>
-        ) : (
-          artifacts.map((item) => {
-            const isSelected = selected.kind === 'artifact' && selected.key === item.key
-            const meta = artifactMeta(item)
-            return (
-              <div
-                key={item.key}
-                className={cn(
-                  'mb-1 flex flex-col rounded-lg border border-transparent transition-colors',
-                  isSelected ? 'border-input bg-muted' : 'hover:border-border hover:bg-accent/40',
-                )}
-                data-selected={isSelected ? 'true' : undefined}
-                data-testid="inbox-artifact-row"
-                data-key={item.key}
-                data-harness={item.harness}
-              >
-                <button
-                  type="button"
-                  className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  aria-current={isSelected ? 'true' : undefined}
-                  onClick={() => onSelect(item.key)}
-                >
-                  <span className="mt-1 flex size-4 shrink-0 items-center justify-center">
-                    <ArtifactDot harness={item.harness} hue={repoHues?.[item.repo]} />
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="line-clamp-2 text-[12.5px] leading-4.5 font-medium text-foreground">
-                      {artifactHeadline(item)}
-                    </span>
-                    <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-                      {item.harness === 'agy' && (
-                        <AgyStar size={9} className="shrink-0 text-muted-foreground" />
-                      )}
-                      <span className="min-w-0 truncate">
-                        {item.repo} · {item.label}
-                      </span>
-                      {meta.age && (
-                        <>
-                          <span aria-hidden>·</span>
-                          <span className="shrink-0 font-mono tabular-nums">{meta.age}</span>
-                        </>
-                      )}
-                    </span>
-                  </span>
-                </button>
-              </div>
-            )
-          })
-        )}
-      </section>
-
-      <section
-        aria-label={HOME_INBOX_SECTION_LABELS.briefings}
-        data-testid="inbox-section-briefings"
-        data-section="briefings"
-        className="mt-3 border-t border-border pt-2.5"
-      >
-        <div className="flex items-center gap-2 px-2 pb-1.5">
-          <h2 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
-            {HOME_INBOX_SECTION_LABELS.briefings}
-          </h2>
-          <Badge variant="outline" className="text-[10.5px]">
-            {briefs.length}
-          </Badge>
-        </div>
-        {briefs.length === 0 ? (
-          <p className="m-0 px-2 py-1 text-[12px] text-muted-foreground">{emptySectionCopy('briefings')}</p>
-        ) : (
-          briefs.map((item) => {
-            const isSelected = selected.kind === 'brief' && selected.key === item.key
-            const refreshing = refreshingBriefs?.has(item.repo) ?? false
-            const refreshError = briefRefreshErrors?.[item.repo]
-            const stale = briefStale(item.product)
-            const name = item.product.product_name || item.repo
-            return (
-              <div
-                key={item.key}
-                className={cn(
-                  'mb-1 flex items-center rounded-lg border border-transparent transition-colors',
-                  isSelected ? 'border-input bg-muted' : 'hover:border-border hover:bg-accent/40',
-                )}
-                data-selected={isSelected ? 'true' : undefined}
-                data-testid="inbox-brief-row"
-                data-key={item.key}
-                data-repo={item.repo}
-              >
-                <button
-                  type="button"
-                  className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  aria-current={isSelected ? 'true' : undefined}
-                  onClick={() => onSelect(item.key)}
-                >
-                  <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                    <span
-                      className={cn(
-                        'size-2.5 shrink-0 rounded-full',
-                        item.product.active_workers_count > 0 ? 'bg-[var(--color-live)]' : 'bg-muted-foreground/45',
-                      )}
-                      aria-hidden
-                    />
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="line-clamp-1 text-[12.5px] leading-4.5 font-medium text-foreground">
-                      {name}
-                    </span>
-                    <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-                      <span className={cn('min-w-0 truncate tabular-nums', stale && !refreshing && 'text-[var(--color-attn)]')} data-stale={stale ? 'true' : undefined}>
-                        Brief · {formatBriefTime(item.product.updated_at)}
-                      </span>
-                      {!refreshing && item.product.deltas_since_summary > 0 && (
-                        <>
-                          <span aria-hidden>·</span>
-                          <span className="shrink-0 tabular-nums">{item.product.deltas_since_summary} new</span>
-                        </>
-                      )}
-                    </span>
-                  </span>
-                </button>
-                {onRefreshBrief && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className={cn(
-                      'mr-1.5 h-7 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground',
-                      refreshError && !refreshing && 'text-[var(--color-risk)] hover:text-[var(--color-risk)]',
-                    )}
-                    data-testid="brief-row-refresh"
-                    data-refresh-error={refreshError && !refreshing ? 'true' : undefined}
-                    aria-label={refreshError && !refreshing ? `Couldn't refresh ${name} brief. Retry` : `Refresh ${name} brief`}
-                    title={refreshError && !refreshing ? `Couldn't refresh: ${refreshError}` : undefined}
-                    disabled={refreshing}
-                    onClick={() => onRefreshBrief(item.repo)}
-                  >
-                    {refreshing ? (
-                      <RefreshCw size={11} className="motion-safe:animate-spin" aria-hidden />
-                    ) : refreshError ? (
-                      <AlertTriangle size={11} aria-hidden />
-                    ) : (
-                      <ScrollText size={11} aria-hidden />
-                    )}
-                    <span className="max-sm:hidden">
-                      {refreshing ? 'Refreshing…' : refreshError ? 'Couldn’t refresh' : 'Refresh brief'}
-                    </span>
-                  </Button>
-                )}
-              </div>
-            )
-          })
-        )}
-      </section>
-
-      <section
-        aria-label={HOME_INBOX_SECTION_LABELS.updates}
-        data-testid="inbox-section-updates"
-        data-section="updates"
-        className="mt-3 border-t border-border pt-2.5"
-      >
-        <div className="flex items-center gap-2 px-2 pb-1.5">
-          <h2 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
-            {HOME_INBOX_SECTION_LABELS.updates}
-          </h2>
-          <Badge variant="outline" className="text-[10.5px]">
-            {updates.length}
-          </Badge>
-        </div>
-        {updates.length === 0 ? (
-          <p className="m-0 px-2 py-1 text-[12px] text-muted-foreground">No recent updates.</p>
-        ) : (
-          updates.map((item) => {
-            const isSelected = selected.kind === 'update' && selected.key === item.key
-            return (
-              <div
-                key={item.key}
-                className={cn(
-                  'mb-1 flex flex-col rounded-lg border border-transparent transition-colors',
-                  isSelected ? 'border-input bg-muted' : 'hover:border-border hover:bg-accent/40',
-                )}
-                data-selected={isSelected ? 'true' : undefined}
-                data-testid="inbox-update-row"
-                data-key={item.key}
-                data-id={item.id}
-              >
-                <button
-                  type="button"
-                  className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  aria-current={isSelected ? 'true' : undefined}
-                  onClick={() => onSelect(item.key)}
-                >
-                  <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                    <UpdateKindIcon item={item} />
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="line-clamp-2 text-[12.5px] leading-4.5 font-medium text-foreground">
-                      {item.title}
-                    </span>
-                    <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-                      <span className="min-w-0 truncate">{item.meta}</span>
-                      {item.age && (
-                        <>
-                          <span aria-hidden>·</span>
-                          <span className="shrink-0 font-mono tabular-nums">{item.age}</span>
-                        </>
-                      )}
-                    </span>
-                  </span>
-                </button>
-              </div>
-            )
-          })
-        )}
-      </section>
+      <ReadingSection
+        section="discussions"
+        label={HOME_INBOX_SECTION_LABELS.discussions}
+        items={data.artifacts}
+        emptyCopy={emptySectionCopy('discussions')}
+        selected={selected}
+        repoHues={repoHues}
+        onSelect={onSelect}
+      />
+      <ReadingSection
+        section="briefings"
+        label={HOME_INBOX_SECTION_LABELS.briefings}
+        items={data.briefs}
+        emptyCopy={emptySectionCopy('briefings')}
+        selected={selected}
+        refreshingBriefs={refreshingBriefs}
+        briefRefreshErrors={briefRefreshErrors}
+        onSelect={onSelect}
+        onRefreshBrief={onRefreshBrief}
+      />
+      <ReadingSection
+        section="updates"
+        label={HOME_INBOX_SECTION_LABELS.updates}
+        items={data.updates}
+        emptyCopy={emptySectionCopy('updates')}
+        selected={selected}
+        onSelect={onSelect}
+      />
     </nav>
   )
 }

@@ -31,6 +31,20 @@ const gate = (id: string): QueueItem => ({
   ask_headline: `Gate ${id}`,
 })
 
+const artifact = {
+  kind: 'artifact',
+  key: 'artifact:repo-one:oc:m1',
+  targetName: 'repo-one:oc',
+  sessionId: 's1',
+  harness: 'oc',
+  repo: 'repo-one',
+  label: 'A session',
+  messageId: 'm1',
+  text: 'hello',
+  widgets: [],
+  rejections: [],
+} as const
+
 const alert = (key: string): SoftAlert => ({
   version: 1,
   severity: 'warn',
@@ -58,7 +72,7 @@ const data: HomeInboxData = {
   other: [],
   waiting: [],
   gates: [gate('g1')],
-  artifacts: [],
+  artifacts: [artifact as HomeInboxData['artifacts'][number]],
   briefs: [brief],
   updates: [
     { kind: 'update', key: 'update:alert:a1', id: 'alert:a1', alert: alert('a1'), title: 'Alert a1', preview: 'Inspect · repo-one · warn', meta: 'Alert · fixture', age: '1m', ts: 2 },
@@ -153,6 +167,36 @@ test('both halves render on their own: the list and the pane', async () => {
   assert.match(pane, /^<section[^>]*data-testid="inbox-reading-pane"/, 'the pane is a section on its own')
   assert.match(pane, /data-testid="brief-pane"/)
   assert.doesNotMatch(pane, /inbox-list/)
+})
+
+test('UnifiedInboxRow renders each reading kind by its own testid and keeps its mark offset', async () => {
+  const { UnifiedInboxRow } = (await loadTsx('src/inbox/UnifiedInboxList.tsx')) as { UnifiedInboxRow: (p: never) => unknown }
+  const none: HomeInboxSelection = { kind: 'none', key: null, item: null }
+  const row = (item: unknown, selected: HomeInboxSelection = none): string =>
+    renderToStaticMarkup(
+      createElement(UnifiedInboxRow as never, { item, selected, onSelect: () => {}, onRefreshBrief: () => {} } as never),
+    )
+  // The mark's wrapper is the first span inside the row's button.
+  const markClass = (html: string): string => /<button[^>]*><span class="([^"]*)"/.exec(html)?.[1] ?? ''
+  const cases: Array<[unknown, string]> = [
+    [data.artifacts[0], 'inbox-artifact-row'],
+    [data.briefs[0], 'inbox-brief-row'],
+    [data.updates[0], 'inbox-update-row'],
+  ]
+  for (const [item, testid] of cases) {
+    const html = row(item)
+    assert.match(html, new RegExp(`data-testid="${testid}"`), `${testid} renders from its kind`)
+    assert.doesNotMatch(html, /data-selected=/, `${testid} is unselected by default`)
+  }
+  // Each kind sits its mark against its own first line; these offsets are the shipped pixels.
+  assert.match(markClass(row(data.artifacts[0])), /^mt-1 /, 'the artifact dot sits lower')
+  assert.match(markClass(row(data.briefs[0])), /^mt-0\.5 /, 'the brief dot sits higher')
+  assert.match(markClass(row(data.updates[0])), /^mt-0\.5 /, 'the update icon sits higher')
+  // Selecting a row of another kind leaves this one unselected.
+  const updateSelected: HomeInboxSelection = { kind: 'update', key: data.updates[0].key, item: data.updates[0] }
+  assert.match(row(data.updates[0], updateSelected), /data-selected="true"/)
+  assert.doesNotMatch(row(data.artifacts[0], updateSelected), /data-selected=/, 'the artifact row is not selected')
+  assert.doesNotMatch(row(data.briefs[0], updateSelected), /data-selected=/, 'the brief row is not selected')
 })
 
 test('the narrow layout still shows one of the two, as before', () => {

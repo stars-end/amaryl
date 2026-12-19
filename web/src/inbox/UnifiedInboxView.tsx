@@ -6,6 +6,12 @@ import type { HomeInboxData, HomeInboxSelection } from './inboxUnifiedModel'
 import { UnifiedInboxList } from './UnifiedInboxList'
 import { UnifiedInboxPane } from './UnifiedInboxPane'
 
+/**
+ * `split`: the list beside the reading pane (Home today).
+ * `stacked`: the list above the pane, for a narrow rail.
+ */
+export type UnifiedInboxLayout = 'split' | 'stacked'
+
 export interface UnifiedInboxViewProps {
   data: HomeInboxData
   selected: HomeInboxSelection
@@ -24,6 +30,8 @@ export interface UnifiedInboxViewProps {
   briefRefreshErrors?: Record<string, string>
   /** Repo name -> OKLCH hue in degrees, the same hue the sidebar gives that repo. */
   repoHues?: Record<string, number>
+  /** Defaults to `split`. */
+  layout?: UnifiedInboxLayout
   onSelect: (key: string) => void
   onBack: () => void
   onOpenSession: (targetName: string) => void
@@ -34,7 +42,8 @@ export interface UnifiedInboxViewProps {
 
 /**
  * Home's inbox: the list beside the reading pane, or on a phone one of the two.
- * Both halves are standalone components (UnifiedInboxList, UnifiedInboxPane).
+ * Both halves are standalone components (UnifiedInboxList, UnifiedInboxPane);
+ * `layout` only changes where the pane sits relative to the list.
  */
 export function UnifiedInboxView({
   data,
@@ -51,6 +60,7 @@ export function UnifiedInboxView({
   refreshingBriefs,
   briefRefreshErrors,
   repoHues,
+  layout = 'split',
   onSelect,
   onBack,
   onOpenSession,
@@ -67,12 +77,17 @@ export function UnifiedInboxView({
   const hasSelection = selected.kind !== 'none'
   const showList = !isNarrow || !hasSelection
   const showDetail = !isNarrow || hasSelection
+  const stacked = layout === 'stacked'
 
   return (
     <div
       className={cn(
         'grid h-full min-h-0 w-full min-w-0 overflow-hidden bg-background',
-        showList && showDetail ? 'grid-cols-[340px_minmax(0,1fr)]' : 'grid-cols-1',
+        showList && showDetail
+          ? stacked
+            ? 'grid-cols-1 grid-rows-[auto_minmax(0,1fr)]'
+            : 'grid-cols-[340px_minmax(0,1fr)]'
+          : 'grid-cols-1',
       )}
       data-testid="unified-inbox"
       data-list={showList ? 'true' : 'false'}
@@ -94,7 +109,8 @@ export function UnifiedInboxView({
           refreshingBriefs={refreshingBriefs}
           briefRefreshErrors={briefRefreshErrors}
           repoHues={repoHues}
-          paneVisible={showDetail}
+          divided={showDetail}
+          dividedFrom={stacked ? 'below' : 'right'}
           onSelect={onSelect}
           onRefreshBrief={onRefreshBrief}
         />
