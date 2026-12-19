@@ -105,6 +105,10 @@ describe('Settings openers', () => {
     // chrome that already carries Settings and renders no title bar to put a gear in.
     assert.match(inboxView, /onSettings=\{stacked \? undefined : onSettings\}/)
     assert.match(inboxView, /titleBar=\{!stacked\}/)
+    // The rail is always stacked, so it takes none of the bar's props and passes none on.
+    const rail = read('../src/shell/InboxRail.tsx')
+    assert.doesNotMatch(rail, /onSettings|onToggleFeed|webPush|unreadFeed|alertsCount/)
+    assert.match(rail, /layout="stacked"/)
     const inbox = read('../src/inbox/UnifiedInboxList.tsx')
     assert.match(inbox, /onSettings\?: \(\) => void/)
     assert.match(inbox, /ml-auto hidden items-center gap-1 md:flex/)

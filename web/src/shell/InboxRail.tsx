@@ -10,7 +10,6 @@ import {
   type RailPrefs,
 } from '../lib/feedDock'
 import type { SoftAlert } from '../types'
-import type { WebPushHandle } from '../hooks/useWebPush'
 import type { HomeInboxData, HomeInboxSelection } from '../inbox/inboxUnifiedModel'
 import { UnifiedInboxView } from '../inbox/UnifiedInboxView'
 
@@ -24,14 +23,9 @@ interface Props {
   selected: HomeInboxSelection
   ask: ReactNode
   timeZone?: string
-  alertsCount?: number
-  unreadFeed?: boolean
-  webPush?: WebPushHandle | null
   refreshingBriefs?: ReadonlySet<string>
   briefRefreshErrors?: Record<string, string>
   repoHues?: Record<string, number>
-  onToggleFeed?: () => void
-  onSettings?: () => void
   onSelect: (key: string) => void
   onBack: () => void
   onOpenSession: (targetName: string) => void
@@ -50,6 +44,10 @@ interface Props {
  * The one right rail: the unified inbox list above its reading pane, 440-480px
  * wide. Width lives under `amaryl.inbox.rail.v1`, separate from the Sessions
  * slots key. Docked at 1600px and above; a dismissible overlay below.
+ *
+ * Stacked, the list carries no Home title bar: the rail's own header and the view
+ * beside it already have the Feed toggle, the bell and Settings. So the rail takes
+ * none of the bar's props.
  */
 export function InboxRail({
   overlay = false,
@@ -59,14 +57,9 @@ export function InboxRail({
   selected,
   ask,
   timeZone,
-  alertsCount,
-  unreadFeed,
-  webPush,
   refreshingBriefs,
   briefRefreshErrors,
   repoHues,
-  onToggleFeed,
-  onSettings,
   onSelect,
   onBack,
   onOpenSession,
@@ -174,11 +167,6 @@ export function InboxRail({
           selected={selected}
           ask={ask}
           timeZone={timeZone}
-          alertsCount={alertsCount}
-          unreadFeed={unreadFeed}
-          webPush={webPush}
-          onToggleFeed={onToggleFeed}
-          onSettings={onSettings}
           refreshingBriefs={refreshingBriefs}
           briefRefreshErrors={briefRefreshErrors}
           repoHues={repoHues}

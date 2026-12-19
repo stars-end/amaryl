@@ -2582,8 +2582,10 @@ export function App() {
         onBackToBoard={
           rail
             ? () => {
+                // Back drops the rail's own choice and falls back to its default card, in
+                // place. It navigates only off a gate deep link, which belongs to the main
+                // view and gives way to anything the founder does in the rail (as onSelect does).
                 setRailSelectedKey(null)
-                // A gate deep link is the main view's; leaving it from the rail stays put.
                 if (routeAskId) navigate({ name: 'home' })
               }
             : () => navigate(isNarrow ? { name: 'needs' } : { name: 'home' })
@@ -2903,14 +2905,9 @@ export function App() {
           selected={railSelection}
           ask={railAskView}
           timeZone={board?.internals?.timezone}
-          alertsCount={blockerAlertsCount}
-          unreadFeed={hasUnreadFeed}
-          webPush={webPush}
           refreshingBriefs={briefsRefreshing}
           briefRefreshErrors={briefRefreshErrors}
           repoHues={inboxRepoHues}
-          onToggleFeed={toggleFeed}
-          onSettings={openSettings}
           // The rail reads in place: every row kind, decisions included, opens in the pane
           // below the list without taking over the main view. (Home's list still navigates
           // to the decision page.) A gate deep link shown in the rail gives way to the

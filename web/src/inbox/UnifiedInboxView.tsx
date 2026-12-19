@@ -116,9 +116,9 @@ export function UnifiedInboxView({
           data={listData}
           selected={selected}
           todayLabel={todayLabel}
-          // Stacked, the list sits under the rail's own header: Home's title bar would repeat
-          // its Feed toggle, bell and Settings, so it renders for the split layout alone.
-          demoBanner={stacked ? undefined : demoBanner}
+          demoBanner={demoBanner}
+          // Stacked, the list sits under the rail's own header and renders no title bar, so
+          // the bar's inputs are not passed either: the list could not use them.
           alertsCount={stacked ? 0 : alertsCount}
           unreadFeed={stacked ? false : unreadFeed}
           webPush={stacked ? null : webPush}
