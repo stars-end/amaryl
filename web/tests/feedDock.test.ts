@@ -82,20 +82,16 @@ describe('feedDock persisted pin', () => {
 })
 
 import {
-  INBOX_RAIL_DEFAULT_SPLIT,
   INBOX_RAIL_DEFAULT_WIDTH,
   INBOX_RAIL_KEY,
   INBOX_RAIL_MAX_WIDTH,
   INBOX_RAIL_MIN_WIDTH,
-  clampRailSplit,
   clampRailWidth,
-  defaultRailTab,
   loadRailPrefs,
-  resolveRailTab,
   saveRailPrefs,
 } from '../src/lib/feedDock.ts'
 
-describe('ultrawide Inbox | Feed rail', () => {
+describe('right rail width prefs', () => {
   const store = new Map<string, string>()
   const fakeStorage = {
     getItem: (key: string) => store.get(key) ?? null,
@@ -110,48 +106,38 @@ describe('ultrawide Inbox | Feed rail', () => {
     assert.equal(INBOX_RAIL_MIN_WIDTH, 440)
     assert.equal(INBOX_RAIL_MAX_WIDTH, 480)
     assert.equal(INBOX_RAIL_DEFAULT_WIDTH, 460)
-    assert.equal(INBOX_RAIL_DEFAULT_SPLIT, 50)
   })
 
-  it('defaults to Inbox when open asks exist and Feed when there are none', () => {
-    assert.equal(defaultRailTab(3), 'inbox')
-    assert.equal(defaultRailTab(1), 'inbox')
-    assert.equal(defaultRailTab(0), 'feed')
-    assert.equal(resolveRailTab({ tab: null, width: 460, split: 50 }, 2), 'inbox')
-    assert.equal(resolveRailTab({ tab: null, width: 460, split: 50 }, 0), 'feed')
-  })
-
-  it('remembers the user tab choice over the polled default', () => {
-    assert.equal(resolveRailTab({ tab: 'feed', width: 460, split: 50 }, 2), 'feed')
-    assert.equal(resolveRailTab({ tab: 'inbox', width: 460, split: 50 }, 0), 'inbox')
-  })
-
-  it('persists tab, width and split under the one key, clamped to bounds', () => {
-    saveRailPrefs({ tab: 'feed', width: 999, split: 5 }, fakeStorage)
+  it('persists width under the one key, clamped to bounds', () => {
+    saveRailPrefs({ width: 999 }, fakeStorage)
     const raw = JSON.parse(store.get(INBOX_RAIL_KEY) || '{}')
-    assert.deepEqual(raw, { tab: 'feed', width: 480, split: 20 })
-    assert.deepEqual(loadRailPrefs(fakeStorage), { tab: 'feed', width: 480, split: 20 })
+    assert.deepEqual(raw, { width: 480 })
+    assert.deepEqual(loadRailPrefs(fakeStorage), { width: 480 })
     assert.equal(clampRailWidth(100), 440)
-    assert.equal(clampRailSplit(200), 80)
+    assert.equal(clampRailWidth('475'), 475)
+    assert.equal(clampRailWidth('nope'), 460)
   })
 
-  it('tolerates missing, plain-string and malformed stored values', () => {
-    assert.deepEqual(loadRailPrefs(null), { tab: null, width: 460, split: 50 })
+  it('tolerates missing, legacy tab/split, plain and malformed stored values', () => {
+    assert.deepEqual(loadRailPrefs(null), { width: 460 })
+    const legacy = { getItem: (k: string) => (k === INBOX_RAIL_KEY ? JSON.stringify({ tab: 'feed', width: 470, split: 30 }) : null) }
+    assert.deepEqual(loadRailPrefs(legacy), { width: 470 })
     const plain = { getItem: (k: string) => (k === INBOX_RAIL_KEY ? 'inbox' : null) }
-    assert.equal(loadRailPrefs(plain).tab, 'inbox')
+    assert.deepEqual(loadRailPrefs(plain), { width: 460 })
     const broken = { getItem: () => '{nope', setItem: () => { throw new Error('denied') } }
-    assert.deepEqual(loadRailPrefs(broken), { tab: null, width: 460, split: 50 })
-    assert.doesNotThrow(() => saveRailPrefs({ tab: 'feed', width: 460, split: 50 }, null))
+    assert.deepEqual(loadRailPrefs(broken), { width: 460 })
+    assert.doesNotThrow(() => saveRailPrefs({ width: 460 }, null))
   })
 
-  it('renders one tabbed rail at every width, docked at 1600px and above', () => {
+  it('renders one unified inbox rail at every width, docked at 1600px and above, with no tabs', () => {
     const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
     const rail = readFileSync(new URL('../src/shell/InboxRail.tsx', import.meta.url), 'utf8')
     const needs = readFileSync(new URL('../src/views/NeedsView.tsx', import.meta.url), 'utf8')
     assert.equal((app.match(/<InboxRail\b/g) || []).length, 1)
     assert.match(app, /const railDocked = !isRailOverlayWidth && feedOpen/)
     assert.match(app, /const railOverlay = isRailOverlayWidth && feedOpen/)
-    // The legacy standalone feed drawer never renders beside the tabbed rail.
+    // The legacy standalone feed drawer never renders beside the rail.
+    assert.doesNotMatch(app, /<FeedDrawer\b/)
     assert.doesNotMatch(app, /feedNode\(false\)/)
     assert.doesNotMatch(app, /\{feedDocked && feedNode\(true\)\}/)
     // The overlay hides the docked pin control and never writes the pinned preference.
@@ -164,11 +150,12 @@ describe('ultrawide Inbox | Feed rail', () => {
     assert.match(app, /const toggleFeed = useCallback\(\(\) => \{\s*if \(!isRailOverlayWidth\) saveFeedClosed\(feedOpen\)/)
     assert.doesNotMatch(app, /if \(!railOverlay\) saveFeedClosed/)
     assert.doesNotMatch(app, /if \(railOverlay\) return/)
-    assert.match(rail, /direction="vertical"/)
+    // The rail renders the unified inbox stacked: list above pane, no Inbox/Feed tabs.
     assert.match(rail, /INBOX_RAIL_KEY/)
-    assert.match(rail, /role="tab"/)
-    assert.match(rail, /aria-selected=\{tab === 'inbox'\}/)
-    assert.match(rail, /aria-selected=\{tab === 'feed'\}/)
+    assert.match(rail, /<UnifiedInboxView[\s\S]*?layout="stacked"/)
+    assert.doesNotMatch(rail, /role="tab"/)
+    assert.doesNotMatch(rail, /role="tablist"/)
+    assert.doesNotMatch(rail, /PanelGroup/)
     assert.match(needs, /grid-cols-\[340px_minmax\(0,1fr\)\]/)
     assert.match(needs, /aria-label="Priority"/)
     assert.match(needs, /aria-label="Everything else"/)
