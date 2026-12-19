@@ -782,8 +782,52 @@ await ensureBoth(page)
   await feed.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 10000 })
   const expand = page.getByRole('button', { name: /Show \d+ earlier messages/ })
   await expand.waitFor({ state: 'visible', timeout: 5000 })
-  await expand.click()
-  await page.waitForTimeout(350)
+  // The button sits at the top of the transcript, above the pinned tail. A pointer click would
+  // make Playwright scroll the feed to the top first, which legitimately unpins it and races the
+  // expansion's re-pin (the scroll event can land before the click under load). Click the handler
+  // in place so the test keeps its pinned-at-bottom premise, then wait for the expansion to
+  // commit and settle at the bottom.
+  await expand.evaluate((el) => el.click())
+  await expand.waitFor({ state: 'detached', timeout: 5000 })
+  await feed.locator('[data-index="39"]').waitFor({ state: 'attached', timeout: 5000 })
+
+  const waitLayoutSettled = async () => {
+    await page
+      .waitForFunction(
+        () =>
+          new Promise((resolve) => {
+            const el = document.querySelector('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
+            if (!el) return resolve(false)
+            const metric = () => `${el.scrollHeight}:${el.scrollTop}:${el.clientHeight}`
+            let last = metric()
+            let stable = 0
+            const tick = () => {
+              const now = metric()
+              if (now === last) {
+                if (++stable >= 2) return resolve(true)
+              } else {
+                last = now
+                stable = 0
+              }
+              requestAnimationFrame(tick)
+            }
+            requestAnimationFrame(tick)
+          }),
+        null,
+        { timeout: 10000 },
+      )
+      .catch(() => {})
+  }
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
+      if (!el || el.scrollHeight <= el.clientHeight) return false
+      return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight) < 1
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  await waitLayoutSettled()
 
   const mountedCount = await feed.locator('[data-index]').count()
   if (mountedCount === 0 || mountedCount >= 40) {
@@ -805,7 +849,7 @@ await ensureBoth(page)
       extra.textContent = 'streamed text '.repeat(120)
       el.appendChild(extra)
     })
-    await page.waitForTimeout(300)
+    await waitLayoutSettled()
   }
 
   // Pinned at the bottom: streamed growth keeps the feed pinned.
@@ -820,10 +864,21 @@ await ensureBoth(page)
   }
 
   // Scrolled up: growing rows below the fold must not move the first visible row.
-  await feed.evaluate((el) => {
-    el.scrollTop = 400
-  })
-  await page.waitForTimeout(250)
+  // Use a real wheel gesture (it also cancels any pending programmatic snap) and wait
+  // until the feed has actually moved well away from the bottom and layout settled.
+  await feed.hover()
+  await page.mouse.wheel(0, -900)
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('.oc-panel--right .deck-panel:not([hidden]) .agy-feed')
+      if (!el) return false
+      const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
+      return dist >= 400 && el.scrollTop > 0
+    },
+    null,
+    { timeout: 5000 },
+  )
+  await waitLayoutSettled()
   const firstVisible = async () =>
     feed.evaluate((el) => {
       const feedRect = el.getBoundingClientRect()
@@ -860,7 +915,7 @@ await ensureBoth(page)
       max.row.appendChild(extra)
     }
   })
-  await page.waitForTimeout(300)
+  await waitLayoutSettled()
   const afterScroll = await firstVisible()
   if (!afterScroll.first || afterScroll.first.index !== beforeScroll.first.index) {
     fail(`agy-stream-stability: first visible row changed from ${beforeScroll.first.index} to ${afterScroll.first?.index}`)
