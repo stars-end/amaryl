@@ -67,11 +67,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.require_build:
             build(force_ci=args.force_ci)
             return 0
-        from amaryl.web.bundle import bundle_problems
+        from amaryl.web.bundle import bundle_problems, bundle_problems_message
 
         problems = bundle_problems(DIST)
         if problems:
-            print("web bundle missing or unusable: " + "; ".join(problems), file=sys.stderr)
+            print(bundle_problems_message(problems), file=sys.stderr)
             return 1
         return 0
     build(force_ci=args.force_ci)

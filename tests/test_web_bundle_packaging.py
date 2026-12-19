@@ -66,6 +66,44 @@ def test_half_built_bundle_explains_what_is_wrong(tmp_path: Path) -> None:
     assert "sw.js is missing" in resp.text
 
 
+def test_not_built_local_only_token_bootstrap_still_sets_cookie(tmp_path: Path) -> None:
+    """The local-only browser bootstrap must not depend on a built bundle.
+
+    `amaryl up --local-only` prints ``http://127.0.0.1:<port>/?token=<local token>``. On a
+    source checkout without ``amaryl/web_dist`` the not-built route used to answer that
+    URL with the 503 explanation page instead of the 303 cookie redirect, so the printed
+    link could never authenticate a browser session. Both routes share one bootstrap.
+    """
+    cfg = _demo_cfg(tmp_path)
+    cfg.web_local_only = True
+    cfg.web_local_token = "tok-local-secret-123"
+    app = create_app(cfg, unsafe_demo_auth=False, static_dir=tmp_path / "absent", start_poller=False)
+    client = TestClient(app)
+    # Fail-closed first: no credentials, no page (the bundle being absent changes nothing).
+    assert client.get("/").status_code == 403
+    boot = client.get("/?token=tok-local-secret-123", follow_redirects=False)
+    assert boot.status_code == 303
+    assert boot.headers["location"] == "/"
+    assert "amaryl_local=" in boot.headers.get("set-cookie", "")
+    # Following the redirect lands on the explanation page, now authenticated.
+    page = client.get("/", follow_redirects=False)
+    assert page.status_code == 503 and "web UI is not built" in page.text and BUILD_HINT in page.text
+    assert client.get("/api/health").status_code == 200
+    # A wrong token never mints a cookie and is refused before the page is served.
+    client.cookies.clear()
+    bad = client.get("/?token=wrong", follow_redirects=False)
+    assert bad.status_code == 403 and "amaryl_local=" not in bad.headers.get("set-cookie", "")
+
+
+def test_build_web_check_names_the_build_hint_without_a_bundle(tmp_path: Path) -> None:
+    """`build_web.py --check` is the shared "is there a bundle?" probe used by tooling, so
+    its refusal must say how to build one whether or not this checkout has a bundle."""
+    from amaryl.web.bundle import bundle_problems_message
+
+    message = bundle_problems_message(bundle_problems(tmp_path / "absent"))
+    assert "index.html is missing" in message and "npm run build" in message
+
+
 def test_unstamped_or_dangling_bundle_is_rejected(tmp_path: Path) -> None:
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
@@ -230,7 +268,8 @@ def test_build_web_check_script(tmp_path: Path) -> None:
     if (BUNDLE_DIR / "index.html").is_file() and (BUNDLE_DIR / "sw.js").is_file():
         assert missing.returncode == 0, missing.stderr
     else:
-        assert missing.returncode == 1 and "npm run build" in missing.stderr
+        # The refusal names what is missing and how to build it.
+        assert missing.returncode == 1 and "npm run build" in missing.stderr, missing.stderr
 
 
 def _tool_path() -> str:

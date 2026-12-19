@@ -57,6 +57,15 @@ def bundle_problems(dist: Path) -> list[str]:
     return problems
 
 
+def bundle_problems_message(problems: list[str]) -> str:
+    """One-line form of ``bundle_problems()`` for tools that report on stderr.
+
+    Always names the build hint, so a tool that only prints this line (the
+    server, ``build_web.py --check``) still tells the operator what to run.
+    """
+    return "web bundle missing or unusable: " + "; ".join(problems) + f". Build it with: {BUILD_HINT}"
+
+
 def missing_bundle_html(dist: Path, problems: list[str]) -> str:
     """Plain explanation page served instead of the UI when the bundle is absent."""
     # Reasons can quote markup from a broken bundle; never let that become live HTML.
