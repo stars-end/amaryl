@@ -1483,6 +1483,14 @@ export function App() {
     selectedItem.id === railGateId &&
     String(detail?.issue?.id || '') === railGateId &&
     cardRevision(selectedItem) === railRevision
+  // A result (ok, error, or a refused stale write) is its gate's. Switching the rail to
+  // another row drops it, as the main view does when it switches asks (openAsk): carried over,
+  // a 409's banner would open the next gate already stale, and an "Answered" would read as
+  // that gate's. Keyed on the gate ALONE: its revision moves on the gate's own question, and
+  // the write's result must survive that push; a reading row (no gate) clears it too.
+  useEffect(() => {
+    setRailFeedback(null)
+  }, [railGateId])
   useEffect(() => {
     if (!railGateId) {
       setRailDetail(null)
@@ -2501,52 +2509,47 @@ export function App() {
         })
       : undefined
 
-  const reloadAsk = useCallback(async (issueId: string) => {
-    const [detRes, qRes] = await Promise.allSettled([getDetail(issueId), getQueue()])
+  // A reload brings back what the card compares against: the queue row's revision, in the
+  // row's own shape (`updated_at#<comment_count>`, the card's live value). The detail carries
+  // a bare `updated_at`, and handing that back after a 409 parked the card on a stamp that
+  // never equals the live `…#N`: "Reload latest" closed the guard and the card read stale
+  // again on the next render, so every reply after it went back to the guard. The row is the
+  // only source; the detail's stamp stands in just for a row that is gone from the queue.
+  const reloadRevision = (issueId: string, detRes: PromiseSettledResult<DetailResponse>, qRes: PromiseSettledResult<QueueResponse>) => {
     let updatedAt = ''
     let needsYou: boolean | undefined
-    if (detRes.status === 'fulfilled') {
-      setDetail(detRes.value)
-      updatedAt =
-        typeof detRes.value.issue?.updated_at === 'string'
-          ? detRes.value.issue.updated_at.trim()
-          : ''
-    }
     if (qRes.status === 'fulfilled') {
       setQueue(qRes.value)
       const row = (qRes.value.items || []).find((i) => i.id === issueId)
       if (row) {
-        if (!updatedAt && row.updated_at) updatedAt = row.updated_at.trim()
+        updatedAt = cardRevision(row)
         needsYou = Boolean(row.needs_you)
       }
     }
-    setFeedback(null)
+    if (!updatedAt && detRes.status === 'fulfilled') {
+      updatedAt = typeof detRes.value.issue?.updated_at === 'string' ? detRes.value.issue.updated_at.trim() : ''
+    }
     return { updatedAt, needsYou }
+  }
+
+  const reloadAsk = useCallback(async (issueId: string) => {
+    const [detRes, qRes] = await Promise.allSettled([getDetail(issueId), getQueue()])
+    if (detRes.status === 'fulfilled') setDetail(detRes.value)
+    const fresh = reloadRevision(issueId, detRes, qRes)
+    setFeedback(null)
+    return fresh
   }, [])
 
   // The rail card's reload: the same fresh detail and queue row as reloadAsk, written to the
   // rail's own detail so the main card's is never replaced from the side.
   const reloadRailAsk = useCallback(async (issueId: string) => {
     const [detRes, qRes] = await Promise.allSettled([getDetail(issueId), getQueue()])
-    let updatedAt = ''
-    let needsYou: boolean | undefined
-    if (detRes.status === 'fulfilled') {
-      setRailDetail(detRes.value)
-      updatedAt =
-        typeof detRes.value.issue?.updated_at === 'string'
-          ? detRes.value.issue.updated_at.trim()
-          : ''
-    }
-    if (qRes.status === 'fulfilled') {
-      setQueue(qRes.value)
-      const row = (qRes.value.items || []).find((i) => i.id === issueId)
-      if (row) {
-        if (!updatedAt && row.updated_at) updatedAt = row.updated_at.trim()
-        needsYou = Boolean(row.needs_you)
-      }
-    }
-    setFeedback(null)
-    return { updatedAt, needsYou }
+    if (detRes.status === 'fulfilled') setRailDetail(detRes.value)
+    const fresh = reloadRevision(issueId, detRes, qRes)
+    // The rail's own slot. Clearing the main card's left a refused (409) write parked in the
+    // rail's: the card read as stale after its reload, and every next reply went to the guard.
+    setRailFeedback(null)
+    return fresh
   }, [])
 
   const reloadQueueItem = useCallback(async (issueId: string): Promise<QueueItem | null> => {

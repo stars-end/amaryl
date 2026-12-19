@@ -1378,6 +1378,7 @@ const reportErrors = (label, errors) => {
         await ctx.close()
       }
     }
+
   }
 
   // 4. Stacked, the rail carries one chrome: not Home's title bar again under the rail's own.
@@ -1752,6 +1753,85 @@ const reportErrors = (label, errors) => {
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-1440x900-question-conflict.png') })
     } finally {
       reportErrors('question conflict', errors)
+      await ctx.close()
+    }
+  }
+
+  // 9b'''. "Reload latest" actually recovers a card the SERVER refused. A 409 stale_revision
+  //       parks its refusal in the card's banner (that is what keeps it stale). The reload used
+  //       to hand back the detail's bare `updated_at` while the card compares against the row's
+  //       `updated_at#count`: the guard closed, the card read stale again on the next render, and
+  //       every reply after it went back to the guard. The reload now brings back the row's own
+  //       revision. (The rail card has the same gate in 8b-C; this one is the main view's.)
+  {
+    await reset()
+    const GATE = 'fx-gate-other'
+    // Hold the page to `…#0` while the server moves to `…#1`: the event stream stays closed and
+    // the queue and the gate's detail keep answering the pre-change snapshot.
+    const frozenQueue = await (await fetch(`${BASE}/api/queue`)).text()
+    const frozenDetail = await (await fetch(`${BASE}/api/detail/${GATE}`)).text()
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
+    await ctx.route('**/api/events', (route) => route.abort())
+    await ctx.route('**/api/queue', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: frozenQueue }))
+    await ctx.route(`**/api/detail/${GATE}`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: frozenDetail }))
+    const page = await ctx.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`) })
+    const statuses = []
+    page.on('response', (res) => {
+      if (res.request().method() === 'POST' && res.url().includes('/api/question')) statuses.push(res.status())
+    })
+    try {
+      await page.goto(`${BASE}/#/home`)
+      await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+      await settle(page)
+      await page.locator(`[data-testid="inbox-row"][data-id="${GATE}"] button`).click()
+      const reading = page.locator('[data-testid="inbox-reading-pane"]')
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Rename the feature flag?'),
+        null,
+        { timeout: 5000 },
+      )
+      // Out of band: the server moves to `…#1`.
+      const foreign = await (
+        await fetch(`${BASE}/api/question`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ issue_id: GATE, body: 'Which environments?', expected_updated_at: '' }),
+        })
+      ).json()
+      if (foreign.ok !== true) fail(`reload recovers: the out-of-band write did not land ${JSON.stringify(foreign)}`)
+      // Our question, composed against the `…#0` the page still holds: refused by the server.
+      const choice = reading.getByRole('radio', { name: /Need more information/ })
+      await choice.scrollIntoViewIfNeeded()
+      await choice.click()
+      const note = reading.getByPlaceholder('What do you need to know? (required)')
+      await note.scrollIntoViewIfNeeded()
+      await note.fill('Which region?')
+      await reading.locator('[data-testid="ask-approve"]').click()
+      const dialog = page.locator('[data-slot="dialog-content"]')
+      await dialog.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      if (statuses.length !== 1 || statuses[0] !== 409) fail(`reload recovers: the card's question was not refused by the server with one 409 (got ${JSON.stringify(statuses)})`)
+      else log('reload recovers: a question against the stale revision is refused by the server (409)')
+      // "Reload latest": the card is current again and stays current.
+      const staleBanner = reading.locator('[data-testid="ask-stale-banner"]')
+      await dialog.getByRole('button', { name: /Reload latest/ }).click()
+      await page.waitForTimeout(800)
+      if (await dialog.count()) fail('reload recovers: Reload latest left the guard dialog open')
+      if ((await staleBanner.count()) !== 0) fail(`reload recovers: Reload latest left the card stale (${await staleBanner.count()} banner(s))`)
+      else log('reload recovers: Reload latest clears the stale state')
+      // The next reply leaves the card (the page still holds `…#0`, so it is refused again:
+      // a second POST is the proof the guard is no longer in the way).
+      const again = reading.getByPlaceholder('What do you need to know? (required)')
+      await again.fill('And the budget?')
+      await reading.locator('[data-testid="ask-approve"]').click()
+      await page.waitForTimeout(1200)
+      if (statuses.length !== 2) fail(`reload recovers: the next reply after a reload never left the card (${statuses.length} write(s))`)
+      else log('reload recovers: the next reply after a reload leaves the card')
+    } finally {
+      // The 409s are this card's refused questions; ERR_FAILED is the event stream it keeps closed.
+      reportErrors('reload recovers', errors.filter((e) => !/status of 409|ERR_FAILED/.test(e)))
       await ctx.close()
     }
   }
