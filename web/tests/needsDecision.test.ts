@@ -357,7 +357,42 @@ describe('Need more information is a non-consuming reply', () => {
     assert.match(infoBranch, /onAskQuestion\(item\.id, note\.trim\(\)/)
     assert.doesNotMatch(infoBranch, /onSubmitAnswer/)
     // App wires the info choice to the question callback, which calls askQuestion and never submitAnswer.
-    assert.match(app, /onAskQuestion=\{question\}/)
+    // Every onAskQuestion= binding in App.tsx is collected, whatever its shape. The card element is
+    // mounted twice, the Home card and the rail card, through one render: there is exactly one
+    // binding, and both cards go through it. A binding may only be the callback itself or an arrow
+    // that forwards what the card passed to question( and does nothing else: it never answers and
+    // never calls the API past the callback.
+    const bindings: string[] = []
+    for (let at = app.indexOf('onAskQuestion='); at >= 0; at = app.indexOf('onAskQuestion=', at + 1)) {
+      const open = app.indexOf('{', at)
+      assert.equal(open, at + 'onAskQuestion='.length, 'a binding is a JSX expression: onAskQuestion={...}')
+      let depth = 0
+      let close = -1
+      for (let i = open; i < app.length; i++) {
+        if (app[i] === '{') depth++
+        else if (app[i] === '}' && --depth === 0) {
+          close = i
+          break
+        }
+      }
+      assert.ok(close > open, 'the binding closes')
+      bindings.push(app.slice(open + 1, close).trim())
+    }
+    const surfaces = [...app.matchAll(/\brenderAsk\([^)]*'(main|rail)'\)/g)].map((m) => m[1])
+    assert.deepEqual(surfaces, ['main', 'rail'], 'the card element is mounted for the Home card and the rail card')
+    assert.equal([...app.matchAll(/\brenderAsk\(/g)].length, 2, 'and for nothing else')
+    assert.equal(bindings.length, 1, 'so there is exactly one onAskQuestion= binding, and both cards go through it')
+    for (const binding of bindings) {
+      // The arrow hands the card's three arguments to question( in the same order, plus at most the
+      // surface: the callback's own parameter, or a literal. Nothing else may be an argument.
+      const forwardsToQuestion =
+        /^\(\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)\s*=>\s*question\(\s*\1\s*,\s*\2\s*,\s*\3\s*(?:,\s*(?:surface|'main'|'rail'))?\s*\)$/
+      assert.ok(
+        binding === 'question' || forwardsToQuestion.test(binding),
+        `onAskQuestion is {question} or an arrow that only calls question(...): got ${binding}`,
+      )
+      assert.doesNotMatch(binding, /submitAnswer|askQuestion/, 'the binding never answers, and never calls the API past the callback')
+    }
     const questionCb = app.slice(app.indexOf('const question = useCallback('), app.indexOf('const handleResolveAlert = useCallback('))
     assert.match(questionCb, /askQuestion\(id, cleanBody, opts\)/)
     assert.doesNotMatch(questionCb, /submitAnswer|setPendingAnswered|navigate\(\{ name: 'needs' \}/)
