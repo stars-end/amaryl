@@ -304,8 +304,8 @@ def test_demo_queue_carries_inbox_fields() -> None:
 def test_owner_of_is_whoever_asserted_the_context(monkeypatch) -> None:
     """"per <owner>": the agent whose work the gate holds. A blocked row with an owning
     session wins over one without; an assignee wins over the row's lead; a gate that
-    blocks nothing falls back to its own assignee or lead; no owner anywhere is blank,
-    so a strip never claims provenance it does not have."""
+    blocks nothing falls back to its own assignee or lead, then its owning session or
+    creator; an open ask with no owner anywhere still carries a readable label."""
     from amaryl.rexapi import owner_of
 
     def row(iid: str, *, assignee: str = "", session: str = "", lead: str = "", status: str = "open") -> dict:
@@ -320,9 +320,12 @@ def test_owner_of_is_whoever_asserted_the_context(monkeypatch) -> None:
     assert owner_of(gate) == "codex:new"
     # An unassigned blocked row still names its lead.
     assert owner_of({"id": "g", "_blocked_work": [row("w", lead="Helios API")]}) == "Helios API"
-    # A gate that blocks nothing: its own assignee, else its lead.
+    # A gate that blocks nothing: its own assignee, else its lead, else its owning session or creator.
     assert owner_of({"id": "g", "_blocked_work": [], "assignee": "claude:x", "metadata": {"lead": "Data"}}) == "claude:x"
     assert owner_of({"id": "g", "_blocked_work": [], "assignee": "", "metadata": {"lead": "Data"}}) == "Data"
+    assert owner_of({"id": "g", "_blocked_work": [], "created_by": "codex:01a2:host",
+                     "metadata": {"owner_session": "ses_lead_0001"}}) == "ses_lead_0001"
+    assert owner_of({"id": "g", "_blocked_work": [], "created_by": "codex:01a2:host", "metadata": {}}) == "codex:01a2:host"
     assert owner_of({"id": "g", "_blocked_work": [], "metadata": {}}) == ""
 
     # The queue row carries it as a readable label beside the wait age.
@@ -334,7 +337,7 @@ def test_owner_of_is_whoever_asserted_the_context(monkeypatch) -> None:
     by_id = {i["id"]: i for i in _queue(monkeypatch, needs)}
     assert by_id["owned"]["owner_label"] == "Codex · 01a2", "names.actor_label gives the readable form"
     assert by_id["owned"]["age"], "the label pairs with the wait age"
-    assert by_id["unowned"]["owner_label"] == ""
+    assert by_id["unowned"]["owner_label"] == "Unattributed", "an open ask never renders an empty byline"
 
 
 def test_owner_label_falls_back_to_owner_session_lead_when_blocked_assignee_is_null(monkeypatch, tmp_path) -> None:

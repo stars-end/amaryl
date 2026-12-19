@@ -155,18 +155,69 @@ def effective_priority(issue: dict[str, Any]) -> int:
 
 
 def owner_of(issue: dict[str, Any]) -> str:
-    """"per <owner>": who asserted the ask's context. That is the agent whose work the
-    gate holds: the blocked row with an owning session, else the first open blocked
-    row's assignee or lead, else the gate's own assignee or lead."""
+    """"per <owner>": who asserted the ask's context. The agent whose work the gate
+    holds (the blocked row with an owning session, else an open blocked row's
+    assignee or lead), else the gate's own assignee/lead, its metadata
+    owner_session (resolved to a readable name by `owner_label`), else the gate's
+    creator."""
     blocked = _open_blocked(issue.get("_blocked_work"))
     with_session = [b for b in blocked if str((b.get("metadata") or {}).get("owner_session") or "").strip()]
     for row in with_session or blocked:
         meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-        owner = str(row.get("assignee") or meta.get("lead") or "").strip()
+        owner = str(row.get("assignee") or meta.get("lead") or meta.get("owner") or "").strip()
         if owner:
             return owner
+        session = str(meta.get("owner_session") or "").strip()
+        if session:
+            return session
     meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
-    return str(issue.get("assignee") or meta.get("lead") or "").strip()
+    owner = str(
+        issue.get("assignee") or meta.get("lead") or meta.get("owner") or meta.get("owner_name") or ""
+    ).strip()
+    if owner:
+        return owner
+    session = str(meta.get("owner_session") or "").strip()
+    if session:
+        return session
+    return str(issue.get("created_by") or issue.get("owner") or "").strip()
+
+
+_OWNER_SESSION_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,100}$")
+_GENERIC_OWNER_LABELS = frozenset({
+    "Worker", "OpenCode agent", "Codex agent", "Claude agent",
+    "Gemini agent", "Antigravity agent", "Cursor agent",
+})
+
+
+def _owner_session_ids(raw: str) -> list[str]:
+    parts = [raw, *raw.split(":")]
+    return list(dict.fromkeys(part.strip() for part in parts if _OWNER_SESSION_RE.fullmatch(part.strip())))
+
+
+def owner_label(cfg: BoardConfig, owner: str, pinned_leads: dict[str, str] | None = None) -> str:
+    """A readable owner name for the provenance byline, never empty on an open ask.
+
+    A pinned session id resolves to its lead name; a generic tool role such as
+    `Worker` keeps the session detail instead of claiming a role as the owner.
+    """
+    raw = str(owner or "").strip()
+    if not raw or raw.lower() in {"unassigned", "none", "null"}:
+        return "Unattributed"
+    if pinned_leads is None:
+        pinned_leads = {
+            str(sid): str(lead)
+            for lead, sid in read_pinned_lead_sessions(cfg.resolved_web_session_pins_file)
+        }
+    for session_id in _owner_session_ids(raw):
+        lead = pinned_leads.get(session_id)
+        if lead:
+            return clean(actor_label(lead), 48)
+    label = clean(actor_label(raw), 48)
+    if label in _GENERIC_OWNER_LABELS:
+        session_id = next(iter(_owner_session_ids(raw)), "")
+        if session_id:
+            return clean(f"{label} · {session_id}", 48)
+    return label
 
 
 def inbox_risk(fields: dict[str, Any] | None, decision_context: dict[str, Any] | None = None) -> str:
@@ -240,6 +291,10 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
     counts["NEEDS YOU"] = len(fast["needs"])
     repo_order = cfg.inbox_repo_order or list(cfg.sidebar_repos)
     comment_counts = comment_counts_for(cfg, [i for i in fast["needs"] if i.get("id")])
+    pinned_leads = {
+        str(sid): str(lead)
+        for lead, sid in read_pinned_lead_sessions(cfg.resolved_web_session_pins_file)
+    }
     needs_rows: list[tuple[int, dict[str, Any] | None]] = []
     for order, issue in enumerate(fast["needs"]):
         iid = str(issue.get("id") or "")
@@ -256,6 +311,7 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
         repo = _repo_from_metadata_or_labels(issue, limit=48)
         eff_priority = effective_priority(issue)
         owner = owner_of(issue)
+        provenance_owner = owner_label(cfg, owner, pinned_leads)
         wait_since = wait_since_for(issue)
         items_row = {
             "id": iid,
@@ -274,9 +330,9 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
             "comment_count": comment_count,
             "revision": issue_revision(issue.get("updated_at"), comment_count),
             "repo": repo,
-            "lead": clean(meta.get("lead") or issue.get("assignee") or "", 48),
+            "lead": clean(meta.get("lead") or issue.get("assignee") or owner or "", 48),
             # Provenance for the CI, diff-impact and receipt strips ("per <owner> · <age>").
-            "owner_label": actor_label(owner) if owner else "",
+            "owner_label": provenance_owner,
             "icon": "star",
             "section": "NEEDS YOU",
             "needs_you": True,
