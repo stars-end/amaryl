@@ -140,9 +140,27 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _bundle_is_built() -> bool:
+    """Whether the `amaryl` package these tests run against carries a web bundle.
+
+    An installed package (wheel) always does; a bare source checkout does not until
+    `npm run build`. Both are documented states and the demo server behaves
+    differently for each, so the test asserts the one it is actually in.
+    """
+    from amaryl.web.bundle import BUNDLE_DIR, bundle_problems
+
+    return not bundle_problems(BUNDLE_DIR)
+
+
 @pytest.mark.parametrize("cli_args", [["--demo"], ["web", "--demo"]])
 def test_demo_serves_http_200_out_of_the_box(tmp_path: Path, cli_args: list[str]) -> None:
-    """`amaryl --demo` and `amaryl web --demo` must serve HTTP 200 on / and /api/board out of the box."""
+    """`amaryl --demo` and `amaryl web --demo` serve the UI on / and /api/board out of the box.
+
+    With a bundle (a wheel install, or a checkout after `npm run build`) the UI is HTTP 200.
+    Without one, / is the documented 503 page that says how to build it, while the API
+    still works: a bare checkout must never look broken, and never pretend to have a UI.
+    """
+    built = _bundle_is_built()
     clean_home = tmp_path / "home"
     clean_home.mkdir()
     port = _free_port()
@@ -174,11 +192,22 @@ def test_demo_serves_http_200_out_of_the_box(tmp_path: Path, cli_args: list[str]
                     break
                 try:
                     root_resp = httpx.get(f"{base}/", timeout=1.0)
-                    if root_resp.status_code == 200:
-                        break
                 except httpx.HTTPError:
                     time.sleep(0.15)
-            assert root_resp is not None and root_resp.status_code == 200, log_path.read_text(encoding="utf-8")
+                    continue
+                # The server is up once it answers at all: 200 with a bundle, 503 without.
+                if root_resp.status_code in (200, 503):
+                    break
+                time.sleep(0.15)
+            log = log_path.read_text(encoding="utf-8")
+            assert root_resp is not None, log
+            if built:
+                assert root_resp.status_code == 200, log
+            else:
+                # The documented not-built behaviour: a clear 503 page, never a 500 or an empty shell.
+                assert root_resp.status_code == 503, log
+                assert "web UI is not built" in root_resp.text
+                assert "npm run build" in root_resp.text
             board_resp = httpx.get(f"{base}/api/board", timeout=5.0)
             assert board_resp.status_code == 200
             assert isinstance(board_resp.json().get("leads"), list)
