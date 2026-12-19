@@ -148,8 +148,10 @@ describe('Antigravity multi-account switcher model & UI contracts', () => {
     const srcRoot = path.resolve(import.meta.dirname, '../src')
     const apiSrc = readFileSync(path.join(srcRoot, 'api.ts'), 'utf8')
     const appSrc = readFileSync(path.join(srcRoot, 'App.tsx'), 'utf8')
+    const settingsSrc = readFileSync(path.join(srcRoot, 'shell/SettingsDialog.tsx'), 'utf8')
     const popSrc = readFileSync(path.join(srcRoot, 'shell/HostStatusPopover.tsx'), 'utf8')
     const fleetUsageSrc = readFileSync(path.join(srcRoot, 'views/FleetUsageView.tsx'), 'utf8')
+    const usageCardSrc = readFileSync(path.join(srcRoot, 'shell/UsageCard.tsx'), 'utf8')
 
     assert.match(apiSrc, /signWriteChallenge\('agy_account',\s*'',\s*\{\s*account_id:\s*cleanId\s*\}\)/)
     assert.match(apiSrc, /\/api\/agy\/account/)
@@ -161,8 +163,11 @@ describe('Antigravity multi-account switcher model & UI contracts', () => {
     assert.match(appSrc, /getAgySessions\(\)/)
     assert.match(appSrc, /addEventListener\('agy_account_changed'/)
 
-    assert.match(popSrc, /<AgyAccountSwitcher/)
-    assert.match(fleetUsageSrc, /<AgyAccountSwitcher/)
+    assert.match(settingsSrc, /<AgyAccountSwitcher/)
+    assert.match(appSrc, /onSwitchAgyAccount=\{handleSwitchAgyAccount\}/)
+    assert.doesNotMatch(popSrc, /AgyAccountSwitcher/)
+    assert.doesNotMatch(fleetUsageSrc, /AgyAccountSwitcher/)
+    assert.doesNotMatch(usageCardSrc, /AgyAccountSwitcher/)
   })
 
   it('tracks carry_over preview, optimistic carryover badges, clear reconciliation, and UI contracts', () => {

@@ -161,3 +161,82 @@ describe('Settings keyboard shortcut and Cmd+K command', () => {
     assert.match(app, /id: 'act:help'[\s\S]{0,120}?label: 'Keyboard shortcuts'[\s\S]{0,160}?run: \(\) => setHelpOpen\(true\)/)
   })
 })
+
+describe('Settings Alerts & Auth section', () => {
+  it('hosts push status/toggles, passkey enrollment and the Antigravity account switcher in one section', () => {
+    const settings = read('../src/shell/SettingsDialog.tsx')
+    assert.match(settings, /from '\.\/PushNotificationControl'/)
+    assert.match(settings, /from '\.\.\/components\/AgyAccountSwitcher'/)
+    assert.match(settings, /data-testid="alerts-auth-section"/)
+    assert.match(settings, /aria-label="Alerts & Auth"/)
+
+    // Push status and controls: the full card, wired to the existing notification hook.
+    assert.match(settings, /webPush: WebPushHandle/)
+    assert.match(settings, /notificationsEnabled: boolean/)
+    assert.match(settings, /chimeEnabled: boolean/)
+    assert.match(settings, /onToggleNotifications: \(\) => void/)
+    assert.match(settings, /onToggleChime: \(\) => void/)
+    assert.match(
+      settings,
+      /<PushAlertCard[\s\S]*?webPush=\{webPush\}[\s\S]*?notificationsEnabled=\{notificationsEnabled\}[\s\S]*?chimeEnabled=\{chimeEnabled\}[\s\S]*?onToggleNotifications=\{onToggleNotifications\}[\s\S]*?onToggleChime=\{onToggleChime\}/,
+    )
+
+    // Passkey enrollment reuses the existing EnrollDialog handler; status follows the queue auth state.
+    assert.match(settings, /passkey: boolean/)
+    assert.match(settings, /passkeyEnrolled: boolean/)
+    assert.match(settings, /onEnroll: \(\) => void/)
+    assert.match(settings, /data-testid="settings-passkey-status"/)
+    assert.match(settings, /Passkey enrolled/)
+    assert.match(settings, /data-testid="settings-enroll-passkey"[\s\S]{0,160}onClick=\{onEnroll\}/)
+    assert.match(settings, /Enroll a passkey/)
+
+    // Antigravity accounts live here, still hidden by the existing >1 account rule.
+    assert.match(settings, /agyAccounts\?: AgyAccountsResponse \| null/)
+    assert.match(settings, /switchingAgyAccount\?: string \| null/)
+    assert.match(settings, /agySwitchError\?: string \| null/)
+    assert.match(settings, /onSwitchAgyAccount\?: \(accountId: string\) => Promise<void> \| void/)
+    assert.match(
+      settings,
+      /<AgyAccountSwitcher[\s\S]*?accounts=\{agyAccounts\?\.accounts \?\? \[\]\}[\s\S]*?switchingAccountId=\{switchingAgyAccount\}[\s\S]*?error=\{agySwitchError\}[\s\S]*?onSwitch=\{onSwitchAgyAccount\}/,
+    )
+  })
+
+  it('wires the section from App through existing state and handlers and removes the persistent Feed card', () => {
+    const app = read('../src/App.tsx')
+    const dialog = /<SettingsDialog[\s\S]*?\/>/.exec(app)?.[0] ?? ''
+    assert.ok(dialog, 'SettingsDialog mount present')
+    assert.match(dialog, /passkey=\{passkey\}/)
+    assert.match(dialog, /passkeyEnrolled=\{Boolean\(queue\?\.passkey_enrolled\)\}/)
+    assert.match(dialog, /onEnroll=\{\(\) => setEnroll\(\(s\) => \(\{ \.\.\.s, open: true \}\)\)\}/)
+    assert.match(dialog, /webPush=\{webPush\}/)
+    assert.match(dialog, /notificationsEnabled=\{notifications\.browserEnabled\}/)
+    assert.match(dialog, /chimeEnabled=\{notifications\.chimeEnabled\}/)
+    assert.match(dialog, /onToggleNotifications=\{\(\) => void notifications\.toggleBrowserNotifications\(\)\}/)
+    assert.match(dialog, /onToggleChime=\{notifications\.toggleChime\}/)
+    assert.match(dialog, /agyAccounts=\{agyAccounts\}/)
+    assert.match(dialog, /switchingAgyAccount=\{switchingAgyAccount\}/)
+    assert.match(dialog, /agySwitchError=\{agySwitchError\}/)
+    assert.match(dialog, /onSwitchAgyAccount=\{handleSwitchAgyAccount\}/)
+
+    const feed = read('../src/shell/FeedDrawer.tsx')
+    assert.doesNotMatch(feed, /PushAlertCard/)
+    assert.doesNotMatch(feed, /webPush\?: WebPushHandle/)
+
+    const control = read('../src/shell/PushNotificationControl.tsx')
+    assert.match(control, /data-testid="push-alert-card"/)
+  })
+
+  it('moves the Antigravity account switcher out of Fleet usage, the sidebar usage card and the host popover', () => {
+    const settings = read('../src/shell/SettingsDialog.tsx')
+    assert.match(settings, /<AgyAccountSwitcher/)
+    for (const rel of [
+      '../src/views/FleetUsageView.tsx',
+      '../src/shell/UsageCard.tsx',
+      '../src/shell/HostStatusPopover.tsx',
+    ]) {
+      assert.doesNotMatch(read(rel), /AgyAccountSwitcher/, `${rel} still renders the account switcher`)
+    }
+    assert.doesNotMatch(read('../src/shell/Sidebar.tsx'), /onSwitchAgyAccount/)
+    assert.doesNotMatch(read('../src/views/FleetView.tsx'), /onSwitchAgyAccount/)
+  })
+})
