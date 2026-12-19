@@ -51,3 +51,21 @@ def test_host_clis_are_stubbed_not_inherited() -> None:
     assert init_wizard.detect_tailscale_peers() == []
     cfg = BoardConfig(review_command="review-ping")
     assert rexapi._resolve_review_cmd(cfg) is not None  # resolves to the stub, which refuses
+
+
+def test_tmp_path_is_short_enough_for_a_unix_socket(tmp_path: Path) -> None:
+    """A Unix socket under tmp_path fits in sun_path (107 bytes), whatever the host's TMPDIR.
+
+    Tests bind sockets below tmp_path at pytest's deepest path (a long test name, a
+    numbered retained run, an xdist worker dir). On a host whose TMPDIR is long that
+    overflows sun_path and every socket-binding test fails with
+    "OSError: AF_UNIX path too long". conftest.py keeps the temp root short enough.
+    """
+    import socket
+
+    # Reproduce the deepest path pytest builds under the temp root: a sibling test dir
+    # with a 30-char name (pytest's truncation) and the longest socket name the suite uses.
+    deep = tmp_path.parent / ("t" * 30) / "agy-acp.sock"
+    assert len(str(deep).encode()) <= 107, f"tmp_path root too long for Unix sockets: {tmp_path.parent}"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.bind(str(tmp_path / "probe.sock"))  # raises OSError if the host's TMPDIR leaked in

@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,41 @@ _ISOLATED_ENV_PREFIXES = ("OPENCODE_", "AMARYL_", "BEADS_", "BD_")
 _HOST_CLI_STUBS = ("tailscale", "rex", "review-ping")
 
 _REFUSING_STUB = "#!/bin/sh\nexit 1\n"
+
+# Unix-domain socket paths are capped at 107 bytes on Linux (sun_path is 108 with the
+# NUL). Tests bind sockets under tmp_path, and pytest builds those as
+# <temproot>/pytest-of-<user>/pytest-<N>/<worker>/test_<name truncated to 30><k>/<file>.
+# A host whose TMPDIR is long (a per-user or sandboxed temp dir) pushes that over the
+# cap, and the bind fails with "OSError: AF_UNIX path too long" in every test that
+# opens a socket. Reserve room for pytest's deepest path plus the longest socket name
+# the suite uses, and when the default temp root leaves less, move the root to the
+# shortest writable system temp dir. CI's /tmp is short, so this only ever fires where
+# it is needed and changes nothing on a normal machine.
+_UNIX_SOCKET_PATH_LIMIT = 107
+# pytest-of-<user>/ is created under the root; below it:
+_PYTEST_NUMBERED_DIR = len("pytest-999/")  # retained-run counter
+_XDIST_WORKER_DIR = len("popen-gw12/")  # widest worker label pytest-xdist uses
+_PYTEST_TEST_DIR = 30 + len("0/")  # test name truncated to 30 chars, uniquifying counter, separator
+_LONGEST_SOCKET_NAME = len("agy-acp.sock")  # longest socket filename the suite binds
+_SOCKET_PATH_BUDGET_BELOW_TEMPROOT = (
+    len("pytest-of-unknown/") + _PYTEST_NUMBERED_DIR + _XDIST_WORKER_DIR + _PYTEST_TEST_DIR + _LONGEST_SOCKET_NAME
+)
+_SYSTEM_TEMP_ROOTS = ("/tmp", "/var/tmp", "/usr/tmp")
+
+
+def _short_temp_root(default_root: Path) -> Path | None:
+    """The shortest writable system temp dir when ``default_root`` is too long for
+    sockets under tmp_path, else ``None`` (keep pytest's default)."""
+    limit = _UNIX_SOCKET_PATH_LIMIT - _SOCKET_PATH_BUDGET_BELOW_TEMPROOT
+    usable = [Path(p) for p in _SYSTEM_TEMP_ROOTS if Path(p).is_dir() and os.access(p, os.W_OK)]
+    if not usable:
+        return None
+    shortest = min(usable, key=lambda p: (len(str(p)), str(p)))
+    if len(str(default_root)) <= limit:
+        return None  # the default fits: never move tmp_path on a normal machine
+    if len(str(shortest)) > limit:
+        return None  # nothing on this host is short enough; leave the default alone
+    return shortest
 
 
 def _isolated_host_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
@@ -60,18 +96,35 @@ def _hermetic_host(tmp_path_factory, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Prove the isolation in-process: the ambient env a test run was launched with is
-    visible here, before any fixture runs, and must be gone once one does."""
+    """Runs in the main process and in every xdist worker, before any tmp_path is made."""
+    # Keep tmp_path short enough that a Unix socket under it fits in sun_path.
+    # pytest reads this variable when it first resolves its basetemp, so setting it here
+    # relocates every tmp_path; unset it to stay on pytest's own (TMPDIR-honouring) default.
+    if not os.environ.get("PYTEST_DEBUG_TEMPROOT") and not config.getoption("--basetemp", default=None):
+        moved = _short_temp_root(Path(tempfile.gettempdir()))
+        if moved is not None:
+            os.environ["PYTEST_DEBUG_TEMPROOT"] = str(moved)
+            config._amaryl_temproot_moved = str(moved)  # type: ignore[attr-defined]
+
+    # Prove the isolation in-process: the ambient env a test run was launched with is
+    # visible here, before any fixture runs, and must be gone once one does.
     config._amaryl_ambient = sorted(  # type: ignore[attr-defined]
         n for n in os.environ if n.startswith(_ISOLATED_ENV_PREFIXES)
     )
 
 
 def pytest_report_header(config: pytest.Config) -> str | None:
+    lines = []
     ambient = getattr(config, "_amaryl_ambient", None) or []
-    if not ambient:
-        return None
-    return f"amaryl: isolating {len(ambient)} ambient env var(s) from the host: {', '.join(ambient)}"
+    if ambient:
+        lines.append(f"amaryl: isolating {len(ambient)} ambient env var(s) from the host: {', '.join(ambient)}")
+    moved = getattr(config, "_amaryl_temproot_moved", None)
+    if moved:
+        lines.append(
+            f"amaryl: tmp_path moved under {moved} so Unix sockets under it fit in sun_path "
+            f"(the host's temp dir is longer than {_UNIX_SOCKET_PATH_LIMIT - _SOCKET_PATH_BUDGET_BELOW_TEMPROOT} bytes)"
+        )
+    return "\n".join(lines) or None
 
 
 @pytest.fixture(scope="session")
