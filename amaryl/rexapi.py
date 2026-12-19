@@ -183,10 +183,26 @@ def owner_of(issue: dict[str, Any]) -> str:
 
 
 _OWNER_SESSION_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,100}$")
-_GENERIC_OWNER_LABELS = frozenset({
-    "Worker", "OpenCode agent", "Codex agent", "Claude agent",
-    "Gemini agent", "Antigravity agent", "Cursor agent",
-})
+_TOOL_ROLE_BY_LABEL = {
+    "Worker": "worker",
+    "OpenCode agent": "opencode",
+    "Codex agent": "codex",
+    "Claude agent": "claude",
+    "Gemini agent": "gemini",
+    "Antigravity agent": "antigravity",
+    "Cursor agent": "cursor",
+}
+_TOOL_ROLE_BY_ACTOR = {
+    "worker": "worker",
+    "codex": "codex",
+    "opencode": "opencode",
+    "claude": "claude",
+    "gemini": "gemini",
+    "agy": "antigravity",
+    "agy-cli": "antigravity",
+    "antigravity": "antigravity",
+    "cursor": "cursor",
+}
 
 
 def _owner_session_ids(raw: str) -> list[str]:
@@ -194,29 +210,84 @@ def _owner_session_ids(raw: str) -> list[str]:
     return list(dict.fromkeys(part.strip() for part in parts if _OWNER_SESSION_RE.fullmatch(part.strip())))
 
 
-def owner_label(cfg: BoardConfig, owner: str, pinned_leads: dict[str, str] | None = None) -> str:
+def _bead_owner_sessions(issue: dict[str, Any]) -> list[str]:
+    """`metadata.owner_session` values on the open blocked work, then the gate itself."""
+    rows = _open_blocked(issue.get("_blocked_work"))
+    with_session = [
+        b for b in rows
+        if isinstance(b.get("metadata"), dict) and str(b["metadata"].get("owner_session") or "").strip()
+    ]
+    out: list[str] = []
+    for row in [*with_session, *rows]:
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        session = str(meta.get("owner_session") or "").strip()
+        if session and session not in out:
+            out.append(session)
+    meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    session = str(meta.get("owner_session") or "").strip()
+    if session and session not in out:
+        out.append(session)
+    return out
+
+
+def _bead_repo(issue: dict[str, Any], given: str = "") -> str:
+    """Repo for a readable role fallback: metadata, labels, then blocked work metadata."""
+    repo = clean(given, 40)
+    if repo:
+        return repo
+    for row in _open_blocked(issue.get("_blocked_work")):
+        repo = _repo_from_metadata_or_labels(row, limit=40)
+        if repo:
+            return repo
+    return ""
+
+
+def owner_label(
+    cfg: BoardConfig,
+    owner: str,
+    pinned_leads: dict[str, str] | None = None,
+    *,
+    repo: str = "",
+    owner_sessions: list[str] | tuple[str, ...] = (),
+) -> str:
     """A readable owner name for the provenance byline, never empty on an open ask.
 
-    A pinned session id resolves to its lead name; a generic tool role such as
-    `Worker` keeps the session detail instead of claiming a role as the owner.
+    A pinned session id resolves to its lead name. A worker or tool session resolves
+    to the pinned lead owning its Bead (`metadata.owner_session`), else to the role
+    plus repo (`<repo> worker`), else `Unattributed`. Raw session ids and raw actor
+    strings never reach the byline.
     """
     raw = str(owner or "").strip()
-    if not raw or raw.lower() in {"unassigned", "none", "null"}:
+    if not raw or raw.lower() in {"unassigned", "none", "null", "no owner"}:
         return "Unattributed"
     if pinned_leads is None:
         pinned_leads = {
             str(sid): str(lead)
             for lead, sid in read_pinned_lead_sessions(cfg.resolved_web_session_pins_file)
         }
-    for session_id in _owner_session_ids(raw):
+    session_ids = _owner_session_ids(raw)
+    for session_id in session_ids:
         lead = pinned_leads.get(session_id)
         if lead:
             return clean(actor_label(lead), 48)
+
     label = clean(actor_label(raw), 48)
-    if label in _GENERIC_OWNER_LABELS:
-        session_id = next(iter(_owner_session_ids(raw)), "")
-        if session_id:
-            return clean(f"{label} · {session_id}", 48)
+    raw_head = raw.split(":", 1)[0].strip().lower()
+    role = _TOOL_ROLE_BY_LABEL.get(label)
+    if role is None and session_ids:
+        role = _TOOL_ROLE_BY_ACTOR.get(raw_head) or "worker"
+    if role:
+        for raw_session in owner_sessions:
+            for session_id in _owner_session_ids(str(raw_session)):
+                lead = pinned_leads.get(session_id)
+                if lead:
+                    return clean(actor_label(lead), 48)
+        repo_name = clean(repo, 40)
+        if repo_name:
+            return clean(f"{repo_name} {role}", 48)
+        return "Unattributed"
+    if "ses_" in label.lower() or label in {"", "No owner", "Unattributed"}:
+        return "Unattributed"
     return label
 
 
@@ -311,7 +382,13 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
         repo = _repo_from_metadata_or_labels(issue, limit=48)
         eff_priority = effective_priority(issue)
         owner = owner_of(issue)
-        provenance_owner = owner_label(cfg, owner, pinned_leads)
+        provenance_owner = owner_label(
+            cfg,
+            owner,
+            pinned_leads,
+            repo=_bead_repo(issue, repo),
+            owner_sessions=_bead_owner_sessions(issue),
+        )
         wait_since = wait_since_for(issue)
         items_row = {
             "id": iid,
@@ -330,7 +407,7 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
             "comment_count": comment_count,
             "revision": issue_revision(issue.get("updated_at"), comment_count),
             "repo": repo,
-            "lead": clean(meta.get("lead") or issue.get("assignee") or owner or "", 48),
+            "lead": clean(meta.get("lead") or issue.get("assignee") or "", 48),
             # Provenance for the CI, diff-impact and receipt strips ("per <owner> · <age>").
             "owner_label": provenance_owner,
             "icon": "star",
