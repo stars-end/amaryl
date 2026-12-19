@@ -60,3 +60,5 @@ Keep commit author and committer metadata free of private emails if you are cont
 - [ ] `python3 scripts/audit_public_tree.py` exits `0`
 - [ ] New optional features default to off/hidden when unconfigured
 - [ ] No private hostnames, personal names, or org-specific repo names hardcoded in source or tests
+
+Docs-only CI probe for bd-eigrj.7: proves a docs-only change skips npm ci and the web build.
