@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
-import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
@@ -53,6 +53,7 @@ import {
   type HomeInboxSelection,
 } from './inbox/inboxUnifiedModel'
 import { useInboxTails } from './hooks/useInboxTails'
+import { cardRevision } from './lib/decisionCardModel'
 import { partitionInbox } from './lib/inboxModel'
 import { IssuesView } from './views/IssuesView'
 import {
@@ -867,6 +868,10 @@ export function App() {
     }
   }, [waiting, queueHealth, queue?.queue_source_state, showToast])
 
+  // Re-read the detail when the selected ask's revision changes too: a comment
+  // ("Need more information", or the owner's reply) does not bump updated_at,
+  // but the queue row's revision (updated_at#comment_count) does move.
+  const selectedRevision = selectedItem ? cardRevision(selectedItem) : ''
   useEffect(() => {
     if (!selectedItem) {
       setDetail(null)
@@ -879,7 +884,7 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [selectedItem?.id])
+  }, [selectedItem?.id, selectedRevision])
 
   const asOf = useMemo(() => formatPT(queue?.as_of), [queue?.as_of])
 
@@ -1845,6 +1850,53 @@ export function App() {
     [needs, route, navigate, showToast, refreshScopes],
   )
 
+  // "Need more information": a non-consuming reply. The gate stays in Needs you,
+  // so nothing is removed optimistically; the next queue poll carries the new
+  // revision (updated_at#comment_count) and the owner thread.
+  const question = useCallback(
+    async (
+      id: string,
+      body: string,
+      opts?: { expectedUpdatedAt?: string; force?: boolean },
+    ): Promise<boolean> => {
+      const cleanBody = body.trim()
+      if (!cleanBody) return false
+      setSubmitting(true)
+      try {
+        const { status, data } = await askQuestion(id, cleanBody, opts)
+        if (status === 409 && data.stale_revision) {
+          const msg = String(data.message || 'This ask changed since you opened it.')
+          setFeedback({
+            kind: 'conflict',
+            conflictKind: 'stale_revision',
+            currentUpdatedAt: typeof data.current_updated_at === 'string' ? data.current_updated_at : undefined,
+            text: msg,
+          })
+          showToast(msg)
+          return false
+        }
+        if (status >= 400 || data.ok === false) {
+          const msg = String(data.detail || data.message || `Question not sent (${status})`)
+          setFeedback({ kind: 'error', text: msg })
+          showToast(msg)
+          return false
+        }
+        const delivery = (data.delivery as { message?: string } | undefined)?.message
+        setFeedback({ kind: 'ok', text: String(data.message || `Question sent on ${id}.`), delivery })
+        showToast(delivery ? `Question sent · ${delivery}` : 'Question sent')
+        return true
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        setFeedback({ kind: 'error', text: msg })
+        showToast(msg)
+        return false
+      } finally {
+        setSubmitting(false)
+      }
+    },
+    [showToast],
+  )
+
   const handleResolveAlert = useCallback(
     async (key: string): Promise<boolean> => {
       const cleanKey = key.trim()
@@ -2479,6 +2531,7 @@ export function App() {
       submitting={submitting}
       feedback={feedback}
       onSubmitAnswer={answer}
+      onAskQuestion={question}
       onOpenPark={(item) => setParkDefer({ kind: 'park', item })}
       onOpenDefer={(item) => setParkDefer({ kind: 'defer', item })}
       onDismissAsk={setDismissItem}

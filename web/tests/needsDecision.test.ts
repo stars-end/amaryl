@@ -87,6 +87,25 @@ describe('Withdrawn by owner strip', () => {
     const clean = splitWithdrawn([gate({ id: 'live-1' })])
     assert.deepEqual(clean.withdrawn, [])
   })
+
+  it('feeds the list one live list plus a withdrawn strip, and never selects a withdrawn gate by default', async () => {
+    const needs = [
+      gate({ id: 'live-1', effective_priority: 0, wait_since: '2026-01-02T00:00:00Z' }),
+      gate({ id: 'wd-1', effective_priority: 0, withdraw_requested: true, wait_since: '2026-01-01T00:00:00Z' }),
+      gate({ id: 'wd-2', effective_priority: 1, withdraw_requested: true, wait_since: '2026-01-03T00:00:00Z' }),
+    ]
+    const groups = partitionInbox(needs, [])
+    assert.deepEqual(groups.priority.map((i) => i.id), ['live-1'])
+    assert.deepEqual(groups.withdrawn.map((i) => i.id), ['wd-1', 'wd-2'], 'withdrawn rows keep the flat order inside the strip')
+    const { buildHomeInboxData, defaultHomeInboxSelection } = await import('../src/inbox/inboxUnifiedModel.ts')
+    const data = buildHomeInboxData({ needs })
+    assert.deepEqual(data.withdrawn.map((i) => i.id), ['wd-1', 'wd-2'])
+    assert.deepEqual(data.gates.map((i) => i.id), ['live-1'], 'withdrawn gates are not live gates')
+    assert.equal(data.gateCount, 1)
+    assert.equal(defaultHomeInboxSelection(data), 'ask:live-1')
+    // A deep link still opens the withdrawn gate: a lead cannot close it, only the owner resolves it.
+    assert.equal(defaultHomeInboxSelection(data, { routeAskId: 'wd-2' }), 'ask:wd-2')
+  })
 })
 
 describe('provenance label', () => {
@@ -151,5 +170,28 @@ describe('Need more information is a non-consuming reply', () => {
     assert.equal(calls[0].body.body, 'Which region?')
     assert.ok(!('challenge_id' in calls[0].body), 'no passkey challenge')
     assert.ok(!('webauthn' in calls[0].body))
+  })
+
+  it('is wired so the info choice can only reach the question endpoint, never the answer one', async () => {
+    const { readFileSync } = await import('node:fs')
+    const api = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
+    const card = readFileSync(new URL('../src/components/AskView.tsx', import.meta.url), 'utf8')
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+    // The question client posts to /api/question and nothing else.
+    const askQuestionSrc = api.slice(api.indexOf('export async function askQuestion('), api.indexOf('export async function submitNudge('))
+    assert.match(askQuestionSrc, /fetchJson<Record<string, unknown>>\('\/api\/question'/)
+    assert.doesNotMatch(askQuestionSrc, /\/api\/answer/)
+    // In the card, the info choice branch calls onAskQuestion and returns; it never falls through to onSubmitAnswer.
+    const sendSrc = card.slice(card.indexOf('const send = async (force = false) =>'), card.indexOf('const send = async (force = false) =>') + 1400)
+    const infoBranch = sendSrc.slice(sendSrc.indexOf('if (isQuestion) {'), sendSrc.indexOf('if (!body) return'))
+    assert.match(infoBranch, /onAskQuestion\(item\.id, note\.trim\(\)/)
+    assert.doesNotMatch(infoBranch, /onSubmitAnswer/)
+    // App wires the info choice to the question callback, which calls askQuestion and never submitAnswer.
+    assert.match(app, /onAskQuestion=\{question\}/)
+    const questionCb = app.slice(app.indexOf('const question = useCallback('), app.indexOf('const handleResolveAlert = useCallback('))
+    assert.match(questionCb, /askQuestion\(id, cleanBody, opts\)/)
+    assert.doesNotMatch(questionCb, /submitAnswer|setPendingAnswered|navigate\(\{ name: 'needs' \}/)
+    // "Need more information" is never composed into an answer body any more.
+    assert.doesNotMatch(card, /head = 'Need more information'/)
   })
 })
