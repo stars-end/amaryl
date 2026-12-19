@@ -88,6 +88,28 @@ export function sourcesToRead(prev: ReadonlyMap<string, string>, next: TailSourc
 }
 
 /**
+ * Forget the stamps of sessions that are no longer on screen. Their bundles are gone
+ * with them, so if one comes back it is read again rather than left without a bundle
+ * until the next poll. Mutates and returns `prev`.
+ */
+export function forgetDeparted(prev: Map<string, string>, next: readonly TailSource[]): Map<string, string> {
+  const onScreen = new Set(next.map((s) => s.targetName))
+  for (const name of prev.keys()) if (!onScreen.has(name)) prev.delete(name)
+  return prev
+}
+
+/**
+ * The bundles worth keeping for the sessions now on screen, in their order. A session
+ * that is gone takes its bundle with it, and a bundle that is already in place is kept
+ * by reference so React has nothing new to render.
+ */
+export function reconcileBundles(prev: InboxSessionBundle[], sources: readonly TailSource[]): InboxSessionBundle[] {
+  const byTarget = new Map(prev.map((b) => [b.targetName, b] as const))
+  const next = sources.map((s) => byTarget.get(s.targetName)).filter((b): b is InboxSessionBundle => Boolean(b))
+  return next.length === prev.length && next.every((b, i) => b === prev[i]) ? prev : next
+}
+
+/**
  * One session's bundle from its tail payload: the messages plus what identifies
  * the session. agy returns a snapshot, OpenCode a message page; both carry
  * `widgets[]` on assistant messages.

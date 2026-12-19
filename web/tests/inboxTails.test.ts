@@ -5,6 +5,8 @@ import {
   POLL_MS,
   TAIL_LIMIT,
   bundleFromTail,
+  forgetDeparted,
+  reconcileBundles,
   sourcesToRead,
   tailSources,
 } from '../src/inbox/inboxTailsModel.ts'
@@ -80,6 +82,28 @@ describe('inbox session tails (Discussions & Artifacts feed)', () => {
     assert.deepEqual(sourcesToRead(prev, [a, b], true), [a, b], 'a poll re-reads every session')
     assert.equal(POLL_MS, 30_000)
     assert.equal(TAIL_LIMIT, 30)
+  })
+
+  it('forgets a departed session, so one that returns is read again rather than skipped', () => {
+    const a = tailSources([target({ target_name: 'a:oc', session_id: 'sa', updated_at: 't1' })])[0]!
+    const b = tailSources([target({ target_name: 'b:oc', session_id: 'sb', updated_at: 't1' })])[0]!
+    const stamps = new Map([[a.targetName, a.stamp], [b.targetName, b.stamp]])
+    // a leaves: its stamp is forgotten, b's is kept, and nothing is read.
+    assert.deepEqual(sourcesToRead(forgetDeparted(stamps, [b]), [b], false), [], 'the session that stays is not re-read')
+    assert.deepEqual([...stamps.keys()], ['b:oc'])
+    // a is back with an unchanged stamp: it is read again, b is not.
+    assert.deepEqual(sourcesToRead(forgetDeparted(stamps, [a, b]), [a, b], false), [a], 'only the returning session is read')
+  })
+
+  it('keeps the bundles in target order and drops the ones that left, reusing the array when nothing moved', () => {
+    const a = tailSources([target({ target_name: 'a:oc', session_id: 'sa' })])[0]!
+    const b = tailSources([target({ target_name: 'b:oc', session_id: 'sb' })])[0]!
+    const c = tailSources([target({ target_name: 'c:oc', session_id: 'sc' })])[0]!
+    const bundle = (s: typeof a) => bundleFromTail(s, { messages: [{ id: 'm', role: 'assistant', text: 'x' }] })
+    const bundles = [bundle(a), bundle(b), bundle(c)]
+    assert.equal(reconcileBundles(bundles, [a, b, c]), bundles, 'nothing moved: the same array, so nothing re-renders')
+    assert.deepEqual(reconcileBundles(bundles, [c, a]).map((x) => x.targetName), ['c:oc', 'a:oc'], 'reordered and pruned')
+    assert.deepEqual(reconcileBundles(bundles, []).map((x) => x.targetName), [], 'no sessions, no bundles')
   })
 
   it('turns a tail payload into a session bundle the model can read widgets from', () => {
