@@ -443,14 +443,30 @@ def test_opencode_sse_coalescing_filtering_and_clean_shutdown(tmp_path: Path) ->
         )
         app = create_app(cfg, unsafe_demo_auth=False, start_poller=False, whois_fn=_stub_whois)
         with TestClient(app, headers=_PEER_HEADERS) as client:
-            timer = threading.Timer(0.25, lambda: (sse_gate.set(), notify_app_shutdown(app)))
-            timer.start()
-            try:
-                with client.stream("GET", "/api/opencode/sessions/ses_lead_1/events?server=local") as resp:
-                    assert resp.status_code == 200
-                    body = b"".join(resp.iter_bytes()).decode("utf-8", "replace")
-            finally:
-                timer.cancel()
+            with client.stream("GET", "/api/opencode/sessions/ses_lead_1/events?server=local") as resp:
+                assert resp.status_code == 200
+                body_parts: list[str] = []
+                frame_lines: list[str] = []
+                shutdown_requested = False
+                for line in resp.iter_lines():
+                    body_parts.append(line + "\n")
+                    frame_lines.append(line)
+                    if line != "":
+                        continue
+                    frame = "\n".join(frame_lines)
+                    frame_lines.clear()
+                    if shutdown_requested or not frame.startswith("event: state_update\n"):
+                        continue
+                    data_lines = [ln[5:].lstrip() for ln in frame.split("\n") if ln.startswith("data:")]
+                    if data_lines and json.loads("\n".join(data_lines)).get("state") == "idle":
+                        # Request clean shutdown only after the terminal idle frame
+                        # has been observed, so every preceding event is collected
+                        # deterministically regardless of scheduler timing.
+                        sse_gate.set()
+                        notify_app_shutdown(app)
+                        shutdown_requested = True
+                body = "".join(body_parts)
+            assert shutdown_requested
             assert "event: snapshot" in body
             assert "SECRET_OTHER" not in body
             assert "Think A Think B" in body
