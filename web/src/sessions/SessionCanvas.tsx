@@ -586,7 +586,10 @@ export function SessionCanvas({
     )
   }
 
-  const repoSheetRepo = triggerIdentity(switcherList.rows, panes.slots[activeIndex]?.targetName ?? '').repo
+  const repoSheetIdentity = useMemo(
+    () => triggerIdentity(switcherList.rows, panes.slots[activeIndex]?.targetName ?? ''),
+    [switcherList.rows, panes.slots, activeIndex],
+  )
   return (
     <TooltipProvider>
      <PaneSessionSwitcherContext.Provider value={switcherCtx}>
@@ -874,7 +877,8 @@ export function SessionCanvas({
         {isPhone && (
           <PhoneRepoSheet
             open={repoSheetOpen}
-            repo={repoSheetRepo}
+            repo={repoSheetIdentity.repo}
+            hue={repoSheetIdentity.hue}
             rows={switcherList.rows}
             current={panes.slots[activeIndex]?.targetName ?? ''}
             onPick={(row) => {
@@ -1009,12 +1013,19 @@ function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
  * Phone: a bottom sheet listing the sibling sessions in the same repo as the open one.
  * Choosing a row switches the one phone slot to it; the sheet closes on a pick, Escape
  * or a drag / tap outside.
+ *
+ * A plain vaul drawer, sized here: with no snap points vaul keeps the sheet at the bottom
+ * edge and reads its own transform to drag and dismiss it. (A snap point pushed the sheet's
+ * body down and needed a `transform: none` override, which vaul reads as "not being
+ * dragged", so no drag or swipe ever dismissed it.)
  */
-const SHEET_SNAP = 0.45
+const SHEET_HEIGHT = 'h-[45dvh]'
 
-function PhoneRepoSheet({ open, repo, rows, current, onPick, onClose }: {
+function PhoneRepoSheet({ open, repo, hue, rows, current, onPick, onClose }: {
   open: boolean
   repo: string
+  /** The repo's hue as the title trigger paints it; null when the open session has no row. */
+  hue: number | null
   rows: readonly SwitcherRow[]
   current: string
   onPick: (row: SwitcherRow) => void
@@ -1022,20 +1033,21 @@ function PhoneRepoSheet({ open, repo, rows, current, onPick, onClose }: {
 }) {
   const siblings = useMemo(() => rows.filter((r) => r.repo === repo), [rows, repo])
   return (
-    <Drawer open={open} onOpenChange={(v) => { if (!v) onClose() }} snapPoints={[SHEET_SNAP]} fadeFromIndex={0}>
+    <Drawer open={open} onOpenChange={(v) => { if (!v) onClose() }}>
       <DrawerContent
-        className="am-phone-repo-sheet"
+        className={cn('am-phone-repo-sheet', SHEET_HEIGHT)}
         data-testid="phone-repo-sheet"
-        // The pane frame's focus capture must not see the portalled focus.
+        // The pane frame's focus capture must not see the portalled focus. Only focus: vaul starts
+        // its drag from the pointerdown that reaches this element, so the pointer event is left alone
+        // (the phone has the one pane, so the frame's pointer capture is a no-op here anyway).
         onFocusCapture={(e) => e.stopPropagation()}
-        onPointerDownCapture={(e) => e.stopPropagation()}
       >
         <DrawerHeader>
           <DrawerTitle data-testid="phone-repo-sheet-title">
             <span className="inline-flex items-center gap-1.5">
               {repo && (
                 <>
-                  <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(siblings[0]?.hue ?? 0) } as CSSProperties} aria-hidden />
+                  {hue != null && <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(hue) } as CSSProperties} aria-hidden />}
                   <span>{repo}</span>
                 </>
               )}
