@@ -723,18 +723,56 @@ export interface DecisionLiveBeadTreeArtifact extends DecisionArtifactBase {
   root_id?: string
 }
 
+export type DecisionParamType = 'int' | 'number' | 'bool' | 'enum'
+export type DecisionDerivedFormat = 'int' | 'number' | 'usd' | 'usd_per_day' | 'percent' | 'days'
+export type DecisionSafeExprOp = 'add' | 'sub' | 'mul' | 'div' | 'min' | 'max' | 'round' | 'ceil' | 'floor'
+export type DecisionSafeExpr =
+  | number
+  | { ref: string }
+  | { live_ref: string }
+  | { op: DecisionSafeExprOp; args: DecisionSafeExpr[] }
+
+export interface DecisionParamSpec {
+  key: string
+  label: string
+  type: DecisionParamType
+  min?: number
+  max?: number
+  step?: number
+  choices?: string[]
+  default: number | string | boolean
+  unit?: string
+}
+
+export interface DecisionDerivedSpec {
+  key: string
+  label: string
+  format: DecisionDerivedFormat
+  warn_above?: number
+  warn_below?: number
+  expr: DecisionSafeExpr
+}
+
 export interface DecisionParamPickerArtifact extends DecisionArtifactBase {
   kind: 'param_picker'
-  target?: string
-  params: Array<{ name: string; label?: string; options: string[] }>
+  title: string
+  bind_options?: string[]
+  params: DecisionParamSpec[]
+  derived?: DecisionDerivedSpec[]
+}
+
+export interface DecisionApprovalItem {
+  key: string
+  label: string
+  detail?: string
+  default: 'approve' | 'hold'
 }
 
 export interface DecisionApprovalMatrixArtifact extends DecisionArtifactBase {
   kind: 'approval_matrix'
-  columns: Array<{ label: string }>
-  rows: DecisionCell[][]
-  required_approvals?: number
-  policy?: string
+  title: string
+  bind_options?: string[]
+  items: DecisionApprovalItem[]
 }
 
 export type DecisionArtifact =

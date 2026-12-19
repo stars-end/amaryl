@@ -65,8 +65,30 @@ function fixtureView(overrides: Record<string, unknown> = {}) {
     {
       id: 'pick',
       kind: 'param_picker',
-      title: 'Region',
-      params: [{ name: 'region', label: 'Region', options: ['us-west', 'eu-west'] }],
+      title: 'Budget',
+      bind_options: ['Run once', 'Defer'],
+      params: [
+        {
+          key: 'amount',
+          label: 'Amount',
+          type: 'int',
+          min: 0,
+          max: 500,
+          step: 10,
+          default: 180,
+          unit: 'USD',
+        },
+        { key: 'mode', label: 'Mode', type: 'enum', choices: ['safe', 'fast'], default: 'safe' },
+      ],
+      derived: [
+        {
+          key: 'new_cap',
+          label: 'New cap',
+          format: 'usd',
+          warn_above: 400,
+          expr: { op: 'add', args: [{ ref: 'amount' }, 10] },
+        },
+      ],
     },
   ]
   const layout = {
@@ -148,6 +170,52 @@ describe('DecisionArtifactView', () => {
     assert.ok(start >= 0)
     const end = html.indexOf('decision-artifact-provenance', start)
     const slice = html.slice(start, end > start ? end : undefined)
+    assert.match(slice, /Budget/)
+    assert.match(slice, /amount/)
+    assert.match(slice, /USD/)
+    assert.match(slice, /new_cap/)
+    assert.match(slice, /New cap/)
+    assert.match(slice, /Run once/)
+    assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
+  })
+
+  it('renders approval_matrix items (key/label/detail/default) display-only', () => {
+    const artifacts = [
+      {
+        id: 'appr',
+        kind: 'approval_matrix',
+        title: 'Approvals',
+        bind_options: ['Approve', 'Hold'],
+        items: [
+          { key: 'security', label: 'Security', detail: 'Reviewed the diff', default: 'approve' },
+          { key: 'ops', label: 'Ops', default: 'hold' },
+        ],
+      },
+    ]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a'] },
+          a: { type: 'Artifact', artifact_ref: 'appr', children: [] },
+        },
+      },
+    })
+    const html = render({ view })
+    const start = html.indexOf('data-testid="decision-artifact-passthrough"')
+    assert.ok(start >= 0)
+    const slice = html.slice(start)
+    assert.match(slice, /Approvals/)
+    assert.match(slice, /Security/)
+    assert.match(slice, /security/)
+    assert.match(slice, /Reviewed the diff/)
+    assert.match(slice, /approve/)
+    assert.match(slice, /Ops/)
+    assert.match(slice, /hold/)
     assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
   })
 

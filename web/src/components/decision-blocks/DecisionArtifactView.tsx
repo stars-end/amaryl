@@ -316,56 +316,82 @@ function LiveArtifactBlock({
 }
 
 function PassthroughArtifact({ artifact }: { artifact: DecisionParamPickerArtifact | DecisionApprovalMatrixArtifact }) {
+  const bindOptions = artifact.bind_options ?? []
   return (
     <div data-testid="decision-artifact-passthrough" className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">
-          {artifact.title || (artifact.kind === 'param_picker' ? 'Parameters' : 'Approval matrix')}
+          {artifact.title}
         </h3>
         <span className="rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10.5px] text-muted-foreground">
           Display only · controls next milestone
         </span>
       </div>
+      {bindOptions.length > 0 && (
+        <div className="text-[11px] text-muted-foreground">Binds options · {bindOptions.join(' · ')}</div>
+      )}
       {artifact.kind === 'param_picker' ? (
-        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-          {artifact.params.map((param, i) => (
-            <li key={`${param.name}-${i}`} className="min-w-0 rounded-md border border-border bg-card px-2.5 py-1.5">
-              <span className="text-[12px] font-medium text-foreground">{param.label || param.name}</span>
-              <span className="ml-1.5 font-mono text-[10.5px] text-muted-foreground">{param.name}</span>
-              <span className="mt-1 block text-[11.5px] text-muted-foreground">{param.options.join(' · ')}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="flex min-w-0 flex-col gap-2">
+          <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {artifact.params.map((param, i) => (
+              <li key={`${param.key}-${i}`} className="min-w-0 rounded-md border border-border bg-card px-2.5 py-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="text-[12px] font-medium text-foreground">{param.label}</span>
+                  <span className="font-mono text-[10.5px] text-muted-foreground">{param.key}</span>
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{param.type}</span>
+                </div>
+                <div className="mt-1 flex min-w-0 flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground">
+                  <span>default {formatValue(param.default)}</span>
+                  {param.choices && param.choices.length > 0 && <span>choices · {param.choices.join(' / ')}</span>}
+                  {param.min !== undefined && <span>min {formatValue(param.min)}</span>}
+                  {param.max !== undefined && <span>max {formatValue(param.max)}</span>}
+                  {param.step !== undefined && <span>step {formatValue(param.step)}</span>}
+                  {param.unit && <span>unit {param.unit}</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {(artifact.derived ?? []).length > 0 && (
+            <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+              {(artifact.derived ?? []).map((derived, i) => (
+                <li key={`${derived.key}-${i}`} className="min-w-0 rounded-md border border-dashed border-border bg-muted/20 px-2.5 py-1.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="text-[12px] font-medium text-foreground">{derived.label}</span>
+                    <span className="font-mono text-[10.5px] text-muted-foreground">{derived.key}</span>
+                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{derived.format}</span>
+                  </div>
+                  <div className="mt-1 flex min-w-0 flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground">
+                    {derived.warn_above !== undefined && <span>warn above {formatValue(derived.warn_above)}</span>}
+                    {derived.warn_below !== undefined && <span>warn below {formatValue(derived.warn_below)}</span>}
+                    <span className="break-all font-mono text-[10.5px]">expr · {formatValue(derived.expr)}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       ) : (
         <div className="min-w-0 overflow-x-auto rounded-md border border-border bg-card">
           <table className="w-full border-collapse text-left text-[12px]">
             <thead>
               <tr className="bg-muted/50 text-[10.5px] uppercase tracking-wide text-muted-foreground">
-                {artifact.columns.map((col, i) => (
-                  <th key={`${col.label}-${i}`} className="px-2.5 py-1.5 font-medium">
-                    {col.label}
-                  </th>
-                ))}
+                <th className="px-2.5 py-1.5 font-medium">Item</th>
+                <th className="px-2.5 py-1.5 font-medium">Key</th>
+                <th className="px-2.5 py-1.5 font-medium">Default</th>
+                <th className="px-2.5 py-1.5 font-medium">Detail</th>
               </tr>
             </thead>
             <tbody>
-              {artifact.rows.map((row, i) => (
-                <tr key={i} className="border-t border-border">
-                  {row.map((cell, j) => (
-                    <td key={j} className="px-2.5 py-1.5 text-muted-foreground">
-                      {formatValue(cell)}
-                    </td>
-                  ))}
+              {artifact.items.map((item, i) => (
+                <tr key={`${item.key}-${i}`} className="border-t border-border">
+                  <td className="px-2.5 py-1.5 font-medium text-foreground">{item.label}</td>
+                  <td className="px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">{item.key}</td>
+                  <td className="px-2.5 py-1.5 text-muted-foreground">{formatValue(item.default)}</td>
+                  <td className="px-2.5 py-1.5 text-muted-foreground">{item.detail ? formatValue(item.detail) : '—'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {(artifact.policy || artifact.required_approvals !== undefined) && (
-            <div className="border-t border-border px-2.5 py-1.5 text-[11px] text-muted-foreground">
-              {artifact.required_approvals !== undefined && <span>Requires {artifact.required_approvals} approvals</span>}
-              {artifact.policy && <span>{artifact.required_approvals !== undefined ? ' · ' : ''}{artifact.policy}</span>}
-            </div>
-          )}
         </div>
       )}
     </div>
