@@ -355,6 +355,16 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      - name: Decision artifacts screenshots (3440x1440 Home + docked rail, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: decision-artifacts-shots-shard${{ matrix.shard }}
+          path: e2e-shots/decision-artifacts-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: E2E screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -582,7 +592,7 @@ jobs:
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
         sidebar-simplify-shots phone-layout-shots settings-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
-        needs-decision-shots rail-inbox-shots
+        needs-decision-shots rail-inbox-shots decision-artifacts-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
         scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
         scheme-picker-and-columns
@@ -691,6 +701,14 @@ jobs:
           name: rail-inbox-shots
           path: rail-inbox-shots/
           # The unified inbox gate writes all four on every green run.
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Decision artifacts screenshots (3440x1440 Home + docked rail, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: decision-artifacts-shots
+          path: decision-artifacts-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Model quality card screenshots (sidebar vendor and model)
