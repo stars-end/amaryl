@@ -88,9 +88,7 @@ import {
   INBOX_RAIL_MAX_WIDTH,
   INBOX_RAIL_MIN_WIDTH,
   RAIL_DOCK_MIN_PX,
-  RAIL_EXPAND_MIN_PX,
   RAIL_EXPAND_QUERY,
-  canExpandRail,
   clampRailWidth,
   loadRailPrefs,
   railRenderWidth,
@@ -151,25 +149,17 @@ describe('right rail width prefs', () => {
     assert.equal(store.size, 0)
   })
 
-  it('expands only where the viewport keeps room for the main view beside the rail', () => {
-    // The media query and the predicate share one threshold, so they cannot drift.
-    assert.equal(RAIL_EXPAND_MIN_PX, 1920)
-    assert.equal(RAIL_EXPAND_QUERY, '(min-width: 1920px)')
-    // Every overlay width (under the 1600px dock threshold) is below it, and the
-    // 1600-1919px tier docks but has no room to expand: there the rail keeps its docked width.
-    assert.ok(RAIL_EXPAND_MIN_PX >= RAIL_DOCK_MIN_PX)
-    assert.equal(canExpandRail(RAIL_EXPAND_MIN_PX), true)
-    assert.equal(canExpandRail(RAIL_EXPAND_MIN_PX - 1), false)
-    assert.equal(canExpandRail(1600), false)
-    assert.equal(canExpandRail(1919), false)
-    assert.equal(canExpandRail(1920), true)
-    assert.equal(canExpandRail(3440), true)
-    assert.equal(canExpandRail(1440), false)
-    assert.equal(canExpandRail(390), false)
-    // A viewport we cannot measure never expands the rail.
-    assert.equal(canExpandRail(NaN), false)
-    assert.equal(canExpandRail(undefined as unknown as number), false)
-    assert.equal(canExpandRail(-1), false)
+  it('offers the expansion in the ultrawide tier alone, where the main view keeps room', () => {
+    // One query for the tier: the toggle and the rail's rendered width follow the same
+    // breakpoint the layout profiles already use, so the two cannot drift apart.
+    assert.equal(RAIL_EXPAND_QUERY, ULTRA_QUERY)
+    assert.equal(RAIL_EXPAND_QUERY, '(min-width: 2200px)')
+    // The ultrawide tier sits above the 1600px dock threshold, so the laptop tier's docked
+    // rail (1600-2199px) and every overlay width keep the docked width and offer no toggle.
+    // At the tier's first pixel the main view keeps 2200 - 220 (sidebar) - 720 = 1260px
+    // beside the expanded rail, above the conversation pane's 780px floor.
+    assert.ok(ULTRA_PX > RAIL_DOCK_MIN_PX)
+    assert.equal(ULTRA_PX - 220 - INBOX_RAIL_EXPANDED_WIDTH, 1260)
   })
 
   it('renders one unified inbox rail at every width, docked at 1600px and above, with no tabs', () => {
@@ -237,9 +227,9 @@ describe('right rail width prefs', () => {
     assert.match(rail, /\{canExpand && \([\s\S]*?data-testid="inbox-rail-expand"[\s\S]*?aria-pressed=\{isExpanded\}/)
     assert.match(rail, /aria-label=\{isExpanded \? 'Restore rail width' : 'Expand rail'\}/)
     assert.match(rail, /data-expanded=\{isExpanded \? 'true' : undefined\}/)
-    // The resize edge is never a dead control while expanded: the first drag movement
-    // restores the docked width (through the guarded toggle) and re-bases the drag on it.
-    assert.match(rail, /drag\.current = \{ x: e\.clientX, width, expanded: isExpanded \}/)
-    assert.match(rail, /if \(drag\.current\.expanded\) \{[\s\S]*?drag\.current = \{ x: e\.clientX, width, expanded: false \}[\s\S]*?onToggleExpanded\(\)/)
+    // The resize edge is never a dead drag while expanded: it takes no drags, and says so.
+    assert.match(rail, /const startResize = \(e: ReactPointerEvent<HTMLDivElement>\) => \{\s*if \(isExpanded\) return/)
+    assert.match(rail, /aria-disabled=\{isExpanded \|\| undefined\}/)
+    assert.match(rail, /!isExpanded && 'cursor-col-resize'/)
   })
 })

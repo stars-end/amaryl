@@ -111,15 +111,13 @@ export const INBOX_RAIL_MAX_WIDTH = 480
 // The rail header's expand toggle widens the docked rail to this for the session
 // only: it is never stored (a reload starts docked), so the stored `width` above
 // always stays the founder's docked width and Esc restores it.
+//
+// The toggle is offered in the ultrawide tier alone (RAIL_EXPAND_QUERY): at its first
+// pixel the main view still keeps 2200 - 220 (sidebar) - 720 = 1260px beside the rail,
+// above the conversation pane's 780px floor, where the laptop tier's docked rail would
+// not have that room and so keeps its docked width.
 export const INBOX_RAIL_EXPANDED_WIDTH = 720
-/**
- * At and above this viewport width the docked rail can expand beside the main view.
- * Below it the rail still docks (from RAIL_DOCK_MIN_PX) but stays at its docked width:
- * with the expanded rail and the sidebar there must still be room for the main view's
- * own two-pane row, and the 1600-1919px tier does not have it.
- */
-export const RAIL_EXPAND_MIN_PX = 1920
-export const RAIL_EXPAND_QUERY = `(min-width: ${RAIL_EXPAND_MIN_PX}px)`
+export const RAIL_EXPAND_QUERY = ULTRA_QUERY
 
 export interface RailPrefs {
   /** Rail width in px, clamped to 440–480. */
@@ -138,15 +136,6 @@ export function clampRailWidth(value: unknown): number {
  */
 export function railRenderWidth(prefs: RailPrefs, expanded: boolean): number {
   return expanded ? INBOX_RAIL_EXPANDED_WIDTH : clampRailWidth(prefs.width)
-}
-
-/**
- * Whether a viewport this wide can show the expanded rail beside the main view
- * without squeezing it. RAIL_EXPAND_QUERY is this predicate as a media query,
- * from the same threshold.
- */
-export function canExpandRail(viewportWidth: number): boolean {
-  return Number.isFinite(viewportWidth) && viewportWidth >= RAIL_EXPAND_MIN_PX
 }
 
 export function loadRailPrefs(storage: ReadableStorage | null = defaultStorage()): RailPrefs {

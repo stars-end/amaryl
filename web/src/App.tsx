@@ -949,11 +949,11 @@ export function App() {
   const railDocked = !isRailOverlayWidth && feedOpen
   const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
-  // The rail expands only where the viewport keeps room for the main view beside it.
-  // The choice itself is kept: shrinking the window and widening it again finds the
-  // rail expanded, and the overlay widths (which have no docked width to grow) never
-  // offer the toggle at all. (1920px is above the 1600px dock threshold, so the media
-  // query alone already excludes every overlay width; the dock check names the rule.)
+  // The toggle is offered in the ultrawide tier alone, where the main view keeps room
+  // beside the expanded rail. The choice itself is kept: shrinking the window out of the
+  // tier collapses the rail back to its docked width on its own, and widening it again
+  // finds it expanded. (Ultrawide is far above the dock threshold, so the dock check only
+  // names the rule; the overlay never offers the toggle either way.)
   const hasExpandRoom = useMedia(RAIL_EXPAND_QUERY)
   const canExpandRailHere = !isRailOverlayWidth && hasExpandRoom
   // What the rail shows right now: the choice, but only where it fits. Esc restores only

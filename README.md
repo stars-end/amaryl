@@ -220,7 +220,7 @@ BEADS_DIR=/path/to/.beads BEADS_DOLT_SERVER_HOST=127.0.0.1 amaryl up
 | --- | --- |
 | `Cmd+K` / `Ctrl+K` | Quick Search (`Tab` cycles scope: Sessions / Needs / Views / Actions) |
 | `Cmd+I` or `d` | Toggle Right Feedbar |
-| `Esc` (rail expanded) | Restore the right rail's docked width (the header's expand toggle widens it to ~720px for the session; an unsent rail note is guarded, never dropped) |
+| `Esc` (rail expanded) | Restore the right rail's docked width. On an ultrawide screen (≥2200px) the rail header's expand toggle widens it to ~720px for the session; an unsent rail note is guarded, never dropped |
 | `G H` / `G S` / `G F` / `G I` | Go to Home, Sessions, Fleet, Issues |
 | `j` / `k` · `1`–`4` | Next/previous ask · pick an answer option (Needs you) |
 | `p` / `z` · `i` · `r` | Park / Defer ask · New intent · Sync now |

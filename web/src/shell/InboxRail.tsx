@@ -88,7 +88,7 @@ export function InboxRail({
   const canExpand = !overlay && expandable
   const isExpanded = canExpand && expanded
   const renderWidth = railRenderWidth(prefs, isExpanded)
-  const drag = useRef<{ x: number; width: number; expanded: boolean } | null>(null)
+  const drag = useRef<{ x: number; width: number } | null>(null)
   const railRef = useRef<HTMLElement>(null)
 
   // Overlay only: a pointer press outside the rail closes it (unless the auto-hide pref is off).
@@ -104,23 +104,15 @@ export function InboxRail({
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [overlay, autoHide, onClose])
 
-  // Dragging the edge resizes the docked rail (440-480px). While expanded the edge is the
-  // expanded width, so a drag starts from what is on screen and the first movement
-  // restores the docked width (through the same note guard as the toggle, so a typed note
-  // is never dropped by a drag); from there it resizes the docked rail as usual.
+  // The edge resizes the docked rail (440-480px). While expanded there is no docked
+  // width to drag to, so it takes no drags; Esc or the toggle restores that width.
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
-    drag.current = { x: e.clientX, width, expanded: isExpanded }
+    if (isExpanded) return
+    drag.current = { x: e.clientX, width }
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }
   const moveResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!drag.current) return
-    if (drag.current.expanded) {
-      // Restore first; the docked rail then resizes from this pointer position, so the
-      // rail does not jump to a bound computed from the expanded width it just left.
-      drag.current = { x: e.clientX, width, expanded: false }
-      if (onToggleExpanded) onToggleExpanded()
-      return
-    }
     const next = clampRailWidth(drag.current.width + (drag.current.x - e.clientX))
     if (next !== width) onPrefsChange({ ...prefs, width: next })
   }
@@ -148,11 +140,14 @@ export function InboxRail({
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize inbox rail"
-        title="Resize rail"
+        // While expanded there is no docked width to drag to: it takes no drags and says so.
+        aria-disabled={isExpanded || undefined}
+        title={isExpanded ? 'Restore rail width to resize (Esc)' : 'Resize rail'}
         data-testid="inbox-rail-width-resize"
         className={cn(
-          'absolute inset-y-0 left-0 z-20 w-1.5 -translate-x-1/2 cursor-col-resize touch-none',
+          'absolute inset-y-0 left-0 z-20 w-1.5 -translate-x-1/2 touch-none',
           'after:absolute after:inset-y-0 after:left-1/2 after:w-px after:bg-transparent hover:after:bg-input',
+          !isExpanded && 'cursor-col-resize',
         )}
         onPointerDown={startResize}
         onPointerMove={moveResize}

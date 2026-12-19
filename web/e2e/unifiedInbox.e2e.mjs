@@ -30,8 +30,8 @@
  *   8c. the rail's expand toggle: ~460px docked -> ~720px expanded, Esc restores the
  *      docked width without closing the rail, Esc never discards an unsent rail note
  *      (the card's note guard opens first, and an open guard owns Esc), the choice is
- *      for the session only, and a viewport without room for 720px beside the main view
- *      (the 1600-1919px tier and the under-1600px overlay) never offers the toggle.
+ *      for the session only, and only the ultrawide tier (>= 2200px) offers the toggle:
+ *      the laptop tier's docked rail and the under-1600px overlay never do.
  *      Review PNGs: rail-inbox-docked/expanded-3440x1440.png, rail-inbox-1440x900.png,
  *      rail-inbox-390x844.png (the rail-inbox-shots artifact).
  */
@@ -1487,11 +1487,11 @@ const reportErrors = (label, errors) => {
 // guard (as a row click does), and with the guard dialog already open Esc belongs to the
 // dialog and leaves the rail expanded. The choice is for the session only (nothing is
 // stored) and it never reaches the stored docked width: a reload starts docked again.
-// An overlay viewport (under 1600px) has no docked width to grow: the toggle is not
-// offered there and the overlay keeps working exactly as before. The 1600-1919px tier
-// docks but has no room for 720px beside the main view: it keeps the docked width and
-// offers no toggle either. From 1920px the rail expands, and a window that later
-// shrinks below that collapses it back on its own (the choice is kept for the session).
+// The toggle is offered in the ultrawide tier alone (>= 2200px, the tier whose rail is
+// open by default and whose main view keeps 1260px beside the expanded rail). An overlay
+// viewport (under 1600px) has no docked width to grow and keeps working exactly as before;
+// the laptop tier's docked rail (1600-2199px) keeps its docked width. Leaving the tier
+// collapses an expanded rail back on its own, and returning finds it expanded again.
 // Review PNGs (the rail-inbox-shots artifact): rail-inbox-docked-3440x1440.png,
 // rail-inbox-expanded-3440x1440.png, rail-inbox-1440x900.png, rail-inbox-390x844.png.
 {
@@ -1593,34 +1593,28 @@ const reportErrors = (label, errors) => {
       if (!near(afterReload, DOCKED)) fail(`rail-expand: the expansion survived a reload (${afterReload}px); it is for the session only`)
       else log(`rail-expand: a reload starts docked at ${afterReload.toFixed(0)}px (the expansion is never stored)`)
 
-      // The resize edge is never a dead control: dragging it while expanded restores the
-      // docked width first, then resizes the docked rail from the pointer (never a jump to a
-      // bound computed from the expanded width it just left). The docked width is the only
-      // thing stored.
+      // The resize edge resizes the docked rail only. While expanded there is no docked
+      // width to drag to: a drag changes nothing and stores nothing, and the edge says so.
       await page.locator(TOGGLE).click()
       await page.waitForTimeout(400)
-      if (!near(await railWidth(page), EXPANDED)) fail('rail-expand-drag: the rail did not expand before the drag')
+      if (!near(await railWidth(page), EXPANDED)) fail('rail-expand-edge: the rail did not expand before the drag')
       const handle = page.locator(`${RAIL} [data-testid="inbox-rail-width-resize"]`)
+      if ((await handle.getAttribute('aria-disabled')) !== 'true') fail('rail-expand-edge: the resize edge does not report itself disabled while expanded')
       const hb = await handle.boundingBox()
-      if (!hb) fail('rail-expand-drag: the resize edge is missing while expanded')
+      if (!hb) fail('rail-expand-edge: the resize edge is missing while expanded')
       else {
         const y = hb.y + hb.height / 2
-        // A small movement: it restores the docked width and moves it by about that much.
         await page.mouse.move(hb.x + hb.width / 2, y)
         await page.mouse.down()
-        await page.mouse.move(hb.x + hb.width / 2 + 20, y, { steps: 4 })
+        await page.mouse.move(hb.x + hb.width / 2 + 60, y, { steps: 6 })
         await page.mouse.up()
         await page.waitForTimeout(400)
         const afterDrag = await railWidth(page)
-        // Dragging the left edge rightward narrows the rail by the drag distance.
-        if (Math.abs(afterDrag - (DOCKED - 20)) > 6) fail(`rail-expand-drag: a drag while expanded left the rail at ${afterDrag}px, expected ~${DOCKED - 20}px (docked width less the 20px drag)`)
-        else log(`rail-expand-drag: dragging the edge while expanded restores ${DOCKED}px less the drag (${afterDrag.toFixed(0)}px)`)
+        if (!near(afterDrag, EXPANDED)) fail(`rail-expand-edge: a drag while expanded moved the rail to ${afterDrag}px`)
+        else log(`rail-expand-edge: a drag while expanded leaves the rail at ${afterDrag.toFixed(0)}px`)
         const storedAfterDrag = await page.evaluate((k) => localStorage.getItem(k), RAIL_WIDTH_KEY)
-        const parsed = storedAfterDrag ? JSON.parse(storedAfterDrag) : null
-        if (!parsed || !near(parsed.width, afterDrag)) fail(`rail-expand-drag: the drag did not store the docked width (${storedAfterDrag})`)
-        if ((await page.locator(TOGGLE).getAttribute('aria-pressed')) !== 'false') fail('rail-expand-drag: the toggle still reports pressed after the drag restored the rail')
-        // Put the docked width back for the sections that follow.
-        await page.evaluate((k) => localStorage.removeItem(k), RAIL_WIDTH_KEY)
+        if (storedAfterDrag !== null) fail(`rail-expand-edge: a drag while expanded wrote the stored width (${storedAfterDrag})`)
+        if ((await page.locator(TOGGLE).getAttribute('aria-pressed')) !== 'true') fail('rail-expand-edge: the toggle no longer reports pressed after an inert drag')
       }
     } finally {
       reportErrors('rail-expand', errors)
@@ -1698,9 +1692,10 @@ const reportErrors = (label, errors) => {
     }
   }
 
-  // C. Viewports that cannot fit 720px beside the main content keep the docked width and
-  //    never offer the toggle: the 1600-1919px tier still docks (no toggle, docked width,
-  //    Esc leaves it alone), and the under-1600px overlay opens and Esc closes it as before.
+  // C. Outside the ultrawide tier the rail keeps its docked width and never offers the
+  //    toggle: the laptop tier still docks (no toggle, docked width, Esc leaves it alone),
+  //    and the under-1600px overlay opens and Esc closes it as before. At the tier's first
+  //    pixel (2200) the toggle works as at 3440; one pixel under it (2199) it is gone.
   //    Below ultra the docked rail starts closed, so these open it first (Ctrl+I).
   const openDockedRail = async (hash, width, height) => {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
@@ -1718,12 +1713,12 @@ const reportErrors = (label, errors) => {
     return { ctx, page: page_, errors, rail }
   }
   {
-    // Docked, but with no room to expand: a 1600px window.
+    // Docked, but outside the ultrawide tier: a 1600px window keeps the docked width.
     const { ctx, page, errors, rail } = await openDockedRail('#/home', 1600, 1000)
     try {
       if ((await rail.getAttribute('data-docked')) !== 'true') fail('rail-expand-1600: the rail is not docked at 1600px')
-      if ((await page.locator(TOGGLE).count()) !== 0) fail('rail-expand-1600: the rail offers the expand toggle where 720px does not fit beside the main view')
-      else log('rail-expand-1600: a docked rail with no room to expand has no toggle')
+      if ((await page.locator(TOGGLE).count()) !== 0) fail('rail-expand-1600: a laptop-tier docked rail offers the expand toggle (only the ultrawide tier does)')
+      else log('rail-expand-1600: a laptop-tier docked rail has no toggle')
       const w = await railWidth(page)
       if (!near(w, DOCKED)) fail(`rail-expand-1600: the rail is ${w}px, expected the docked ~${DOCKED}px`)
       await page.keyboard.press('Escape')
@@ -1737,43 +1732,43 @@ const reportErrors = (label, errors) => {
     }
   }
   {
-    // The first tier with room to expand: the toggle is back and works exactly as at 3440.
-    const { ctx, page, errors } = await openDockedRail('#/home', 1920, 1080)
+    // The ultrawide tier's first pixel: the toggle is offered and works exactly as at 3440.
+    const { ctx, page, errors } = await openDockedRail('#/home', 2200, 1080)
     try {
       const toggle = page.locator(TOGGLE)
       if ((await toggle.count()) !== 1) {
-        fail('rail-expand-1920: the rail has no expand toggle at the first tier with room to expand')
+        fail('rail-expand-2200: the rail has no expand toggle at the ultrawide tier\'s first pixel')
       } else {
         await toggle.click()
         await page.waitForTimeout(400)
-        if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-1920: the rail did not expand (${await railWidth(page)}px)`)
+        if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-2200: the rail did not expand (${await railWidth(page)}px)`)
         const overflow = await OVERFLOW(page)
-        if (overflow) fail(`rail-expand-1920: horizontal overflow with the rail expanded (${overflow})`)
-        else log('rail-expand-1920: the rail expands to ~720px with no horizontal overflow')
+        if (overflow) fail(`rail-expand-2200: horizontal overflow with the rail expanded (${overflow})`)
+        else log('rail-expand-2200: the rail expands to ~720px with no horizontal overflow')
         await page.keyboard.press('Escape')
         await page.waitForTimeout(400)
-        if (!near(await railWidth(page), DOCKED)) fail(`rail-expand-1920: Esc did not restore the docked width (${await railWidth(page)}px)`)
-        else log('rail-expand-1920: Esc restores the docked width')
+        if (!near(await railWidth(page), DOCKED)) fail(`rail-expand-2200: Esc did not restore the docked width (${await railWidth(page)}px)`)
+        else log('rail-expand-2200: Esc restores the docked width')
 
-        // Shrinking the window below the expand threshold collapses the rail back to its
-        // docked width on its own, and widening it again finds it expanded again (the
-        // choice is kept for the session; only the room decides whether it applies).
+        // Leaving the ultrawide tier collapses an expanded rail back to its docked width on
+        // its own and withdraws the toggle; coming back finds it expanded again (the
+        // choice is kept for the session; the tier decides whether it applies).
         await toggle.click()
         await page.waitForTimeout(400)
-        await page.setViewportSize({ width: 1600, height: 1000 })
+        await page.setViewportSize({ width: 2199, height: 1000 })
         await page.waitForTimeout(500)
         const shrunk = await railWidth(page)
-        if (!near(shrunk, DOCKED)) fail(`rail-expand-1920: a window too narrow for the expanded rail left it at ${shrunk}px`)
-        else if ((await page.locator(TOGGLE).count()) !== 0) fail('rail-expand-1920: the toggle is still offered once the window is too narrow')
-        else log('rail-expand-1920: a window too narrow for 720px collapses the rail back to its docked width')
-        await page.setViewportSize({ width: 1920, height: 1080 })
+        if (!near(shrunk, DOCKED)) fail(`rail-expand-2199: a window one pixel under the ultrawide tier left the expanded rail at ${shrunk}px`)
+        else if ((await page.locator(TOGGLE).count()) !== 0) fail('rail-expand-2199: the toggle is still offered one pixel under the ultrawide tier')
+        else log('rail-expand-2199: one pixel under the ultrawide tier, a docked rail keeps its docked width and offers no toggle')
+        await page.setViewportSize({ width: 2200, height: 1080 })
         await page.waitForTimeout(500)
         const regrown = await railWidth(page)
-        if (!near(regrown, EXPANDED)) fail(`rail-expand-1920: widening the window again did not find the rail expanded (${regrown}px)`)
-        else log('rail-expand-1920: widening the window again finds the rail expanded')
+        if (!near(regrown, EXPANDED)) fail(`rail-expand-2200: back in the ultrawide tier, the rail did not expand again (${regrown}px)`)
+        else log('rail-expand-2200: back in the ultrawide tier, the rail expands again')
       }
     } finally {
-      reportErrors('rail-expand-1920', errors)
+      reportErrors('rail-expand-2200', errors)
       await ctx.close()
     }
   }
