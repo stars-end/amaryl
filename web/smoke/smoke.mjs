@@ -2493,9 +2493,10 @@ async function checkUnicodeChallengeAndPinnedErrorBanner(browser) {
 }
 
 async function checkLiveScopesFlow(browser) {
-  // Home is the Unified Priority Inbox (bd-hdmub.6.2): the four-view nav stays, the
-  // inbox bridges into Feed and decision-card discuss flows, and Issues filters remain.
-  // (The old Home product-scope grid belongs to the Briefings/Discussions slice.)
+  // Home is the Unified Priority Inbox: the four-view nav stays, the four sections
+  // (Needs Decision, Discussions & Artifacts, Briefings, Updates) render in order, a
+  // Briefings row opens the brief in the reading pane, the inbox bridges into Feed and
+  // decision-card discuss flows, and Issues filters remain.
   {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
@@ -2515,18 +2516,26 @@ async function checkLiveScopesFlow(browser) {
       fail(`home-inbox-desktop: expected 4 nav items [Home, Sessions, Fleet, Issues], got ${JSON.stringify(navLabels)}`)
     }
 
-    // Home inbox: list + reading pane, Needs Decision before Updates, Feed button present.
+    // Home inbox: list + reading pane, the four sections in order, Feed button present.
     const inbox = page.locator('[data-testid="unified-inbox"]')
     await inbox.waitFor({ state: 'visible', timeout: 8000 })
     if ((await inbox.getAttribute('data-list')) !== 'true' || (await inbox.getAttribute('data-detail')) !== 'true') {
       fail('home-inbox-desktop: expected list and reading pane side by side')
     }
+    const SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates']
+    const sectionSelector = SECTION_ORDER.map((id) => `[data-testid="inbox-section-${id}"]`).join(', ')
     const sections = await page
-      .locator('[data-testid="inbox-section-decisions"], [data-testid="inbox-section-updates"]')
+      .locator(sectionSelector)
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-section')))
-    if (JSON.stringify(sections) !== JSON.stringify(['decisions', 'updates'])) {
-      fail(`home-inbox-desktop: expected Needs Decision then Updates, got ${JSON.stringify(sections)}`)
+    if (JSON.stringify(sections) !== JSON.stringify(SECTION_ORDER)) {
+      fail(`home-inbox-desktop: expected Needs Decision, Discussions & Artifacts, Briefings, Updates; got ${JSON.stringify(sections)}`)
     }
+    // The demo scopes carry product briefs: one Briefings row per repo, opening in the reading pane.
+    await page.locator('[data-testid="inbox-brief-row"]').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.locator('[data-testid="inbox-brief-row"]').first().locator('button').first().click()
+    await page.locator('[data-testid="brief-pane"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('[data-testid="inbox-back"], [data-testid="brief-refresh"]').first().waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await page.locator('[data-testid="brief-pane"]').innerText()).includes('Brief ·')) fail('home-inbox-desktop: the brief pane does not show its Brief clock')
     await page.locator('[data-testid="inbox-section-updates"] [data-testid="inbox-update-row"]').first().waitFor({ state: 'visible', timeout: 8000 })
     const feedBtn = page.locator('.oc-feed-btn:visible').first()
     await feedBtn.waitFor({ state: 'visible', timeout: 5000 })

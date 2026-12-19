@@ -2,23 +2,32 @@
  * Binding gate for Home as the Unified Priority Inbox.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs): made-up
- * repos, leads and gates only, no real session, path or host.
+ * repos, leads, gates, product scopes and session widgets only, no real
+ * session, path or host.
  *
- *   node e2e/inboxHome.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *   node e2e/unifiedInbox.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
  * Gates:
- *   1. `#/home` and `#/needs` land on the same inbox; Needs Decision sits above
- *      Updates and gates are ordered Priority then Everything else, oldest wait
- *      first, then Updates newest first;
+ *   1. `#/home` and `#/needs` land on the same inbox; the four sections render
+ *      in the fixed order Needs Decision, Discussions & Artifacts, Briefings,
+ *      Updates; gates are ordered Priority then Everything else, oldest wait
+ *      first, and Updates newest first;
  *   2. selecting a gate opens the existing decision card and Approve still
  *      requires the passkey confirmation (no `/api/answer` write before confirm);
  *   3. selecting an Update opens a compact receipt with its PR/session link;
+ *   3b. a local selection wins over the gate route and a gate click clears it;
  *   4. an empty Needs Decision section collapses to the one-line `0 gates` pill;
- *   5. phone is list -> detail with a Back control for gates and updates;
- *   6. zero horizontal overflow and review PNGs at 3440x1440, 1440x900, 390x844
- *      after animations have settled: inbox-home-3440x1440.png,
- *      inbox-home-1440x900.png, inbox-home-390x844-list.png and
- *      inbox-home-390x844-detail.png.
+ *   5. phone is list -> detail with a Back control for gates, updates, briefs
+ *      and artifacts;
+ *   6. a Briefing row opens the brief in the reading pane, Refresh brief posts
+ *      to the per-repo refresh endpoint and the row keeps its place, and the
+ *      brief drills into its repo's track scopes;
+ *   7. a Discussions & Artifacts row (a session's latest widget) renders the
+ *      widget protocol content full height, display only: no gate control, and
+ *      nothing is ever written to `/api/answer`;
+ *   8. zero horizontal overflow and review PNGs at 3440x1440, 1440x900, 390x844
+ *      after animations have settled: inbox-home-*.png, inbox-briefing-*.png and
+ *      inbox-artifact-*.png.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -86,22 +95,23 @@ const reportErrors = (label, errors) => {
     } else {
       log('desktop: list and reading pane render side by side')
     }
+    const SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates']
+    const sectionSelector = SECTION_ORDER.map((id) => `[data-testid="inbox-section-${id}"]`).join(', ')
     const sections = await page
-      .locator('[data-testid="inbox-section-decisions"], [data-testid="inbox-section-updates"]')
+      .locator(sectionSelector)
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-section')))
-    if (JSON.stringify(sections) !== JSON.stringify(['decisions', 'updates'])) {
-      fail(`sections: expected Needs Decision then Updates, got ${JSON.stringify(sections)}`)
+    if (JSON.stringify(sections) !== JSON.stringify(SECTION_ORDER)) {
+      fail(`sections: expected Needs Decision, Discussions & Artifacts, Briefings, Updates; got ${JSON.stringify(sections)}`)
     } else {
-      log('sections: Needs Decision then Updates')
+      log('sections: Needs Decision, Discussions & Artifacts, Briefings, Updates in that order')
     }
     const headings = await page
-      .locator('[data-testid="inbox-section-decisions"] h2, [data-testid="inbox-section-updates"] h2')
+      .locator(SECTION_ORDER.map((id) => `[data-testid="inbox-section-${id}"] h2`).join(', '))
       .evaluateAll((els) => els.map((el) => (el.textContent || '').trim()))
-    if (!headings.includes('Needs Decision') || !headings.includes('Updates')) {
-      fail(`sections: headings missing ${JSON.stringify(headings)}`)
-    } else {
-      log('sections: headings read Needs Decision and Updates')
+    for (const label of ['Needs Decision', 'Discussions & Artifacts', 'Briefings', 'Updates']) {
+      if (!headings.includes(label)) fail(`sections: heading ${JSON.stringify(label)} missing from ${JSON.stringify(headings)}`)
     }
+    if (headings.length === 4) log('sections: the four headings read Needs Decision, Discussions & Artifacts, Briefings, Updates')
     const gateIds = await page.locator('[data-testid="inbox-section-decisions"] [data-testid="inbox-row"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-id')))
     if (JSON.stringify(gateIds) !== JSON.stringify(['fx-gate-red', 'fx-gate-blocks', 'fx-gate-other'])) {
       fail(`order: gates are ${JSON.stringify(gateIds)}, expected Priority oldest wait first then Everything else`)
@@ -311,11 +321,16 @@ const reportErrors = (label, errors) => {
     const updateCount = await page.locator('[data-testid="inbox-section-updates"] [data-testid="inbox-update-row"]').count()
     if (updateCount === 0) fail('empty gates: Updates disappeared when gates were empty')
     else log('empty gates: Updates remain visible beside the pill')
-    if ((await page.locator('[data-testid="update-receipt"]').count()) !== 1) {
-      fail('empty gates: reading pane should fall back to the first update')
+    // No gates: the default selection follows the section order. A session artifact is the
+    // next thing worth a look, before a brief and before the feed.
+    if ((await page.locator('[data-testid="artifact-pane"]').count()) !== 1) {
+      fail('empty gates: reading pane should fall back to the session artifact')
     } else {
-      log('empty gates: reading pane falls back to the first update')
+      log('empty gates: reading pane falls back to the session artifact (next section)')
     }
+    const emptySelected = await page.locator('[data-testid="inbox-artifact-row"][data-selected="true"]').count()
+    if (emptySelected !== 1) fail('empty gates: the artifact row is not marked selected')
+    else log('empty gates: the artifact row is marked selected in the list')
   } finally {
     reportErrors('empty-gates', errors)
     await ctx.close()
@@ -376,6 +391,46 @@ const reportErrors = (label, errors) => {
     if ((await page.locator('[data-testid="update-receipt"]').count()) !== 0) fail('phone update back: receipt stayed after Back')
     else log('phone: selecting and backing out of an update returns to the list')
 
+    // Brief: list -> brief in the reading pane -> Back to the list.
+    const briefRow = page.locator('[data-testid="inbox-brief-row"][data-repo="acme/widgets"]')
+    await briefRow.scrollIntoViewIfNeeded()
+    await briefRow.locator('button').first().click()
+    const briefPane = page.locator('[data-testid="brief-pane"][data-repo="acme/widgets"]')
+    await briefPane.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await shell.getAttribute('data-list')) !== 'false') fail('phone brief detail: list stayed visible')
+    if ((await briefPane.innerText()).includes('Synthetic headline for Widgets')) log('phone: selecting a brief opens it full screen')
+    else fail('phone brief detail: brief content missing')
+    await settle(page)
+    const briefPhoneOverflow = await OVERFLOW(page)
+    if (briefPhoneOverflow) fail(`phone brief detail: horizontal overflow (${briefPhoneOverflow})`)
+    else log('phone brief detail: no horizontal overflow at 390px')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-briefing-390x844.png') })
+    const briefBack = briefPane.locator('[data-testid="inbox-back"]')
+    await briefBack.click()
+    await page.locator('[data-testid="inbox-list"]').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('[data-testid="brief-pane"]').count()) !== 0) fail('phone brief back: pane stayed after Back')
+    else log('phone: the brief Back control returns to the list')
+
+    // Artifact: list -> widgets full screen -> Back to the list.
+    const artifactRow = page.locator('[data-testid="inbox-artifact-row"]')
+    await artifactRow.scrollIntoViewIfNeeded()
+    await artifactRow.locator('button').click()
+    const artifactPane = page.locator('[data-testid="artifact-pane"]')
+    await artifactPane.waitFor({ state: 'visible', timeout: 5000 })
+    await artifactPane.locator('[data-testid="widget-compare"]').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await shell.getAttribute('data-list')) !== 'false') fail('phone artifact detail: list stayed visible')
+    else log('phone: selecting an artifact opens its widgets full screen')
+    await settle(page)
+    const artifactPhoneOverflow = await OVERFLOW(page)
+    if (artifactPhoneOverflow) fail(`phone artifact detail: horizontal overflow (${artifactPhoneOverflow})`)
+    else log('phone artifact detail: no horizontal overflow at 390px')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-artifact-390x844.png') })
+    if ((await artifactPane.locator('[data-testid="ask-approve"]').count()) !== 0) fail('phone artifact detail: widget rendered gate controls')
+    await artifactPane.locator('[data-testid="inbox-back"]').click()
+    await page.locator('[data-testid="inbox-list"]').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('[data-testid="artifact-pane"]').count()) !== 0) fail('phone artifact back: pane stayed after Back')
+    else log('phone: the artifact Back control returns to the list')
+
     await page.locator('[data-testid="inbox-row"][data-id="fx-gate-other"] button').click()
     await page.waitForFunction(() => window.location.hash.includes('#/needs/fx-gate-other'), null, { timeout: 5000 })
     await page.locator('[data-testid="inbox-reading-pane"]').waitFor({ state: 'visible', timeout: 5000 })
@@ -427,7 +482,178 @@ const reportErrors = (label, errors) => {
   }
 }
 
-// ---- 6. No horizontal overflow + review PNGs across viewports ----------------------
+// ---- 6. Briefing row -> brief in the reading pane, Refresh brief, drill-in ----------
+{
+  const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
+  // The repo is one encoded path segment (`acme%2Fwidgets`); compare decoded paths.
+  const refreshPath = (url) => {
+    const decoded = decodeURIComponent(new URL(url).pathname)
+    return /^\/api\/scopes\/.+\/refresh$/.test(decoded) ? decoded : null
+  }
+  const refreshPosts = []
+  page.on('request', (req) => {
+    if (req.method() !== 'POST') return
+    const path = refreshPath(req.url())
+    if (path) refreshPosts.push(path)
+  })
+  try {
+    const briefRows = page.locator('[data-testid="inbox-brief-row"]')
+    await briefRows.first().waitFor({ state: 'visible', timeout: 8000 })
+    const repos = await briefRows.evaluateAll((els) => els.map((el) => el.getAttribute('data-repo')))
+    if (JSON.stringify(repos) !== JSON.stringify(['acme/widgets', 'orchid-bay/ledger'])) {
+      fail(`briefings: expected one row per repo in product order, got ${JSON.stringify(repos)}`)
+    } else {
+      log('briefings: one row per repo, in product order')
+    }
+    // The default selection is still the first gate: a brief is never auto-selected over an open gate.
+    if ((await page.locator('[data-testid="inbox-row"][data-selected="true"]').count()) !== 1) {
+      fail('briefings: adding brief rows changed the default gate selection')
+    }
+
+    // Refresh brief on the row posts to the per-repo endpoint and the row keeps its place.
+    const firstRow = page.locator('[data-testid="inbox-brief-row"][data-repo="acme/widgets"]')
+    const refreshed = page.waitForResponse((r) => r.request().method() === 'POST' && refreshPath(r.url()) === '/api/scopes/acme/widgets/refresh')
+    await firstRow.locator('[data-testid="brief-row-refresh"]').click()
+    await refreshed
+    // The row shows the refreshing state, then settles once the scopes reload.
+    await firstRow.locator('[data-testid="brief-row-refresh"][disabled]').waitFor({ state: 'attached', timeout: 2000 }).catch(() => {})
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="inbox-brief-row"][data-repo="acme/widgets"] [data-testid="brief-row-refresh"]')?.hasAttribute('disabled') === false,
+      null,
+      { timeout: 8000 },
+    )
+    if (refreshPosts[0] !== '/api/scopes/acme/widgets/refresh') fail(`brief refresh: expected POST /api/scopes/acme/widgets/refresh, got ${JSON.stringify(refreshPosts)}`)
+    else log('brief refresh: the row button posts to /api/scopes/<repo>/refresh')
+    if ((await page.locator('[data-testid="inbox-brief-row"]').count()) !== 2) fail('brief refresh: the brief row lost its place in the list')
+    else log('brief refresh: the row keeps its place in the list')
+
+    // Selecting the row opens the brief in the reading pane.
+    await firstRow.locator('button').first().click()
+    const pane = page.locator('[data-testid="brief-pane"][data-repo="acme/widgets"]')
+    await pane.waitFor({ state: 'visible', timeout: 5000 })
+    const text = await pane.innerText()
+    if (!text.includes('Synthetic headline for Widgets') || !text.includes('Brief ·')) {
+      fail(`brief pane: missing brief content: ${JSON.stringify(text.slice(0, 240))}`)
+    } else {
+      log('brief pane: headline and Brief · <time> clock render in the reading pane')
+    }
+    const refreshInPane = pane.locator('[data-testid="brief-refresh"]')
+    if ((await refreshInPane.count()) !== 1 || !(await refreshInPane.innerText()).includes('Refresh brief')) {
+      fail('brief pane: Refresh brief button missing from the pane')
+    } else {
+      log('brief pane: Refresh brief is available in the pane')
+    }
+    const tracks = await pane.locator('[data-testid="brief-track"]').evaluateAll((els) => els.map((el) => [el.getAttribute('data-track-id'), el.getAttribute('href')]))
+    const expectedTracks = [
+      ['search-ranking', '#/?track=acme%2Fwidgets%3Asearch-ranking'],
+      ['sync-retry', '#/?track=acme%2Fwidgets%3Async-retry'],
+      ['flag-cleanup', '#/?track=acme%2Fwidgets%3Aflag-cleanup'],
+    ]
+    if (JSON.stringify(tracks) !== JSON.stringify(expectedTracks)) {
+      fail(`brief drill-in: track links are ${JSON.stringify(tracks)}`)
+    } else {
+      log('brief drill-in: each track links into its repo track scope')
+    }
+    if ((await page.locator('[data-testid="inbox-reading-pane"] [data-testid="ask-approve"]').count()) !== 0) {
+      fail('brief pane: a brief must not render gate approval controls')
+    }
+    // No gate was written at any point.
+    if (refreshPosts.some((p) => p.includes('/answer'))) fail('brief refresh: a refresh must never write to /api/answer')
+
+    // Pane Refresh brief also posts to the endpoint, and the pane settles again.
+    const paneRefreshed = page.waitForResponse((r) => r.request().method() === 'POST' && refreshPath(r.url()) === '/api/scopes/acme/widgets/refresh')
+    await refreshInPane.click()
+    await paneRefreshed
+    await page.waitForFunction(() => document.querySelector('[data-testid="brief-refresh"]')?.hasAttribute('disabled') === false, null, { timeout: 8000 })
+    if (refreshPosts.length < 2) fail(`brief refresh: pane button did not post (posts=${JSON.stringify(refreshPosts)})`)
+    else log('brief refresh: the pane button posts to the same per-repo endpoint')
+  } finally {
+    reportErrors('briefing', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 7. Discussions & Artifacts: widget content, display only ------------------------
+{
+  const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
+  let answerWrites = 0
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().includes('/api/answer')) answerWrites += 1
+  })
+  try {
+    const artifactRows = page.locator('[data-testid="inbox-artifact-row"]')
+    await artifactRows.first().waitFor({ state: 'visible', timeout: 8000 })
+    const rows = await artifactRows.evaluateAll((els) => els.map((el) => [el.getAttribute('data-harness'), el.getAttribute('data-key')]))
+    if (rows.length !== 1 || rows[0][0] !== 'opencode' || !rows[0][1].includes('lumen-park:oc')) {
+      fail(`artifacts: expected the lumen-park OpenCode lead's latest widget only, got ${JSON.stringify(rows)}`)
+    } else {
+      log('artifacts: one row for the session whose latest message carries a widget')
+    }
+    const row = artifactRows.first()
+    const rowText = await row.innerText()
+    if (!rowText.includes('Cut over the read replica?') || !rowText.includes('lumen-park')) {
+      fail(`artifact row: title/repo missing: ${JSON.stringify(rowText)}`)
+    } else {
+      log('artifact row: titled by the widget, tagged with its repo')
+    }
+    // A filled repo-hue dot: the swatch's background resolves to a colour, not transparent.
+    const dot = row.locator('.sb-repo__swatch')
+    if ((await dot.count()) !== 1) fail('artifact row: repo-hue dot missing')
+    else {
+      const bg = await dot.evaluate((el) => getComputedStyle(el).backgroundColor)
+      const hue = await dot.evaluate((el) => getComputedStyle(el).getPropertyValue('--repo-h').trim())
+      if (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent' || !hue) fail(`artifact row: dot is not filled with the repo hue (bg=${bg}, hue=${hue})`)
+      else log(`artifact row: filled repo-hue dot (hue ${hue})`)
+    }
+
+    await row.locator('button').click()
+    const pane = page.locator('[data-testid="artifact-pane"]')
+    await pane.waitFor({ state: 'visible', timeout: 5000 })
+    const choices = pane.locator('[data-testid="widget-choices"]')
+    const compare = pane.locator('[data-testid="widget-compare"]')
+    await choices.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await compare.count()) !== 1) fail('artifact pane: the second widget (compare) did not render')
+    const choiceText = await choices.innerText()
+    if (!choiceText.includes('Cut over to the replica') || !choiceText.includes('Wait for primary')) fail(`artifact pane: choices content missing: ${JSON.stringify(choiceText)}`)
+    else log('artifact pane: the choices widget renders its prompt and options')
+    const compareText = await compare.innerText()
+    if (!compareText.includes('p95 query') || !compareText.includes('410000') || !compareText.includes('unchanged')) fail(`artifact pane: compare content missing: ${JSON.stringify(compareText)}`)
+    else log('artifact pane: the compare widget renders both columns and null cells')
+
+    // Display only: a choices widget is not a gate and has nothing to click.
+    if ((await pane.locator('[data-testid="ask-approve"]').count()) !== 0) fail('artifact pane: a widget rendered gate approval controls')
+    if ((await pane.locator('button, a, input, select, textarea').count()) > 1) {
+      // Only the "Open session" jump may be a control; the widget itself has none.
+      const controls = await pane.locator('button, a, input, select, textarea').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid') || el.tagName.toLowerCase()))
+      fail(`artifact pane: widget rendered interactive controls: ${JSON.stringify(controls)}`)
+    } else {
+      log('artifact pane: the widgets render no controls (display only)')
+    }
+    if ((await choices.locator('button, [role="button"], [role="radio"], [role="option"], input').count()) !== 0) fail('artifact pane: choices options are selectable controls')
+    else log('artifact pane: choices options are plain list items, not options to pick')
+
+    // The reading pane fills the available height.
+    const box = await pane.boundingBox()
+    const list = await page.locator('[data-testid="inbox-list"]').boundingBox()
+    if (!box || !list || Math.abs(box.height - list.height) > 2) fail(`artifact pane: not full height (pane=${box?.height}, list=${list?.height})`)
+    else log('artifact pane: renders the full height of the reading column')
+
+    // "Open session" jumps to the owning session; no answer is written on the way.
+    const open = pane.locator('[data-testid="artifact-open-session"]')
+    if ((await open.count()) === 1) {
+      await open.click()
+      await page.waitForFunction(() => /^#\/s(\/|$)/.test(window.location.hash), null, { timeout: 5000 })
+      log('artifact pane: Open session jumps to the owning session')
+    }
+    if (answerWrites !== 0) fail(`artifact pane: ${answerWrites} /api/answer write(s) from a widget`)
+    else log('artifact pane: nothing is written to /api/answer')
+  } finally {
+    reportErrors('artifact', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 8. No horizontal overflow + review PNGs across viewports ----------------------
 {
   const VIEWPORTS = [
     { name: '3440x1440', width: 3440, height: 1440 },
@@ -454,6 +680,29 @@ const reportErrors = (label, errors) => {
         const detailOverflow = await OVERFLOW(page)
         if (detailOverflow) fail(`${vp.name} update detail: horizontal overflow (${detailOverflow})`)
         else log(`${vp.name} update detail: no horizontal overflow`)
+
+        // Briefing in the reading pane.
+        const brief = page.locator('[data-testid="inbox-brief-row"][data-repo="acme/widgets"]')
+        await brief.scrollIntoViewIfNeeded()
+        await brief.locator('button').first().click()
+        await page.locator('[data-testid="brief-pane"][data-repo="acme/widgets"]').waitFor({ state: 'visible', timeout: 5000 })
+        await settle(page)
+        const briefOverflow = await OVERFLOW(page)
+        if (briefOverflow) fail(`${vp.name} briefing: horizontal overflow (${briefOverflow})`)
+        else log(`${vp.name} briefing: no horizontal overflow`)
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-briefing-${vp.name}.png`) })
+
+        // Discussion artifact (widgets) in the reading pane.
+        const artifact = page.locator('[data-testid="inbox-artifact-row"]')
+        await artifact.scrollIntoViewIfNeeded()
+        await artifact.locator('button').click()
+        await page.locator('[data-testid="artifact-pane"]').waitFor({ state: 'visible', timeout: 5000 })
+        await page.locator('[data-testid="widget-compare"]').waitFor({ state: 'visible', timeout: 5000 })
+        await settle(page)
+        const artifactOverflow = await OVERFLOW(page)
+        if (artifactOverflow) fail(`${vp.name} artifact: horizontal overflow (${artifactOverflow})`)
+        else log(`${vp.name} artifact: no horizontal overflow`)
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-artifact-${vp.name}.png`) })
       } else {
         await page.locator('[data-testid="inbox-row"][data-id="fx-gate-other"] button').click()
         await page.locator('[data-testid="inbox-reading-pane"]').waitFor({ state: 'visible', timeout: 5000 })
