@@ -17,18 +17,25 @@ from amaryl.config import BoardConfig, load_config
 
 def test_ambient_opencode_and_amaryl_env_is_cleared() -> None:
     """No OPENCODE_*/AMARYL_* variable a worker shell exported reaches a test, apart from the
-    three the conftest itself points at nonexistent files."""
+    ones the conftest itself points at nonexistent files."""
     leaked = sorted(
         n
         for n in os.environ
-        if n.startswith(("OPENCODE_", "BEADS_", "BD_")) or (n.startswith("AMARYL_") and n not in _CONFTEST_OWNED)
+        if n.startswith(("OPENCODE_", "BEADS_", "BD_"))
+        or (n.startswith("AMARYL_") and n not in _CONFTEST_OWNED)
+        or n == "WORKER_POOL_STATE"  # read by config.py without an AMARYL_ prefix
     )
     assert leaked == [], leaked
     for owned in _CONFTEST_OWNED:
         assert os.environ[owned], owned  # still set, so config never falls back to the user's
 
 
-_CONFTEST_OWNED = {"AMARYL_CONFIG", "AMARYL_CREDENTIAL_FILE", "AMARYL_DELIVERY_COMMAND"}
+_CONFTEST_OWNED = {
+    "AMARYL_CONFIG",
+    "AMARYL_CREDENTIAL_FILE",
+    "AMARYL_DELIVERY_COMMAND",
+    "AMARYL_WORKER_POOL_STATE",
+}
 
 
 def test_config_never_inherits_host_env_overrides() -> None:
@@ -39,6 +46,18 @@ def test_config_never_inherits_host_env_overrides() -> None:
     assert cfg.web_worker_pool_state is None
     assert cfg.push_edge_url == "" and cfg.web_allowed_node_keys == []
     assert cfg.review_command == BoardConfig().review_command
+
+
+def test_worker_pool_state_never_falls_back_to_the_host() -> None:
+    """Outside demo mode a config with no worker_pool_state of its own would read the
+    host's ~/.local/state/worker-pool/hosts.json and list its live workers. Here that
+    resolves to a file that does not exist, so no host worker can appear in an inventory."""
+    from amaryl.session_identity import read_worker_pool_hosts
+
+    resolved = BoardConfig(demo=False).resolved_worker_pool_state
+    assert not resolved.exists(), resolved
+    assert "no-worker-pool" in resolved.name or resolved.parent.name == "no-worker-pool", resolved
+    assert read_worker_pool_hosts(resolved) == []
 
 
 def test_host_clis_are_stubbed_not_inherited() -> None:

@@ -21,6 +21,8 @@ import pytest
 # every test so a developer shell (or a worker/CI runner with OPENCODE_* exported)
 # cannot turn a unit test into an integration test against the host.
 _ISOLATED_ENV_PREFIXES = ("OPENCODE_", "AMARYL_", "BEADS_", "BD_")
+# Variables with none of those prefixes that Amaryl still reads from the environment.
+_ISOLATED_ENV_EXACT = ("WORKER_POOL_STATE",)
 
 # CLIs whose presence on the host changes Amaryl's behaviour (auth mode, review targets,
 # serve URL). Each gets a refusing stub on PATH: "installed, but not usable", which is
@@ -79,20 +81,25 @@ def _isolated_host_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(autouse=True)
 def _hermetic_host(tmp_path_factory, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Blank host: no ambient Amaryl/OpenCode env, no host CLIs, no user config."""
+    """Blank host: no ambient Amaryl/OpenCode env, no host CLIs, no user config or state."""
     for name in list(os.environ):
-        if name.startswith(_ISOLATED_ENV_PREFIXES):
+        if name.startswith(_ISOLATED_ENV_PREFIXES) or name in _ISOLATED_ENV_EXACT:
             monkeypatch.delenv(name, raising=False)
     # First on PATH, so `shutil.which("tailscale")` finds the stub, never the host's.
     monkeypatch.setenv("PATH", f"{_isolated_host_bin(tmp_path_factory)}{os.pathsep}{os.environ.get('PATH', '')}")
 
-    # Then the user's own config and board credential point at files that do not exist.
+    # Then the user's own config, board credential and worker-pool state point at files
+    # that do not exist. The pool file matters outside demo mode: a host that runs
+    # worker-pool workers has a real ~/.local/state/worker-pool/hosts.json, and a config
+    # without its own worker_pool_state would otherwise list its live workers.
     root = tmp_path_factory.mktemp("no-user-config")
     missing = root / "config.toml"
     monkeypatch.setenv("AMARYL_CONFIG", str(missing))
     monkeypatch.setenv("AMARYL_CREDENTIAL_FILE", str(root / "board-token"))
     monkeypatch.setenv("AMARYL_DELIVERY_COMMAND", "amaryl-test-no-delivery-command")
+    monkeypatch.setenv("AMARYL_WORKER_POOL_STATE", str(root / "no-worker-pool" / "hosts.json"))
     assert not missing.exists() and not (root / "board-token").exists()
+    assert not (root / "no-worker-pool").exists()
 
 
 def pytest_configure(config: pytest.Config) -> None:

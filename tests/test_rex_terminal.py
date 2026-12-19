@@ -82,6 +82,10 @@ def test_review_targets_synthesizes_pinned_leads_without_rex_tab(tmp_path, monke
         web_session_server="http://127.0.0.1:4096",
         web_session_web_url="https://leads.example:8446",
         web_session_password_file=pw,
+        # No worker pool: outside demo mode this would otherwise fall back to the host's
+        # ~/.local/state/worker-pool/hosts.json and, if a live worker answers there, add a
+        # "remote-workers" target to what is meant to be a fully synthetic inventory.
+        web_worker_pool_state=tmp_path / "no-worker-pool" / "hosts.json",
     )
     monkeypatch.setattr(rexapi, "_resolve_review_cmd", lambda _cfg: None)
     monkeypatch.setattr(rexapi, "opencode_answers", lambda _origin: True)
