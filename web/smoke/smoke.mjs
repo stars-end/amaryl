@@ -1622,12 +1622,14 @@ async function checkAgyAccountCarryover(browser) {
     await rightPanel.locator('[data-testid="agy-carryover-toggle"]').click()
     await rightPanel.locator('.agy-carryover__list').waitFor({ state: 'visible', timeout: 3000 })
 
-    // 6. Switch secondary -> primary, then click Clear button -> clears carryover preview & shows blank slate
-    await page.locator('.sb-live--btn').click()
-    await popSwitcher.waitFor({ state: 'visible', timeout: 5000 })
-    await popSwitcher.locator('[data-account-id="primary"] button').click()
-    await popSwitcher.locator('[data-account-id="primary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
+    // 6. Switch secondary -> primary from Settings > Alerts & Auth, then click Clear button
+    //    -> clears carryover preview & shows blank slate
+    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
+    await settings.waitFor({ state: 'visible', timeout: 5000 })
+    await settingsSwitcher.locator('[data-account-id="primary"] button').click()
+    await settingsSwitcher.locator('[data-account-id="primary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
     await page.keyboard.press('Escape')
+    await settings.waitFor({ state: 'hidden', timeout: 5000 })
 
     await rightPanel.locator('[data-testid="agy-carryover-clear"]').waitFor({ state: 'visible', timeout: 5000 })
     await rightPanel.locator('[data-testid="agy-carryover-clear"]').click()
