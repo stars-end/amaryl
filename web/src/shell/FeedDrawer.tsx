@@ -31,13 +31,11 @@ import { Textarea } from '@/components/ui/textarea'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { cn } from '@/lib/utils'
 import { DeliveryTag } from '../components/Delivery'
-import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatAlertRelativeAge, formatAlertSource } from '../hooks/softAlertModel'
 import type { BoardResponse, LeadRow, ProductScope, QueueItem, SoftAlert } from '../types'
 import { resolveRepoShortNameForItem } from '../views/homeScopesModel'
 import { formatPTTooltip } from '../utils/time'
 import { AgyStar } from './Emblem'
-import { PushAlertCard } from './PushNotificationControl'
 import type { FeedItem } from './feedModel'
 import { splitFeedAlerts } from './feedNoiseModel'
 
@@ -66,7 +64,6 @@ interface Props {
   leads?: LeadRow[]
   notificationsEnabled?: boolean
   chimeEnabled?: boolean
-  webPush?: WebPushHandle
   onToggleNotifications?: () => void
   onToggleChime?: () => void
   onClose: () => void
@@ -409,8 +406,6 @@ export function FeedDrawer(props: Props) {
 
   const bodyContent = (
     <div className="flex flex-col gap-4">
-      {props.webPush && <PushAlertCard webPush={props.webPush} />}
-
       {quotaAlerts.length > 0 && (
         <div
           className="flex items-center gap-2 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-2.5 py-2 text-xs text-[var(--color-attn)]"

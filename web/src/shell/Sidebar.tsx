@@ -20,7 +20,7 @@ import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type { Route, RouteName } from '../app/route'
-import type { AgyAccountsResponse, LeadRow, TelemetryOverdueRoute, UsageResponse } from '../types'
+import type { LeadRow, TelemetryOverdueRoute, UsageResponse } from '../types'
 import { isLive, targetLabel, type PaneSide, type SessionModel } from '../sessions/model'
 import type { Panes } from '../sessions/usePanes'
 import { OverdueNudges } from './OverdueNudges'
@@ -95,10 +95,6 @@ export interface SidebarProps {
   usage?: UsageResponse | null
   usageRefreshing?: boolean
   onRefreshUsage?: (force?: boolean) => Promise<void> | void
-  agyAccounts?: AgyAccountsResponse | null
-  switchingAgyAccount?: string | null
-  agySwitchError?: string | null
-  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
   version?: string
 }
 
@@ -536,10 +532,6 @@ export function Sidebar(props: SidebarProps) {
                 usage={props.usage}
                 refreshing={props.usageRefreshing}
                 onRefresh={props.onRefreshUsage}
-                agyAccounts={props.agyAccounts}
-                switchingAgyAccount={props.switchingAgyAccount}
-                agySwitchError={props.agySwitchError}
-                onSwitchAgyAccount={props.onSwitchAgyAccount}
                 onOpenUsage={() => {
                   props.onNavigate({ name: 'fleet', tab: 'usage' })
                   props.onClose?.()
@@ -562,10 +554,6 @@ export function Sidebar(props: SidebarProps) {
                 usage={props.usage}
                 refreshing={props.usageRefreshing}
                 onRefresh={props.onRefreshUsage}
-                agyAccounts={props.agyAccounts}
-                switchingAgyAccount={props.switchingAgyAccount}
-                agySwitchError={props.agySwitchError}
-                onSwitchAgyAccount={props.onSwitchAgyAccount}
                 onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })}
               />
             )}
@@ -579,10 +567,6 @@ export function Sidebar(props: SidebarProps) {
             usage={props.usage}
             usageLoading={props.usageRefreshing}
             onRefreshUsage={props.onRefreshUsage}
-            agyAccounts={props.agyAccounts}
-            switchingAgyAccount={props.switchingAgyAccount}
-            agySwitchError={props.agySwitchError}
-            onSwitchAgyAccount={props.onSwitchAgyAccount}
             onOpenUsage={() => {
               props.onNavigate({ name: 'fleet', tab: 'usage' })
               props.onClose?.()

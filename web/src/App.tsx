@@ -2373,10 +2373,6 @@ export function App() {
     usage,
     usageRefreshing,
     onRefreshUsage: refreshUsage,
-    agyAccounts,
-    switchingAgyAccount,
-    agySwitchError,
-    onSwitchAgyAccount: handleSwitchAgyAccount,
     onSettleAgy: settleAgy,
     onUnsettleAgy: unsettleAgy,
     onSnoozeAgy: snoozeAgy,
@@ -2626,10 +2622,6 @@ export function App() {
           void refreshSpeed(next)
         }}
         onRefreshSpeed={(force) => void refreshSpeed(speedWindowRef.current, Boolean(force))}
-        agyAccounts={agyAccounts}
-        switchingAgyAccount={switchingAgyAccount}
-        agySwitchError={agySwitchError}
-        onSwitchAgyAccount={handleSwitchAgyAccount}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
         onToggleFeed={() => toggleFeedFromButton()}
@@ -2665,7 +2657,6 @@ export function App() {
       leads={board?.leads}
       notificationsEnabled={notifications.browserEnabled}
       chimeEnabled={notifications.chimeEnabled}
-      webPush={webPush}
       onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
       onToggleChime={notifications.toggleChime}
       onClose={closeFeed}
@@ -2928,6 +2919,18 @@ export function App() {
         onAppearanceChange={handleAppearanceChange}
         panes={panes}
         isPhone={isPhone}
+        passkey={passkey}
+        passkeyEnrolled={Boolean(queue?.passkey_enrolled)}
+        onEnroll={() => setEnroll((s) => ({ ...s, open: true }))}
+        webPush={webPush}
+        notificationsEnabled={notifications.browserEnabled}
+        chimeEnabled={notifications.chimeEnabled}
+        onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
+        onToggleChime={notifications.toggleChime}
+        agyAccounts={agyAccounts}
+        switchingAgyAccount={switchingAgyAccount}
+        agySwitchError={agySwitchError}
+        onSwitchAgyAccount={handleSwitchAgyAccount}
       />
       <PanePeek target={peek} onClose={() => setPeek(null)} onRex={focusRex} />
       <NewAgyTaskDialog

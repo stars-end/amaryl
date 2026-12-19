@@ -1,11 +1,17 @@
 import type { ReactNode } from 'react'
+import { Fingerprint } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
 import { ModalDialog } from '../components/ModalDialog'
 import { useTranscriptSize, TRANSCRIPT_SIZE_OPTIONS, type TranscriptSize } from '../hooks/transcriptSize'
 import type { Appearance } from '../hooks/appearance'
+import type { WebPushHandle } from '../hooks/useWebPush'
 import { SCHEME_LABELS, SCHEMES, TINT_LABELS, TINT_LEVELS, type PaneTint, type SchemeName } from '../lib/schemes'
 import type { Panes } from '../sessions/usePanes'
+import type { AgyAccountsResponse } from '../types'
+import { PushAlertCard } from './PushNotificationControl'
 
 interface SettingsDialogProps {
   open: boolean
@@ -14,6 +20,18 @@ interface SettingsDialogProps {
   onAppearanceChange: (patch: Partial<Appearance>) => void
   panes: Panes
   isPhone: boolean
+  passkey: boolean
+  passkeyEnrolled: boolean
+  onEnroll: () => void
+  webPush: WebPushHandle
+  notificationsEnabled: boolean
+  chimeEnabled: boolean
+  onToggleNotifications: () => void
+  onToggleChime: () => void
+  agyAccounts?: AgyAccountsResponse | null
+  switchingAgyAccount?: string | null
+  agySwitchError?: string | null
+  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
 }
 
 const segment = (on: boolean) =>
@@ -124,6 +142,84 @@ function AppearanceSection({
   )
 }
 
+function AlertsAuthSection({
+  webPush,
+  notificationsEnabled,
+  chimeEnabled,
+  onToggleNotifications,
+  onToggleChime,
+  passkey,
+  passkeyEnrolled,
+  onEnroll,
+  agyAccounts,
+  switchingAgyAccount,
+  agySwitchError,
+  onSwitchAgyAccount,
+}: {
+  webPush: WebPushHandle
+  notificationsEnabled: boolean
+  chimeEnabled: boolean
+  onToggleNotifications: () => void
+  onToggleChime: () => void
+  passkey: boolean
+  passkeyEnrolled: boolean
+  onEnroll: () => void
+  agyAccounts?: AgyAccountsResponse | null
+  switchingAgyAccount?: string | null
+  agySwitchError?: string | null
+  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
+}): ReactNode {
+  return (
+    <section
+      className="flex flex-col gap-2 rounded-md border border-border bg-muted px-2.5 py-2 text-xs"
+      aria-label="Alerts & Auth"
+      data-testid="alerts-auth-section"
+    >
+      <span className="m-0 text-xs font-medium text-foreground">Alerts &amp; Auth</span>
+      <PushAlertCard
+        webPush={webPush}
+        notificationsEnabled={notificationsEnabled}
+        chimeEnabled={chimeEnabled}
+        onToggleNotifications={onToggleNotifications}
+        onToggleChime={onToggleChime}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-2">
+        <div className="min-w-0">
+          <span className="font-medium text-foreground">Passkey</span>
+          <p className="m-0 text-[11px] text-muted-foreground" data-testid="settings-passkey-status">
+            {!passkey
+              ? 'Passkey sign-in is disabled on this board.'
+              : passkeyEnrolled
+                ? 'Passkey enrolled — writes are signed on this device.'
+                : 'No passkey enrolled yet — run amaryl web enroll for a token.'}
+          </p>
+        </div>
+        {passkey && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="settings-enroll-passkey"
+            onClick={onEnroll}
+          >
+            <Fingerprint size={12} aria-hidden />
+            <span>Enroll a passkey</span>
+          </Button>
+        )}
+      </div>
+      {onSwitchAgyAccount && (
+        <AgyAccountSwitcher
+          accounts={agyAccounts?.accounts ?? []}
+          variant="card"
+          switchingAccountId={switchingAgyAccount}
+          error={agySwitchError}
+          onSwitch={onSwitchAgyAccount}
+        />
+      )}
+    </section>
+  )
+}
+
 /** One Settings dialog for the whole app: opaque modal above every view and the phone sheet. */
 export function SettingsDialog({
   open,
@@ -132,6 +228,18 @@ export function SettingsDialog({
   onAppearanceChange,
   panes,
   isPhone,
+  passkey,
+  passkeyEnrolled,
+  onEnroll,
+  webPush,
+  notificationsEnabled,
+  chimeEnabled,
+  onToggleNotifications,
+  onToggleChime,
+  agyAccounts,
+  switchingAgyAccount,
+  agySwitchError,
+  onSwitchAgyAccount,
 }: SettingsDialogProps) {
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
   const canDistinctThemes = !isPhone && panes.layout.visible > 1
@@ -153,6 +261,20 @@ export function SettingsDialog({
           canDistinctThemes={canDistinctThemes}
           transcriptSize={transcriptSize}
           onTranscriptSizeChange={setTranscriptSize}
+        />
+        <AlertsAuthSection
+          webPush={webPush}
+          notificationsEnabled={notificationsEnabled}
+          chimeEnabled={chimeEnabled}
+          onToggleNotifications={onToggleNotifications}
+          onToggleChime={onToggleChime}
+          passkey={passkey}
+          passkeyEnrolled={passkeyEnrolled}
+          onEnroll={onEnroll}
+          agyAccounts={agyAccounts}
+          switchingAgyAccount={switchingAgyAccount}
+          agySwitchError={agySwitchError}
+          onSwitchAgyAccount={onSwitchAgyAccount}
         />
       </div>
     </ModalDialog>

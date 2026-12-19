@@ -537,7 +537,23 @@ const usage = {
   compute: {
     host: { available: true, label: 'lab-1', memory: { available: false }, cpu: { available: false } },
     // Remote worker slots: 5 of the 8 taken, from the payload only.
-    colab: { available: true, configured: true, cu_balance: 1400, cu_floor: 200, max_vms: 4, remote_active_workers: 5, remote_capacity: 8, max_capacity: 8 },
+    colab: {
+      available: true,
+      configured: true,
+      cu_balance: 1400,
+      cu_floor: 200,
+      burn_24h: 44.5,
+      burn_method: 'cu_delta',
+      active_hours_24h: 12,
+      active_vms: 2,
+      draining_vms: 0,
+      stopped_vms: 1,
+      max_vms: 4,
+      remote_active_workers: 5,
+      remote_capacity: 8,
+      max_capacity: 8,
+      updated_at: now(),
+    },
   },
 }
 

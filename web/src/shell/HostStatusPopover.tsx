@@ -7,9 +7,8 @@ import { Progress, type ProgressTone } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/utils'
 import { getUsage } from '../api'
-import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
-import type { AgyAccountsResponse, UsageResponse } from '../types'
-import { buildPopoverMicroBars, resolveAgyAccounts, summarizeLogins } from '../views/fleetUsageModel'
+import type { UsageResponse } from '../types'
+import { buildPopoverMicroBars, summarizeLogins } from '../views/fleetUsageModel'
 
 interface HostStatusPopoverProps {
   live: boolean
@@ -18,10 +17,6 @@ interface HostStatusPopoverProps {
   usageLoading?: boolean
   onRefreshUsage?: (force?: boolean) => Promise<void> | void
   onOpenUsage?: () => void
-  agyAccounts?: AgyAccountsResponse | null
-  switchingAgyAccount?: string | null
-  agySwitchError?: string | null
-  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
 }
 
 function toneTextClass(tone?: string) {
@@ -52,10 +47,6 @@ export function HostStatusPopover({
   usageLoading = false,
   onRefreshUsage,
   onOpenUsage,
-  agyAccounts = null,
-  switchingAgyAccount = null,
-  agySwitchError = null,
-  onSwitchAgyAccount,
 }: HostStatusPopoverProps) {
   const [open, setOpen] = useState(false)
   const [localData, setLocalData] = useState<UsageResponse | null>(null)
@@ -107,7 +98,6 @@ export function HostStatusPopover({
 
   const bars = buildPopoverMicroBars(data)
   const loginsSummary = summarizeLogins(data?.logins)
-  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
   const loginsExpanded = loginsSummary.autoExpand || manualLoginsOpen
   const sortedLoginItems = [...loginsSummary.items].sort((a, b) => Number(a.healthy) - Number(b.healthy))
   const hostTitle = data?.compute?.host.label || 'Host'
@@ -243,16 +233,6 @@ export function HostStatusPopover({
                 </CollapsibleContent>
               )}
             </Collapsible>
-
-            {onSwitchAgyAccount && (
-              <AgyAccountSwitcher
-                accounts={configuredAgyAccounts}
-                variant="popover"
-                switchingAccountId={switchingAgyAccount}
-                error={agySwitchError}
-                onSwitch={onSwitchAgyAccount}
-              />
-            )}
 
             <Separator />
 

@@ -13,7 +13,6 @@ import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
 import { FeedButton } from '../shell/FeedButton'
 import { RefreshButton } from '../shell/RefreshButton'
 import type {
-  AgyAccountsResponse,
   EvalsResponse,
   EvalsWindow,
   FleetActivityResponse,
@@ -64,10 +63,6 @@ interface Props {
   speedError?: string | null
   onChangeSpeedWindow?: (window: SpeedWindow) => void
   onRefreshSpeed?: (force?: boolean) => void
-  agyAccounts?: AgyAccountsResponse | null
-  switchingAgyAccount?: string | null
-  agySwitchError?: string | null
-  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
   alertsCount?: number
   unreadFeed?: boolean
   onToggleFeed?: () => void
@@ -129,10 +124,6 @@ export function FleetView({
   speedError = null,
   onChangeSpeedWindow,
   onRefreshSpeed,
-  agyAccounts = null,
-  switchingAgyAccount = null,
-  agySwitchError = null,
-  onSwitchAgyAccount,
   alertsCount = 0,
   unreadFeed = false,
   onToggleFeed,
@@ -341,10 +332,6 @@ export function FleetView({
           loading={usageLoading}
           error={usageError}
           onRetry={handleRefresh}
-          agyAccounts={agyAccounts}
-          switchingAgyAccount={switchingAgyAccount}
-          agySwitchError={agySwitchError}
-          onSwitchAgyAccount={onSwitchAgyAccount}
         />
       ) : tab === 'evals' ? (
         <FleetEvalsView

@@ -1,5 +1,4 @@
 import { Activity, Box, Cloud, Cpu, Gauge, KeyRound, Server } from 'lucide-react'
-import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
 import { ListSkeleton } from '../components/issues/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,7 +7,7 @@ import { Progress, type ProgressTone } from '@/components/ui/progress'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
-import type { AgyAccountsResponse, UsageProvider, UsageResponse } from '../types'
+import type { UsageProvider, UsageResponse } from '../types'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import {
   buildCapacityCardModel,
@@ -32,10 +31,6 @@ interface FleetUsageViewProps {
   loading: boolean
   error: string | null
   onRetry: () => void
-  agyAccounts?: AgyAccountsResponse | null
-  switchingAgyAccount?: string | null
-  agySwitchError?: string | null
-  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
 }
 
 function toneLabel(tone: QuotaTone, normalText = 'Healthy'): string {
@@ -108,10 +103,6 @@ export function FleetUsageView({
   loading,
   error,
   onRetry,
-  agyAccounts = null,
-  switchingAgyAccount = null,
-  agySwitchError = null,
-  onSwitchAgyAccount,
 }: FleetUsageViewProps) {
   if (loading && !data) {
     return (
@@ -197,7 +188,7 @@ export function FleetUsageView({
   const gwLabel = data?.gateway.label || 'Gateway'
   const gwProviders = data?.gateway.providers ?? []
   const agyGroups = data?.agy.groups ?? []
-  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
+  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data)
   const activeAgyAccount = configuredAgyAccounts.length > 1 ? configuredAgyAccounts.find((a) => a.active) : undefined
   const agySourceTag = activeAgyAccount ? `agy · ${activeAgyAccount.label}` : 'agy'
 
@@ -340,7 +331,7 @@ export function FleetUsageView({
                           <div className="flex cursor-default flex-col gap-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-2">
                             <span className="text-[11px] text-muted-foreground">24h Burn</span>
                             <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
-                              {colab.burn_24h !== null ? `${colab.burn_24h.toFixed(1)} CU` : '—'}
+                              {colab.burn_24h != null ? `${colab.burn_24h.toFixed(1)} CU` : '—'}
                             </span>
                           </div>
                         </TooltipTrigger>
@@ -692,15 +683,6 @@ export function FleetUsageView({
                   <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                     Provider Quotas (% left)
                   </div>
-                  {onSwitchAgyAccount && (
-                    <AgyAccountSwitcher
-                      accounts={configuredAgyAccounts}
-                      variant="card"
-                      switchingAccountId={switchingAgyAccount}
-                      error={agySwitchError}
-                      onSwitch={onSwitchAgyAccount}
-                    />
-                  )}
                   {gwProviders.length === 0 && agyGroups.length === 0 ? (
                     <p className="text-xs text-muted-foreground">No LLM quota providers detected.</p>
                   ) : (

@@ -6,8 +6,7 @@ import { Progress, type ProgressTone } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/utils'
 import { getUsage } from '../api'
-import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
-import type { AgyAccountsResponse, UsageProvider, UsageResponse, UsageWindow } from '../types'
+import type { UsageProvider, UsageResponse, UsageWindow } from '../types'
 import { resolveAgyAccounts } from '../views/fleetUsageModel'
 
 function barTone(leftPct: number, accent = false): ProgressTone {
@@ -44,10 +43,6 @@ interface UsageCardProps {
   refreshing?: boolean
   onRefresh?: (force?: boolean) => Promise<void> | void
   onOpenUsage?: () => void
-  agyAccounts?: AgyAccountsResponse | null
-  switchingAgyAccount?: string | null
-  agySwitchError?: string | null
-  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
 }
 
 export function UsageCard({
@@ -55,10 +50,6 @@ export function UsageCard({
   refreshing: extRefreshing,
   onRefresh,
   onOpenUsage,
-  agyAccounts = null,
-  switchingAgyAccount = null,
-  agySwitchError = null,
-  onSwitchAgyAccount,
 }: UsageCardProps = {}) {
   const [localData, setLocalData] = useState<UsageResponse | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -100,7 +91,7 @@ export function UsageCard({
   }
 
   const gatewayLabel = data.gateway.label || 'Gateway'
-  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
+  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data)
   const activeAgyAccount = configuredAgyAccounts.length > 1 ? configuredAgyAccounts.find((a) => a.active) : undefined
   const gatewayCompact = data.gateway.providers.filter((p) => p.primary).slice(0, 3)
   const gatewayShown = gatewayCompact.length > 0 ? gatewayCompact : data.gateway.providers.slice(0, 3)
@@ -317,15 +308,6 @@ export function UsageCard({
             </div>
           )}
 
-          {onSwitchAgyAccount && (
-            <AgyAccountSwitcher
-              accounts={configuredAgyAccounts}
-              variant="popover"
-              switchingAccountId={switchingAgyAccount}
-              error={agySwitchError}
-              onSwitch={onSwitchAgyAccount}
-            />
-          )}
         </CollapsibleContent>
       </section>
     </Collapsible>

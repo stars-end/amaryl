@@ -1315,6 +1315,12 @@ async function checkAgyAccountSwitcher(browser) {
     if ((await page.locator('[data-testid="agy-account-switcher"]').count()) !== 0) {
       fail('agy-account-unconfigured: switcher should be hidden when <= 1 account configured')
     }
+    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
+    await page.locator('[data-testid="settings-dialog"]').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('[data-testid="settings-dialog"] [data-testid="agy-account-switcher"]').count()) !== 0) {
+      fail('agy-account-unconfigured: Settings switcher should be hidden when <= 1 account configured')
+    }
+    await page.keyboard.press('Escape')
     await page.locator('.sb-live--btn').click()
     await page.locator('.sb-host-pop').waitFor({ state: 'visible', timeout: 5000 })
     if ((await page.locator('.sb-host-pop [data-testid="agy-account-switcher"]').count()) !== 0) {
@@ -1436,19 +1442,33 @@ async function checkAgyAccountSwitcher(browser) {
 
     await page.goto(`${BASE}/#/fleet?tab=usage`)
     await page.waitForLoadState('networkidle')
-    const cardSwitcher = page.locator('[data-card="llm-logins"] [data-testid="agy-account-switcher"]')
-    await cardSwitcher.waitFor({ state: 'visible', timeout: 10000 })
-
-    // Verify popover also renders the switcher
+    await page.locator('[data-card="llm-logins"]').waitFor({ state: 'visible', timeout: 10000 })
+    if ((await page.locator('[data-card="llm-logins"] [data-testid="agy-account-switcher"]').count()) !== 0) {
+      fail('agy-account-switch: switcher should not render inside the Fleet usage card')
+    }
     await page.locator('.sb-live--btn').click()
-    await page.locator('.sb-host-pop [data-testid="agy-account-switcher"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('.sb-host-pop').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('.sb-host-pop [data-testid="agy-account-switcher"]').count()) !== 0) {
+      fail('agy-account-switch: switcher should not render inside the host popover')
+    }
+    await page.keyboard.press('Escape')
 
-    const switchBtn = cardSwitcher.locator('[data-account-id="secondary"] button')
+    // The one switcher lives in Settings > Alerts & Auth.
+    const settings = page.locator('[data-testid="settings-dialog"]')
+    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
+    await settings.waitFor({ state: 'visible', timeout: 5000 })
+    const switcher = settings.locator('[data-testid="agy-account-switcher"]')
+    await switcher.waitFor({ state: 'visible', timeout: 10000 })
+
+    const switchBtn = switcher.locator('[data-account-id="secondary"] button')
     await switchBtn.click()
-    await cardSwitcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
+    await switcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
 
     if (switchCalls !== 1) fail(`agy-account-switch: expected 1 POST /api/agy/account call, got ${switchCalls}`)
     if (agySessionsCalls < 1) fail(`agy-account-switch: expected /api/agy/sessions refresh after switch`)
+    await page.keyboard.press('Escape')
+    await settings.waitFor({ state: 'hidden', timeout: 5000 })
+    await page.waitForTimeout(300)
     const cardText = await page.locator('[data-card="llm-logins"]').innerText()
     if (!cardText.includes('86%')) {
       fail(`agy-account-switch: expected updated 86% weekly quota after switch, got ${cardText}`)
@@ -1515,13 +1535,16 @@ async function checkAgyAccountCarryover(browser) {
     const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
     await rightPanel.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 8000 })
 
-    // 2. Switch primary -> secondary from the 1-click HostStatusPopover switcher
-    await page.locator('.sb-live--btn').click()
-    const popSwitcher = page.locator('.sb-host-pop [data-testid="agy-account-switcher"]')
-    await popSwitcher.waitFor({ state: 'visible', timeout: 5000 })
-    await popSwitcher.locator('[data-account-id="secondary"] button').click()
-    await popSwitcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
+    // 2. Switch primary -> secondary from the Settings > Alerts & Auth switcher
+    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
+    const settings = page.locator('[data-testid="settings-dialog"]')
+    await settings.waitFor({ state: 'visible', timeout: 5000 })
+    const settingsSwitcher = settings.locator('[data-testid="agy-account-switcher"]')
+    await settingsSwitcher.waitFor({ state: 'visible', timeout: 5000 })
+    await settingsSwitcher.locator('[data-account-id="secondary"] button').click()
+    await settingsSwitcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
     await page.keyboard.press('Escape')
+    await settings.waitFor({ state: 'hidden', timeout: 5000 })
 
     // 3. AgySessionPane immediately renders carried-over history, divider, status pill, and Clear button
     const coHistory = rightPanel.locator('[data-testid="agy-carryover-history"]')

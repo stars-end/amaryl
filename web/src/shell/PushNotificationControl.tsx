@@ -47,6 +47,7 @@ export function PushAlertCard({
       )}
       data-status={status}
       data-compact={compact ? 'true' : undefined}
+      data-testid="push-alert-card"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
