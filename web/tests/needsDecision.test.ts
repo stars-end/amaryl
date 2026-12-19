@@ -183,14 +183,64 @@ describe('owner replies render inline', () => {
       { id: 'c4', author: 'amaryl', author_label: 'You', created_at: '2026-01-04T00:00:00Z', text: 'FENG_QUESTION And the budget?' },
       { id: 'c5', author: 'lead:helios', created_at: '2026-01-04T02:00:00Z', text: 'The cap is $120.' },
       { id: 'c6', author: 'amaryl', author_label: 'You', created_at: '2026-01-04T03:00:00Z', text: 'HUMAN_ANSWER Approve' },
-      // A lead quoting the prefix is not a founder question.
+      // A lead quoting the prefix is not a founder question (and it is a real owner comment, so
+      // it is what the owner last said: see the reply assertion below).
       { id: 'c7', author: 'lead:atlas', created_at: '2026-01-04T04:00:00Z', text: 'FENG_QUESTION was asked earlier.' },
     ])
     assert.deepEqual(thread.questions.map((q) => q.text), ['Which region?', 'And the budget?'])
-    assert.equal(thread.reply?.text, 'The cap is $120.')
+    // The reply is the LATEST owner comment after the last question. Here that is the lead's
+    // follow-up note, not the older "$120" answer.
+    assert.equal(thread.reply?.text, 'FENG_QUESTION was asked earlier.')
+    // Without that note, the newest real answer shows.
+    const withoutNote = ownerThread([
+      { id: 'c2', author: 'amaryl', author_label: 'You', created_at: '2026-01-03T00:00:00Z', text: 'FENG_QUESTION Which region?' },
+      { id: 'c3', author: 'lead:helios', created_at: '2026-01-03T01:00:00Z', text: 'us-east-1 only.' },
+      { id: 'c4', author: 'amaryl', author_label: 'You', created_at: '2026-01-04T00:00:00Z', text: 'FENG_QUESTION And the budget?' },
+      { id: 'c5', author: 'lead:helios', created_at: '2026-01-04T02:00:00Z', text: 'The cap is $120.' },
+    ])
+    assert.equal(withoutNote.reply?.text, 'The cap is $120.')
     // No question yet: no thread, even with comments.
     assert.deepEqual(ownerThread([{ id: 'c1', text: 'Ready to ship.' }]), { questions: [], reply: null })
     assert.deepEqual(ownerThread(undefined), { questions: [], reply: null })
+  })
+
+  it('shows the LATEST owner reply after the last question, never the oldest', () => {
+    // Rows arrive oldest first. The owner answered twice since the question; the card must show
+    // the newest answer, not the first one (a stale first reply reads as "still wrong").
+    const thread = ownerThread([
+      { id: 'c1', author: 'amaryl', author_label: 'You', created_at: '2026-01-03T00:00:00Z', text: 'FENG_QUESTION Which region?' },
+      { id: 'c2', author: 'lead:helios', created_at: '2026-01-03T01:00:00Z', text: 'us-east-1 only.' },
+      { id: 'c3', author: 'lead:helios', created_at: '2026-01-03T02:00:00Z', text: 'Correction: us-east-1 and eu-west-1.' },
+      { id: 'c4', author: 'lead:helios', created_at: '2026-01-03T03:00:00Z', text: 'Final: all regions, behind the flag.' },
+    ])
+    assert.equal(thread.reply?.text, 'Final: all regions, behind the flag.')
+    assert.equal(thread.reply?.id, 'c4')
+    // The same holds when the rows are given newest first: order is by timestamp, not position.
+    const reversed = ownerThread([
+      { id: 'c4', author: 'lead:helios', created_at: '2026-01-03T03:00:00Z', text: 'Final: all regions, behind the flag.' },
+      { id: 'c2', author: 'lead:helios', created_at: '2026-01-03T01:00:00Z', text: 'us-east-1 only.' },
+      { id: 'c1', author: 'amaryl', author_label: 'You', created_at: '2026-01-03T00:00:00Z', text: 'FENG_QUESTION Which region?' },
+    ])
+    assert.equal(reversed.reply?.text, 'Final: all regions, behind the flag.')
+  })
+
+  it('never shows an automated board comment as the owner reply', () => {
+    // The board posts delivery/automation notes in the owner's voice slot. They are not an answer.
+    const automated = [
+      { id: 'n1', author: 'answer-deliver', created_at: '2026-01-03T01:00:00Z', text: 'NUDGE Delivered to lead:helios.' },
+      { id: 'n2', author: 'watcher', created_at: '2026-01-03T01:30:00Z', text: 'HANDOFF from=watcher to=helios\nStill waiting.' },
+      { id: 'n3', author: 'watcher', created_at: '2026-01-03T02:00:00Z', text: 'WORKER_STALL No turn for 2h.' },
+      { id: 'n4', author: 'amaryl', author_label: 'You', created_at: '2026-01-03T02:30:00Z', text: 'HUMAN_ANSWER Approve' },
+    ]
+    const base = { id: 'c1', author: 'amaryl', author_label: 'You', created_at: '2026-01-03T00:00:00Z', text: 'FENG_QUESTION Which region?' }
+    // Only automated rows after the question: still waiting on the owner.
+    assert.deepEqual(ownerThread([base, ...automated]), {
+      questions: [{ id: 'c1', author: 'You', createdAt: '2026-01-03T00:00:00Z', text: 'Which region?' }],
+      reply: null,
+    })
+    // A real owner reply that came BEFORE a later automated note is still the reply (the newest real one).
+    const real = { id: 'c2', author: 'lead:helios', created_at: '2026-01-03T01:15:00Z', text: 'us-east-1 only.' }
+    assert.equal(ownerThread([base, ...automated, real]).reply?.text, 'us-east-1 only.')
   })
 })
 

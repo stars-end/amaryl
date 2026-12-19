@@ -189,6 +189,22 @@ export function isQuestionComment(comment: { text?: string } | null | undefined)
   return String(comment?.text || '').trimStart().startsWith(QUESTION_PREFIX)
 }
 
+/**
+ * Board, delivery and automation comments that do not count as the owner's
+ * voice. Mirrors the server's automated-comment rule (`amaryl.asks`): a
+ * delivery actor, or a note whose text opens with an automation marker.
+ */
+const AUTOMATED_COMMENT_RE =
+  /^(?:[A-Z][A-Z0-9_-]*_ANSWER(?:_V\d+)?|HUMAN_ANSWER|FOUNDER_ANSWER|[A-Z][A-Z0-9_-]*_NUDGE|NUDGE|HANDOFF|WORKER_STALL)(?=$|[\s:=])/
+
+export function isAutomatedComment(comment: { author?: string; text?: string } | null | undefined): boolean {
+  const author = String(comment?.author || '').trim().toLowerCase()
+  if (author === 'answer-deliver' || author.startsWith('answer-deliver:') || author.endsWith(':answer-deliver')) {
+    return true
+  }
+  return AUTOMATED_COMMENT_RE.test(String(comment?.text || '').trimStart())
+}
+
 export interface OwnerThread {
   /** The owner's "Need more information" replies, oldest first. */
   questions: Array<{ id: string; author: string; createdAt: string; text: string }>
@@ -217,10 +233,15 @@ export function ownerThread(
   const questions = rows
     .filter((r) => mine(r) && r.text.trimStart().startsWith(QUESTION_PREFIX))
     .map((r) => ({ ...r, text: r.text.trimStart().slice(QUESTION_PREFIX.length).trim() }))
-  if (questions.length === 0) return { questions: [], reply: null }
+  if (questions.length === 0) return { questions, reply: null }
   const lastQ = questions[questions.length - 1]
-  const reply = rows.find((r) => r.id !== lastQ.id && r.createdAt >= lastQ.createdAt && !mine(r) && r.text.trim()) || null
-  return { questions, reply }
+  // The reply is the LATEST real owner comment after the last question. Rows are oldest
+  // first, so a plain `find` returned the oldest answer; a newer correction would never
+  // show. Automated notes (delivery, NUDGE, HANDOFF, WORKER_STALL) are not an answer.
+  const replies = rows.filter(
+    (r) => r.id !== lastQ.id && r.createdAt >= lastQ.createdAt && !mine(r) && r.text.trim() && !isAutomatedComment(r),
+  )
+  return { questions, reply: replies[replies.length - 1] || null }
 }
 
 /** The provenance copy for the CI, diff-impact and receipt strips. */
