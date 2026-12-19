@@ -144,6 +144,7 @@ RULE_METRIC_KEYS: dict[str, str] = {
     "oldest_open_pr_age_s": "oldest_open_pr_age_s",
     "ttm_p50": "ttm_p50_s",
     "ttm_p50_s": "ttm_p50_s",
+    "ttm_p90_s": "ttm_p90_s",
     "unit_duration_p90_max": "unit_duration_p90_max_s",
     "unit_duration_p90_max_s": "unit_duration_p90_max_s",
 }

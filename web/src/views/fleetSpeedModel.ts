@@ -208,10 +208,6 @@ function formatPercentReason(value: number): string {
   return `${value.toFixed(1)}%`
 }
 
-function formatRatioReason(value: number): string {
-  return `${(value * 100).toFixed(0)}%`
-}
-
 function formatUsdPerDayReason(value: number): string {
   const sign = value < 0 ? '-' : ''
   return `${sign}$${Math.abs(value).toFixed(2)}/d`
@@ -248,7 +244,7 @@ export function formatReasonValue(value: unknown, unit: string): string {
       return formatPercentReason(value)
     case 'ratio':
     case 'fraction':
-      return formatRatioReason(value)
+      return formatFraction(value)
     case 'usd_per_day':
       return formatUsdPerDayReason(value)
     case 'megabytes':
