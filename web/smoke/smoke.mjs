@@ -3220,7 +3220,8 @@ async function checkUltrawideFeedDock(browser) {
   }
 }
 
-// Decision inbox (bd-hdmub.2): Priority and Everything else buckets with one quiet tag and a wait age,
+// Decision inbox (bd-hdmub.2, v1.1 in bd-hdmub.11): one flat Needs Decision list in the server's
+// (effective priority, repo rank, wait age) order, with an optional caution badge and a wait age,
 // the #/needs split on desktop, list-then-detail on a 390px phone, and the tabbed ultrawide rail
 // (Inbox default with open asks, remembered tab, vertical split, one rail, no horizontal overflow).
 async function checkDecisionInbox(browser) {
@@ -3228,16 +3229,23 @@ async function checkDecisionInbox(browser) {
   const noOverflow = async (page, tag) => {
     if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail(`${tag}: horizontal overflow`)
   }
+  // v1.1 (bd-hdmub.11): one flat list. A caution badge is optional (a regular ask has
+  // none) and, when present, must be one of the known risk/blocked badges: risk only
+  // ever colours a row, it never groups or reorders the list.
   const assertBuckets = async (page, tag, root = null) => {
     const scope = root ? page.locator(root) : page
     const priority = scope.locator('[data-testid="inbox-priority"]')
     const other = scope.locator('[data-testid="inbox-other"]')
-    await priority.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: Priority bucket missing`))
+    await priority.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: Needs Decision list missing`))
+    if ((await other.count()) > 0) fail(`${tag}: "Everything else" bucket is back; v1.1 has one flat list`)
     const rows = scope.locator('[data-testid="inbox-priority"] [data-testid="inbox-row"]')
     const n = await rows.count()
-    if (n === 0) fail(`${tag}: no Priority rows`)
+    if (n === 0) fail(`${tag}: no Needs Decision rows`)
     const tags = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-tag')))
-    for (const t of tags) if (!/^(Red Zone|PROD|blocks \d+)$/.test(t || '')) fail(`${tag}: bad Priority tag ${JSON.stringify(t)}`)
+    for (const t of tags) {
+      if (t === null) continue
+      if (!/^(Red Zone|Irreversible|PROD|blocks \d+)$/.test(t || '')) fail(`${tag}: bad caution badge ${JSON.stringify(t)}`)
+    }
     const ages = await rows.evaluateAll((els) => els.map((el) => el.querySelector('[data-testid="inbox-row-age"]')?.textContent?.trim()))
     for (const a of ages) if (!a) fail(`${tag}: Priority row without wait age`)
     const text = await priority.innerText()

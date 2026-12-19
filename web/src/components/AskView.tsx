@@ -416,14 +416,15 @@ export function AskView({
   const detailUpdatedAt = detailMatches && typeof detail?.issue?.updated_at === 'string'
     ? detail.issue.updated_at.trim()
     : ''
-  const itemUpdatedAt = typeof item?.updated_at === 'string' ? item.updated_at.trim() : ''
   // Card revision: `updated_at#<comment_count>` (a new comment does not bump updated_at).
-  // The queue row carries the server's value; the detail's own comment count stands in only
-  // when the row has none.
+  // The queue row is the only source: captured and live must have the same shape, or a
+  // bare `updated_at` compared with a `#count` revision reads as stale on every render.
+  // A row without `revision` (older server, synthetic fixtures) stays on the bare stamp.
   const itemRevision = cardRevision(item)
-  const detailRevision = detailMatches && detailUpdatedAt && itemRevision === itemUpdatedAt
-    ? `${detailUpdatedAt}#${detail?.comments?.length ?? 0}`
-    : ''
+  // Only when the row carried no stamp at all does the detail's stand in.
+  const detailRevision = detailMatches && detailUpdatedAt && !itemRevision ? detailUpdatedAt : ''
+  // One live value feeds the captured baseline, the stale check and the last-view mark.
+  const liveRevision = itemRevision || detailRevision
 
   const ask: AskFields = useMemo(() => {
     if (!item) return {}
@@ -452,7 +453,7 @@ export function AskView({
     if (item?.id) {
       setCapturedRev({
         issueId: item.id,
-        updatedAt: itemRevision || detailRevision || itemUpdatedAt || detailUpdatedAt,
+        updatedAt: liveRevision,
         needsYou: Boolean(item.needs_you),
       })
     } else {
@@ -478,16 +479,16 @@ export function AskView({
   useEffect(() => {
     if (!item?.id || !detailMatches || !detailRevision) return
     setCapturedRev((prev) => {
-      if (!prev || prev.issueId !== item.id || prev.updatedAt !== itemUpdatedAt || !itemUpdatedAt) return prev
+      if (!prev || prev.issueId !== item.id || prev.updatedAt) return prev
       return { ...prev, updatedAt: detailRevision }
     })
-  }, [item?.id, detailMatches, detailRevision, itemUpdatedAt])
+  }, [item?.id, detailMatches, detailRevision])
 
   // Highlight an ask whose revision changed since this browser last viewed it
   // (for example after a Discuss turn that updated the Bead).
   useEffect(() => {
     if (!item?.id) return
-    const live = itemRevision || detailRevision || detailUpdatedAt
+    const live = liveRevision
     if (!live) return
     if (lastViewRef.current?.issueId === item.id && lastViewRef.current?.updatedAt === live) return
     lastViewRef.current = { issueId: item.id, updatedAt: live }
@@ -499,7 +500,7 @@ export function AskView({
     }
     const change = evaluateLastView({ storage, issueId: item.id, liveUpdatedAt: live })
     setChangedSinceLastView(change.changed ? change : null)
-  }, [item?.id, itemRevision, detailRevision, detailUpdatedAt])
+  }, [item?.id, liveRevision])
 
   guardStateRef.current = {
     note,
@@ -644,7 +645,7 @@ export function AskView({
     !(choice?.kind === 'info' && !onAskQuestion)
   const needsConfirm = isConsequential && choice?.kind !== 'info'
 
-  const liveUpdatedAt = itemRevision || detailRevision || detailUpdatedAt
+  const liveUpdatedAt = liveRevision
   const staleCheck =
     capturedRev && capturedRev.issueId === item.id
       ? detectStaleRevision({
