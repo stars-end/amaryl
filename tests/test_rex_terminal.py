@@ -85,6 +85,13 @@ def test_review_targets_synthesizes_pinned_leads_without_rex_tab(tmp_path, monke
     )
     monkeypatch.setattr(rexapi, "_resolve_review_cmd", lambda _cfg: None)
     monkeypatch.setattr(rexapi, "opencode_answers", lambda _origin: True)
+    # Every loopback probe is synthetic: a host running an OpenCode server on the
+    # configured port must not be able to answer (or refuse) this test's reads.
+    monkeypatch.setattr(
+        rexapi,
+        "read_loopback_session",
+        lambda _srv, sid, _pw: {"session_id": sid, "session_title": f"{sid} title", "directory": "/synthetic"},
+    )
     monkeypatch.setattr(
         rexapi,
         "list_loopback_sessions",
@@ -111,6 +118,8 @@ def test_review_targets_synthesizes_pinned_leads_without_rex_tab(tmp_path, monke
     alpha = by_name["alpha"]
     assert alpha["state"] == "working"
     assert alpha["session_id"] == "ses_alpha_live"
+    # Routed through the configured https web origin; the title comes from the session inventory.
+    assert alpha["session_url"].startswith("https://leads.example:8446/server/")
     assert alpha["session_url"].endswith("/session/ses_alpha_live")
     assert alpha["session_title"] == "alpha · lead"
     assert len(alpha["workers"]) == 1

@@ -2759,6 +2759,34 @@ def create_app(
 
     index_html = dist / "index.html"
     bundle_missing_html: str | None = None
+
+    def _local_token_bootstrap(request: Request, clean_path: str) -> RedirectResponse | None:
+        """Browser bootstrap for local-only mode: ``GET /?token=<local token>`` sets the
+        HttpOnly cookie and 303-redirects to ``/`` so the token leaves the URL bar.
+
+        Shared by the built-SPA and the not-built route alike: the link `amaryl up`
+        prints must work on a checkout whose UI is not built yet, or the operator
+        cannot reach the explanation page or the API it needs to diagnose it.
+        """
+        if (
+            effective_local_only
+            and clean_path == ""
+            and cfg.web_local_token
+            and (q_tok := (request.query_params.get("token") or "").strip())
+            and secrets.compare_digest(q_tok, cfg.web_local_token)
+        ):
+            resp = RedirectResponse(url="/", status_code=303)
+            resp.set_cookie(
+                key=LOCAL_SESSION_COOKIE_NAME,
+                value=local_session_cookie_value(cfg.web_local_token),
+                httponly=True,
+                secure=False,
+                samesite="strict",
+                path="/",
+            )
+            return resp
+        return None
+
     if web_build_id:
         # Pre-index built SPA files at startup so request strings never construct filesystem paths.
         static_index: dict[str, Path] = {
@@ -2776,23 +2804,9 @@ def create_app(
             clean_path = full_path.lstrip("/")
             if clean_path.startswith(("api/", "oc-pool/")):
                 raise HTTPException(status_code=404, detail="Not found")
-            if (
-                effective_local_only
-                and clean_path == ""
-                and cfg.web_local_token
-                and (q_tok := (request.query_params.get("token") or "").strip())
-                and secrets.compare_digest(q_tok, cfg.web_local_token)
-            ):
-                resp = RedirectResponse(url="/", status_code=303)
-                resp.set_cookie(
-                    key=LOCAL_SESSION_COOKIE_NAME,
-                    value=local_session_cookie_value(cfg.web_local_token),
-                    httponly=True,
-                    secure=False,
-                    samesite="strict",
-                    path="/",
-                )
-                return resp
+            bootstrap = _local_token_bootstrap(request, clean_path)
+            if bootstrap is not None:
+                return bootstrap
             target = static_index.get(clean_path)
             if target is not None:
                 if clean_path in {"index.html", "sw.js"}:
@@ -2814,10 +2828,16 @@ def create_app(
         @app.get("/{full_path:path}")
         async def spa_not_built(
             full_path: str,
+            request: Request,
             _: CallerIdentity = Depends(require_caller),
         ):
             if full_path.lstrip("/").startswith(("api/", "oc-pool/")):
                 raise HTTPException(status_code=404, detail="Not found")
+            # Same bootstrap as the built route: 303 to `/`, which then serves the
+            # explanation page below with the cookie already set.
+            bootstrap = _local_token_bootstrap(request, full_path.lstrip("/"))
+            if bootstrap is not None:
+                return bootstrap
             return HTMLResponse(
                 bundle_missing_html or "",
                 status_code=503,
