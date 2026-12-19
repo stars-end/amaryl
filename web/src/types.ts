@@ -100,9 +100,24 @@ export interface QueueItem {
   /** Gate created_at (fallback updated_at): wait clock, never reset by owner comments. */
   wait_since?: string
   created_at?: string
-  /** Decision inbox bucket computed per poll from Beads fields only. */
+  /** Legacy v1.0 bucket; every open ask is in the one flat list now. */
   bucket?: 'priority' | 'other'
-  /** One quiet, content-free row tag: Red Zone, PROD, blocks N, or empty. */
+  /**
+   * Flat Needs Decision order, computed by the server: lowest priority among
+   * the open work the gate blocks (P2 when it blocks nothing; never the gate's
+   * own priority), the repo's rank in the configured repo order, then wait age.
+   */
+  effective_priority?: number
+  repo_rank?: number
+  /** One caution badge: `red_zone` (PROD / Red Zone), `irreversible`, or empty. Never a sort key. */
+  risk?: 'red_zone' | 'irreversible' | '' | string
+  /** A lead asked to withdraw this ask; the gate stays open and collapses into the Withdrawn strip. */
+  withdraw_requested?: boolean
+  /** Comments on the gate; `bd comments add` does not bump updated_at. */
+  comment_count?: number
+  /** Card revision: `<updated_at>#<comment_count>`. */
+  revision?: string
+  /** One quiet, content-free row tag: Red Zone, Irreversible, PROD, blocks N, or empty. */
   tag?: string
   repo?: string
   lead?: string

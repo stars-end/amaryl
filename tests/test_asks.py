@@ -464,3 +464,43 @@ def test_question_reply_refuses_a_closed_gate_and_empty_text(monkeypatch, tmp_pa
     monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "already answered at 2026-01-05T00:00:00Z")
     refused = ask_question(cfg, "gate-7", "Which region?")
     assert refused["ok"] is False and refused["already_answered"] is True
+
+
+def test_revision_follows_comment_count_and_rejects_a_stale_card(monkeypatch) -> None:
+    """`bd comments add` does not bump updated_at, so the card revision is
+    `<updated_at>#<comment_count>`. A comment posted since the card opened makes
+    the write 409; the bare stamp (older clients) still matches."""
+    from amaryl.backend import issue_revision, revision_is_stale
+
+    assert issue_revision("2026-01-05T00:00:00Z", 3) == "2026-01-05T00:00:00Z#3"
+    assert issue_revision("2026-01-05T00:00:00Z", -1) == "2026-01-05T00:00:00Z", "unknown count keeps the bare stamp"
+    assert not revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-05T00:00:00Z", 0)
+    assert not revision_is_stale("2026-01-05T00:00:00Z", "2026-01-05T00:00:00Z", 2), "older clients send the bare stamp"
+    assert revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-05T00:00:00Z", 1), "a new comment is a change"
+    assert revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-06T00:00:00Z", 0), "an edit is a change"
+    assert not revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-05T00:00:00Z", -1), "unknown count compares stamps only"
+
+    import amaryl.asks as asks
+    from amaryl.rexapi import check_expected_updated_at
+
+    shown = [{"id": "gate-9", "status": "open", "updated_at": "2026-01-05T00:00:00Z"}]
+    comments = [{"id": "c-1", "author": "lead", "created_at": "2026-01-06T00:00:00Z", "text": "Which region?"}]
+
+    def fake_bd_json(_cfg, args, strict=True):
+        if args[1] == "show":
+            return list(shown)
+        if args[1] == "comments":
+            return list(comments)
+        return []
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    import amaryl.backend as backend
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json_result", lambda c, args: backend._BdJsonResult(fake_bd_json(c, args), True))
+    backend.clear_read_caches()
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    stale = check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z#0")
+    assert stale and stale["stale_revision"] and stale["current_updated_at"] == "2026-01-05T00:00:00Z"
+    assert check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z#1") is None
+    assert check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z") is None

@@ -39,6 +39,8 @@ from .backend import (
     clean,
     clear_read_caches,
     comment_counts_for,
+    issue_revision,
+    revision_is_stale,
     dedupe_by_id,
     load_fast_queues,
     load_state,
@@ -253,7 +255,7 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
             "withdraw_requested": withdraw_requested(issue),
             # Card revision: `bd comments add` does not bump updated_at, so the count is its second half.
             "comment_count": comment_count,
-            "revision": f"{issue.get('updated_at') or ''}#{comment_count}",
+            "revision": issue_revision(issue.get("updated_at"), comment_count),
             "repo": repo,
             "lead": clean(meta.get("lead") or issue.get("assignee") or "", 48),
             "icon": "star",
@@ -410,7 +412,8 @@ def _each(cfg: BoardConfig, issue_ids: list[str], bd_args) -> tuple[list[str], l
 
 
 def check_expected_updated_at(cfg: BoardConfig, issue_id: str, expected_updated_at: str) -> dict[str, Any] | None:
-    """Return a stale-revision conflict dict when `updated_at` changed since read, else None."""
+    """Return a stale-revision conflict dict when the Bead's revision changed since
+    read (`updated_at` or a new comment), else None."""
     expected_rev = (expected_updated_at or "").strip()
     if not expected_rev or cfg.demo:
         return None
@@ -419,7 +422,8 @@ def check_expected_updated_at(cfg: BoardConfig, issue_id: str, expected_updated_
     if not shown:
         return None
     current_rev = str(shown[0].get("updated_at") or "").strip()
-    if current_rev and current_rev != expected_rev:
+    count = comment_counts_for(cfg, [shown[0]]).get(safe_id)
+    if current_rev and revision_is_stale(expected_rev, current_rev, count):
         return {
             "ok": False,
             "id": safe_id,

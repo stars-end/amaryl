@@ -367,6 +367,30 @@ def _bd_json(cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[
     return result.rows
 
 
+def issue_revision(updated_at: Any, comment_count: int | None) -> str:
+    """Card revision: `bd comments add` does not bump `updated_at`, so a comment
+    count is its second half (`<updated_at>#<count>`); unknown count = bare stamp."""
+    stamp = str(updated_at or "").strip()
+    if comment_count is None or comment_count < 0:
+        return stamp
+    return f"{stamp}#{comment_count}"
+
+
+def revision_is_stale(expected: Any, current_updated_at: Any, current_comment_count: int | None = None) -> bool:
+    """True when the revision the caller opened no longer matches the Bead.
+
+    Accepts the bare `updated_at` (older clients) and the full revision; a
+    comment posted since the card opened is a change the owner should see.
+    An unknown comment count compares stamps only."""
+    expected_rev = str(expected or "").strip()
+    stamp = str(current_updated_at or "").strip()
+    if not expected_rev or not stamp:
+        return False
+    if current_comment_count is None or current_comment_count < 0:
+        return expected_rev.split("#", 1)[0] != stamp
+    return expected_rev not in {stamp, issue_revision(stamp, current_comment_count)}
+
+
 def comment_counts_for(cfg: BoardConfig, issues: list[dict[str, Any]]) -> dict[str, int]:
     """Comment count per Bead id (`bd comments add` does not bump `updated_at`, so
     the count is the card revision's second half). Rows are cached by

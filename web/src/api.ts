@@ -513,6 +513,45 @@ export async function submitAnswer(
   })
 }
 
+/** The comment prefix the server writes for a "Need more information" reply. */
+export const QUESTION_PREFIX = 'FENG_QUESTION'
+
+/** The text sent for "Need more information": the bare question, never an answer body. */
+export function composeQuestion(note: string): string {
+  return note.trim()
+}
+
+export interface AskQuestionResult {
+  status: number
+  data: Record<string, unknown>
+}
+
+/**
+ * "Need more information": a non-consuming reply. It posts one comment on the
+ * gate (mirrored onto the blocked Bead) and wakes the owner; the gate stays
+ * open. It never goes through /api/answer, so it needs no passkey challenge:
+ * the device allowlist that identified the caller is enough.
+ */
+export async function askQuestion(
+  issueId: string,
+  note: string,
+  opts?: { expectedUpdatedAt?: string; force?: boolean },
+): Promise<AskQuestionResult> {
+  const body = composeQuestion(note)
+  if (!body) return { status: 400, data: { ok: false, detail: 'Question text cannot be empty.' } }
+  const expectedUpdatedAt = (opts?.expectedUpdatedAt || '').trim()
+  const force = Boolean(opts?.force)
+  return fetchJson<Record<string, unknown>>('/api/question', {
+    method: 'POST',
+    body: JSON.stringify({
+      issue_id: issueId,
+      body,
+      ...(expectedUpdatedAt ? { expected_updated_at: expectedUpdatedAt } : {}),
+      ...(force ? { force: true } : {}),
+    }),
+  })
+}
+
 export async function submitNudge(
   issueId: string,
   lead: string,

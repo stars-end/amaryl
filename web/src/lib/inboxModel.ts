@@ -1,12 +1,16 @@
-// Decision inbox buckets, order and quiet row copy.
-// Membership and wait_since are computed by the server per poll; these pure
-// helpers keep the web fallback and tests deterministic.
+// Decision inbox order, risk badge and quiet row copy.
+// v1.1: the server computes one flat order per poll
+// (effective_priority, repo_rank, created_at) and the web consumes it. These
+// pure helpers keep the fallback deterministic and the tests headless.
 import type { QueueItem } from '../types'
 
+/** Legacy v1.0 name: every open ask is in the one flat list (`priority`); `other` is always empty. */
 export type InboxBucket = 'priority' | 'other'
 
 export interface InboxGroups {
+  /** Every open ask in the server's flat order. */
   priority: QueueItem[]
+  /** Always empty: v1.1 replaced the second bucket with one list. Kept so the list, pane and rail keep their prop shape. */
   other: QueueItem[]
   waiting: QueueItem[]
 }
@@ -19,27 +23,62 @@ function waitMs(item: QueueItem): number {
   return Number.isNaN(t) ? WAIT_MISSING : t
 }
 
-export function inboxBucketOf(item: QueueItem): InboxBucket {
-  if (item.bucket === 'priority' || item.bucket === 'other') return item.bucket
-  if (item.red_zone) return 'priority'
-  if (item.urgency === 'blocking_active') return 'priority'
-  if (item.ask_kind === 'permission' && inboxTagOf(item) === 'PROD') return 'priority'
-  return 'other'
+/** Every open ask is in the one list; the legacy name only answers "is this an ask row". */
+export function inboxBucketOf(_item: QueueItem): InboxBucket {
+  return 'priority'
+}
+
+export function inboxRiskOf(item: QueueItem): '' | 'red_zone' | 'irreversible' {
+  if (item.risk === 'red_zone' || item.risk === 'irreversible') return item.risk
+  if (item.red_zone) return 'red_zone'
+  if (String(item.decision_context?.reversibility || '').toLowerCase() === 'irreversible') return 'irreversible'
+  return ''
 }
 
 export function inboxTagOf(item: QueueItem): string {
   if (typeof item.tag === 'string') return item.tag
-  if (item.red_zone) return 'Red Zone'
+  const risk = inboxRiskOf(item)
+  if (risk === 'red_zone') return 'Red Zone'
+  if (risk === 'irreversible') return 'Irreversible'
   if (item.ask_kind === 'permission') {
     const meta = (item.blocked_work || []).map((b) => b.metadata || {})
     const has = meta.some((m) => JSON.stringify(m).match(/(^|[^a-z0-9])(prod|production|spend|public)([^a-z0-9]|$)/i))
     if (has) return 'PROD'
   }
-  if (item.urgency === 'blocking_active') {
+  if (item.urgency === 'blocking_active' || item.urgency === 'blocking_open') {
     const n = (item.blocked_work || []).filter((b) => !['closed', 'deferred'].includes(String(b.status || 'open').toLowerCase())).length
-    return `blocks ${n > 0 ? n : 1}`
+    return n > 0 ? `blocks ${n}` : ''
   }
   return ''
+}
+
+const effPriority = (item: QueueItem): number =>
+  typeof item.effective_priority === 'number' && Number.isFinite(item.effective_priority) ? item.effective_priority : 2
+const repoRank = (item: QueueItem): number =>
+  typeof item.repo_rank === 'number' && Number.isFinite(item.repo_rank) ? item.repo_rank : Number.MAX_SAFE_INTEGER
+
+/**
+ * The server's flat order: (effective_priority, repo_rank, created_at). Risk
+ * never takes part: a regular P0 ask ranks above a P2 Red Zone ask. The server
+ * already sends rows in this order, so the stable sort is an identity on its
+ * output and a safety net for anything that reordered them; ties keep order.
+ */
+export function sortInboxFlat(items: QueueItem[]): QueueItem[] {
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const pa = effPriority(a.item)
+      const pb = effPriority(b.item)
+      if (pa !== pb) return pa - pb
+      const ra = repoRank(a.item)
+      const rb = repoRank(b.item)
+      if (ra !== rb) return ra - rb
+      const wa = waitMs(a.item)
+      const wb = waitMs(b.item)
+      if (wa !== wb) return wa - wb
+      return a.index - b.index
+    })
+    .map(({ item }) => item)
 }
 
 /** Stable wait order (oldest first); ties keep the server's `_founder_asks` order. */
@@ -55,16 +94,30 @@ export function sortInboxByWait(items: QueueItem[]): QueueItem[] {
     .map(({ item }) => item)
 }
 
+export interface WithdrawnSplit {
+  /** Open asks in flat order, withdrawn ones removed. */
+  live: QueueItem[]
+  /** Asks a lead asked to withdraw, in flat order; the client collapses them into one strip. */
+  withdrawn: QueueItem[]
+}
+
+export function splitWithdrawn(needs: QueueItem[]): WithdrawnSplit {
+  const live: QueueItem[] = []
+  const withdrawn: QueueItem[] = []
+  for (const item of needs) (item.withdraw_requested ? withdrawn : live).push(item)
+  return { live, withdrawn }
+}
+
+/**
+ * One Needs Decision list in the server's flat order. `priority` holds every
+ * open ask (the legacy field name the list, pane and rail read); `other` stays
+ * empty. Withdrawn asks are removed here so the list renders one strip for them.
+ */
 export function partitionInbox(needs: QueueItem[], waiting: QueueItem[] = []): InboxGroups {
-  const priority: QueueItem[] = []
-  const other: QueueItem[] = []
-  for (const item of needs) {
-    if (inboxBucketOf(item) === 'priority') priority.push(item)
-    else other.push(item)
-  }
+  const { live } = splitWithdrawn(needs)
   return {
-    priority: sortInboxByWait(priority),
-    other: sortInboxByWait(other),
+    priority: sortInboxFlat(live),
+    other: [],
     waiting,
   }
 }
