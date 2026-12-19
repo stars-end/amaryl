@@ -201,7 +201,7 @@ function PaneHeader({
   )
 }
 
-/** One track of the brief's repo, linking into its track scope. */
+/** One track of the brief's repo, linking to its own issues on the Issues view. */
 function BriefTrackLink({ row }: { row: ReturnType<typeof briefTracks>[number] }) {
   return (
     <a

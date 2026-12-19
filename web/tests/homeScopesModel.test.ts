@@ -28,6 +28,7 @@ import {
   sortScopeChildren,
   STALE_SUMMARY_SECONDS,
   trackDeepLinkKey,
+  trackScopeFor,
   trackShouldPulse,
   trackStatusTone,
   trackToContextChip,
@@ -327,12 +328,9 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
 
   it('consolidates primary navigation into 4 views while mapping legacy routes cleanly', () => {
     assert.deepEqual(parseHash('#/'), { name: 'home' })
-    assert.deepEqual(parseHash('#/?track=acme-app%3Astreaming-telemetry'), {
-      name: 'home',
-      track: 'acme-app:streaming-telemetry',
-    })
     assert.deepEqual(parseHash('#/issues'), { name: 'issues', filter: 'active' })
     assert.deepEqual(parseHash('#/issues?filter=focus'), { name: 'issues', filter: 'focus' })
+    assert.deepEqual(parseHash('#/issues?filter=all'), { name: 'issues', filter: 'all' })
     assert.deepEqual(parseHash('#/work'), { name: 'issues', filter: 'active' })
     assert.deepEqual(parseHash('#/triage'), { name: 'issues', filter: 'triage' })
     assert.deepEqual(parseHash('#/all'), { name: 'issues', filter: 'all' })
@@ -342,9 +340,56 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     assert.deepEqual(parseHash('#/fleet?tab=evals'), { name: 'fleet', tab: 'evals' })
     assert.deepEqual(parseHash('#/s/acme-app%3Aagy'), { name: 'session', target: 'acme-app:agy' })
 
-    assert.equal(routeHash({ name: 'home', track: 'acme-app:streaming' }), '#/?track=acme-app%3Astreaming')
     assert.equal(routeHash({ name: 'issues', filter: 'focus' }), '#/issues?filter=focus')
     assert.equal(routeHash({ name: 'issues', filter: 'active' }), '#/issues')
+  })
+
+  it('a track deep link opens Issues scoped to that track, and round-trips through the hash', () => {
+    // A brief's drill-in. The old `#/?track=` link went to a Home drawer that is no longer rendered.
+    assert.deepEqual(parseHash('#/issues?track=acme-app%3Astreaming-telemetry'), {
+      name: 'issues',
+      filter: 'all',
+      track: 'acme-app:streaming-telemetry',
+    })
+    const route = { name: 'issues', filter: 'all', track: 'acme-app:streaming-telemetry' } as const
+    assert.equal(routeHash(route), '#/issues?track=acme-app%3Astreaming-telemetry')
+    assert.deepEqual(parseHash(routeHash(route)), route, 'what one side writes, the other reads back')
+    // The retired Home shape is no longer a route: it reads as plain Home, never as a dead deep link.
+    assert.deepEqual(parseHash('#/?track=acme-app%3Astreaming-telemetry'), { name: 'home' })
+    assert.equal(routeHash({ name: 'home' }), '#/')
+    // A track param wins over the filter: the scope only exists on the All list.
+    assert.deepEqual(parseHash('#/issues?filter=focus&track=a%3Ab'), { name: 'issues', filter: 'all', track: 'a:b' })
+    // Clearing the scope stays on the All list, with no track left in the hash to re-open one.
+    assert.equal(routeHash({ name: 'issues', filter: 'all' }), '#/issues?filter=all')
+    assert.deepEqual(parseHash(routeHash({ name: 'issues', filter: 'all' })), { name: 'issues', filter: 'all' })
+  })
+
+  it('resolves a track deep link to the scope Issues opens on: the track, its name, and its own issue ids', () => {
+    const products = [
+      {
+        repo: 'acme-app',
+        tracks: [
+          { id: 'streaming', name: 'Streaming telemetry', children: [{ id: 'bd-1' }, { id: 'bd-2' }] },
+          { id: 'empty', name: 'Nothing filed yet', children: [] },
+        ],
+        recently_completed_tracks: [{ id: 'shipped', name: 'Shipped thing', children: [{ id: 'bd-9' }] }],
+      },
+    ] as unknown as ProductScope[]
+    assert.deepEqual(trackScopeFor('acme-app:streaming', products), {
+      key: 'acme-app:streaming',
+      label: 'Streaming telemetry',
+      issueIds: new Set(['bd-1', 'bd-2']),
+    })
+    // A track with nothing filed is still a real scope (it opens on an empty list), not a dead link.
+    assert.deepEqual(trackScopeFor('acme-app:empty', products), { key: 'acme-app:empty', label: 'Nothing filed yet', issueIds: new Set() })
+    // Recently completed tracks are reachable too, the way the old drawer's deep link allowed.
+    assert.deepEqual(trackScopeFor('acme-app:shipped', products)?.issueIds, new Set(['bd-9']))
+    // Unknown repo, unknown track, or a malformed key: no scope, and Issues falls back to every issue.
+    assert.equal(trackScopeFor('acme-data:streaming', products), null)
+    assert.equal(trackScopeFor('acme-app:nope', products), null)
+    assert.equal(trackScopeFor('nocolon', products), null)
+    assert.equal(trackScopeFor(undefined, products), null)
+    assert.equal(trackScopeFor('acme-app:streaming', undefined), null)
   })
 
   it('keeps 1-click Discuss with agy buttons and Composer Context Chips wired across views', () => {

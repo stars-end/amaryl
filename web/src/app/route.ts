@@ -4,10 +4,11 @@ export type FleetTab = 'activity' | 'usage' | 'evals' | 'speed'
 export type IssuesFilter = 'active' | 'focus' | 'triage' | 'all'
 
 export type Route =
-  | { name: 'home'; track?: string }
+  | { name: 'home' }
   | { name: 'needs'; id?: string }
   | { name: 'fleet'; tab?: FleetTab }
-  | { name: 'issues'; filter?: IssuesFilter }
+  /** `track` is a `<repo>:<track_id>` key: Issues scoped to that track's issues (the All filter). */
+  | { name: 'issues'; filter?: IssuesFilter; track?: string }
   | { name: 'session'; target?: string }
 
 export type RouteName = Route['name']
@@ -29,12 +30,15 @@ export function parseHash(hash: string): Route {
   const [rawPath, rawQuery = ''] = hash.replace(/^#\/?/, '').split('?', 2)
   const parts = rawPath.split('/').filter(Boolean).map(decodeURIComponent)
   const params = new URLSearchParams(rawQuery)
+  const track = (params.get('track') || '').trim()
   switch (parts[0]) {
     case 'needs':
     case 'needs-you':
       return parts[1] ? { name: 'needs', id: parts[1] } : { name: 'needs' }
     case 'issues':
-      return { name: 'issues', filter: normalizeIssuesFilter(params.get('filter')) }
+      return track
+        ? { name: 'issues', filter: 'all', track }
+        : { name: 'issues', filter: normalizeIssuesFilter(params.get('filter')) }
     case 'work':
       return { name: 'issues', filter: 'active' }
     case 'triage':
@@ -49,10 +53,8 @@ export function parseHash(hash: string): Route {
     }
     case 's':
       return parts[1] ? { name: 'session', target: parts.slice(1).join('/') } : { name: 'session' }
-    default: {
-      const track = (params.get('track') || '').trim()
-      return track ? { name: 'home', track } : { name: 'home' }
-    }
+    default:
+      return { name: 'home' }
   }
 }
 
@@ -66,12 +68,13 @@ export function routeHash(route: Route): string {
       if (route.tab === 'speed') return '#/fleet?tab=speed'
       return '#/fleet'
     case 'issues':
+      if (route.track) return `#/issues?track=${encodeURIComponent(route.track)}`
       if (route.filter && route.filter !== 'active') return `#/issues?filter=${encodeURIComponent(route.filter)}`
       return '#/issues'
     case 'session':
       return route.target ? `#/s/${encodeURIComponent(route.target)}` : '#/s'
     case 'home':
-      return route.track ? `#/?track=${encodeURIComponent(route.track)}` : '#/'
+      return '#/'
   }
 }
 

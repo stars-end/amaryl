@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { parseHash } from '../src/app/route.ts'
+import { trackScopeFor } from '../src/views/homeScopesModel.ts'
 import {
   HOME_INBOX_SECTION_ORDER,
   askKey,
@@ -272,11 +274,23 @@ describe('unified Home inbox slice: briefings', () => {
     assert.deepEqual(
       rows.map((r) => [r.id, r.name, r.href]),
       [
-        ['t1', 'Search ranking', '#/?track=repo-one%3At1'],
-        ['t2', 'Sync', '#/?track=repo-one%3At2'],
+        ['t1', 'Search ranking', '#/issues?track=repo-one%3At1'],
+        ['t2', 'Sync', '#/issues?track=repo-one%3At2'],
       ],
     )
     assert.deepEqual(briefTracks(product({ repo: 'repo-one' })), [])
+
+    // A drill-in link is only as good as where it lands: every href parses back to the Issues
+    // route scoped to its own track, and that scope resolves against the very product it came from.
+    for (const row of rows) {
+      const route = parseHash(row.href)
+      assert.equal(route.name, 'issues', `${row.id}: the link leaves the inbox for Issues`)
+      if (route.name !== 'issues') continue
+      assert.equal(route.filter, 'all')
+      const scope = trackScopeFor(route.track, [withTracks])
+      assert.equal(scope?.key, `repo-one:${row.id}`, `${row.id}: the scope names this track`)
+      assert.equal(scope?.label, row.name)
+    }
 
     assert.equal(briefStale(product({ repo: 'repo-one' })), false)
     assert.equal(briefStale(product({ repo: 'repo-one', summary_stale: true })), true)

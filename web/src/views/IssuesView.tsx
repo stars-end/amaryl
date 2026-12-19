@@ -23,6 +23,9 @@ import { formatPT, formatPTTooltip } from '../utils/time'
 interface IssuesViewProps {
   filter: IssuesFilter
   onSelectFilter: (filter: IssuesFilter) => void
+  /** When set, the All filter is scoped to these issues (a track drilled into from a brief). */
+  trackScope?: { label: string; issueIds: ReadonlySet<string> } | null
+  onClearTrackScope?: () => void
   board: BoardResponse | null
   work: WorkResponse | null
   intents: IntentItem[]
@@ -42,6 +45,8 @@ interface IssuesViewProps {
 export function IssuesView({
   filter,
   onSelectFilter,
+  trackScope = null,
+  onClearTrackScope,
   board,
   work,
   intents,
@@ -205,6 +210,9 @@ export function IssuesView({
             issues={allIssues}
             initialQuery={allInitialQuery}
             autoFocusSearch={autoFocusSearch}
+            issueIds={trackScope?.issueIds ?? null}
+            scopeLabel={trackScope?.label}
+            onClearScope={onClearTrackScope}
             onOpenDetail={onOpenDetail}
             onBeadAction={onBeadAction}
           />

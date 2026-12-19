@@ -57,7 +57,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { HOME_CONTENT_CAP, HOME_HEADER_CAP } from '../lib/layoutCaps'
-import { parseHash, type Route } from '../app/route'
+import { parseHash, routeHash, type Route } from '../app/route'
 import { OverdueNudges } from '../shell/OverdueNudges'
 import { overdueHash } from '../lib/telemetryModel'
 import {
@@ -350,7 +350,8 @@ export function HomeView({
       }
       const key = trackDeepLinkKey(repo, trackId)
       setDrawerKey(key)
-      onNavigate({ name: 'home', track: key }, { replace: true })
+      // A track deep link opens the Issues view scoped to that track.
+      onNavigate({ name: 'issues', filter: 'all', track: key }, { replace: true })
     },
     [onNavigate],
   )
@@ -634,7 +635,7 @@ export function HomeView({
     const attentionCallout = resolveTrackAttentionCallout(track)
     const pct = track.total > 0 ? Math.min(100, Math.round((track.done / track.total) * 100)) : track.status === 'shipped' ? 100 : 0
     const sortedChildren = expanded ? sortScopeChildren(track.children) : []
-    const trackUrl = `${window.location.origin}/#/?track=${encodeURIComponent(tKey)}`
+    const trackUrl = `${window.location.origin}/${routeHash({ name: 'issues', filter: 'all', track: tKey })}`
 
     return (
       <article
@@ -2353,7 +2354,7 @@ export function HomeView({
                     title="Copy link"
                     aria-label="Copy track link"
                     onClick={() =>
-                      copyLinkOrText(`${window.location.origin}/#/?track=${encodeURIComponent(activeDrawerItem.key)}`)
+                      copyLinkOrText(`${window.location.origin}/${routeHash({ name: 'issues', filter: 'all', track: activeDrawerItem.key })}`)
                     }
                   >
                     <Link2 size={13} />

@@ -25,6 +25,11 @@ interface FullIssuesViewProps {
   issues: CompactIssue[]
   autoFocusSearch?: boolean
   initialQuery?: string
+  /** Scope the list to these issue ids (a track's own issues); null is every issue. */
+  issueIds?: ReadonlySet<string> | null
+  /** What the scope is called, shown as a chip the user can clear to return to every issue. */
+  scopeLabel?: string
+  onClearScope?: () => void
   alertsCount?: number
   unreadFeed?: boolean
   onToggleFeed?: () => void
@@ -38,6 +43,9 @@ export function FullIssuesView({
   issues: allIssues,
   autoFocusSearch = false,
   initialQuery = '',
+  issueIds = null,
+  scopeLabel = '',
+  onClearScope,
   loading = false,
   embedded = false,
   alertsCount = 0,
@@ -49,8 +57,8 @@ export function FullIssuesView({
   onRefresh,
 }: FullIssuesViewProps) {
   const issues = useMemo(
-    () => allIssues.filter((issue) => issue.status.toLowerCase() !== 'tombstone'),
-    [allIssues],
+    () => allIssues.filter((issue) => issue.status.toLowerCase() !== 'tombstone' && (!issueIds || issueIds.has(issue.id))),
+    [allIssues, issueIds],
   )
   const [query, setQuery] = useState(initialQuery)
   const [statusFilter, setStatusFilter] = useState<string>('all')
@@ -209,6 +217,26 @@ export function FullIssuesView({
         </div>
 
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2 sm:flex-none">
+          {issueIds && (
+            <span
+              data-testid="issues-scope"
+              className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-border bg-card pl-2 pr-1 text-[11.5px] text-muted-foreground"
+            >
+              <span className="min-w-0 truncate">
+                Track: <span className="font-medium text-foreground">{scopeLabel}</span>
+              </span>
+              {onClearScope && (
+                <button
+                  type="button"
+                  onClick={onClearScope}
+                  aria-label="Show every issue"
+                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <X className="size-3" />
+                </button>
+              )}
+            </span>
+          )}
           <div className="relative flex min-w-0 flex-1 items-center sm:w-56 sm:flex-none">
             <Search className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
             <Input
@@ -263,9 +291,11 @@ export function FullIssuesView({
             title={
               query.trim()
                 ? `No issues match “${query.trim()}”`
-                : issues.length === 0
-                  ? 'No issues yet'
-                  : 'No issues with that status'
+                : issueIds
+                  ? 'No issues in this track'
+                  : issues.length === 0
+                    ? 'No issues yet'
+                    : 'No issues with that status'
             }
             body={
               otherStatusMatches > 0

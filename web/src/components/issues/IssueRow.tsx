@@ -40,6 +40,7 @@ export function IssueRow({
   return (
     <div
       data-issue-row
+      data-issue-id={id}
       data-issue-selected={selected ? 'true' : undefined}
       data-issue-checked={checked ? 'true' : undefined}
       className={cn(

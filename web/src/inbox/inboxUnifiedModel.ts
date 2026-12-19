@@ -15,6 +15,7 @@ import type {
 } from '../types'
 import type { FeedItem } from '../shell/feedModel.ts'
 import { partitionInbox } from '../lib/inboxModel.ts'
+import { routeHash } from '../app/route.ts'
 import {
   formatTrackStatusWord,
   isProductSummaryStale,
@@ -398,13 +399,13 @@ export interface BriefTrackRow {
   name: string
   status: string
   tone: 'live' | 'attn' | 'risk' | 'muted'
-  /** Deep link into the repo's track scope: `#/?track=<repo>:<track_id>`. */
+  /** Where the track drills into: Issues scoped to the track's own issues (`#/issues?track=<repo>:<track_id>`). */
   href: string
 }
 
 /**
  * Compact drill-in list for a brief: the repo's open tracks in server order,
- * each linking to its track scope. No grid; the brief stays a reading item.
+ * each linking to its issues. No grid; the brief stays a reading item.
  */
 export function briefTracks(product: ProductScope): BriefTrackRow[] {
   return (product.tracks || []).map((track) => ({
@@ -412,7 +413,7 @@ export function briefTracks(product: ProductScope): BriefTrackRow[] {
     name: track.name,
     status: formatTrackStatusWord(track),
     tone: trackStatusTone(track),
-    href: `#/?track=${encodeURIComponent(trackDeepLinkKey(product.repo, track.id))}`,
+    href: routeHash({ name: 'issues', filter: 'all', track: trackDeepLinkKey(product.repo, track.id) }),
   }))
 }
 

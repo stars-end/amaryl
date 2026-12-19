@@ -60,6 +60,7 @@ import {
   dedupeContextChips,
   resolveRepoShortNameForItem,
   resolveScopeChatTarget,
+  trackScopeFor,
 } from './views/homeScopesModel'
 import { formatBeadActionToast } from './hooks/beadActionModel'
 import { extractBoardIssueRevision, extractQueueItemRevision } from './hooks/staleRevisionGuard'
@@ -1440,6 +1441,12 @@ export function App() {
     return findHomeInboxSelection(homeInboxData, defaultHomeInboxSelection(homeInboxData))
   }, [route.name, inboxExplicitKey, homeInboxData, isNarrow])
 
+  // A brief's drill-in lands on Issues scoped to one track (`#/issues?track=<repo>:<track_id>`).
+  const issuesTrackScope = useMemo(
+    () => (route.name === 'issues' ? trackScopeFor(route.track, scopes?.products) : null),
+    [route.name, route.name === 'issues' ? route.track : undefined, scopes?.products],
+  )
+
   const settleAgy = useCallback(
     (targetName: string) => {
       const prevSettled = new Set(settledAgy)
@@ -2555,6 +2562,8 @@ export function App() {
       <IssuesView
         filter={route.filter || 'active'}
         onSelectFilter={(filter) => navigate({ name: 'issues', filter })}
+        trackScope={issuesTrackScope}
+        onClearTrackScope={() => navigate({ name: 'issues', filter: 'all' })}
         board={board}
         work={work}
         intents={queue?.intents || []}

@@ -329,6 +329,28 @@ export function parseTrackDeepLink(
   return track ? { product, track } : null
 }
 
+/** What the Issues view needs to scope itself to one track: its name and the ids of its own issues. */
+export interface TrackScope {
+  key: string
+  label: string
+  issueIds: ReadonlySet<string>
+}
+
+/**
+ * The scope a track deep link opens on the Issues view: that track's own issues,
+ * by id. The board's issues carry no repo or track, so a track's `children` are
+ * the one honest link from the track to its issues. Null for a key no product has.
+ */
+export function trackScopeFor(raw: string | undefined, products: ProductScope[] | undefined): TrackScope | null {
+  const match = parseTrackDeepLink(raw, products ?? [])
+  if (!match) return null
+  return {
+    key: trackDeepLinkKey(match.product.repo, match.track.id),
+    label: match.track.name || match.track.id,
+    issueIds: new Set(match.track.children.map((c) => c.id).filter(Boolean)),
+  }
+}
+
 /**
  * Resolve a repo/lead string to a live `agy` or `lead` session target.
  * Order: explicit product scope target -> exact `<repo>:agy` / `<repo>:oc` in targets

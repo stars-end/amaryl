@@ -499,9 +499,16 @@ const track = (id, name, status = 'active', over = {}) => ({
 })
 
 const widgetProduct = product('acme/widgets', 'Widgets', 20 * 60)
+// Each track carries the issues that are its own, as `/api/scopes` does: a brief's drill-in opens
+// Issues scoped to exactly these ids, so they are ids the board's `all_issues` really lists.
 widgetProduct.tracks = [
-  track('search-ranking', 'Search ranking', 'active'),
-  track('sync-retry', 'Sync retry', 'blocked', { blocked: 2 }),
+  track('search-ranking', 'Search ranking', 'active', {
+    children: [{ id: 'fx-201', title: ISSUE_TITLES['fx-201'], status: 'in_progress' }],
+  }),
+  track('sync-retry', 'Sync retry', 'blocked', {
+    blocked: 2,
+    children: [{ id: 'fx-211', title: ISSUE_TITLES['fx-211'], status: 'in_progress' }],
+  }),
   track('flag-cleanup', 'Flag cleanup', 'needs_decision'),
 ]
 // Refreshing a brief re-dates it: `updated_at` moves to "now" and the deltas reset.

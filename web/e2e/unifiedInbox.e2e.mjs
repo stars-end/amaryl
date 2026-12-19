@@ -572,23 +572,6 @@ const reportErrors = (label, errors) => {
     } else {
       log('brief pane: Refresh brief is available in the pane')
     }
-    const tracks = await pane.locator('[data-testid="brief-track"]').evaluateAll((els) => els.map((el) => [el.getAttribute('data-track-id'), el.getAttribute('href')]))
-    const expectedTracks = [
-      ['search-ranking', '#/?track=acme%2Fwidgets%3Asearch-ranking'],
-      ['sync-retry', '#/?track=acme%2Fwidgets%3Async-retry'],
-      ['flag-cleanup', '#/?track=acme%2Fwidgets%3Aflag-cleanup'],
-    ]
-    if (JSON.stringify(tracks) !== JSON.stringify(expectedTracks)) {
-      fail(`brief drill-in: track links are ${JSON.stringify(tracks)}`)
-    } else {
-      log('brief drill-in: each track links into its repo track scope')
-    }
-    if ((await page.locator('[data-testid="inbox-reading-pane"] [data-testid="ask-approve"]').count()) !== 0) {
-      fail('brief pane: a brief must not render gate approval controls')
-    }
-    // No gate was written at any point.
-    if (refreshPosts.some((p) => p.includes('/answer'))) fail('brief refresh: a refresh must never write to /api/answer')
-
     // Pane Refresh brief also posts to the endpoint, and the pane settles again.
     const paneRefreshed = page.waitForResponse((r) => r.request().method() === 'POST' && refreshPath(r.url()) === '/api/scopes/acme/widgets/refresh')
     await refreshInPane.click()
@@ -596,6 +579,61 @@ const reportErrors = (label, errors) => {
     await page.waitForFunction(() => document.querySelector('[data-testid="brief-refresh"]')?.hasAttribute('disabled') === false, null, { timeout: 8000 })
     if (refreshPosts.length < 2) fail(`brief refresh: pane button did not post (posts=${JSON.stringify(refreshPosts)})`)
     else log('brief refresh: the pane button posts to the same per-repo endpoint')
+    if ((await page.locator('[data-testid="inbox-reading-pane"] [data-testid="ask-approve"]').count()) !== 0) {
+      fail('brief pane: a brief must not render gate approval controls')
+    }
+
+    // Drill-in: each track links into the Issues view scoped to that track's own issues.
+    const trackHrefs = await pane.locator('[data-testid="brief-track"]').evaluateAll((els) => els.map((el) => [el.getAttribute('data-track-id'), el.getAttribute('href')]))
+    const expectedTracks = [
+      ['search-ranking', '#/issues?track=acme%2Fwidgets%3Asearch-ranking'],
+      ['sync-retry', '#/issues?track=acme%2Fwidgets%3Async-retry'],
+      ['flag-cleanup', '#/issues?track=acme%2Fwidgets%3Aflag-cleanup'],
+    ]
+    if (JSON.stringify(trackHrefs) !== JSON.stringify(expectedTracks)) {
+      fail(`brief drill-in: track links are ${JSON.stringify(trackHrefs)}`)
+    }
+    // The link must land somewhere real: click it and read what renders, never trust the href alone.
+    const trackLink = pane.locator('[data-testid="brief-track"][data-track-id="search-ranking"]')
+    await trackLink.click()
+    await page.waitForFunction(() => window.location.hash.startsWith('#/issues?track='), null, { timeout: 5000 })
+    const issuesView = page.locator('[data-route="issues"]')
+    await issuesView.waitFor({ state: 'visible', timeout: 5000 })
+    const scope = page.locator('[data-testid="issues-scope"]')
+    await scope.waitFor({ state: 'visible', timeout: 5000 })
+    const scopeText = (await scope.innerText()).replace(/\s+/g, ' ').trim()
+    if (!scopeText.includes('Search ranking')) fail(`brief drill-in: the Issues scope does not name the track: ${JSON.stringify(scopeText)}`)
+    else log('brief drill-in: clicking a track opens Issues scoped to it, named on the chip')
+    const listedIds = await page
+      .locator('[data-route="issues"] [data-issue-row]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-issue-id')))
+    const boardIds = await page.evaluate(async () => {
+      const res = await fetch('/api/board')
+      return (await res.json()).all_issues.map((i) => i.id)
+    })
+    if (boardIds.length < 2) fail(`brief drill-in: the fixture board needs several issues to prove a scope, has ${boardIds.length}`)
+    if (JSON.stringify(listedIds) !== JSON.stringify(['fx-201'])) {
+      fail(`brief drill-in: expected only the track's own issue in the list, got ${JSON.stringify(listedIds)}`)
+    } else {
+      log('brief drill-in: the destination lists exactly the track\'s own issues')
+    }
+    // Leaving the scope returns to every issue on the board.
+    await scope.getByRole('button', { name: 'Show every issue' }).click()
+    await page.waitForFunction(() => !window.location.hash.includes('track='), null, { timeout: 5000 })
+    if ((await page.locator('[data-testid="issues-scope"]').count()) !== 0) fail('brief drill-in: the scope chip stayed after clearing it')
+    const everyIds = await page
+      .locator('[data-route="issues"] [data-issue-row]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-issue-id')))
+    if (JSON.stringify([...everyIds].sort()) !== JSON.stringify([...boardIds].sort())) {
+      fail(`brief drill-in: clearing the scope did not return every issue: ${JSON.stringify(everyIds)}`)
+    } else {
+      log('brief drill-in: clearing the scope returns every issue on the board')
+    }
+    if ((await page.locator('[data-testid="inbox-reading-pane"] [data-testid="ask-approve"]').count()) !== 0) {
+      fail('brief pane: a brief must not render gate approval controls')
+    }
+    // No gate was written at any point.
+    if (refreshPosts.some((p) => p.includes('/answer'))) fail('brief refresh: a refresh must never write to /api/answer')
   } finally {
     reportErrors('briefing', errors)
     await ctx.close()
