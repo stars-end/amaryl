@@ -337,6 +337,38 @@ def test_owner_of_is_whoever_asserted_the_context(monkeypatch) -> None:
     assert by_id["unowned"]["owner_label"] == ""
 
 
+def test_owner_label_falls_back_to_owner_session_lead_when_blocked_assignee_is_null(monkeypatch, tmp_path) -> None:
+    """An unassigned blocked Bead still gets provenance when the gate names its owning
+    session: resolve that session to the pinned lead name, not an opaque id."""
+    pins = tmp_path / "tab-sessions"
+    pins.write_text("helios-api=ses_lead_0001\n", encoding="utf-8")
+    gate = _gate("unassigned-owner-session", "2026-01-01T00:00:00Z", blocked=(1,))
+    gate["_blocked_work"][0]["assignee"] = None
+    gate["created_by"] = "worker:ses_worker_0001:bd-x"
+    gate["metadata"]["owner_session"] = "ses_lead_0001"
+    row = {i["id"]: i for i in _queue(monkeypatch, [gate], web_session_pins_file=pins)}["unassigned-owner-session"]
+    assert row["owner_label"] == "helios-api"
+    assert row["age"], "the byline still pairs with the wait age"
+
+
+def test_owner_label_falls_back_to_created_by_when_blocked_assignee_is_null(monkeypatch) -> None:
+    """With no assignee and no owning session, the gate's creator names the owner."""
+    gate = _gate("unassigned-created-by", "2026-01-01T00:00:00Z", blocked=(1,))
+    gate["_blocked_work"][0]["assignee"] = None
+    gate["created_by"] = "codex:01a2:host"
+    row = {i["id"]: i for i in _queue(monkeypatch, [gate])}["unassigned-created-by"]
+    assert row["owner_label"] == "Codex · 01a2"
+
+    # A worker actor id maps to a generic role; the owner fallback keeps the
+    # session suffix so the card never reads the bare role "per Worker".
+    gate["id"] = "unassigned-generic-worker"
+    gate["_blocked_work"][0]["id"] = "work-unassigned-generic-worker-0"
+    gate["created_by"] = "worker:ses_worker_0001:bd-x"
+    row = {i["id"]: i for i in _queue(monkeypatch, [gate])}["unassigned-generic-worker"]
+    assert row["owner_label"].startswith("Worker · ")
+    assert row["owner_label"] != "Worker"
+
+
 def test_founder_asks_keeps_blocked_metadata_for_prod_detection() -> None:
     from amaryl import backend
     from amaryl.config import BoardConfig
