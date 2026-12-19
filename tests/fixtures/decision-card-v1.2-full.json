@@ -1,0 +1,292 @@
+{
+  "title": "Decision: Over-cap paid eval?",
+  "ask": "Run one paid eval over the monthly cap? Impact if no: ship waits.",
+  "options": [
+    {
+      "label": "Run once",
+      "intent": "resume",
+      "consequence": "validates; ~$180 above cap"
+    },
+    {
+      "label": "Defer",
+      "intent": "defer",
+      "consequence": "wait for next month; $0"
+    }
+  ],
+  "rec": "Run once",
+  "evidence": [
+    "bd-sp12/1a2b3c4d",
+    "https://github.com/o/r/pull/57"
+  ],
+  "zone_class": "spend_over_cap",
+  "blocks": "bd-sp12",
+  "subject": {
+    "pr": "https://github.com/o/r/pull/57",
+    "head": "0123abcd"
+  },
+  "before": "$0 of $200/mo cap remains.",
+  "after": "one ~$180 eval over cap.",
+  "artifacts": [
+    {
+      "id": "cost_table",
+      "kind": "table",
+      "title": "Cost options",
+      "columns": [
+        {
+          "label": "Option"
+        },
+        {
+          "label": "Monthly cost"
+        },
+        {
+          "label": "Calls"
+        }
+      ],
+      "rows": [
+        [
+          "Run once",
+          "$380",
+          1
+        ],
+        [
+          "Defer",
+          "$200",
+          0
+        ]
+      ],
+      "sortable": true
+    },
+    {
+      "id": "plan_compare",
+      "kind": "compare",
+      "title": "Before / after",
+      "columns": [
+        {
+          "label": "Plan"
+        },
+        {
+          "label": "Cap"
+        },
+        {
+          "label": "Risk"
+        }
+      ],
+      "rows": [
+        {
+          "label": "Current",
+          "left": "$200",
+          "right": "low"
+        },
+        {
+          "label": "Proposed",
+          "left": "$380",
+          "right": "medium"
+        }
+      ],
+      "highlight_diff": true
+    },
+    {
+      "id": "flow_diagram",
+      "kind": "diagram",
+      "title": "Rollout flow",
+      "source": "graph TD\n  A[Approve] --> B[Run eval]\n  B --> C[Ship]"
+    },
+    {
+      "id": "screenshots",
+      "kind": "gallery",
+      "title": "Current views",
+      "items": [
+        {
+          "src": "https://example.com/before.png",
+          "caption": "Before",
+          "role": "before"
+        },
+        {
+          "src": "https://example.com/after.png",
+          "caption": "After",
+          "role": "after"
+        }
+      ],
+      "compare_slider": true
+    },
+    {
+      "id": "pool_state",
+      "kind": "live_pool",
+      "title": "Pool state",
+      "scope": "all"
+    },
+    {
+      "id": "quota_left",
+      "kind": "live_quota",
+      "title": "Quota left",
+      "providers": [
+        "magpie",
+        "openrouter"
+      ]
+    },
+    {
+      "id": "eval_arms",
+      "kind": "live_evals",
+      "title": "Eval arms",
+      "window": "24h",
+      "arms": [
+        "baseline",
+        "candidate"
+      ]
+    },
+    {
+      "id": "budget_picker",
+      "kind": "param_picker",
+      "title": "Budget",
+      "bind_options": [
+        "Run once",
+        "Defer"
+      ],
+      "params": [
+        {
+          "key": "extra_budget",
+          "label": "Extra budget",
+          "type": "int",
+          "min": 0,
+          "max": 500,
+          "step": 10,
+          "default": 180,
+          "unit": "USD"
+        },
+        {
+          "key": "mode",
+          "label": "Mode",
+          "type": "enum",
+          "choices": [
+            "safe",
+            "fast"
+          ],
+          "default": "safe"
+        }
+      ],
+      "derived": [
+        {
+          "key": "new_cap",
+          "label": "New cap",
+          "format": "usd",
+          "warn_above": 400,
+          "expr": {
+            "op": "add",
+            "args": [
+              {
+                "ref": "extra_budget"
+              },
+              {
+                "live_ref": "quota_left.remaining"
+              }
+            ]
+          }
+        },
+        {
+          "key": "divisor",
+          "label": "Divisor",
+          "format": "number",
+          "expr": {
+            "op": "max",
+            "args": [
+              {
+                "ref": "extra_budget"
+              },
+              1
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "layout": {
+    "catalog_version": "decision-card-layout.v1",
+    "root": "root",
+    "elements": {
+      "root": {
+        "type": "Canvas",
+        "children": [
+          "top",
+          "bottom"
+        ]
+      },
+      "top": {
+        "type": "GridRow",
+        "columns": 2,
+        "ratio": "1:1",
+        "children": [
+          "cost",
+          "compare"
+        ]
+      },
+      "bottom": {
+        "type": "GridRow",
+        "columns": 2,
+        "ratio": "1:2",
+        "children": [
+          "side",
+          "live"
+        ]
+      },
+      "side": {
+        "type": "GridRow",
+        "columns": 1,
+        "children": [
+          "gallery",
+          "diagram"
+        ]
+      },
+      "live": {
+        "type": "GridRow",
+        "columns": 2,
+        "children": [
+          "quota",
+          "evals",
+          "pool",
+          "picker"
+        ]
+      },
+      "cost": {
+        "type": "Artifact",
+        "artifact_ref": "cost_table",
+        "span": 2,
+        "children": []
+      },
+      "compare": {
+        "type": "Artifact",
+        "artifact_ref": "plan_compare",
+        "children": []
+      },
+      "gallery": {
+        "type": "Artifact",
+        "artifact_ref": "screenshots",
+        "children": []
+      },
+      "diagram": {
+        "type": "Artifact",
+        "artifact_ref": "flow_diagram",
+        "children": []
+      },
+      "quota": {
+        "type": "Artifact",
+        "artifact_ref": "quota_left",
+        "children": []
+      },
+      "evals": {
+        "type": "Artifact",
+        "artifact_ref": "eval_arms",
+        "children": []
+      },
+      "pool": {
+        "type": "Artifact",
+        "artifact_ref": "pool_state",
+        "children": []
+      },
+      "picker": {
+        "type": "Artifact",
+        "artifact_ref": "budget_picker",
+        "children": []
+      }
+    }
+  }
+}

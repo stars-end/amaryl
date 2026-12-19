@@ -417,7 +417,7 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
             "urgency": urgency,
             "blocked_work": blocked_work,
             # Lightweight only: the queue never validates+hydrates full decision views.
-            **decision_artifact_summary(issue),
+            **decision_artifact_summary(issue, cfg),
             **{
                 k: fields[k]
                 for k in (

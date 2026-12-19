@@ -13,6 +13,7 @@ from amaryl.config import BoardConfig
 from amaryl.web.server import create_app
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "amaryl" / "schemas" / "decision-artifact-v1.schema.json"
+FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "decision-card-v1.2-full.json"
 
 
 def _issue(artifacts, layout=None, *, issue_id="gate-1", demo_meta=None):
@@ -80,19 +81,54 @@ VALID = {
     "param_picker": {
         "id": "pick1",
         "kind": "param_picker",
-        "title": "Region",
-        "params": [{"name": "region", "label": "Region", "options": ["us-west", "eu-west"]}],
+        "title": "Budget",
+        "bind_options": ["Approve", "Hold"],
+        "params": [
+            {
+                "key": "amount",
+                "label": "Amount",
+                "type": "int",
+                "min": 0,
+                "max": 500,
+                "step": 10,
+                "default": 180,
+                "unit": "USD",
+            },
+            {"key": "dry_run", "label": "Dry run", "type": "bool", "default": True},
+            {"key": "mode", "label": "Mode", "type": "enum", "choices": ["safe", "fast"], "default": "safe"},
+        ],
+        "derived": [
+            {
+                "key": "new_cap",
+                "label": "New cap",
+                "format": "usd",
+                "warn_above": 400,
+                "warn_below": 0,
+                "expr": {"op": "add", "args": [{"ref": "amount"}, 10]},
+            },
+            {
+                "key": "capped",
+                "label": "Capped",
+                "format": "number",
+                "expr": {"op": "min", "args": [{"ref": "amount"}, 500]},
+            },
+        ],
     },
     "approval_matrix": {
         "id": "appr1",
         "kind": "approval_matrix",
         "title": "Approvals",
-        "columns": [{"label": "Security"}, {"label": "Ops"}],
-        "rows": [["required", "required"], ["pending", "approved"]],
-        "required_approvals": 2,
-        "policy": "Two approvals needed",
+        "bind_options": ["Approve", "Hold"],
+        "items": [
+            {"key": "security", "label": "Security", "detail": "Reviewed the diff", "default": "approve"},
+            {"key": "ops", "label": "Ops", "default": "hold"},
+        ],
     },
 }
+
+# Card option metadata as the producer/Amaryl store it: pipe-delimited labels (or a
+# list of strings / {label} objects when a fixture supplies structured options).
+GROUP_C_META = {"options": "Approve|Hold"}
 
 
 # --- schema vs validator agreement ------------------------------------------------
@@ -167,11 +203,17 @@ def test_validator_enforces_cross_field_rules_schema_cannot_state() -> None:
     with pytest.raises(D.DecisionArtifactError):
         D.validate_artifact(bad_compare_len)
     object_row_with_three = copy.deepcopy(VALID["compare"])
-    object_row_with_three["columns"] = [{"label": "A"}, {"label": "B"}, {"label": "C"}]
+    object_row_with_three["columns"] = [{"label": "Plan"}, {"label": "Cap"}, {"label": "Risk"}]
+    object_row_with_three["rows"] = [{"label": "Proposed", "left": "$380", "right": "medium"}]
+    assert D.validate_artifact(object_row_with_three) == object_row_with_three
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    assert D.validate_against_schema(object_row_with_three, schema) == []
+    missing_right = copy.deepcopy(VALID["compare"])
+    missing_right["rows"] = [{"label": "Proposed", "left": "$380"}]
     with pytest.raises(D.DecisionArtifactError):
-        D.validate_artifact(object_row_with_three)
+        D.validate_artifact(missing_right)
     bad_matrix = copy.deepcopy(VALID["approval_matrix"])
-    bad_matrix["rows"] = [["only one"]]
+    bad_matrix["items"] = [{"key": "only", "label": "Only", "default": "approve"}]
     with pytest.raises(D.DecisionArtifactError):
         D.validate_artifact(bad_matrix)
 
@@ -356,16 +398,364 @@ def test_group_c_artifacts_validate_and_pass_through_without_hydration() -> None
     from amaryl import decision_artifacts as D
 
     cfg = BoardConfig(demo=False)
-    artifacts = [copy.deepcopy(VALID["param_picker"]), copy.deepcopy(VALID["approval_matrix"])]
-    view = D.build_decision_view(cfg, _issue(artifacts, _layout_one_row(["pick1", "appr1"], columns=2)), issue_id="g1")
-    assert [a["kind"] for a in view["artifacts"]] == ["param_picker", "approval_matrix"]
-    assert view["resolved_live"] == {}
-    summary = D.decision_artifact_summary(_issue(artifacts))
-    assert summary == {
-        "artifact_count": 2,
-        "has_live_artifacts": False,
-        "has_interactive_binding": True,
-    }
+    for kind, artifact_id in (("param_picker", "pick1"), ("approval_matrix", "appr1")):
+        artifact = copy.deepcopy(VALID[kind])
+        issue = _issue([artifact], _layout_one_row([artifact_id]), demo_meta=GROUP_C_META)
+        view = D.build_decision_view(cfg, issue, issue_id="g1")
+        assert view is not None
+        assert view["warnings"] == []
+        assert view["artifacts"] == [artifact]
+        assert view["layout"]["elements"]["root"]["type"] == "Canvas"
+        assert view["resolved_live"] == {}
+        assert D.decision_artifact_summary(issue) == {
+            "artifact_count": 1,
+            "has_live_artifacts": False,
+            "has_interactive_binding": True,
+        }
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"options": "Approve|Hold"},
+        {"options": " Approve | Hold "},
+        {"feng_options": "Approve | Hold"},
+        {"options": ["Approve", "Hold"]},
+        {"options": [{"label": "Approve"}, {"label": "Hold"}]},
+    ],
+)
+def test_group_c_bind_options_match_card_option_labels(meta) -> None:
+    from amaryl import decision_artifacts as D
+
+    artifact = copy.deepcopy(VALID["param_picker"])
+    view = D.build_decision_view(
+        BoardConfig(demo=False), _issue([artifact], demo_meta=meta), issue_id="g1"
+    )
+    assert view["warnings"] == []
+    assert [a["id"] for a in view["artifacts"]] == ["pick1"]
+
+
+def test_group_c_bind_options_accept_squashed_label_custom_key_and_reject_unknown() -> None:
+    from amaryl import decision_artifacts as D
+
+    artifact = copy.deepcopy(VALID["param_picker"])
+    artifact["bind_options"] = ["Run once"]
+    view = D.build_decision_view(
+        BoardConfig(demo=False),
+        _issue([artifact], demo_meta={"options": [{"label": "Run  once"}]}),
+        issue_id="g1",
+    )
+    assert view["warnings"] == []
+    assert [a["id"] for a in view["artifacts"]] == ["pick1"]
+
+    cfg = BoardConfig(demo=False, options_meta_key="human_options")
+    view = D.build_decision_view(
+        cfg, _issue([artifact], demo_meta={"human_options": "Run once|Defer"}), issue_id="g1"
+    )
+    assert view["warnings"] == []
+    assert [a["id"] for a in view["artifacts"]] == ["pick1"]
+
+    bad = copy.deepcopy(VALID["param_picker"])
+    bad["bind_options"] = ["Not an option"]
+    view = D.build_decision_view(
+        BoardConfig(demo=False), _issue([bad], demo_meta=GROUP_C_META), issue_id="g1"
+    )
+    assert view["artifacts"] == []
+    assert len(view["warnings"]) == 1 and "bind_options" in view["warnings"][0]
+
+
+def test_at_most_one_interactive_artifact_per_card() -> None:
+    from amaryl import decision_artifacts as D
+
+    cfg = BoardConfig(demo=False)
+    picker = copy.deepcopy(VALID["param_picker"])
+    matrix = copy.deepcopy(VALID["approval_matrix"])
+    view = D.build_decision_view(cfg, _issue([picker, matrix], demo_meta=GROUP_C_META), issue_id="g1")
+    assert [a["id"] for a in view["artifacts"]] == ["pick1"]
+    assert len(view["warnings"]) == 1
+    assert "at most 1 interactive" in view["warnings"][0]
+
+    reversed_view = D.build_decision_view(
+        cfg, _issue([matrix, picker], demo_meta=GROUP_C_META), issue_id="g1"
+    )
+    assert [a["id"] for a in reversed_view["artifacts"]] == ["appr1"]
+    assert len(reversed_view["warnings"]) == 1
+    assert "at most 1 interactive" in reversed_view["warnings"][0]
+
+    second = copy.deepcopy(picker)
+    second["id"] = "pick2"
+    view3 = D.build_decision_view(cfg, _issue([picker, second], demo_meta=GROUP_C_META), issue_id="g1")
+    assert [a["id"] for a in view3["artifacts"]] == ["pick1"]
+    assert any("at most 1 interactive" in w for w in view3["warnings"])
+
+
+def test_group_c_shapes_reject_invented_and_malformed_fields() -> None:
+    from amaryl import decision_artifacts as D
+
+    base = copy.deepcopy(VALID["param_picker"])
+    matrix = copy.deepcopy(VALID["approval_matrix"])
+
+    def picker(**over):
+        obj = copy.deepcopy(base)
+        obj.update(over)
+        return obj
+
+    def matrix_with(**over):
+        obj = copy.deepcopy(matrix)
+        obj.update(over)
+        return obj
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    schema_bad = [
+        picker(target="region"),
+        {k: v for k, v in base.items() if k != "title"},
+        picker(params=[{"name": "region", "label": "Region", "options": ["us-west"]}]),
+        picker(params=[{"key": "p", "label": "P", "type": "int"}]),
+        picker(derived=[{"key": "d", "label": "D", "format": "cad", "expr": 1}]),
+        picker(derived=[{"key": "d", "label": "D", "format": "int", "expr": {"ref": "amount", "extra": 1}}]),
+        picker(derived=[{"key": "d", "label": "D", "format": "int", "expr": {"op": "pow", "args": [1, 2]}}]),
+        picker(derived=[{"key": "d", "label": "D", "format": "int", "expr": {"op": "round", "args": [1, 2]}}]),
+        picker(bind_options=[]),
+        picker(bind_options="Approve"),
+        matrix_with(columns=[{"label": "Security"}], rows=[["required"]], policy="x", required_approvals=1),
+        {k: v for k, v in matrix.items() if k != "title"},
+        matrix_with(items=[{"key": "only", "label": "Only", "default": "approve"}]),
+        matrix_with(items=[{"key": "a", "label": "A", "default": "maybe"}, {"key": "b", "label": "B", "default": "hold"}]),
+        matrix_with(
+            items=[
+                {"key": "a", "label": "A", "default": "approve", "extra": 1},
+                {"key": "b", "label": "B", "default": "hold"},
+            ]
+        ),
+    ]
+    for obj in schema_bad:
+        assert D.validate_against_schema(obj, schema), obj
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(obj)
+
+    validator_only_bad = [
+        picker(params=[{"key": "p", "label": "P", "type": "int", "min": 5, "max": 1, "default": 3}]),
+        picker(params=[{"key": "p", "label": "P", "type": "int", "step": 0, "default": 3}]),
+        picker(params=[{"key": "p", "label": "P", "type": "int", "min": 1.5, "default": 1}]),
+        picker(params=[{"key": "p", "label": "P", "type": "int", "default": True}]),
+        picker(params=[{"key": "p", "label": "P", "type": "number", "default": "x"}]),
+        picker(params=[{"key": "p", "label": "P", "type": "bool", "default": 1}]),
+        picker(params=[{"key": "p", "label": "P", "type": "enum", "default": "a"}]),
+        picker(params=[{"key": "p", "label": "P", "type": "enum", "choices": ["a"], "default": "b"}]),
+        picker(params=[]),
+        picker(
+            params=[{"key": f"p{i}", "label": "P", "type": "int", "default": 1} for i in range(7)]
+        ),
+        picker(
+            params=[
+                {"key": "p", "label": "P", "type": "int", "default": 1},
+                {"key": "p", "label": "Q", "type": "int", "default": 2},
+            ]
+        ),
+        picker(params=[{"key": "p", "label": "P", "type": "magic", "default": 1}]),
+        picker(params=[{"key": "p", "label": "", "type": "int", "default": 1}]),
+        picker(derived=[{"key": "d", "label": "D", "format": "int", "warn_above": "high", "expr": 1}]),
+        picker(
+            derived=[
+                {"key": "d", "label": "D", "format": "int", "expr": 1},
+                {"key": "d", "label": "E", "format": "int", "expr": 1},
+            ]
+        ),
+        picker(derived=[{"key": f"d{i}", "label": "D", "format": "int", "expr": 1} for i in range(7)]),
+        picker(derived=[{"key": "d", "label": "D", "format": "int"}]),
+        matrix_with(items=[]),
+        matrix_with(
+            items=[{"key": f"k{i}", "label": "L", "default": "approve"} for i in range(17)]
+        ),
+        matrix_with(
+            items=[
+                {"key": "a", "label": "A", "default": "approve"},
+                {"key": "a", "label": "B", "default": "hold"},
+            ]
+        ),
+        matrix_with(
+            items=[
+                {"key": "a", "label": "A", "detail": "", "default": "approve"},
+                {"key": "b", "label": "B", "default": "hold"},
+            ]
+        ),
+    ]
+    for obj in validator_only_bad:
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(obj)
+
+
+def test_param_picker_live_ref_requires_live_artifact_in_same_card() -> None:
+    from amaryl import decision_artifacts as D
+
+    cfg = BoardConfig(demo=False)
+    picker = copy.deepcopy(VALID["param_picker"])
+    picker["derived"] = [
+        {
+            "key": "cap",
+            "label": "Cap",
+            "format": "number",
+            "expr": {"live_ref": "quota.remaining"},
+        }
+    ]
+    live = copy.deepcopy(VALID["live_quota"])
+    live["id"] = "quota"
+    view = D.build_decision_view(
+        cfg, _issue([picker, live], demo_meta=GROUP_C_META), issue_id="g1"
+    )
+    assert view["warnings"] == []
+    assert [a["id"] for a in view["artifacts"]] == ["pick1", "quota"]
+
+    view = D.build_decision_view(cfg, _issue([picker], demo_meta=GROUP_C_META), issue_id="g1")
+    assert [a["id"] for a in view["artifacts"]] == []
+    assert view["warnings"]
+
+    table = copy.deepcopy(VALID["table"])
+    table["id"] = "quota"
+    view = D.build_decision_view(
+        cfg, _issue([picker, table], demo_meta=GROUP_C_META), issue_id="g1"
+    )
+    assert [a["id"] for a in view["artifacts"]] == ["quota"]
+    assert any("live_ref" in w for w in view["warnings"])
+
+    for bad_ref in ("quota", "quota.", "quota.bad field", 5):
+        bad = copy.deepcopy(picker)
+        bad["derived"][0]["expr"] = {"live_ref": bad_ref}
+        view = D.build_decision_view(
+            cfg, _issue([bad, live], demo_meta=GROUP_C_META), issue_id="g1"
+        )
+        assert [a["id"] for a in view["artifacts"]] == ["quota"], bad_ref
+        assert view["warnings"], bad_ref
+
+
+def test_param_picker_safe_expr_rules() -> None:
+    from amaryl import decision_artifacts as D
+
+    def expr_art(expr, params=None):
+        return {
+            "id": "pick",
+            "kind": "param_picker",
+            "title": "Pick",
+            "params": params
+            or [
+                {"key": "p", "label": "P", "type": "int", "default": 1},
+                {"key": "b", "label": "B", "type": "bool", "default": True},
+            ],
+            "derived": [{"key": "d", "label": "D", "format": "int", "expr": expr}],
+        }
+
+    for valid in (
+        3,
+        1.5,
+        {"ref": "p"},
+        {"ref": "b"},
+        {"op": "round", "args": [1]},
+        {"op": "ceil", "args": [{"ref": "p"}]},
+        {"op": "floor", "args": [1]},
+        {"op": "sub", "args": [1, 2]},
+        {"op": "div", "args": [1, 2]},
+        {"op": "add", "args": [1, 2]},
+        {"op": "mul", "args": [1, 2]},
+        {"op": "min", "args": [1, 2]},
+        {"op": "max", "args": [1, 2, 3]},
+    ):
+        assert D.validate_artifact(expr_art(valid))["derived"][0]["expr"] == valid
+
+    enum_params = [
+        {"key": "mode", "label": "Mode", "type": "enum", "choices": ["safe", "fast"], "default": "safe"}
+    ]
+    bad_exprs = [
+        {"ref": "missing"},
+        {"ref": ""},
+        {"ref": 1},
+        {"op": "pow", "args": [1, 2]},
+        {"op": "add", "args": []},
+        {"op": "add", "args": 1},
+        {"op": "add", "args": [1]},
+        {"op": "sub", "args": [1]},
+        {"op": "sub", "args": [1, 2, 3]},
+        {"op": "div", "args": [1]},
+        {"op": "round", "args": [1, 2]},
+        {"op": "ceil", "args": []},
+        {"ref": "p", "op": "add"},
+        {"ref": "p", "extra": 1},
+        {"op": "add", "args": [1, 2], "extra": 1},
+        True,
+        "1",
+        None,
+        [1],
+    ]
+    for bad in bad_exprs:
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(expr_art(bad))
+
+    with pytest.raises(D.DecisionArtifactError, match="enum"):
+        D.validate_artifact(expr_art({"ref": "mode"}, params=enum_params))
+
+    def nested(depth: int):
+        expr: object = 1
+        for _ in range(depth - 1):
+            expr = {"op": "add", "args": [expr, 1]}
+        return expr
+
+    assert D.validate_artifact(expr_art(nested(6)))
+    with pytest.raises(D.DecisionArtifactError):
+        D.validate_artifact(expr_art(nested(7)))
+    assert D.validate_artifact(expr_art({"op": "add", "args": [1] * 31}))
+    with pytest.raises(D.DecisionArtifactError):
+        D.validate_artifact(expr_art({"op": "add", "args": [1] * 32}))
+
+    # Context-aware checks: live_ref must name a live artifact in the same card.
+    live_picker = expr_art({"live_ref": "quota.remaining"})
+    D.validate_artifact(live_picker, live_ids={"quota"})
+    with pytest.raises(D.DecisionArtifactError, match="live_ref"):
+        D.validate_artifact(live_picker, live_ids={"other"})
+
+
+def test_producer_full_v1_2_card_round_trips_with_zero_warnings() -> None:
+    from amaryl import decision_artifacts as D
+
+    card = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    artifacts = card["artifacts"]
+    layout = card["layout"]
+    labels = [opt["label"] if isinstance(opt, dict) else opt for opt in card["options"]]
+    cfg = BoardConfig(demo=True)
+    for meta in (
+        {
+            "decision_artifacts": json.dumps(artifacts, separators=(",", ":"), sort_keys=True),
+            "decision_layout": json.dumps(layout, separators=(",", ":"), sort_keys=True),
+            "feng_options": " | ".join(labels),
+        },
+        {
+            "decision_artifacts": json.dumps(artifacts, separators=(",", ":"), sort_keys=True),
+            "decision_layout": json.dumps(layout, separators=(",", ":"), sort_keys=True),
+            "options": card["options"],
+        },
+    ):
+        view = D.build_decision_view(cfg, {"id": "v12", "metadata": meta}, issue_id="v12")
+        assert view is not None
+        assert view["warnings"] == []
+        assert [a["id"] for a in view["artifacts"]] == [a["id"] for a in artifacts]
+        assert view["layout"] == layout
+        assert {a["kind"] for a in view["artifacts"]} >= {
+            "table",
+            "compare",
+            "diagram",
+            "gallery",
+            "live_pool",
+            "live_quota",
+            "live_evals",
+            "param_picker",
+        }
+        live_ids = {a["id"] for a in artifacts if a["kind"] in D.LIVE_KINDS}
+        assert set(view["resolved_live"]) == live_ids
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    live_ids = {a["id"] for a in artifacts if a["kind"] in D.LIVE_KINDS}
+    option_labels = set(labels) | {" ".join(label.split()) for label in labels}
+    for artifact in artifacts:
+        assert D.validate_artifact(artifact, live_ids=live_ids, option_labels=option_labels) == artifact
+        assert D.validate_against_schema(artifact, schema) == []
 
 
 # --- live resolvers ----------------------------------------------------------------
@@ -702,7 +1092,10 @@ def test_queue_items_carry_only_lightweight_artifact_flags(monkeypatch) -> None:
 def test_summary_flags_interactive_and_live_kinds() -> None:
     from amaryl import decision_artifacts as D
 
-    meta_issue = _issue([copy.deepcopy(VALID["param_picker"]), copy.deepcopy(VALID["live_pool"])])
+    meta_issue = _issue(
+        [copy.deepcopy(VALID["param_picker"]), copy.deepcopy(VALID["live_pool"])],
+        demo_meta=GROUP_C_META,
+    )
     assert D.decision_artifact_summary(meta_issue) == {
         "artifact_count": 2,
         "has_live_artifacts": True,

@@ -11,8 +11,10 @@ Every artifact is closed at every depth. Inline artifacts (table, compare,
 diagram, gallery) carry plain-text/display-only data; live refs (live_pool,
 live_quota, live_evals, live_shipping, live_bead_tree) are hydrated server-side
 from local readers only (no GitHub or external network calls), each carrying an
-explicit ``as_of``. Group C shapes (param_picker, approval_matrix) validate and
-pass through for the next milestone; nothing interactive renders here.
+explicit ``as_of``. Group C shapes (param_picker, approval_matrix) match the
+merged producer contract (closed keys, SafeExpr, card option binding, at most
+one Group C artifact per card) and pass through display-only; nothing
+interactive renders here.
 
 Validation fails closed: an invalid artifact is dropped with a warning, a bad
 layout falls back to one column in artifact order with a warning, and a missing
@@ -50,14 +52,26 @@ MAX_TEXT_CHARS = 500
 MAX_SHORT_CHARS = 120
 MAX_ROWS = 50
 MAX_COLS = 8
-MAX_MATRIX_ROWS = 20
 MAX_ITEMS = 12
 MAX_DIAGRAM_CHARS = 8_000
 MAX_URL_CHARS = 2_000
-MAX_PARAMS = 8
-MAX_OPTIONS = 8
+MAX_PARAMS = 6
+MAX_DERIVED = 6
+MAX_MATRIX_ITEMS = 16
+MIN_MATRIX_ITEMS = 2
+MAX_EXPR_DEPTH = 6
+MAX_EXPR_NODES = 32
 MAX_PROVIDERS = 8
 MAX_ARMS = 8
+
+PARAM_TYPES = ("int", "number", "bool", "enum")
+REF_PARAM_TYPES = ("int", "number", "bool")
+DERIVED_FORMATS = ("int", "number", "usd", "usd_per_day", "percent", "days")
+SAFE_OPS = ("add", "sub", "mul", "div", "min", "max", "round", "ceil", "floor")
+EXACT_ONE_OPS = ("round", "ceil", "floor")
+EXACT_TWO_OPS = ("sub", "div")
+MIN_TWO_OPS = ("add", "mul", "min", "max")
+MATRIX_DEFAULTS = ("approve", "hold")
 
 ARTIFACT_KINDS: tuple[str, ...] = (
     "table",
@@ -76,9 +90,8 @@ INLINE_KINDS = frozenset({"table", "compare", "diagram", "gallery"})
 LIVE_KINDS = frozenset({"live_pool", "live_quota", "live_evals", "live_shipping", "live_bead_tree"})
 INTERACTIVE_KINDS = frozenset({"param_picker", "approval_matrix"})
 
-_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-_ROOT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_PARAM_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}\Z")
+_ROOT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
 _LAYOUT_KEYS = frozenset({"catalog_version", "root", "elements"})
 _LAYOUT_RATIOS = frozenset({"1:1", "2:1", "1:2"})
@@ -121,12 +134,12 @@ _FIELD_SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         frozenset({"title", "root_id"}),
     ),
     "param_picker": (
-        frozenset({"id", "kind", "params"}),
-        frozenset({"title", "target"}),
+        frozenset({"id", "kind", "title", "params"}),
+        frozenset({"bind_options", "derived"}),
     ),
     "approval_matrix": (
-        frozenset({"id", "kind", "columns", "rows"}),
-        frozenset({"title", "required_approvals", "policy"}),
+        frozenset({"id", "kind", "title", "items"}),
+        frozenset({"bind_options"}),
     ),
 }
 
@@ -153,7 +166,15 @@ def validate_against_schema(obj: Any, schema: dict[str, Any] | None = None) -> l
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _is_int_number(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _check_fields(obj: dict[str, Any], kind: str) -> None:
@@ -254,6 +275,15 @@ def _validate_table(obj: dict[str, Any]) -> None:
             _check_cell(cell, f"{rw}[{j}]")
 
 
+def _check_required_fields(obj: dict[str, Any], allowed: set[str], required: set[str], where: str) -> None:
+    extra = set(obj) - allowed
+    if extra:
+        raise DecisionArtifactError(f"{where}: unexpected field(s) {sorted(extra)}")
+    missing = required - set(obj)
+    if missing:
+        raise DecisionArtifactError(f"{where}: missing field(s) {sorted(missing)}")
+
+
 def _validate_compare(obj: dict[str, Any]) -> None:
     _check_id(obj, "compare")
     _check_title(obj, "compare")
@@ -266,14 +296,10 @@ def _validate_compare(obj: dict[str, Any]) -> None:
     for i, row in enumerate(rows):
         rw = f"compare.rows[{i}]"
         if isinstance(row, dict):
-            _check_keys(row, {"label", "left", "right"}, rw)
-            if ncols != 2:
-                raise DecisionArtifactError(
-                    f"{rw} uses WidgetV1 label/left/right rows, which require exactly 2 columns"
-                )
-            _check_text(row.get("label"), f"{rw}.label")
-            _check_cell(row.get("left"), f"{rw}.left")
-            _check_cell(row.get("right"), f"{rw}.right")
+            _check_required_fields(row, {"label", "left", "right"}, {"label", "left", "right"}, rw)
+            _check_text(row["label"], f"{rw}.label")
+            _check_cell(row["left"], f"{rw}.left")
+            _check_cell(row["right"], f"{rw}.right")
         elif isinstance(row, list):
             if len(row) != ncols:
                 raise DecisionArtifactError(f"{rw} must be a list of exactly {ncols} cells")
@@ -361,61 +387,275 @@ def _validate_live_bead_tree(obj: dict[str, Any]) -> None:
             raise DecisionArtifactError("live_bead_tree.root_id must be a valid Bead id (max 64 chars)")
 
 
-def _validate_param_picker(obj: dict[str, Any]) -> None:
+def _check_derived_key(value: Any, where: str) -> str:
+    _check_text(value, where)
+    return value
+
+
+def _check_bind_options(value: Any, where: str, option_labels: set[str] | None) -> None:
+    if not isinstance(value, list):
+        raise DecisionArtifactError(f"{where} must be a list of card option labels")
+    if not value:
+        raise DecisionArtifactError(f"{where} needs at least 1 option label")
+    for i, entry in enumerate(value):
+        ew = f"{where}[{i}]"
+        if not isinstance(entry, str) or not entry.strip():
+            raise DecisionArtifactError(f"{ew} must be a non-empty card option label")
+        if option_labels is not None and entry not in option_labels:
+            raise DecisionArtifactError(
+                f"{ew} must match an exact card options[] label, got {entry!r}"
+            )
+        _check_text(entry, ew)
+
+
+def _validate_safe_expr(
+    expr: Any,
+    where: str,
+    *,
+    param_types: dict[str, str],
+    live_ids: set[str] | None,
+) -> None:
+    node_count = 0
+
+    def visit(node: Any, node_where: str, depth: int) -> None:
+        nonlocal node_count
+        node_count += 1
+        if node_count > MAX_EXPR_NODES:
+            raise DecisionArtifactError(f"{where}: SafeExpr exceeds max {MAX_EXPR_NODES} nodes")
+        if depth > MAX_EXPR_DEPTH:
+            raise DecisionArtifactError(f"{where}: SafeExpr exceeds max depth {MAX_EXPR_DEPTH}")
+        if _is_number(node):
+            return
+        if not isinstance(node, dict):
+            raise DecisionArtifactError(
+                f"{node_where}: must be a finite number, {{ref: <param_key>}}, "
+                "{live_ref: \"<live_id>.<field>\"} or {op, args}"
+            )
+        allowed = {"ref", "live_ref", "op", "args"}
+        extra = set(node) - allowed
+        if extra:
+            raise DecisionArtifactError(
+                f"{node_where}: unexpected field(s) {sorted(extra)} (allowed: ref, live_ref, op, args)"
+            )
+        keys = set(node)
+        if keys == {"ref"}:
+            ref = node["ref"]
+            if not isinstance(ref, str) or not ref:
+                raise DecisionArtifactError(f"{node_where}.ref: must be a param key string")
+            if ref not in param_types:
+                raise DecisionArtifactError(
+                    f"{node_where}.ref: references unknown param {ref!r} in this param_picker"
+                )
+            if param_types[ref] not in REF_PARAM_TYPES:
+                raise DecisionArtifactError(
+                    f"{node_where}.ref: param {ref!r} of type {param_types[ref]!r} "
+                    "cannot be referenced in a SafeExpr (only int, number, bool)"
+                )
+        elif keys == {"live_ref"}:
+            live_ref = node["live_ref"]
+            if not isinstance(live_ref, str) or not live_ref:
+                raise DecisionArtifactError(
+                    f"{node_where}.live_ref: must be '<live_id>.<field>' string"
+                )
+            live_id, dot, field = live_ref.partition(".")
+            if not dot or not live_id or not field or any(ch.isspace() for ch in field):
+                raise DecisionArtifactError(
+                    f"{node_where}.live_ref: must be '<live_id>.<field>', got {live_ref!r}"
+                )
+            if live_ids is not None and live_id not in live_ids:
+                raise DecisionArtifactError(
+                    f"{node_where}.live_ref: must reference a Group B live_* artifact "
+                    f"in this card, got {live_id!r}"
+                )
+            bad = _widgets._plain_text_ok(field)
+            if bad:
+                raise DecisionArtifactError(f"{node_where}.live_ref contains {bad} content")
+        elif keys == {"op", "args"}:
+            op = node["op"]
+            if op not in SAFE_OPS:
+                raise DecisionArtifactError(
+                    f"{node_where}.op: must be one of {', '.join(SAFE_OPS)}, got {op!r}"
+                )
+            args = node["args"]
+            if not isinstance(args, list):
+                raise DecisionArtifactError(f"{node_where}.args: must be a list")
+            if not args:
+                raise DecisionArtifactError(f"{node_where}.args: must be a non-empty list")
+            if op in EXACT_ONE_OPS and len(args) != 1:
+                raise DecisionArtifactError(
+                    f"{node_where}.args: op {op} takes exactly 1 argument, got {len(args)}"
+                )
+            if op in EXACT_TWO_OPS and len(args) != 2:
+                raise DecisionArtifactError(
+                    f"{node_where}.args: op {op} takes exactly 2 arguments, got {len(args)}"
+                )
+            if op in MIN_TWO_OPS and len(args) < 2:
+                raise DecisionArtifactError(
+                    f"{node_where}.args: op {op} takes at least 2 arguments, got {len(args)}"
+                )
+            for index, arg in enumerate(args):
+                visit(arg, f"{node_where}.args[{index}]", depth + 1)
+        else:
+            raise DecisionArtifactError(
+                f"{node_where}: must be a finite number, {{ref: <param_key>}}, "
+                "{live_ref: \"<live_id>.<field>\"} or {op, args}"
+            )
+
+    visit(expr, where, 1)
+
+
+def _validate_param_picker(
+    obj: dict[str, Any], live_ids: set[str] | None, option_labels: set[str] | None
+) -> None:
     _check_id(obj, "param_picker")
     _check_title(obj, "param_picker")
-    if "target" in obj:
-        _check_short_text(obj["target"], "param_picker.target")
+    if "bind_options" in obj:
+        _check_bind_options(obj["bind_options"], "param_picker.bind_options", option_labels)
     params = obj["params"]
     if not isinstance(params, list) or not (1 <= len(params) <= MAX_PARAMS):
         raise DecisionArtifactError(f"param_picker.params must be a list of 1 to {MAX_PARAMS} params")
-    names: set[str] = set()
+    param_types: dict[str, str] = {}
+    param_keys: set[str] = set()
     for i, param in enumerate(params):
         pw = f"param_picker.params[{i}]"
         if not isinstance(param, dict):
             raise DecisionArtifactError(f"{pw} must be an object")
-        _check_keys(param, {"name", "label", "options"}, pw)
-        name = param.get("name")
-        if not isinstance(name, str) or not _PARAM_NAME_RE.fullmatch(name):
-            raise DecisionArtifactError(f"{pw}.name must be a lowercase identifier (max 32 chars)")
-        if name in names:
-            raise DecisionArtifactError(f"{pw}.name is a duplicate")
-        names.add(name)
-        if "label" in param:
-            _check_short_text(param["label"], f"{pw}.label")
-        _check_short_text_list(param.get("options"), f"{pw}.options", max_items=MAX_OPTIONS)
+        _check_required_fields(
+            param,
+            {"key", "label", "type", "min", "max", "step", "choices", "default", "unit"},
+            {"key", "label", "type", "default"},
+            pw,
+        )
+        key = _check_derived_key(param["key"], f"{pw}.key")
+        if key in param_keys:
+            raise DecisionArtifactError(f"{pw}.key: duplicates {key!r}")
+        param_keys.add(key)
+        _check_text(param["label"], f"{pw}.label")
+        ptype = param["type"]
+        if ptype not in PARAM_TYPES:
+            raise DecisionArtifactError(
+                f"{pw}.type: must be one of {', '.join(PARAM_TYPES)}, got {ptype!r}"
+            )
+        param_types[key] = ptype
+        numbers: dict[str, float] = {}
+        for field in ("min", "max", "step"):
+            if field in param:
+                number = param[field]
+                if ptype == "int":
+                    if not _is_int_number(number):
+                        raise DecisionArtifactError(
+                            f"{pw}.{field}: must be an int for type int, got {number!r}"
+                        )
+                elif not _is_number(number):
+                    raise DecisionArtifactError(f"{pw}.{field}: must be a finite number")
+                numbers[field] = number
+        if "min" in numbers and "max" in numbers and numbers["min"] > numbers["max"]:
+            raise DecisionArtifactError(f"{pw}.min: must be <= max")
+        if "step" in numbers and numbers["step"] <= 0:
+            raise DecisionArtifactError(f"{pw}.step: must be > 0")
+        choices: list[str] = []
+        if "choices" in param:
+            raw_choices = param["choices"]
+            if not isinstance(raw_choices, list) or len(raw_choices) < 1:
+                raise DecisionArtifactError(f"{pw}.choices: needs at least 1 entry")
+            for ci, choice in enumerate(raw_choices):
+                _check_text(choice, f"{pw}.choices[{ci}]")
+            choices = raw_choices
+        if ptype == "enum" and "choices" not in param:
+            raise DecisionArtifactError(f"{pw}.choices is required for type enum")
+        if "unit" in param:
+            _check_text(param["unit"], f"{pw}.unit")
+        default = param["default"]
+        if ptype == "int":
+            if not _is_int_number(default):
+                raise DecisionArtifactError(f"{pw}.default: must be an int, got {default!r}")
+            if "min" in numbers and default < numbers["min"]:
+                raise DecisionArtifactError(f"{pw}.default: must be >= min {numbers['min']}, got {default!r}")
+            if "max" in numbers and default > numbers["max"]:
+                raise DecisionArtifactError(f"{pw}.default: must be <= max {numbers['max']}, got {default!r}")
+        elif ptype == "number":
+            if not _is_number(default):
+                raise DecisionArtifactError(f"{pw}.default: must be a finite number, got {default!r}")
+            if "min" in numbers and default < numbers["min"]:
+                raise DecisionArtifactError(f"{pw}.default: must be >= min {numbers['min']}, got {default!r}")
+            if "max" in numbers and default > numbers["max"]:
+                raise DecisionArtifactError(f"{pw}.default: must be <= max {numbers['max']}, got {default!r}")
+        elif ptype == "bool":
+            if not isinstance(default, bool):
+                raise DecisionArtifactError(f"{pw}.default: must be a boolean, got {default!r}")
+        elif ptype == "enum":
+            if not isinstance(default, str):
+                raise DecisionArtifactError(f"{pw}.default: must be an enum choice string, got {default!r}")
+            if choices and default not in choices:
+                raise DecisionArtifactError(f"{pw}.default: must be one of the enum choices, got {default!r}")
+
+    derived = obj.get("derived", [])
+    if not isinstance(derived, list):
+        raise DecisionArtifactError("param_picker.derived: must be a list of 0-6 derived objects")
+    if len(derived) > MAX_DERIVED:
+        raise DecisionArtifactError(f"param_picker.derived: needs 0-{MAX_DERIVED} entries, got {len(derived)}")
+    derived_keys: set[str] = set()
+    for i, item in enumerate(derived):
+        dw = f"param_picker.derived[{i}]"
+        if not isinstance(item, dict):
+            raise DecisionArtifactError(f"{dw} must be an object")
+        _check_required_fields(
+            item,
+            {"key", "label", "format", "warn_above", "warn_below", "expr"},
+            {"key", "label", "format", "expr"},
+            dw,
+        )
+        key = _check_derived_key(item["key"], f"{dw}.key")
+        if key in derived_keys:
+            raise DecisionArtifactError(f"{dw}.key: duplicates {key!r}")
+        derived_keys.add(key)
+        _check_text(item["label"], f"{dw}.label")
+        fmt = item["format"]
+        if fmt not in DERIVED_FORMATS:
+            raise DecisionArtifactError(
+                f"{dw}.format: must be one of {', '.join(DERIVED_FORMATS)}, got {fmt!r}"
+            )
+        for field in ("warn_above", "warn_below"):
+            if field in item and not _is_number(item[field]):
+                raise DecisionArtifactError(f"{dw}.{field}: must be a finite number")
+        _validate_safe_expr(
+            item["expr"], f"{dw}.expr", param_types=param_types, live_ids=live_ids
+        )
 
 
-def _validate_approval_matrix(obj: dict[str, Any]) -> None:
+def _validate_approval_matrix(obj: dict[str, Any], option_labels: set[str] | None) -> None:
     _check_id(obj, "approval_matrix")
     _check_title(obj, "approval_matrix")
-    columns = obj["columns"]
-    if not isinstance(columns, list) or not (1 <= len(columns) <= MAX_COLS):
-        raise DecisionArtifactError(f"approval_matrix.columns must be a list of 1 to {MAX_COLS} columns")
-    for i, col in enumerate(columns):
-        cw = f"approval_matrix.columns[{i}]"
-        if not isinstance(col, dict):
-            raise DecisionArtifactError(f"{cw} must be an object")
-        _check_keys(col, {"label"}, cw)
-        _check_text(col.get("label"), f"{cw}.label")
-    ncols = len(columns)
-    rows = obj["rows"]
-    if not isinstance(rows, list) or not (1 <= len(rows) <= MAX_MATRIX_ROWS):
+    if "bind_options" in obj:
+        _check_bind_options(obj["bind_options"], "approval_matrix.bind_options", option_labels)
+    items = obj["items"]
+    if not isinstance(items, list) or not (MIN_MATRIX_ITEMS <= len(items) <= MAX_MATRIX_ITEMS):
         raise DecisionArtifactError(
-            f"approval_matrix.rows must be a list of 1 to {MAX_MATRIX_ROWS} rows"
+            f"approval_matrix.items must be a list of {MIN_MATRIX_ITEMS} to {MAX_MATRIX_ITEMS} items"
         )
-    for i, row in enumerate(rows):
-        rw = f"approval_matrix.rows[{i}]"
-        if not isinstance(row, list) or len(row) != ncols:
-            raise DecisionArtifactError(f"{rw} must be a list of exactly {ncols} cells")
-        for j, cell in enumerate(row):
-            _check_cell(cell, f"{rw}[{j}]")
-    if "required_approvals" in obj:
-        value = obj["required_approvals"]
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-            raise DecisionArtifactError("approval_matrix.required_approvals must be a non-negative integer")
-    if "policy" in obj:
-        _check_text(obj["policy"], "approval_matrix.policy")
+    keys: set[str] = set()
+    for i, item in enumerate(items):
+        iw = f"approval_matrix.items[{i}]"
+        if not isinstance(item, dict):
+            raise DecisionArtifactError(f"{iw} must be an object")
+        _check_required_fields(
+            item,
+            {"key", "label", "detail", "default"},
+            {"key", "label", "default"},
+            iw,
+        )
+        key = _check_derived_key(item["key"], f"{iw}.key")
+        if key in keys:
+            raise DecisionArtifactError(f"{iw}.key: duplicates {key!r}")
+        keys.add(key)
+        _check_text(item["label"], f"{iw}.label")
+        if "detail" in item:
+            _check_text(item["detail"], f"{iw}.detail")
+        default = item["default"]
+        if default not in MATRIX_DEFAULTS:
+            raise DecisionArtifactError(
+                f"{iw}.default: must be one of {', '.join(MATRIX_DEFAULTS)}, got {default!r}"
+            )
 
 
 _VALIDATORS: dict[str, Callable[[dict[str, Any]], None]] = {
@@ -428,13 +668,24 @@ _VALIDATORS: dict[str, Callable[[dict[str, Any]], None]] = {
     "live_evals": _validate_live_evals,
     "live_shipping": _validate_live_shipping,
     "live_bead_tree": _validate_live_bead_tree,
-    "param_picker": _validate_param_picker,
-    "approval_matrix": _validate_approval_matrix,
 }
 
 
-def validate_artifact(obj: Any) -> dict[str, Any]:
-    """Validate one decoded artifact object; return it unchanged or raise DecisionArtifactError."""
+def validate_artifact(
+    obj: Any,
+    *,
+    live_ids: set[str] | None = None,
+    option_labels: set[str] | None = None,
+) -> dict[str, Any]:
+    """Validate one decoded artifact object; return it unchanged or raise DecisionArtifactError.
+
+    ``live_ids`` and ``option_labels`` carry card context for Group C artifacts:
+    ``live_ref`` SafeExpr nodes must name a live_* artifact in the same card and
+    ``bind_options`` must match an exact option label of the card. When a
+    context argument is ``None`` (standalone validation/tests), the corresponding
+    card-membership check is skipped while the syntactic/closed-shape rules stay
+    enforced.
+    """
     if not isinstance(obj, dict):
         raise DecisionArtifactError("a decision artifact must be a JSON object")
     kind = obj.get("kind")
@@ -442,7 +693,12 @@ def validate_artifact(obj: Any) -> dict[str, Any]:
         raise DecisionArtifactError("unknown kind: a decision artifact kind must be one of " + ", ".join(ARTIFACT_KINDS))
     try:
         _check_fields(obj, kind)
-        _VALIDATORS[kind](obj)
+        if kind == "param_picker":
+            _validate_param_picker(obj, live_ids, option_labels)
+        elif kind == "approval_matrix":
+            _validate_approval_matrix(obj, option_labels)
+        else:
+            _VALIDATORS[kind](obj)
     except DecisionArtifactError:
         raise
     except (KeyError, TypeError, ValueError) as exc:
@@ -584,7 +840,48 @@ def _check_keys_safe(obj: dict[str, Any], allowed: set[str], where: str, errors:
 # --- metadata parsing and decision view -------------------------------------------
 
 
-def _parse_artifacts(meta: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+def _card_option_labels(meta: dict[str, Any], cfg: Any = None) -> set[str]:
+    """Extract the card's option labels (exact + whitespace-squashed) from metadata.
+
+    Producer cards store ``options`` as a list of strings / ``{label}`` objects;
+    Amaryl gate metadata also uses ``|``-delimited strings under ``options`` or
+    ``feng_options`` (or a configured ``options_meta_key``).
+    """
+    raw: Any = None
+    config_key = getattr(cfg, "options_meta_key", "") if cfg is not None else ""
+    if config_key:
+        raw = meta.get(config_key)
+    if raw is None or raw == "":
+        raw = meta.get("options")
+    if raw is None or raw == "":
+        raw = meta.get("feng_options")
+    labels: set[str] = set()
+    entries: list[Any]
+    if isinstance(raw, str):
+        entries = raw.split("|")
+    elif isinstance(raw, list):
+        entries = raw
+    else:
+        return labels
+    for entry in entries:
+        if isinstance(entry, str):
+            candidate = entry.strip()
+        elif isinstance(entry, dict) and isinstance(entry.get("label"), str):
+            candidate = entry["label"]
+        else:
+            continue
+        if not candidate:
+            continue
+        labels.add(candidate)
+        labels.add(" ".join(candidate.split()))
+    return labels
+
+
+def _parse_artifacts(
+    meta: dict[str, Any],
+    *,
+    option_labels: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     warnings: list[str] = []
     if METADATA_ARTIFACTS_KEY not in meta:
         return [], warnings
@@ -606,14 +903,23 @@ def _parse_artifacts(meta: dict[str, Any]) -> tuple[list[dict[str, Any]], list[s
     if not data:
         warnings.append("decision_artifacts is empty (expected 1 to 8 artifacts)")
         return [], warnings
+    labels = _card_option_labels(meta) if option_labels is None else option_labels
+    live_ids = {
+        item["id"]
+        for item in data
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and item.get("kind") in LIVE_KINDS
+    }
     artifacts: list[dict[str, Any]] = []
     seen: set[str] = set()
+    interactive_seen = False
     for i, item in enumerate(data):
         if len(artifacts) >= MAX_ARTIFACTS:
             warnings.append(f"artifact[{i}]: dropped (at most {MAX_ARTIFACTS} artifacts)")
             continue
         try:
-            validated = validate_artifact(item)
+            validated = validate_artifact(item, live_ids=live_ids, option_labels=labels)
         except DecisionArtifactError as exc:
             reason = " ".join(str(exc).split())[:160]
             warnings.append(f"artifact[{i}]: dropped ({reason})")
@@ -626,16 +932,23 @@ def _parse_artifacts(meta: dict[str, Any]) -> tuple[list[dict[str, Any]], list[s
             warnings.append(f"artifact[{i}]: dropped (duplicate id {aid!r})")
             continue
         seen.add(aid)
+        if validated["kind"] in INTERACTIVE_KINDS:
+            if interactive_seen:
+                warnings.append(
+                    f"artifact[{i}]: dropped (at most 1 interactive binding artifact per card)"
+                )
+                continue
+            interactive_seen = True
         artifacts.append(validated)
     return artifacts, warnings
 
 
-def decision_artifact_summary(issue: dict[str, Any]) -> dict[str, Any]:
+def decision_artifact_summary(issue: dict[str, Any], cfg: Any = None) -> dict[str, Any]:
     """Lightweight queue flags: count + live/interactive booleans. Never hydrates."""
     meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
     if not isinstance(meta, dict) or METADATA_ARTIFACTS_KEY not in meta:
         return {"artifact_count": 0, "has_live_artifacts": False, "has_interactive_binding": False}
-    artifacts, _warnings = _parse_artifacts(meta)
+    artifacts, _warnings = _parse_artifacts(meta, option_labels=_card_option_labels(meta, cfg))
     return {
         "artifact_count": len(artifacts),
         "has_live_artifacts": any(a["kind"] in LIVE_KINDS for a in artifacts),
@@ -658,7 +971,8 @@ def build_decision_view(
     meta = issue.get("metadata") if isinstance(issue, dict) else {}
     if not isinstance(meta, dict) or METADATA_ARTIFACTS_KEY not in meta:
         return None
-    artifacts, warnings = _parse_artifacts(meta)
+    option_labels = _card_option_labels(meta, cfg)
+    artifacts, warnings = _parse_artifacts(meta, option_labels=option_labels)
     layout: dict[str, Any] | None = None
     if artifacts:
         ids = [a["id"] for a in artifacts]
