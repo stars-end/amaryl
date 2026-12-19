@@ -942,12 +942,15 @@ const reportErrors = (label, errors) => {
     const m = /fx-gate-[a-z0-9]+/.exec(txt)
     return m ? m[0] : ''
   }
-  const openRailAt = async (hash) => {
+  // `beforeGoto` installs page-layer routes before anything loads, for a test that has to hold
+  // the page to a snapshot (an event stream it keeps closed, answers it freezes).
+  const openRailAt = async (hash, { beforeGoto } = {}) => {
     const ctx = await browser.newContext({ viewport: { width: 3440, height: 1440 }, deviceScaleFactor: 1 })
     const page = await ctx.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
     page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`) })
+    if (beforeGoto) await beforeGoto(ctx)
     await page.goto(`${BASE}/${hash}`)
     const rail = page.locator(RAIL)
     await rail.waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail(`rail-card: the rail is not docked beside ${hash}`))
@@ -1225,6 +1228,153 @@ const reportErrors = (label, errors) => {
         if (railResults !== 1) fail(`rail-card: the rail card does not show its own result (${railResults})`)
       } finally {
         reportErrors('rail-card-submit-deep', errors)
+        await ctx.close()
+      }
+    }
+
+    // C. "Reload latest" on the rail card clears the RAIL's stale state, and nothing but it.
+    //    A question the server refuses with 409 stale_revision parks the refusal in the rail's
+    //    own banner slot, and that slot is what keeps the card stale (the next reply is routed
+    //    to the guard again). The reload used to clear the MAIN card's slot instead, so the rail
+    //    stayed stuck and the main card's own result vanished from the side.
+    {
+      const GATE = 'fx-gate-other'
+      const MAIN_RESULT = 'MAIN_CARD_RESULT_MARKER'
+      await resetFixture().then((r) => r.json())
+      // The page holds `…#0` for this card while the server moves to `…#1`: SSE is never
+      // opened and the queue and the gate's detail keep answering the pre-change snapshot. The
+      // card then composes its question against `…#0`, exactly as it would when a change lands
+      // between its last refresh and the founder's click, and the server refuses it.
+      const frozenQueue = await (await fetch(`${BASE}/api/queue`)).text()
+      const frozenDetail = await (await fetch(`${BASE}/api/detail/${GATE}`)).text()
+      const { ctx, page, errors } = await openRailAt('#/home', { beforeGoto: async (ctx) => {
+        await ctx.route('**/api/events', (route) => route.abort())
+        await ctx.route('**/api/queue', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: frozenQueue }))
+        await ctx.route(`**/api/detail/${GATE}`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: frozenDetail }))
+      } })
+      const railCard = page.locator(RAIL_PANE)
+      const mainPane = page.locator('main.am-main > .am-view [data-testid="inbox-reading-pane"]')
+      const banner = (scope, text) => scope.locator('[role="status"]').filter({ hasText: text })
+      const dialog = page.locator('[data-slot="dialog-content"]')
+      const railStale = railCard.locator('[data-testid="ask-stale-banner"]')
+      const questionStatuses = []
+      page.on('response', (res) => {
+        if (res.request().method() === 'POST' && res.url().includes('/api/question')) questionStatuses.push(res.status())
+      })
+      try {
+        // Demo mode stands in for the challenge: the fixture has no signer.
+        await ctx.route('**/api/auth/challenge', (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ challenge_id: 'fixture-challenge', demo_bypass: true }),
+          }),
+        )
+        // The main card gets a result of its own (its answer is refused with a 500 by the page
+        // layer): whatever the rail does afterwards must not touch it.
+        await ctx.route('**/api/answer', (route) =>
+          route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: MAIN_RESULT }) }),
+        )
+        await mainPane.getByTestId('ask-approve').click()
+        await banner(mainPane, MAIN_RESULT).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+        if ((await banner(mainPane, MAIN_RESULT).count()) !== 1) fail('rail-card-reload: the main card never got its own result banner to protect')
+
+        await railRow(page, GATE).click()
+        await page.waitForTimeout(500)
+        // Out of band: another caller posts a question, so the server moves to `…#1`.
+        const foreign = await (
+          await fetch(`${BASE}/api/question`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ issue_id: GATE, body: 'Which replica region?', expected_updated_at: '' }),
+          })
+        ).json()
+        if (foreign.ok !== true) fail(`rail-card-reload: the out-of-band write did not land ${JSON.stringify(foreign)}`)
+
+        // From the rail card: a question composed against the `…#0` it still holds.
+        const choice = railCard.getByRole('radio', { name: /Need more information/ })
+        await choice.scrollIntoViewIfNeeded()
+        await choice.click()
+        const note = railCard.getByPlaceholder('What do you need to know? (required)')
+        await note.scrollIntoViewIfNeeded()
+        await note.fill('Which region?')
+        await railCard.getByTestId('ask-approve').click()
+        await dialog.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+        if (questionStatuses.length !== 1 || questionStatuses[0] !== 409) {
+          fail(`rail-card-reload: the rail card's question was not refused by the server with one 409 (got ${JSON.stringify(questionStatuses)})`)
+        } else log('rail-card-reload: a question against the stale revision is refused by the server (409) and opens the rail card\'s guard')
+        if ((await railStale.count()) !== 1) fail(`rail-card-reload: the refused write does not leave the rail card stale (${await railStale.count()} banner(s))`)
+
+        // "Reload latest": the rail card's own stale state goes, and the main card's stays.
+        await dialog.getByRole('button', { name: /Reload latest/ }).click()
+        await page.waitForTimeout(800)
+        if (await dialog.count()) fail('rail-card-reload: Reload latest left the rail card\'s guard dialog open')
+        if ((await railStale.count()) !== 0) fail(`rail-card-reload: Reload latest left the RAIL card stale (${await railStale.count()} banner(s)): the next reply is still trapped in the guard`)
+        else log('rail-card-reload: Reload latest clears the rail card\'s stale state')
+        if ((await banner(mainPane, MAIN_RESULT).count()) !== 1) {
+          fail(`rail-card-reload: Reload latest on the rail card wiped the MAIN card's own result (${await banner(mainPane, MAIN_RESULT).count()} left)`)
+        } else log('rail-card-reload: Reload latest on the rail card leaves the main card\'s result alone')
+
+        // The card is usable again: the next question posts (the frozen `…#0` gets it refused
+        // a second time, which is the proof the guard is no longer in the way).
+        const again = railCard.getByPlaceholder('What do you need to know? (required)')
+        if ((await again.count()) !== 1) fail('rail-card-reload: the rail card lost its question composer after the reload')
+        await again.fill('And the budget?')
+        await railCard.getByTestId('ask-approve').click()
+        await page.waitForTimeout(1200)
+        if (questionStatuses.length !== 2) {
+          fail(`rail-card-reload: the next question after a reload never left the card (${questionStatuses.length} write(s); it is still trapped in the stale guard)`)
+        } else log('rail-card-reload: the next question after a reload leaves the card instead of reopening the guard')
+        if ((await banner(mainPane, MAIN_RESULT).count()) !== 1) fail('rail-card-reload: a second write from the rail card touched the main card\'s result')
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'rail-card-reload-latest-3440x1440.png') })
+      } finally {
+        // The 500 is the main card's refused answer, the 409s are the rail's refused questions,
+        // and ERR_FAILED is the event stream this test keeps closed.
+        reportErrors('rail-card-reload', errors.filter((e) => !/status of 500|status of 409|ERR_FAILED/.test(e)))
+        await ctx.close()
+      }
+    }
+
+    // D. A result is its gate's. Switching the rail to another row used to carry the previous
+    //    gate's stale/ok/error banner along, so the next gate opened already "answered" or
+    //    already "stale". The main view clears its banner when it switches asks (openAsk); the
+    //    rail's slot is its own, so it has to do the same.
+    {
+      await resetFixture().then((r) => r.json())
+      const { ctx, page, errors } = await openRailAt('#/home')
+      const railCard = page.locator(RAIL_PANE)
+      const RESULT = 'RAIL_CARRYOVER_MARKER'
+      const banner = (scope, text) => scope.locator('[role="status"]').filter({ hasText: text })
+      const cardGate = async (scope) => ((await scope.locator('header').first().innerText({ timeout: 1500 }).catch(() => '')).match(/fx-gate-[a-z0-9]+/)?.[0]) || ''
+      try {
+        await ctx.route('**/api/auth/challenge', (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ challenge_id: 'fixture-challenge', demo_bypass: true }),
+          }),
+        )
+        await ctx.route('**/api/answer', (route) =>
+          route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: RESULT }) }),
+        )
+        await railRow(page, 'fx-gate-other').click()
+        await page.waitForTimeout(500)
+        await railCard.getByTestId('ask-approve').click()
+        await banner(railCard, RESULT).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+        if ((await banner(railCard, RESULT).count()) !== 1) fail('rail-card-carryover: the refused answer left no result on the rail card to carry over')
+        // Another row, read in place.
+        await railRow(page, 'fx-gate-p0').click()
+        await page.waitForTimeout(700)
+        if ((await cardGate(railCard)) !== 'fx-gate-p0') fail(`rail-card-carryover: the rail did not switch to fx-gate-p0 (got "${await cardGate(railCard)}")`)
+        const carried = await banner(railCard, RESULT).count()
+        if (carried !== 0) fail(`rail-card-carryover: the previous gate's result banner shows on the next gate (${carried})`)
+        else log('rail-card-carryover: switching the rail to another gate shows no carried-over banner')
+        // Back to the first gate: its old result is not resurrected either.
+        await railRow(page, 'fx-gate-other').click()
+        await page.waitForTimeout(700)
+        if ((await banner(railCard, RESULT).count()) !== 0) fail('rail-card-carryover: coming back to a gate resurrects its old result banner')
+      } finally {
+        reportErrors('rail-card-carryover', errors.filter((e) => !/status of 500/.test(e)))
         await ctx.close()
       }
     }
