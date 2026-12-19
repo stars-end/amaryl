@@ -101,10 +101,16 @@ describe('Settings openers', () => {
     // The Home inbox's header lives in the list component; the view forwards the opener.
     const inboxView = read('../src/inbox/UnifiedInboxView.tsx')
     assert.match(inboxView, /onSettings\?: \(\) => void/)
-    assert.match(inboxView, /onSettings=\{onSettings\}/)
+    // The split layout (Home) forwards the opener; the stacked one (the rail) sits under
+    // chrome that already carries Settings and renders no title bar to put a gear in.
+    assert.match(inboxView, /onSettings=\{stacked \? undefined : onSettings\}/)
+    assert.match(inboxView, /titleBar=\{!stacked\}/)
     const inbox = read('../src/inbox/UnifiedInboxList.tsx')
     assert.match(inbox, /onSettings\?: \(\) => void/)
     assert.match(inbox, /ml-auto hidden items-center gap-1 md:flex/)
+    assert.match(inbox, /titleBar\?: boolean/)
+    assert.match(inbox, /titleBar = true/)
+    assert.match(inbox, /\{titleBar && \(\s*<div className="flex items-center gap-2 px-2 pb-2">\s*<h1 className="m-0 text-sm font-bold tracking-tight text-foreground">Home<\/h1>/)
     assert.match(inbox, /data-testid="settings-open-header"/)
     assert.match(inbox, /aria-label="Settings"/)
     assert.match(inbox, /import\s*\{[\s\S]*?\bSettings\b[\s\S]*?\}\s*from 'lucide-react'/)

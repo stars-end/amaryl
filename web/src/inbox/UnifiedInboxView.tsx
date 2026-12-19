@@ -116,12 +116,14 @@ export function UnifiedInboxView({
           data={listData}
           selected={selected}
           todayLabel={todayLabel}
-          demoBanner={demoBanner}
-          alertsCount={alertsCount}
-          unreadFeed={unreadFeed}
-          webPush={webPush}
-          onToggleFeed={onToggleFeed}
-          onSettings={onSettings}
+          // Stacked, the list sits under the rail's own header: Home's title bar would repeat
+          // its Feed toggle, bell and Settings, so it renders for the split layout alone.
+          demoBanner={stacked ? undefined : demoBanner}
+          alertsCount={stacked ? 0 : alertsCount}
+          unreadFeed={stacked ? false : unreadFeed}
+          webPush={stacked ? null : webPush}
+          onToggleFeed={stacked ? undefined : onToggleFeed}
+          onSettings={stacked ? undefined : onSettings}
           answeredOpen={answeredOpen}
           onToggleAnswered={() => setAnsweredOpen((v) => !v)}
           withdrawnOpen={withdrawnOpen}
@@ -134,6 +136,7 @@ export function UnifiedInboxView({
           repoHues={repoHues}
           divided={showDetail}
           dividedFrom={stacked ? 'below' : 'right'}
+          titleBar={!stacked}
           onSelect={onSelect}
           onRefreshBrief={onRefreshBrief}
         />

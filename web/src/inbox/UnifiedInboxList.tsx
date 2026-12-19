@@ -53,6 +53,12 @@ export interface UnifiedInboxListProps {
   divided?: boolean
   /** Which edge of the list the pane is on. Defaults to `right`. */
   dividedFrom?: 'right' | 'below'
+  /**
+   * Whether to render the Home title bar ("Home", today, Feed, bell, Settings). Off where the
+   * list sits inside chrome that already carries those: the rail's own header, and the main
+   * view's own bar beside it.
+   */
+  titleBar?: boolean
   onSelect: (key: string) => void
   /** Re-runs the daily brief for one repo (`POST /api/scopes/<repo>/refresh`). */
   onRefreshBrief?: (repo: string) => void
@@ -316,6 +322,7 @@ export function UnifiedInboxList({
   repoHues,
   divided = false,
   dividedFrom = 'right',
+  titleBar = true,
   onSelect,
   onRefreshBrief,
 }: UnifiedInboxListProps) {
@@ -334,32 +341,34 @@ export function UnifiedInboxList({
       aria-label="Inbox"
       data-testid="inbox-list"
     >
-      <div className="flex items-center gap-2 px-2 pb-2">
-        <h1 className="m-0 text-sm font-bold tracking-tight text-foreground">Home</h1>
-        <span data-testid="home-today" className="text-[11.5px] text-muted-foreground">
-          {todayLabel}
-        </span>
-        <div className="ml-auto hidden items-center gap-1 md:flex">
-          {onToggleFeed && (
-            <FeedButton alertsCount={alertsCount} unreadFeed={unreadFeed} onClick={onToggleFeed} />
-          )}
-          {webPush && <PushNotificationBell webPush={webPush} variant="topbar" />}
-          {onSettings && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-7 text-muted-foreground hover:bg-accent hover:text-foreground"
-              title="Settings (⌘,)"
-              aria-label="Settings"
-              data-testid="settings-open-header"
-              onClick={onSettings}
-            >
-              <Settings size={14} />
-            </Button>
-          )}
+      {titleBar && (
+        <div className="flex items-center gap-2 px-2 pb-2">
+          <h1 className="m-0 text-sm font-bold tracking-tight text-foreground">Home</h1>
+          <span data-testid="home-today" className="text-[11.5px] text-muted-foreground">
+            {todayLabel}
+          </span>
+          <div className="ml-auto hidden items-center gap-1 md:flex">
+            {onToggleFeed && (
+              <FeedButton alertsCount={alertsCount} unreadFeed={unreadFeed} onClick={onToggleFeed} />
+            )}
+            {webPush && <PushNotificationBell webPush={webPush} variant="topbar" />}
+            {onSettings && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7 text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Settings (⌘,)"
+                aria-label="Settings"
+                data-testid="settings-open-header"
+                onClick={onSettings}
+              >
+                <Settings size={14} />
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {demoBanner}
 
       <section aria-label="Needs Decision" data-testid="inbox-section-decisions" data-section="decisions">

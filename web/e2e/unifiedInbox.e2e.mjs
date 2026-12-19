@@ -1100,6 +1100,37 @@ const reportErrors = (label, errors) => {
     }
   }
 
+  // 4. Stacked, the rail carries one chrome: not Home's title bar again under the rail's own.
+  //    Home's bar is the "Home" title with today, the Feed toggle, the bell and Settings.
+  for (const [width, height, hash, label] of [[3440, 1440, '#/s', 'sessions-3440'], [3440, 1440, '#/home', 'home-3440'], [1920, 1080, '#/home', 'home-1920']]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`) })
+    const tag = `rail-chrome-${label}`
+    try {
+      await page.goto(`${BASE}/${hash}`)
+      const rail = page.locator(RAIL)
+      if (width < 2200) {
+        // Laptop width: the rail is an overlay the founder opens.
+        await page.keyboard.press('Control+i')
+      }
+      await rail.waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail(`${tag}: the rail did not open`))
+      if ((await rail.count()) === 1) {
+        const homeTitle = rail.locator('[data-testid="inbox-list"] h1', { hasText: 'Home' })
+        if ((await homeTitle.count()) !== 0) fail(`${tag}: the rail repeats Home's "Home" title inside the rail chrome`)
+        if ((await rail.locator('[data-testid="settings-open-header"]').count()) !== 0) fail(`${tag}: the rail repeats Home's Settings header control`)
+        // Home's own inbox still has exactly one title bar, wherever it renders.
+        const homeBars = await page.locator('main.am-main > .am-view [data-testid="unified-inbox"] [data-testid="inbox-list"] h1', { hasText: 'Home' }).count()
+        if (hash === '#/home' && width >= 2200 && homeBars !== 1) fail(`${tag}: expected exactly one Home title bar in main, got ${homeBars}`)
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-rail-chrome-${label}.png`) })
+      }
+    } finally {
+      reportErrors(tag, errors)
+      await ctx.close()
+    }
+  }
 }
 
 // ---- 9. No horizontal overflow + review PNGs across viewports ----------------------
