@@ -339,8 +339,14 @@ async function placeholderFacts(page) {
     else if (mid.y < start.y + (dragTo - y) * 0.5) {
       fail(`phone: dragging the sibling sheet down does not move it (top ${start.y | 0} -> ${mid.y | 0}, pointer moved ${(dragTo - y) | 0}px)`)
     } else log(`phone: the sibling sheet follows a drag down (top ${start.y | 0} -> ${mid.y | 0})`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sibling-sheet-drag-390x844.png') })
     await page.mouse.up()
     await dismissed('a drag down')
+    // The slide-out takes half a second; capture the session once the overlay has gone too.
+    if (SHOTS) {
+      await page.waitForTimeout(700)
+      await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sibling-sheet-dismissed-390x844.png') })
+    }
   }
   if ((await session()) !== 'lumen-park:oc') fail(`phone: the drag dismissal changed the session to ${await session()}`)
   else log('phone: dismissing the sheet leaves the open session on screen')
