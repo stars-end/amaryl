@@ -148,6 +148,8 @@ describe('DecisionArtifactView', () => {
     assert.match(html, /data-testid="decision-gallery-scrub"/)
     assert.match(html, /per helios · 5m/)
     assert.match(html, /data-testid="decision-artifact-provenance"/)
+    const cards = html.match(/data-testid="decision-artifact"[^>]*class="[^"]*@container/g) ?? []
+    assert.equal(cards.length, 7, 'each artifact card body is a size container for its children')
     assert.equal((html.match(/data-testid="decision-artifact"/g) || []).length, 7)
   })
 

@@ -474,7 +474,7 @@ function ArtifactBody({
       data-artifact-id={artifact.id}
       data-artifact-kind={artifact.kind}
       className={cn(
-        'flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3',
+        '@container flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3',
         span2 && 'min-w-0 @[560px]:col-span-2',
       )}
     >
