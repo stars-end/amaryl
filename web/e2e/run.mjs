@@ -1,7 +1,7 @@
 /**
  * `npm run e2e`: start the synthetic fixture backend, run the behavioural
- * gates (Sessions stability, pane chrome / toolbar, the left sidebar,
- * colour schemes, the per-viewport-tier layout profiles, the per-column
+ * gates (Sessions stability, pane chrome / toolbar, the left sidebar, its
+ * simplified summary-first rail and its 48px collapsed strip, colour schemes, the per-viewport-tier layout profiles, the per-column
  * session dropdown, Model Evals, the sidebar Model quality (24h) card,
  * then Fleet -> Shipping Speed) against the
  * built `amaryl/web_dist`, stop the backend.
@@ -51,6 +51,7 @@ let code = 0
 // land in different shards instead of stacking up in one.
 const SPECS = [
   'sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'sidebarCollapse.e2e.mjs',
+  'sidebarSimplify.e2e.mjs',
   'schemes.e2e.mjs', 'sessionSwitcher.e2e.mjs',
   'layoutProfiles.e2e.mjs', 'laptopRules.e2e.mjs', 'founderTimezone.e2e.mjs',
   'evals.e2e.mjs', 'modelQuality.e2e.mjs', 'fleetSpeed.e2e.mjs',

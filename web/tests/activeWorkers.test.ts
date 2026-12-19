@@ -108,6 +108,23 @@ test('active workers: needs-you is amber, everything else is not; a failed worke
   ])
 })
 
+test('active workers: the summary counts the workers on the books and lists only the exceptions by default', () => {
+  const out = buildActiveWorkers(model())
+  // c waits on a permission: the one exception; a and d are healthy and hidden behind the summary.
+  assert.deepEqual(out.attention.map((r) => r.key), ['worker:c'])
+  assert.equal(out.workerCount, 3)
+  assert.equal(out.summaryText, '3 workers · 1 needs attention')
+  // A worker still on the books that stalled is an exception too, and never folds into Recent.
+  const stalled = w('s', 'orchid-bay', { worker_state: 'stalled' })
+  const out2 = buildActiveWorkers(model({ web: [oc('orchid-bay', [w('live', 'orchid-bay'), stalled, w('gone', 'orchid-bay', { active: false })])] }))
+  assert.deepEqual(out2.attention.map((r) => [r.key, r.needsYou, r.note]), [['worker:s', false, 'stalled']])
+  assert.equal(out2.summaryText, '2 workers · 1 needs attention')
+  assert.deepEqual(out2.recent.map((r) => r.key), ['worker:gone'], 'a stalled worker is not Recent')
+  const ok = buildActiveWorkers(model({ web: [oc('orchid-bay', [w('live', 'orchid-bay')])] }))
+  assert.deepEqual(ok.attention, [])
+  assert.equal(ok.summaryText, '1 worker · all healthy')
+})
+
 test('active workers: label is the bead title when the board knows it, else the bead id; host and elapsed from the payload', () => {
   const out = buildActiveWorkers(model({ issueTitle: (id) => (id === 'fx-c' ? 'Fixture permission gate' : undefined) }))
   assert.equal(out.running[0].label, 'Fixture permission gate')
@@ -211,7 +228,7 @@ test('sidebar: the leads tree is gone and Active Workers sits in its place', () 
   assert.equal(/COLLAPSED_REPOS_KEY|collapsedRepos/.test(sidebar), false, 'repo collapse state has no tree to collapse')
   assert.match(sidebar, /<ActiveWorkers/)
   const workers = read('shell/ActiveWorkers.tsx')
-  assert.match(workers, /data-testid="active-workers"/)
+  assert.match(workers, /testid="active-workers"/)
   assert.equal(workers.includes('data-testid="repo-tree"'), false)
   assert.equal(sidebar.includes('data-testid="sidebar-repos"'), false)
   assert.equal(sidebar.includes('data-testid="repo-tree"'), false)

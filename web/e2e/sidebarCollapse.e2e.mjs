@@ -154,6 +154,9 @@ async function focusFirstDotByKeyboard(page) {
   await openRoute(page, '/needs')
   const expanded = await sidebarWidth(page)
   if (Math.round(expanded) !== EXPANDED_WIDTH) fail(`collapse-1440: sidebar is ${expanded}px expanded, expected ${EXPANDED_WIDTH}px`)
+  // Every repo's dot: with the summary unfolded the fixture's four repos all have a worker row.
+  await page.locator('[data-testid="worker-summary"]').click()
+  await page.locator('[data-testid="worker-summary"][aria-expanded="true"]').waitFor({ timeout: 3000 })
   const repoCount = await page.locator('[data-testid="active-workers"] [data-worker-dot]').evaluateAll((els) => new Set(els.map((e) => getComputedStyle(e).getPropertyValue('--repo-h').trim())).size)
   if ((await page.locator(STRIP).count()) !== 0) fail('collapse-1440: a fresh device starts collapsed')
   // The control's shortcut hint carries exactly one backslash (JSX does not process escapes).

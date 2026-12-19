@@ -323,6 +323,17 @@ jobs:
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
 
+      - name: Simplified sidebar screenshots (default/expanded 3440x1440 and 1440x900, phone 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidebar-simplify-shots-shard${{ matrix.shard }}
+          path: e2e-shots/sidebar-simplify-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
+
       - name: Laptop rules screenshots (overlay open/closed, disabled 4x1 tooltip, 3440x1440 / 1440x900 / 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -472,6 +483,7 @@ jobs:
       # The final artifact names. Each is reassembled from the shards' `<name>-shard<N>` uploads.
       ARTIFACTS: >-
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
+        sidebar-simplify-shots
         shipping-speed-shots model-quality-shots pane-headers-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
         scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
@@ -532,6 +544,14 @@ jobs:
         with:
           name: sidebar-collapse-shots
           path: sidebar-collapse-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Simplified sidebar screenshots (default/expanded 3440x1440 and 1440x900, phone 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidebar-simplify-shots
+          path: sidebar-simplify-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Shipping Speed screenshots (3440x1440, 1440x900, 390x844)

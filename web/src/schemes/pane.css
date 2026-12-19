@@ -97,7 +97,8 @@
 /* Carriers: the pane frame and every sidebar row / rail button that sets --repo-h inline. */
 .am-pane-frame,
 .sb-worker,
-.sb-repo__rail {
+.sb-repo__rail,
+.sb-stat-row {
   --repo-ink: oklch(var(--repo-l) var(--repo-c) var(--repo-h));
   --repo-ink-selected: oklch(0.62 var(--repo-c) var(--repo-h));
   --repo-ink-active: oklch(0.86 var(--repo-c) var(--repo-h));

@@ -319,8 +319,54 @@ export const SLOT_MAP_MIN_TILES = 3
 export const TALL_QUERY = `(min-height: ${TALL_MIN_HEIGHT_PX}px)`
 export const SLOT_MAP_QUERY = `(min-height: ${SLOT_MAP_MIN_HEIGHT_PX}px)`
 
-export const WORKERS_EXPANDED_KEY = 'amaryl.sidebar.workers.expanded.v1'
-export type WorkerExpandPrefs = Record<string, boolean>
+/** Rail sections a founder can fold, with the choice remembered per device. */
+export type RailSection = 'workers' | 'slots' | 'recent' | 'stats'
+
+export const RAIL_PREFS_KEY = 'amaryl.sidebar.sections.v1'
+export const SECTIONS: readonly RailSection[] = ['workers', 'slots', 'recent', 'stats']
+export type RailPrefs = Partial<Record<RailSection, boolean>>
+
+type ReadableStorage = { getItem(key: string): string | null }
+type WritableStorage = { setItem(key: string, value: string): void }
+
+function defaultStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+/** The stored fold choices; corrupt or unknown entries read as "no choice". */
+export function loadRailPrefs(storage: ReadableStorage | null = defaultStorage()): RailPrefs {
+  try {
+    const raw = storage?.getItem(RAIL_PREFS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: RailPrefs = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if ((SECTIONS as readonly string[]).includes(key) && typeof value === 'boolean') out[key as RailSection] = value
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function saveRailPrefs(prefs: RailPrefs, storage: WritableStorage | null = defaultStorage()): void {
+  try {
+    storage?.setItem(RAIL_PREFS_KEY, JSON.stringify(prefs))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The preference for one section; `fallback` applies until the founder folds or unfolds it. */
+export function railPref(prefs: RailPrefs, section: RailSection, fallback: boolean): boolean {
+  const explicit = prefs[section]
+  return typeof explicit === 'boolean' ? explicit : fallback
+}
 
 export type SidebarWidthTier = 'compact' | 'wide' | 'ultra'
 
@@ -337,134 +383,6 @@ export function isTallSidebarHeight(heightPx: number): boolean {
 
 export function shouldShowSlotMap(heightPx: number, tileCount: number): boolean {
   return heightPx >= SLOT_MAP_MIN_HEIGHT_PX && tileCount >= SLOT_MAP_MIN_TILES
-}
-
-type ReadableStorage = { getItem(key: string): string | null }
-type WritableStorage = { setItem(key: string, value: string): void }
-
-function defaultStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
-}
-
-export function loadWorkerExpandPrefs(storage: ReadableStorage | null = defaultStorage()): WorkerExpandPrefs {
-  try {
-    const raw = storage?.getItem(WORKERS_EXPANDED_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const out: WorkerExpandPrefs = {}
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (key && typeof value === 'boolean') out[key] = value
-    }
-    return out
-  } catch {
-    return {}
-  }
-}
-
-export function saveWorkerExpandPrefs(
-  prefs: WorkerExpandPrefs,
-  storage: WritableStorage | null = defaultStorage(),
-): void {
-  try {
-    storage?.setItem(WORKERS_EXPANDED_KEY, JSON.stringify(prefs))
-  } catch {
-    /* ignore */
-  }
-}
-
-/**
- * Whether a lead's worker section renders expanded.
- *
- * An explicit user toggle always wins (and is persisted across reloads). With no
- * explicit choice, routine workers stay tucked behind the compact count chip on
- * tall viewports too (bd-l0134.8); only errored/stalled/needs-attention workers
- * surface separately (see `workerNeedsSurface`).
- */
-export function workersExpandedFor(
-  leadKey: string,
-  tall: boolean,
-  runningWorkers: number,
-  prefs: WorkerExpandPrefs,
-): boolean {
-  void tall
-  void runningWorkers
-  const explicit = prefs[leadKey]
-  if (typeof explicit === 'boolean') return explicit
-  return false
-}
-
-export interface SidebarHostWorkerSummary {
-  hostLabel: string
-  memoryUsedPct: number | null
-  memoryFreeGb: number | null
-  cpuUsedPct: number | null
-  runningWorkers: number
-  totalWorkers: number
-  remoteWorkers: number | null
-  text: string
-  detail: string
-}
-
-/** One-line host + worker summary shown above the Quota card on tall sidebars. */
-export function summarizeHostWorkers(
-  usage: UsageResponse | null | undefined,
-  rail: Pick<SidebarRailModel, 'primaryLeads' | 'secondaryLeads' | 'primaryRemoteGroups' | 'secondaryRemoteGroups'>,
-): SidebarHostWorkerSummary {
-  const host = usage?.compute?.host
-  const hostLabel = (host?.label || 'Host').trim() || 'Host'
-  const memoryUsedPct = host?.memory?.available ? Math.max(0, Math.min(100, Math.round(host.memory.used_pct))) : null
-  const memoryFreeGb = host?.memory?.available ? host.memory.free_gb : null
-  const cpuUsedPct = host?.cpu?.available ? Math.max(0, Math.min(100, Math.round(host.cpu.used_pct))) : null
-
-  let runningWorkers = 0
-  let totalWorkers = 0
-  const countWorkers = (workers: WorkerSession[]) => {
-    totalWorkers += workers.length
-    runningWorkers += workers.filter((w) => Boolean(w.active) || Boolean(w.needs_attention)).length
-  }
-  for (const chair of [...rail.primaryLeads, ...rail.secondaryLeads]) {
-    totalWorkers += chair.totalWorkers
-    runningWorkers += chair.activeWorkers.length
-  }
-  for (const group of [...rail.primaryRemoteGroups, ...rail.secondaryRemoteGroups]) {
-    countWorkers(visibleWorkers(group))
-  }
-
-  const colab = usage?.compute?.colab
-  const remoteWorkers =
-    colab?.available && typeof colab.remote_active_workers === 'number' ? colab.remote_active_workers : null
-
-  const memText = memoryUsedPct === null ? 'RAM n/a' : `RAM ${memoryUsedPct}%`
-  const workerText =
-    totalWorkers === 0
-      ? 'no workers'
-      : `${runningWorkers} of ${totalWorkers} ${totalWorkers === 1 ? 'worker' : 'workers'} running`
-  const text = `${hostLabel} · ${memText} · ${workerText}`
-
-  const memDetail =
-    memoryUsedPct === null
-      ? 'memory telemetry unavailable'
-      : `${memoryUsedPct}% used (${memoryFreeGb?.toFixed(1) ?? '?'} GB free of ${host?.memory?.total_gb?.toFixed(1) ?? '?'} GB)`
-  const cpuDetail = cpuUsedPct === null ? 'CPU n/a' : `CPU ${cpuUsedPct}%`
-  const remoteDetail = remoteWorkers === null ? '' : ` · ${remoteWorkers} remote active`
-  const detail = `${hostLabel}: ${memDetail} · ${cpuDetail} · workers ${runningWorkers}/${totalWorkers} running${remoteDetail}`
-
-  return {
-    hostLabel,
-    memoryUsedPct,
-    memoryFreeGb,
-    cpuUsedPct,
-    runningWorkers,
-    totalWorkers,
-    remoteWorkers,
-    text,
-    detail,
-  }
 }
 
 export interface SidebarSlotTile {

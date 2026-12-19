@@ -104,6 +104,18 @@ export async function waitForSessionModel(page, timeout = 15000) {
   )
 }
 
+/**
+ * Unfold the sidebar's worker summary so every running worker has its row. The rail is
+ * exception-first (e2e/sidebarSimplify.e2e.mjs gates the default); specs that read or click a
+ * healthy worker's row expand it first. A no-op where the summary is not rendered (the phone).
+ */
+export async function expandWorkers(page, root = '.am-sidebar[data-variant="side"]') {
+  const summary = page.locator(`${root} [data-testid="worker-summary"][aria-expanded="false"]`)
+  if ((await summary.count()) === 0) return
+  await summary.first().click()
+  await page.locator(`${root} [data-testid="worker-summary"][aria-expanded="true"]`).waitFor({ timeout: 3000 })
+}
+
 /** Wait until the live per-tier slots document lists exactly `names` (index-aligned). */
 export async function waitForLiveSlots(page, names, timeout = 5000) {
   const want = JSON.stringify(names)

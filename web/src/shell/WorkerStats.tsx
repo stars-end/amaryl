@@ -1,16 +1,19 @@
 /**
- * Worker stats for the sidebar: slots N/M, running per repo, host / CU
- * telemetry. Every number is read from a payload Amaryl already serves
- * (`/api/usage`, the worker rows); a stat with no source is left out.
+ * Worker stats for the sidebar: one compact line that expands to slots N/M,
+ * running per repo, host / CU telemetry. Every number is read from a payload
+ * Amaryl already serves (`/api/usage`, the worker rows); a stat with no source
+ * is left out.
  */
 import type { CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 import type { ActiveWorkersModel } from './activeWorkersModel'
+import { RailSectionShell, useRailSection } from './ActiveWorkers'
 import type { SidebarPoolMetrics } from './sidebarRailModel'
 
 export interface WorkerStatsProps {
   model: ActiveWorkersModel
   pool: SidebarPoolMetrics
+  /** Tall desktop sidebars open the stats by default; short ones stay one line until clicked. */
   tall: boolean
   onOpenUsage: () => void
 }
@@ -20,16 +23,36 @@ export interface WorkerStatsProps {
  * repo dot + name taking the free width and truncating with an ellipsis) and a value on the right that
  * never shrinks, wraps or moves; its digits are tabular so the values line up down the column.
  */
-const ROW = 'flex h-5 min-w-0 shrink-0 items-center gap-1.5 overflow-hidden px-2 text-[10.5px] whitespace-nowrap text-muted-foreground'
+const ROW = 'sb-stat-row flex h-5 min-w-0 shrink-0 items-center gap-1.5 overflow-hidden px-2 text-[10.5px] whitespace-nowrap text-muted-foreground'
 const KEY = 'shrink-0 font-semibold tracking-wider uppercase'
 const VALUE = 'shrink-0 font-mono tabular-nums text-foreground'
 
 export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps) {
   const hasAny = Boolean(model.slotsText) || model.perRepo.length > 0 || Boolean(pool.host.available) || pool.colab.available
+  const [open, toggle] = useRailSection('stats', tall)
   if (!hasAny) return null
+  // The compact line fits 220px: slots (from /api/usage) and how many repos are running. The per-repo
+  // counts are one click away, and in the tooltip.
+  const reposRunning = model.perRepo.length
+  const detail = [model.slotsText, ...model.perRepo.map((r) => `${r.repo} ${r.running}`)].filter(Boolean).join(' · ')
+  const compact = [model.slotsText, reposRunning ? `${reposRunning} ${reposRunning === 1 ? 'repo' : 'repos'}` : ''].filter(Boolean).join(' · ') || 'Stats'
   return (
-    <section className={cn('sb-workerstats flex min-w-0 flex-col gap-0 border-y border-sidebar-border py-1.5', tall && 'pb-2')} data-testid="worker-stats" aria-label="Worker stats">
-      <h3 className="flex h-5 shrink-0 items-center px-2 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">Workers</h3>
+    <RailSectionShell
+      section="stats"
+      open={open}
+      onToggle={toggle}
+      label="Worker stats"
+      line={
+        <>
+          <span className={KEY}>Stats</span>
+          <span className="min-w-0 flex-1 truncate text-[11px] font-normal tracking-normal text-muted-foreground" title={detail} data-testid="worker-stats-line">
+            {compact}
+          </span>
+        </>
+      }
+      testid="worker-stats"
+      className="border-y border-sidebar-border py-0"
+    >
       {model.slotsText && (
         <div className={ROW} data-stat="slots-row" title="Remote worker slots in use (from /api/usage)">
           <span className={KEY}>Slots</span>
@@ -47,7 +70,7 @@ export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps
           </span>
         </div>
       ))}
-      {tall && pool.host.available && (pool.host.memoryPct !== null || pool.host.cpuPct !== null) && (
+      {pool.host.available && (pool.host.memoryPct !== null || pool.host.cpuPct !== null) && (
         <div className={ROW} title={pool.host.label}>
           <span className={KEY}>Host</span>
           <span className={cn(VALUE, 'ml-auto min-w-0 truncate')} data-stat="host">
@@ -57,7 +80,7 @@ export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps
           </span>
         </div>
       )}
-      {tall && pool.colab.available && (
+      {pool.colab.available && (
         <button
           type="button"
           className={cn(ROW, 'cursor-pointer border-0 bg-transparent text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring')}
@@ -70,6 +93,6 @@ export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps
           </span>
         </button>
       )}
-    </section>
+    </RailSectionShell>
   )
 }

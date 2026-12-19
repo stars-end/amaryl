@@ -275,7 +275,8 @@
 .sb-row { --repo-c: 0.12; --repo-h: 260; }
 /* --repo-h is positional per row; --repo-c and the other repo tones are scheme tokens (schemes/pane.css). */
 .sb-worker,
-.sb-repo__rail { --repo-c: 0.12; --repo-h: 260; }
+.sb-repo__rail,
+.sb-stat-row { --repo-c: 0.12; --repo-h: 260; }
 .sb-repo__swatch {
   width: 8px;
   height: 8px;
@@ -293,7 +294,8 @@
   width: 16px;
   height: 16px;
   background: var(--repo-ink);
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--sidebar) 35%, transparent);
+  /* A filled dot: no hollow ring, the repo hue edge to edge. */
+  box-shadow: none;
 }
 .sb-strip .sb-repo__rail[data-selected='true'] .sb-repo__swatch { background: var(--repo-ink-selected); }
 
@@ -331,7 +333,7 @@
 }
 .sb-count--needs-you:not([data-needs-you]) { background: transparent; color: inherit; border-color: var(--color-line-card); }
 
-/* Slot badges: solid when on screen, dotted when the layout hides that slot. */
+/* Slot badges: filled with the repo tint on screen, flat muted ink for a slot the layout hides (never hollow). */
 .sb-slot-badge {
   min-width: 14px;
   height: 14px;
@@ -342,10 +344,26 @@
   color: var(--color-ink-2);
 }
 .sb-slot-badge--solid { background: var(--repo-fill); }
-.sb-slot-badge--dotted { border-style: dotted; background: transparent; color: var(--color-ink-4); }
+.sb-slot-badge--dotted { border-style: solid; border-color: var(--color-line-card); background: var(--color-chip); color: var(--color-ink-2); }
 
 /* The sidebar is a fixed-width column: nothing may paint past its right edge. */
 .am-sidebar { overflow-x: hidden; }
+
+/* Collapsible rail sections: the heading line is the toggle; its chevron turns when open. */
+.sb-section__line .chevron {
+  width: 0;
+  height: 0;
+  flex: 0 0 auto;
+  border-left: 4px solid currentColor;
+  border-bottom: 4px solid transparent;
+  border-top: 4px solid transparent;
+  opacity: 0.55;
+  transition: transform 120ms ease;
+}
+.sb-section[data-open='true'] .sb-section__line .chevron { transform: rotate(90deg); }
+.sb-section > * + * { margin-top: 0; }
+/* The all-healthy pip on the summary line: a filled live dot, nothing else. */
+.sb-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-live); }
 
 /* Active Workers (no leads tree). The repo dot always keeps its repo hue (a repo is never re-coloured by
    attention); needs-you is the amber row background, via .sb-row--needs-you above. */
@@ -359,6 +377,8 @@
 .sb-worker__title > span { display: inline; }
 .sb-worker--failed { color: var(--color-ink-2); }
 .sb-worker--failed .sb-repo__swatch { background: var(--color-ink-4); box-shadow: none; }
+.sb-repo__status { border-radius: 50%; }
+.sb-repo__status--unread { box-shadow: 0 0 0 1.5px var(--sidebar); }
 .sb-worker--recent { opacity: 0.8; }
 .sb-worker--recent .sb-repo__swatch { width: 6px; height: 6px; }
 .sb-worker--recent[data-worker-state='done'] .sb-repo__swatch { background: var(--color-live); box-shadow: none; }
@@ -370,4 +390,5 @@
   .am-pane-frame { transition: none; }
   .sb-pulse { animation: none; }
   .sb-repo__leaves { transition: none; }
+  .sb-section__line .chevron { transition: none; }
 }

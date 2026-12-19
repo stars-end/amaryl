@@ -24,7 +24,7 @@ import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { openSeededSessions, settleTier, slotsDoc } from './seedLayout.mjs'
-import { READ_SLOTS_EXPR, hasSlot } from './slotsDocument.mjs'
+import { READ_SLOTS_EXPR, expandWorkers, hasSlot } from './slotsDocument.mjs'
 
 /** The four fixture sessions, one per column, so no gate depends on rank order. */
 const QUAD_DOC = slotsDoc({
@@ -95,7 +95,8 @@ const slotState = (page) =>
 {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 })
   await openQuad(page)
-  // The sidebar carries no repo groups any more: a repo's colour is its workers' dots.
+  // The sidebar carries no repo groups any more: a repo's colour is its workers' dots (summary unfolded).
+  await expandWorkers(page)
   const dots = await page.locator('[data-testid="active-workers"] [data-worker-dot]').evaluateAll((els) =>
     els.map((el) => ({ color: getComputedStyle(el).backgroundColor, hue: getComputedStyle(el).getPropertyValue('--repo-h').trim() })),
   )
@@ -196,6 +197,7 @@ async function moveToSlot(page, from, to) {
   const workerDoc = { ...QUAD_DOC, slots: QUAD_DOC.slots.map((s, i) => (i === 3 ? { targetName: key, url: '/session/w_lp_1', kind: 'opencode' } : s)) }
   await openSeededSessions(page, `${BASE}/#/s`, workerDoc, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
   const beforeOpen = await slotState(page)
+  await expandWorkers(page)
   const row = page.locator(`[data-testid="active-workers"] [data-worker-row="${key}"]`)
   await row.waitFor({ timeout: 5000 }).catch(() => fail(`already-open: worker row ${key} missing`))
   if (!beforeOpen.slots.includes(key)) fail(`already-open: row ${key} is not open (${beforeOpen.slots.join(',')})`)

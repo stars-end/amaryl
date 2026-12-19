@@ -7,16 +7,15 @@ import {
   SLOT_MAP_QUERY,
   TALL_MIN_HEIGHT_PX,
   TALL_QUERY,
-  WORKERS_EXPANDED_KEY,
+  RAIL_PREFS_KEY,
+  loadRailPrefs,
+  railPref,
+  saveRailPrefs,
   buildSlotTiles,
   collectSlotSources,
   isTallSidebarHeight,
-  loadWorkerExpandPrefs,
-  saveWorkerExpandPrefs,
   shouldShowSlotMap,
   sidebarWidthTier,
-  summarizeHostWorkers,
-  workersExpandedFor,
 } from '../src/shell/sidebarRailModel.ts'
 import { ULTRA_PX, WIDE_PX } from '../src/lib/feedDock.ts'
 import type { UsageResponse } from '../src/types.ts'
@@ -74,55 +73,24 @@ describe('tall sidebar breakpoints', () => {
   })
 })
 
-describe('worker expansion prefs', () => {
-  it('keeps routine healthy workers collapsed by default on tall and short viewports', () => {
-    assert.equal(workersExpandedFor('a:oc', true, 2, {}), false)
-    assert.equal(workersExpandedFor('a:oc', true, 0, {}), false)
-    assert.equal(workersExpandedFor('a:oc', false, 2, {}), false)
+describe('rail section prefs', () => {
+  it('falls back to the default until the founder folds or unfolds a section', () => {
+    assert.equal(railPref({}, 'workers', false), false, 'workers start collapsed')
+    assert.equal(railPref({}, 'stats', true), true)
+    assert.equal(railPref({ workers: true }, 'workers', false), true, 'an explicit choice wins')
+    assert.equal(railPref({ workers: false }, 'workers', true), false)
   })
 
-  it('user toggle wins in both directions and is independent of the tall flag', () => {
-    assert.equal(workersExpandedFor('a:oc', true, 2, { 'a:oc': false }), false)
-    assert.equal(workersExpandedFor('a:oc', false, 0, { 'a:oc': true }), true)
-  })
-
-  it('persists across reload and ignores corrupt storage', () => {
+  it('persists across reload and ignores corrupt or unknown entries', () => {
     const storage = memoryStorage()
-    saveWorkerExpandPrefs({ 'a:oc': false }, storage)
-    assert.deepEqual(loadWorkerExpandPrefs(storage), { 'a:oc': false })
-    assert.equal(loadWorkerExpandPrefs(storage)['a:oc'], false, 'collapse survives reload')
-
-    const bad = memoryStorage({ [WORKERS_EXPANDED_KEY]: '{nope' })
-    assert.deepEqual(loadWorkerExpandPrefs(bad), {})
-    const mixed = memoryStorage({ [WORKERS_EXPANDED_KEY]: JSON.stringify({ a: true, b: 'yes', c: false }) })
-    assert.deepEqual(loadWorkerExpandPrefs(mixed), { a: true, c: false })
-    assert.doesNotThrow(() => saveWorkerExpandPrefs({ a: true }, null))
-  })
-})
-
-describe('host + worker summary', () => {
-  it('summarises host RAM and running/total workers on one line', () => {
-    const rail = {
-      primaryLeads: [{ key: 'l1', activeWorkers: [{ active: true }], totalWorkers: 3 }],
-      secondaryLeads: [],
-      primaryRemoteGroups: [],
-      secondaryRemoteGroups: [],
-    } as unknown as Parameters<typeof summarizeHostWorkers>[1]
-    const s = summarizeHostWorkers(usage, rail)
-    assert.equal(s.hostLabel, 'studio')
-    assert.equal(s.memoryUsedPct, 41)
-    assert.equal(s.runningWorkers, 1)
-    assert.equal(s.totalWorkers, 3)
-    assert.equal(s.remoteWorkers, 2)
-    assert.equal(s.text, 'studio · RAM 41% · 1 of 3 workers running')
-    assert.ok(!s.text.includes('\n'))
-  })
-
-  it('degrades gracefully without usage or workers', () => {
-    const empty = { primaryLeads: [], secondaryLeads: [], primaryRemoteGroups: [], secondaryRemoteGroups: [] } as unknown as Parameters<typeof summarizeHostWorkers>[1]
-    const s = summarizeHostWorkers(null, empty)
-    assert.equal(s.text, 'Host · RAM n/a · no workers')
-    assert.equal(s.memoryUsedPct, null)
+    saveRailPrefs({ workers: true, recent: false }, storage)
+    assert.deepEqual(loadRailPrefs(storage), { workers: true, recent: false })
+    assert.equal(loadRailPrefs(storage).workers, true, 'the choice survives reload')
+    assert.deepEqual(loadRailPrefs(memoryStorage({ [RAIL_PREFS_KEY]: '{nope' })), {})
+    const mixed = memoryStorage({ [RAIL_PREFS_KEY]: JSON.stringify({ slots: true, nope: true, recent: 'yes' }) })
+    assert.deepEqual(loadRailPrefs(mixed), { slots: true })
+    assert.doesNotThrow(() => saveRailPrefs({ slots: true }, null))
+    assert.doesNotThrow(() => loadRailPrefs(null))
   })
 })
 

@@ -1,5 +1,10 @@
 /**
- * Active Workers: the sidebar's replacement for the leads tree.
+ * Active Workers: the sidebar's worker list, exception-first.
+ *
+ * Collapsed (the default) it is one summary line, `10 workers · all healthy` or
+ * `10 workers · 2 need attention`, plus a row only for each worker that needs
+ * the founder or has stalled. Healthy workers stay hidden until the line is
+ * clicked; that choice is remembered per device.
  *
  *   repo     → the worker's repo hue dot (`--repo-h`, shared with the collapsed rail)
  *   harness  → a text pill (agy / OC / CF / model), never a colour
@@ -10,21 +15,98 @@
  * the active column (Cmd+[ undoes the replace). The slot badge comes from the
  * reducer's own view of the layout, so it can never disagree with a click.
  */
-import type { CSSProperties } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import type { ActiveWorkerRow } from './activeWorkersModel'
 import type { Panes } from '../sessions/usePanes'
 import type { PaneSide } from '../sessions/model'
+import { loadRailPrefs, railPref, saveRailPrefs, type RailPrefs, type RailSection } from './sidebarRailModel.ts'
 
-export interface ActiveWorkersProps {
-  running: ActiveWorkerRow[]
-  needsYouCount: number
-  panes: Panes
-  onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
+/** The rail's fold choices: one reader, one toggle, shared by every section of one sidebar. */
+interface RailPrefsValue {
+  prefs: RailPrefs
+  toggle: (section: RailSection, open: boolean) => void
+}
+const RailPrefsContext = createContext<RailPrefsValue>({ prefs: {}, toggle: () => {} })
+
+function readPrefs(): RailPrefs {
+  return loadRailPrefs()
 }
 
-const SECTION_TITLE = 'flex h-6 shrink-0 items-center gap-1.5 px-2 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase'
+/** The fold choices of one sidebar, remembered per device (localStorage) and synced across tabs. */
+export function useRailPrefs(): [RailPrefs, (section: RailSection, open: boolean) => void] {
+  const [prefs, setPrefs] = useState<RailPrefs>(readPrefs)
+  useEffect(() => {
+    const sync = () => setPrefs(readPrefs())
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
+  const toggle = useCallback((section: RailSection, open: boolean) => {
+    setPrefs((prev) => {
+      const next = { ...prev, [section]: open }
+      saveRailPrefs(next)
+      return next
+    })
+  }, [])
+  return [prefs, toggle]
+}
+
+/** Mount inside the component that called `useRailPrefs`, so the sections below read the same choices. */
+export function RailPrefsProvider({ prefs, toggle, children }: { prefs: RailPrefs; toggle: (section: RailSection, open: boolean) => void; children: ReactNode }) {
+  const value = useMemo(() => ({ prefs, toggle }), [prefs, toggle])
+  return <RailPrefsContext.Provider value={value}>{children}</RailPrefsContext.Provider>
+}
+
+/** One section's open state and its toggle: remembered per device, `fallback` until the founder chooses. */
+export function useRailSection(section: RailSection, fallback: boolean): [boolean, () => void] {
+  const { prefs, toggle } = useContext(RailPrefsContext)
+  const open = railPref(prefs, section, fallback)
+  return [open, () => toggle(section, !open)]
+}
+
+/** A section heading that folds its body; `aria-expanded` names the state, `data-open` carries it to CSS and tests. */
+export function RailSectionShell({
+  section,
+  open,
+  onToggle,
+  label,
+  line,
+  testid,
+  className,
+  collapsedBody,
+  children,
+}: {
+  section: RailSection
+  open: boolean
+  onToggle: () => void
+  /** Accessible name of the toggle. */
+  label: string
+  /** The compact line: always shown; clicking it toggles the body. */
+  line: ReactNode
+  testid: string
+  className?: string
+  /** Shown instead of `children` while folded (the exception rows of Active Workers); default nothing. */
+  collapsedBody?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <section className={cn('sb-section flex min-w-0 flex-col gap-0.5', className)} data-testid={testid} data-section={section} data-open={open ? 'true' : 'false'} aria-label={label}>
+      <button
+        type="button"
+        className="sb-section__line flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-left transition-colors hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:min-h-10"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-label={label}
+        data-testid={section === 'workers' ? 'worker-summary' : 'section-toggle'}
+      >
+        <span className="chevron text-muted-foreground" aria-hidden />
+        {line}
+      </button>
+      {open ? children : collapsedBody}
+    </section>
+  )
+}
 
 function WorkerRow({
   row,
@@ -58,6 +140,7 @@ function WorkerRow({
       data-worker-row={recent ? `${row.key}:recent` : row.key}
       data-worker-state={row.state}
       data-needs-you={needsYou || undefined}
+      data-attention={row.needsAttention || undefined}
       data-open={slot >= 0 || undefined}
       data-active={active || undefined}
       style={{ '--repo-h': Math.round(row.repoHue) } as CSSProperties}
@@ -66,7 +149,7 @@ function WorkerRow({
         row.repo,
         row.model,
         row.host,
-        needsYou ? `needs ${row.note}` : '',
+        needsYou ? `needs ${row.note}` : row.needsAttention ? row.note : '',
         row.elapsed ? `running ${row.elapsed}` : '',
         slot >= 0 ? (onScreen ? `in slot ${slot + 1}` : `in hidden slot ${slot + 1}`) : 'click to open',
       ]
@@ -121,47 +204,74 @@ function WorkerRow({
   )
 }
 
-export function ActiveWorkers({ running, needsYouCount, panes, onOpenSession }: ActiveWorkersProps) {
+export interface ActiveWorkersProps {
+  running: ActiveWorkerRow[]
+  /** The rows listed while collapsed: needs-you, stalled, stuck. */
+  attention: ActiveWorkerRow[]
+  summaryText: string
+  panes: Panes
+  onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
+  onOpenFleet: () => void
+}
+
+export function ActiveWorkers({ running, attention, summaryText, panes, onOpenSession, onOpenFleet }: ActiveWorkersProps) {
+  const [expanded, toggle] = useRailSection('workers', false)
   const open = (row: ActiveWorkerRow) => (side: PaneSide) =>
     onOpenSession(row.key, side, row.label, row.url)
+  const healthy = attention.length === 0
+  const rows = (list: ActiveWorkerRow[], withFleetLink = false) => (
+    <>
+      {list.map((row) => {
+        const slot = panes.slots.findIndex((s) => s.targetName === row.key)
+        return <WorkerRow key={row.key} row={row} slot={slot} onScreen={slot >= 0 && panes.onScreenSlot(slot)} active={slot >= 0 && panes.activeSlot === slot} onOpen={open(row)} />
+      })}
+      {withFleetLink && (
+        <button
+          type="button"
+          className="mt-0.5 flex h-6 w-full cursor-pointer items-center rounded-sm border-0 bg-transparent px-2 font-mono text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          onClick={onOpenFleet}
+          data-testid="view-in-fleet"
+        >
+          View in Fleet →
+        </button>
+      )}
+    </>
+  )
 
   return (
-    <section className="sb-workers flex min-w-0 flex-col gap-0.5" data-testid="active-workers" aria-label="Active workers">
-      <h3 className={SECTION_TITLE}>
-        <span>Active Workers</span>
-        {running.length > 0 && (
-          <span className="ml-auto font-mono text-[10px] font-normal tracking-normal tabular-nums" data-testid="active-workers-count">
-            {running.length}
+    <RailSectionShell
+      section="workers"
+      open={expanded}
+      onToggle={toggle}
+      label={`Active Workers: ${summaryText}. ${expanded ? 'Show only workers that need attention' : 'Show all workers'}`}
+      line={
+        <>
+          {/* The count is the heading: `Workers · 6 workers · 2 need attention` would not fit one line. */}
+          <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground" title={`Active Workers: ${summaryText}`} data-testid="active-workers-summary">
+            {summaryText}
           </span>
-        )}
-        {needsYouCount > 0 && (
-          <Badge variant="attn" className="h-4 px-1.5 text-[10px]" data-needs-you>
-            {needsYouCount}
-          </Badge>
-        )}
-      </h3>
+          {healthy ? (
+            <span className="sb-live-dot shrink-0" title="All healthy" />
+          ) : (
+            <span className="sb-count--needs-you shrink-0 rounded-sm px-1 font-mono text-[10px] font-semibold leading-4 tabular-nums" data-needs-you>
+              {attention.length}
+            </span>
+          )}
+        </>
+      }
+      testid="active-workers"
+      collapsedBody={running.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">No workers running</p> : rows(attention)}
+    >
       {running.length === 0 ? (
         <p className="px-2 py-1 text-xs text-muted-foreground">No workers running</p>
       ) : (
-        running.map((row) => {
-          const slot = panes.slots.findIndex((s) => s.targetName === row.key)
-          return (
-            <WorkerRow
-              key={row.key}
-              row={row}
-              slot={slot}
-              onScreen={slot >= 0 && panes.onScreenSlot(slot)}
-              active={slot >= 0 && panes.activeSlot === slot}
-              onOpen={open(row)}
-            />
-          )
-        })
+        rows(running, true)
       )}
-    </section>
+    </RailSectionShell>
   )
 }
 
-/** Recent (finished / failed) workers, most recent first. Rendered under the stats. */
+/** Recent (finished) workers, most recent first, folded behind its heading; at most the rail's cap. */
 export function RecentWorkers({
   recent,
   panes,
@@ -171,10 +281,17 @@ export function RecentWorkers({
   panes: Panes
   onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
 }) {
+  const [open, toggle] = useRailSection('recent', false)
   if (recent.length === 0) return null
   return (
-    <div className="sb-workers flex min-w-0 flex-col gap-0.5" data-testid="recent-workers" aria-label="Recent workers">
-      <h3 className={SECTION_TITLE}>Recent</h3>
+    <RailSectionShell
+      section="recent"
+      open={open}
+      onToggle={toggle}
+      label="Recent workers"
+      line={<span className="font-semibold tracking-wider uppercase">Recent</span>}
+      testid="recent-workers"
+    >
       {recent.map((row) => {
         const slot = panes.slots.findIndex((s) => s.targetName === row.key)
         return (
@@ -189,6 +306,6 @@ export function RecentWorkers({
           />
         )
       })}
-    </div>
+    </RailSectionShell>
   )
 }

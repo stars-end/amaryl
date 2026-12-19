@@ -1,6 +1,8 @@
 /**
  * Active Workers + worker stats: one pure pass from the session model to the
- * rows the left sidebar shows in place of the leads tree.
+ * rows the left sidebar shows in place of the leads tree. The rail is
+ * exception-first: a worker gets its own row by default only when it waits on
+ * the founder or has stalled; the rest sit behind the summary line.
  *
  * Every value comes from a payload Amaryl already serves:
  *   - worker rows  : `workers` on the lead targets (`/api/review-targets`)
@@ -13,7 +15,11 @@ import { workerKey } from '../sessions/labels.ts'
 import { ADHOC_BUCKET, REPO_HUE_PALETTE, buildRepoGroups, repoOfTarget, resolveRepoHue, type RepoGroup } from './sidebarRepoModel.ts'
 import type { LeadRow, ReviewTarget, SidebarConfig, UsageResponse, WorkerSession } from '../types.ts'
 
-export const RECENT_LIMIT = 3
+/** Recent (finished / failed) rows listed at most; older ones are Fleet's to show. */
+export const RECENT_LIMIT = 5
+
+/** Worker states that mean "this worker is stuck, not merely busy": it stays listed even when healthy rows are hidden. */
+const STALLED_STATES: ReadonlySet<string> = new Set(['stalled', 'stuck', 'failed', 'error', 'exited'])
 
 export type WorkerRowState = 'running' | 'needs-you' | 'failed' | 'done'
 
@@ -34,6 +40,8 @@ export interface ActiveWorkerRow {
   /** Elapsed runtime as `12m` / `2h 30m`; '' when the payload has no timestamp. */
   elapsed: string
   needsYou: boolean
+  /** Needs the founder (permission / question) or is stalled / stuck: an exception row, listed even when the summary is collapsed. */
+  needsAttention: boolean
   /** What to show after the label: permission / question / the worker state. */
   note: string
   state: WorkerRowState
@@ -56,15 +64,21 @@ export interface ActiveWorkersInput {
 }
 
 export interface ActiveWorkersModel {
-  /** Running workers, needs-you first, then longest-waiting needs-you, then most recently started. */
+  /** Workers still on the books (running, plus stalled / stuck ones), needs-you first, then repo order. */
   running: ActiveWorkerRow[]
-  /** Finished or failed workers, most recent first, at most RECENT_LIMIT. */
+  /** Finished workers (done, or failed and gone), most recent first, at most RECENT_LIMIT. */
   recent: ActiveWorkerRow[]
   /** `3 / 8 slots` from `/api/usage`; '' when no payload carries a capacity. */
   slotsText: string
   /** Running count per repo in group order; repos with none are left out. */
   perRepo: Array<{ repo: string; running: number }>
   needsYouCount: number
+  /** Running + stalled workers still on the books (the "N workers" of the summary line). */
+  workerCount: number
+  /** Rows the summary lists by default: needs-you, stalled or stuck. */
+  attention: ActiveWorkerRow[]
+  /** One-line health summary: `5 workers · all healthy` / `5 workers · 2 need attention`. */
+  summaryText: string
 }
 
 /** `12m`, `2h 30m`, `1d 2h`; '' without a parseable timestamp. */
@@ -97,8 +111,7 @@ export function modelText(target: Pick<ReviewTarget, 'model'> | undefined): stri
 
 function rowState(w: WorkerSession): WorkerRowState {
   if (w.needs_attention) return 'needs-you'
-  const state = String(w.worker_state || '').toLowerCase()
-  if (state === 'stalled' || state === 'failed' || state === 'error' || state === 'exited') return 'failed'
+  if (STALLED_STATES.has(String(w.worker_state || '').toLowerCase())) return 'failed'
   return w.active ? 'running' : 'done'
 }
 
@@ -160,6 +173,7 @@ export function buildActiveWorkers(
       host: workerHostText(w),
       elapsed: elapsedLabel(w.updated_at, input.nowMs),
       needsYou: Boolean(w.needs_attention),
+      needsAttention: needsAttention(w, state),
       note: noteFor(w, state),
       state,
       url: w.session_url,
@@ -182,7 +196,9 @@ export function buildActiveWorkers(
   const running: ActiveWorkerRow[] = []
   const recent: ActiveWorkerRow[] = []
   for (const item of all) {
-    if (item.row.state === 'done' || item.row.state === 'failed') recent.push(item.row)
+    // Stalled / stuck workers are still alive: they stay with the running rows as exceptions and never fold
+    // into Recent, where a founder would read them as finished.
+    if (item.row.state === 'done' || (item.row.state === 'failed' && !item.row.needsAttention)) recent.push(item.row)
     else running.push(item.row)
   }
   // Recent = most recently finished first.
@@ -191,13 +207,34 @@ export function buildActiveWorkers(
   const rank = (r: ActiveWorkerRow) => (r.needsYou ? 0 : 1)
   running.sort((a, b) => rank(a) - rank(b) || (orderOfRepo.get(a.repo) ?? 1e9) - (orderOfRepo.get(b.repo) ?? 1e9))
 
+  const attention = running.filter((r) => r.needsAttention)
   return {
     running,
     recent: recent.slice(0, RECENT_LIMIT),
     slotsText: slotsText(usage),
     perRepo: perRepo(running, orderOfRepo),
     needsYouCount: running.filter((r) => r.needsYou).length,
+    workerCount: running.length,
+    attention,
+    summaryText: workerSummary(running.length, attention.length),
   }
+}
+
+/**
+ * A worker surfaces by itself only when it is waiting on the founder or is still
+ * on the books and has stalled / stuck / failed. A worker that has gone inactive
+ * has finished (cleanly or not): it belongs to Recent, not to the exception list.
+ */
+function needsAttention(w: WorkerSession, state: WorkerRowState): boolean {
+  if (w.needs_attention) return true
+  return w.active === true && state === 'failed'
+}
+
+/** `5 workers · all healthy` / `5 workers · 2 need attention`; `1 worker · all healthy`. */
+export function workerSummary(count: number, attention: number): string {
+  const who = `${count} ${count === 1 ? 'worker' : 'workers'}`
+  if (attention === 0) return `${who} · all healthy`
+  return `${who} · ${attention} need${attention === 1 ? 's' : ''} attention`
 }
 
 function workerHostText(w: WorkerSession): string {

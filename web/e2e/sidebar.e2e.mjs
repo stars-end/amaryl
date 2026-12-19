@@ -30,7 +30,7 @@ import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { openSeededSessions } from './seedLayout.mjs'
-import { READ_SLOTS_EXPR, hasSlot, waitForSessionModel } from './slotsDocument.mjs'
+import { READ_SLOTS_EXPR, expandWorkers, hasSlot, waitForSessionModel } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -214,6 +214,8 @@ for (const [width, height] of [[3440, 1440], [1440, 900]]) {
   await openQuad(page)
   const running = fixtureWorkers.filter((w) => w.active)
   if ((await page.locator('[data-testid="active-workers"]').count()) === 0) fail('active workers: no Active Workers section in the sidebar')
+  // The rail lists only exceptions by default; every row below is read with the summary unfolded.
+  await expandWorkers(page)
   const facts = await rowFacts(page)
   const runningFacts = facts.filter((f) => !f.key.endsWith(':recent'))
   if (running.length === 0) fail('fixture: the fixture carries no running workers')
@@ -267,6 +269,9 @@ for (const [width, height] of [[3440, 1440], [1440, 900]]) {
   else if (byRepo.size >= 2) log(`active workers: repo dots distinct per repo (${[...byRepo].map(([r, c]) => `${r}=${c}`).join(', ')})`)
 
   // ---- 4. Stats from payloads only -----------------------------------------------
+  await expandWorkers(page)
+  await page.locator('[data-testid="recent-workers"] [data-testid="section-toggle"]').click().catch(() => {})
+  await page.waitForTimeout(200)
   const stats = await page.evaluate(() => {
     const sec = document.querySelector('[data-testid="worker-stats"]')
     if (!sec) return null
@@ -302,8 +307,8 @@ for (const [width, height] of [[3440, 1440], [1440, 900]]) {
     else log('stats: no per-repo counts (no running workers in the payload)')
 
     const done = fixtureWorkers.filter((w) => !w.active)
-    // Recent lists up to the three most recently finished workers; the fixture has two, so both must be there.
-    for (const w of done.slice().sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))).slice(0, 3)) {
+    // Recent lists at most the five most recently finished workers; the fixture has two, so both must be there.
+    for (const w of done.slice().sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))).slice(0, 5)) {
       if (!stats.recent.some((r) => r.label.includes(w.bead || w.session_id))) fail(`stats: finished worker ${w.session_id} missing from recent`)
     }
     for (const r of stats.recent) {
@@ -509,6 +514,9 @@ async function checkWorkerTitles(page, tag, root = '.am-sidebar[data-variant="si
   for (const [width, height] of [[3440, 1440], [1440, 900]]) {
     const { ctx, page } = await newPage({ width, height })
     await openQuad(page, width)
+    await expandWorkers(page)
+    await page.locator('[data-testid="worker-stats"] [data-testid="section-toggle"]').click().catch(() => {})
+    await page.waitForTimeout(200)
     await page.locator('[data-testid="worker-stats"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
     await checkStatsLayout(page, `${width}x${height}`)
     await checkWorkerTitles(page, `${width}x${height}`)
@@ -523,6 +531,8 @@ async function checkWorkerTitles(page, tag, root = '.am-sidebar[data-variant="si
     const sheet = page.locator('.am-sheet')
     await sheet.waitFor({ state: 'visible', timeout: 5000 })
     await sheet.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+    await expandWorkers(page, '.am-sheet')
+    await sheet.locator('[data-testid="worker-stats"] [data-testid="section-toggle"]').click().catch(() => {})
     await page.waitForTimeout(400)
     await checkStatsLayout(page, '390x844 sheet', '.am-sheet')
     await checkWorkerTitles(page, '390x844 sheet', '.am-sheet')
@@ -550,9 +560,10 @@ if (SHOTS) {
     const sheet = page.locator('.am-sheet')
     await sheet.waitFor({ state: 'visible', timeout: 5000 })
     await sheet.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('phone: Active Workers missing from the Sessions sheet'))
+    await expandWorkers(page, '.am-sheet')
     const sheetFacts = await sheet.locator('[data-testid="active-workers"] [data-worker-row]').evaluateAll((els) => els.length)
     if (sheetFacts !== fixtureWorkers.filter((w) => w.active).length) fail(`phone: sheet lists ${sheetFacts} running workers, the payload carries ${fixtureWorkers.filter((w) => w.active).length}`)
-    else log(`phone sheet lists the same ${sheetFacts} running workers`)
+    else log(`phone sheet lists the same ${sheetFacts} running workers once the summary is unfolded`)
     const sheetClip = await sheet.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }))
     if (sheetClip.scroll > sheetClip.client + 1) fail(`phone: sheet clips horizontally ${sheetClip.scroll} > ${sheetClip.client}`)
     else log(`phone: sheet scrollWidth ${sheetClip.scroll} <= clientWidth ${sheetClip.client}`)

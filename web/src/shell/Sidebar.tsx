@@ -24,10 +24,10 @@ import type { AgyAccountsResponse, LeadRow, TelemetryOverdueRoute, UsageResponse
 import { isLive, targetLabel, type PaneSide, type SessionModel } from '../sessions/model'
 import type { Panes } from '../sessions/usePanes'
 import { OverdueNudges } from './OverdueNudges'
-import { ActiveWorkers, RecentWorkers } from './ActiveWorkers'
+import { ActiveWorkers, RailPrefsProvider, RailSectionShell, RecentWorkers, useRailPrefs, useRailSection } from './ActiveWorkers'
 import { buildActiveWorkers, type ActiveWorkersModel } from './activeWorkersModel'
 import { WorkerStats } from './WorkerStats'
-import { buildRepoGroups } from './sidebarRepoModel'
+import { buildRepoGroups, isNeedsYou, type RepoGroup } from './sidebarRepoModel'
 import { overdueHash } from '../lib/telemetryModel'
 import { parseHash } from '../app/route'
 import { Emblem } from './Emblem'
@@ -44,7 +44,6 @@ import {
   collectSlotSources,
   type SidebarRailModel,
 } from './sidebarRailModel'
-import { isNeedsYou, type RepoGroup } from './sidebarRepoModel'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import type { TargetTurnRef } from '../hooks/sessionNotificationModel'
 
@@ -188,6 +187,8 @@ export function Sidebar(props: SidebarProps) {
   )
   const poolMetrics = useMemo(() => buildQuotaPoolMetrics(props.usage), [props.usage])
   const needsCount = props.needsCount + workers.needsYouCount
+  // The rail's fold choices (workers, slots, recent, stats), remembered per device.
+  const [railPrefs, toggleRailPref] = useRailPrefs()
 
   const isNavActive = (name: RouteName) =>
     route.name === name || (name === 'home' && route.name === 'needs')
@@ -293,9 +294,9 @@ export function Sidebar(props: SidebarProps) {
                   >
                     <span className="sb-repo__swatch" aria-hidden />
                     {g.attention === 'working' ? (
-                      <span className="absolute right-1 bottom-1 size-1.5 rounded-full bg-[var(--color-live)]" />
+                      <span className="sb-repo__status absolute right-1 bottom-1 size-1.5 rounded-full bg-[var(--color-live)]" aria-label="working" />
                     ) : g.attention === 'unread' ? (
-                      <span className="absolute right-1 bottom-1 size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-label="unread update" />
+                      <span className="sb-repo__status sb-repo__status--unread absolute right-1 bottom-1 size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-label="unread update" />
                     ) : null}
                   </Button>
                 </TooltipTrigger>
@@ -310,7 +311,9 @@ export function Sidebar(props: SidebarProps) {
               'mb-1 size-2 rounded-full',
               props.live ? 'bg-[var(--color-live)]' : 'bg-[var(--color-risk)] sb-pulse',
             )}
+            role="img"
             data-live={props.live}
+            aria-label={props.live ? 'Live' : 'Reconnecting'}
             title={props.live ? 'Live' : 'Reconnecting'}
           />
         </aside>
@@ -341,28 +344,17 @@ export function Sidebar(props: SidebarProps) {
   ) : null
 
   const slotMapNode = showSlotMap ? (
-    <div
-      className="flex shrink-0 flex-wrap items-center gap-1 border-t border-sidebar-border px-2.5 py-1.5"
-      data-testid="sidebar-slot-map"
-      aria-label="Session slot map"
-    >
-      <span className="mr-0.5 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">Slots</span>
-      {slotTiles.map((tile) => (
-        <span
-          key={tile.key}
-          className="inline-flex min-w-0 cursor-default items-center gap-1 rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
-          data-slot={tile.side}
-          data-running={tile.running || undefined}
-          title={`${tile.side}: ${tile.label}${tile.running ? ' · running' : ''}`}
-        >
-          <span className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(tile.running ? 'live' : 'idle'))} aria-hidden />
-          <span className="max-w-16 truncate">{tile.glyph}</span>
-        </span>
-      ))}
-    </div>
+    <SlotMap
+      tiles={slotTiles}
+      prefs={railPrefs}
+      onTogglePref={toggleRailPref}
+      // The phone sheet scrolls the whole rail; the desktop rail pins the map under it.
+      pinned={variant === 'side'}
+    />
   ) : null
 
   return (
+    <RailPrefsProvider prefs={railPrefs} toggle={toggleRailPref}>
     <TooltipProvider>
       <aside
         className={cn(
@@ -515,9 +507,11 @@ export function Sidebar(props: SidebarProps) {
 
             <ActiveWorkers
               running={workers.running}
-              needsYouCount={workers.needsYouCount}
+              attention={workers.attention}
+              summaryText={workers.summaryText}
               panes={panes}
               onOpenSession={props.onOpenSession}
+              onOpenFleet={() => props.onNavigate({ name: 'fleet' })}
             />
             {workers.running.length === 0 && !props.opencodeDown && (
               <p className="px-2 py-1 text-xs text-muted-foreground">
@@ -667,5 +661,48 @@ export function Sidebar(props: SidebarProps) {
         </div>
       </aside>
     </TooltipProvider>
+    </RailPrefsProvider>
+  )
+}
+
+/**
+ * The session slot map: one tile per on-screen slot (glyph + a filled running / idle dot).
+ * Collapsed it is just its heading; tiles carry their label as a tooltip.
+ */
+function SlotMap({ tiles, prefs, onTogglePref, pinned }: { tiles: ReturnType<typeof buildSlotTiles>; prefs: Parameters<typeof RailPrefsProvider>[0]['prefs']; onTogglePref: Parameters<typeof RailPrefsProvider>[0]['toggle']; pinned: boolean }) {
+  return (
+    <RailPrefsProvider prefs={prefs} toggle={onTogglePref}>
+    <SlotMapBody tiles={tiles} pinned={pinned} />
+    </RailPrefsProvider>
+  )
+}
+
+function SlotMapBody({ tiles, pinned }: { tiles: ReturnType<typeof buildSlotTiles>; pinned: boolean }) {
+  const [open, onToggle] = useRailSection('slots', false)
+  return (
+    <RailSectionShell
+      section="slots"
+      open={open}
+      onToggle={onToggle}
+      label="Session slots"
+      line={<span className="font-semibold tracking-wider text-muted-foreground uppercase">Slots</span>}
+      testid="sidebar-slot-map"
+      className={cn(pinned ? 'shrink-0 border-t border-sidebar-border' : 'border-t border-sidebar-border', 'py-0')}
+    >
+      <div className="flex flex-wrap items-center gap-1 px-2.5 pb-1.5">
+        {tiles.map((tile) => (
+          <span
+            key={tile.key}
+            className="inline-flex min-w-0 cursor-default items-center gap-1 rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
+            data-slot={tile.side}
+            data-running={tile.running || undefined}
+            title={`${tile.side}: ${tile.label}${tile.running ? ' · running' : ''}`}
+          >
+            <span className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(tile.running ? 'live' : 'idle'))} aria-hidden />
+            <span className="max-w-16 truncate">{tile.glyph}</span>
+          </span>
+        ))}
+      </div>
+    </RailSectionShell>
   )
 }

@@ -3,7 +3,7 @@
 // Usage: node smoke/smoke.mjs   (env: AMARYL_BIN, SMOKE_PORT, SHOTS_DIR, SHARD, SMOKE_ONLY)
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
-import { READ_SLOTS_EXPR, seedFlatExpr } from '../e2e/slotsDocument.mjs'
+import { READ_SLOTS_EXPR, expandWorkers, seedFlatExpr } from '../e2e/slotsDocument.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -390,10 +390,14 @@ async function checkCompactSidebarRail(browser) {
     if ((await page.locator('[data-repo-h]').count()) !== 0) fail('repo-rail-configured: data-repo-h attribute should be gone (--repo-h is inline)')
    await page.getByRole('button', { name: 'Expand sidebar' }).click()
    await page.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 5000 })
+   // The rail is exception-first: the alpha-app worker is healthy, so its row sits behind the summary.
+   await expandWorkers(page)
    // The alpha-app worker's dot carries its repo's override hue.
    const dotHue = await page.locator('[data-testid="active-workers"] [data-worker-row="worker:ses_aw1"] [data-worker-dot]').evaluate((el) => Number(getComputedStyle(el).getPropertyValue('--repo-h')))
    if (dotHue !== 0) fail(`repo-rail-configured: the alpha-app worker dot should carry the override hue 0, got ${dotHue}`)
-   // Per-repo stats: one running worker in alpha-app, none elsewhere.
+   // Per-repo stats: one running worker in alpha-app, none elsewhere (the stats line unfolds to the rows).
+   await page.locator('[data-testid="worker-stats"] [data-testid="section-toggle"]').click()
+   await page.waitForTimeout(200)
    const stats = await page.locator('[data-testid="worker-stats"] [data-stat="repo-count"]').evaluateAll((els) => els.map((el) => `${el.getAttribute('data-repo')} ${el.textContent.trim()}`))
    if (stats.length !== 1 || !stats[0].startsWith('alpha-app')) fail(`repo-rail-configured: per-repo stats should list only alpha-app, got ${JSON.stringify(stats)}`)
 

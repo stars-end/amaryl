@@ -15,6 +15,7 @@
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
  *   POST /__fixture/reset                          clear streamed state
+ *   POST /__fixture/workers?mix=<default|healthy|recent|stalled>  pick the worker mix the rail gates run against
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  */
 import { createServer } from 'node:http'
@@ -86,6 +87,37 @@ function shippingSpeed(url) {
   return { status: 200, body: { available: true, reason: null, window, snapshot: speedSnapshot, window_rollup: speedSnapshot.windows[window] } }
 }
 
+/**
+ * Worker mix for the simplified-rail gate, set through `/__fixture/workers?mix=<name>`:
+ *   default  as declared above (five running: three healthy, one permission, one question; two finished)
+ *   healthy  the same five running, none needing attention
+ *   recent   the same five running, plus seven finished (gates the Recent cap)
+ *   stalled  the same five running, plus one stalled worker that needs no input
+ */
+let workerMix = 'default'
+
+function workersFor(repo) {
+  const base = WORKERS[repo] ?? []
+  if (workerMix === 'healthy') return base.map((w) => ({ ...w, needs_attention: '' }))
+  if (workerMix === 'recent' && repo === 'orchid-bay') {
+    return base.concat(
+      Array.from({ length: 7 }, (_, i) => ({
+        session_id: `w_rc_${i}`,
+        bead: `fx-3${i}1`,
+        title: `worker fx-3${i}1`,
+        active: false,
+        session_url: `/session/w_rc_${i}`,
+        updated_at: agoMin(400 + i * 30),
+        worker_state: i % 2 ? 'exited' : 'done',
+      })),
+    )
+  }
+  if (workerMix === 'stalled' && repo === 'orchid-bay') {
+    return base.concat([{ session_id: 'w_st_1', bead: 'fx-401', title: 'worker fx-401', active: true, session_url: '/session/w_st_1', updated_at: agoMin(240), worker_state: 'stalled', worker_host: 'lab-3' }])
+  }
+  return base
+}
+
 /** Targets marked needs-you through the control endpoint (cleared by /__fixture/needs-you with no target). */
 const needsYou = new Set()
 
@@ -105,7 +137,7 @@ function targets() {
       session_title: `${repo} lead`,
       ...(needsYou.has(`${repo}:oc`) ? { needs_attention: true } : {}),
       updated_at: now(),
-      ...(WORKERS[repo] ? { workers: WORKERS[repo] } : {}),
+      ...(WORKERS[repo] ? { workers: workersFor(repo) } : {}),
     })
     out.push({
       target_name: `${repo}:agy`,
@@ -752,7 +784,12 @@ const server = createServer(async (req, res) => {
       else needsYou.clear()
       return json(res, { ok: true, needs_you: [...needsYou] })
     }
+    if (p === '/__fixture/workers') {
+      workerMix = url.searchParams.get('mix') || 'default'
+      return json(res, { ok: true, mix: workerMix })
+    }
     if (p === '/__fixture/reset') {
+      workerMix = 'default'
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       return json(res, { ok: true })
