@@ -368,7 +368,8 @@ const queueGates = [
     revision: `${agoMin(20)}#0`,
     repo: 'lumen-park',
     lead: 'lumen-park:oc',
-    owner_label: 'lumen-park owner',
+    // Unassigned blocked Bead: resolved from its metadata.owner_session to the pinned lead.
+    owner_label: 'lumen-park',
     urgency: 'blocking_active',
     ask_kind: 'permission',
     ask_source: 'structured',
