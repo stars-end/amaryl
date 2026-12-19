@@ -4,7 +4,7 @@
  * simplified summary-first rail and its 48px collapsed strip, colour schemes, the per-viewport-tier layout profiles, the phone layout (no slots, full-screen
  * session, sibling sheet, tab bar, one-line placeholder), the per-column
  * session dropdown, Model Evals, the sidebar Model quality (24h) card,
- * then Fleet -> Shipping Speed) against the
+ * then Fleet -> Shipping Speed, then read-only Decision Artifacts) against the
  * built `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -59,6 +59,7 @@ const SPECS = [
   'phoneLayout.e2e.mjs',
   'unifiedInbox.e2e.mjs',
   'settings.e2e.mjs',
+  'decisionArtifacts.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

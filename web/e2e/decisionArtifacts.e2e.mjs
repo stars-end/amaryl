@@ -1,0 +1,452 @@
+/**
+ * Binding gate for the read-only Decision Artifact v1 surface on a human gate.
+ *
+ * Runs against the synthetic fixture backend (e2e/fixture-server.mjs): made-up
+ * repos, leads, artifacts and live snapshots only, no real session or host.
+ *
+ *   node e2e/decisionArtifacts.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Gates:
+ *   1. 3440x1440 Home + docked rail (~460px): selecting a gate in the rail renders
+ *      its validated artifacts there, every 2-column GridRow stacks to one column,
+ *      live refs show `Live · <as_of>` or explicit `Unavailable`, inline artifacts
+ *      carry `per <owner> · <age>` provenance, and the page has zero horizontal
+ *      overflow;
+ *   2. 1440x900 main reading pane: GridRow keeps its declared columns and 2:1 ratio,
+ *      inline WidgetView controls work client-side (compare diff highlight, table
+ *      sort, gallery before/after scrub) without writing to `/api/answer`;
+ *   3. 390x844 phone deep link: the full-screen card stacks every GridRow to one
+ *      column and has zero horizontal overflow;
+ *   4. legal legacy card untouched: a gate without decision_view renders the v1.1
+ *      card and no decision-artifacts region;
+ *   5. invalid layout falls back to one column in artifact order with a warning;
+ *   6. review PNGs across 3440x1440 (Home + docked rail), 1440x900 and 390x844:
+ *      decision-artifacts-3440x1440.png, decision-artifacts-1440x900.png,
+ *      decision-artifacts-390x844.png.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+// Tiny inline PNG so gallery items load without touching the network.
+const PLACEHOLDER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+)
+
+const settle = async (page) => {
+  await page.evaluate(async () => {
+    if (document.fonts?.ready) await document.fonts.ready
+    const animations = document.getAnimations().filter((a) => {
+      const timing = a.effect?.getComputedTiming?.()
+      return timing && Number.isFinite(timing.endTime)
+    })
+    await Promise.all(animations.map((a) => a.finished.catch(() => {})))
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  await page.waitForTimeout(150)
+}
+
+const overflowReport = (page) =>
+  page.evaluate(() => {
+    const root = document.documentElement
+    const issues = []
+    if (root.scrollWidth > window.innerWidth + 1) {
+      issues.push(`document ${root.scrollWidth} > ${window.innerWidth}`)
+    }
+    for (const el of document.querySelectorAll('[data-testid="decision-artifacts"]')) {
+      const box = el.getBoundingClientRect()
+      if (box.right > window.innerWidth + 1 || box.left < -1) {
+        issues.push(`artifacts box [${box.left.toFixed(0)},${box.right.toFixed(0)}] outside ${window.innerWidth}`)
+      }
+    }
+    return issues.join('; ')
+  })
+
+const gridRowFacts = (root) =>
+  root.locator('[data-testid="decision-grid-row"]').evaluateAll((rows) =>
+    rows.map((row) => {
+      const tracks = getComputedStyle(row).gridTemplateColumns.trim().split(/\s+/).filter(Boolean)
+      const children = [...row.querySelectorAll('[data-testid="decision-artifact"]')].map((el) => {
+        const r = el.getBoundingClientRect()
+        return { x: Math.round(r.x), y: Math.round(r.y), height: Math.round(r.height) }
+      })
+      return { declared: row.getAttribute('data-columns'), ratio: row.getAttribute('data-ratio'), tracks, children }
+    }),
+  )
+
+const browser = await chromium.launch()
+
+async function newPage(viewport) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console: ${m.text()}`)
+  })
+  await ctx.route('https://example.com/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: PLACEHOLDER_PNG }),
+  )
+  return { ctx, page, errors }
+}
+
+const reportErrors = (label, errors) => {
+  for (const e of errors) fail(`${label}: ${e}`)
+}
+
+// ---- 1. 3440x1440 Home + docked rail: artifacts stack in the ~460px rail ----
+{
+  const { ctx, page, errors } = await newPage({ width: 3440, height: 1440 })
+  try {
+    await page.goto(`${BASE}/#/home`)
+    await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+    await settle(page)
+
+    // The legacy default gate on Home stays a v1.1 card: no decision artifacts there.
+    const mainPane = page.locator('main.am-main [data-testid="inbox-reading-pane"]')
+    await mainPane.waitFor({ state: 'visible', timeout: 8000 })
+    if ((await mainPane.locator('[data-testid="decision-artifacts"]').count()) !== 0) {
+      fail('3440x1440: legacy default gate rendered decision artifacts')
+    } else if (!(await mainPane.innerText()).includes('Cut over the read replica?')) {
+      fail('3440x1440: legacy default gate card did not render')
+    } else {
+      log('3440x1440: legacy default gate stays the v1.1 card (no decision artifacts)')
+    }
+
+    const rail = page.locator('[data-testid="inbox-rail"]')
+    await rail.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await rail.getAttribute('data-docked')) !== 'true') {
+      fail(`3440x1440: expected the docked rail, got data-docked=${await rail.getAttribute('data-docked')}`)
+    }
+    const railBox = await rail.boundingBox()
+    if (!railBox || railBox.width < 440 || railBox.width > 480) {
+      fail(`3440x1440: expected the ~460px rail, got width ${railBox?.width}`)
+    } else {
+      log(`3440x1440: docked rail is ${Math.round(railBox.width)}px wide`)
+    }
+
+    await rail.locator('[data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-other"] button').click()
+    const root = rail.locator('[data-testid="decision-artifacts"]')
+    await root.waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="inbox-rail"] [data-testid="inbox-reading-pane"]')?.textContent || '').includes('Rename the feature flag?'),
+      null,
+      { timeout: 5000 },
+    )
+    if (page.url() !== `${BASE}/#/home`) fail(`3440x1440: selecting a rail row changed the route (${page.url()})`)
+    await settle(page)
+
+    const count = await root.locator('[data-testid="decision-artifact"]').count()
+    if (count !== 8) fail(`3440x1440 rail: expected 8 artifacts, got ${count}`)
+    else log('3440x1440 rail: all 8 artifacts render')
+
+    const rows = await gridRowFacts(root)
+    if (rows.length !== 4) fail(`3440x1440 rail: expected 4 GridRows, got ${rows.length}`)
+    for (const [i, row] of rows.entries()) {
+      if (row.declared === '2') {
+        if (row.tracks.length !== 1) {
+          fail(`3440x1440 rail: GridRow ${i} did not stack to one column (tracks=${JSON.stringify(row.tracks)})`)
+        } else if (row.children.length === 2 && row.children[0].x !== row.children[1].x) {
+          fail(`3440x1440 rail: GridRow ${i} children are not stacked (${JSON.stringify(row.children)})`)
+        }
+      }
+    }
+    if (rows.length === 4 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+      log('3440x1440 rail: every 2-column GridRow stacks to one column in the 460px rail')
+    }
+
+    const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
+    const unavailableTexts = await root.locator('[data-testid="decision-live-unavailable"]').allInnerTexts()
+    if (liveTexts.length !== 3 || !liveTexts.every((t) => t.includes('Live · 2026-12-19T12:00:00Z'))) {
+      fail(`3440x1440 rail: Live chrome mismatch: ${JSON.stringify(liveTexts)}`)
+    }
+    if (unavailableTexts.length !== 1 || !unavailableTexts[0].includes('Unavailable') || !unavailableTexts[0].includes('quota reader is offline')) {
+      fail(`3440x1440 rail: Unavailable chrome mismatch: ${JSON.stringify(unavailableTexts)}`)
+    } else {
+      log('3440x1440 rail: distinct Live · as_of and Unavailable chrome render')
+    }
+    const provenance = await root.locator('[data-testid="decision-artifact-provenance"]').allInnerTexts()
+    if (provenance.length !== 4 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
+      fail(`3440x1440 rail: inline provenance mismatch: ${JSON.stringify(provenance)}`)
+    } else if (!provenance.every((t) => t.trim() === 'per orchid-bay owner · 40m')) {
+      fail(`3440x1440 rail: provenance is not the fixture owner/age: ${JSON.stringify(provenance)}`)
+    } else {
+      log('3440x1440 rail: 4 inline artifacts carry per <owner> · <age> provenance')
+    }
+    const overflow = await overflowReport(page)
+    if (overflow) fail(`3440x1440: horizontal overflow (${overflow})`)
+    else log('3440x1440: zero horizontal overflow with Home + docked rail')
+
+    await root.scrollIntoViewIfNeeded()
+    await settle(page)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-3440x1440.png') })
+  } finally {
+    reportErrors('3440x1440', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 2. 1440x900 main card: columns, live chrome, client-side widget behavior ----
+{
+  const { ctx, page, errors } = await newPage({ width: 1440, height: 900 })
+  let answerWrites = 0
+  page.on('request', (req) => {
+    if (req.method() !== 'GET' && /\/api\/(answer|question|beads\/)/.test(req.url())) answerWrites += 1
+  })
+  try {
+    await page.goto(`${BASE}/#/needs/fx-gate-other`)
+    await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+    const pane = page.locator('main.am-main [data-testid="inbox-reading-pane"]')
+    await pane.waitFor({ state: 'visible', timeout: 8000 })
+    const root = pane.locator('[data-testid="decision-artifacts"]')
+    await root.waitFor({ state: 'visible', timeout: 10000 })
+    await settle(page)
+
+    const count = await root.locator('[data-testid="decision-artifact"]').count()
+    if (count !== 8) fail(`1440x900: expected 8 artifacts, got ${count}`)
+    const rows = await gridRowFacts(root)
+    const expectedTracks = rows.map((r) => (r.declared === '2' ? 2 : 1))
+    const actualTracks = rows.map((r) => r.tracks.length)
+    if (JSON.stringify(actualTracks) !== JSON.stringify(expectedTracks)) {
+      fail(`1440x900: GridRows do not keep their declared columns (expected ${JSON.stringify(expectedTracks)}, got ${JSON.stringify(actualTracks)})`)
+    } else if (rows[0]?.ratio !== '2:1' || !(parseFloat(rows[0].tracks[0]) > parseFloat(rows[0].tracks[1]) * 1.5)) {
+      fail(`1440x900: first GridRow did not honor the 2:1 ratio (${JSON.stringify(rows[0])})`)
+    } else {
+      log('1440x900: GridRows keep 2 columns with the declared 2:1 ratio in the 880px pane')
+    }
+
+    const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
+    const unavailableTexts = await root.locator('[data-testid="decision-live-unavailable"]').allInnerTexts()
+    if (liveTexts.length !== 3 || !liveTexts.every((t) => t.includes('Live · 2026-12-19T12:00:00Z'))) {
+      fail(`1440x900: Live chrome mismatch: ${JSON.stringify(liveTexts)}`)
+    }
+    if (unavailableTexts.length !== 1 || !unavailableTexts[0].includes('quota reader is offline')) {
+      fail(`1440x900: Unavailable chrome mismatch: ${JSON.stringify(unavailableTexts)}`)
+    } else if (!(await root.innerText()).includes('910') || !(await root.innerText()).includes('provider-a/coder-flash-4')) {
+      fail('1440x900: live_evals snapshot content (910 calls / arm model) missing')
+    } else {
+      log('1440x900: Live · as_of, Unavailable reason and live_evals payload render')
+    }
+
+    // The legacy card content is still present around the artifacts.
+    const paneText = await pane.innerText()
+    for (const expected of ['Rename the feature flag?', 'Your decision', 'Keep the current flag name', 'Rename it']) {
+      if (!paneText.includes(expected)) fail(`1440x900: legacy question content "${expected}" missing beside artifacts`)
+    }
+    if ((await pane.locator('[data-testid="ask-stepper"]').count()) !== 1) {
+      fail('1440x900: decision card stepper is missing')
+    }
+
+    // Compare: diff cells highlighted.
+    const compare = root.locator('[data-testid="widget-compare"]')
+    if ((await compare.getAttribute('data-diff')) !== 'true') {
+      fail(`1440x900: compare widget does not advertise data-diff=true (got ${await compare.getAttribute('data-diff')})`)
+    }
+    const diffCells = await compare.locator('[data-diff-cell="true"]').count()
+    if (diffCells < 2) fail(`1440x900: compare diff highlight found ${diffCells} differing cell(s)`)
+    else log(`1440x900: compare diff highlight marks ${diffCells} differing cells`)
+
+    // Table: client-side sort changes the row order and toggles direction.
+    const table = root.locator('[data-testid="widget-table"]')
+    const rowTexts = () => table.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => (tr.querySelector('td')?.textContent || '').trim()))
+    if (JSON.stringify(await rowTexts()) !== JSON.stringify(['zebra', 'alpha', 'middle'])) {
+      fail(`1440x900: table initial order is ${JSON.stringify(await rowTexts())}`)
+    }
+    await table.getByRole('button', { name: 'Sort by Duration' }).click()
+    if (JSON.stringify(await rowTexts()) !== JSON.stringify(['alpha', 'middle', 'zebra'])) {
+      fail(`1440x900: table ascending sort got ${JSON.stringify(await rowTexts())}`)
+    }
+    await table.getByRole('button', { name: 'Sort by Duration' }).click()
+    if (JSON.stringify(await rowTexts()) !== JSON.stringify(['zebra', 'middle', 'alpha'])) {
+      fail(`1440x900: table descending sort got ${JSON.stringify(await rowTexts())}`)
+    } else {
+      log('1440x900: table sort toggles ascending/descending client-side')
+    }
+
+    // Gallery: before/after scrub swaps the visible image and caption.
+    const gallery = root.locator('[data-testid="widget-gallery"]')
+    const scrub = gallery.locator('[data-testid="decision-gallery-scrub"]')
+    if ((await scrub.count()) !== 1) fail('1440x900: gallery compare_slider scrub toggle is missing')
+    const caption = () => gallery.locator('[data-testid="widget-gallery-item"]').innerText()
+    if (!(await caption()).includes('Before: single request')) {
+      fail(`1440x900: gallery initial before caption is wrong (${JSON.stringify(await caption())})`)
+    }
+    await gallery.locator('[data-testid="decision-gallery-scrub-after"]').click()
+    if (!(await caption()).includes('After: flagged retry')) {
+      fail(`1440x900: gallery after scrub did not swap the caption (${JSON.stringify(await caption())})`)
+    }
+    const afterSrc = await gallery.locator('[data-testid="widget-gallery-item"] img').getAttribute('src')
+    if (afterSrc !== 'https://example.com/fixture/after.png') {
+      fail(`1440x900: gallery after scrub image src is ${afterSrc}`)
+    }
+    const pressed = await gallery.locator('[data-testid="decision-gallery-scrub-after"]').getAttribute('aria-pressed')
+    if (pressed !== 'true') fail(`1440x900: gallery after button aria-pressed=${pressed}`)
+    else log('1440x900: gallery before/after scrub swaps image and caption')
+
+    // Diagram renders a mermaid container (or its sanitized source fallback).
+    if ((await root.locator('[data-testid="widget-diagram"]').count()) !== 1) {
+      fail('1440x900: diagram widget missing')
+    }
+
+    const overflow = await overflowReport(page)
+    if (overflow) fail(`1440x900: horizontal overflow (${overflow})`)
+    else log('1440x900: zero horizontal overflow')
+    if (answerWrites !== 0) fail(`1440x900: ${answerWrites} write(s) happened from read-only artifact controls`)
+    else log('1440x900: artifact interaction wrote nothing to the server')
+
+    await root.scrollIntoViewIfNeeded()
+    await settle(page)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-1440x900.png') })
+  } finally {
+    reportErrors('1440x900', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 3. 390x844 phone deep link: every GridRow stacks, zero overflow ----
+{
+  const { ctx, page, errors } = await newPage({ width: 390, height: 844 })
+  try {
+    await page.goto(`${BASE}/#/needs/fx-gate-other`)
+    const pane = page.locator('main.am-main [data-testid="inbox-reading-pane"]')
+    await pane.waitFor({ state: 'visible', timeout: 10000 })
+    const root = pane.locator('[data-testid="decision-artifacts"]')
+    await root.waitFor({ state: 'visible', timeout: 10000 })
+    await settle(page)
+
+    const count = await root.locator('[data-testid="decision-artifact"]').count()
+    if (count !== 8) fail(`390x844: expected 8 artifacts, got ${count}`)
+    const rows = await gridRowFacts(root)
+    if (rows.length !== 4) fail(`390x844: expected 4 GridRows, got ${rows.length}`)
+    for (const [i, row] of rows.entries()) {
+      if (row.declared === '2') {
+        if (row.tracks.length !== 1) {
+          fail(`390x844: GridRow ${i} did not stack to one column (tracks=${JSON.stringify(row.tracks)})`)
+        } else if (row.children.length === 2 && row.children[0].x !== row.children[1].x) {
+          fail(`390x844: GridRow ${i} children are not stacked (${JSON.stringify(row.children)})`)
+        }
+      }
+    }
+    if (rows.length === 4 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+      log('390x844: every 2-column GridRow stacks to one column on the phone')
+    }
+    if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 3) {
+      fail('390x844: live chrome missing on the phone card')
+    }
+    if ((await root.locator('[data-testid="decision-live-unavailable"]').count()) !== 1) {
+      fail('390x844: Unavailable chrome missing on the phone card')
+    }
+    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 4) {
+      fail('390x844: inline provenance missing on the phone card')
+    }
+    const overflow = await overflowReport(page)
+    if (overflow) fail(`390x844: horizontal overflow (${overflow})`)
+    else log('390x844: zero horizontal overflow')
+
+    await root.scrollIntoViewIfNeeded()
+    await settle(page)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-390x844.png') })
+  } finally {
+    reportErrors('390x844', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 4. Legacy v1.1 card: no decision_view means no decision-artifacts region ----
+{
+  const { ctx, page, errors } = await newPage({ width: 1440, height: 900 })
+  try {
+    const detail = await (await fetch(`${BASE}/api/detail/fx-gate-p0`)).json()
+    if (detail.decision_view !== undefined) fail('legacy: fixture fx-gate-p0 unexpectedly carries decision_view')
+    await page.goto(`${BASE}/#/needs/fx-gate-p0`)
+    const pane = page.locator('main.am-main [data-testid="inbox-reading-pane"]')
+    await pane.waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForFunction(
+      () => (document.querySelector('main.am-main [data-testid="inbox-reading-pane"]')?.textContent || '').includes('Cut over the read replica?'),
+      null,
+      { timeout: 5000 },
+    )
+    await settle(page)
+    const paneText = await pane.innerText()
+    if ((await pane.locator('[data-testid="decision-artifacts"]').count()) !== 0) {
+      fail('legacy: gate without decision_view rendered a decision-artifacts region')
+    }
+    if (!paneText.includes('Your decision') || !paneText.includes('Cut over to the replica') || !paneText.includes('Wait for primary')) {
+      fail('legacy: v1.1 question options are missing')
+    }
+    if ((await pane.locator('[data-testid="ask-stepper"]').count()) !== 1) {
+      fail('legacy: v1.1 stepper is missing')
+    }
+    const overflow = await overflowReport(page)
+    if (overflow) fail(`legacy: horizontal overflow (${overflow})`)
+    log('legacy: gate without decision_view stays the v1.1 card')
+  } finally {
+    reportErrors('legacy', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 5. Invalid layout: client-side 1-column fallback + warning, all artifacts kept ----
+{
+  const { ctx, page, errors } = await newPage({ width: 1440, height: 900 })
+  try {
+    await page.route('**/api/detail/fx-gate-other', async (route) => {
+      const res = await route.fetch()
+      const body = await res.json()
+      if (body.decision_view) {
+        body.decision_view.layout = {
+          catalog_version: 'decision-card-layout.v1',
+          root: 'root',
+          elements: {
+            root: { type: 'Canvas', children: ['missing-node'] },
+          },
+        }
+      }
+      await route.fulfill({ response: res, json: body })
+    })
+    await page.goto(`${BASE}/#/needs/fx-gate-other`)
+    const pane = page.locator('main.am-main [data-testid="inbox-reading-pane"]')
+    await pane.waitFor({ state: 'visible', timeout: 10000 })
+    const root = pane.locator('[data-testid="decision-artifacts"]')
+    await root.waitFor({ state: 'visible', timeout: 10000 })
+    await settle(page)
+    const warning = root.locator('[data-testid="decision-artifact-warnings"]')
+    await warning.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+    const warnText = (await warning.count()) === 1 ? await warning.innerText() : ''
+    if (!/1-column fallback/i.test(warnText)) {
+      fail(`invalid-layout: missing 1-column fallback warning (got ${JSON.stringify(warnText.slice(0, 160))})`)
+    }
+    const count = await root.locator('[data-testid="decision-artifact"]').count()
+    if (count !== 8) fail(`invalid-layout: expected all 8 artifacts in fallback, got ${count}`)
+    const rows = await gridRowFacts(root)
+    if (rows.some((r) => r.tracks.length !== 1)) {
+      fail(`invalid-layout: fallback is not one column (tracks=${JSON.stringify(rows.map((r) => r.tracks.length))})`)
+    } else {
+      log('invalid-layout: warning + all 8 artifacts render in a one-column fallback')
+    }
+    const overflow = await overflowReport(page)
+    if (overflow) fail(`invalid-layout: horizontal overflow (${overflow})`)
+  } finally {
+    reportErrors('invalid-layout', errors)
+    await ctx.close()
+  }
+}
+
+await browser.close()
+if (failures.length) {
+  console.error(`\n${failures.length} decision artifacts gate failure(s)`)
+  process.exit(1)
+}
+console.log('\ndecision artifacts gate passed')
