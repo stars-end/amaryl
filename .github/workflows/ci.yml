@@ -166,14 +166,15 @@ jobs:
           # pytest-xdist: one worker per core. The suite is parallel-safe: scratch
           # dirs come from tmp_path and every listening port is bound by the OS.
           python -m pytest -q -rs -n auto
-      # The run above is the happy path: bundle built, clean runner. Prove the suite
-      # does not DEPEND on that. A deploy host runs it from a bare checkout, inside a
-      # shell that exports OPENCODE_* from its own agent session, with a connected
-      # tailscale; the tests must give the same answers there. scripts/hermetic_pytest.py
-      # rebuilds that host (removes the bundle the previous step built) and re-runs the
+      # The run above is the happy path: bundle built, clean runner, short /tmp, nothing
+      # installed. Prove the suite does not DEPEND on that. A deploy host runs it from a
+      # bare checkout, inside a shell that exports OPENCODE_* from its own agent session,
+      # with a connected tailscale, a long TMPDIR and worker-pool workers listening on
+      # loopback; the tests must give the same answers there. scripts/hermetic_pytest.py
+      # rebuilds that host (it removes the bundle the previous step built) and re-runs the
       # suite. conftest.py isolates each test from it; tests/test_hermetic_host.py fails
       # if that isolation ever regresses.
-      - name: Run tests again as a bare, hostile host (no web_dist, OPENCODE_* exported, fake tailscale)
+      - name: Run tests again as a bare, hostile host (no web_dist, OPENCODE_*, fake tailscale, long TMPDIR, live worker pool)
         if: env.DOCS_ONLY != 'true'
         run: python scripts/hermetic_pytest.py -q -rs -n auto
 
