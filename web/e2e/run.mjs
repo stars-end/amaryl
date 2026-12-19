@@ -58,6 +58,7 @@ const SPECS = [
   'evals.e2e.mjs', 'modelQuality.e2e.mjs', 'fleetSpeed.e2e.mjs',
   'phoneLayout.e2e.mjs',
   'unifiedInbox.e2e.mjs',
+  'settings.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
