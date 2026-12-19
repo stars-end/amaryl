@@ -419,13 +419,17 @@ await gate('2b. Toolbar left cell: no session title or Bead badge; Back only whe
     await ctx.close()
   }
 
-  // Phone: there is no desktop toolbar at all.
+  // Phone: there is no desktop toolbar at all. The header is either not mounted (the phone
+  // layout unmounts it) or CSS-hidden (`display: none`); either way nothing may show, and the
+  // gate must not wait on an element that is correctly absent.
   const { ctx, page } = await newPage({ width: 390, height: 844 })
   await page.goto(`${BASE}/#/s`)
   await page.locator('.oc-phone-bar').waitFor({ timeout: 15000 })
-  const onPhone = await page.locator(HEADER).evaluate((el) => getComputedStyle(el).display)
-  if (onPhone !== 'none') fail(`phone: the desktop toolbar is ${onPhone} (expected none)`)
-  else log('phone: no desktop toolbar')
+  const toolbarOnPhone = page.locator(HEADER)
+  const mounted = await toolbarOnPhone.count()
+  const shown = mounted === 0 ? 0 : await toolbarOnPhone.evaluateAll((els) => els.filter((el) => getComputedStyle(el).display !== 'none').length)
+  if (shown !== 0) fail(`phone: the desktop toolbar is shown (${mounted} mounted, ${shown} visible; expected none)`)
+  else log(`phone: no desktop toolbar (${mounted === 0 ? 'not mounted' : 'display: none'})`)
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'toolbar-phone-390x844.png') })
   await ctx.close()
 })
