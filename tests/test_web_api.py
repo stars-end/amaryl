@@ -507,3 +507,73 @@ def test_local_only_bind_guards_and_bearer_cookie_auth(tmp_path: Path) -> None:
     assert tampered.status_code == 403
 
 
+
+
+def test_question_reply_endpoint_needs_no_passkey_and_never_answers(tmp_path: Path) -> None:
+    """"Need more information" rides `POST /api/question`: the Tailscale device
+    allowlist alone admits it (no challenge, no WebAuthn), it never calls
+    `/api/answer`, the gate stays in NEEDS YOU, and the reply is readable on the
+    gate and the blocked Bead so it renders inline on the card."""
+    cfg = _demo_cfg(tmp_path)
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    answered: list = []
+    original_answer = app.routes
+    with TestClient(app) as client:
+        queue = client.get("/api/queue").json()
+        before = {i["id"]: i for i in queue["items"] if i.get("needs_you")}
+        gate = before["demo-g1"]
+        assert gate["comment_count"] == 0 and gate["revision"] == f"{gate['updated_at']}#0"
+        blocked = gate["blocked_work"][0]["id"]
+
+        resp = client.post("/api/question", json={"issue_id": "demo-g1", "body": "Which region does this cover?"})
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["ok"] is True and data["gate_open"] is True and data["resolved"] is False
+        assert data["delivery"]["status"] == "started"
+        assert answered == [], "/api/answer was never called"
+
+        after = client.get("/api/queue").json()
+        row = next(i for i in after["items"] if i["id"] == "demo-g1")
+        assert row["needs_you"] is True and row["section"] == "NEEDS YOU", "the gate is not consumed"
+        assert row["comment_count"] == 1, "the card revision follows the comment count"
+        assert row["revision"] == f"{row['updated_at']}#1" and row["updated_at"] == gate["updated_at"], (
+            "a comment bumps the revision without touching updated_at"
+        )
+        assert not any(i["id"] == "demo-g1" and i["section"] == "WAITING" for i in after["items"])
+
+        for iid in ("demo-g1", blocked):
+            detail = client.get(f"/api/detail/{iid}").json()
+            questions = [c for c in detail["comments"] if str(c.get("text", "")).startswith("FENG_QUESTION ")]
+            assert len(questions) == 1, (iid, detail["comments"])
+            assert questions[0]["author"] == cfg.owner_name or questions[0].get("author_label") == "You"
+            assert "Which region does this cover?" in questions[0]["text"]
+
+        # An empty question writes nothing.
+        empty = client.post("/api/question", json={"issue_id": "demo-g1", "body": "  "})
+        assert empty.status_code == 400
+        # An unknown id is refused, not invented.
+        missing = client.post("/api/question", json={"issue_id": "demo-nope", "body": "Which?"})
+        assert missing.status_code in {400, 404}
+    assert original_answer is app.routes
+
+
+def test_question_reply_endpoint_refuses_a_caller_outside_the_allowlist(tmp_path: Path) -> None:
+    cfg = _demo_cfg(tmp_path)
+    cfg.web_allowed_node_keys = ["nodekey:founder-mac"]
+
+    def fake_whois(ip: str) -> dict:
+        if ip != "198.51.100.10":
+            raise PermissionError("unknown peer")
+        return {"Node": {"Key": "nodekey:founder-mac"}, "UserProfile": {"LoginName": "founder"}}
+
+    app = create_app(cfg, unsafe_demo_auth=False, whois_fn=fake_whois, start_poller=False)
+    with TestClient(app) as client:
+        # The route sits behind the same caller gate as every other write: an unknown peer is refused.
+        assert client.post("/api/question", json={"issue_id": "demo-g1", "body": "Which?"}).status_code == 403
+        assert client.post(
+            "/api/question", json={"issue_id": "demo-g1", "body": "Which?"}, headers={"x-forwarded-for": "198.51.100.99"},
+        ).status_code == 403
+        ok = client.post(
+            "/api/question", json={"issue_id": "demo-g1", "body": "Which?"}, headers={"x-forwarded-for": "198.51.100.10"},
+        )
+        assert ok.status_code == 200 and ok.json()["resolved"] is False

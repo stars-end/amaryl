@@ -141,76 +141,116 @@ def _fake_queue(monkeypatch, needs, waiting=None):
     return rexapi.queue_items(cfg)
 
 
-def test_queue_buckets_sort_by_wait_since_and_tags(monkeypatch) -> None:
-    """Priority = Red Zone, PROD-marked permission, or blocks active work; each
-    bucket sorts oldest gate `created_at` first and carries one quiet tag."""
+def _inbox_cfg(**over):
+    from amaryl.config import BoardConfig
+
+    return BoardConfig(demo=False, needs_label="needs-me", answered_label="answered", **over)
+
+
+def _gate(iid: str, created: str, *, blocked=(), meta=None, repo: str = "", closed=(), **extra) -> dict:
+    """A human gate blocking work rows with the given priorities (`closed` rows are closed)."""
+    rows = [
+        {"id": f"work-{iid}-{n}", "title": "Blocked work", "status": "closed" if prio in closed else "open",
+         "assignee": "" if prio in closed else "owner", "priority": prio,
+         "metadata": {**({"repo": repo} if repo else {})}}
+        for n, prio in enumerate(blocked)
+    ]
+    return {
+        "id": iid,
+        "title": f"Decide {iid}",
+        "status": "open",
+        "issue_type": "gate",
+        "await_type": "human",
+        "created_at": created,
+        "updated_at": created,
+        "metadata": {"ask": f"Decide {iid}?", **(meta or {}), **({"repo": repo} if repo else {})},
+        "_blocked_work": rows,
+        **extra,
+    }
+
+
+def _queue(monkeypatch, needs, **cfg_over):
+    from amaryl import rexapi
+
+    monkeypatch.setattr(rexapi, "load_fast_queues", lambda _cfg: {
+        "needs": needs, "focus_now": [], "queue_source_state": "complete",
+    })
+    monkeypatch.setattr(rexapi, "load_ask_comments", lambda _cfg, _issue: [])
+    monkeypatch.setattr(rexapi, "load_waiting", lambda _cfg: [])
+    monkeypatch.setattr(rexapi, "_requested", lambda _cfg: [])
+    queue = rexapi.queue_items(_inbox_cfg(**cfg_over))
+    return [i for i in queue["items"] if i.get("needs_you")]
+
+
+def test_queue_sorts_flat_by_effective_priority_repo_rank_created_at(monkeypatch) -> None:
+    """One Needs Decision list ordered strictly by (effective_priority, repo_rank,
+    created_at). Effective priority is the lowest priority of the open work the
+    gate blocks (P2 when it blocks nothing), never the gate's own priority or
+    its risk: a regular P0 ask ranks above a Red Zone P2 ask."""
     needs = [
-        {
-            "id": "gate-rz",
-            "title": "Approve the spend ceiling?",
-            "status": "open",
-            "created_at": "2026-01-03T00:00:00Z",
-            "updated_at": "2026-01-10T00:00:00Z",
-            "metadata": {"ask": "Approve the spend ceiling?", "red_zone": "spend cap"},
-        },
-        {
-            "id": "gate-active",
-            "title": "Ship the release?",
-            "status": "open",
-            "created_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-09T00:00:00Z",
-            "_blocked_work": [
-                {"id": "work-1", "status": "in_progress", "assignee": "owner", "metadata": {"repo": "r"}},
-            ],
-            "metadata": {"ask": "Approve the release?"},
-        },
-        {
-            "id": "gate-prod",
-            "title": "Run the migration?",
-            "status": "open",
-            "created_at": "2026-01-02T00:00:00Z",
-            "updated_at": "2026-01-08T00:00:00Z",
-            "_blocked_work": [
-                {"id": "work-2", "status": "open", "assignee": "", "metadata": {"class": "prod"}},
-            ],
-            "metadata": {"ask": "Approve the migration?"},
-        },
-        {
-            "id": "ask-plain",
-            "title": "Pick a window",
-            "status": "open",
-            "assignee": "",
-            "created_at": "2026-01-05T00:00:00Z",
-            "updated_at": "2026-01-05T00:00:00Z",
-            "metadata": {"ask": "Which window?", "options": "Tuesday|Friday", "rec": "Tuesday"},
-        },
-        {
-            "id": "ask-older",
-            "title": "Rename the flag",
-            "status": "open",
-            "assignee": "",
-            "created_at": "2025-12-31T00:00:00Z",
-            "updated_at": "2026-01-11T00:00:00Z",
-            "metadata": {"ask": "Rename the flag?"},
-        },
+        # Red Zone, P2 work, oldest wait among the P2 rows that carry a listed repo.
+        _gate("gate-oldest", "2026-01-01T00:00:00Z", blocked=(2,), meta={"red_zone": "spend cap"}, repo="b-repo"),
+        # Gate priority P0 but its blocked work is P3: sorts as P3, last.
+        _gate("gate-p3", "2025-12-01T00:00:00Z", blocked=(3,), priority=0, repo="a-repo"),
+        # Blocks P1 and P0 work: effective P0, above every P1+ row.
+        _gate("gate-p0", "2026-01-05T00:00:00Z", blocked=(1, 0), repo="z-repo"),
+        # Same effective P0 as gate-p0, listed in [inbox].repo_order: ranks first.
+        _gate("gate-p0-ranked", "2026-01-09T00:00:00Z", blocked=(0,), repo="a-repo"),
+        # Unlinked gate: falls back to P2 whatever its own priority says.
+        _gate("gate-unlinked", "2025-12-20T00:00:00Z", priority=0),
+        _gate("gate-p1", "2026-01-02T00:00:00Z", blocked=(1,), repo="c-repo"),
+        # Closed blocked work does not lower the effective priority: only the P1 row counts.
+        _gate("gate-closed-work", "2026-01-03T00:00:00Z", blocked=(1, 0), closed=(0,), repo="c-repo"),
     ]
-    queue = _fake_queue(monkeypatch, needs)
-    needs_items = [i for i in queue["items"] if i.get("needs_you")]
-    assert [i["id"] for i in needs_items] == [
-        "gate-active", "gate-prod", "gate-rz", "ask-older", "ask-plain",
+    items = _queue(monkeypatch, needs, inbox_repo_order=["a-repo", "b-repo", "c-repo"])
+    assert [i["id"] for i in items] == [
+        "gate-p0-ranked",    # P0, repo rank 0
+        "gate-p0",           # P0, repo rank 3 (unlisted)
+        "gate-p1",           # P1, repo rank 2, older
+        "gate-closed-work",  # P1, repo rank 2, newer
+        "gate-oldest",       # P2, repo rank 1, created 2026-01-01
+        "gate-unlinked",     # P2 fallback, repo rank 3 (no repo), created 2025-12-20
+        "gate-p3",           # P3
     ]
-    by_id = {i["id"]: i for i in needs_items}
-    assert [by_id[k]["bucket"] for k in ("gate-active", "gate-prod", "gate-rz", "ask-plain", "ask-older")] == [
-        "priority", "priority", "priority", "other", "other",
+    by_id = {i["id"]: i for i in items}
+    assert by_id["gate-p0"]["effective_priority"] == 0
+    assert by_id["gate-p0-ranked"]["effective_priority"] == 0
+    assert by_id["gate-p1"]["effective_priority"] == 1
+    assert by_id["gate-closed-work"]["effective_priority"] == 1, "closed blocked work is ignored"
+    assert by_id["gate-oldest"]["effective_priority"] == 2
+    assert by_id["gate-unlinked"]["effective_priority"] == 2, "an unlinked gate falls back to P2"
+    assert by_id["gate-p3"]["effective_priority"] == 3, "the gate's own P0 never lowers the rank"
+    assert [by_id[k]["repo_rank"] for k in ("gate-p0-ranked", "gate-p0", "gate-p1")] == [0, 3, 2]
+    assert by_id["gate-unlinked"]["repo_rank"] == 3, "a gate with no repo sorts after every listed repo"
+    # Risk is a caution badge, never a sort input.
+    assert by_id["gate-oldest"]["tag"] == "Red Zone"
+    assert by_id["gate-oldest"]["risk"] == "red_zone"
+    assert items.index(by_id["gate-oldest"]) > items.index(by_id["gate-p1"])
+    # The wait clock stays the gate's created_at.
+    assert by_id["gate-oldest"]["wait_since"] == "2026-01-01T00:00:00Z"
+
+
+def test_inbox_repo_order_falls_back_to_sidebar_repos(monkeypatch) -> None:
+    needs = [
+        _gate("b", "2026-01-02T00:00:00Z", blocked=(1,), repo="beta"),
+        _gate("a", "2026-01-01T00:00:00Z", blocked=(1,), repo="alpha"),
     ]
-    assert by_id["gate-rz"]["tag"] == "Red Zone"
-    assert by_id["gate-prod"]["tag"] == "PROD"
-    assert by_id["gate-active"]["tag"] == "blocks 1"
-    assert by_id["ask-plain"]["tag"] == ""
-    # The wait clock is the gate's created_at, never updated_at.
-    assert by_id["gate-rz"]["wait_since"] == "2026-01-03T00:00:00Z"
-    assert by_id["gate-active"]["wait_since"] == "2026-01-01T00:00:00Z"
-    assert by_id["gate-rz"]["age"] and by_id["gate-rz"]["age"] != ""
+    assert [i["id"] for i in _queue(monkeypatch, needs, sidebar_repos=["beta", "alpha"])] == ["b", "a"]
+    items = _queue(monkeypatch, needs, sidebar_repos=["beta", "alpha"], inbox_repo_order=["alpha"])
+    assert [i["id"] for i in items] == ["a", "b"]
+    assert [i["repo_rank"] for i in items] == [0, 1], "unlisted repos follow the override list"
+
+
+def test_withdrawn_gates_carry_the_flag_and_keep_their_place(monkeypatch) -> None:
+    needs = [
+        _gate("withdrawn", "2026-01-01T00:00:00Z", blocked=(1,), meta={"withdraw_requested": "2026-01-04"}),
+        _gate("live", "2026-01-02T00:00:00Z", blocked=(1,)),
+    ]
+    items = {i["id"]: i for i in _queue(monkeypatch, needs)}
+    assert items["withdrawn"]["withdraw_requested"] is True
+    assert not items["live"].get("withdraw_requested")
+    # Withdrawn rows stay in the one queue with their sort fields; the client collapses them.
+    assert items["withdrawn"]["effective_priority"] == 1
 
 
 def test_wait_since_ignores_owner_comment_updates(monkeypatch) -> None:
@@ -226,7 +266,7 @@ def test_wait_since_ignores_owner_comment_updates(monkeypatch) -> None:
     commented = dict(base, updated_at="2026-01-09T12:34:56Z")
     after = {i["id"]: i for i in _fake_queue(monkeypatch, [commented])["items"]}["gate-1"]
     assert before["wait_since"] == after["wait_since"] == "2026-01-02T00:00:00Z"
-    assert before["bucket"] == after["bucket"] == "other"
+    assert before["effective_priority"] == after["effective_priority"] == 2
 
 
 def test_wait_since_falls_back_to_updated_at(monkeypatch) -> None:
@@ -250,10 +290,11 @@ def test_demo_queue_carries_inbox_fields() -> None:
     needs = [i for i in queue["items"] if i.get("needs_you")]
     assert needs, "demo needs-you queue should not be empty"
     for item in needs:
-        assert item["bucket"] in {"priority", "other"}
+        assert item["effective_priority"] in {0, 1, 2, 3}
+        assert isinstance(item["repo_rank"], int) and item["repo_rank"] >= 0
         assert item["wait_since"]
         assert isinstance(item["tag"], str)
-        assert item["tag"] in {"Red Zone", "PROD", ""} or item["tag"].startswith("blocks ")
+        assert item["tag"] in {"Red Zone", "PROD", "Irreversible", ""} or item["tag"].startswith("blocks ")
 
 
 def test_founder_asks_keeps_blocked_metadata_for_prod_detection() -> None:

@@ -367,6 +367,48 @@ def _bd_json(cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[
     return result.rows
 
 
+def comment_counts_for(cfg: BoardConfig, issues: list[dict[str, Any]]) -> dict[str, int]:
+    """Comment count per Bead id (`bd comments add` does not bump `updated_at`, so
+    the count is the card revision's second half). Rows are cached by
+    `(scope, id, updated_at)`; a failed read yields -1 (unknown), never a guess."""
+    if cfg.demo:
+        by_id = load_demo_raw()["comments_by_id"]
+        return {str(i.get("id")): len(by_id.get(str(i.get("id")), [])) for i in issues if i.get("id")}
+    scope = _cache_scope(cfg)
+    counts: dict[str, int] = {}
+    to_fetch: list[tuple[str, str]] = []
+    with _CACHE_LOCK:
+        for issue in issues:
+            iid = str(issue.get("id") or "")
+            if not iid or iid in counts:
+                continue
+            stamp = str(issue.get("updated_at") or "").strip()
+            cached = _COMMENTS_CACHE.get((scope, iid, stamp)) if stamp else None
+            if cached is not None:
+                counts[iid] = len(cached)
+            else:
+                to_fetch.append((iid, stamp))
+    if to_fetch:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {pool.submit(_bd_json, cfg, ["--readonly", "comments", iid, "--json"], strict=False): (iid, stamp)
+                    for iid, stamp in to_fetch}
+            for fut in as_completed(futs):
+                iid, stamp = futs[fut]
+                try:
+                    rows = fut.result()
+                except Exception:
+                    rows = []
+                    counts[iid] = -1
+                    continue
+                counts.setdefault(iid, len(rows))
+                if stamp:
+                    with _CACHE_LOCK:
+                        if len(_COMMENTS_CACHE) >= _MAX_COMMENTS_CACHE:
+                            _COMMENTS_CACHE.pop(next(iter(_COMMENTS_CACHE)))
+                        _COMMENTS_CACHE[(scope, iid, stamp)] = list(rows)
+    return counts
+
+
 def dedupe_by_id(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
