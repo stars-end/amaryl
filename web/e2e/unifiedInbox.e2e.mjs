@@ -596,14 +596,61 @@ const reportErrors = (label, errors) => {
     } else {
       log('artifact row: titled by the widget, tagged with its repo')
     }
-    // A filled repo-hue dot: the swatch's background resolves to a colour, not transparent.
-    const dot = row.locator('.sb-repo__swatch')
-    if ((await dot.count()) !== 1) fail('artifact row: repo-hue dot missing')
-    else {
-      const bg = await dot.evaluate((el) => getComputedStyle(el).backgroundColor)
-      const hue = await dot.evaluate((el) => getComputedStyle(el).getPropertyValue('--repo-h').trim())
-      if (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent' || !hue) fail(`artifact row: dot is not filled with the repo hue (bg=${bg}, hue=${hue})`)
-      else log(`artifact row: filled repo-hue dot (hue ${hue})`)
+    // A filled repo-hue dot, and only one mark in the row. The dot borrows .sb-harness for its
+    // shape, whose faint fill and 1px line would win the cascade and leave it hollow; it must paint
+    // the repo ink exactly, with no border and no ring.
+    const dot = row.locator('.sb-repo__swatch.inbox-repo-dot')
+    if ((await dot.count()) !== 1) {
+      fail(`artifact row: expected one repo-hue dot, found ${await dot.count()}`)
+    } else {
+      const paint = await dot.evaluate((el) => {
+        const cs = getComputedStyle(el)
+        // Resolve the repo ink in the dot's own context (it is the variable's carrier), by
+        // painting it as `color` for a moment and reading the computed value back.
+        const prevColor = el.style.color
+        el.style.color = 'var(--repo-ink)'
+        const ink = getComputedStyle(el).color
+        el.style.color = prevColor
+        return {
+          bg: cs.backgroundColor,
+          ink,
+          borderWidths: [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth],
+          shadow: cs.boxShadow,
+          hue: cs.getPropertyValue('--repo-h').trim(),
+        }
+      })
+      if (paint.bg !== paint.ink || paint.bg === 'rgba(0, 0, 0, 0)') {
+        fail(`artifact row: dot does not paint the repo ink (bg=${paint.bg}, ink=${paint.ink}, hue=${paint.hue})`)
+      } else if (paint.borderWidths.some((w) => w !== '0px') || paint.shadow !== 'none') {
+        fail(`artifact row: dot is not borderless (borders=${JSON.stringify(paint.borderWidths)}, shadow=${paint.shadow})`)
+      } else {
+        log(`artifact row: solid repo-ink dot, no border, no ring (hue ${paint.hue}, ${paint.bg})`)
+      }
+      // Exactly one mark in the row: no second hollow square in the subline. A mark is any element
+      // inside the row's button that paints a visible border or its own background (text spans and
+      // the dot's layout box paint neither). Counted inside the button, so the row frame is not a mark.
+      const marks = await row.evaluate((el) => {
+        const scope = el.querySelector('button') ?? el
+        let n = 0
+        for (const node of scope.querySelectorAll('*')) {
+          if (node.classList.contains('sb-harness')) {
+            n += 1
+            continue
+          }
+          const cs = getComputedStyle(node)
+          const transparent = (c) => c === 'rgba(0, 0, 0, 0)'
+          const bordered = [
+            [cs.borderTopWidth, cs.borderTopColor],
+            [cs.borderRightWidth, cs.borderRightColor],
+            [cs.borderBottomWidth, cs.borderBottomColor],
+            [cs.borderLeftWidth, cs.borderLeftColor],
+          ].some(([w, c]) => parseFloat(w) > 0 && !transparent(c))
+          if (bordered || !transparent(cs.backgroundColor)) n += 1
+        }
+        return n
+      })
+      if (marks !== 1) fail(`artifact row: ${marks} marks in the row, expected just the dot`)
+      else log('artifact row: the dot is the only mark; the subline has no second hollow square')
     }
 
     await row.locator('button').click()

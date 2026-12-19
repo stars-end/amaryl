@@ -603,10 +603,8 @@ export function UnifiedInboxView({
                           {artifactHeadline(item)}
                         </span>
                         <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-                          {item.harness === 'agy' ? (
+                          {item.harness === 'agy' && (
                             <AgyStar size={9} className="shrink-0 text-muted-foreground" />
-                          ) : (
-                            <span className="size-2 shrink-0 rounded-[2px] border border-muted-foreground/70 bg-transparent font-mono" aria-hidden />
                           )}
                           <span className="min-w-0 truncate">
                             {item.repo} · {item.label}

@@ -109,3 +109,12 @@
   --repo-working-ring: oklch(0.72 var(--repo-c-working) var(--repo-h));
   --repo-fill: oklch(0.3 var(--repo-c-line) var(--repo-h));
 }
+
+/* The inbox artifact row's dot: the repo hue filled edge to edge in the harness shape.
+   It takes only its shape from .sb-harness, whose hollow paint (a faint fill and a 1px line)
+   this overrides. Nothing else carries .inbox-repo-dot, so the sidebar's marks are untouched. */
+.inbox-repo-dot.sb-harness {
+  background: var(--repo-ink);
+  border: 0;
+  box-shadow: none;
+}

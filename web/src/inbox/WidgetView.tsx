@@ -112,10 +112,10 @@ function ChoicesWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'choices'
       <WidgetTitle title={widget.title} kind="choices" />
       <p className="m-0 text-[12.5px] leading-5 text-muted-foreground">{widget.prompt}</p>
       <ul className="m-0 list-none rounded-lg border border-border bg-card p-1.5 focus-visible:outline-none" data-testid="widget-choice-list">
-        {widget.options.map((option) => (
+        {widget.options.map((option, i) => (
           // Not a control: a choice is listed, never selected here (a reply is a normal session message).
           <li
-            key={option.label}
+            key={`${option.label}-${i}`}
             data-testid="widget-choice"
             className="flex min-w-0 items-start gap-2.5 rounded-md px-2.5 py-2 text-[13px] leading-5 text-foreground"
           >
