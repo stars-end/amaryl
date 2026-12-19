@@ -629,18 +629,18 @@ for (const vp of VIEWPORTS) {
     await page.waitForLoadState('networkidle')
     await page.waitForTimeout(300)
 
-    // The Feed rail no longer carries the persistent Push alerts card.
+    // The rail is the unified inbox now (no Inbox/Feed tabs) and still never carries the persistent Push alerts card.
     await page.keyboard.press('Control+i')
     const rail = page.locator('[data-testid="inbox-rail"]')
     await rail.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('alerts-auth: rail did not open'))
-    await rail.locator('[data-testid="inbox-rail-tab-feed"]').click()
-    await page.waitForTimeout(200)
-    if ((await rail.locator('[data-testid="push-alert-card"]').count()) !== 0) {
-      fail('alerts-auth: persistent Push alerts card still renders inside the Feed rail')
+    if ((await rail.locator('[data-testid="inbox-rail-tab-inbox"], [data-testid="inbox-rail-tab-feed"], [role="tab"]').count()) !== 0) {
+      fail('alerts-auth: Inbox/Feed tabs still render in the rail')
+    } else if ((await rail.locator('[data-testid="push-alert-card"]').count()) !== 0) {
+      fail('alerts-auth: persistent Push alerts card still renders inside the rail')
     } else if ((await rail.innerText()).includes('Push alerts')) {
-      fail('alerts-auth: persistent Push alerts card copy still renders inside the Feed rail')
+      fail('alerts-auth: persistent Push alerts card copy still renders inside the rail')
     } else {
-      log('alerts-auth: Feed rail no longer carries the persistent Push alerts card')
+      log('alerts-auth: right rail renders the unified inbox without Push alerts or tabs')
     }
     const closeRail = page.locator('[data-testid="inbox-rail"] button[aria-label="Close feedbar"]')
     if ((await closeRail.count()) > 0) await closeRail.click()

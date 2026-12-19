@@ -76,7 +76,7 @@ async function openInbox(viewport, hash = '#/home') {
     if (m.type() === 'error') errors.push(`console: ${m.text()}`)
   })
   await page.goto(`${BASE}/${hash}`)
-  await page.locator('[data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
   await settle(page)
   return { ctx, page, errors }
 }
@@ -779,7 +779,93 @@ const reportErrors = (label, errors) => {
   }
 }
 
-// ---- 8. No horizontal overflow + review PNGs across viewports ----------------------
+// ---- 8. Right rail: the same unified inbox, stacked, with no Inbox/Feed tabs ----
+{
+  const orderOf = (root) =>
+    root.evaluate((el) => {
+      const rowSel =
+        '[data-testid="inbox-row"], [data-testid="inbox-artifact-row"], [data-testid="inbox-brief-row"], [data-testid="inbox-update-row"]'
+      return {
+        sections: [...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')),
+        rows: [...el.querySelectorAll(rowSel)].map((x) => x.getAttribute('data-id') || x.getAttribute('data-key')),
+      }
+    })
+  for (const [width, height] of [[3440, 1440], [1440, 900]]) {
+    const { ctx, page, errors } = await openInbox({ width, height }, '#/home')
+    try {
+      const homeList = page.locator('.am-view [data-testid="inbox-list"]')
+      await homeList.waitFor({ state: 'visible', timeout: 8000 })
+      const homeOrder = await orderOf(homeList)
+      if (!homeOrder.sections.length || !homeOrder.rows.length) fail(`rail-${width}: Home list is empty`)
+
+      if (width < 1600) await page.keyboard.press('Control+i')
+      const rail = page.locator('[data-testid="inbox-rail"]')
+      await rail.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`rail-${width}: rail did not open`))
+      if ((await rail.count()) === 0) continue
+      if (width >= 1600) {
+        if ((await rail.getAttribute('data-docked')) !== 'true') fail(`rail-${width}: expected the docked rail at ${width}px`)
+      } else if ((await rail.getAttribute('data-overlay')) !== 'true') {
+        fail(`rail-${width}: expected the overlay rail at ${width}px`)
+      } else {
+        log(`rail-${width}: rail opens as the ${width >= 1600 ? 'docked column' : 'overlay'}`)
+      }
+
+      const tabSelectors = [
+        '[data-testid="inbox-rail-tab-inbox"]',
+        '[data-testid="inbox-rail-tab-feed"]',
+        '[role="tab"]',
+        '[role="tablist"]',
+      ]
+      const tabs = await rail.locator(tabSelectors.join(', ')).count()
+      if (tabs !== 0) fail(`rail-${width}: expected no Inbox/Feed tabs, found ${tabs}`)
+      else log(`rail-${width}: no Inbox/Feed tabs`)
+
+      const railList = rail.locator('[data-testid="inbox-list"]')
+      await railList.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      if ((await railList.count()) === 0) {
+        fail(`rail-${width}: rail does not render the unified inbox list`)
+      } else {
+        const railOrder = await orderOf(railList)
+        if (JSON.stringify(railOrder) !== JSON.stringify(homeOrder)) {
+          fail(`rail-${width}: rail order differs from Home order (rail=${JSON.stringify(railOrder)}, home=${JSON.stringify(homeOrder)})`)
+        } else {
+          log(`rail-${width}: rail order equals Home order`)
+        }
+      }
+
+      const brief = rail.locator('[data-testid="inbox-brief-row"][data-repo="acme/widgets"]')
+      if ((await brief.count()) === 0) {
+        fail(`rail-${width}: brief row missing from the rail`)
+      } else {
+        await brief.scrollIntoViewIfNeeded()
+        await brief.locator('button').first().click()
+        const pane = rail.locator('[data-testid="inbox-reading-pane"]')
+        await pane.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`rail-${width}: reading pane did not open below the list`))
+        const briefPane = rail.locator('[data-testid="brief-pane"][data-repo="acme/widgets"]')
+        await briefPane.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`rail-${width}: selected brief did not render in the reading pane`))
+        if ((await brief.getAttribute('data-selected')) !== 'true') fail(`rail-${width}: selected brief row is not marked selected`)
+        const listBox = await railList.boundingBox()
+        const paneBox = (await pane.count()) === 1 ? await pane.boundingBox() : null
+        if (!listBox || !paneBox || paneBox.y < listBox.y + listBox.height - 2) {
+          fail(`rail-${width}: reading pane is not below the list (list=${JSON.stringify(listBox)}, pane=${JSON.stringify(paneBox)})`)
+        } else if (Math.abs(paneBox.x - listBox.x) > 2) {
+          fail(`rail-${width}: reading pane is not stacked in the list column (list.x=${listBox.x}, pane.x=${paneBox.x})`)
+        } else {
+          log(`rail-${width}: selecting a row opens the reading pane below the list`)
+        }
+      }
+
+      const overflow = await OVERFLOW(page)
+      if (overflow) fail(`rail-${width}: horizontal overflow (${overflow})`)
+      else log(`rail-${width}: no horizontal overflow with the rail open`)
+    } finally {
+      reportErrors(`rail-${width}`, errors)
+      await ctx.close()
+    }
+  }
+}
+
+// ---- 9. No horizontal overflow + review PNGs across viewports ----------------------
 {
   const VIEWPORTS = [
     { name: '3440x1440', width: 3440, height: 1440 },
@@ -788,6 +874,7 @@ const reportErrors = (label, errors) => {
   ]
   for (const vp of VIEWPORTS) {
     const { ctx, page, errors } = await openInbox({ width: vp.width, height: vp.height }, '#/home')
+    const home = page.locator('.am-view')
     try {
       const overflow = await OVERFLOW(page)
       if (overflow) fail(`${vp.name} home: horizontal overflow (${overflow})`)
@@ -798,20 +885,20 @@ const reportErrors = (label, errors) => {
       }
 
       if (vp.width > 768) {
-        const update = page.locator('[data-testid="inbox-update-row"][data-id="shipped:fx-shipped-1"]')
+        const update = home.locator('[data-testid="inbox-update-row"][data-id="shipped:fx-shipped-1"]')
         await update.scrollIntoViewIfNeeded()
         await update.locator('button').click()
-        await page.locator('[data-testid="update-receipt"]').waitFor({ state: 'visible', timeout: 5000 })
+        await home.locator('[data-testid="update-receipt"]').waitFor({ state: 'visible', timeout: 5000 })
         await settle(page)
         const detailOverflow = await OVERFLOW(page)
         if (detailOverflow) fail(`${vp.name} update detail: horizontal overflow (${detailOverflow})`)
         else log(`${vp.name} update detail: no horizontal overflow`)
 
         // Briefing in the reading pane.
-        const brief = page.locator('[data-testid="inbox-brief-row"][data-repo="acme/widgets"]')
+        const brief = home.locator('[data-testid="inbox-brief-row"][data-repo="acme/widgets"]')
         await brief.scrollIntoViewIfNeeded()
         await brief.locator('button').first().click()
-        await page.locator('[data-testid="brief-pane"][data-repo="acme/widgets"]').waitFor({ state: 'visible', timeout: 5000 })
+        await home.locator('[data-testid="brief-pane"][data-repo="acme/widgets"]').waitFor({ state: 'visible', timeout: 5000 })
         await settle(page)
         const briefOverflow = await OVERFLOW(page)
         if (briefOverflow) fail(`${vp.name} briefing: horizontal overflow (${briefOverflow})`)
@@ -819,19 +906,19 @@ const reportErrors = (label, errors) => {
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-briefing-${vp.name}.png`) })
 
         // Discussion artifact (widgets) in the reading pane.
-        const artifact = page.locator('[data-testid="inbox-artifact-row"]')
+        const artifact = home.locator('[data-testid="inbox-artifact-row"]')
         await artifact.scrollIntoViewIfNeeded()
         await artifact.locator('button').click()
-        await page.locator('[data-testid="artifact-pane"]').waitFor({ state: 'visible', timeout: 5000 })
-        await page.locator('[data-testid="widget-compare"]').waitFor({ state: 'visible', timeout: 5000 })
+        await home.locator('[data-testid="artifact-pane"]').waitFor({ state: 'visible', timeout: 5000 })
+        await home.locator('[data-testid="widget-compare"]').waitFor({ state: 'visible', timeout: 5000 })
         await settle(page)
         const artifactOverflow = await OVERFLOW(page)
         if (artifactOverflow) fail(`${vp.name} artifact: horizontal overflow (${artifactOverflow})`)
         else log(`${vp.name} artifact: no horizontal overflow`)
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-artifact-${vp.name}.png`) })
       } else {
-        await page.locator('[data-testid="inbox-row"][data-id="fx-gate-other"] button').click()
-        await page.locator('[data-testid="inbox-reading-pane"]').waitFor({ state: 'visible', timeout: 5000 })
+        await home.locator('[data-testid="inbox-row"][data-id="fx-gate-other"] button').click()
+        await home.locator('[data-testid="inbox-reading-pane"]').waitFor({ state: 'visible', timeout: 5000 })
         await settle(page)
         const detailOverflow = await OVERFLOW(page)
         if (detailOverflow) fail(`${vp.name} gate detail: horizontal overflow (${detailOverflow})`)
