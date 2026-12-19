@@ -833,11 +833,12 @@ export function App() {
     return priority[0] || other[0] || waiting[0] || null
   }, [askList, needs, waiting, routeAskId])
 
-  // A local selection only survives while the user stays on the same inbox route;
-  // deep links and route changes always win.
+  // Home's local selection only survives while the founder stays on the same inbox route;
+  // deep links and route changes always win. The rail keeps its own reading selection across
+  // route changes: a gate deep link still wins at render (see railExplicitKey), but leaving
+  // the route must not blank what the rail is reading.
   useEffect(() => {
     setInboxSelectedKey(null)
-    setRailSelectedKey(null)
   }, [route.name, routeAskId])
 
   useEffect(() => {
@@ -2708,15 +2709,13 @@ export function App() {
           repoHues={inboxRepoHues}
           onToggleFeed={toggleFeed}
           onSettings={openSettings}
+          // The rail reads in place: every row kind, decisions included, opens in the pane
+          // below the list without taking over the main view. (Home's list still navigates
+          // to the decision page.) A gate deep link shown in the rail gives way to the
+          // founder's own choice.
           onSelect={(key) => {
-            const parsed = parseSelectionKey(key)
-            if (parsed.kind === 'ask' && parsed.key) {
-              setRailSelectedKey(null)
-              openAsk(parsed.key.slice(4))
-            } else {
-              setRailSelectedKey(key)
-              if (routeAskId) navigate({ name: 'home' })
-            }
+            setRailSelectedKey(key)
+            if (routeAskId) navigate({ name: 'home' })
           }}
           onBack={() => {
             setRailSelectedKey(null)

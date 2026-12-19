@@ -855,6 +855,54 @@ const reportErrors = (label, errors) => {
         }
       }
 
+      // A decision row reads in place too: the card opens in the pane below the list and
+      // never takes over the main view with the decision page. (Home's own list still
+      // navigates there; the rail only reads.) ask-stepper is the chrome every decision
+      // card renders, whatever its variant.
+      {
+        const urlBefore = page.url()
+        const decision = rail.locator('[data-testid="inbox-section-decisions"] [data-testid="inbox-row"] button').first()
+        const railCard = rail.locator('[data-testid="inbox-reading-pane"] [data-testid="ask-stepper"]')
+        // The rail is inside main.am-main, so "the main view" is everything there but the rail.
+        // Home's own split inbox already shows a default decision card, so compare, not count.
+        const mainCards = () =>
+          page
+            .locator('main.am-main [data-testid="ask-stepper"]')
+            .evaluateAll((els) => els.filter((el) => !el.closest('[data-testid="inbox-rail"]')).length)
+        const mainCardsBefore = await mainCards()
+        if ((await decision.count()) === 0) {
+          fail(`rail-${width}: no decision row in the rail`)
+        } else {
+          await decision.scrollIntoViewIfNeeded()
+          await decision.click()
+          await railCard.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`rail-${width}: selecting a decision did not open its card in the reading pane`))
+          // The rail is inside main.am-main, so "the main view" is everything there but the rail.
+          const mainCardsAfter = await mainCards()
+          if (mainCardsAfter !== mainCardsBefore) {
+            fail(`rail-${width}: selecting a decision took over the main view with the decision page (${mainCardsBefore} -> ${mainCardsAfter} card(s) outside the rail)`)
+          }
+          if (page.url() !== urlBefore) fail(`rail-${width}: selecting a decision changed the route (${urlBefore} -> ${page.url()})`)
+          if ((await railList.count()) !== 1) fail(`rail-${width}: selecting a decision replaced the rail list`)
+          const listBox = await railList.boundingBox()
+          const paneBox = await rail.locator('[data-testid="inbox-reading-pane"]').boundingBox()
+          if (!listBox || !paneBox || paneBox.y < listBox.y + listBox.height - 2) {
+            fail(`rail-${width}: decision card is not below the list (list=${JSON.stringify(listBox)}, pane=${JSON.stringify(paneBox)})`)
+          } else {
+            log(`rail-${width}: selecting a decision opens its card below the list without changing the route`)
+          }
+          // The rail keeps reading its row when the founder navigates the main view elsewhere.
+          await page.evaluate(() => { window.location.hash = '#/work' })
+          await page.waitForTimeout(400)
+          if ((await railCard.count()) !== 1) {
+            fail(`rail-${width}: the rail dropped the decision it was reading when the main view left the route`)
+          } else {
+            log(`rail-${width}: the rail keeps its reading selection across a route change`)
+          }
+          await page.evaluate(() => { window.location.hash = '#/home' })
+          await page.locator('main.am-main [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+        }
+      }
+
       const overflow = await OVERFLOW(page)
       if (overflow) fail(`rail-${width}: horizontal overflow (${overflow})`)
       else log(`rail-${width}: no horizontal overflow with the rail open`)
