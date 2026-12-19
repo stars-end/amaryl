@@ -50,10 +50,6 @@ function formatValue(value: unknown): string {
   }
 }
 
-function isInlineKind(kind: string): boolean {
-  return kind === 'table' || kind === 'compare' || kind === 'diagram' || kind === 'gallery'
-}
-
 function asWidget(artifact: DecisionArtifact): WidgetV1 | null {
   switch (artifact.kind) {
     case 'table':
@@ -93,7 +89,9 @@ function LiveEvals({ result }: { result: LiveArtifactResult }) {
   ]
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {result.window && <div className="text-[11px] text-muted-foreground">Window · {formatValue(result.window)}</div>}
+      {result.window !== undefined && result.window !== null && result.window !== '' && (
+        <div className="text-[11px] text-muted-foreground">Window · {formatValue(result.window)}</div>
+      )}
       <div className="grid min-w-0 grid-cols-2 gap-2 @[560px]:grid-cols-3">
         {metrics
           .filter(([, value]) => value !== undefined && value !== null)
