@@ -108,6 +108,19 @@ export const INBOX_RAIL_DEFAULT_WIDTH = 460
 export const INBOX_RAIL_MIN_WIDTH = 440
 export const INBOX_RAIL_MAX_WIDTH = 480
 
+// The rail header's expand toggle widens the docked rail to this for the session
+// only: it is never stored (a reload starts docked), so the stored `width` above
+// always stays the founder's docked width and Esc restores it.
+export const INBOX_RAIL_EXPANDED_WIDTH = 720
+/**
+ * At and above this viewport width the docked rail can expand beside the main view.
+ * Below it the rail still docks (from RAIL_DOCK_MIN_PX) but stays at its docked width:
+ * with the expanded rail and the sidebar there must still be room for the main view's
+ * own two-pane row, and the 1600-1919px tier does not have it.
+ */
+export const RAIL_EXPAND_MIN_PX = 1920
+export const RAIL_EXPAND_QUERY = `(min-width: ${RAIL_EXPAND_MIN_PX}px)`
+
 export interface RailPrefs {
   /** Rail width in px, clamped to 440–480. */
   width: number
@@ -117,6 +130,23 @@ export function clampRailWidth(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(n)) return INBOX_RAIL_DEFAULT_WIDTH
   return Math.min(INBOX_RAIL_MAX_WIDTH, Math.max(INBOX_RAIL_MIN_WIDTH, Math.round(n)))
+}
+
+/**
+ * The width the rail renders at: the expanded width while expanded, else the
+ * docked preference.
+ */
+export function railRenderWidth(prefs: RailPrefs, expanded: boolean): number {
+  return expanded ? INBOX_RAIL_EXPANDED_WIDTH : clampRailWidth(prefs.width)
+}
+
+/**
+ * Whether a viewport this wide can show the expanded rail beside the main view
+ * without squeezing it. RAIL_EXPAND_QUERY is this predicate as a media query,
+ * from the same threshold.
+ */
+export function canExpandRail(viewportWidth: number): boolean {
+  return Number.isFinite(viewportWidth) && viewportWidth >= RAIL_EXPAND_MIN_PX
 }
 
 export function loadRailPrefs(storage: ReadableStorage | null = defaultStorage()): RailPrefs {

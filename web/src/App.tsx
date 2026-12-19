@@ -90,6 +90,7 @@ import {
   loadFeedAutoHide,
   loadFeedPrefs,
   loadRailPrefs,
+  RAIL_EXPAND_QUERY,
   RAIL_OVERLAY_QUERY,
   saveFeedAutoHide,
   saveFeedClosed,
@@ -923,6 +924,10 @@ export function App() {
     saveFeedAutoHide(next)
   }, [])
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
+  // The header's expand toggle holds the docked rail at ~720px for the session only:
+  // never stored (a reload starts docked) and never written into the docked width
+  // preference, so Esc restores the founder's own width.
+  const [railExpanded, setRailExpanded] = useState(false)
   const [appearance, updateAppearance] = useAppearance()
   // An explicit global scheme choice replaces the default column preset; explicit column
   // overrides stay on their columns and apply the chosen global scheme everywhere else.
@@ -944,6 +949,31 @@ export function App() {
   const railDocked = !isRailOverlayWidth && feedOpen
   const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
+  // The rail expands only where the viewport keeps room for the main view beside it.
+  // The choice itself is kept: shrinking the window and widening it again finds the
+  // rail expanded, and the overlay widths (which have no docked width to grow) never
+  // offer the toggle at all. (1920px is above the 1600px dock threshold, so the media
+  // query alone already excludes every overlay width; the dock check names the rule.)
+  const hasExpandRoom = useMedia(RAIL_EXPAND_QUERY)
+  const canExpandRailHere = !isRailOverlayWidth && hasExpandRoom
+  // What the rail shows right now: the choice, but only where it fits. Esc restores only
+  // an expanded rail, so it keys on this and not on the choice.
+  const railIsExpanded = railExpanded && canExpandRailHere
+  // Both directions (expand and restore) go through the rail card's unsent-note guard,
+  // as a row click does: a typed note must not be dropped by a width change. While the
+  // guard dialog is open it owns Esc, so a second Esc never reaches this toggle.
+  const toggleRailExpanded = useCallback(() => {
+    const proceed = () => setRailExpanded((v) => !v)
+    if (railNavGuardRef.current) railNavGuardRef.current(proceed)
+    else proceed()
+  }, [])
+  // Esc on an expanded rail. True whenever the key was the rail's to take: it restored the
+  // width, or it opened the note guard instead (which then owns the next Esc).
+  const restoreRailWidth = useCallback(() => {
+    if (!railIsExpanded) return false
+    toggleRailExpanded()
+    return true
+  }, [railIsExpanded, toggleRailExpanded])
   const closeFeed = useCallback(() => {
     setFeedOpen(false)
     if (railDocked) saveFeedClosed(true)
@@ -2143,6 +2173,16 @@ export function App() {
         panes.setMaximized(null)
         return
       }
+      // An expanded docked rail: Esc restores its width. This sits after the dialog bail
+      // above, so an open dialog keeps Esc for itself; and the rail is restored only when
+      // nothing already consumed the key. A dialog's own Esc handler (Radix) runs on the
+      // document before this window listener and marks the event prevented, but by then
+      // the dialog is gone and the bail above can no longer see it: without this check
+      // the Esc that dismissed the note guard re-opened it on the same keystroke.
+      if (e.key === 'Escape' && railDocked && !e.defaultPrevented && restoreRailWidth()) {
+        e.preventDefault()
+        return
+      }
       if (e.key === 'Escape' && railOverlay) {
         e.preventDefault()
         closeFeed()
@@ -2242,7 +2282,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, openSettings])
+  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, railDocked, restoreRailWidth, openSettings])
 
   // ---- palette ----
   const paletteItems = useMemo<PaletteItem[]>(() => {
@@ -2921,6 +2961,8 @@ export function App() {
           overlay={railOverlay}
           autoHide={feedAutoHide}
           prefs={railPrefs}
+          expanded={railExpanded}
+          expandable={canExpandRailHere}
           data={homeInboxData}
           selected={railSelection}
           ask={railAskView}
@@ -2953,6 +2995,7 @@ export function App() {
           onResolveAlert={handleResolveAlert}
           onDiscussAlertAgy={discussAlertAgy}
           onPrefsChange={updateRailPrefs}
+          onToggleExpanded={toggleRailExpanded}
           onClose={closeFeed}
           onTogglePin={unpinInboxRail}
         />

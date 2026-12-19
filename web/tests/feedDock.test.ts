@@ -83,11 +83,17 @@ describe('feedDock persisted pin', () => {
 
 import {
   INBOX_RAIL_DEFAULT_WIDTH,
+  INBOX_RAIL_EXPANDED_WIDTH,
   INBOX_RAIL_KEY,
   INBOX_RAIL_MAX_WIDTH,
   INBOX_RAIL_MIN_WIDTH,
+  RAIL_DOCK_MIN_PX,
+  RAIL_EXPAND_MIN_PX,
+  RAIL_EXPAND_QUERY,
+  canExpandRail,
   clampRailWidth,
   loadRailPrefs,
+  railRenderWidth,
   saveRailPrefs,
 } from '../src/lib/feedDock.ts'
 
@@ -129,6 +135,43 @@ describe('right rail width prefs', () => {
     assert.doesNotThrow(() => saveRailPrefs({ width: 460 }, null))
   })
 
+  it('expands to ~720px for the session only and restores the founder\'s own docked width', () => {
+    assert.equal(INBOX_RAIL_EXPANDED_WIDTH, 720)
+    // Expanded, the rail renders the expanded width whatever the docked preference is;
+    // the preference itself is never touched, so restoring reads the founder's width back.
+    const prefs = { width: 455 }
+    assert.equal(railRenderWidth(prefs, true), 720)
+    assert.deepEqual(prefs, { width: 455 })
+    assert.equal(railRenderWidth(prefs, false), 455)
+    assert.equal(railRenderWidth({ width: 999 }, false), 480)
+    assert.equal(railRenderWidth({ width: 12 }, false), 440)
+    // Nothing about the expansion is stored: saving the docked prefs never widens them.
+    store.clear()
+    assert.equal(railRenderWidth(loadRailPrefs(fakeStorage), true), 720)
+    assert.equal(store.size, 0)
+  })
+
+  it('expands only where the viewport keeps room for the main view beside the rail', () => {
+    // The media query and the predicate share one threshold, so they cannot drift.
+    assert.equal(RAIL_EXPAND_MIN_PX, 1920)
+    assert.equal(RAIL_EXPAND_QUERY, '(min-width: 1920px)')
+    // Every overlay width (under the 1600px dock threshold) is below it, and the
+    // 1600-1919px tier docks but has no room to expand: there the rail keeps its docked width.
+    assert.ok(RAIL_EXPAND_MIN_PX >= RAIL_DOCK_MIN_PX)
+    assert.equal(canExpandRail(RAIL_EXPAND_MIN_PX), true)
+    assert.equal(canExpandRail(RAIL_EXPAND_MIN_PX - 1), false)
+    assert.equal(canExpandRail(1600), false)
+    assert.equal(canExpandRail(1919), false)
+    assert.equal(canExpandRail(1920), true)
+    assert.equal(canExpandRail(3440), true)
+    assert.equal(canExpandRail(1440), false)
+    assert.equal(canExpandRail(390), false)
+    // A viewport we cannot measure never expands the rail.
+    assert.equal(canExpandRail(NaN), false)
+    assert.equal(canExpandRail(undefined as unknown as number), false)
+    assert.equal(canExpandRail(-1), false)
+  })
+
   it('renders one unified inbox rail at every width, docked at 1600px and above, with no tabs', () => {
     const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
     const rail = readFileSync(new URL('../src/shell/InboxRail.tsx', import.meta.url), 'utf8')
@@ -165,5 +208,38 @@ describe('right rail width prefs', () => {
     assert.match(needs, /aria-label="Withdrawn by owner" data-testid="inbox-withdrawn"/)
     assert.match(needs, /data-testid="inbox-withdrawn-dismiss"/)
     assert.match(needs, /aria-label="Answered"/)
+    // The expand toggle: session-only state beside the rail prefs (never stored), gated by
+    // the viewport, and both the toggle and Esc go through the rail card's note guard.
+    assert.match(app, /const \[railExpanded, setRailExpanded\] = useState\(false\)/)
+    assert.doesNotMatch(app, /saveRailPrefs\(\{[^}]*expanded/)
+    assert.match(app, /const railIsExpanded = railExpanded && canExpandRailHere/)
+    assert.match(app, /const hasExpandRoom = useMedia\(RAIL_EXPAND_QUERY\)/)
+    assert.match(app, /const canExpandRailHere = !isRailOverlayWidth && hasExpandRoom/)
+    assert.match(app, /const toggleRailExpanded = useCallback\(\(\) => \{[\s\S]*?railNavGuardRef\.current\(proceed\)/)
+    assert.match(app, /if \(e\.key === 'Escape' && railDocked && !e\.defaultPrevented && restoreRailWidth\(\)\)/)
+    // The docked restore sits after the dialog bail, so an open dialog keeps Esc...
+    const dialogBail = app.indexOf("if (document.querySelector('dialog[open]')) return")
+    const dockedEsc = app.indexOf("if (e.key === 'Escape' && railDocked && !e.defaultPrevented && restoreRailWidth())")
+    assert.ok(dialogBail > 0 && dialogBail < dockedEsc, 'the docked-rail Esc must come after the dialog bail')
+    // ...and defers to a key a dialog already consumed: Radix closes on Esc at the document
+    // before this window listener runs, so by then `dialog[open]` is gone and the bail alone
+    // would let the same Esc that dismissed the note guard re-open it.
+    assert.match(app, /railDocked && !e\.defaultPrevented && restoreRailWidth\(\)/)
+    assert.match(app, /<InboxRail[\s\S]*?expanded=\{railExpanded\}/)
+    assert.match(app, /expandable=\{canExpandRailHere\}/)
+    assert.match(app, /onToggleExpanded=\{toggleRailExpanded\}/)
+    // The rail is expanded only when it both can (not an overlay, room to expand) and was
+    // chosen to be; a viewport without room hides the toggle rather than offering a dead one.
+    assert.match(rail, /const canExpand = !overlay && expandable/)
+    assert.match(rail, /const isExpanded = canExpand && expanded/)
+    assert.match(rail, /style=\{\{ width: overlay \? `min\(\$\{width\}px, 100vw\)` : renderWidth \}\}/)
+    // The toggle is a docked-only, labelled, state-reporting button; the overlay never offers it.
+    assert.match(rail, /\{canExpand && \([\s\S]*?data-testid="inbox-rail-expand"[\s\S]*?aria-pressed=\{isExpanded\}/)
+    assert.match(rail, /aria-label=\{isExpanded \? 'Restore rail width' : 'Expand rail'\}/)
+    assert.match(rail, /data-expanded=\{isExpanded \? 'true' : undefined\}/)
+    // The resize edge is never a dead control while expanded: the first drag movement
+    // restores the docked width (through the guarded toggle) and re-bases the drag on it.
+    assert.match(rail, /drag\.current = \{ x: e\.clientX, width, expanded: isExpanded \}/)
+    assert.match(rail, /if \(drag\.current\.expanded\) \{[\s\S]*?drag\.current = \{ x: e\.clientX, width, expanded: false \}[\s\S]*?onToggleExpanded\(\)/)
   })
 })

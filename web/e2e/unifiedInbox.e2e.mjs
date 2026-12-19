@@ -26,7 +26,14 @@
  *      nothing is ever written to `/api/answer`;
  *   8. zero horizontal overflow and review PNGs at 3440x1440, 1440x900, 390x844
  *      after animations have settled: inbox-home-*.png, inbox-briefing-*.png and
- *      inbox-artifact-*.png.
+ *      inbox-artifact-*.png;
+ *   8c. the rail's expand toggle: ~460px docked -> ~720px expanded, Esc restores the
+ *      docked width without closing the rail, Esc never discards an unsent rail note
+ *      (the card's note guard opens first, and an open guard owns Esc), the choice is
+ *      for the session only, and a viewport without room for 720px beside the main view
+ *      (the 1600-1919px tier and the under-1600px overlay) never offers the toggle.
+ *      Review PNGs: rail-inbox-docked/expanded-3440x1440.png, rail-inbox-1440x900.png,
+ *      rail-inbox-390x844.png (the rail-inbox-shots artifact).
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -1468,6 +1475,332 @@ const reportErrors = (label, errors) => {
       }
     } finally {
       reportErrors(tag, errors)
+      await ctx.close()
+    }
+  }
+}
+
+// ---- 8c. The rail's expand toggle: ~460px docked -> ~720px expanded, Esc restores ----
+// The rail header carries an expand toggle. Expanded, the rail is ~720px wide instead of
+// its docked ~460px; Esc restores the docked width. Esc never discards an unsent rail
+// note: with a note typed and no dialog open it goes through the rail card's own note
+// guard (as a row click does), and with the guard dialog already open Esc belongs to the
+// dialog and leaves the rail expanded. The choice is for the session only (nothing is
+// stored) and it never reaches the stored docked width: a reload starts docked again.
+// An overlay viewport (under 1600px) has no docked width to grow: the toggle is not
+// offered there and the overlay keeps working exactly as before. The 1600-1919px tier
+// docks but has no room for 720px beside the main view: it keeps the docked width and
+// offers no toggle either. From 1920px the rail expands, and a window that later
+// shrinks below that collapses it back on its own (the choice is kept for the session).
+// Review PNGs (the rail-inbox-shots artifact): rail-inbox-docked-3440x1440.png,
+// rail-inbox-expanded-3440x1440.png, rail-inbox-1440x900.png, rail-inbox-390x844.png.
+{
+  const RAIL = '[data-testid="inbox-rail"]'
+  const RAIL_PANE = `${RAIL} [data-testid="inbox-reading-pane"]`
+  const TOGGLE = `${RAIL} [data-testid="inbox-rail-expand"]`
+  const GUARD = '[data-testid="ask-note-guard"]'
+  const DOCKED = 460
+  const EXPANDED = 720
+  const RAIL_WIDTH_KEY = 'amaryl.inbox.rail.v1'
+  const railWidth = (page) => page.locator(RAIL).evaluate((el) => el.getBoundingClientRect().width)
+  const near = (actual, expected, tolerance = 2) => Math.abs(actual - expected) <= tolerance
+  const railRow = (page, id) => page.locator(`${RAIL} [data-testid="inbox-list"] [data-testid="inbox-row"][data-id="${id}"] button`)
+  const cardGate = async (page) => ((await page.locator(`${RAIL_PANE} header`).first().innerText({ timeout: 1500 }).catch(() => '')).match(/fx-gate-[a-z0-9]+/)?.[0]) || ''
+  const openRailAt = async (hash, viewport = { width: 3440, height: 1440 }, { waitOpen = true } = {}) => {
+    const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`) })
+    await page.goto(`${BASE}/${hash}`)
+    const rail = page.locator(RAIL)
+    // A docked rail is open on load at ultra; an overlay starts closed and is opened by the caller.
+    if (waitOpen) await rail.waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail('rail-expand: the rail is not docked beside ' + hash))
+    await settle(page)
+    return { ctx, page, errors, rail }
+  }
+
+  // A. Widths at 3440x1440: docked ~460, toggle -> ~720, the main view gives way rather
+  //    than overflowing, and Esc restores the docked width without closing the rail.
+  {
+    await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+    const { ctx, page, errors, rail } = await openRailAt('#/home')
+    try {
+      const docked = await railWidth(page)
+      if (!near(docked, DOCKED)) fail(`rail-expand: the docked rail is ${docked}px, expected ~${DOCKED}px`)
+      else log(`rail-expand: the rail docks at ${docked.toFixed(0)}px`)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'rail-inbox-docked-3440x1440.png') })
+
+      // The toggle is an accessible, keyboard-reachable button that reports its state.
+      const toggle = page.locator(TOGGLE)
+      if ((await toggle.count()) !== 1) fail(`rail-expand: the rail header needs exactly one expand toggle (got ${await toggle.count()})`)
+      const pressed = await toggle.getAttribute('aria-pressed')
+      if (pressed !== 'false') fail(`rail-expand: the toggle does not report aria-pressed="false" while docked (got ${JSON.stringify(pressed)})`)
+      const name = (await toggle.getAttribute('aria-label')) || ''
+      if (!/expand/i.test(name)) fail(`rail-expand: the toggle's accessible name does not say it expands the rail (${JSON.stringify(name)})`)
+      else log(`rail-expand: the toggle is one button, aria-pressed="false", named ${JSON.stringify(name)}`)
+      if (!(await toggle.evaluate((el) => el.tabIndex >= 0 && !el.disabled))) fail('rail-expand: the toggle is not keyboard reachable')
+
+      // Reach it by keyboard alone: Tab from the top of the document lands on it, Enter expands.
+      await page.evaluate(() => { document.querySelector('.am-app')?.focus() })
+      await page.keyboard.press('Tab')
+      let reached = false
+      for (let i = 0; i < 80 && !reached; i += 1) {
+        reached = await page.evaluate((sel) => document.activeElement === document.querySelector(sel), TOGGLE)
+        if (!reached) await page.keyboard.press('Tab')
+      }
+      if (!reached) fail('rail-expand: Tab never reaches the expand toggle')
+      else log('rail-expand: Tab reaches the expand toggle')
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(400)
+      const expanded = await railWidth(page)
+      if (!near(expanded, EXPANDED)) fail(`rail-expand: after the toggle the rail is ${expanded}px, expected ~${EXPANDED}px`)
+      else log(`rail-expand: the rail expands to ${expanded.toFixed(0)}px`)
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') fail(`rail-expand: the toggle does not report aria-pressed="true" while expanded (got ${JSON.stringify(await toggle.getAttribute('aria-pressed'))})`)
+      if ((await rail.getAttribute('data-docked')) !== 'true') fail('rail-expand: an expanded rail stopped being the docked column')
+      if ((await rail.getAttribute('data-expanded')) !== 'true') fail('rail-expand: the rail does not mark itself expanded')
+      if ((await rail.count()) !== 1) fail('rail-expand: expanding the rail remounted it (its reading state would be lost)')
+      // The main view gives way; the page never scrolls sideways.
+      const overflow = await OVERFLOW(page)
+      if (overflow) fail(`rail-expand: horizontal overflow with the rail expanded (${overflow})`)
+      else log('rail-expand: no horizontal overflow with the rail expanded')
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'rail-inbox-expanded-3440x1440.png') })
+
+      // Esc restores the docked width. The rail stays open and keeps reading its row.
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(400)
+      const restored = await railWidth(page)
+      if (!near(restored, docked)) fail(`rail-expand: Esc left the rail at ${restored}px, expected the docked ${docked}px`)
+      else log(`rail-expand: Esc restores the docked ${docked.toFixed(0)}px`)
+      if ((await rail.count()) !== 1) fail('rail-expand: Esc closed the rail instead of restoring its width')
+      if ((await toggle.getAttribute('aria-pressed')) !== 'false') fail('rail-expand: the toggle still reports pressed after Esc')
+      // A second Esc on a docked rail does nothing to it.
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(300)
+      if ((await rail.count()) !== 1 || !near(await railWidth(page), docked)) fail('rail-expand: a second Esc changed the docked rail')
+
+      // Session only: nothing is stored, the stored docked width is untouched, and a
+      // reload starts docked at the stored width.
+      await toggle.click()
+      await page.waitForTimeout(400)
+      if (!near(await railWidth(page), EXPANDED)) fail('rail-expand: clicking the toggle did not expand the rail')
+      const stored = await page.evaluate((k) => localStorage.getItem(k), RAIL_WIDTH_KEY)
+      if (stored !== null) fail(`rail-expand: expanding the rail wrote the stored width (${JSON.stringify(stored)}); the expansion is for the session only`)
+      await page.reload()
+      await page.locator(RAIL).waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail('rail-expand: the rail is not docked after a reload'))
+      await settle(page)
+      const afterReload = await railWidth(page)
+      if (!near(afterReload, DOCKED)) fail(`rail-expand: the expansion survived a reload (${afterReload}px); it is for the session only`)
+      else log(`rail-expand: a reload starts docked at ${afterReload.toFixed(0)}px (the expansion is never stored)`)
+
+      // The resize edge is never a dead control: dragging it while expanded restores the
+      // docked width first, then resizes the docked rail from the pointer (never a jump to a
+      // bound computed from the expanded width it just left). The docked width is the only
+      // thing stored.
+      await page.locator(TOGGLE).click()
+      await page.waitForTimeout(400)
+      if (!near(await railWidth(page), EXPANDED)) fail('rail-expand-drag: the rail did not expand before the drag')
+      const handle = page.locator(`${RAIL} [data-testid="inbox-rail-width-resize"]`)
+      const hb = await handle.boundingBox()
+      if (!hb) fail('rail-expand-drag: the resize edge is missing while expanded')
+      else {
+        const y = hb.y + hb.height / 2
+        // A small movement: it restores the docked width and moves it by about that much.
+        await page.mouse.move(hb.x + hb.width / 2, y)
+        await page.mouse.down()
+        await page.mouse.move(hb.x + hb.width / 2 + 20, y, { steps: 4 })
+        await page.mouse.up()
+        await page.waitForTimeout(400)
+        const afterDrag = await railWidth(page)
+        // Dragging the left edge rightward narrows the rail by the drag distance.
+        if (Math.abs(afterDrag - (DOCKED - 20)) > 6) fail(`rail-expand-drag: a drag while expanded left the rail at ${afterDrag}px, expected ~${DOCKED - 20}px (docked width less the 20px drag)`)
+        else log(`rail-expand-drag: dragging the edge while expanded restores ${DOCKED}px less the drag (${afterDrag.toFixed(0)}px)`)
+        const storedAfterDrag = await page.evaluate((k) => localStorage.getItem(k), RAIL_WIDTH_KEY)
+        const parsed = storedAfterDrag ? JSON.parse(storedAfterDrag) : null
+        if (!parsed || !near(parsed.width, afterDrag)) fail(`rail-expand-drag: the drag did not store the docked width (${storedAfterDrag})`)
+        if ((await page.locator(TOGGLE).getAttribute('aria-pressed')) !== 'false') fail('rail-expand-drag: the toggle still reports pressed after the drag restored the rail')
+        // Put the docked width back for the sections that follow.
+        await page.evaluate((k) => localStorage.removeItem(k), RAIL_WIDTH_KEY)
+      }
+    } finally {
+      reportErrors('rail-expand', errors)
+      await ctx.close()
+    }
+  }
+
+  // B. Esc with an unsent note does not lose it. The guard owns Esc once it is open.
+  {
+    await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+    const { ctx, page, errors } = await openRailAt('#/home')
+    const railCard = page.locator(RAIL_PANE)
+    const NOTE = 'A note written while the rail is expanded.'
+    const noteBox = railCard.getByPlaceholder('What do you need to know? (required)')
+    try {
+      await railRow(page, 'fx-gate-other').click()
+      await page.waitForTimeout(500)
+      if ((await cardGate(page)) !== 'fx-gate-other') fail(`rail-expand-note: the rail did not open fx-gate-other (got "${await cardGate(page)}")`)
+      await page.locator(TOGGLE).click()
+      await page.waitForTimeout(400)
+      if (!near(await railWidth(page), EXPANDED)) fail('rail-expand-note: the rail did not expand')
+      const choice = railCard.getByRole('radio', { name: /Need more information/ })
+      await choice.scrollIntoViewIfNeeded()
+      await choice.click()
+      await noteBox.scrollIntoViewIfNeeded()
+      await noteBox.fill(NOTE)
+
+      // Esc, focus still in the note, no dialog open: the note is not dropped. The rail
+      // card's note guard opens first, as it does for a row click.
+      await page.keyboard.press('Escape')
+      await page.locator(GUARD).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      if ((await page.locator(GUARD).count()) !== 1) fail('rail-expand-note: Esc with an unsent note did not open the note guard')
+      else log("rail-expand-note: Esc with an unsent note opens the rail card's note guard")
+      // While the guard is open the rail is still expanded: Esc is the dialog's to take.
+      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: the rail shrank behind the open guard (${await railWidth(page)}px)`)
+      // Esc again belongs to the dialog (it closes as "Keep editing"), never to the rail.
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(500)
+      if ((await page.locator(GUARD).count()) !== 0) fail('rail-expand-note: Esc did not close the guard dialog')
+      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: the Esc that closed the guard also shrank the rail (${await railWidth(page)}px)`)
+      else log('rail-expand-note: the Esc that dismisses the guard leaves the rail expanded')
+      if ((await noteBox.count()) !== 1) fail('rail-expand-note: Esc lost the note composer')
+      else if ((await noteBox.inputValue()) !== NOTE) fail(`rail-expand-note: Esc lost the note (${JSON.stringify(await noteBox.inputValue())})`)
+      else log('rail-expand-note: the note survives Esc and the dismissed guard')
+      if ((await cardGate(page)) !== 'fx-gate-other') fail(`rail-expand-note: Esc switched the rail away from its gate (got "${await cardGate(page)}")`)
+
+      // The same through the toggle itself, with the note still unsent and focus out of
+      // the field: restoring the width must not drop the note either.
+      await page.locator(TOGGLE).click()
+      await page.locator(GUARD).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      if ((await page.locator(GUARD).count()) !== 1) fail('rail-expand-note: the restore toggle with an unsent note skipped the note guard')
+      if (!near(await railWidth(page), EXPANDED)) fail('rail-expand-note: the restore toggle shrank the rail before the guard was answered')
+      const keep = page.locator(GUARD).getByRole('button', { name: /Keep editing/ })
+      if ((await keep.count()) !== 1) fail('rail-expand-note: the guard has no "Keep editing" button')
+      else await keep.click()
+      await page.waitForTimeout(400)
+      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: "Keep editing" shrank the rail anyway (${await railWidth(page)}px)`)
+      if ((await noteBox.count()) !== 1 || (await noteBox.inputValue()) !== NOTE) fail('rail-expand-note: "Keep editing" lost the note')
+
+      // With the note sent the field is clear, and Esc restores the docked width.
+      const questionWrites = []
+      page.on('request', (req) => { if (req.method() === 'POST' && req.url().includes('/api/question')) questionWrites.push(req.url()) })
+      await railCard.getByTestId('ask-approve').click()
+      await page.waitForTimeout(1500)
+      if (questionWrites.length !== 1) fail(`rail-expand-note: the question did not post (${questionWrites.length} write(s))`)
+      else log('rail-expand-note: the kept note posts as the question')
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(500)
+      if ((await page.locator(GUARD).count()) !== 0) fail('rail-expand-note: Esc with no unsent note opened the guard')
+      if (!near(await railWidth(page), DOCKED)) fail(`rail-expand-note: Esc with no unsent note left the rail at ${await railWidth(page)}px, expected the docked ${DOCKED}px`)
+      else log('rail-expand-note: once the note is sent, Esc restores the docked width')
+    } finally {
+      reportErrors('rail-expand-note', errors.filter((e) => !/status of 409|ERR_FAILED/.test(e)))
+      await ctx.close()
+    }
+  }
+
+  // C. Viewports that cannot fit 720px beside the main content keep the docked width and
+  //    never offer the toggle: the 1600-1919px tier still docks (no toggle, docked width,
+  //    Esc leaves it alone), and the under-1600px overlay opens and Esc closes it as before.
+  //    Below ultra the docked rail starts closed, so these open it first (Ctrl+I).
+  const openDockedRail = async (hash, width, height) => {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page_ = await ctx.newPage()
+    const errors = []
+    page_.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+    page_.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`) })
+    await page_.goto(`${BASE}/${hash}`)
+    await page_.locator('.am-app').waitFor({ timeout: 15000 })
+    await page_.waitForTimeout(400)
+    if ((await page_.locator(RAIL).count()) === 0) await page_.keyboard.press('Control+i')
+    const rail = page_.locator(RAIL)
+    await rail.waitFor({ state: 'visible', timeout: 10000 }).catch(() => fail(`rail-expand-${width}: the rail did not dock at ${width}px`))
+    await settle(page_)
+    return { ctx, page: page_, errors, rail }
+  }
+  {
+    // Docked, but with no room to expand: a 1600px window.
+    const { ctx, page, errors, rail } = await openDockedRail('#/home', 1600, 1000)
+    try {
+      if ((await rail.getAttribute('data-docked')) !== 'true') fail('rail-expand-1600: the rail is not docked at 1600px')
+      if ((await page.locator(TOGGLE).count()) !== 0) fail('rail-expand-1600: the rail offers the expand toggle where 720px does not fit beside the main view')
+      else log('rail-expand-1600: a docked rail with no room to expand has no toggle')
+      const w = await railWidth(page)
+      if (!near(w, DOCKED)) fail(`rail-expand-1600: the rail is ${w}px, expected the docked ~${DOCKED}px`)
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(400)
+      if ((await rail.count()) !== 1) fail('rail-expand-1600: Esc closed a docked rail that was never expanded')
+      const overflow = await OVERFLOW(page)
+      if (overflow) fail(`rail-expand-1600: horizontal overflow (${overflow})`)
+    } finally {
+      reportErrors('rail-expand-1600', errors)
+      await ctx.close()
+    }
+  }
+  {
+    // The first tier with room to expand: the toggle is back and works exactly as at 3440.
+    const { ctx, page, errors } = await openDockedRail('#/home', 1920, 1080)
+    try {
+      const toggle = page.locator(TOGGLE)
+      if ((await toggle.count()) !== 1) {
+        fail('rail-expand-1920: the rail has no expand toggle at the first tier with room to expand')
+      } else {
+        await toggle.click()
+        await page.waitForTimeout(400)
+        if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-1920: the rail did not expand (${await railWidth(page)}px)`)
+        const overflow = await OVERFLOW(page)
+        if (overflow) fail(`rail-expand-1920: horizontal overflow with the rail expanded (${overflow})`)
+        else log('rail-expand-1920: the rail expands to ~720px with no horizontal overflow')
+        await page.keyboard.press('Escape')
+        await page.waitForTimeout(400)
+        if (!near(await railWidth(page), DOCKED)) fail(`rail-expand-1920: Esc did not restore the docked width (${await railWidth(page)}px)`)
+        else log('rail-expand-1920: Esc restores the docked width')
+
+        // Shrinking the window below the expand threshold collapses the rail back to its
+        // docked width on its own, and widening it again finds it expanded again (the
+        // choice is kept for the session; only the room decides whether it applies).
+        await toggle.click()
+        await page.waitForTimeout(400)
+        await page.setViewportSize({ width: 1600, height: 1000 })
+        await page.waitForTimeout(500)
+        const shrunk = await railWidth(page)
+        if (!near(shrunk, DOCKED)) fail(`rail-expand-1920: a window too narrow for the expanded rail left it at ${shrunk}px`)
+        else if ((await page.locator(TOGGLE).count()) !== 0) fail('rail-expand-1920: the toggle is still offered once the window is too narrow')
+        else log('rail-expand-1920: a window too narrow for 720px collapses the rail back to its docked width')
+        await page.setViewportSize({ width: 1920, height: 1080 })
+        await page.waitForTimeout(500)
+        const regrown = await railWidth(page)
+        if (!near(regrown, EXPANDED)) fail(`rail-expand-1920: widening the window again did not find the rail expanded (${regrown}px)`)
+        else log('rail-expand-1920: widening the window again finds the rail expanded')
+      }
+    } finally {
+      reportErrors('rail-expand-1920', errors)
+      await ctx.close()
+    }
+  }
+  for (const [width, height, shot] of [[1440, 900, 'rail-inbox-1440x900.png'], [390, 844, 'rail-inbox-390x844.png']]) {
+    const { ctx, page, errors } = await openRailAt('#/home', { width, height }, { waitOpen: false })
+    try {
+      const rail = page.locator(RAIL)
+      if ((await rail.count()) !== 0) fail(`rail-expand-overlay-${width}: the overlay is open on load`)
+      await page.keyboard.press('Control+i')
+      await rail.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`rail-expand-overlay-${width}: the overlay did not open`))
+      if ((await rail.count()) === 1) {
+        if ((await rail.getAttribute('data-overlay')) !== 'true') fail(`rail-expand-overlay-${width}: the rail is not the overlay`)
+        if ((await page.locator(TOGGLE).count()) !== 0) fail(`rail-expand-overlay-${width}: the overlay offers the expand toggle (there is no docked width to grow)`)
+        else log(`rail-expand-overlay-${width}: the overlay has no expand toggle`)
+        const w = await railWidth(page)
+        if (w > width + 1 || w > EXPANDED + 1) fail(`rail-expand-overlay-${width}: the overlay is ${w}px wide`)
+        const overflow = await OVERFLOW(page)
+        if (overflow) fail(`rail-expand-overlay-${width}: horizontal overflow with the overlay open (${overflow})`)
+        await settle(page)
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, shot) })
+        await page.keyboard.press('Escape')
+        await page.waitForTimeout(500)
+        if ((await rail.count()) !== 0) fail(`rail-expand-overlay-${width}: Esc did not close the overlay`)
+        else log(`rail-expand-overlay-${width}: Esc closes the overlay`)
+      }
+    } finally {
+      reportErrors(`rail-expand-overlay-${width}`, errors)
       await ctx.close()
     }
   }

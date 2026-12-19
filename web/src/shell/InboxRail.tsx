@@ -1,5 +1,5 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { PinOff, X } from 'lucide-react'
+import { Maximize2, Minimize2, PinOff, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import {
@@ -7,6 +7,7 @@ import {
   INBOX_RAIL_MAX_WIDTH,
   INBOX_RAIL_MIN_WIDTH,
   clampRailWidth,
+  railRenderWidth,
   type RailPrefs,
 } from '../lib/feedDock'
 import type { SoftAlert } from '../types'
@@ -19,6 +20,10 @@ interface Props {
   /** Overlay only: close on a pointer press outside the rail. */
   autoHide?: boolean
   prefs: RailPrefs
+  /** Docked only: the header's expand toggle widened the rail, for this session. */
+  expanded?: boolean
+  /** Docked only: this viewport has room for the expanded rail beside the main view. Off hides the toggle. */
+  expandable?: boolean
   data: HomeInboxData
   selected: HomeInboxSelection
   ask: ReactNode
@@ -36,13 +41,16 @@ interface Props {
   /** Opens the alert's repo session with the alert as context. */
   onDiscussAlertAgy?: (alert: SoftAlert) => void
   onPrefsChange: (next: RailPrefs) => void
+  /** Docked only: expand, or restore the docked width. Goes through the card's note guard. */
+  onToggleExpanded?: () => void
   onClose: () => void
   onTogglePin: () => void
 }
 
 /**
  * The one right rail: the unified inbox list above its reading pane, 440-480px
- * wide. Width lives under `amaryl.inbox.rail.v1`, separate from the Sessions
+ * wide, or ~720px while the header's expand toggle holds it open for the
+ * session. Width lives under `amaryl.inbox.rail.v1`, separate from the Sessions
  * slots key. Docked at 1600px and above; a dismissible overlay below.
  *
  * Stacked, the list carries no Home title bar: the rail's own header and the view
@@ -53,6 +61,8 @@ export function InboxRail({
   overlay = false,
   autoHide = true,
   prefs,
+  expanded = false,
+  expandable = true,
   data,
   selected,
   ask,
@@ -68,11 +78,17 @@ export function InboxRail({
   onResolveAlert,
   onDiscussAlertAgy,
   onPrefsChange,
+  onToggleExpanded,
   onClose,
   onTogglePin,
 }: Props) {
   const width = clampRailWidth(prefs.width)
-  const drag = useRef<{ x: number; width: number } | null>(null)
+  // An overlay has no docked width to grow, whatever the session state says; nor does a
+  // docked rail on a viewport without room for the expanded width.
+  const canExpand = !overlay && expandable
+  const isExpanded = canExpand && expanded
+  const renderWidth = railRenderWidth(prefs, isExpanded)
+  const drag = useRef<{ x: number; width: number; expanded: boolean } | null>(null)
   const railRef = useRef<HTMLElement>(null)
 
   // Overlay only: a pointer press outside the rail closes it (unless the auto-hide pref is off).
@@ -88,12 +104,23 @@ export function InboxRail({
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [overlay, autoHide, onClose])
 
+  // Dragging the edge resizes the docked rail (440-480px). While expanded the edge is the
+  // expanded width, so a drag starts from what is on screen and the first movement
+  // restores the docked width (through the same note guard as the toggle, so a typed note
+  // is never dropped by a drag); from there it resizes the docked rail as usual.
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
-    drag.current = { x: e.clientX, width }
+    drag.current = { x: e.clientX, width, expanded: isExpanded }
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }
   const moveResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!drag.current) return
+    if (drag.current.expanded) {
+      // Restore first; the docked rail then resizes from this pointer position, so the
+      // rail does not jump to a bound computed from the expanded width it just left.
+      drag.current = { x: e.clientX, width, expanded: false }
+      if (onToggleExpanded) onToggleExpanded()
+      return
+    }
     const next = clampRailWidth(drag.current.width + (drag.current.x - e.clientX))
     if (next !== width) onPrefsChange({ ...prefs, width: next })
   }
@@ -109,10 +136,11 @@ export function InboxRail({
         'am-feed-rail am-inbox-rail relative flex h-full shrink-0 flex-col border-l border-border bg-card text-card-foreground',
         overlay && 'fixed inset-y-0 right-0 z-50 shadow-[var(--shadow-popover)]',
       )}
-      style={{ width: overlay ? `min(${width}px, 100vw)` : width }}
+      style={{ width: overlay ? `min(${width}px, 100vw)` : renderWidth }}
       data-testid="inbox-rail"
       data-docked={overlay ? undefined : 'true'}
       data-overlay={overlay ? 'true' : undefined}
+      data-expanded={isExpanded ? 'true' : undefined}
       data-rail-key={INBOX_RAIL_KEY}
       aria-label="Decisions and recent activity"
     >
@@ -144,6 +172,21 @@ export function InboxRail({
             onClick={onTogglePin}
           >
             <PinOff size={13} />
+          </Button>
+        )}
+        {canExpand && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-6 text-muted-foreground hover:text-foreground"
+            data-testid="inbox-rail-expand"
+            title={isExpanded ? 'Restore rail width (Esc)' : 'Expand rail'}
+            aria-label={isExpanded ? 'Restore rail width' : 'Expand rail'}
+            aria-pressed={isExpanded}
+            onClick={onToggleExpanded}
+          >
+            {isExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </Button>
         )}
         <Button

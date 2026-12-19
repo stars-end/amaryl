@@ -374,6 +374,18 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      # The unified inbox rail: docked (~460px) and expanded (~720px, the header's expand
+      # toggle) at 3440x1440, the overlay at 1440x900 and the phone at 390x844.
+      - name: Rail inbox screenshots (docked/expanded 3440x1440, overlay 1440x900, phone 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rail-inbox-shots-shard${{ matrix.shard }}
+          path: e2e-shots/rail-inbox-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
       - name: Simplified sidebar screenshots (default/expanded 3440x1440 and 1440x900, phone 390x844)
         if: always() && env.DOCS_ONLY != 'true'
@@ -570,7 +582,7 @@ jobs:
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
         sidebar-simplify-shots phone-layout-shots settings-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
-        needs-decision-shots
+        needs-decision-shots rail-inbox-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
         scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
         scheme-picker-and-columns
@@ -670,6 +682,15 @@ jobs:
         with:
           name: needs-decision-shots
           path: needs-decision-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Rail inbox screenshots (docked ~460px / expanded ~720px at 3440x1440, overlay 1440x900, phone 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rail-inbox-shots
+          path: rail-inbox-shots/
+          # The unified inbox gate writes all four on every green run.
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Model quality card screenshots (sidebar vendor and model)
