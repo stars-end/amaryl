@@ -15,13 +15,38 @@ import type {
 } from '../types'
 import type { FeedItem } from '../shell/feedModel.ts'
 import { partitionInbox } from '../lib/inboxModel.ts'
+import {
+  formatTrackStatusWord,
+  isProductSummaryStale,
+  trackDeepLinkKey,
+  trackStatusTone,
+} from '../views/homeScopesModel.ts'
 
 export const INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates'] as const
 export type InboxSectionId = (typeof INBOX_SECTION_ORDER)[number]
 
-/** Sections in this slice of Home: Needs Decision then Updates. */
-export const HOME_INBOX_SECTION_ORDER = ['decisions', 'updates'] as const
+/**
+ * Sections of the Home inbox, top to bottom, in the order WEB_SPEC.md §6a fixes:
+ * Needs Decision, Discussions & Artifacts, Briefings, Updates. Open gates always
+ * come first because only a gate can resolve under passkey; the rest are reading.
+ */
+export const HOME_INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates'] as const
 export type HomeInboxSectionId = (typeof HOME_INBOX_SECTION_ORDER)[number]
+
+export const HOME_INBOX_SECTION_LABELS: Record<HomeInboxSectionId, string> = {
+  decisions: 'Needs Decision',
+  discussions: 'Discussions & Artifacts',
+  briefings: 'Briefings',
+  updates: 'Updates',
+}
+
+/** One-line copy for a section with nothing in it. */
+export const HOME_INBOX_EMPTY_COPY: Record<HomeInboxSectionId, string> = {
+  decisions: '0 gates',
+  discussions: 'No discussion artifacts yet.',
+  briefings: 'No briefs published yet.',
+  updates: 'No recent updates.',
+}
 
 export const INBOX_SECTION_LABELS: Record<InboxSectionId, string> = {
   decisions: 'Needs Decision',
@@ -265,6 +290,10 @@ export interface HomeInboxData {
   waiting: QueueItem[]
   /** Open gates in list order: Priority then Everything else. */
   gates: QueueItem[]
+  /** Latest session widget per session, one row each. */
+  artifacts: InboxArtifactItem[]
+  /** One brief per repo, in product order. */
+  briefs: InboxBriefItem[]
   updates: InboxUpdateItem[]
   sections: HomeInboxSectionId[]
   gateCount: number
@@ -274,8 +303,12 @@ export interface HomeInboxData {
 
 export type HomeInboxSelection =
   | { kind: 'gate'; key: string; item: QueueItem; bucket: 'priority' | 'other' | 'answered' }
+  | { kind: 'artifact'; key: string; item: InboxArtifactItem }
+  | { kind: 'brief'; key: string; item: InboxBriefItem }
   | { kind: 'update'; key: string; item: InboxUpdateItem }
   | { kind: 'none'; key: null; item: null }
+
+type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'artifacts' | 'briefs' | 'updates'>
 
 export function gatePillLabel(count: number): string {
   const n = Math.max(0, Math.trunc(count))
@@ -285,6 +318,8 @@ export function gatePillLabel(count: number): string {
 export function buildHomeInboxData(input: {
   needs: QueueItem[]
   waiting?: QueueItem[]
+  sessions?: InboxSessionBundle[]
+  products?: ProductScope[]
   feed?: FeedItem[]
   alerts?: SoftAlert[]
 }): HomeInboxData {
@@ -295,6 +330,8 @@ export function buildHomeInboxData(input: {
     other,
     waiting,
     gates: [...priority, ...other],
+    artifacts: buildArtifactItems(input.sessions || []),
+    briefs: buildBriefItems(input.products || []),
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
     sections: [...HOME_INBOX_SECTION_ORDER],
     gateCount,
@@ -302,22 +339,26 @@ export function buildHomeInboxData(input: {
   }
 }
 
+/**
+ * Default reading selection, most urgent first. A route deep link to a gate
+ * wins, then open gates (Priority, Everything else, Answered), then a session
+ * artifact, a brief, and only then the newest update.
+ */
 export function defaultHomeInboxSelection(
-  data: Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'updates'>,
+  data: HomeInboxLookup,
   opts?: { routeAskId?: string },
 ): string | null {
   if (opts?.routeAskId) return askKey(opts.routeAskId)
   if (data.priority[0]) return askKey(data.priority[0].id)
   if (data.other[0]) return askKey(data.other[0].id)
   if (data.waiting[0]) return askKey(data.waiting[0].id)
+  if (data.artifacts[0]) return data.artifacts[0].key
+  if (data.briefs[0]) return data.briefs[0].key
   if (data.updates[0]) return data.updates[0].key
   return null
 }
 
-export function findHomeInboxSelection(
-  data: Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'updates'>,
-  key: string | null | undefined,
-): HomeInboxSelection {
+export function findHomeInboxSelection(data: HomeInboxLookup, key: string | null | undefined): HomeInboxSelection {
   const sel = parseSelectionKey(key)
   if (sel.kind === 'ask' && sel.key) {
     const id = sel.key.slice(4)
@@ -328,11 +369,58 @@ export function findHomeInboxSelection(
     const waiting = data.waiting.find((i) => i.id === id)
     if (waiting) return { kind: 'gate', key: sel.key, item: waiting, bucket: 'answered' }
   }
+  if (sel.kind === 'artifact' && sel.key) {
+    const artifact = data.artifacts.find((i) => i.key === sel.key)
+    if (artifact) return { kind: 'artifact', key: sel.key, item: artifact }
+  }
+  if (sel.kind === 'brief' && sel.key) {
+    const brief = data.briefs.find((i) => i.key === sel.key)
+    if (brief) return { kind: 'brief', key: sel.key, item: brief }
+  }
   if (sel.kind === 'update' && sel.key) {
     const update = data.updates.find((i) => i.key === sel.key)
     if (update) return { kind: 'update', key: sel.key, item: update }
   }
   return { kind: 'none', key: null, item: null }
+}
+
+export function emptySectionCopy(section: HomeInboxSectionId): string {
+  return HOME_INBOX_EMPTY_COPY[section]
+}
+
+/** A daily brief is stale when the server flags it or its age passes the 26h window. */
+export function briefStale(product: Pick<ProductScope, 'summary_stale' | 'summary_age_seconds'>): boolean {
+  return isProductSummaryStale(product)
+}
+
+export interface BriefTrackRow {
+  id: string
+  name: string
+  status: string
+  tone: 'live' | 'attn' | 'risk' | 'muted'
+  /** Deep link into the repo's track scope: `#/?track=<repo>:<track_id>`. */
+  href: string
+}
+
+/**
+ * Compact drill-in list for a brief: the repo's open tracks in server order,
+ * each linking to its track scope. No grid; the brief stays a reading item.
+ */
+export function briefTracks(product: ProductScope): BriefTrackRow[] {
+  return (product.tracks || []).map((track) => ({
+    id: track.id,
+    name: track.name,
+    status: formatTrackStatusWord(track),
+    tone: trackStatusTone(track),
+    href: `#/?track=${encodeURIComponent(trackDeepLinkKey(product.repo, track.id))}`,
+  }))
+}
+
+export function artifactMeta(
+  item: Pick<InboxArtifactItem, 'repo' | 'harness' | 'messageAt'>,
+  now = Date.now(),
+): { repo: string; harness: string; age: string } {
+  return { repo: item.repo, harness: item.harness, age: inboxRelativeTime(item.messageAt, now) }
 }
 
 export function defaultInboxSelection(data: InboxData, opts?: { routeAskId?: string; focusSection?: InboxSectionId | null }): string | null {
