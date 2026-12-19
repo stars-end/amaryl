@@ -1,26 +1,33 @@
 name: CodeQL
 
-# Nightly, plus on pull requests and main pushes that touch security-relevant
-# code: the web server and its auth/session modules, the frontend, the gateway
-# and daemon clients that talk to other processes, deployment, dependencies and
-# workflow files. Covers the same languages as the default setup it replaces
-# (python, javascript-typescript, actions).
+# Nightly and pushes to main run the full scan across all three languages.
+# Pull requests only trigger when they touch code that changes the security
+# posture (web server/auth/HTTP handlers, deployment, workflows and scripts,
+# the service worker and shell, dependencies and the package build), and then
+# only analyze the languages whose files actually changed. Superseded runs on
+# a PR are cancelled. Covers the same languages as the default setup this
+# replaces (python, javascript-typescript, actions).
 on:
   schedule:
     - cron: "27 2 * * *"
   pull_request:
     paths:
-      - "amaryl/**"
-      - "web/src/**"
-      - "web/public/sw.js"
-      - "web/index.html"
-      - "web/package.json"
-      - "web/package-lock.json"
+      - "amaryl/web/**"
+      - "amaryl/rexapi.py"
+      - "amaryl/cf_harness.py"
+      - "amaryl/opencode_client.py"
+      - "amaryl/opencode_native.py"
+      - "amaryl/session_identity.py"
       - "deploy/**"
       - "scripts/**"
       - "pyproject.toml"
       - "build_backend/**"
+      - "web/public/sw.js"
+      - "web/index.html"
+      - "web/package.json"
+      - "web/package-lock.json"
       - ".github/workflows/**"
+      - ".github/actions/**"
   push:
     branches: [main]
     paths:
@@ -35,18 +42,80 @@ on:
       - "pyproject.toml"
       - "build_backend/**"
       - ".github/workflows/**"
+      - ".github/actions/**"
   workflow_dispatch:
 
 concurrency:
   group: codeql-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  # Pull requests run only the languages whose files changed; every other event
+  # is a full scan. The selected matrix is passed to the analyze job below.
+  changes:
+    name: Detect changed languages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.languages.outputs.matrix }}
+      run: ${{ steps.languages.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0  # the base commit must be resolvable for the diff
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Select the languages to analyze
+        id: languages
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            echo 'matrix={"include":[{"language":"python","build-mode":"none"},{"language":"javascript-typescript","build-mode":"none"},{"language":"actions","build-mode":"none"}]}' >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Fall back to the fork point from main when the base commit is not
+          # reachable (force-push, newly created branch).
+          base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" 2>/dev/null || git merge-base HEAD origin/main)"
+          python=false
+          javascript=false
+          actions=false
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            case "$file" in
+              *.py|pyproject.toml|build_backend/*) python=true ;;
+              *.js|*.mjs|*.cjs|*.jsx|*.ts|*.tsx|web/*|deploy/cloudflare/amaryl-edge/*) javascript=true ;;
+              .github/workflows/*|.github/actions/*) actions=true ;;
+            esac
+          done <<< "$(git diff --no-renames --name-only "$base" HEAD)"
+          include=""
+          add() {
+            [ -z "$include" ] || include="$include,"
+            include="$include{\"language\":\"$1\",\"build-mode\":\"none\"}"
+          }
+          if [ "$python" = true ]; then add python; fi
+          if [ "$javascript" = true ]; then add javascript-typescript; fi
+          if [ "$actions" = true ]; then add actions; fi
+          if [ -z "$include" ]; then
+            # Nothing in the CodeQL languages changed (e.g. shell/systemd only):
+            # keep a valid matrix but skip the analyze job.
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            include='{"language":"python","build-mode":"none"}'
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "matrix={\"include\":[$include]}" >> "$GITHUB_OUTPUT"
+
   analyze:
     name: CodeQL (${{ matrix.language }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     # The actions leg needs no build, no toolchain and no interpreter: just
     # checkout, then init/analyze. Everything with a build runs on the full image.
     runs-on: ${{ matrix.language == 'actions' && 'ubuntu-slim' || 'ubuntu-24.04' }}
@@ -56,14 +125,7 @@ jobs:
       security-events: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - language: python
-            build-mode: none
-          - language: javascript-typescript
-            build-mode: none
-          - language: actions
-            build-mode: none
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       # Default checkout (PR merge ref): CodeQL's PR-diff view needs the merge
       # commit to compute the base.
