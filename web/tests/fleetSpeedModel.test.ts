@@ -92,6 +92,25 @@ describe('Shipping Speed: status is the snapshot, never recomputed', () => {
     assert.equal(reasonText({ status: 'unknown', status_reasons: [{ rule: 'x_warn', observed: null, threshold: 5 }], metrics: {}, source_errors: {} }), 'x_warn unknown ≥ 5')
   })
 
+  it('formats a reason chip in its metric unit: counts as numbers, durations as durations', () => {
+    const reason = (rule: string, observed: number | null, threshold: number | null, unit?: string) => ({
+      status: 'warn' as const,
+      status_reasons: [{ rule, observed, threshold, ...(unit ? { unit } : {}) }],
+      metrics: {},
+      source_errors: {},
+    })
+    // count metrics: never minutes/hours, even when the number is large
+    assert.equal(reasonText(reason('worker_tool_errors_red', 420, 120)), 'worker_tool_errors_red 420 ≥ 120')
+    assert.equal(reasonText(reason('pool_saturated_warn', 120, 50)), 'pool_saturated_warn 120 ≥ 50')
+    assert.equal(reasonText(reason('queued_while_busy_warn', 38, 25)), 'queued_while_busy_warn 38 ≥ 25')
+    // time metrics: formatted as durations
+    assert.equal(reasonText(reason('ttm_p90_warn', 15480, 14400)), 'ttm_p90_warn 4.3h ≥ 4.0h')
+    assert.equal(reasonText(reason('oldest_open_pr_age_s_red', 187200, 172800)), 'oldest_open_pr_age_s_red 52.0h ≥ 48.0h')
+    // the backend's unit field decides formatting, even for an otherwise unknown rule
+    assert.equal(reasonText(reason('mystery_warn', 120, 60, 'count')), 'mystery_warn 120 ≥ 60')
+    assert.equal(reasonText(reason('mystery_warn', 120, 60, 'seconds')), 'mystery_warn 2m ≥ 1m')
+  })
+
   it('never turns null into zero', () => {
     assert.equal(unknown(null), 'unknown')
     assert.equal(unknown(undefined), 'unknown')
