@@ -155,6 +155,8 @@ export function App() {
   const [route, navigate] = useRoute()
   const [inboxSelectedKey, setInboxSelectedKey] = useState<string | null>(null)
   const [railSelectedKey, setRailSelectedKey] = useState<string | null>(null)
+  // The rail's gate is not the main view's, so its detail is the rail's own as well.
+  const [railDetail, setRailDetail] = useState<DetailResponse | null>(null)
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
@@ -1477,6 +1479,29 @@ export function App() {
     return findHomeInboxSelection(homeInboxData, defaultHomeInboxSelection(homeInboxData))
   }, [railExplicitKey, homeInboxData])
 
+  // The rail's gate is not the main view's, so the main fetch does not cover it: left alone the
+  // rail rendered a list row, without description or comments. Fetch the rail's own detail,
+  // reusing the main one when both read the same gate. It only loads while the rail is open,
+  // and only for a gate: a reading row (brief, artifact, update) has none.
+  const railGateId = railOpen && railSelection.kind === 'gate' ? railSelection.item.id : null
+  useEffect(() => {
+    if (!railGateId) {
+      setRailDetail(null)
+      return
+    }
+    if (detail && String(detail.issue?.id || '') === railGateId) {
+      setRailDetail(detail)
+      return
+    }
+    let cancelled = false
+    getDetail(railGateId)
+      .then((d) => !cancelled && setRailDetail(d))
+      .catch(() => !cancelled && setRailDetail(null))
+    return () => {
+      cancelled = true
+    }
+  }, [railGateId, detail])
+
   // A brief's drill-in lands on Issues scoped to one track (`#/issues?track=<repo>:<track_id>`).
   const issuesTrackScope = useMemo(
     () => (route.name === 'issues' ? trackScopeFor(route.track, scopes?.products) : null),
@@ -2463,6 +2488,31 @@ export function App() {
     return { updatedAt, needsYou }
   }, [])
 
+  // The rail card's reload: the same fresh detail and queue row as reloadAsk, written to the
+  // rail's own detail so the main card's is never replaced from the side.
+  const reloadRailAsk = useCallback(async (issueId: string) => {
+    const [detRes, qRes] = await Promise.allSettled([getDetail(issueId), getQueue()])
+    let updatedAt = ''
+    let needsYou: boolean | undefined
+    if (detRes.status === 'fulfilled') {
+      setRailDetail(detRes.value)
+      updatedAt =
+        typeof detRes.value.issue?.updated_at === 'string'
+          ? detRes.value.issue.updated_at.trim()
+          : ''
+    }
+    if (qRes.status === 'fulfilled') {
+      setQueue(qRes.value)
+      const row = (qRes.value.items || []).find((i) => i.id === issueId)
+      if (row) {
+        if (!updatedAt && row.updated_at) updatedAt = row.updated_at.trim()
+        needsYou = Boolean(row.needs_you)
+      }
+    }
+    setFeedback(null)
+    return { updatedAt, needsYou }
+  }, [])
+
   const reloadQueueItem = useCallback(async (issueId: string): Promise<QueueItem | null> => {
     try {
       const q = await getQueue()
@@ -2484,10 +2534,10 @@ export function App() {
     [detailId, board, queue?.items],
   )
 
-  const renderAsk = (item: QueueItem | null) => (
+  const renderAsk = (item: QueueItem | null, rail = false) => (
     <AskView
       item={item}
-      detail={detail}
+      detail={rail ? railDetail : detail}
       askListIds={askListIds}
       authMode={queue?.auth_mode || 'webauthn'}
       optionalLinkTemplate={queue?.optional_link_template}
@@ -2502,7 +2552,7 @@ export function App() {
       onDismissAsk={setDismissItem}
       onOpenDetail={setDetailId}
       onSelectAsk={(id) => openAsk(id)}
-      onReloadAsk={reloadAsk}
+      onReloadAsk={rail ? reloadRailAsk : reloadAsk}
       onBackToBoard={() => navigate(isNarrow ? { name: 'needs' } : { name: 'home' })}
       onCopyId={copyId}
       onSendAgain={sendAgain}
@@ -2515,7 +2565,7 @@ export function App() {
     />
   )
   const askView = renderAsk(inboxSelection.kind === 'gate' ? inboxSelection.item : selectedItem)
-  const railAskView = renderAsk(railSelection.kind === 'gate' ? railSelection.item : selectedItem)
+  const railAskView = renderAsk(railSelection.kind === 'gate' ? railSelection.item : selectedItem, true)
 
   const demoBanner = shouldShowDemoBanner(queue?.demo, demoBannerDismissed) ? (
     <div

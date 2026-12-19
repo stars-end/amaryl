@@ -922,6 +922,74 @@ const reportErrors = (label, errors) => {
   }
 }
 
+// ---- 8b. The rail's decision card is its own: detail, stepper, Back and option state ----
+// The rail reads a decision in place, so its card must not lean on the main view: it loads
+// its own detail. Only /api/detail carries the Bead description and the comments; the fixture
+// gives both to fx-gate-blocks alone, so seeing them in its card is proof that gate's own
+// detail was fetched, not another card's.
+{
+  const RAIL = '[data-testid="inbox-rail"]'
+  const RAIL_PANE = `${RAIL} [data-testid="inbox-reading-pane"]`
+  const HOME_PANE = 'main.am-main > .am-view [data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]'
+  // A decision row is InboxRow: its id is the gate id.
+  const railRow = (page, id) => page.locator(`${RAIL} [data-testid="inbox-list"] [data-testid="inbox-row"][data-id="${id}"] button`)
+  const openRailAt = async (hash) => {
+    const ctx = await browser.newContext({ viewport: { width: 3440, height: 1440 }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`) })
+    await page.goto(`${BASE}/${hash}`)
+    const rail = page.locator(RAIL)
+    await rail.waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail(`rail-card: the rail is not docked beside ${hash}`))
+    await settle(page)
+    return { ctx, page, errors, rail }
+  }
+
+  // 1. A decision selected in the rail loads its own detail while the main view is Sessions.
+  {
+    const { ctx, page, errors, rail } = await openRailAt('#/s')
+    try {
+      if ((await rail.getAttribute('data-docked')) !== 'true') fail('rail-card: the rail should be docked at 3440px')
+      if ((await page.locator('.oc-session').count()) !== 1) fail('rail-card: Sessions is not the main view at the start')
+      await railRow(page, 'fx-gate-blocks').click()
+      const railCard = page.locator(RAIL_PANE)
+      // Two things only /api/detail carries: the Bead description (a collapsed <details>) and
+      // the comment count on Full Bead. A structured gate lists no comment bodies (the count is
+      // where comments surface on it), so the count is the comments proof.
+      const description = railCard.locator('summary', { hasText: 'Bead description' })
+      await description.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+      if ((await description.count()) !== 1) {
+        fail('rail-card: a non-default decision selected in the rail has no Bead description (its own detail was never fetched)')
+      } else {
+        await description.click()
+        // The <details> that owns this summary; its label is hidden at the rail's width, so
+        // read the text content rather than the visible text.
+        const body = description.locator('xpath=ancestor::details[1]').locator('p')
+        await body.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+        const text = (await body.innerText().catch(() => '')).trim()
+        if (text !== 'Fixture description for fx-gate-blocks: the gate body that only the detail endpoint carries.') {
+          fail(`rail-card: the rail card's description is not fx-gate-blocks' own (got ${JSON.stringify(text.slice(0, 80))})`)
+        } else log('rail-card: a decision selected in the rail loads its own description')
+      }
+      const fullBead = railCard.locator('header button[title="Full Bead with all comments"]')
+      const fullBeadText = (await fullBead.textContent().catch(() => '')).replace(/\s+/g, ' ').trim()
+      if ((await fullBead.count()) !== 1 || !/^Full Bead · 1$/.test(fullBeadText)) {
+        fail(`rail-card: the rail card does not show the gate's comment count from its own detail (got ${JSON.stringify(fullBeadText)})`)
+      } else log('rail-card: a decision selected in the rail loads its own comments (count on Full Bead)')
+      // The detail is this gate's, not another gate's carried over.
+      if ((await railCard.innerText()).includes('Ship the retry patch')) fail("rail-card: the rail card shows another gate's detail")
+      if (!page.url().endsWith('/#/s')) fail(`rail-card: selecting in the rail left Sessions (${page.url()})`)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-rail-decision-3440x1440.png') })
+    } finally {
+      reportErrors('rail-card', errors)
+      await ctx.close()
+    }
+  }
+
+}
+
+
 // ---- 9. No horizontal overflow + review PNGs across viewports ----------------------
 {
   const VIEWPORTS = [

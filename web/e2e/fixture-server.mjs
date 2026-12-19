@@ -905,12 +905,18 @@ const server = createServer(async (req, res) => {
     if (detailMatch) {
       const id = decodeURIComponent(detailMatch[1])
       const item = gateWithComments(id)
+      // Only the detail endpoint carries the Bead description, so a card that shows it is
+      // proof its own detail was fetched (a list row has none). fx-gate-blocks is never the
+      // default selection, which is what makes it the probe for a card that has to fetch for
+      // itself. Comments come from the real thread above: a card shows their count.
+      const rich = id === 'fx-gate-blocks'
       return json(res, {
         issue: {
           id,
           title: item?.ask_headline || item?.title || id,
           status: item?.needs_you ? 'in_progress' : 'closed',
           updated_at: item?.updated_at || now(),
+          ...(rich ? { description: 'Fixture description for fx-gate-blocks: the gate body that only the detail endpoint carries.' } : {}),
         },
         comments: commentsById.get(id) || [],
         ask: item || undefined,
