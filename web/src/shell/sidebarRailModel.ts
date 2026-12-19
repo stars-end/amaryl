@@ -323,8 +323,22 @@ export const SLOT_MAP_QUERY = `(min-height: ${SLOT_MAP_MIN_HEIGHT_PX}px)`
 export type RailSection = 'workers' | 'slots' | 'recent' | 'stats'
 
 export const RAIL_PREFS_KEY = 'amaryl.sidebar.sections.v1'
+/** Same-tab signal: a Settings radio change reaches every mounted sidebar without a reload. */
+export const RAIL_PREFS_EVENT = 'amaryl:sidebar-sections'
 export const SECTIONS: readonly RailSection[] = ['workers', 'slots', 'recent', 'stats']
 export type RailPrefs = Partial<Record<RailSection, boolean>>
+
+/** How the Active workers rail lists sessions: attention-first summary, or every running worker. */
+export type WorkersDisplayMode = 'attention' | 'all'
+
+/** Default is `attention`: the rail starts folded to its summary plus exception rows. */
+export function workersDisplayMode(prefs: RailPrefs): WorkersDisplayMode {
+  return prefs.workers === true ? 'all' : 'attention'
+}
+
+export function withWorkersDisplayMode(prefs: RailPrefs, mode: WorkersDisplayMode): RailPrefs {
+  return { ...prefs, workers: mode === 'all' }
+}
 
 type ReadableStorage = { getItem(key: string): string | null }
 type WritableStorage = { setItem(key: string, value: string): void }
@@ -357,6 +371,7 @@ export function loadRailPrefs(storage: ReadableStorage | null = defaultStorage()
 export function saveRailPrefs(prefs: RailPrefs, storage: WritableStorage | null = defaultStorage()): void {
   try {
     storage?.setItem(RAIL_PREFS_KEY, JSON.stringify(prefs))
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(RAIL_PREFS_EVENT))
   } catch {
     /* ignore */
   }

@@ -22,9 +22,11 @@ import {
 } from './paneSlots.ts'
 import {
   decideTier,
+  defaultProfile,
   migrateProfiles,
   PHONE_SHELL_MAX_PX,
   PROFILES_KEY,
+  resetProfile,
   serializeProfiles,
   TIER_SETTLE_MS,
   tierForWidth,
@@ -120,6 +122,8 @@ export interface Panes {
   tier: LayoutTier
   /** Every tier's saved layout. The active one is `layout`. */
   profiles: ProfilesDoc
+  /** Restore one viewport tier to its default layout and persist it; other tiers stay untouched. */
+  resetLayout: (tier: LayoutTier) => void
   slots: readonly PaneSlot[]
   /** Four-slot preset: true while four slots are on screen (ultrawide only). */
   quad: boolean
@@ -595,10 +599,19 @@ export function usePanes(
 
   const planPeer = useCallback((from: number, sessions: readonly OpenedSession[]) => planOpenPeer(stateRef.current, from, sessions), [])
 
+  /** Reset one viewport tier to its default layout. When it is the tier on screen, swap it in now. */
+  const resetLayout = useCallback((targetTier: LayoutTier) => {
+    setProfiles((cur) => resetProfile(cur, targetTier))
+    if (tierRef.current === targetTier) {
+      setState(initialSlotState(defaultProfile(targetTier)))
+    }
+  }, [])
+
   return {
     layout,
     tier,
     profiles,
+    resetLayout,
     slots: layout.slots,
     quad: layout.visible === 4,
     preset: layout.preset ?? 'row',

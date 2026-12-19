@@ -20,6 +20,8 @@ export const RAIL_OVERLAY_QUERY = `(max-width: ${RAIL_DOCK_MIN_PX - 1}px)`
 // explicitly unpins or closes it; that stored choice wins across reloads.
 export const FEED_PINNED_KEY = 'amaryl.feed.pinned.v1'
 export const FEED_CLOSED_KEY = 'amaryl.feed.closed.v1'
+/** Whether a press outside the under-1600 overlay closes the rail (on by default). */
+export const FEED_AUTO_HIDE_KEY = 'amaryl.feed.autoHide.v1'
 
 type ReadableStorage = { getItem(key: string): string | null }
 type WritableStorage = { setItem(key: string, value: string): void; removeItem?(key: string): void }
@@ -62,6 +64,23 @@ export function saveFeedPinned(pinned: boolean, storage: WritableStorage | null 
 export function saveFeedClosed(closed: boolean, storage: WritableStorage | null = defaultStorage()): void {
   try {
     storage?.setItem(FEED_CLOSED_KEY, closed ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The overlay auto-hide choice, on until the user turns it off; unreadable storage reads as on. */
+export function loadFeedAutoHide(storage: ReadableStorage | null = defaultStorage()): boolean {
+  try {
+    return storage?.getItem(FEED_AUTO_HIDE_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+export function saveFeedAutoHide(autoHide: boolean, storage: WritableStorage | null = defaultStorage()): void {
+  try {
+    storage?.setItem(FEED_AUTO_HIDE_KEY, autoHide ? '1' : '0')
   } catch {
     /* ignore */
   }

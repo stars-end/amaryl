@@ -165,6 +165,11 @@ export function withProfile(doc: ProfilesDoc, tier: LayoutTier, layout: SlotsLay
   return { ...doc, version: PROFILES_VERSION, profiles: { ...doc.profiles, [tier]: layout } }
 }
 
+/** Restore one viewport tier to its default layout, leaving every other tier untouched. Pure. */
+export function resetProfile(doc: ProfilesDoc, tier: LayoutTier): ProfilesDoc {
+  return withProfile(doc, tier, defaultProfile(tier))
+}
+
 // ---- Tier switching with hysteresis + settle ------------------------------------
 // One rule, stated once. A tier is left only when the width is clearly on the
 // far side of *every* threshold between the current tier and the one it is

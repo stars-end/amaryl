@@ -87,10 +87,12 @@ import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner 
 import { describeNotNeeded } from './lib/notNeededModel'
 import {
   initialFeedState,
+  loadFeedAutoHide,
   loadFeedPrefs,
   loadRailPrefs,
   RAIL_OVERLAY_QUERY,
   resolveRailTab,
+  saveFeedAutoHide,
   saveFeedClosed,
   saveFeedPinned,
   saveRailPrefs,
@@ -900,6 +902,11 @@ export function App() {
   const [feedInit] = useState(() => initialFeedState(feedPrefs, isUltra))
   const [feedOpen, setFeedOpen] = useState(feedInit.open)
   const [feedPinned, setFeedPinned] = useState(feedInit.pinned)
+  const [feedAutoHide, setFeedAutoHide] = useState(() => loadFeedAutoHide())
+  const updateFeedAutoHide = useCallback((next: boolean) => {
+    setFeedAutoHide(next)
+    saveFeedAutoHide(next)
+  }, [])
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
   const [appearance, updateAppearance] = useAppearance()
   // An explicit global scheme choice replaces the default column preset; explicit column
@@ -2813,6 +2820,7 @@ export function App() {
       {railOpen && (
         <InboxRail
           overlay={railOverlay}
+          autoHide={feedAutoHide}
           prefs={railPrefs}
           tab={railTab}
           needs={needs}
@@ -2919,6 +2927,8 @@ export function App() {
         onAppearanceChange={handleAppearanceChange}
         panes={panes}
         isPhone={isPhone}
+        feedAutoHide={feedAutoHide}
+        onFeedAutoHideChange={updateFeedAutoHide}
         passkey={passkey}
         passkeyEnrolled={Boolean(queue?.passkey_enrolled)}
         onEnroll={() => setEnroll((s) => ({ ...s, open: true }))}

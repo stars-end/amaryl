@@ -9,9 +9,12 @@ import { useTranscriptSize, TRANSCRIPT_SIZE_OPTIONS, type TranscriptSize } from 
 import type { Appearance } from '../hooks/appearance'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { SCHEME_LABELS, SCHEMES, TINT_LABELS, TINT_LEVELS, type PaneTint, type SchemeName } from '../lib/schemes'
+import { TIERS, defaultProfile, type LayoutTier } from '../sessions/layoutProfiles'
 import type { Panes } from '../sessions/usePanes'
 import type { AgyAccountsResponse } from '../types'
+import { useRailPrefs } from './ActiveWorkers'
 import { PushAlertCard } from './PushNotificationControl'
+import { workersDisplayMode, type WorkersDisplayMode } from './sidebarRailModel'
 
 interface SettingsDialogProps {
   open: boolean
@@ -20,6 +23,8 @@ interface SettingsDialogProps {
   onAppearanceChange: (patch: Partial<Appearance>) => void
   panes: Panes
   isPhone: boolean
+  feedAutoHide: boolean
+  onFeedAutoHideChange: (next: boolean) => void
   passkey: boolean
   passkeyEnrolled: boolean
   onEnroll: () => void
@@ -220,6 +225,123 @@ function AlertsAuthSection({
   )
 }
 
+const TIER_LABELS: Record<LayoutTier, string> = {
+  ultrawide: 'Ultrawide',
+  laptop: 'Laptop',
+  phone: 'Phone',
+}
+
+function SidebarLayoutSection({
+  workersMode,
+  onWorkersModeChange,
+  feedAutoHide,
+  onFeedAutoHideChange,
+  panes,
+}: {
+  workersMode: WorkersDisplayMode
+  onWorkersModeChange: (next: WorkersDisplayMode) => void
+  feedAutoHide: boolean
+  onFeedAutoHideChange: (next: boolean) => void
+  panes: Panes
+}): ReactNode {
+  const legend = 'm-0 text-xs font-medium text-foreground'
+  const group = 'flex flex-wrap items-center gap-1'
+  // Never read storage here: App and the Sidebar own the stores; this section only edits them.
+  const layoutDefault = (tier: LayoutTier) => {
+    const visible = defaultProfile(tier).visible
+    return visible === 1 ? 'Single column default' : `${visible}×1 columns default`
+  }
+  return (
+    <section
+      className="flex flex-col gap-2 rounded-md border border-border bg-muted px-2.5 py-2 text-xs"
+      aria-label="Sidebar & Layout"
+      data-testid="sidebar-layout-section"
+    >
+      <span className={legend}>Sidebar &amp; Layout</span>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <span className="font-medium text-foreground">Active workers display</span>
+          <p className="m-0 text-[11px] text-muted-foreground">
+            Needs attention only folds the rail to its summary plus exception rows; All lists every running worker.
+          </p>
+        </div>
+        <div className={group} role="radiogroup" aria-label="Active workers display">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={workersMode === 'attention'}
+            data-workers-display="attention"
+            className={segment(workersMode === 'attention')}
+            onClick={() => onWorkersModeChange('attention')}
+          >
+            Needs attention only
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={workersMode === 'all'}
+            data-workers-display="all"
+            className={segment(workersMode === 'all')}
+            onClick={() => onWorkersModeChange('all')}
+          >All</button>
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-3 border-t border-border pt-2">
+        <div className="min-w-0">
+          <span className="font-medium text-foreground">Feed rail auto-hide</span>
+          <p className="m-0 text-[11px] text-muted-foreground">
+            Clicking outside the rail closes it below 1600px. Escape always closes it.
+          </p>
+        </div>
+        <Switch
+          checked={feedAutoHide}
+          onCheckedChange={onFeedAutoHideChange}
+          aria-label="Auto-hide the feed rail"
+          data-testid="settings-feed-auto-hide"
+        />
+      </div>
+      <div className="flex flex-col gap-1.5 border-t border-border pt-2">
+        <div className="min-w-0">
+          <span className="font-medium text-foreground">Per-viewport layout</span>
+          <p className="m-0 text-[11px] text-muted-foreground">
+            Each screen size remembers its own panes. Reset one tier to its default without touching the others.
+          </p>
+        </div>
+        {TIERS.map((tier) => (
+          <div
+            key={tier}
+            className="flex items-center justify-between gap-2 rounded-sm border border-border bg-card px-2 py-1"
+            data-testid={`settings-layout-tier-${tier}`}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="font-medium text-foreground">{TIER_LABELS[tier]}</span>
+              <span className="text-[11px] text-muted-foreground">{layoutDefault(tier)}</span>
+              {panes.tier === tier && (
+                <span
+                  className="rounded-sm border border-[var(--color-accent-border)] bg-[var(--accent-ink-bg)] px-1 text-[10px] font-medium text-foreground"
+                  data-testid="settings-layout-current-tier"
+                >
+                  Current
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid={`settings-reset-layout-${tier}`}
+              onClick={() => panes.resetLayout(tier)}
+            >
+              Reset
+            </Button>
+          </div>
+        ))}
+      </div>
+      <p className="m-0 text-[11px] text-muted-foreground">Saved on this device.</p>
+    </section>
+  )
+}
+
 /** One Settings dialog for the whole app: opaque modal above every view and the phone sheet. */
 export function SettingsDialog({
   open,
@@ -228,6 +350,8 @@ export function SettingsDialog({
   onAppearanceChange,
   panes,
   isPhone,
+  feedAutoHide,
+  onFeedAutoHideChange,
   passkey,
   passkeyEnrolled,
   onEnroll,
@@ -242,6 +366,9 @@ export function SettingsDialog({
   onSwitchAgyAccount,
 }: SettingsDialogProps) {
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
+  const [railPrefs, toggleRailPref] = useRailPrefs()
+  const workersMode = workersDisplayMode(railPrefs)
+  const onWorkersModeChange = (next: WorkersDisplayMode) => toggleRailPref('workers', next === 'all')
   const canDistinctThemes = !isPhone && panes.layout.visible > 1
   return (
     <ModalDialog
@@ -275,6 +402,13 @@ export function SettingsDialog({
           switchingAgyAccount={switchingAgyAccount}
           agySwitchError={agySwitchError}
           onSwitchAgyAccount={onSwitchAgyAccount}
+        />
+        <SidebarLayoutSection
+          workersMode={workersMode}
+          onWorkersModeChange={onWorkersModeChange}
+          feedAutoHide={feedAutoHide}
+          onFeedAutoHideChange={onFeedAutoHideChange}
+          panes={panes}
         />
       </div>
     </ModalDialog>

@@ -24,7 +24,7 @@ import { cn } from '@/lib/utils'
 import type { ActiveWorkerRow } from './activeWorkersModel'
 import type { Panes } from '../sessions/usePanes'
 import type { PaneSide } from '../sessions/model'
-import { loadRailPrefs, railPref, saveRailPrefs, type RailPrefs, type RailSection } from './sidebarRailModel.ts'
+import { RAIL_PREFS_EVENT, loadRailPrefs, railPref, saveRailPrefs, type RailPrefs, type RailSection } from './sidebarRailModel.ts'
 
 /** The rail's fold choices: one reader, one toggle, shared by every section of one sidebar. */
 interface RailPrefsValue {
@@ -43,7 +43,11 @@ export function useRailPrefs(): [RailPrefs, (section: RailSection, open: boolean
   useEffect(() => {
     const sync = () => setPrefs(readPrefs())
     window.addEventListener('storage', sync)
-    return () => window.removeEventListener('storage', sync)
+    window.addEventListener(RAIL_PREFS_EVENT, sync)
+    return () => {
+      window.removeEventListener('storage', sync)
+      window.removeEventListener(RAIL_PREFS_EVENT, sync)
+    }
   }, [])
   const toggle = useCallback((section: RailSection, open: boolean) => {
     setPrefs((prev) => {

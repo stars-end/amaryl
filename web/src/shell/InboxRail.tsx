@@ -19,6 +19,8 @@ import { InboxList } from '../views/NeedsView'
 interface Props {
   /** Under 1600px the rail is a dismissible overlay rather than a docked column. */
   overlay?: boolean
+  /** Overlay only: close on a pointer press outside the rail. */
+  autoHide?: boolean
   prefs: RailPrefs
   tab: RailTab
   needs: QueueItem[]
@@ -42,6 +44,7 @@ interface Props {
  */
 export function InboxRail({
   overlay = false,
+  autoHide = true,
   prefs,
   tab,
   needs,
@@ -61,9 +64,9 @@ export function InboxRail({
   const drag = useRef<{ x: number; width: number } | null>(null)
   const railRef = useRef<HTMLElement>(null)
 
-  // Overlay only: a pointer press outside the rail closes it.
+  // Overlay only: a pointer press outside the rail closes it (unless the auto-hide pref is off).
   useEffect(() => {
-    if (!overlay) return
+    if (!overlay || !autoHide) return
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null
       if (!target || railRef.current?.contains(target)) return
@@ -72,7 +75,7 @@ export function InboxRail({
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [overlay, onClose])
+  }, [overlay, autoHide, onClose])
 
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     drag.current = { x: e.clientX, width }
