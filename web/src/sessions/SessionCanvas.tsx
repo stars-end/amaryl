@@ -1059,6 +1059,7 @@ function PhoneRepoSheet({ open, repo, rows, current, onPick, onClose }: {
               data-testid="phone-repo-sheet-row"
               data-key={r.key}
               data-repo={r.repo}
+              data-harness={r.harness}
               onClick={() => onPick(r)}
             >
               <span className="min-w-0 flex-1 truncate">{r.label}</span>

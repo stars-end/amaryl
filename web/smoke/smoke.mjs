@@ -228,12 +228,15 @@ async function openLead(page, key) {
   await page.waitForTimeout(150)
 }
 
-/** Phone: open the header dropdown and pick the first session row of `harness`. */
+/**
+ * Phone: open the repo sibling sheet from the session title and pick the session of `harness`
+ * (the open session's lead or its agy buddy in the same repo).
+ */
 async function pickPhoneSession(page, harness) {
   await page.locator('[data-testid="session-switcher"]:visible').first().click()
-  const list = page.locator('[data-testid="session-switcher-list"]:visible').last()
-  await list.waitFor({ state: 'visible', timeout: 5000 })
-  await list.locator(`[data-testid="session-switcher-row"][data-harness="${harness}"]`).first().click()
+  const sheet = page.locator('[data-testid="phone-repo-sheet"]')
+  await sheet.waitFor({ state: 'visible', timeout: 5000 })
+  await sheet.locator(`[data-testid="phone-repo-sheet-row"][data-harness="${harness}"]`).first().click()
   await page.waitForTimeout(300)
 }
 
@@ -2315,7 +2318,7 @@ async function checkTranscriptReadability(browser) {
 
     await page.goto(`${BASE}/#/s`)
     await page.waitForLoadState('networkidle')
-    const ocPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
+    const ocPane = page.locator('[data-phone-stage] .deck-panel:not([hidden]) [data-testid="opencode-native-pane"]')
     await ocPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
     assertMetrics('readability-mobile-oc-m', await inspectPaneMetrics(ocPane), 15.5, 16)
     const ocMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
@@ -2325,7 +2328,7 @@ async function checkTranscriptReadability(browser) {
     // Switch to Agy on phone (showLeadView('agy') mounts inside .oc-panel--left) and verify parity + zero overflow
     // The header dropdown switches the OpenCode session to its agy peer.
     await pickPhoneSession(page, 'agy')
-    const agyPane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
+    const agyPane = page.locator('[data-phone-stage] .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
     await agyPane.locator('.agy-md h4').waitFor({ state: 'visible', timeout: 8000 })
     assertMetrics('readability-mobile-agy-m', await inspectPaneMetrics(agyPane), 15.5, 16)
     const agyMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
@@ -2912,7 +2915,7 @@ async function checkRichChatBlocksFlow(browser) {
       pane = page.locator('.oc-panel--right .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
     } else {
       await pickPhoneSession(page, 'agy')
-      pane = page.locator('.oc-panel--left .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
+      pane = page.locator('[data-phone-stage] .deck-panel:not([hidden]) [data-testid="agy-native-pane"]')
     }
     await pane.locator('[data-amaryl-ui="decision"]').waitFor({ state: 'visible', timeout: 8000 })
 
@@ -3706,7 +3709,18 @@ async function checkUltrawideQuad(browser) {
     const slots = await page.locator('.oc-session').getAttribute('data-slots')
     if (slots === '4') fail(`${tag}: four visible slots below ultrawide`)
     if ((await page.locator('[data-testid="quad-open"]').count()) !== 0) fail(`${tag}: four-slot toggle offered below ultrawide`)
-    if (width === 390 && (await page.locator('.oc-panel-group').count()) !== 1) fail(`${tag}: phone split path changed`)
+    // The phone has no slot layouts: one session, full-screen, with no split path at all (no panel
+    // group, no resize handle, no second pane frame). The desktop keeps its two-pane split.
+    const groups = await page.locator('.oc-panel-group').count()
+    const panes = await page.locator('[data-pane-slot]').count()
+    const handles = await page.locator('[data-panel-resize-handle-id]').count()
+    if (width === 390) {
+      if (groups !== 0 || handles !== 0) fail(`${tag}: phone still renders a split path (panel groups ${groups}, resize handles ${handles})`)
+      if (panes !== 1) fail(`${tag}: phone mounts ${panes} pane frames, expected one`)
+      if (slots !== '1') fail(`${tag}: phone shows ${slots} slots, expected one`)
+    } else if (groups !== 1 || panes !== 2) {
+      fail(`${tag}: desktop two-pane split changed (panel groups ${groups}, pane frames ${panes})`)
+    }
     await ctx.close()
   }
 }
