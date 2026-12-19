@@ -9,6 +9,7 @@ import {
   clampRailWidth,
   type RailPrefs,
 } from '../lib/feedDock'
+import type { SoftAlert } from '../types'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import type { HomeInboxData, HomeInboxSelection } from '../inbox/inboxUnifiedModel'
 import { UnifiedInboxView } from '../inbox/UnifiedInboxView'
@@ -36,6 +37,10 @@ interface Props {
   onOpenSession: (targetName: string) => void
   onDetail: (issueId: string) => void
   onRefreshBrief?: (repo: string) => void
+  /** Resolves a soft alert for good; offered on the alert receipt. */
+  onResolveAlert?: (key: string) => Promise<boolean>
+  /** Opens the alert's repo session with the alert as context. */
+  onDiscussAlertAgy?: (alert: SoftAlert) => void
   onPrefsChange: (next: RailPrefs) => void
   onClose: () => void
   onTogglePin: () => void
@@ -67,6 +72,8 @@ export function InboxRail({
   onOpenSession,
   onDetail,
   onRefreshBrief,
+  onResolveAlert,
+  onDiscussAlertAgy,
   onPrefsChange,
   onClose,
   onTogglePin,
@@ -180,6 +187,8 @@ export function InboxRail({
           onOpenSession={onOpenSession}
           onDetail={onDetail}
           onRefreshBrief={onRefreshBrief}
+          onResolveAlert={onResolveAlert}
+          onDiscussAlertAgy={onDiscussAlertAgy}
         />
       </div>
 

@@ -2,13 +2,14 @@
 // shows the owner's card (only a gate resolves under passkey); a brief, an
 // artifact or an update reads here. On a phone the pane replaces the list and
 // gets a Back header.
-import type { ReactNode } from 'react'
-import { ArrowLeft, ExternalLink, RefreshCw, ScrollText } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { ArrowLeft, Check, ExternalLink, MessageSquare, RefreshCw, ScrollText } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { formatBriefTime } from '../views/homeScopesModel'
 import { formatPTTooltip } from '../utils/time'
+import type { SoftAlert } from '../types'
 import type { InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
 import { artifactHeadline, artifactMeta, briefStale, briefTracks, type HomeInboxSelection } from './inboxUnifiedModel'
 import { WidgetList } from './WidgetView'
@@ -27,6 +28,14 @@ export interface UnifiedInboxPaneProps {
   onDetail: (issueId: string) => void
   /** Re-runs the daily brief for one repo (`POST /api/scopes/<repo>/refresh`). */
   onRefreshBrief?: (repo: string) => void
+  /**
+   * Resolves a soft alert for good (`POST /api/alerts/<key>/resolve`). Only the alert
+   * receipt offers it, and only when the host wires it: an alert is the one update the
+   * founder acts on here. Resolves true when the write landed.
+   */
+  onResolveAlert?: (key: string) => Promise<boolean>
+  /** Opens the alert's repo session with the alert as context ("Discuss with <repo> · agy"). */
+  onDiscussAlertAgy?: (alert: SoftAlert) => void
 }
 
 function updateKindLabel(item: InboxUpdateItem): string {
@@ -67,15 +76,22 @@ function UpdateReceipt({
   onBack,
   onOpenSession,
   onDetail,
+  onResolveAlert,
+  onDiscussAlertAgy,
 }: {
   item: InboxUpdateItem
   isNarrow: boolean
   onBack: () => void
   onOpenSession: (targetName: string) => void
   onDetail: (issueId: string) => void
+  onResolveAlert?: (key: string) => Promise<boolean>
+  onDiscussAlertAgy?: (alert: SoftAlert) => void
 }) {
   const jump = updateJump(item)
   const kindLabel = updateKindLabel(item)
+  const [resolving, setResolving] = useState(false)
+  const alert = item.alert
+  const alertKey = alert?.key ?? null
   return (
     <div data-testid="update-receipt" className="flex h-full min-h-0 flex-col overflow-y-auto bg-background">
       {isNarrow && (
@@ -127,20 +143,54 @@ function UpdateReceipt({
           )}
         </dl>
 
-        {jump && (
+        {(jump || (alert && (onResolveAlert || onDiscussAlertAgy))) && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="update-jump"
-              data-jump-kind={jump.kind}
-              data-jump-target={jump.target}
-              onClick={() => (jump.kind === 'session' ? onOpenSession(jump.target) : onDetail(jump.target))}
-            >
-              <ExternalLink className="size-3.5" aria-hidden />
-              <span>{jump.label}</span>
-            </Button>
+            {jump && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="update-jump"
+                data-jump-kind={jump.kind}
+                data-jump-target={jump.target}
+                onClick={() => (jump.kind === 'session' ? onOpenSession(jump.target) : onDetail(jump.target))}
+              >
+                <ExternalLink className="size-3.5" aria-hidden />
+                <span>{jump.label}</span>
+              </Button>
+            )}
+            {alert && onDiscussAlertAgy && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:border-[var(--accent-color-border)] hover:bg-[var(--accent-bg)] hover:text-foreground"
+                data-testid="update-discuss-agy-alert"
+                title={`Discuss with ${alert.repo || 'workspace'} · agy`}
+                onClick={() => onDiscussAlertAgy(alert)}
+              >
+                <MessageSquare className="size-3.5" aria-hidden />
+                <span>Discuss with {alert.repo || 'workspace'} · agy</span>
+              </Button>
+            )}
+            {alertKey && onResolveAlert && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="border-[var(--attn-border)] bg-[var(--attn-bg)] text-[var(--color-attn)] hover:bg-[var(--attn-bg)] hover:text-foreground"
+                data-testid="update-resolve-alert"
+                data-alert-key={alertKey}
+                disabled={resolving}
+                onClick={() => {
+                  setResolving(true)
+                  void onResolveAlert(alertKey).finally(() => setResolving(false))
+                }}
+              >
+                <Check className="size-3.5" aria-hidden />
+                <span>Resolve</span>
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -374,6 +424,8 @@ export function UnifiedInboxPane({
   onOpenSession,
   onDetail,
   onRefreshBrief,
+  onResolveAlert,
+  onDiscussAlertAgy,
 }: UnifiedInboxPaneProps) {
   return (
     <section
@@ -388,6 +440,8 @@ export function UnifiedInboxPane({
           onBack={onBack}
           onOpenSession={onOpenSession}
           onDetail={onDetail}
+          onResolveAlert={onResolveAlert}
+          onDiscussAlertAgy={onDiscussAlertAgy}
         />
       ) : selected.kind === 'brief' ? (
         <BriefPane

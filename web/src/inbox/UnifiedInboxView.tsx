@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import type { SoftAlert } from '../types'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatTodayLabel, getDisplayTimeZone } from '../utils/time'
 import type { HomeInboxData, HomeInboxSelection } from './inboxUnifiedModel'
@@ -38,6 +39,10 @@ export interface UnifiedInboxViewProps {
   onDetail: (issueId: string) => void
   /** Re-runs the daily brief for one repo (`POST /api/scopes/<repo>/refresh`). */
   onRefreshBrief?: (repo: string) => void
+  /** Resolves a soft alert for good; offered on the alert receipt. */
+  onResolveAlert?: (key: string) => Promise<boolean>
+  /** Opens the alert's repo session with the alert as context. */
+  onDiscussAlertAgy?: (alert: SoftAlert) => void
 }
 
 /**
@@ -66,6 +71,8 @@ export function UnifiedInboxView({
   onOpenSession,
   onDetail,
   onRefreshBrief,
+  onResolveAlert,
+  onDiscussAlertAgy,
 }: UnifiedInboxViewProps) {
   // Owned here rather than by the list: the list unmounts on a phone whenever a
   // pane opens, and Answered should stay as the founder left it after Back.
@@ -143,6 +150,8 @@ export function UnifiedInboxView({
           onOpenSession={onOpenSession}
           onDetail={onDetail}
           onRefreshBrief={onRefreshBrief}
+          onResolveAlert={onResolveAlert}
+          onDiscussAlertAgy={onDiscussAlertAgy}
         />
       )}
     </div>

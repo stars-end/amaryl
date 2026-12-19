@@ -58,13 +58,19 @@ import { IssuesView } from './views/IssuesView'
 import {
   decisionToContextChip,
   dedupeContextChips,
+  blockerToContextChip,
   resolveRepoShortNameForItem,
   resolveScopeChatTarget,
   trackScopeFor,
 } from './views/homeScopesModel'
 import { formatBeadActionToast } from './hooks/beadActionModel'
 import { extractBoardIssueRevision, extractQueueItemRevision } from './hooks/staleRevisionGuard'
-import { visibleSoftAlerts } from './hooks/softAlertModel'
+import {
+  applyOptimisticResolve,
+  reconcileOptimisticResolved,
+  rollbackOptimisticResolve,
+  visibleSoftAlerts,
+} from './hooks/softAlertModel'
 import { performFullReload, resolveBootBuildId, shouldReloadOnRefresh } from './hooks/refreshModel'
 import { useSessionNotifications } from './hooks/useSessionNotifications'
 import {
@@ -95,7 +101,7 @@ import {
 } from './lib/feedDock'
 import { InboxRail } from './shell/InboxRail'
 import { formatPT, setDisplayTimeZone } from './utils/time'
-import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
+import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
 type Feedback = AskFeedback
 type ToastAction = { label: string; onClick: () => void }
@@ -104,7 +110,6 @@ const SIDEBAR_KEY = 'amaryl.sidebar.collapsed'
 const AGY_SETTLED_KEY = 'amaryl.agy.settled.v1'
 const AGY_SNOOZED_KEY = 'amaryl.agy.snoozed.v1'
 const MUTED_LEADS_KEY = 'amaryl.leads.muted.v1'
-const NO_RESOLVED_ALERTS: Set<string> = new Set()
 
 function loadStringSet(key: string): Set<string> {
   try {
@@ -761,9 +766,45 @@ export function App() {
     })
   }, [queue])
 
+  // Resolving a soft alert hides it at once and rolls back if the write fails; once the
+  // server's queue confirms the resolution the optimistic set drains.
+  const [optimisticResolvedAlerts, setOptimisticResolvedAlerts] = useState<Set<string>>(() => new Set())
+  const inFlightAlertResolvesRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    setOptimisticResolvedAlerts((prev) =>
+      reconcileOptimisticResolved(prev, queue?.alerts, inFlightAlertResolvesRef.current),
+    )
+  }, [queue?.alerts])
+
   const alerts = useMemo(
-    () => visibleSoftAlerts(queue?.alerts, NO_RESOLVED_ALERTS),
-    [queue?.alerts],
+    () => visibleSoftAlerts(queue?.alerts, optimisticResolvedAlerts),
+    [queue?.alerts, optimisticResolvedAlerts],
+  )
+
+  const handleResolveAlert = useCallback(
+    async (key: string): Promise<boolean> => {
+      const cleanKey = key.trim()
+      if (!cleanKey) return false
+      inFlightAlertResolvesRef.current.add(cleanKey)
+      setOptimisticResolvedAlerts((prev) => applyOptimisticResolve(prev, cleanKey))
+      try {
+        const res = await resolveAlert(cleanKey)
+        if (res.alerts) {
+          setQueue((prev) => (prev ? { ...prev, alerts: res.alerts } : prev))
+        }
+        showToast('Resolved blocker alert')
+        void refreshScopes(true)
+        return true
+      } catch (err) {
+        setOptimisticResolvedAlerts((prev) => rollbackOptimisticResolve(prev, cleanKey))
+        showToast(err instanceof Error ? err.message : 'Failed to resolve alert')
+        return false
+      } finally {
+        inFlightAlertResolvesRef.current.delete(cleanKey)
+      }
+    },
+    [showToast, refreshScopes],
   )
   const blockerAlertsCount = useMemo(
     () => splitFeedAlerts(alerts).blockers.length,
@@ -1151,6 +1192,24 @@ export function App() {
       openSession(resolved.targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
     },
     [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession, sidebarConfig.fallback_agy_target],
+  )
+
+  // A soft alert's "Discuss with <repo> · agy": the alert's repo session, the alert as the chip.
+  const discussAlertAgy = useCallback(
+    (al: SoftAlert) => {
+      const repo = resolveRepoShortNameForItem({
+        repo: al.repo,
+        beadId: al.bead,
+        products: scopes?.products,
+        leads: board?.leads,
+      })
+      openDiscussion({
+        role: 'agy',
+        repo,
+        chips: [blockerToContextChip(al, repo)],
+      })
+    },
+    [scopes?.products, board?.leads, openDiscussion],
   )
 
   const discussDecisionAgy = useCallback(
@@ -1826,31 +1885,6 @@ export function App() {
       }
     },
     [showToast],
-  )
-
-  const handleResolveAlert = useCallback(
-    async (key: string): Promise<boolean> => {
-      const cleanKey = key.trim()
-      if (!cleanKey) return false
-      inFlightAlertResolvesRef.current.add(cleanKey)
-      setOptimisticResolvedAlerts((prev) => applyOptimisticResolve(prev, cleanKey))
-      try {
-        const res = await resolveAlert(cleanKey)
-        if (res.alerts) {
-          setQueue((prev) => (prev ? { ...prev, alerts: res.alerts } : prev))
-        }
-        showToast('Resolved blocker alert')
-        void refreshScopes(true)
-        return true
-      } catch (err) {
-        setOptimisticResolvedAlerts((prev) => rollbackOptimisticResolve(prev, cleanKey))
-        showToast(err instanceof Error ? err.message : 'Failed to resolve alert')
-        return false
-      } finally {
-        inFlightAlertResolvesRef.current.delete(cleanKey)
-      }
-    },
-    [showToast, refreshScopes],
   )
 
   const runBeadAction = useCallback(
@@ -2560,6 +2594,8 @@ export function App() {
         onOpenSession={openInboxSession}
         onDetail={(issueId) => setDetailId(issueId)}
         onRefreshBrief={(repo) => void refreshBrief(repo)}
+        onResolveAlert={handleResolveAlert}
+        onDiscussAlertAgy={discussAlertAgy}
       />
     )
   else if (route.name === 'issues')
@@ -2802,6 +2838,8 @@ export function App() {
           onOpenSession={openInboxSession}
           onDetail={(issueId) => setDetailId(issueId)}
           onRefreshBrief={(repo) => void refreshBrief(repo)}
+          onResolveAlert={handleResolveAlert}
+          onDiscussAlertAgy={discussAlertAgy}
           onPrefsChange={updateRailPrefs}
           onClose={closeFeed}
           onTogglePin={unpinInboxRail}

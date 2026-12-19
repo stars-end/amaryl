@@ -971,49 +971,97 @@ async function checkSoftAlertsFlow(browser) {
     fail(`soft-alerts: expected amber badge count 2, got ${(await badge.innerText()).trim()}`)
   }
 
-  // Open FeedDrawer via the Feed button and verify Blockers & Alerts section, Bead chip, and Resolve flow
+  // The Feed button opens the right rail as the unified inbox (an overlay below 1600px): the
+  // same two alerts sit in its Updates section, it has no Inbox/Feed tabs, and the old
+  // FeedDrawer card list is gone.
   await feedBtn.click()
-  const drawerSec = page.locator('[data-testid="feed-blockers-section"]')
-  await drawerSec.waitFor({ state: 'visible', timeout: 5000 })
-  const drawerText = await drawerSec.innerText()
-  if (!drawerText.includes('Worker stalled 18m') || !drawerText.includes('memory pressure')) {
-    fail(`soft-alerts: missing demo alerts in FeedDrawer: ${drawerText}`)
+  const rail = page.locator(INBOX_RAIL)
+  await rail.waitFor({ state: 'visible', timeout: 5000 })
+  if ((await rail.count()) !== 1) fail(`soft-alerts: expected exactly one inbox rail, got ${await rail.count()}`)
+  if ((await rail.getAttribute('data-overlay')) !== 'true') fail('soft-alerts: the rail should be the overlay at 1440px')
+  if ((await rail.getAttribute('data-docked')) !== null) fail('soft-alerts: an overlay rail must not be marked docked')
+  if ((await rail.locator(RAIL_TABS).count()) !== 0) fail('soft-alerts: Inbox/Feed tabs still render in the rail')
+  if ((await page.locator('[data-testid="feed-blockers-section"]').count()) !== 0) fail('soft-alerts: the legacy FeedDrawer blockers section still renders')
+  const railUpdates = rail.locator('[data-testid="inbox-section-updates"]')
+  await railUpdates.waitFor({ state: 'visible', timeout: 5000 })
+  for (const id of ['alert:stall:demo-105', 'alert:pool:helios-builder-1']) {
+    await railUpdates.locator(`[data-testid="inbox-update-row"][data-id="${id}"]`).waitFor({ state: 'visible', timeout: 5000 })
+  }
+  const railUpdatesText = await railUpdates.innerText()
+  if (!railUpdatesText.includes('Worker stalled 18m') || !railUpdatesText.includes('memory pressure')) {
+    fail(`soft-alerts: missing demo alerts in the rail Updates section: ${railUpdatesText}`)
   }
 
-  // Clicking the Bead chip opens IssueDetailModal for demo-105
-  await drawerSec.getByRole('button', { name: 'demo-105' }).click()
+  // Selecting an alert row reads it in the pane below the list. A beaded alert keeps its
+  // "Open bead" jump (the old Bead chip), which opens IssueDetailModal for demo-105.
+  const stallRow = rail.locator('[data-testid="inbox-update-row"][data-id="alert:stall:demo-105"]')
+  await stallRow.locator('button').first().click()
+  const receipt = rail.locator('[data-testid="inbox-reading-pane"] [data-testid="update-receipt"]')
+  await receipt.waitFor({ state: 'visible', timeout: 5000 })
+  const list = await rail.locator('[data-testid="inbox-list"]').boundingBox()
+  const pane = await rail.locator('[data-testid="inbox-reading-pane"]').boundingBox()
+  if (!list || !pane || pane.y < list.y + list.height - 2) fail('soft-alerts: the alert receipt did not open below the rail list')
+  const receiptText = await receipt.innerText()
+  if (!receiptText.includes('Worker stalled 18m') || !receiptText.includes('Soft alert')) {
+    fail(`soft-alerts: the alert receipt is missing its copy: ${receiptText}`)
+  }
+  const jump = receipt.locator('[data-testid="update-jump"]')
+  if ((await jump.count()) !== 1) fail(`soft-alerts: a beaded alert should offer exactly one Open bead jump, got ${await jump.count()}`)
+  else {
+    if ((await jump.getAttribute('data-jump-kind')) !== 'detail' || (await jump.getAttribute('data-jump-target')) !== 'demo-105') {
+      fail(`soft-alerts: the alert jump should target bead demo-105, got ${await jump.evaluate((el) => el.outerHTML.slice(0, 200))}`)
+    }
+    await jump.click()
+  }
   const modal = page.locator('dialog[open]')
   await modal.waitFor({ state: 'visible', timeout: 5000 })
   if (!(await modal.innerText()).includes('demo-105')) {
     fail('soft-alerts: IssueDetailModal did not open for demo-105')
   }
   await page.keyboard.press('Escape')
-  await page.waitForTimeout(150)
+  await modal.waitFor({ state: 'hidden', timeout: 5000 })
 
-  // Reopen FeedDrawer if clicking the Bead chip closed it, then verify Resolve flow
-  if (!(await drawerSec.isVisible())) {
-    await page.locator('.oc-feed-btn').first().click()
-    await drawerSec.waitFor({ state: 'visible', timeout: 5000 })
+  // Reopen the overlay rail if closing the dialog closed it too.
+  const openRail = async () => {
+    if (!(await rail.isVisible().catch(() => false))) {
+      await feedBtn.click()
+      await rail.waitFor({ state: 'visible', timeout: 5000 })
+    }
   }
-  const heliosCard = drawerSec.locator('[data-alert-key="pool:helios-builder-1"]')
-  await heliosCard.waitFor({ state: 'visible', timeout: 5000 })
-  await heliosCard.getByRole('button', { name: 'Resolve' }).click()
+  await openRail()
 
-  await heliosCard.waitFor({ state: 'detached', timeout: 5000 })
-  await page.waitForTimeout(250)
-  if ((await badge.innerText()).trim() !== '1') {
-    fail(`soft-alerts: expected amber badge count 1 after resolve, got ${(await badge.innerText()).trim()}`)
-  }
-
-  // Reload and confirm resolved alert remains cleared in demo state
-  await page.reload({ waitUntil: 'networkidle' })
-  await feedBtn.waitFor({ state: 'visible', timeout: 5000 })
-  await badge.waitFor({ state: 'visible', timeout: 5000 })
-  if ((await badge.innerText()).trim() !== '1') {
-    fail(`soft-alerts: expected amber badge count 1 after reload, got ${(await badge.innerText()).trim()}`)
-  }
-  if ((await page.locator('[data-testid="inbox-update-row"][data-id="alert:pool:helios-builder-1"]').count()) !== 0) {
-    fail('soft-alerts: resolved demo alert reappeared in inbox Updates after reload')
+  // Resolve flow: the beadless alert must still offer a control that clears it for good
+  // (amber badge 2 -> 1, survives a reload, leaves Updates). The unified inbox receipt is
+  // the alert's one surface now, so that is where the founder resolves it from.
+  const poolRow = rail.locator('[data-testid="inbox-update-row"][data-id="alert:pool:helios-builder-1"]')
+  await poolRow.locator('button').first().click()
+  const poolReceipt = rail.locator('[data-testid="inbox-reading-pane"] [data-testid="update-receipt"]')
+  await poolReceipt.waitFor({ state: 'visible', timeout: 5000 })
+  if (!(await poolReceipt.innerText()).includes('memory pressure')) fail('soft-alerts: the beadless alert receipt is missing its copy')
+  if ((await poolReceipt.locator('[data-testid="update-jump"]').count()) !== 0) fail('soft-alerts: a beadless alert should not offer a jump')
+  const resolveBtn = poolReceipt.getByRole('button', { name: /^Resolve$/ })
+  if ((await resolveBtn.count()) !== 1) {
+    fail(`soft-alerts: the beadless alert has no Resolve control in the rail receipt (got ${await resolveBtn.count()}); a soft alert can no longer be resolved from the UI`)
+  } else {
+    await resolveBtn.click()
+    await poolRow.waitFor({ state: 'detached', timeout: 5000 })
+    await page.waitForTimeout(250)
+    if ((await badge.innerText()).trim() !== '1') {
+      fail(`soft-alerts: expected amber badge count 1 after resolve, got ${(await badge.innerText()).trim()}`)
+    }
+    // Reload and confirm the resolved alert remains cleared in demo state.
+    await page.reload({ waitUntil: 'networkidle' })
+    await feedBtn.waitFor({ state: 'visible', timeout: 5000 })
+    await badge.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await badge.innerText()).trim() !== '1') {
+      fail(`soft-alerts: expected amber badge count 1 after reload, got ${(await badge.innerText()).trim()}`)
+    }
+    if ((await page.locator('[data-testid="inbox-update-row"][data-id="alert:pool:helios-builder-1"]').count()) !== 0) {
+      fail('soft-alerts: resolved demo alert reappeared in inbox Updates after reload')
+    }
+    if ((await page.locator('[data-testid="inbox-update-row"][data-id="alert:stall:demo-105"]').count()) !== 1) {
+      fail('soft-alerts: resolving one alert disturbed the other demo alert')
+    }
   }
 
   await ctx.close()
@@ -2600,7 +2648,8 @@ async function checkLiveScopesFlow(browser) {
     }
 
     // Home inbox: list + reading pane, the four sections in order, Feed button present.
-    const inbox = page.locator('[data-testid="unified-inbox"]')
+    // Scoped to main's own inbox: the right rail renders the same component once opened.
+    const inbox = page.locator(HOME_INBOX)
     await inbox.waitFor({ state: 'visible', timeout: 8000 })
     if ((await inbox.getAttribute('data-list')) !== 'true' || (await inbox.getAttribute('data-detail')) !== 'true') {
       fail('home-inbox-desktop: expected list and reading pane side by side')
@@ -2637,15 +2686,91 @@ async function checkLiveScopesFlow(browser) {
     await page.locator('[data-testid="session-back-breadcrumb"]').click()
     await inbox.waitFor({ state: 'visible', timeout: 8000 })
 
-    // Feed opens from the inbox header and its alert card bridges into Sessions the same way.
+    // Feed opens the right rail from the inbox header: the unified inbox as an overlay at
+    // this width, the same section order as Home, no Inbox/Feed tabs, list above reading pane.
     await feedBtn.click()
-    const alertDiscuss = page.locator('[data-testid="feed-discuss-agy-alert"]:visible').first()
-    await alertDiscuss.waitFor({ state: 'visible', timeout: 5000 })
-    await alertDiscuss.click()
-    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 8000 })
-    await page.locator('.agy-context-chip:visible').first().waitFor({ state: 'visible', timeout: 5000 })
-    await page.locator('[data-testid="session-back-breadcrumb"]').click()
-    await inbox.waitFor({ state: 'visible', timeout: 8000 })
+    const rail = page.locator(INBOX_RAIL)
+    await rail.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await rail.count()) !== 1) fail(`home-inbox-desktop: expected exactly one inbox rail, got ${await rail.count()}`)
+    if ((await rail.getAttribute('data-overlay')) !== 'true') fail('home-inbox-desktop: the rail should be the overlay at 1440px')
+    if ((await rail.getAttribute('data-docked')) !== null) fail('home-inbox-desktop: an overlay rail must not be marked docked')
+    if ((await rail.locator(RAIL_TABS).count()) !== 0) fail('home-inbox-desktop: Inbox/Feed tabs still render in the rail')
+    const railSections = await rail
+      .locator('[data-testid="inbox-list"] [data-section]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-section')))
+    if (JSON.stringify(railSections) !== JSON.stringify(SECTION_ORDER)) {
+      fail(`home-inbox-desktop: rail section order differs from Home order: ${JSON.stringify(railSections)}`)
+    }
+    // A Briefings row reads in the rail's pane below the list, exactly as it does on Home.
+    const railBrief = rail.locator('[data-testid="inbox-brief-row"]').first()
+    if ((await railBrief.count()) === 0) {
+      fail('home-inbox-desktop: no Briefings row in the rail')
+    } else {
+      await railBrief.scrollIntoViewIfNeeded()
+      await railBrief.locator('button').first().click()
+      const railPane = rail.locator('[data-testid="inbox-reading-pane"]')
+      await railPane.locator('[data-testid="brief-pane"]').waitFor({ state: 'visible', timeout: 5000 })
+      const listBox = await rail.locator('[data-testid="inbox-list"]').boundingBox()
+      const paneBox = await railPane.boundingBox()
+      if (!listBox || !paneBox || paneBox.y < listBox.y + listBox.height - 2) fail('home-inbox-desktop: rail reading pane is not below the list')
+      else if (Math.abs(paneBox.x - listBox.x) > 1 || Math.abs(paneBox.width - listBox.width) > 1) fail('home-inbox-desktop: rail reading pane is not stacked under the list')
+    }
+    // The rail bridges into Sessions the same way the decision card does where a row names a
+    // session: an artifact's "Open session" lands on the session with a back breadcrumb, and
+    // the breadcrumb returns to the inbox. (Artifact rows come from live session widgets, so
+    // the demo board has none; this runs wherever they exist.)
+    const artifact = rail.locator('[data-testid="inbox-section-discussions"] [data-testid="inbox-artifact-row"]').first()
+    if ((await artifact.count()) > 0) {
+      await artifact.scrollIntoViewIfNeeded()
+      await artifact.locator('button').first().click()
+      const openSession = rail.locator('[data-testid="inbox-reading-pane"] [data-testid="artifact-open-session"]')
+      await openSession.waitFor({ state: 'visible', timeout: 5000 })
+      await openSession.click()
+      await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 8000 })
+      await page.locator('[data-testid="session-back-breadcrumb"]').click()
+      await inbox.waitFor({ state: 'visible', timeout: 8000 })
+    }
+    // A soft alert in the rail reaches its bead and bridges into Sessions, as the old Feed
+    // tab's alert card did: the row reads in the pane below, Open bead opens the issue
+    // detail, and "Discuss with <repo> · agy" lands on the session with a back breadcrumb
+    // and a context chip; the breadcrumb returns to the inbox.
+    const alertRow = rail.locator('[data-testid="inbox-section-updates"] [data-testid="inbox-update-row"][data-id="alert:stall:demo-105"]')
+    if ((await alertRow.count()) !== 1) {
+      fail('home-inbox-desktop: the demo stall alert is missing from the rail Updates section')
+    } else {
+      await alertRow.scrollIntoViewIfNeeded()
+      await alertRow.locator('button').first().click()
+      const railReceipt = rail.locator('[data-testid="inbox-reading-pane"] [data-testid="update-receipt"]')
+      await railReceipt.waitFor({ state: 'visible', timeout: 5000 })
+      const jump = railReceipt.locator('[data-testid="update-jump"][data-jump-kind="detail"][data-jump-target="demo-105"]')
+      if ((await jump.count()) !== 1) fail('home-inbox-desktop: the alert receipt should offer exactly one Open bead jump to demo-105')
+      else {
+        await jump.click()
+        const modal = page.locator('dialog[open]')
+        await modal.waitFor({ state: 'visible', timeout: 5000 })
+        if (!(await modal.innerText()).includes('demo-105')) fail('home-inbox-desktop: alert Open bead did not open the issue detail for demo-105')
+        await page.keyboard.press('Escape')
+        await modal.waitFor({ state: 'hidden', timeout: 5000 })
+      }
+      // Closing the dialog can close the overlay rail with it; reopen to continue.
+      if (!(await rail.isVisible().catch(() => false))) {
+        await feedBtn.click()
+        await rail.waitFor({ state: 'visible', timeout: 5000 })
+      }
+      if (!(await alertRow.getAttribute('data-selected'))) await alertRow.locator('button').first().click()
+      const alertDiscuss = rail.locator('[data-testid="inbox-reading-pane"] [data-testid="update-discuss-agy-alert"]')
+      if ((await alertDiscuss.count()) !== 1) {
+        fail(`home-inbox-desktop: the alert receipt should offer one Discuss with <repo> · agy control, got ${await alertDiscuss.count()}`)
+      } else {
+        await alertDiscuss.click()
+        await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ state: 'visible', timeout: 8000 })
+        const alertChip = page.locator('.agy-context-chip:visible').first()
+        await alertChip.waitFor({ state: 'visible', timeout: 5000 })
+        if (!(await alertChip.innerText()).trim()) fail('home-inbox-desktop: missing alert context chip in Sessions')
+        await page.locator('[data-testid="session-back-breadcrumb"]').click()
+        await inbox.waitFor({ state: 'visible', timeout: 8000 })
+      }
+    }
 
     // Issues view consolidated filters + legacy route aliases
     await page.evaluate(() => { window.location.hash = '#/issues' })
