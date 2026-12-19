@@ -13,9 +13,11 @@ import {
   sortInboxFlat,
   splitWithdrawn,
 } from '../src/lib/inboxModel.ts'
-import { cardRevision, ownerThread, stripProvenance } from '../src/lib/decisionCardModel.ts'
+import { cardRevision, ownerThread, revisionAfterOwnWrite, staleBaselineForOwnWrite, stripProvenance } from '../src/lib/decisionCardModel.ts'
+import { detectStaleRevision } from '../src/hooks/staleRevisionGuard.ts'
 import { QUESTION_PREFIX, askQuestion, composeQuestion } from '../src/api.ts'
 import type { QueueItem } from '../src/types.ts'
+import fc from 'fast-check'
 
 const gate = (over: Partial<QueueItem> & { id: string }): QueueItem => ({
   title: over.id,
@@ -149,6 +151,67 @@ describe('card revision (bd comments add does not bump updated_at)', () => {
     const commented = cardRevision({ updated_at: 'T', revision: 'T#1' })
     assert.notEqual(opened, commented, 'a comment posted since the card opened changes the revision')
     assert.equal(cardRevision({ updated_at: 'T', revision: 'T#0' }), opened, 'the same count is the same revision')
+  })
+
+  it("advances the card's own baseline after its own question, so it is not stale against itself", () => {
+    // The founder posts a question: the row's revision moves T#0 -> T#1 because of THAT write.
+    // The card must adopt T#1 as the revision it is working from, or every submit after it is
+    // blocked as "updated in the background" and a second banner says "changed since last view".
+    const opened = 'T#0'
+    const afterOwnQuestion = 'T#1'
+    // The queue push for our write has landed: the live revision is the new baseline.
+    assert.equal(revisionAfterOwnWrite(opened, afterOwnQuestion), afterOwnQuestion)
+    // An already-current baseline is a no-op.
+    assert.equal(revisionAfterOwnWrite(afterOwnQuestion, afterOwnQuestion), '')
+    // Before the push lands the live revision still equals the opened one: keep waiting, and
+    // never invent a revision (adopting T#0 now would flag our own T#1 as stale a moment later).
+    assert.equal(revisionAfterOwnWrite(opened, opened), '', 'the write has not shown up yet: nothing to adopt')
+    assert.equal(revisionAfterOwnWrite(opened, ''), '', 'no live revision: nothing to adopt')
+  })
+
+  it('keeps the render-time stale check clean in the frame its own write lands in', () => {
+    // `isStale` is computed DURING the render in which the push for our own question arrives, one
+    // commit before the effect can adopt the new revision. The baseline for that frame is the
+    // revision the effect is about to adopt, so "Updated in the background" is never painted
+    // about the card's own write. (Property: over arbitrary revision strings, an armed frame is
+    // never stale on the revision alone, and an unarmed one is the plain captured revision.)
+    const opened = 'T#0'
+    const afterOwn = 'T#1'
+    // Unarmed: exactly the captured revision, whatever the live one is.
+    assert.equal(staleBaselineForOwnWrite(opened, null, afterOwn), opened)
+    assert.equal(staleBaselineForOwnWrite(opened, undefined, afterOwn), opened)
+    // Armed, push not landed yet (live still equals what the write was composed against): captured.
+    assert.equal(staleBaselineForOwnWrite(opened, { from: opened }, opened), opened)
+    assert.equal(staleBaselineForOwnWrite(opened, { from: opened }, ''), opened)
+    // Armed, push landed: the frame compares against the new revision, so it reads as current.
+    assert.equal(staleBaselineForOwnWrite(opened, { from: opened }, afterOwn), afterOwn)
+    // Through the real stale check: the armed frame is NOT stale on the revision...
+    assert.equal(
+      detectStaleRevision({ capturedUpdatedAt: staleBaselineForOwnWrite(opened, { from: opened }, afterOwn), liveUpdatedAt: afterOwn, capturedNeedsYou: true, liveNeedsYou: true }).stale,
+      false,
+    )
+    // ...whereas the unarmed frame it replaces was (this is the flash the card used to paint).
+    assert.equal(detectStaleRevision({ capturedUpdatedAt: opened, liveUpdatedAt: afterOwn, capturedNeedsYou: true, liveNeedsYou: true }).stale, true)
+    // Nothing else is masked: an ask answered by someone else while our write was armed still surfaces.
+    assert.equal(
+      detectStaleRevision({ capturedUpdatedAt: staleBaselineForOwnWrite(opened, { from: opened }, afterOwn), liveUpdatedAt: afterOwn, capturedNeedsYou: true, liveNeedsYou: false }).stale,
+      true,
+    )
+    // A later external change after the write was disarmed is compared against the adopted revision.
+    assert.equal(staleBaselineForOwnWrite(afterOwn, null, 'T#2'), afterOwn)
+    assert.equal(detectStaleRevision({ capturedUpdatedAt: afterOwn, liveUpdatedAt: 'T#2' }).stale, true)
+
+    // Arbitrary revisions: an armed frame never reports stale on the revision alone, and the
+    // unarmed baseline is exactly the captured revision.
+    fc.assert(
+      fc.property(fc.string(), fc.string(), fc.string(), (captured, from, live) => {
+        const armed = staleBaselineForOwnWrite(captured, { from }, live)
+        assert.equal(detectStaleRevision({ capturedUpdatedAt: armed, liveUpdatedAt: live }).stale, false)
+        assert.equal(staleBaselineForOwnWrite(captured, null, live), captured.trim())
+        assert.equal(staleBaselineForOwnWrite(captured, undefined, live), captured.trim())
+      }),
+      { numRuns: 500 },
+    )
   })
 })
 
@@ -300,5 +363,53 @@ describe('Need more information is a non-consuming reply', () => {
     assert.doesNotMatch(questionCb, /submitAnswer|setPendingAnswered|navigate\(\{ name: 'needs' \}/)
     // "Need more information" is never composed into an answer body any more.
     assert.doesNotMatch(card, /head = 'Need more information'/)
+  })
+
+  it('arms its own write before the POST, so no banner ever flashes about its own question', async () => {
+    // After the founder's own question the row's revision moves (T#0 -> T#1). The card used to keep
+    // T#0 as its baseline, so it showed a stale banner AND "changed since last view", and blocked
+    // the next submit. The card now arms its write BEFORE the POST (the server pushes the new row
+    // before it answers), adopts the live revision in the commit it arrives in, and clears the note.
+    const { readFileSync } = await import('node:fs')
+    const card = readFileSync(new URL('../src/components/AskView.tsx', import.meta.url), 'utf8')
+    const send = card.slice(card.indexOf('const send = async (force = false) =>'), card.indexOf('const requestSend = () => {'))
+    const info = send.slice(send.indexOf('if (isQuestion) {'), send.indexOf('if (!body) return'))
+    const armAt = info.indexOf('setOwnWrite({ issueId: item.id, from: ')
+    const postAt = info.indexOf('await onAskQuestion(')
+    assert.ok(armAt >= 0 && postAt >= 0, 'the question path both arms its write and posts')
+    // Armed BEFORE the POST: the server pushes the new revision before it answers, so a card that
+    // only armed itself afterwards rendered two false banners for one commit and then cleared them.
+    assert.ok(armAt < postAt, 'the card must arm its own write before awaiting the POST')
+    // The baseline is never advanced in send(): a new revision is adopted only by the effect, once
+    // the server has confirmed it. send() writes capturedRev in exactly one place, on refusal, to
+    // RESTORE the revision the write was composed against (undoing a guessed adoption).
+    const capturedWrites = [...info.matchAll(/setCapturedRev\(/g)]
+    assert.equal(capturedWrites.length, 1, 'send() touches the baseline only on refusal')
+    // A refused write (stale 409, error) returns false, wrote nothing, and must disarm AND restore:
+    // while armed, the effect may have adopted a revision that was not ours (a change that landed
+    // between composing and the server's refusal). That is a real conflict the server's verdict
+    // must still be allowed to show, so the baseline goes back to what this was composed against.
+    const afterPost = info.slice(postAt)
+    assert.match(
+      afterPost,
+      /if \(sent === false\) \{\s*setOwnWrite\(null\)\s*setCapturedRev\(\{ issueId: item\.id, updatedAt: expectedUpdatedAt \|\| liveRevision, needsYou: Boolean\(item\.needs_you\) \}\)\s*return/,
+      'a refused question disarms and restores the composed-against revision',
+    )
+    // The note that was just sent is cleared, with its baseline, so it is not re-sent or guarded as unsent.
+    assert.match(afterPost, /setNote\(''\)/)
+    assert.match(afterPost, /baselineNoteRef\.current = ''/)
+    // The effect that adopts the revision moves BOTH marks together (the captured baseline and the
+    // last-view mark), so neither banner can fire against the card's own write.
+    const effect = card.slice(card.indexOf('const next = revisionAfterOwnWrite('), card.indexOf('// Highlight an ask whose revision changed'))
+    assert.match(effect, /setCapturedRev\(\{ issueId: item\.id, updatedAt: next/)
+    assert.match(effect, /lastViewRef\.current = \{ issueId: item\.id, updatedAt: next \}/)
+    assert.match(effect, /rememberLastViewedRevision\(storage, item\.id, next\)/)
+    assert.match(effect, /setChangedSinceLastView\(null\)/)
+    assert.match(effect, /setOwnWrite\(null\)/, 'the mark is one-shot: a later external change is still reported')
+    // ...and it sits BEFORE the last-view effect, so that effect sees the new revision as already viewed.
+    assert.ok(
+      card.indexOf('const next = revisionAfterOwnWrite(') < card.indexOf('const change = evaluateLastView('),
+      'the own-write effect must run before the last-view effect',
+    )
   })
 })

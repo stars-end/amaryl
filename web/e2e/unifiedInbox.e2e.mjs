@@ -860,7 +860,10 @@ const reportErrors = (label, errors) => {
 //       risk is only a caution badge (the Red Zone row keeps its badge, it never moves up);
 //   9b. "Need more information" posts a FENG_QUESTION comment, the card stays open with
 //       the owner thread inline, the row's revision moves with the comment count, and
-//       nothing is ever written to /api/answer;
+//       nothing is ever written to /api/answer. The card advances past its OWN write (no
+//       stale or "changed since last view" banner, not even for one frame, and the next
+//       question is not blocked), while a write composed against a genuinely stale card is
+//       still refused and shown as a conflict;
 //   9c. a withdraw_requested gate renders in a collapsed "Withdrawn by owner" strip, expands
 //       on tap, and the 1-tap Dismiss hides it for the session while the gate stays open;
 //   9d. review PNGs `needs-decision-*.png` at 3440x1440, 1440x900 and 390x844.
@@ -942,6 +945,25 @@ const reportErrors = (label, errors) => {
       if (sendLabel !== 'Ask the owner') {
         fail(`question reply: the primary action reads ${JSON.stringify(sendLabel)}, expected "Ask the owner"`)
       }
+      // Record every banner that EVER shows while our own question is written. The server pushes
+      // the new row before it answers the POST, so a card that only learned of its own write after
+      // the response would flash both false banners for one commit and then clear them: a check
+      // after `settle()` alone would pass over that flash.
+      const bannerSightings = []
+      await page.exposeFunction('__ndBannerSeen', (which, text) => bannerSightings.push({ which, text }))
+      await page.evaluate(() => {
+        const watch = () => {
+          for (const which of ['ask-stale-banner', 'ask-changed-since-last-view']) {
+            for (const el of document.querySelectorAll(`[data-testid="${which}"]`)) {
+              if (el.dataset.ndSeen) continue
+              el.dataset.ndSeen = '1'
+              window.__ndBannerSeen(which, (el.textContent || '').slice(0, 80))
+            }
+          }
+        }
+        new MutationObserver(watch).observe(document.body, { childList: true, subtree: true, attributes: true })
+        watch()
+      })
       await send.click()
       await page.waitForTimeout(400)
       if (await page.locator('[data-slot="dialog-content"]').count()) fail('question reply: a confirmation dialog opened; a question needs no passkey')
@@ -986,9 +1008,124 @@ const reportErrors = (label, errors) => {
       }
       if (row.needs_you !== true) fail('question reply: the gate left NEEDS YOU')
       log('question reply: one FENG_QUESTION on the gate, mirrored onto the blocked Bead, card open, no /api/answer write, no passkey')
+
+      // 9b'. Our own question moved the row's revision (`…#0` -> `…#1`), and the card must move
+      // with it. It used to keep `…#0` as its baseline, so the very next render showed TWO false
+      // banners ("Updated in the background since you opened this ask" and "Changed since your
+      // last view") about our own write, and blocked the next reply as stale.
+      await settle(page)
+      const staleBanner = page.locator('[data-testid="ask-stale-banner"]')
+      const sinceLastView = page.locator('[data-testid="ask-changed-since-last-view"]')
+      if (await staleBanner.count()) fail(`question reply: the card calls its own question a background update: ${JSON.stringify(await staleBanner.innerText())}`)
+      if (await sinceLastView.count()) fail(`question reply: the card says "Changed since your last view" about its own question: ${JSON.stringify(await sinceLastView.innerText())}`)
+      if (bannerSightings.length) {
+        fail(`question reply: a false banner FLASHED about the card's own question: ${JSON.stringify(bannerSightings)}`)
+      }
+      // The note that was sent is cleared, so the same question cannot be posted twice by accident.
+      const noteAfter = await reading.getByPlaceholder('What do you need to know? (required)').inputValue()
+      if (noteAfter !== '') fail(`question reply: the sent note is still in the composer: ${JSON.stringify(noteAfter)}`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-1440x900-question-thread.png') })
+
+      // A second question goes straight through: one more write, no stale guard, no "Send anyway".
+      const send2 = reading.locator('[data-testid="ask-approve"]')
+      await note.fill('And the alert thresholds?')
+      // With a note in the composer the action is live: nothing but a stale guard could disable it.
+      if (!(await send2.isEnabled())) fail('question reply: the primary action is disabled after a question; the card is blocked against its own write')
+      await send2.click()
+      // A blocked card never posts: the second question does not appear. Wait for the write
+      // itself, then let the thread and the banners be checked below (a failure, not a crash).
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="ask-owner-question"]').length >= 2,
+        null,
+        { timeout: 8000 },
+      ).catch(() => {})
+      if (await page.locator('[data-slot="dialog-content"]').count()) fail('question reply: the second question opened a dialog (a stale guard?)')
+      const secondQuestion = await page.locator('[data-testid="ask-owner-question"]').count()
+      if (secondQuestion < 2) fail(`question reply: only ${secondQuestion} question(s) on the card after the second send; the reply was blocked`)
+      if (questionWrites.length !== 2) fail(`question reply: ${questionWrites.length} /api/question write(s) after the second question, expected 2`)
+      else if (!/^\S+#1$/.test(String(questionWrites[1].expected_updated_at || ''))) {
+        fail(`question reply: the second question was sent against ${JSON.stringify(questionWrites[1].expected_updated_at)}, expected the revision after the first (#1)`)
+      }
+      if (await staleBanner.count() || await sinceLastView.count()) {
+        fail('question reply: a false banner shows after the second question')
+      }
+      // Not even for one frame: neither banner ever entered the DOM across both questions.
+      if (bannerSightings.length) {
+        fail(`question reply: a false banner FLASHED about the card's own question: ${JSON.stringify(bannerSightings)}`)
+      }
+      log('question reply: the card advances past its own write (no stale banner or "changed since last view", not even for a frame; next reply not blocked)')
     } finally {
       reportErrors('question reply', errors)
+      await ctx.close()
+    }
+  }
+
+  // 9b''. The own-write allowance must not swallow a REAL conflict. A comment lands on the gate
+  // from elsewhere while the card is open at `…#0`. That is a background update (reported as
+  // one), and the card's own question, composed against the stale `…#0`, is stopped by the stale
+  // guard: nothing is posted, the guard names the server's revision, and the typed note is kept.
+  {
+    await reset()
+    const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
+    const writes = []
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && req.url().includes('/api/question')) writes.push(JSON.parse(req.postData() || '{}'))
+    })
+    const GATE = 'fx-gate-p0'
+    try {
+      await page.locator(`[data-testid="inbox-row"][data-id="${GATE}"] button`).click()
+      const reading = page.locator('[data-testid="inbox-reading-pane"]')
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Cut over the read replica?'),
+        null,
+        { timeout: 5000 },
+      )
+      // Out-of-band: another caller posts a question on this gate, so the server moves to `…#1`
+      // and pushes the row. The card sees `…#1` as a background change (correctly: it is not ours).
+      const foreign = await (
+        await fetch(`${BASE}/api/question`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ issue_id: GATE, body: 'Which replica region?', expected_updated_at: '' }),
+        })
+      ).json()
+      if (foreign.ok !== true) fail(`question conflict: the out-of-band write did not land ${JSON.stringify(foreign)}`)
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="ask-owner-question"]').length >= 1,
+        null,
+        { timeout: 8000 },
+      )
+      await settle(page)
+      const staleBanner = page.locator('[data-testid="ask-stale-banner"]')
+      if (!(await staleBanner.count())) fail('question conflict: a FOREIGN change is not reported as a background update (the own-write allowance swallowed it)')
+      else log('question conflict: a foreign change while the card is open is still reported as a background update')
+
+      // Our own question, composed against the stale `…#0`. A stale card never posts: the
+      // client guard opens instead (it is not the own-write allowance's job to wave this through),
+      // and nothing of ours reaches the server.
+      const choice = reading.getByRole('radio', { name: /Need more information/ })
+      await choice.scrollIntoViewIfNeeded()
+      await choice.click()
+      const note = reading.getByPlaceholder('What do you need to know? (required)')
+      await note.scrollIntoViewIfNeeded()
+      await note.fill('This was composed against the old revision.')
+      await reading.locator('[data-testid="ask-approve"]').click()
+      const dialog = page.locator('[data-slot="dialog-content"]')
+      await dialog.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      if (!(await dialog.count())) fail('question conflict: a question against a stale card posted without the stale guard; the conflict was silently absorbed')
+      else if (!(await dialog.innerText()).match(/#1/)) fail(`question conflict: the stale guard does not name the server's revision: ${JSON.stringify(await dialog.innerText())}`)
+      // "Send anyway" was NOT pressed, so exactly zero writes left the card, and the note is
+      // kept: the founder's typed question is not lost to the guard.
+      if (writes.length !== 0) fail(`question conflict: ${writes.length} /api/question write(s) left the card against a stale revision, expected 0`)
+      const kept = await reading.getByPlaceholder('What do you need to know? (required)').inputValue()
+      if (kept !== 'This was composed against the old revision.') fail(`question conflict: the guard discarded the typed question: ${JSON.stringify(kept)}`)
+      const detail = await (await fetch(`${BASE}/api/detail/${GATE}`)).json()
+      const mine = detail.comments.filter((c) => String(c.text).includes('composed against the old revision')).length
+      if (mine !== 0) fail(`question conflict: our stale question reached the gate (${mine} comment(s))`)
+      log('question conflict: a question against a genuinely stale card opens the stale guard (server revision named), posts nothing, and keeps the note')
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-1440x900-question-conflict.png') })
+    } finally {
+      reportErrors('question conflict', errors)
       await ctx.close()
     }
   }
@@ -1095,6 +1232,44 @@ const reportErrors = (label, errors) => {
             { timeout: 5000 },
           )
           await settle(page)
+          // The top bar is one 44px row: "< id [Red Zone approval] … [1/5]". The status badge
+          // cannot shrink (whitespace-nowrap, shrink-0), so on a phone the left group used to
+          // overflow its box and paint the badge over the step pill. Nothing in the bar may overlap.
+          const bar = page.locator('[data-testid="inbox-reading-pane"] header').first()
+          const badge = bar.locator('[data-slot="badge"]').first()
+          const stepper = bar.locator('[data-testid="ask-stepper"]')
+          await stepper.waitFor({ state: 'visible', timeout: 4000 })
+          const [bb, sb, hb] = [await badge.boundingBox(), await stepper.boundingBox(), await bar.boundingBox()]
+          if (!bb || !sb || !hb) {
+            fail(`needs-decision ${vp.name}: could not measure the top bar ${JSON.stringify([bb, sb, hb])}`)
+          } else {
+            const overlapX = Math.min(bb.x + bb.width, sb.x + sb.width) - Math.max(bb.x, sb.x)
+            const overlapY = Math.min(bb.y + bb.height, sb.y + sb.height) - Math.max(bb.y, sb.y)
+            if (overlapX > 0 && overlapY > 0) {
+              fail(`needs-decision ${vp.name}: the status badge overlaps the step pill by ${overlapX.toFixed(0)}x${overlapY.toFixed(0)}px (badge ${JSON.stringify(bb)}, pill ${JSON.stringify(sb)})`)
+            }
+            if (bb.x < hb.x - 0.5 || bb.x + bb.width > hb.x + hb.width + 0.5) {
+              fail(`needs-decision ${vp.name}: the status badge escapes the top bar (badge ${JSON.stringify(bb)}, bar ${JSON.stringify(hb)})`)
+            }
+            // Every bar child sits inside the bar, and the bar itself is exactly one row tall.
+            const outside = await bar.evaluate((el) => {
+              const bar = el.getBoundingClientRect()
+              return [...el.querySelectorAll('[data-slot="badge"], [data-testid="ask-stepper"], button')]
+                .map((child) => ({ label: child.getAttribute('aria-label') || child.getAttribute('title') || (child.textContent || '').trim().slice(0, 24), r: child.getBoundingClientRect() }))
+                .filter(({ r }) => r.width > 0 && (r.right > bar.right + 0.5 || r.left < bar.left - 0.5 || r.bottom > bar.bottom + 0.5 || r.top < bar.top - 0.5))
+                .map(({ label, r }) => `${JSON.stringify(label)} [${r.left.toFixed(0)},${r.top.toFixed(0)} ${r.width.toFixed(0)}x${r.height.toFixed(0)}]`)
+            })
+            if (outside.length) fail(`needs-decision ${vp.name}: top-bar control(s) escape the bar: ${outside.join('; ')}`)
+            if (hb.height > 45) fail(`needs-decision ${vp.name}: the top bar is ${hb.height.toFixed(0)}px tall, expected one 44px row`)
+            // Not overlapping is not enough: the Red Zone status is the one thing the founder must
+            // not miss on a phone, so the badge's label reads in full (never an ellipsis).
+            const clipped = await badge.evaluate((el) => {
+              const label = el.querySelector('span.truncate') || el
+              return label.scrollWidth > label.clientWidth + 1 ? `${label.textContent} (${label.scrollWidth}px in ${label.clientWidth}px)` : ''
+            })
+            if (clipped) fail(`needs-decision ${vp.name}: the status badge truncates to an ellipsis: ${clipped}`)
+            log(`needs-decision ${vp.name}: the top bar keeps the status badge clear of the step pill, label untruncated`)
+          }
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-390x844-red-zone-card.png') })
         }
         const overflow = await OVERFLOW(page)

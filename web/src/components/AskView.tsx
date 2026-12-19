@@ -51,7 +51,10 @@ import {
   evidenceItemsFor,
   optionDetailFor,
   ownerThread,
+  rememberLastViewedRevision,
+  revisionAfterOwnWrite,
   shouldGuardUnsentNote,
+  staleBaselineForOwnWrite,
   stripProvenance,
   type LastViewChange,
 } from '../lib/decisionCardModel'
@@ -403,6 +406,10 @@ export function AskView({
   const guardStateRef = useRef({ note: '', baseline: '', submitting: false })
   const runGuardedRef = useRef<(proceed: () => void, intent?: 'switch_ask' | 'other_action') => void>(() => {})
   const lastViewRef = useRef<{ issueId: string; updatedAt: string } | null>(null)
+  // Set right after our own "Need more information" write, until the row's new revision has
+  // been adopted as the card's baseline (see the effect that pins it). It is state, not a ref:
+  // the queue push can land before the POST resolves, and then only a re-render can adopt it.
+  const [ownWrite, setOwnWrite] = useState<{ issueId: string; from: string } | null>(null)
   const [capturedRev, setCapturedRev] = useState<{
     issueId: string
     updatedAt: string
@@ -449,6 +456,7 @@ export function AskView({
     setNoteGuardOpen(false)
     pendingNoteActionRef.current = null
     lastViewRef.current = null
+    setOwnWrite(null)
     setChangedSinceLastView(null)
     if (item?.id) {
       setCapturedRev({
@@ -483,6 +491,32 @@ export function AskView({
       return { ...prev, updatedAt: detailRevision }
     })
   }, [item?.id, detailMatches, detailRevision])
+
+  // Our own "Need more information" write moves the row's revision (`updated_at#count`). While
+  // a write is armed (`ownWrite`, set before the POST), adopt the first live revision that
+  // differs from the one the write was composed against, once, as the baseline and as the
+  // viewed revision: neither "Updated in the background" nor "Changed since your last view"
+  // fires against our own write, and the next reply is not refused as stale. It is declared
+  // before the last-view effect and runs first in the same commit, so that effect sees the new
+  // revision as already viewed. A change that lands after the write is disarmed is still reported.
+  useEffect(() => {
+    if (!ownWrite || ownWrite.issueId !== item?.id) return
+    // "" while the live revision still equals the one the write was composed against: the
+    // push has not landed yet. Keep waiting; never adopt a revision the server has not confirmed.
+    const next = revisionAfterOwnWrite(ownWrite.from, liveRevision)
+    if (!next) return
+    setCapturedRev({ issueId: item.id, updatedAt: next, needsYou: Boolean(item.needs_you) })
+    lastViewRef.current = { issueId: item.id, updatedAt: next }
+    let storage: Storage | null = null
+    try {
+      storage = typeof window !== 'undefined' ? window.localStorage : null
+    } catch {
+      storage = null
+    }
+    rememberLastViewedRevision(storage, item.id, next)
+    setChangedSinceLastView(null)
+    setOwnWrite(null)
+  }, [ownWrite, item?.id, item?.needs_you, liveRevision])
 
   // Highlight an ask whose revision changed since this browser last viewed it
   // (for example after a Discuss turn that updated the Bead).
@@ -646,10 +680,14 @@ export function AskView({
   const needsConfirm = isConsequential && choice?.kind !== 'info'
 
   const liveUpdatedAt = liveRevision
+  // While our own question's write is armed, the frame in which its push arrives compares the
+  // live revision against the revision the own-write effect is about to adopt, not the opened
+  // one: otherwise that single frame paints "Updated in the background" about our own question.
+  const armedOwnWrite = ownWrite && ownWrite.issueId === item.id ? ownWrite : null
   const staleCheck =
     capturedRev && capturedRev.issueId === item.id
       ? detectStaleRevision({
-          capturedUpdatedAt: capturedRev.updatedAt,
+          capturedUpdatedAt: staleBaselineForOwnWrite(capturedRev.updatedAt, armedOwnWrite, liveUpdatedAt),
           liveUpdatedAt,
           capturedNeedsYou: capturedRev.needsYou,
           liveNeedsYou: item.needs_you,
@@ -698,7 +736,26 @@ export function AskView({
     if (isQuestion) {
       // "Need more information" is not an answer: it posts a comment and the gate stays open.
       if (!onAskQuestion) return
-      await onAskQuestion(item.id, note.trim(), { expectedUpdatedAt, force })
+      // Arm BEFORE the write. The server pushes the new queue row before it answers the POST.
+      // Armed first, the own-write effect adopts the new revision in the very commit it arrives
+      // in, so "Changed since your last view" never fires about our own question (it used to
+      // render once and be cleared a commit later). The stale banner is computed during that
+      // same render, before any effect can run: `staleBaselineForOwnWrite` keeps it clean.
+      // `from` is the revision this write is composed against.
+      setOwnWrite({ issueId: item.id, from: expectedUpdatedAt || liveRevision })
+      const sent = await onAskQuestion(item.id, note.trim(), { expectedUpdatedAt, force })
+      // A refused write (stale 409, error) wrote nothing. Disarm and put the baseline back to the
+      // revision this was composed against: while armed, the effect may have adopted a revision
+      // that was NOT ours (a change that landed between composing and the server's refusal), and
+      // that is a real conflict the server's verdict must be allowed to show.
+      if (sent === false) {
+        setOwnWrite(null)
+        setCapturedRev({ issueId: item.id, updatedAt: expectedUpdatedAt || liveRevision, needsYou: Boolean(item.needs_you) })
+        return
+      }
+      // The note that was just sent is cleared here and now, so it cannot be posted twice.
+      baselineNoteRef.current = ''
+      setNote('')
       return
     }
     if (!body) return
@@ -783,47 +840,61 @@ export function AskView({
     )
   }
 
+  // The status chip can shrink inside the phone's top bar: its label truncates rather than the
+  // badge painting over the step pill. The Badge keeps its fit-to-content width, so it only ever
+  // gives up width when the bar has none to spare.
+  const chipClass = 'min-w-0 shrink gap-1'
   const statusChip = isWaiting ? (
-    <Badge variant={item.stale ? 'risk' : 'live'} className="gap-1.5">
+    <Badge variant={item.stale ? 'risk' : 'live'} className={chipClass}>
       <span
         className={cn(
-          'size-1.5 rounded-full',
+          'size-1.5 shrink-0 rounded-full',
           item.stale ? 'bg-destructive' : 'bg-[var(--color-live)]',
         )}
       />
-      {item.stale ? 'Answered · owner late' : 'Answered · waiting on owner'}
+      <span className="truncate">{item.stale ? 'Answered · owner late' : 'Answered · waiting on owner'}</span>
     </Badge>
   ) : isConsequential ? (
-    <Badge variant="attn" className="gap-1">
-      <ShieldAlert className="size-3" />
-      {ask.red_zone ? 'Red Zone approval' : 'Approval'}
+    <Badge variant="attn" className={chipClass}>
+      <ShieldAlert className="size-3 shrink-0" />
+      <span className="truncate">{ask.red_zone ? 'Red Zone approval' : 'Approval'}</span>
     </Badge>
   ) : (
     <Badge variant="secondary" className="gap-1.5">
-      <span className="size-1.5 rounded-full bg-[var(--color-attn)]" />
+      <span className="size-1.5 shrink-0 rounded-full bg-[var(--color-attn)]" />
       Question
     </Badge>
   )
 
   return (
     <div className="@container flex h-full flex-col overflow-y-auto bg-background text-foreground sm:overflow-hidden">
-      <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 max-sm:min-h-11">
-        <div className="flex min-w-0 items-center gap-2">
+      {/* One row: "< id [status] … [1/5] ⧉ ▤ ⏸ ↻". On a phone the height follows the content (the
+          stepper's tap targets), the Full Bead button stays in the card body instead, and the
+          status badge truncates when it does not fit. A fixed 44px bar assumed a 16px root and a
+          wide screen: at 390px the stepper spilled out of the bar and "Red Zone approval" painted
+          over the "1/5" pill. */}
+      <header className="sticky top-0 z-10 flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1 sm:h-11 sm:gap-3 sm:px-4 sm:py-0">
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => runGuardedRef.current(onBackToBoard, 'switch_ask')}
-            className="px-1.5"
+            className="shrink-0 px-1.5"
           >
             <ArrowLeft className="size-3.5" />
             <span className="hidden @2xl:inline">Back</span>
           </Button>
-          <span className="text-muted-foreground/60">/</span>
-          <span className="truncate whitespace-nowrap font-mono text-xs text-muted-foreground">
+          {/* The separator is decoration: on a phone the bar gives its width to the status
+              badge instead, so "Red Zone approval" never truncates. */}
+          <span className="hidden shrink-0 text-muted-foreground/60 sm:inline">/</span>
+          {/* On a phone the id is the first thing to go: it is a secondary identifier, the card
+              body repeats it in full ("Full Bead · <id>"), and the status label is the one thing
+              here the founder must read ("Red Zone approval", never an ellipsis). */}
+          <span className="hidden truncate whitespace-nowrap font-mono text-xs text-muted-foreground sm:inline">
             {item.id}
           </span>
-          {statusChip}
+          <span className="flex min-w-0 overflow-hidden">{statusChip}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -837,7 +908,7 @@ export function AskView({
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-6"
+                className="size-6 max-sm:size-7"
                 disabled={!step.prevId}
                 onClick={() =>
                   step.prevId && runGuardedRef.current(() => onSelectAsk(step.prevId!), 'switch_ask')
@@ -854,7 +925,7 @@ export function AskView({
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-6"
+                className="size-6 max-sm:size-7"
                 disabled={!step.nextId}
                 onClick={() =>
                   step.nextId && runGuardedRef.current(() => onSelectAsk(step.nextId!), 'switch_ask')
@@ -884,12 +955,15 @@ export function AskView({
             )}
             <span className="hidden @2xl:inline">{copied ? 'Copied' : 'Copy ID'}</span>
           </Button>
+          {/* The card body opens the same Full Bead ("Full Bead · <id>"), so on a phone the bar
+              spends its width on the status badge and the stepper instead. */}
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => onOpenDetail(item.id)}
             title="Full Bead with all comments"
+            className="hidden sm:inline-flex"
           >
             <FileText className="size-3.5" />
             <span className="hidden @2xl:inline">

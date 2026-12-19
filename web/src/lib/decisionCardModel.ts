@@ -190,6 +190,40 @@ export function isQuestionComment(comment: { text?: string } | null | undefined)
 }
 
 /**
+ * The revision a card should treat as "mine" right after its OWN write (a
+ * "Need more information" reply). That write moves the row's revision
+ * (`T#0` -> `T#1`), so the card must adopt the live revision once it differs
+ * from the one the write was composed against, or every later reply is refused
+ * as "updated in the background" against itself. Until the queue push for the
+ * write lands the live revision still equals `opened`, and the card keeps
+ * waiting: it never invents a revision.
+ */
+export function revisionAfterOwnWrite(openedRevision: string, liveRevision: string): string {
+  const opened = String(openedRevision || '').trim()
+  const live = String(liveRevision || '').trim()
+  return live && live !== opened ? live : ''
+}
+
+/**
+ * The baseline the card's render-time stale check compares against while one of
+ * its OWN writes is armed. The effect adopts the new revision after the commit,
+ * but `isStale` is computed DURING the render in which the push arrives, so a
+ * baseline of `opened` would paint "Updated in the background" for that one
+ * frame about the card's own question. Comparing against the revision the effect
+ * is about to adopt keeps that frame clean; nothing else is masked (an ask that
+ * is answered by someone else mid-write still reports `needsYou` turning false).
+ * Unarmed, or before the push lands, this is simply `captured`.
+ */
+export function staleBaselineForOwnWrite(
+  capturedRevision: string,
+  armed: { from: string } | null | undefined,
+  liveRevision: string,
+): string {
+  if (!armed) return String(capturedRevision || '').trim()
+  return revisionAfterOwnWrite(armed.from, liveRevision) || String(capturedRevision || '').trim()
+}
+
+/**
  * Board, delivery and automation comments that do not count as the owner's
  * voice. Mirrors the server's automated-comment rule (`amaryl.asks`): a
  * delivery actor, or a note whose text opens with an automation marker.
