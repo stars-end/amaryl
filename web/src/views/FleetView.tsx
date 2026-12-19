@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Activity, Clock3, Search, Server, X } from 'lucide-react'
+import { Activity, Clock3, Search, Server, Settings, X } from 'lucide-react'
 import type { FleetTab } from '../app/route'
 import { ListSkeleton } from '../components/issues/EmptyState'
 import { Badge } from '@/components/ui/badge'
@@ -71,6 +71,7 @@ interface Props {
   alertsCount?: number
   unreadFeed?: boolean
   onToggleFeed?: () => void
+  onSettings?: () => void
   onRefresh: () => void
   onRefreshUsage?: () => void
   globalRefreshing?: boolean
@@ -135,6 +136,7 @@ export function FleetView({
   alertsCount = 0,
   unreadFeed = false,
   onToggleFeed,
+  onSettings,
   onRefresh,
   onRefreshUsage,
   globalRefreshing = false,
@@ -298,6 +300,20 @@ export function FleetView({
           )}
           {onToggleFeed && (
             <FeedButton alertsCount={alertsCount} unreadFeed={unreadFeed} onClick={onToggleFeed} />
+          )}
+          {onSettings && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7 am-desktop-only text-muted-foreground hover:bg-accent hover:text-foreground"
+              title="Settings (⌘,)"
+              aria-label="Settings"
+              data-testid="settings-open-header"
+              onClick={onSettings}
+            >
+              <Settings size={14} />
+            </Button>
           )}
           <RefreshButton
             className="am-desktop-only"

@@ -308,12 +308,12 @@ await gate('3. Appearance settings persist per device and change what is painted
   if (ds.scheme !== DEFAULT_SCHEME || ds.paneTint !== 'subtle') fail(`appearance: defaults are ${ds.scheme}/${ds.paneTint} (expected ${DEFAULT_SCHEME}/subtle)`)
   else log(`appearance: defaults are ${DEFAULT_SCHEME} / subtle`)
 
-  // The Shortcuts dialog is where the Appearance section lives; open it with "?".
-  await page.keyboard.press('Shift+?')
+  // The Settings modal is where the Appearance section lives; open it with Cmd/Ctrl+,.
+  await page.keyboard.press('Control+Comma')
   const section = page.locator('[data-testid="appearance-section"]')
   await section.waitFor({ timeout: 5000 }).catch(() => {})
   if ((await section.count()) !== 1) {
-    fail('appearance: the Appearance section is not reachable (Shortcuts dialog, key ?)')
+    fail('appearance: the Appearance section is not reachable (Settings modal, Ctrl+,)')
     return
   }
   const headerBefore = (await headerColors(page))[0]

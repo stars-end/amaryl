@@ -8,6 +8,7 @@ import {
   Copy,
   RefreshCw,
   Search,
+  Settings,
   Terminal,
   PanelLeftOpen,
   X,
@@ -162,6 +163,8 @@ interface Props {
   onQuadToggle?: () => void
   /** Open the Cmd+K palette. */
   onSearch?: () => void
+  /** Open the unified Settings dialog. */
+  onSettings?: () => void
   /** "Discuss with agy" for a pane's lead: opens the agy discussion for that repo. */
   onDiscuss?: (targetName: string) => void
   /** Copy a session id to the clipboard. */
@@ -205,6 +208,7 @@ export function SessionCanvas({
   onRefresh,
   registerRefresher,
   onSearch,
+  onSettings,
   onDiscuss,
   onCopyId,
   appearance,
@@ -656,6 +660,20 @@ export function SessionCanvas({
           </div>
 
           <div className="oc-topbar__right flex items-center justify-end gap-1.5">
+            {onSettings && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-6 text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Settings (⌘,)"
+                aria-label="Settings"
+                data-testid="settings-open-header"
+                onClick={onSettings}
+              >
+                <Settings size={13} />
+              </Button>
+            )}
             <ThemePicker
               appearance={appearance}
               onChange={onAppearanceChange}
@@ -783,6 +801,19 @@ export function SessionCanvas({
                 onClick={onOpenSessions}
               >
                 <PanelLeftOpen size={18} />
+              </Button>
+            )}
+            {onSettings && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9 min-w-9 shrink-0 px-1.5 text-foreground"
+                aria-label="Settings"
+                data-testid="settings-open-header-phone"
+                onClick={onSettings}
+              >
+                <Settings size={18} />
               </Button>
             )}
             <ThemePicker

@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Sparkles } from 'lucide-react'
+import { Settings, Sparkles } from 'lucide-react'
 import type { IssuesFilter } from '../app/route'
 import { FullIssuesView } from '../components/FullIssuesView'
 import { TriageView } from '../components/TriageView'
@@ -8,6 +8,7 @@ import { EmptyState, ListSkeleton } from '../components/issues/EmptyState'
 import { IssueRow } from '../components/issues/IssueRow'
 import { resolveRowSignal } from '../components/issues/issuesTriageModel'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Button } from '@/components/ui/button'
 import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import { RefreshButton } from '../shell/RefreshButton'
@@ -35,6 +36,7 @@ interface IssuesViewProps {
   alertsCount?: number
   unreadFeed?: boolean
   onToggleFeed?: () => void
+  onSettings?: () => void
   onOpenDetail: (issueId: string, listIds?: string[]) => void
   onBeadAction?: (issueId: string, params: BeadActionParams) => Promise<boolean>
   refreshing?: boolean
@@ -56,6 +58,7 @@ export function IssuesView({
   alertsCount = 0,
   unreadFeed = false,
   onToggleFeed,
+  onSettings,
   onOpenDetail,
   onBeadAction,
   refreshing = false,
@@ -123,6 +126,20 @@ export function IssuesView({
             <FeedButton alertsCount={alertsCount} unreadFeed={unreadFeed} onClick={onToggleFeed} />
           )}
           {webPush && <PushNotificationBell webPush={webPush} variant="topbar" className="am-desktop-only" />}
+          {onSettings && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7 am-desktop-only text-muted-foreground hover:bg-accent hover:text-foreground"
+              title="Settings (⌘,)"
+              aria-label="Settings"
+              data-testid="settings-open-header"
+              onClick={onSettings}
+            >
+              <Settings size={14} />
+            </Button>
+          )}
           {onRefresh && (
             <RefreshButton className="am-desktop-only" refreshing={refreshing} onRefresh={onRefresh} />
           )}

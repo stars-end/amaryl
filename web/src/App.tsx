@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
+import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
@@ -36,6 +36,7 @@ import { PushNotificationBell } from './shell/PushNotificationControl'
 import { RefreshButton } from './shell/RefreshButton'
 import { buildSignalFeed } from './shell/feedModel'
 import { Sidebar } from './shell/Sidebar'
+import { SettingsDialog } from './shell/SettingsDialog'
 import { buildSidebarRailModel, normalizeSidebarConfig } from './shell/sidebarRailModel'
 import { nextAttentionStop, buildRepoGroups } from './shell/sidebarRepoModel'
 import { TabBar } from './shell/TabBar'
@@ -252,6 +253,12 @@ export function App() {
   const [sheetOpen, setSheetOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const openSettings = useCallback(() => {
+    // On phone the sidebar is a sheet (z-60); close it so the Settings dialog (z-80) is topmost.
+    setSheetOpen(false)
+    setSettingsOpen(true)
+  }, [])
 
   // One source of truth: the configured founder zone rides on every board payload
   // (initial load, board_changed SSE, post-answer refresh), so key off the state.
@@ -1959,6 +1966,11 @@ export function App() {
         setPaletteOpen((v) => !v)
         return
       }
+      if (mod && e.key === ',' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        openSettings()
+        return
+      }
       if (document.querySelector('dialog[open]')) return
       if ((mod && e.key === 'F6') || (e.shiftKey && e.key === 'F6')) {
         e.preventDefault()
@@ -2138,7 +2150,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay])
+  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, openSettings])
 
   // ---- palette ----
   const paletteItems = useMemo<PaletteItem[]>(() => {
@@ -2245,6 +2257,7 @@ export function App() {
       { id: 'act:intent', group: 'Actions', label: 'New intent', shortcut: 'i', icon: <SquarePen size={14} />, run: () => setIntentOpen(true) },
       { id: 'act:sync', group: 'Actions', label: 'Sync now', shortcut: 'r', icon: <RefreshCw size={14} />, run: () => void sync() },
       { id: 'act:pair', group: 'Actions', label: 'Start a workbench pair', icon: <Users size={14} />, run: () => setPairOpen(true) },
+      { id: 'act:settings', group: 'Actions', label: 'Settings', shortcut: '⌘,', keywords: 'settings preferences appearance layout alerts auth system', icon: <Settings size={14} />, run: () => openSettings() },
       { id: 'act:help', group: 'Actions', label: 'Keyboard shortcuts', shortcut: '?', icon: <Plus size={14} className="rotate-45" />, run: () => setHelpOpen(true) },
     )
     for (const scheme of SCHEMES) {
@@ -2325,7 +2338,7 @@ export function App() {
       items.push(...pane)
     }
     return items
-  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, handleAppearanceChange])
+  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, handleAppearanceChange, openSettings])
 
   // ---- render ----
   const loading = !board && !loadError
@@ -2377,7 +2390,7 @@ export function App() {
       setSheetOpen(false)
       setHelpOpen(true)
     },
-    onEnroll: () => setEnroll((s) => ({ ...s, open: true })),
+    onSettings: openSettings,
     onDetail: setDetailId,
     onNudge: setNudgeLead,
     onReview: review,
@@ -2536,6 +2549,7 @@ export function App() {
         refreshingBriefs={briefsRefreshing}
         briefRefreshErrors={briefRefreshErrors}
         repoHues={inboxRepoHues}
+        onSettings={openSettings}
         onSelect={(key) => {
           const parsed = parseSelectionKey(key)
           if (parsed.kind === 'ask' && parsed.key) {
@@ -2578,6 +2592,7 @@ export function App() {
         refreshing={globalRefreshing}
         onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
         webPush={webPush}
+        onSettings={openSettings}
       />
     )
   else if (route.name === 'fleet')
@@ -2624,6 +2639,7 @@ export function App() {
         onGlobalRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
         onOpenDetail={setDetailId}
         onOpenSession={(t) => openSession(t)}
+        onSettings={openSettings}
       />
     )
 
@@ -2695,6 +2711,15 @@ export function App() {
               className="size-9 md:size-6"
             />
             <PushNotificationBell webPush={webPush} variant="phone" />
+            <button
+              type="button"
+              className="inline-flex size-9 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-foreground transition-colors hover:bg-accent"
+              aria-label="Settings"
+              data-testid="settings-open-header-phone"
+              onClick={openSettings}
+            >
+              <Settings size={18} />
+            </button>
             <RefreshButton variant="phone" refreshing={globalRefreshing} onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)} />
           </header>
         )}
@@ -2761,6 +2786,7 @@ export function App() {
               onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
               registerRefresher={registerPaneRefresher}
               onSearch={openSearch}
+              onSettings={openSettings}
               onDiscuss={(targetName) => {
                 const repo = resolveRepoShortNameForItem({ repo: '', lead: targetName, products: scopes?.products, leads: board?.leads })
                 openDiscussion({ role: 'agy', repo, leadName: targetName, chips: [] })
@@ -2894,8 +2920,14 @@ export function App() {
         demo={!!queue?.demo}
         authMode={queue?.auth_mode || 'webauthn'}
         telemetry={{ status: telemetry.status, onWiped: () => setOverdue([]) }}
+      />
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
         appearance={appearance}
         onAppearanceChange={handleAppearanceChange}
+        panes={panes}
+        isPhone={isPhone}
       />
       <PanePeek target={peek} onClose={() => setPeek(null)} onRex={focusRex} />
       <NewAgyTaskDialog

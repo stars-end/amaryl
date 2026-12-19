@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -36,12 +36,23 @@ export function ModalDialog({
   onClose,
   children,
 }: ModalDialogProps) {
+  const openerRef = useRef<HTMLElement | null>(null)
   const handleOpenAutoFocus = (e: Event) => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null
     const target = e.currentTarget as HTMLElement | null
     const focusEl = target?.querySelector<HTMLElement>('[data-autofocus]')
     if (focusEl) {
       e.preventDefault()
       focusEl.focus()
+    }
+  }
+  const handleCloseAutoFocus = (e: Event) => {
+    const opener = openerRef.current
+    openerRef.current = null
+    if (opener && opener.isConnected) {
+      e.preventDefault()
+      opener.focus()
     }
   }
 
@@ -52,6 +63,7 @@ export function ModalDialog({
           side="right"
           className="flex flex-col p-0 sm:w-[480px]"
           onOpenAutoFocus={handleOpenAutoFocus}
+          onCloseAutoFocus={handleCloseAutoFocus}
         >
           <SheetHeader className="flex-row items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -76,6 +88,7 @@ export function ModalDialog({
           size === 'lg' ? 'sm:max-w-2xl' : 'sm:max-w-lg',
         )}
         onOpenAutoFocus={handleOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
       >
         <DialogHeader className="flex-row items-start justify-between gap-3 border-b border-border px-4 py-3 pr-10">
           <div className="min-w-0 flex-1">

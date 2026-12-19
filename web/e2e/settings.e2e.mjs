@@ -66,7 +66,15 @@ const noHorizontalOverflow = (page) =>
 const settingsDialog = (page) => page.locator('[data-testid="settings-dialog"]')
 
 async function waitSettingsOpen(page, label) {
-  await settingsDialog(page).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+  await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('[data-slot="dialog-content"]').length === 1 &&
+        !!document.querySelector('[data-testid="settings-dialog"]'),
+      null,
+      { timeout: 5000 },
+    )
+    .catch(() => {})
   const count = await settingsDialog(page).count()
   if (count !== 1) {
     fail(`${label}: expected exactly one Settings dialog, found ${count}`)
@@ -78,7 +86,7 @@ async function waitSettingsOpen(page, label) {
     return false
   }
   const facts = await page.evaluate(() => {
-    const content = document.querySelector('[data-slot="dialog-content"]')
+    const content = document.querySelector('[data-testid="settings-dialog"]')?.closest('[data-slot="dialog-content"]')
     const overlay = document.querySelector('[data-slot="dialog-overlay"]')
     if (!content || !overlay) return null
     const cs = getComputedStyle(content)
@@ -155,6 +163,7 @@ for (const vp of VIEWPORTS) {
         if (!trapped) fail(`${vp.name}: focus escaped the Settings dialog on Tab`)
         await escapeClose(page, `${vp.name} footer gear Esc`)
         // focus returns to the opener
+        await page.waitForTimeout(200)
         const restored = await gear.evaluate((el) => document.activeElement === el).catch(() => false)
         if (!restored) fail(`${vp.name}: focus did not return to the footer gear after close`)
         else log(`${vp.name}: footer gear opens Settings; focus trapped and restored; Esc closes`)
@@ -182,7 +191,7 @@ for (const vp of VIEWPORTS) {
       await page.keyboard.press('Control+k')
       await page.locator('[cmdk-item]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
       await page.keyboard.type('Settings')
-      const item = page.locator('[cmdk-item]').filter({ hasText: /^Settings$/ }).first()
+      const item = page.locator('[cmdk-item]').filter({ hasText: /Settings/ }).first()
       await item.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
       if ((await item.count()) === 0) fail(`${vp.name}: palette has no Settings command`)
       else {
@@ -252,7 +261,7 @@ for (const vp of VIEWPORTS) {
       await page.keyboard.press('Control+k')
       await page.locator('[cmdk-item]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
       await page.keyboard.type('Settings')
-      const item = page.locator('[cmdk-item]').filter({ hasText: /^Settings$/ }).first()
+      const item = page.locator('[cmdk-item]').filter({ hasText: /Settings/ }).first()
       await item.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
       if ((await item.count()) === 0) fail('phone: palette has no Settings command')
       else {

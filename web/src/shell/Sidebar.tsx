@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   Activity,
-  Fingerprint,
   HelpCircle,
   Home,
   Layers,
@@ -11,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   X,
 } from 'lucide-react'
 import type { BoardResponse } from '../types'
@@ -74,7 +74,7 @@ export interface SidebarProps {
   board?: BoardResponse | null
   onSync: () => void
   onHelp: () => void
-  onEnroll: () => void
+  onSettings: () => void
   onDetail: (id: string) => void
   onNudge: (lead: LeadRow) => void
   onReview: (target: string) => void
@@ -651,11 +651,12 @@ export function Sidebar(props: SidebarProps) {
               variant="ghost"
               size="icon"
               className="size-6 max-sm:size-8 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-              title="Enroll a passkey"
-              aria-label="Enroll a passkey"
-              onClick={props.onEnroll}
+              title="Settings"
+              aria-label="Settings"
+              data-testid="settings-open-footer"
+              onClick={props.onSettings}
             >
-              <Fingerprint size={12} />
+              <Settings size={12} />
             </Button>
           </span>
 

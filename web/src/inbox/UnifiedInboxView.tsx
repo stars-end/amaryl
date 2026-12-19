@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, MessageSquare, RefreshCw, ScrollText } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, MessageSquare, RefreshCw, ScrollText, Settings } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -37,6 +37,7 @@ export interface UnifiedInboxViewProps {
   unreadFeed?: boolean
   webPush?: WebPushHandle | null
   onToggleFeed?: () => void
+  onSettings?: () => void
   /** Repos whose brief is being rewritten right now. */
   refreshingBriefs?: ReadonlySet<string>
   /** Per-repo brief refresh failure copy. */
@@ -418,6 +419,7 @@ export function UnifiedInboxView({
   unreadFeed = false,
   webPush,
   onToggleFeed,
+  onSettings,
   refreshingBriefs,
   briefRefreshErrors,
   repoHues,
@@ -472,6 +474,20 @@ export function UnifiedInboxView({
                 <FeedButton alertsCount={alertsCount} unreadFeed={unreadFeed} onClick={onToggleFeed} />
               )}
               {webPush && <PushNotificationBell webPush={webPush} variant="topbar" />}
+              {onSettings && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  title="Settings (⌘,)"
+                  aria-label="Settings"
+                  data-testid="settings-open-header"
+                  onClick={onSettings}
+                >
+                  <Settings size={14} />
+                </Button>
+              )}
             </div>
           </div>
           {demoBanner}
