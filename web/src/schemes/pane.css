@@ -94,11 +94,13 @@
   --repo-dot-ring: oklch(0.82 0.05 var(--repo-h) / 0.6);
 }
 
-/* Carriers: the pane frame and every sidebar row / rail button that sets --repo-h inline. */
+/* Carriers: the pane frame and every sidebar row / rail button that sets --repo-h inline,
+   and the inbox's artifact row dot (same inline hue, outside any pane frame). */
 .am-pane-frame,
 .sb-worker,
 .sb-repo__rail,
-.sb-stat-row {
+.sb-stat-row,
+.inbox-repo-dot {
   --repo-ink: oklch(var(--repo-l) var(--repo-c) var(--repo-h));
   --repo-ink-selected: oklch(0.62 var(--repo-c) var(--repo-h));
   --repo-ink-active: oklch(0.86 var(--repo-c) var(--repo-h));
