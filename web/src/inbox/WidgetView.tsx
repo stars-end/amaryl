@@ -28,8 +28,20 @@ const MAX_DIAGRAM_CHARS = 32_000
 /** Gallery images are https only, as the server enforces; anything else is dropped. */
 function isHttpsImage(raw: unknown): raw is string {
   if (!isSafeImageSrc(raw)) return false
+  if (typeof raw !== 'string') return false
+  const s = raw.trim()
+  if (/[\u0000-\u001f\u007f]/.test(s)) return false
+  const authority = s.replace(/^https:\/\//i, '').split(/[/?#]/, 1)[0] ?? ''
+  if (authority.includes('@') || authority.startsWith('[')) return false
+  if (authority.includes(':')) {
+    const port = authority.slice(authority.lastIndexOf(':') + 1)
+    if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return false
+  }
   try {
-    return new URL(raw.trim()).protocol === 'https:'
+    const parsed = new URL(s)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    return true
   } catch {
     return false
   }

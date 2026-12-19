@@ -279,7 +279,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 2000,
-                "pattern": "^https://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#][^\\s\\\\<>]*)?$"
+                "pattern": "^(?![\\s\\S]*[\\x00-\\x1f\\x7f])https://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(?:[/?#][^\\s\\\\<>]*)?$"
               },
               "caption": {
                 "$ref": "#/$defs/plainText"
@@ -297,7 +297,7 @@
           "type": "boolean"
         }
       },
-      "description": "Inline image gallery. Sources are absolute https: URLs only; before/after roles enable the scrub toggle."
+      "description": "Inline image gallery. Sources are absolute https: URLs only (no userinfo, control characters, or invalid ports); before/after roles enable the scrub toggle."
     },
     "live_pool": {
       "type": "object",

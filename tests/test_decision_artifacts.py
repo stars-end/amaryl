@@ -201,6 +201,36 @@ def test_live_provider_and_arm_filters_accept_empty_and_reject_over_eight() -> N
             D.validate_artifact(too_many)
 
 
+def test_gallery_src_rejects_userinfo_control_chars_and_invalid_ports() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for src in (
+        "https://example.com:443/a.png",
+        "https://example.com:65535/a.png",
+        "https://example.com/a@b/c.png",
+    ):
+        artifact = {"id": "g1", "kind": "gallery", "items": [{"src": src}]}
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == []
+    for src in (
+        "https://user@example.com/a.png",
+        "https://user:pass@example.com/a.png",
+        "https://@example.com/a.png",
+        "https://example.com/a\x00.png",
+        "https://example.com/a\x1f.png",
+        "https://example.com/a\x7f.png",
+        "https://example.com:0/a.png",
+        "https://example.com:65536/a.png",
+        "https://example.com:99999/a.png",
+        "https://example.com:abc/a.png",
+    ):
+        artifact = {"id": "g1", "kind": "gallery", "items": [{"src": src}]}
+        assert D.validate_against_schema(artifact, schema), src
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(artifact)
+
+
 def test_schema_rejects_what_the_validator_rejects() -> None:
     from amaryl import decision_artifacts as D
 

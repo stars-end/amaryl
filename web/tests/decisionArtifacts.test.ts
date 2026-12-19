@@ -221,6 +221,42 @@ describe('DecisionArtifactView', () => {
     assert.match(html.slice(compareStart), /false/)
   })
 
+  it('drops gallery images with userinfo, control characters, or invalid ports', () => {
+    const artifacts = [
+      {
+        id: 'gal',
+        kind: 'gallery',
+        title: 'Shots',
+        items: [
+          { src: 'https://user@example.com/a.png' },
+          { src: 'https://example.com:99999/a.png' },
+          { src: 'https://example.com:0/a.png' },
+          { src: 'https://example.com/bad\u0000.png' },
+          { src: 'https://example.com/ok.png' },
+        ],
+      },
+    ]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a'] },
+          a: { type: 'Artifact', artifact_ref: 'gal', children: [] },
+        },
+      },
+    })
+    const html = render({ view })
+    assert.match(html, /https:\/\/example\.com\/ok\.png/)
+    assert.doesNotMatch(html, /user@example\.com/)
+    assert.doesNotMatch(html, /99999/)
+    assert.doesNotMatch(html, /:0\/a\.png/)
+    assert.doesNotMatch(html, /bad.*\.png/)
+  })
+
   it('shows CU balance and used/total slots for live_pool', () => {
     const artifacts = [{ id: 'pool', kind: 'live_pool', title: 'Worker pool', scope: 'all' }]
     const view = fixtureView({

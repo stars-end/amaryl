@@ -277,7 +277,7 @@ def _validate_gallery(obj: dict[str, Any]) -> None:
 def _is_https_url(src: str) -> bool:
     from urllib.parse import urlsplit
 
-    if any(ch.isspace() for ch in src) or "\\" in src:
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in src) or any(ch.isspace() for ch in src) or "\\" in src:
         return False
     try:
         parts = urlsplit(src)
@@ -285,8 +285,20 @@ def _is_https_url(src: str) -> bool:
         return False
     if parts.scheme != "https" or not parts.netloc or parts.netloc.startswith("."):
         return False
+    if _TAG_RE.search(src) or _JS_URL_RE.search(src):
+        return False
+    authority = parts.netloc
+    if "@" in authority or authority.startswith("["):
+        return False
+    port_part = ""
+    if ":" in authority:
+        _host, sep, port_part = authority.partition(":")
+        if not sep or ":" in port_part or not port_part.isascii() or not port_part.isdigit():
+            return False
+        if port_part.startswith("0") or len(port_part) > 5 or not (1 <= int(port_part) <= 65535):
+            return False
     host = parts.hostname
-    return bool(host) and "." in host and not _TAG_RE.search(src) and not _JS_URL_RE.search(src)
+    return bool(host) and "." in host
 
 
 _VALIDATORS = {

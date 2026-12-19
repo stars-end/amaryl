@@ -146,6 +146,30 @@ def test_gallery_refuses_non_https_and_malformed_sources(src: str) -> None:
         W.validate_widget({"kind": "gallery", "items": [{"src": src}]})
 
 
+def test_gallery_refuses_userinfo_control_chars_and_invalid_ports() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for src in ("https://example.com:443/a.png", "https://example.com:65535/a.png", "https://example.com/a@b/c.png"):
+        obj = {"kind": "gallery", "items": [{"src": src}]}
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], src
+    for src in (
+        "https://user@example.com/a.png",
+        "https://user:pass@example.com/a.png",
+        "https://@example.com/a.png",
+        "https://example.com/a\x00.png",
+        "https://example.com/a\x1f.png",
+        "https://example.com/a\x7f.png",
+        "https://example.com:0/a.png",
+        "https://example.com:65536/a.png",
+        "https://example.com:99999/a.png",
+        "https://example.com:abc/a.png",
+    ):
+        obj = {"kind": "gallery", "items": [{"src": src}]}
+        assert W.validate_against_schema(obj, schema), src
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+
+
 def test_invalid_json_is_rejected() -> None:
     for body in ("{not json", '{"kind":"choices",', '[]', '"text"', '{"kind":"choices","kind":"table"}',
                  '{"kind":"choices","prompt":NaN,"options":[{"label":"a"},{"label":"b"}]}'):
@@ -219,6 +243,19 @@ def test_schema_rejects_what_the_parser_rejects() -> None:
            {"kind": "diagram", "source": "<script>alert(1)</script>"}]
     for obj in bad:
         assert W.validate_against_schema(obj, schema), obj
+
+
+def test_boolean_cells_validate_against_schema_and_validator() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    table = {"kind": "table", "columns": [{"label": "Flag"}, {"label": "Count"}], "rows": [["on", True], ["off", False]]}
+    compare = {
+        "kind": "compare",
+        "columns": [{"label": "Before"}, {"label": "After"}],
+        "rows": [{"label": "Enabled", "left": False, "right": True}],
+    }
+    for obj in (table, compare):
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == []
 
 
 def test_examples_file_validates_against_the_schema() -> None:
