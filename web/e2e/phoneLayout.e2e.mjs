@@ -7,6 +7,8 @@
  *   - the bottom tab bar stays on the session route, so the sidebar is one tap away;
  *   - tapping the session title opens a bottom sheet of the sibling sessions in the same
  *     repo; choosing one switches to it;
+ *   - that sheet dismisses the way a phone sheet must: a tap on the backdrop closes it, and a
+ *     drag down follows the pointer and closes it when let go;
  *   - the composer placeholder stays on one line, unclipped (scrollWidth <= clientWidth and
  *     scrollHeight <= clientHeight).
  *
@@ -282,7 +284,75 @@ async function placeholderFacts(page) {
   await ctx.close()
 }
 
-// ---- 5. Phone: the composer placeholder is one line and unclipped ----
+// ---- 5. Phone: the sibling sheet dismisses on a backdrop tap and on a drag down ----
+{
+  const { ctx, page } = await newPage(PHONE)
+  await openPhone(page)
+  const sheet = page.locator(SHEET)
+  const open = async () => {
+    await page.locator('.oc-phone-bar ' + TRIGGER).click()
+    await sheet.waitFor({ state: 'visible', timeout: 5000 })
+    // Let the slide-in finish: vaul ignores a press that lands inside its open animation.
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel)
+        return el && el.getAnimations().every((a) => a.playState === 'finished')
+      },
+      SHEET,
+      { timeout: 5000 },
+    ).catch(() => {})
+  }
+  const session = () => page.locator('.oc-phone-bar ' + TRIGGER).getAttribute('data-session')
+  /** A gesture that should have closed the sheet; a sheet that survived is a failure, and is
+   *  then closed with Escape so the next gesture starts from the same closed state. */
+  const dismissed = async (what) => {
+    const gone = await sheet.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)
+    if (!gone) {
+      fail(`phone: ${what} did not close the sibling sheet`)
+      await page.keyboard.press('Escape')
+      await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
+    } else log(`phone: ${what} closes the sibling sheet`)
+    return gone
+  }
+
+  // A tap above the sheet lands on the dimmed session, not on the sheet: that is the dismiss gesture.
+  await open()
+  await page.mouse.click(PHONE.width / 2, PHONE.height * 0.1)
+  await dismissed('a tap on the backdrop')
+  if ((await session()) !== 'lumen-park:oc') fail(`phone: the backdrop tap changed the session to ${await session()}`)
+
+  // A drag down from the sheet's grab handle follows the pointer, then lets go and dismisses.
+  await open()
+  const start = await sheet.boundingBox()
+  if (!start) fail('phone: the sibling sheet has no box to drag')
+  else {
+    const x = start.x + start.width / 2
+    const y = start.y + Math.min(14, start.height / 4)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // Past vaul's drag threshold and well down the screen, in steps so each pointermove is a real event.
+    const dragTo = y + PHONE.height * 0.4
+    await page.mouse.move(x, y + 20, { steps: 4 })
+    await page.mouse.move(x, dragTo, { steps: 10 })
+    const mid = await sheet.boundingBox()
+    if (!mid) fail('phone: the sibling sheet unmounted while it was still being dragged')
+    else if (mid.y < start.y + (dragTo - y) * 0.5) {
+      fail(`phone: dragging the sibling sheet down does not move it (top ${start.y | 0} -> ${mid.y | 0}, pointer moved ${(dragTo - y) | 0}px)`)
+    } else log(`phone: the sibling sheet follows a drag down (top ${start.y | 0} -> ${mid.y | 0})`)
+    await page.mouse.up()
+    await dismissed('a drag down')
+  }
+  if ((await session()) !== 'lumen-park:oc') fail(`phone: the drag dismissal changed the session to ${await session()}`)
+  else log('phone: dismissing the sheet leaves the open session on screen')
+  // Dismissing by drag leaves no stuck pointer or drag state behind: the title opens it again.
+  await open()
+  if ((await sheet.count()) !== 1) fail('phone: the sibling sheet does not reopen after a drag dismissal')
+  await page.keyboard.press('Escape')
+  await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail('phone: Escape did not close the reopened sheet'))
+  await ctx.close()
+}
+
+// ---- 6. Phone: the composer placeholder is one line and unclipped ----
 {
   const { ctx, page } = await newPage(PHONE)
   await openPhone(page)
@@ -320,7 +390,7 @@ async function placeholderFacts(page) {
   await ctx.close()
 }
 
-// ---- 6. Desktop unchanged: 1440x900 2x1 and 3440x1440 4x1 keep the toolbar and presets ----
+// ---- 7. Desktop unchanged: 1440x900 2x1 and 3440x1440 4x1 keep the toolbar and presets ----
 for (const [width, height, doc, columns, tag] of [
   [1440, 900, PAIR_DOC, 2, '1440x900'],
   [3440, 1440, ROW_DOC, 4, '3440x1440'],
