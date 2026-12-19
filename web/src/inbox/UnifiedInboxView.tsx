@@ -576,6 +576,7 @@ export function UnifiedInboxView({
             ) : (
               artifacts.map((item) => {
                 const isSelected = selected.kind === 'artifact' && selected.key === item.key
+                const meta = artifactMeta(item)
                 return (
                   <div
                     key={item.key}
@@ -610,10 +611,10 @@ export function UnifiedInboxView({
                           <span className="min-w-0 truncate">
                             {item.repo} · {item.label}
                           </span>
-                          {artifactMeta(item).age && (
+                          {meta.age && (
                             <>
                               <span aria-hidden>·</span>
-                              <span className="shrink-0 font-mono tabular-nums">{artifactMeta(item).age}</span>
+                              <span className="shrink-0 font-mono tabular-nums">{meta.age}</span>
                             </>
                           )}
                         </span>
@@ -646,6 +647,7 @@ export function UnifiedInboxView({
                 const isSelected = selected.kind === 'brief' && selected.key === item.key
                 const refreshing = refreshingBriefs?.has(item.repo) ?? false
                 const stale = briefStale(item.product)
+                const name = item.product.product_name || item.repo
                 return (
                   <div
                     key={item.key}
@@ -675,7 +677,7 @@ export function UnifiedInboxView({
                       </span>
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span className="line-clamp-1 text-[12.5px] leading-4.5 font-medium text-foreground">
-                          {item.product.product_name || item.repo}
+                          {name}
                         </span>
                         <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
                           <span className={cn('min-w-0 truncate tabular-nums', stale && !refreshing && 'text-[var(--color-attn)]')} data-stale={stale ? 'true' : undefined}>
@@ -697,7 +699,7 @@ export function UnifiedInboxView({
                         size="sm"
                         className="mr-1.5 h-7 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
                         data-testid="brief-row-refresh"
-                        aria-label={`Refresh ${item.product.product_name || item.repo} brief`}
+                        aria-label={`Refresh ${name} brief`}
                         disabled={refreshing}
                         onClick={() => onRefreshBrief(item.repo)}
                       >
