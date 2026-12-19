@@ -3293,7 +3293,7 @@ async function checkDecisionInbox(browser) {
 // toggle survives both a data refresh and a reload. Short viewports stay compact.
 async function checkTallSidebar(browser) {
   const SUMMARY = '[data-testid="sidebar-summary"]'
-  const USAGE = '.am-sidebar section.border-t'
+  const USAGE = '.am-sidebar section[aria-label="Model quota summary"]'
   const assertUnchanged = async (page, label) => {
     await page.locator('[data-testid="active-workers"]').waitFor({ state: 'visible', timeout: 10000 })
     if ((await page.locator('[data-tall-sidebar="true"]').count()) !== 0) fail(`tall-${label}: sidebar marked tall below 950px`)
@@ -3347,7 +3347,7 @@ async function checkTallSidebar(browser) {
     const qp = page.locator('[data-testid="sidebar-quota-pool"]')
     await mq.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: Model quality card missing`))
     await qp.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${tag}: Quota & pool card missing`))
-    if ((await page.locator('.am-sidebar section.border-t').count()) !== 0) fail(`${tag}: compact UsageCard should be replaced on tall viewport`)
+    if ((await page.locator(USAGE).count()) !== 0) fail(`${tag}: compact UsageCard should be replaced on tall viewport`)
     if ((await page.locator(SUMMARY).count()) !== 0) fail(`${tag}: host summary line should be replaced by Quota & pool card`)
     {
       const rows = page.locator('[data-testid="model-quality-row"]')
@@ -3377,10 +3377,15 @@ async function checkTallSidebar(browser) {
         const n = await page.locator(`[data-testid="${t}"]`).count()
         if (n !== 1) fail(`${tag}: ${t} row missing (${n})`)
       }
-      // On ultrawide the four-slot default puts four agy panes on screen, so the slot map shows all four.
+      // On ultrawide the four-slot default puts four agy panes on screen, so the slot map (folded by
+      // default) lists all four once unfolded.
       const slotMap = page.locator('[data-testid="sidebar-slot-map"]')
       if ((await slotMap.count()) !== 1) fail(`${tag}: slot map missing with four tiles`)
-      else if ((await slotMap.locator('[data-slot]').count()) < 3) fail(`${tag}: slot map should list 3+ tiles`)
+      else {
+        await slotMap.locator('[data-testid="section-toggle"]').click()
+        await page.waitForTimeout(200)
+        if ((await slotMap.locator('[data-slot]').count()) < 3) fail(`${tag}: slot map should list 3+ tiles`)
+      }
       const mBox = await mq.boundingBox()
       const qBox = await qp.boundingBox()
       if (!mBox || !qBox || mBox.y + mBox.height > qBox.y + 1) fail(`${tag}: Model quality must sit above Quota & pool`)
