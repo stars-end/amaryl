@@ -224,6 +224,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The web unit suite (node --test on TypeScript sources, plus the colour lint)
+  # needs only the npm dependencies: no browser and no built bundle. It mirrors
+  # the web-build job's Node setup and npm cache, and skips its work on docs-only
+  # changes like the other web jobs.
+  web-unit:
+    name: Web unit tests
+    if: github.event_name != 'schedule'
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Test the PR's own head, not the synthetic refs/pull/N/merge commit
+          # that GitHub authors on behalf of an account (see the test job).
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        if: env.DOCS_ONLY != 'true'
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        if: env.DOCS_ONLY != 'true'
+        run: npm --prefix web ci
+      - name: Run web unit tests
+        if: env.DOCS_ONLY != 'true'
+        run: npm --prefix web test
+
   # `npm run smoke` and `npm run e2e` are Playwright suites that each take minutes.
   # They only need the built bundle, Chromium and (for the smoke) the package, so
   # each runs as matrix shards on separate runners instead of one serial step list
