@@ -11,7 +11,9 @@
  *      64px in the four-column row (60px elsewhere), and the Row 1 title is never hidden at any container
  *      tier (only Row 2's meta and the switcher's repo name give way below 400px / 280px);
  *   2. the desktop toolbar is 36px and holds only the layout switcher, the
- *      Cmd+K search and the Inbox toggle (no lead switch, no split, no per-slot dropdown);
+ *      Cmd+K search and the Inbox toggle (no lead switch, no split, no per-slot dropdown),
+ *      and its left cell has no slot 0 session title or Bead badge: empty when Sessions
+ *      was opened directly, one Back button when the user arrived from Home (2b);
  *   3. "Open peer" from slot 1 lands in the first empty slot, never the active one;
  *   4. "Open peer" with no empty slot swaps agy <-> OpenCode into the adjacent
  *      right slot without moving a column width;
@@ -312,9 +314,15 @@ await gate('2. The 36px toolbar holds only the switcher, Cmd+K and Inbox', async
     split: el.querySelectorAll('[aria-label="Toggle split"]').length,
     quadOpen: el.querySelectorAll('[data-testid="quad-open"]').length,
     slotSelect: el.querySelectorAll('[role="combobox"], select').length,
+    // The left cell holds no session title, no Bead badge and no worker-to-lead breadcrumb: each column's
+    // Row 1 switcher is its identity, and a slot 0 title in the toolbar confused multi-column views.
+    leadTitle: el.querySelectorAll('.am-toolbar__lead').length,
+    badges: el.querySelectorAll('[class*="badge"], [data-testid="toolbar-bead"]').length,
+    leadBack: [...el.querySelectorAll('button[title^="Back to"]')].filter((b) => b.querySelector('svg')).length,
+    separators: [...el.children[0].querySelectorAll('span[aria-hidden]')].length,
   }))
   if (Object.values(removed).some((n) => n > 0)) fail(`toolbar: removed controls still present ${JSON.stringify(removed)}`)
-  else log('toolbar: no OpenCode|agy|Both switch, no "Sessions" title, no split button, no per-slot dropdown')
+  else log('toolbar: no OpenCode|agy|Both switch, no "Sessions" title, no split button, no per-slot dropdown, no lead title, no Bead badge')
   if ((await toolbar.locator('[data-testid="toolbar-search"]').count()) !== 1) fail('toolbar: Cmd+K search button missing')
   else log('toolbar: Cmd+K search button present')
   if ((await toolbar.locator(INBOX).count()) !== 1) fail('toolbar: Inbox toggle missing')
@@ -322,6 +330,103 @@ await gate('2. The 36px toolbar holds only the switcher, Cmd+K and Inbox', async
   if ((await page.locator('[data-pane-slot] [data-testid="pane-menu"]').count()) !== 2) fail('toolbar: each pane should have one overflow menu')
   else log('each pane has its overflow menu')
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'pane-chrome-2x1-1440x900.png') })
+  await ctx.close()
+})
+
+/**
+ * The toolbar's left cell: nothing when Sessions was opened directly (no slot 0 title, no Bead badge,
+ * no separator); the one Back button when the user arrived from Home. The switcher + search stay
+ * centred in the toolbar whatever the left cell holds, and the right cell keeps its controls.
+ * PNGs at 3440x1440 (4x1), 1440x900 (2x1) and 390x844 (phone) go to SHOTS_DIR for lead review.
+ */
+async function readToolbar(page) {
+  return page.locator(HEADER).evaluate((el) => {
+    const cell = (i) => el.children[i]
+    const box = (x) => {
+      const r = x.getBoundingClientRect()
+      return { l: r.left, r: r.right, cx: (r.left + r.right) / 2, w: r.width, h: r.height }
+    }
+    const vis = (x) => [...x.querySelectorAll('*')].filter((c) => c.getClientRects().length > 0)
+    const self = box(el)
+    return {
+      w: self.w,
+      cx: self.cx,
+      left: box(cell(0)),
+      center: box(cell(1)),
+      right: box(cell(2)),
+      leftText: (cell(0).textContent || '').trim(),
+      leftShown: vis(cell(0)).length,
+      rightShown: vis(cell(2)).length,
+      back: cell(0).querySelectorAll('[data-testid="session-back-breadcrumb"]').length,
+      title: cell(0).querySelectorAll('.am-toolbar__lead').length,
+      // A Bead id is the only mono outline chip the old cell had; any badge-shaped chip fails.
+      badges: cell(0).querySelectorAll('[class*="badge"], [class*="Badge"]').length,
+      separators: [...cell(0).querySelectorAll('span')].filter((x) => x.getAttribute('aria-hidden')).length,
+      search: cell(1).querySelectorAll('[data-testid="toolbar-search"]').length,
+      switcher: cell(1).querySelectorAll('[data-testid^="layout-"]').length,
+    }
+  })
+}
+
+await gate('2b. Toolbar left cell: no session title or Bead badge; Back only when arriving from Home; centre stays centred (3440x1440 4x1, 1440x900 2x1, 390x844)', async () => {
+  const cases = [
+    { name: '4x1', viewport: { width: 3440, height: 1440 }, visible: 4, slots: [AGY('lumen-park'), OC('lumen-park'), AGY('quill-ferry'), OC('orchid-bay')], shot: 'toolbar-4x1-3440x1440.png' },
+    { name: '2x1', viewport: { width: 1440, height: 900 }, visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')], shot: 'toolbar-2x1-1440x900.png' },
+  ]
+  for (const c of cases) {
+    const { ctx, page } = await newPage(c.viewport)
+    await openSessions(page, { visible: c.visible, slots: c.slots })
+    await page.locator(HEADER).waitFor({ timeout: 5000 })
+    const t = await readToolbar(page)
+    if (t.title > 0 || t.badges > 0) fail(`${c.name}: the toolbar left cell still holds a session title or Bead badge (${JSON.stringify(t)})`)
+    else if (t.leftText !== '' || t.separators > 0) fail(`${c.name}: the toolbar left cell is not empty (text ${JSON.stringify(t.leftText)})`)
+    else log(`${c.name}: no session title, no Bead badge, no separator in the toolbar left cell`)
+    if (t.search !== 1 || t.switcher < 1) fail(`${c.name}: the centre lost its switcher or search (${JSON.stringify(t)})`)
+    if (t.rightShown < 1) fail(`${c.name}: the right cell lost its controls`)
+    // Centre is centred on the toolbar whatever the side cells hold.
+    if (Math.abs(t.center.cx - t.cx) > 1) fail(`${c.name}: the centre cell is ${Math.abs(t.center.cx - t.w / 2).toFixed(1)}px off the toolbar centre`)
+    else log(`${c.name}: switcher + search centred (±1px), right controls present`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, c.shot) })
+
+    // Opened directly, the left cell never shows Back.
+    if (t.back !== 0) fail(`${c.name}: Back is shown although Sessions was opened directly`)
+
+    // Arrive from Home through a session jump: exactly one Back button, labelled with the origin,
+    // and still no title, badge or separator beside it.
+    await page.locator('.sb-item', { hasText: 'Home' }).first().click()
+    const attentionRow = page.locator('[data-testid="inbox-update-row"][data-id^="attn:worker:"] button').first()
+    await attentionRow.waitFor({ state: 'visible', timeout: 8000 })
+    await attentionRow.click()
+    const jump = page.locator('[data-testid="update-jump"][data-jump-kind="session"]').first()
+    await jump.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${c.name}: no session jump on the Home attention row (url ${page.url()})`))
+    await jump.click()
+    await page.locator('[data-testid="session-back-breadcrumb"]').waitFor({ timeout: 5000 }).catch(() => fail(`${c.name}: no Back button after the Home jump (url ${page.url()})`))
+    const back = await readToolbar(page)
+    if (back.back !== 1) fail(`${c.name}: ${back.back} Back buttons (expected 1)`)
+    else if (back.title > 0 || back.badges > 0 || back.separators > 0) fail(`${c.name}: a title, badge or separator sits beside the Back button (${JSON.stringify(back)})`)
+    else if (!/Home/.test(back.leftText)) fail(`${c.name}: Back reads ${JSON.stringify(back.leftText)}, expected the origin label`)
+    else log(`${c.name}: one Back button labelled with the origin, nothing beside it`)
+    if (Math.abs(back.center.cx - back.cx) > 1) fail(`${c.name}: the centre moved off centre with Back shown`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, c.shot.replace('.png', '-back.png')) })
+    // Back returns to the origin and clears the button for the next direct visit.
+    await page.locator('[data-testid="session-back-breadcrumb"]').click()
+    await page.locator('.am-home-scroll, main').first().waitFor({ timeout: 5000 })
+    await page.locator('.sb-item', { hasText: 'Sessions' }).first().click()
+    await page.locator(HEADER).waitFor({ timeout: 5000 })
+    const after = await readToolbar(page)
+    if (after.back !== 0 || after.leftText !== '') fail(`${c.name}: the left cell still reads ${JSON.stringify(after.leftText)} after returning`)
+    else log(`${c.name}: Back returns to Home and the left cell is empty again on the next visit`)
+    await ctx.close()
+  }
+
+  // Phone: there is no desktop toolbar at all.
+  const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await page.goto(`${BASE}/#/s`)
+  await page.locator('.oc-phone-bar').waitFor({ timeout: 15000 })
+  const onPhone = await page.locator(HEADER).evaluate((el) => getComputedStyle(el).display)
+  if (onPhone !== 'none') fail(`phone: the desktop toolbar is ${onPhone} (expected none)`)
+  else log('phone: no desktop toolbar')
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'toolbar-phone-390x844.png') })
   await ctx.close()
 })
 await gate('3. Open peer fills the first empty slot, never the active one', async () => {

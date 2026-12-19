@@ -359,6 +359,18 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      # The desktop Sessions toolbar at 3440x1440 (4x1) and 1440x900 (2x1), opened directly and
+      # with the Back button after arriving from Home; the phone has no desktop toolbar.
+      - name: Toolbar screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolbar-shots-shard${{ matrix.shard }}
+          path: e2e-shots/toolbar-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Model Evals screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -484,7 +496,7 @@ jobs:
       ARTIFACTS: >-
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
         sidebar-simplify-shots
-        shipping-speed-shots model-quality-shots pane-headers-shots
+        shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
         scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
         scheme-picker-and-columns
@@ -576,6 +588,14 @@ jobs:
         with:
           name: pane-headers-shots
           path: pane-headers-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Toolbar screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolbar-shots
+          path: toolbar-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Catppuccin screenshots

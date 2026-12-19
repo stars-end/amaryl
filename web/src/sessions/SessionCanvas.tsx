@@ -579,10 +579,6 @@ export function SessionCanvas({
     )
   }
 
-  const leftIsWorker = panes.panes.left.targetName.startsWith('worker:')
-  const workerOwner = leftIsWorker ? model.workerLead(panes.panes.left.targetName) : undefined
-  const leftName = describe('left').name
-  const bead = model.leadRow(panes.panes.left.targetName)?.current?.id
   return (
     <TooltipProvider>
      <PaneSessionSwitcherContext.Provider value={switcherCtx}>
@@ -604,55 +600,22 @@ export function SessionCanvas({
           aria-label="Session"
           data-testid="session-toolbar"
         >
-          <div className="flex min-w-0 items-center gap-2">
+          {/* The left cell holds only the Back button when the user arrived from Home / Issues. Each column's
+              Row 1 switcher is its identity, so no slot 0 title or Bead badge is repeated here. */}
+          <div className="flex min-w-0 items-center gap-2" data-testid="session-toolbar-left">
             {returnOrigin && onReturnBack && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="session-back-breadcrumb"
-                  title={`Back to ${returnOrigin.label}`}
-                  onClick={onReturnBack}
-                  className="h-6 border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] px-2 text-[11px] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
-                >
-                  <ChevronLeft size={12} />
-                  <span>{returnOrigin.label}</span>
-                </Button>
-                <span className="text-xs text-muted-foreground/50" aria-hidden>
-                  /
-                </span>
-              </>
-            )}
-            {workerOwner ? (
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-1.5 text-xs"
-                  title={`Back to ${targetLabel(workerOwner.target_name)} lead`}
-                  onClick={() => panes.open(workerOwner.target_name)}
-                >
-                  <ChevronLeft size={12} />
-                  <span>{targetLabel(workerOwner.target_name)}</span>
-                </Button>
-                <span className="text-xs text-muted-foreground/50" aria-hidden>
-                  /
-                </span>
-                <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
-                  <span className="truncate">{describe('left').name}</span>
-                </span>
-              </>
-            ) : (
-              <span className="am-toolbar__lead flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground">
-                <span className="truncate">{leftName || 'No session'}</span>
-                {bead && (
-                  <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
-                    {bead}
-                  </Badge>
-                )}
-              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="session-back-breadcrumb"
+                title={`Back to ${returnOrigin.label}`}
+                onClick={onReturnBack}
+                className="h-6 border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] px-2 text-[11px] text-[var(--color-accent-ink)] hover:bg-[var(--accent-bg)] hover:text-foreground"
+              >
+                <ChevronLeft size={12} />
+                <span>{returnOrigin.label}</span>
+              </Button>
             )}
           </div>
 

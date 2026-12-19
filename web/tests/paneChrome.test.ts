@@ -158,6 +158,12 @@ describe('removed controls', () => {
     assert.doesNotMatch(header, /Sessions<\/span>/, 'no "Sessions" title')
     assert.doesNotMatch(header, /<LeadSwitch/, 'no OpenCode|agy|Both switch')
     assert.doesNotMatch(header, /aria-label="Toggle split"/)
+    // The left cell holds only the Back button: no slot 0 session title, no Bead badge, no separator.
+    assert.doesNotMatch(header, /am-toolbar__lead/, 'no session title in the toolbar')
+    assert.doesNotMatch(header, /leadRow\(|workerLead\(/, 'no slot 0 lead or worker title in the toolbar')
+    const left = header.slice(header.indexOf('data-testid="session-toolbar-left"'), header.indexOf('data-testid="session-toolbar-left"') + 800)
+    assert.doesNotMatch(left.split('</div>')[0], /aria-hidden/, 'no "/" separator in the toolbar left cell')
+    assert.match(header, /data-testid="session-back-breadcrumb"/)
     assert.doesNotMatch(header, /data-testid="quad-open"/)
     assert.match(header, /<LayoutSwitcher value=\{layoutChoice\} onChange=\{panes\.setLayoutChoice\} \/>/)
     assert.match(header, /data-testid="toolbar-search"/)

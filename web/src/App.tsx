@@ -2479,7 +2479,12 @@ export function App() {
           setInboxSelectedKey(null)
           if (routeAskId) navigate({ name: 'home' })
         }}
-        onOpenSession={(targetName) => openSession(targetName, 'left')}
+        // Home -> Sessions: remember Home so the toolbar's Back button returns to it.
+        onOpenSession={(targetName) => {
+          const origin = captureReturnOrigin()
+          if (origin) setSessionReturnOrigin(origin)
+          openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
+        }}
         onDetail={(issueId) => setDetailId(issueId)}
       />
     )
