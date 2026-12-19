@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
-import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
@@ -51,6 +51,7 @@ import {
   parseSelectionKey,
   type HomeInboxSelection,
 } from './inbox/inboxUnifiedModel'
+import { useInboxTails } from './hooks/useInboxTails'
 import { partitionInbox } from './lib/inboxModel'
 import { IssuesView } from './views/IssuesView'
 import {
@@ -168,6 +169,10 @@ export function App() {
   const [, setScopesLoading] = useState(false)
   const hasScopesRef = useRef(false)
   const scopesInFlightRef = useRef(false)
+  // Per-repo brief refresh state for the inbox Briefings rows and reading pane.
+  const [briefsRefreshing, setBriefsRefreshing] = useState<ReadonlySet<string>>(() => new Set())
+  const [briefRefreshErrors, setBriefRefreshErrors] = useState<Record<string, string>>({})
+  const briefsRefreshingRef = useRef(new Set<string>())
   const [composerItemsByTarget, setComposerItemsByTarget] = useState<Record<string, ComposerContextItem[]>>({})
   const [pendingAutoSubmitByTarget, setPendingAutoSubmitByTarget] = useState<Record<string, QueuedAutoSubmit>>({})
   const [pendingDraftByTarget, setPendingDraftByTarget] = useState<Record<string, QueuedDraft>>({})
@@ -357,6 +362,41 @@ export function App() {
       setScopesLoading(false)
     }
   }, [])
+
+  // Re-runs one repo's daily brief through the existing per-repo refresh endpoint, then
+  // reloads the scopes so the Briefings row and reading pane pick up the new brief in place.
+  const refreshBrief = useCallback(
+    async (repo: string): Promise<{ ok: boolean; error?: string }> => {
+      if (briefsRefreshingRef.current.has(repo)) return { ok: false, error: 'Already refreshing' }
+      briefsRefreshingRef.current.add(repo)
+      setBriefsRefreshing(new Set(briefsRefreshingRef.current))
+      setBriefRefreshErrors((prev) => {
+        if (!(repo in prev)) return prev
+        const next = { ...prev }
+        delete next[repo]
+        return next
+      })
+      try {
+        const res = await refreshProductScope(repo)
+        if (!res || res.ok === false) {
+          const errMsg = (typeof res?.reason === 'string' && res.reason) || "Couldn't refresh"
+          setBriefRefreshErrors((prev) => ({ ...prev, [repo]: errMsg }))
+          return { ok: false, error: errMsg }
+        }
+        await refreshScopes(true)
+        showToast(`Refreshed ${repo} brief`)
+        return { ok: true }
+      } catch (err) {
+        const errMsg = err instanceof Error && err.message ? err.message : "Couldn't refresh"
+        setBriefRefreshErrors((prev) => ({ ...prev, [repo]: errMsg }))
+        return { ok: false, error: errMsg }
+      } finally {
+        briefsRefreshingRef.current.delete(repo)
+        setBriefsRefreshing(new Set(briefsRefreshingRef.current))
+      }
+    },
+    [refreshScopes, showToast],
+  )
 
   // ---- data ----
   const loadAll = useCallback(async (opts?: { prefetchedHealth?: HealthResponse | null }) => {
@@ -1366,9 +1406,27 @@ export function App() {
     [board, targets, notifications.unreadAgy, notifications.sessionAlerts, dismissedFeed],
   )
 
+  const onInboxRoute = route.name === 'home' || route.name === 'needs'
+  // Each repo's lead sessions, read for their latest widget (Discussions & Artifacts rows).
+  const inboxTails = useInboxTails(targets, onInboxRoute)
+
   const homeInboxData = useMemo(
-    () => buildHomeInboxData({ needs, waiting, feed: recentFeed, alerts }),
-    [needs, waiting, recentFeed, alerts],
+    () =>
+      buildHomeInboxData({
+        needs,
+        waiting,
+        sessions: inboxTails,
+        products: scopes?.products,
+        feed: recentFeed,
+        alerts,
+      }),
+    [needs, waiting, inboxTails, scopes?.products, recentFeed, alerts],
+  )
+
+  // The repo hues the sidebar already resolved, keyed by repo for the artifact rows' dots.
+  const inboxRepoHues = useMemo(
+    () => Object.fromEntries(repoGroups.map((g) => [g.repo, g.hue])),
+    [repoGroups],
   )
 
   const inboxExplicitKey = inboxSelectedKey ?? (routeAskId ? askKey(routeAskId) : null)
@@ -2468,6 +2526,9 @@ export function App() {
         unreadFeed={hasUnreadFeed}
         webPush={webPush}
         onToggleFeed={() => toggleFeedFromButton()}
+        refreshingBriefs={briefsRefreshing}
+        briefRefreshErrors={briefRefreshErrors}
+        repoHues={inboxRepoHues}
         onSelect={(key) => {
           const parsed = parseSelectionKey(key)
           if (parsed.kind === 'ask' && parsed.key) {
@@ -2486,6 +2547,7 @@ export function App() {
           openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
         }}
         onDetail={(issueId) => setDetailId(issueId)}
+        onRefreshBrief={(repo) => void refreshBrief(repo)}
       />
     )
   else if (route.name === 'issues')
