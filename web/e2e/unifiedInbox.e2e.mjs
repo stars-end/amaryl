@@ -926,8 +926,10 @@ const reportErrors = (label, errors) => {
 // The rail reads a decision in place, so its card must not lean on the main view: it loads
 // its own detail, its stepper and Back move only the rail's selection, and its option and
 // unsent-note guard state stay apart from the main card's.
-// Only /api/detail carries the Bead description and the comments; the fixture gives both to
-// fx-gate-blocks alone, so seeing them in its card is proof that gate's own detail was fetched.
+// Only /api/detail carries the Bead description and the comments; the fixture gives the
+// description to fx-gate-other alone (never the default selection), and a question asked from
+// the rail card puts one comment on it. Seeing them in the rail's card is proof that gate's
+// own detail was fetched, not the main view's.
 {
   const RAIL = '[data-testid="inbox-rail"]'
   const RAIL_PANE = `${RAIL} [data-testid="inbox-reading-pane"]`
@@ -937,7 +939,7 @@ const reportErrors = (label, errors) => {
   // The card names its gate in the header, the only place the id shows at the rail's width.
   const railCardId = async (page) => {
     const txt = await page.locator(`${RAIL_PANE} header`).first().innerText().catch(() => '')
-    const m = /fx-gate-[a-z]+/.exec(txt)
+    const m = /fx-gate-[a-z0-9]+/.exec(txt)
     return m ? m[0] : ''
   }
   const openRailAt = async (hash) => {
@@ -953,18 +955,21 @@ const reportErrors = (label, errors) => {
     return { ctx, page, errors, rail }
   }
   const chosen = (scope) => scope.locator('[role="radio"]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-checked')))
+  // A question posted to the fixture stays on its gate for the server's life. The comment
+  // count assertions start from a known baseline, as section 9's do.
+  const resetFixture = () => fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
 
   // 1. A decision selected in the rail loads its own detail while the main view is Sessions.
   {
+    await resetFixture()
     const { ctx, page, errors, rail } = await openRailAt('#/s')
     try {
       if ((await rail.getAttribute('data-docked')) !== 'true') fail('rail-card: the rail should be docked at 3440px')
       if ((await page.locator('.oc-session').count()) !== 1) fail('rail-card: Sessions is not the main view at the start')
-      await railRow(page, 'fx-gate-blocks').click()
+      await railRow(page, 'fx-gate-other').click()
       const railCard = page.locator(RAIL_PANE)
       // Two things only /api/detail carries: the Bead description (a collapsed <details>) and
-      // the comment count on Full Bead. A structured gate lists no comment bodies (the count is
-      // where comments surface on it), so the count is the comments proof.
+      // the gate's comments, which surface as the count on Full Bead and as the owner thread.
       const description = railCard.locator('summary', { hasText: 'Bead description' })
       await description.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
       if ((await description.count()) !== 1) {
@@ -976,15 +981,38 @@ const reportErrors = (label, errors) => {
         const body = description.locator('xpath=ancestor::details[1]').locator('p')
         await body.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
         const text = (await body.innerText().catch(() => '')).trim()
-        if (text !== 'Fixture description for fx-gate-blocks: the gate body that only the detail endpoint carries.') {
-          fail(`rail-card: the rail card's description is not fx-gate-blocks' own (got ${JSON.stringify(text.slice(0, 80))})`)
+        if (text !== 'Fixture description for fx-gate-other: the gate body that only the detail endpoint carries.') {
+          fail(`rail-card: the rail card's description is not fx-gate-other's own (got ${JSON.stringify(text.slice(0, 80))})`)
         } else log('rail-card: a decision selected in the rail loads its own description')
       }
+      // Before any comment exists the count is absent; after one it is the gate's own.
       const fullBead = railCard.locator('header button[title="Full Bead with all comments"]')
-      const fullBeadText = (await fullBead.textContent().catch(() => '')).replace(/\s+/g, ' ').trim()
-      if ((await fullBead.count()) !== 1 || !/^Full Bead · 1$/.test(fullBeadText)) {
-        fail(`rail-card: the rail card does not show the gate's comment count from its own detail (got ${JSON.stringify(fullBeadText)})`)
-      } else log('rail-card: a decision selected in the rail loads its own comments (count on Full Bead)')
+      const fullBeadText = async () => (await fullBead.textContent({ timeout: 2000 }).catch(() => '')).replace(/\s+/g, ' ').trim()
+      if ((await fullBead.count()) !== 1 || !/^Full Bead$/.test(await fullBeadText())) {
+        fail(`rail-card: the rail card's Full Bead does not start without a count (got ${JSON.stringify(await fullBeadText())})`)
+      }
+      // Ask the owner from the rail card: the non-consuming reply. It is the same wiring as the
+      // main card's and writes the rail's own state, and the fixture records one comment on the
+      // gate, which only /api/detail carries back.
+      const questionWrites = []
+      page.on('request', (req) => { if (req.url().includes('/api/question')) questionWrites.push(JSON.parse(req.postData() || '{}')) })
+      await railCard.getByRole('radio', { name: /Need more information/ }).click()
+      const note = railCard.locator('textarea')
+      const QUESTION = 'Which dashboards read the old flag name?'
+      await note.fill(QUESTION)
+      const askOwner = railCard.getByRole('button', { name: /Ask the owner/ })
+      if ((await askOwner.count()) !== 1) fail(`rail-card: the rail card has no "Ask the owner" action (the main card's question wiring is missing from the rail)`)
+      else await askOwner.click()
+      await railCard.locator('[data-testid="ask-owner-question"]').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+      if (questionWrites.length !== 1) fail(`rail-card: asking from the rail card made ${questionWrites.length} /api/question write(s), expected 1`)
+      else log('rail-card: asking the owner from the rail card writes once to /api/question')
+      const afterAsk = await fullBeadText()
+      if (!/^Full Bead · 1$/.test(afterAsk)) {
+        fail(`rail-card: the rail card does not show the gate's comment from its own detail after a question (got ${JSON.stringify(afterAsk)})`)
+      } else log("rail-card: a decision selected in the rail loads its own comments (count on Full Bead)")
+      const shownQuestion = await railCard.locator('[data-testid="ask-owner-question"]').textContent({ timeout: 2000 }).catch(() => '')
+      if (!shownQuestion.includes(QUESTION)) fail(`rail-card: the rail card does not show the question it asked (got ${JSON.stringify(shownQuestion.slice(0, 80))})`)
+      else log('rail-card: the rail card shows the owner thread with the question it asked')
       // The detail is this gate's, not another gate's carried over.
       if ((await railCard.innerText()).includes('Ship the retry patch')) fail("rail-card: the rail card shows another gate's detail")
       if (!page.url().endsWith('/#/s')) fail(`rail-card: selecting in the rail left Sessions (${page.url()})`)
@@ -999,12 +1027,12 @@ const reportErrors = (label, errors) => {
   {
     const { ctx, page, errors, rail } = await openRailAt('#/s')
     try {
-      await railRow(page, 'fx-gate-blocks').click()
+      await railRow(page, 'fx-gate-other').click()
       const stepper = page.locator(`${RAIL_PANE} [data-testid="ask-stepper"]`)
       await stepper.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('rail-card: the stepper is missing from the rail card'))
       if ((await stepper.count()) === 1) {
         const before = await railCardId(page)
-        if (before !== 'fx-gate-blocks') fail(`rail-card: the rail card did not open fx-gate-blocks (got "${before}")`)
+        if (before !== 'fx-gate-other') fail(`rail-card: the rail card did not open fx-gate-other (got "${before}")`)
         await stepper.getByRole('button', { name: 'Next ask (j)' }).click()
         await page.waitForTimeout(500)
         const afterNext = await railCardId(page)
@@ -1030,7 +1058,7 @@ const reportErrors = (label, errors) => {
         if (!page.url().endsWith('/#/s')) fail(`rail-card: Back in the rail navigated the main view away from Sessions (${page.url()})`)
         else log('rail-card: Back in the rail keeps the main view on Sessions')
         const stillSelected = await page.locator(`${RAIL} [data-testid="inbox-list"] [data-selected="true"]`).evaluateAll((els) => els.map((e) => e.getAttribute('data-id') || e.getAttribute('data-key')))
-        if (stillSelected.includes('fx-gate-blocks')) fail('rail-card: Back in the rail left fx-gate-blocks selected')
+        if (stillSelected.includes('fx-gate-other')) fail('rail-card: Back in the rail left fx-gate-other selected')
         else log(`rail-card: Back in the rail drops the rail's own choice (selected now: ${JSON.stringify(stillSelected)})`)
         if ((await page.locator('.oc-session').count()) !== 1) fail('rail-card: Back in the rail replaced the Sessions canvas')
       }
@@ -1046,13 +1074,13 @@ const reportErrors = (label, errors) => {
   //    for shared state: keys 1-4 pick an option for the main card and must reach that card
   //    alone, and a click lands only in the card that took it.
   {
-    const { ctx, page, errors, rail } = await openRailAt('#/needs/fx-gate-blocks')
+    const { ctx, page, errors, rail } = await openRailAt('#/needs/fx-gate-other')
     const mainPane = page.locator('main.am-main > .am-view [data-testid="inbox-reading-pane"]')
     const railCard = page.locator(RAIL_PANE)
     try {
       await mainPane.locator('[role="radio"]').first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('rail-card: the main card shows no choices to compare against'))
       await railCard.locator('[role="radio"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('rail-card: the rail card shows no choices'))
-      const mainId = (await mainPane.locator('header').first().innerText().catch(() => '')).match(/fx-gate-[a-z]+/)?.[0]
+      const mainId = (await mainPane.locator('header').first().innerText().catch(() => '')).match(/fx-gate-[a-z0-9]+/)?.[0]
       const railId = await railCardId(page)
       log(`rail-card: the main card reads ${mainId}, the rail card reads ${railId}`)
       const mainBefore = await chosen(mainPane)
@@ -1111,7 +1139,7 @@ const reportErrors = (label, errors) => {
     const banner = (scope, text) => scope.locator('[role="status"]').filter({ hasText: text })
     const approveLabel = async (scope) => (await scope.getByTestId('ask-approve').innerText(T).catch(() => '<gone>')).replace(/\s+/g, ' ').trim()
     const approveEnabled = async (scope) => (await scope.getByTestId('ask-approve').count()) === 1 ? !(await scope.getByTestId('ask-approve').isDisabled()) : null
-    const cardGate = async (scope) => ((await scope.locator('header').first().innerText(T).catch(() => '')).match(/fx-gate-[a-z]+/)?.[0]) || ''
+    const cardGate = async (scope) => ((await scope.locator('header').first().innerText(T).catch(() => '')).match(/fx-gate-[a-z0-9]+/)?.[0]) || ''
     const url = (page) => page.url().replace(BASE, '')
     // The challenge signs the write; the fixture has no signer, so demo mode stands in.
     const stubChallenge = (ctx) =>
@@ -1142,7 +1170,7 @@ const reportErrors = (label, errors) => {
       const release = holdThenRefuse(ctx)
       try {
         await stubChallenge(ctx)
-        await railRow(page, 'fx-gate-blocks').click()
+        await railRow(page, 'fx-gate-other').click()
         await page.waitForTimeout(500)
         const mainGate = await cardGate(mainPane)
         const railGate = await cardGate(railCard)
@@ -1180,7 +1208,7 @@ const reportErrors = (label, errors) => {
     // B. Both cards on one gate, deep-linked: an answer for the main view moves it on to the
     //    next ask. An answer from the rail must not.
     {
-      const { ctx, page, errors } = await openRailAt('#/needs/fx-gate-blocks')
+      const { ctx, page, errors } = await openRailAt('#/needs/fx-gate-other')
       const railCard = page.locator(RAIL_PANE)
       try {
         await stubChallenge(ctx)
@@ -1191,7 +1219,7 @@ const reportErrors = (label, errors) => {
         await railCard.getByTestId('ask-approve').click(T)
         await banner(railCard, RESULT).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
         await page.waitForTimeout(500)
-        if (url(page) !== '/#/needs/fx-gate-blocks') fail(`rail-card: answering from the rail took the main view off the gate it is reading (${url(page)})`)
+        if (url(page) !== '/#/needs/fx-gate-other') fail(`rail-card: answering from the rail took the main view off the gate it is reading (${url(page)})`)
         else log('rail-card: answering from the rail keeps the main view on the gate it is reading')
         const railResults = await banner(railCard, RESULT).count()
         if (railResults !== 1) fail(`rail-card: the rail card does not show its own result (${railResults})`)
@@ -1643,9 +1671,12 @@ const reportErrors = (label, errors) => {
     for (const vp of VIEWPORTS) {
       const { ctx, page, errors } = await openInbox({ width: vp.width, height: vp.height }, '#/home')
       try {
+        // The right rail (docked from 1600px) carries the same list and a card of its own, so a
+        // page-level locator can resolve to two. Everything here asserts the main view's.
+        const MAIN = 'main.am-main [data-testid="unified-inbox"]'
         // Ultrawide (>= 2200px) mirrors the list in the right rail, so the page carries two
         // "Withdrawn by owner" strips there. This is scoped to the main list and asserts the mirror.
-        const strip = page.locator('[data-testid="inbox-list"] [data-testid="inbox-withdrawn"]')
+        const strip = page.locator(`${MAIN} [data-testid="inbox-withdrawn"]`)
         await strip.waitFor({ state: 'visible', timeout: 8000 })
         const strips = await page.locator('[data-testid="inbox-withdrawn"]').count()
         if (strips !== (vp.width >= 2200 ? 2 : 1)) {
@@ -1654,13 +1685,13 @@ const reportErrors = (label, errors) => {
         if (vp.width > 768) {
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `needs-decision-${vp.name}-flat-list.png`) })
           // The Red Zone card: its strips carry the "per <owner> · <age>" provenance byline.
-          await page.locator('[data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
+          await page.locator(`${MAIN} [data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button`).click()
           await page.waitForFunction(
-            () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
+            () => (document.querySelector('[data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
             null,
             { timeout: 5000 },
           )
-          const provenance = page.locator('[data-testid="inbox-reading-pane"] [data-testid$="-provenance"]')
+          const provenance = page.locator(`${MAIN} [data-testid="inbox-reading-pane"] [data-testid$="-provenance"]`)
           await provenance.first().waitFor({ state: 'visible', timeout: 5000 })
           const labels = await provenance.allInnerTexts()
           if (!labels.length || labels.some((l) => !/^per .+ · .+$/.test(l.trim()))) {
@@ -1677,9 +1708,9 @@ const reportErrors = (label, errors) => {
         } else {
           // Phone: the list, then the Red Zone card full screen.
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-390x844-list.png') })
-          await page.locator('[data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
+          await page.locator(`${MAIN} [data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button`).click()
           await page.waitForFunction(
-            () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
+            () => (document.querySelector('[data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
             null,
             { timeout: 5000 },
           )
@@ -1687,7 +1718,7 @@ const reportErrors = (label, errors) => {
           // The top bar is one 44px row: "< id [Red Zone approval] … [1/5]". The status badge
           // cannot shrink (whitespace-nowrap, shrink-0), so on a phone the left group used to
           // overflow its box and paint the badge over the step pill. Nothing in the bar may overlap.
-          const bar = page.locator('[data-testid="inbox-reading-pane"] header').first()
+          const bar = page.locator(`${MAIN} [data-testid="inbox-reading-pane"] header`)
           const badge = bar.locator('[data-slot="badge"]').first()
           const stepper = bar.locator('[data-testid="ask-stepper"]')
           await stepper.waitFor({ state: 'visible', timeout: 4000 })
