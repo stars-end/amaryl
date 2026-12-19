@@ -21,7 +21,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
+import { openSeededSessions, seedSlots, slotsDoc } from './seedLayout.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -57,15 +57,24 @@ async function newPage(viewport) {
   return { ctx, page }
 }
 
-/** Open Sessions on the phone with a seeded phone profile; readiness is the phone bar, whatever the seed's slot count. */
+/**
+ * Open Sessions on the phone with a seeded phone profile. The seed is the old flat key with a
+ * two-slot layout and no profiles document, written before any app code runs. Readiness is only
+ * "the app is up on the session route with slot 0's session on screen": how many slots it then
+ * shows is the first gate's assertion, so the spec reports each behaviour's own failure.
+ */
 async function openPhone(page, doc = PAIR_DOC) {
-  await openSeededSessions(page, `${BASE}/#/s`, doc, {
-    headerSelector: '.oc-phone-bar',
-    phoneSelector: '.oc-phone-bar',
-    // The phone has no slot layouts: a two-slot profile must land on one slot holding slot 0's session.
-    expectVisible: 1,
-  })
+  await seedSlots(page, doc)
+  await page.goto(`${BASE}/#/s`)
+  await page.locator('.oc-phone-bar').waitFor({ timeout: 15000 })
+  // Slot 0's session is on screen (the phone shows slot 0 before and after the fix).
+  await page.waitForFunction(
+    (name) => document.querySelector('.oc-phone-bar [data-testid="session-switcher"]')?.getAttribute('data-session') === name,
+    doc.slots[0].targetName,
+    { timeout: 15000 },
+  )
   await page.locator('textarea[data-composer]').first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForTimeout(400)
 }
 
 const shownCount = (page, sel) =>
