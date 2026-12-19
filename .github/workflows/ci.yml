@@ -296,7 +296,8 @@ jobs:
             e2e-shots/shipping-speed-390x844.png
           # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Model quality card screenshots (sidebar vendor + model)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -309,7 +310,8 @@ jobs:
             e2e-shots/model-quality-1440x900.png
           # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: E2E screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -317,7 +319,8 @@ jobs:
           name: e2e-shots-shard${{ matrix.shard }}
           path: e2e-shots/
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Collapsed sidebar strip screenshots (collapsed/expanded 3440x1440 and 1440x900, phone 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -326,7 +329,8 @@ jobs:
           path: e2e-shots/sidebar-collapse-*.png
           # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
       - name: Laptop rules screenshots (overlay open/closed, disabled 4x1 tooltip, 3440x1440 / 1440x900 / 390x844)
         if: always() && env.DOCS_ONLY != 'true'
@@ -335,22 +339,24 @@ jobs:
           name: laptop-rules-shots-shard${{ matrix.shard }}
           path: e2e-shots/laptop-rules-*.png
           if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       # Pane headers (two rows, 4x1 3440x1440) and the wide session switcher, open, at 3440x1440,
       # 1440x900 and on the phone, taken after the surfaces settle.
       - name: Pane header and session switcher screenshots
-        if: always()
+        if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: pane-headers-shots
+          name: pane-headers-shots-shard${{ matrix.shard }}
           path: |
             e2e-shots/pane-chrome-4x1-3440x1440.png
             e2e-shots/pane-chrome-2x1-1440x900.png
             e2e-shots/session-switcher-wide-4x1-3440x1440.png
             e2e-shots/session-switcher-wide-2x1-1440x900.png
             e2e-shots/session-switcher-wide-phone-390x844.png
-          if-no-files-found: error
-          retention-days: 14
-      - name: Model Evals screenshots (3440x1440, 1440x900, 390x844)
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1      - name: Model Evals screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -358,7 +364,8 @@ jobs:
           path: evals-shots/
           # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
       # One artifact per colour scheme, named by scheme: the 3440x1440 review PNG plus
       # 1440x900 and 390x844, from the schemes gate.
@@ -369,7 +376,8 @@ jobs:
           name: scheme-catppuccin-shard${{ matrix.shard }}
           path: e2e-shots/scheme-catppuccin-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Calm screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -377,7 +385,8 @@ jobs:
           name: scheme-calm-shard${{ matrix.shard }}
           path: e2e-shots/scheme-calm-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Vivid screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -385,7 +394,8 @@ jobs:
           name: scheme-vivid-shard${{ matrix.shard }}
           path: e2e-shots/scheme-vivid-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Midnight screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -393,7 +403,8 @@ jobs:
           name: scheme-midnight-shard${{ matrix.shard }}
           path: e2e-shots/scheme-midnight-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: High-contrast screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -401,7 +412,8 @@ jobs:
           name: scheme-high-contrast-shard${{ matrix.shard }}
           path: e2e-shots/scheme-high-contrast-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
       - name: Tokyo Night screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
@@ -410,7 +422,8 @@ jobs:
           name: scheme-tokyo-night-shard${{ matrix.shard }}
           path: e2e-shots/scheme-tokyo-night-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Nord screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -418,7 +431,8 @@ jobs:
           name: scheme-nord-shard${{ matrix.shard }}
           path: e2e-shots/scheme-nord-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Light screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -426,7 +440,8 @@ jobs:
           name: scheme-light-shard${{ matrix.shard }}
           path: e2e-shots/scheme-light-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Theme picker and per-column override screenshots
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -437,7 +452,8 @@ jobs:
             e2e-shots/scheme-column-themes-3440x1440.png
             e2e-shots/scheme-catppuccin-default-columns-*.png
           if-no-files-found: ignore
-          retention-days: 14
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
 
   # Artifacts cannot be written twice under one name, so the e2e shards upload with a
