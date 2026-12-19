@@ -364,8 +364,10 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     }
     const label = switcher.slice(switcher.indexOf('className="am-switcher__repo'), switcher.indexOf('data-testid="switcher-label"'))
     assert.match(label, /min-w-0 flex-1 truncate font-semibold/, 'the label alone shrinks and truncates')
-    // Desktop: the trigger is Row 1's primary identity (15px semibold, h-7); the phone trigger is unchanged.
-    assert.match(switcher, /phone \? 'h-9 flex-1 px-1 text-\[13px\]' : 'h-\[28px\] px-1.5 text-\[15px\] font-semibold'/)
+    // The trigger is Row 1's primary identity (15px semibold, h-7). The phone has no trigger here:
+    // its title opens the repo sibling sheet (SessionCanvas).
+    assert.match(switcher, /'h-\[28px\] px-1.5 text-\[15px\] font-semibold'/)
+    assert.doesNotMatch(switcher, /phone \?/, 'the dropdown has no phone branch (the phone switches through its sibling sheet)')
     assert.match(switcher, /am-switcher__n shrink-0 font-mono text-\[11px\]/)
     assert.match(switcher, /am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-\[11px\]/)
     assert.match(switcher, /px-2 text-left text-\[14px\] text-foreground/, 'dropdown row titles are 14px')

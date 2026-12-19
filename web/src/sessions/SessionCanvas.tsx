@@ -46,7 +46,6 @@ import type { OpenedSession } from './slotReducer'
 import { paneIdentity } from './paneIdentity'
 import { buildRepoGroups } from '../shell/sidebarRepoModel'
 import { LayoutGlyph, PaneOverflowMenu, SlotUsageMeter } from './PaneChromeBits'
-import { triggerIdentity } from './PaneSessionSwitcher'
 import type { SwitcherRow } from './sessionSwitcherModel'
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
 
