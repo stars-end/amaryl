@@ -1,6 +1,6 @@
 /**
  * Binding behavioural gate for the laptop rules:
- *   - under 1600px the Inbox rail is an overlay, closed by default, toggled by
+ *   - under 1600px the unified inbox rail is an overlay, closed by default, toggled by
  *     Cmd+I / Ctrl+I, closed by Escape or a click outside, and it never causes
  *     horizontal overflow (including the 390x844 phone);
  *   - at >= 1600px the rail stays docked as before;
@@ -152,12 +152,25 @@ const noHorizontalOverflow = (page) =>
     fail('overlay-1440: rail missing after Cmd+I')
   } else {
     log('overlay-1440: Cmd+I opens the rail')
-    // Switching the overlay's tabs is still overlay state and must not touch the pinned preference.
-    await page.locator('[data-testid="inbox-rail-tab-feed"]').click()
-    await page.waitForTimeout(150)
-    if ((await pinnedPref()) !== '1') fail(`overlay-1440: switching overlay tabs rewrote the pinned preference (${await pinnedPref()})`)
-    if ((await page.locator(RAIL).locator('button[aria-label="Unpin feedbar"]').count()) !== 0) {
-      fail('overlay-1440: the Unpin feedbar control appeared on the overlay Feed tab')
+    // The rail has no Inbox/Feed tabs. Selecting a row is overlay state and must not touch
+    // the pinned preference or reveal the docked unpin control.
+    const rail = page.locator(RAIL)
+    const tabCount = await rail.locator('[data-testid="inbox-rail-tab-inbox"], [data-testid="inbox-rail-tab-feed"], [role="tab"]').count()
+    if (tabCount !== 0) fail(`overlay-1440: Inbox/Feed tabs still render in the rail (${tabCount})`)
+    const briefRow = rail.locator('[data-testid="inbox-brief-row"]').first()
+    if ((await briefRow.count()) !== 1) {
+      fail('overlay-1440: unified inbox brief row missing from the overlay rail')
+    } else {
+      await briefRow.locator('button').first().click()
+      await rail
+        .locator('[data-testid="inbox-reading-pane"]')
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .catch(() => fail('overlay-1440: selecting a row did not open the pane below the list'))
+      await page.waitForTimeout(150)
+    }
+    if ((await pinnedPref()) !== '1') fail(`overlay-1440: selecting an overlay row rewrote the pinned preference (${await pinnedPref()})`)
+    if ((await rail.locator('button[aria-label="Unpin feedbar"]').count()) !== 0) {
+      fail('overlay-1440: the Unpin feedbar control appeared on the overlay rail')
     }
     await page.mouse.click(40, 300)
     await page.waitForTimeout(250)
@@ -179,7 +192,7 @@ const noHorizontalOverflow = (page) =>
   await ctx.close()
 }
 
-// ---- 1b. At >= 1600px the tabbed Inbox rail docks when open (including 1600-2199) ----
+// ---- 1b. At >= 1600px the unified inbox rail docks when open (including 1600-2199) ----
 for (const width of [1600, 1728, 2000]) {
   const { ctx, page } = await newPage({ width, height: 900 })
   await page.addInitScript(() => {

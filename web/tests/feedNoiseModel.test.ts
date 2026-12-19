@@ -129,7 +129,8 @@ describe('Feed calm-when-nothing-actionable (bd-gs334)', () => {
     assert.match(feedDrawer, /quotaAlerts\.length > 0 && \(/)
 
     const app = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8')
-    assert.match(app, /setQuotaAlerts\(buildFeedQuotaAlerts\(usage\)\)/)
+    // The unified right rail supersedes the embedded FeedDrawer; the App never mounts it.
+    assert.doesNotMatch(app, /<FeedDrawer\b/)
     assert.ok(!/left_pct <= 10\) alerts\.push/.test(app), 'raw per-provider low quota must not be bannered')
     assert.ok(!/alertsCount=\{alerts\.length\}/.test(app), 'FeedButton alertsCount in App must exclude ops notices')
 

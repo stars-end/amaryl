@@ -14,8 +14,8 @@
  *      on the root, change what is painted, and persist across a reload (per device);
  *   4. a filled accent control (the primary Button) paints >= 4.5:1 between its computed text
  *      colour and the colour behind the text, in every scheme, at rest and on hover;
- *   5. active states that paint `bg-accent` (transcript text size S/M/L, the Feed rail's active
- *      tab, the phone session switcher's current row) and the composer's Send button are >= 4.5:1
+ *   5. active states (transcript text size S/M/L, the right rail's selected inbox row, the phone
+ *      session switcher's current row) and the composer's Send button are >= 4.5:1
  *      in every scheme;
  *   6. the top-bar Palette picker changes the global scheme (with a checkmark on the active
  *      row) and persists across a reload; Cmd+K exposes Theme: <name> commands that switch it;
@@ -442,7 +442,7 @@ await gate('4. A filled accent Button is readable in every scheme', async () => 
  * against what is painted behind it.
  *   transcript text size S/M/L (the active segment)  1440x900, two panes (one wide enough to keep its header meta)
  *   composer Send (primary Button)                    1440x900
- *   Feed rail's active tab                            3440x1440 (the rail is docked only on the ultrawide tier)
+ *   right rail's selected inbox row                   3440x1440 (the rail is docked only at the ultrawide tier)
  *   session switcher's current row (phone)            390x844, a repo with both harnesses
  */
 const PAIR = [
@@ -481,16 +481,16 @@ const ACTIVE_TARGETS = [
     },
   },
   {
-    id: 'rail-tab',
+    id: 'rail-selected-row',
     at: 3440,
-    label: 'Feed rail active tab',
+    label: 'right rail selected inbox row',
     async ready(page) {
       if ((await page.locator('[data-testid="inbox-rail"]').count()) === 0) {
         await page.keyboard.press('Control+i')
       }
-      const tab = page.locator('[data-testid="inbox-rail"] [data-testid^="inbox-rail-tab-"][aria-selected="true"]').first()
-      await tab.waitFor({ timeout: 15000 })
-      return tab
+      const row = page.locator('[data-testid="inbox-rail"] [data-selected="true"] button').first()
+      await row.waitFor({ timeout: 15000 })
+      return row
     },
   },
   {

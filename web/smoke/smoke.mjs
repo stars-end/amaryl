@@ -3020,10 +3020,53 @@ async function checkDemoBannerFlow(browser) {
   await ctx.close()
 }
 
-// Ultrawide (wide >= 1800px, ultra >= 2200px): the Feed docks as a column in the App shell,
-// open by default at ultra, never overlapping main, no horizontal overflow; an explicit unpin
-// survives reload. Home, Sessions, Fleet, Fleet Usage and Fleet Evals are covered at
-// 2560x1440 and 3440x1440, plus the wide tier at 1920x1080.
+// Ultrawide (wide >= 1800px, ultra >= 2200px): the unified inbox rail docks as a column in the
+// App shell, open by default at ultra, never overlapping main, no horizontal overflow; an
+// explicit unpin survives reload. Home, Sessions, Fleet, Fleet Usage and Fleet Evals are
+// covered at 2560x1440 and 3440x1440, plus the wide tier at 1920x1080.
+const INBOX_RAIL = '[data-testid="inbox-rail"]'
+// Home and the docked rail both render the unified inbox; Home's is the one inside main.
+const HOME_INBOX = 'main.am-main [data-testid="unified-inbox"]'
+const RAIL_TABS = '[role="tab"], [role="tablist"], [data-testid^="inbox-rail-tab"]'
+const INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates']
+
+/**
+ * Assert the rail is the one unified inbox, stacked: the same list as Home (same section order)
+ * above the reading pane, full width, with no Inbox | Feed tabs. Returns the rail locator, or
+ * null when there is not exactly one rail (already reported).
+ */
+async function assertStackedInboxRail(page, tag) {
+  const rail = page.locator(INBOX_RAIL)
+  const rails = await rail.count()
+  if (rails !== 1) {
+    fail(`${tag}: expected exactly one inbox rail, got ${rails}`)
+    return null
+  }
+  if ((await rail.locator(RAIL_TABS).count()) !== 0) fail(`${tag}: Inbox/Feed tabs still render in the rail`)
+  const view = rail.locator('[data-testid="unified-inbox"]')
+  if ((await view.count()) !== 1) {
+    fail(`${tag}: rail does not render exactly one unified inbox`)
+  } else if ((await view.getAttribute('data-list')) !== 'true' || (await view.getAttribute('data-detail')) !== 'true') {
+    fail(`${tag}: rail should show the unified inbox list and its reading pane`)
+  } else {
+    const rows = (await view.evaluate((el) => getComputedStyle(el).gridTemplateRows.trim())).split(/\s+/).length
+    const cols = (await view.evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim())).split(/\s+/).length
+    if (rows !== 2 || cols !== 1) fail(`${tag}: rail inbox is not a one-column, two-row (list, pane) grid: rows=${rows} cols=${cols}`)
+  }
+  const sections = await rail
+    .locator('[data-testid="inbox-list"] [data-section]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-section')))
+  if (JSON.stringify(sections) !== JSON.stringify(INBOX_SECTION_ORDER)) {
+    fail(`${tag}: rail section order differs from Home order: ${JSON.stringify(sections)}`)
+  }
+  const list = await rail.locator('[data-testid="inbox-list"]').boundingBox()
+  const pane = await rail.locator('[data-testid="inbox-reading-pane"]').boundingBox()
+  if (!list || !pane) fail(`${tag}: rail list or reading pane has no layout box`)
+  else if (pane.y < list.y + list.height - 2) fail(`${tag}: rail is not list above reading pane (list.y=${list.y} h=${list.height} pane.y=${pane.y})`)
+  else if (Math.abs(list.x - pane.x) > 1 || Math.abs(list.width - pane.width) > 1) fail(`${tag}: rail list and pane sit side by side, not stacked`)
+  return rail
+}
+
 async function checkUltrawideFeedDock(browser) {
   const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
   const PINNED = 'aside[aria-label="Decisions and recent activity"]'
@@ -3056,9 +3099,9 @@ async function checkUltrawideFeedDock(browser) {
     if (label === 'home') {
       // Home is the full-bleed Unified Priority Inbox: no content cap, no old
       // scope grid, and the split fills the main area to the docked rail.
-      const inbox = page.locator('[data-testid="unified-inbox"]')
-      if ((await inbox.count()) === 0) {
-        fail(`density-${width} home: missing Unified Priority Inbox`)
+      const inbox = page.locator(HOME_INBOX)
+      if ((await inbox.count()) !== 1) {
+        fail(`density-${width} home: expected exactly one Unified Priority Inbox in main, got ${await inbox.count()}`)
       } else {
         const box = await inbox.boundingBox()
         const mainBox = await page.locator('main.am-main').boundingBox()
@@ -3070,8 +3113,8 @@ async function checkUltrawideFeedDock(browser) {
         }
         const grid = await inbox.evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim())
         if (!/^340px\s/.test(grid)) fail(`density-${width} home: expected 340px inbox list column, got ${grid}`)
-        if ((await page.locator('[data-testid="inbox-reading-pane"]').count()) === 0) {
-          fail(`density-${width} home: inbox reading pane missing`)
+        if ((await inbox.locator('[data-testid="inbox-reading-pane"]').count()) !== 1) {
+          fail(`density-${width} home: inbox reading pane missing from Home's inbox`)
         }
       }
       if ((await page.locator('[data-testid="home-content"]').count()) !== 0) {
@@ -3102,7 +3145,7 @@ async function checkUltrawideFeedDock(browser) {
       const b = main.getBoundingClientRect()
       return a.left < b.right - 1 ? `rail.left=${a.left} main.right=${b.right}` : ''
     }, RAIL)
-    if (overlap) fail(`density-${width} ${label}: Feed rail overlaps main (${overlap})`)
+    if (overlap) fail(`density-${width} ${label}: Inbox rail overlaps main (${overlap})`)
   }
 
   for (const [width, height] of [[2560, 1440], [3440, 1440]]) {
@@ -3122,16 +3165,17 @@ async function checkUltrawideFeedDock(browser) {
       await page.waitForTimeout(500)
       const rail = page.locator(RAIL)
       if ((await rail.count()) === 0) {
-        fail(`ultrawide-${width} ${label}: Feed rail not docked by default`)
+        fail(`ultrawide-${width} ${label}: Inbox rail not docked by default`)
         return
       }
+      await assertStackedInboxRail(page, `ultrawide-${width} ${label}`)
       const r = await rail.boundingBox()
       if (!r) return
       // Docked = a static column flush right inside the shell, not a fixed overlay.
       const position = await rail.evaluate((el) => getComputedStyle(el).position)
-      if (position === 'fixed') fail(`ultrawide-${width} ${label}: Feed rail is still a fixed overlay`)
-      if (Math.abs(r.x + r.width - width) > 1 || r.x < width * 0.7) fail(`ultrawide-${width} ${label}: Feed rail not flush right: ${JSON.stringify(r)}`)
-      if (r.y < 0 || r.y + r.height < height - 1) fail(`ultrawide-${width} ${label}: Feed rail not full height: ${JSON.stringify(r)}`)
+      if (position === 'fixed') fail(`ultrawide-${width} ${label}: Inbox rail is still a fixed overlay`)
+      if (Math.abs(r.x + r.width - width) > 1 || r.x < width * 0.7) fail(`ultrawide-${width} ${label}: Inbox rail not flush right: ${JSON.stringify(r)}`)
+      if (r.y < 0 || r.y + r.height < height - 1) fail(`ultrawide-${width} ${label}: Inbox rail not full height: ${JSON.stringify(r)}`)
       // Main content must end where the rail begins (no overlap, nothing hidden underneath).
       const overlap = await page.evaluate((sel) => {
         const railEl = document.querySelector(sel)
@@ -3141,7 +3185,7 @@ async function checkUltrawideFeedDock(browser) {
         const b = main.getBoundingClientRect()
         return a.left < b.right - 1 ? `rail.left=${a.left} main.right=${b.right}` : ''
       }, RAIL)
-      if (overlap) fail(`ultrawide-${width} ${label}: Feed rail overlaps main (${overlap})`)
+      if (overlap) fail(`ultrawide-${width} ${label}: Inbox rail overlaps main (${overlap})`)
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
       if (overflow) fail(`ultrawide-${width} ${label}: horizontal overflow`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `ultrawide-${label}-${width}.png`) })
@@ -3178,16 +3222,16 @@ async function checkUltrawideFeedDock(browser) {
     }
     await page.locator(RAIL).locator('button[aria-label="Unpin feedbar"]').click()
     await page.waitForTimeout(400)
-    if ((await page.locator(RAIL).count()) !== 0) fail(`ultrawide-${width}: Feed rail still docked after unpin`)
+    if ((await page.locator(RAIL).count()) !== 0) fail(`ultrawide-${width}: Inbox rail still docked after unpin`)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `ultrawide-home-unpinned-${width}.png`) })
     await page.reload({ waitUntil: 'networkidle' })
     await page.waitForTimeout(500)
-    if ((await page.locator(PINNED).count()) !== 0) fail(`ultrawide-${width}: Feed reopened after reload despite explicit unpin`)
+    if ((await page.locator(PINNED).count()) !== 0) fail(`ultrawide-${width}: Inbox rail reopened after reload despite explicit unpin`)
     if ((await page.evaluate(() => localStorage.getItem('amaryl.feed.pinned.v1'))) !== '0') fail(`ultrawide-${width}: unpin not persisted`)
     await ctx.close()
   }
 
-  // Wide (>=1800px, <2200px): nothing opens by default, but the tabbed Inbox | Feed rail docks
+  // Wide (>=1800px, <2200px): nothing opens by default, but the unified inbox rail docks
   // when opened with Cmd/Ctrl+I. Also covers the wide density tier (3-col Home/Fleet Usage,
   // 3-col quotas card, shared caps).
   {
@@ -3196,16 +3240,18 @@ async function checkUltrawideFeedDock(browser) {
     page.on('pageerror', (e) => fail(`wide-1920: page error ${e.message}`))
     await page.goto(`${BASE}/#/`)
     await page.waitForLoadState('networkidle')
-    if ((await page.locator(PINNED).count()) !== 0) fail('wide-1920: Feed open by default below ultra')
+    if ((await page.locator(PINNED).count()) !== 0) fail('wide-1920: Inbox rail open by default below ultra')
     await page.keyboard.press('Control+i')
     const rail = page.locator(RAIL)
     await rail.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920: Cmd+I did not dock the Inbox rail'))
     const r = (await rail.count()) ? await rail.boundingBox() : null
     if (!r) fail('wide-1920: Inbox rail not docked at 1920px')
     else if ((await rail.evaluate((el) => getComputedStyle(el).position)) === 'fixed') fail('wide-1920: Inbox rail still a fixed overlay at 1920px')
-    if ((await page.locator('[data-testid="inbox-rail"]').count()) !== 1) fail('wide-1920: expected one tabbed Inbox rail at 1920px')
-    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-docked')) !== 'true') fail('wide-1920: Inbox rail not marked data-docked=true')
-    if ((await page.locator('aside[aria-label="Decisions and recent activity"]').count()) !== 1) fail('wide-1920: legacy Feed drawer double-rendered beside the Inbox rail')
+    if ((await page.locator(INBOX_RAIL).count()) !== 1) fail('wide-1920: expected one unified inbox rail at 1920px')
+    if ((await page.locator(INBOX_RAIL).getAttribute('data-docked')) !== 'true') fail('wide-1920: Inbox rail not marked data-docked=true')
+    if ((await page.locator(INBOX_RAIL).getAttribute('data-overlay')) !== null) fail('wide-1920: a docked rail must not carry data-overlay')
+    await assertStackedInboxRail(page, 'wide-1920')
+    if ((await page.locator('aside[aria-label="Decisions and recent activity"]').count()) !== 1) fail('wide-1920: more than one rail rendered')
     await assertDensity(page, 1920, 'home')
     await hashNav(page, '#/fleet?tab=usage')
     await page.locator('[data-testid="fleet-usage-grid"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('wide-1920 fleet-usage: grid not visible'))
@@ -3220,9 +3266,10 @@ async function checkUltrawideFeedDock(browser) {
   }
 }
 
-// Decision inbox (bd-hdmub.2): Priority and Everything else buckets with one quiet tag and a wait age,
-// the #/needs split on desktop, list-then-detail on a 390px phone, and the tabbed ultrawide rail
-// (Inbox default with open asks, remembered tab, vertical split, one rail, no horizontal overflow).
+// Decision inbox: Priority and Everything else buckets with one quiet tag and a wait age, the
+// #/needs split on desktop, list-then-detail on a 390px phone, and the stacked ultrawide rail
+// (the unified inbox with open asks on top, decision card in the reading pane below, no tabs,
+// width-only rail prefs, one rail, no horizontal overflow).
 async function checkDecisionInbox(browser) {
   const RAIL = 'aside[data-docked="true"][aria-label="Decisions and recent activity"]'
   const noOverflow = async (page, tag) => {
@@ -3346,7 +3393,7 @@ async function checkDecisionInbox(browser) {
     await ctx.close()
   }
 
-  // Ultrawide tabbed rail.
+  // Ultrawide stacked unified inbox rail.
   for (const [width, height] of [[3440, 1440], [2560, 1440]]) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
     await ctx.route('https://example.com/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }))
@@ -3355,29 +3402,80 @@ async function checkDecisionInbox(browser) {
     page.on('pageerror', (e) => fail(`${tag}: page error ${e.message}`))
     await page.goto(`${BASE}/#/needs`)
     await page.waitForLoadState('networkidle')
-    if ((await page.locator(RAIL).count()) !== 1) fail(`${tag}: expected exactly one rail`)
-    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'inbox') fail(`${tag}: Inbox not default with open asks`)
+    await page.locator(RAIL).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: rail not docked at ultrawide`))
+    const rail = await assertStackedInboxRail(page, tag)
+    if (!rail) {
+      await ctx.close()
+      continue
+    }
     const box = await page.locator(RAIL).boundingBox()
     if (!box || box.width < 440 || box.width > 481 || Math.abs(box.x + box.width - width) > 1) fail(`${tag}: rail not 440-480px flush right: ${JSON.stringify(box)}`)
-    await assertBuckets(page, tag, '[data-testid="inbox-rail"]')
-    const list = await page.locator('[data-testid="inbox-rail-list"]').boundingBox()
-    const detail = await page.locator('[data-testid="inbox-rail-detail"]').boundingBox()
-    if (!list || !detail || detail.y < list.y + list.height - 2) fail(`${tag}: Inbox tab is not list above card`)
-    if (list && Math.abs(list.height / (list.height + detail.height) - 0.5) > 0.05) fail(`${tag}: split not near 50/50 by default`)
-    await page.locator('[data-testid="inbox-rail-tab-feed"]').click()
-    await page.waitForTimeout(300)
-    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'feed') fail(`${tag}: Feed tab did not switch`)
-    if ((await page.locator('[data-testid="inbox-rail-feed"]').count()) !== 1) fail(`${tag}: Feed content missing under Feed tab`)
+    await assertBuckets(page, tag, INBOX_RAIL)
+    // The open asks lead the rail list: the first row is a decision, as on Home.
+    const railFirst = await rail.locator('[data-testid="inbox-list"] [data-section] [data-id]').first().getAttribute('data-id')
+    const homeFirst = await page.locator(`${HOME_INBOX} [data-section] [data-id]`).first().getAttribute('data-id')
+    if (!railFirst || railFirst !== homeFirst) fail(`${tag}: rail does not lead with Home's first row (rail=${railFirst} home=${homeFirst})`)
+    const list = await rail.locator('[data-testid="inbox-list"]').boundingBox()
+    const detail = await rail.locator('[data-testid="inbox-reading-pane"]').boundingBox()
+    if (list && detail && Math.abs(list.height / (list.height + detail.height) - 0.5) > 0.05) fail(`${tag}: stacked rows not near 50/50 by default`)
     if ((await page.locator('aside[aria-label="Decisions and recent activity"]').count()) !== 1) fail(`${tag}: more than one rail`)
-    if ((await page.evaluate(() => localStorage.getItem('amaryl.inbox.rail.v1'))) === null) fail(`${tag}: tab choice not stored under amaryl.inbox.rail.v1`)
+    await noOverflow(page, tag)
+    // The rail pref is width only: nothing remembers a tab, and a stale tab/split value
+    // never leaks back under amaryl.inbox.rail.v1.
+    const readRailPref = () =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem('amaryl.inbox.rail.v1')
+        try { return { raw, value: JSON.parse(raw || 'null') } } catch { return { raw, value: null } }
+      })
+    const assertWidthOnlyPref = (stored, when) => {
+      if (stored.raw === null) return // Nothing is stored until the founder resizes the rail.
+      const v = stored.value
+      if (!v || typeof v !== 'object' || typeof v.width !== 'number' || Object.keys(v).some((k) => k !== 'width')) {
+        fail(`${tag}: amaryl.inbox.rail.v1 should hold a width-only pref ${when}, got ${stored.raw}`)
+      }
+    }
+    assertWidthOnlyPref(await readRailPref(), 'on first open')
+    // An explicit resize is the one write: drag the left edge inward and the narrower width persists.
+    const grip = page.locator(`${INBOX_RAIL} [data-testid="inbox-rail-width-resize"]`)
+    await grip.waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail(`${tag}: rail resize grip missing`))
+    const g = await grip.boundingBox()
+    if (!g) fail(`${tag}: rail resize grip has no layout box`)
+    else {
+      const before = box.width
+      await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(g.x + g.width / 2 + 14, g.y + g.height / 2, { steps: 4 })
+      await page.mouse.up()
+      await page.waitForTimeout(200)
+      const resizedBox = await page.locator(RAIL).boundingBox()
+      if (!resizedBox || !(resizedBox.width < before - 8 && resizedBox.width >= 440)) {
+        fail(`${tag}: dragging the rail edge inward did not narrow it (${before} -> ${resizedBox?.width})`)
+      }
+      const stored = await readRailPref()
+      if (stored.raw === null) fail(`${tag}: resizing the rail did not store its width under amaryl.inbox.rail.v1`)
+      assertWidthOnlyPref(stored, 'after a resize')
+      if (stored.value && typeof stored.value.width === 'number' && resizedBox && Math.abs(stored.value.width - resizedBox.width) > 1) {
+        fail(`${tag}: stored rail width ${stored.value.width} differs from the rendered ${resizedBox.width}`)
+      }
+    }
     await page.reload({ waitUntil: 'networkidle' })
     await page.waitForTimeout(500)
-    if ((await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'feed') fail(`${tag}: tab choice not remembered after reload`)
-    await page.locator('[data-testid="inbox-rail-tab-inbox"]').click()
-    await page.waitForTimeout(200)
-    await page.locator('[data-testid="inbox-rail-list"] [data-id="demo-g1"] button').click()
+    // The rail comes back docked as the same stacked inbox with the resized width after a reload.
+    await page.locator(RAIL).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${tag}: rail not docked after reload`))
+    await assertStackedInboxRail(page, `${tag}-reloaded`)
+    assertWidthOnlyPref(await readRailPref(), 'after reload')
+    const reloadedBox = await page.locator(RAIL).boundingBox()
+    const storedAfter = (await readRailPref()).value
+    const expectedWidth = storedAfter && typeof storedAfter.width === 'number' ? storedAfter.width : box.width
+    if (reloadedBox && Math.abs(reloadedBox.width - expectedWidth) > 1) {
+      fail(`${tag}: rail width not restored after reload (expected ${expectedWidth}, got ${reloadedBox.width})`)
+    }
+    if (reloadedBox && !(reloadedBox.width < box.width - 8)) fail(`${tag}: reload forgot the resized rail width (${box.width} -> ${reloadedBox.width})`)
+    // Selecting a decision row opens its card in the reading pane below the list.
+    await rail.locator('[data-testid="inbox-list"] [data-id="demo-g1"] button').click()
     await page.waitForTimeout(300)
-    await assertDecisionCard(page, tag, '[data-testid="inbox-rail-detail"]')
+    await assertDecisionCard(page, tag, `${INBOX_RAIL} [data-testid="inbox-reading-pane"]`)
+    if ((await rail.locator('[data-testid="inbox-list"]').count()) !== 1) fail(`${tag}: selecting a decision replaced the rail list instead of reading below it`)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-rail-${width}.png`) })
     await ctx.close()
   }
@@ -3576,7 +3674,7 @@ async function checkUltrawideDensityBaseline(browser) {
   }
 }
 
-// Ultrawide Sessions (bd-l0134.7, bd-v8glc.1.6): four native agy panes side by side beside the docked Feed on
+// Ultrawide Sessions: four native agy panes side by side beside the docked unified inbox rail on
 // equal tracks (no per-harness minimum), no horizontal overflow; the 2x2 toggle works and survives a reload.
 // 2200-2560px keeps the same equal tracks (never fewer panes). 1440x900 and 390x844 never auto-open four panes.
 async function checkUltrawideQuad(browser) {
@@ -3636,7 +3734,7 @@ async function checkUltrawideQuad(browser) {
     await openSessions(page)
     await page.waitForTimeout(800)
     const feedDocked = (await page.locator(RAIL).count()) === 1
-    if (!feedDocked) fail(`${tag}: Feed not docked beside Sessions`)
+    if (!feedDocked) fail(`${tag}: Inbox rail not docked beside Sessions`)
     const shell = page.locator('.oc-session')
     const layout = await shell.getAttribute('data-slots')
     const arrangement = await page.locator(GRID).getAttribute('data-arrangement').catch(() => null)
@@ -3655,15 +3753,22 @@ async function checkUltrawideQuad(browser) {
       const xs = boxes.map((b) => b.x)
       if (JSON.stringify(xs) !== JSON.stringify([...xs].sort((a, b) => a - b)) || new Set(xs).size !== 4) fail(`${tag}: panes not side by side: ${JSON.stringify(boxes)}`)
       const railBox = await page.locator(RAIL).boundingBox()
-      if (railBox && Math.max(...boxes.map((b) => b.x + b.w)) > railBox.x + 1) fail(`${tag}: panes overlap the docked Feed`)
+      if (railBox && Math.max(...boxes.map((b) => b.x + b.w)) > railBox.x + 1) fail(`${tag}: panes overlap the docked inbox rail`)
       // Most active first: the needs-founder session leads, then by recency.
       const names = await panes.evaluateAll((els) => els.map((el) => el.firstElementChild?.getAttribute('data-pane-slot')))
       if (JSON.stringify(names) !== JSON.stringify(['0', '1', '2', '3'])) fail(`${tag}: slots out of order: ${JSON.stringify(names)}`)
       await noOverflow(page, tag)
-      // bd-hdmub.2: exactly one rail, tabs Inbox | Feed, Inbox default while asks are open.
-      const railTab = await page.locator(RAIL).getAttribute('data-tab')
-      if (width === 3440 && railTab !== 'inbox') fail(`${tag}: rail should open on Inbox with open asks, got ${railTab}`)
-      if (width === 3440 && (await page.locator('[data-testid="inbox-rail-tab-feed"]').count()) !== 1) fail(`${tag}: Feed tab missing`)
+      // Exactly one rail beside Sessions: the stacked unified inbox with the open asks on top, no tabs.
+      if (width === 3440) {
+        const rail = await assertStackedInboxRail(page, tag)
+        if (rail) {
+          const first = await rail.locator('[data-testid="inbox-list"] [data-section] [data-id]').first().getAttribute('data-id')
+          if (!first) fail(`${tag}: rail list has no rows beside Sessions`)
+          else if (!(await rail.locator(`[data-testid="inbox-section-decisions"] [data-id="${first}"]`).count())) {
+            fail(`${tag}: rail should lead with an open ask beside Sessions, got ${first}`)
+          }
+        }
+      }
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `quad-row-${width}.png`) })
 
       // Explicit segmented switcher: 4x1 | 2x2 | 2x1, each with its glyph and the active choice highlighted.
@@ -3762,10 +3867,9 @@ async function checkUltrawideQuad(browser) {
   }
 }
 
-// Decision card PR B (bd-hdmub.4.2): screenshot compare, Mermaid + diff-impact
-// bar, receipt strip and option cards. One demo ask per block; each ask is
-// opened at phone, desktop and ultrawide (split and tabbed rail) with zero
-// horizontal overflow. Image requests to example.com are stubbed locally.
+// Decision card visual blocks: screenshot compare, Mermaid + diff-impact bar, receipt strip
+// and option cards. One demo ask per block; each ask is opened at phone, desktop and ultrawide
+// (split and stacked rail) with zero horizontal overflow. Image requests to example.com are stubbed locally.
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64',
@@ -3782,19 +3886,15 @@ async function checkDecisionVisualBlocks(browser) {
     )
   }
   const scopeOf = (page, width) =>
-    width >= 2200 ? page.locator('[data-testid="inbox-rail-detail"]') : page.locator('body')
+    width >= 2200 ? page.locator(`${INBOX_RAIL} [data-testid="inbox-reading-pane"]`) : page.locator('body')
 
   const openAsk = async (page, width, id) => {
     if (width < 768) {
       await page.goto(`${BASE}/#/needs/${id}`)
     } else if (width >= 2200) {
       await page.goto(`${BASE}/#/needs`)
-      await page.locator('[data-testid="inbox-rail"]').waitFor({ state: 'visible', timeout: 8000 })
-      const tab = page.locator('[data-testid="inbox-rail-tab-inbox"]')
-      if (tab.count() > 0 && (await page.locator('[data-testid="inbox-rail"]').getAttribute('data-tab')) !== 'inbox') {
-        await tab.click()
-      }
-      await page.locator(`[data-testid="inbox-rail-list"] [data-id="${id}"] button`).click()
+      await page.locator(INBOX_RAIL).waitFor({ state: 'visible', timeout: 8000 })
+      await page.locator(`${INBOX_RAIL} [data-testid="inbox-list"] [data-id="${id}"] button`).click()
     } else {
       await page.goto(`${BASE}/#/needs`)
       await page.locator(`[data-id="${id}"] button`).first().click()
@@ -3908,9 +4008,9 @@ async function checkDecisionVisualBlocks(browser) {
     page.on('console', (m) => { if (m.type() === 'error') fail(`${tag}: console error ${m.text()}`) })
     await assertBlocks(page, width, tag)
     if (width >= 2200) {
-      if ((await page.locator(RAIL).count()) !== 1) fail(`${tag}: expected the tabbed rail at ultrawide`)
-      if ((await page.locator(RAIL).getAttribute('data-tab')) !== 'inbox') fail(`${tag}: rail not on Inbox tab`)
-      if ((await page.locator('[data-testid="inbox-rail-detail"] [data-testid="ask-option-cards"]').count()) !== 1) fail(`${tag}: blocks not inside the tabbed rail`)
+      if ((await page.locator(RAIL).count()) !== 1) fail(`${tag}: expected the unified inbox rail at ultrawide`)
+      await assertStackedInboxRail(page, tag)
+      if ((await page.locator(`${INBOX_RAIL} [data-testid="inbox-reading-pane"] [data-testid="ask-option-cards"]`).count()) !== 1) fail(`${tag}: blocks not inside the rail reading pane`)
     } else {
       if ((await page.locator(RAIL).count()) !== 0) fail(`${tag}: unexpected docked rail below ultrawide`)
     }

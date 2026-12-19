@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
-import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
@@ -30,8 +30,7 @@ import { SessionCanvas } from './sessions/SessionCanvas'
 import { usePanes } from './sessions/usePanes'
 import { Palette, type PaletteItem } from './shell/Palette'
 import { Emblem } from './shell/Emblem'
-import { FeedDrawer, type QuotaAlert } from './shell/FeedDrawer'
-import { buildFeedQuotaAlerts, splitFeedAlerts } from './shell/feedNoiseModel'
+import { splitFeedAlerts } from './shell/feedNoiseModel'
 import { PushNotificationBell } from './shell/PushNotificationControl'
 import { RefreshButton } from './shell/RefreshButton'
 import { buildSignalFeed } from './shell/feedModel'
@@ -56,7 +55,6 @@ import { useInboxTails } from './hooks/useInboxTails'
 import { partitionInbox } from './lib/inboxModel'
 import { IssuesView } from './views/IssuesView'
 import {
-  blockerToContextChip,
   decisionToContextChip,
   dedupeContextChips,
   resolveRepoShortNameForItem,
@@ -65,12 +63,7 @@ import {
 } from './views/homeScopesModel'
 import { formatBeadActionToast } from './hooks/beadActionModel'
 import { extractBoardIssueRevision, extractQueueItemRevision } from './hooks/staleRevisionGuard'
-import {
-  applyOptimisticResolve,
-  reconcileOptimisticResolved,
-  rollbackOptimisticResolve,
-  visibleSoftAlerts,
-} from './hooks/softAlertModel'
+import { visibleSoftAlerts } from './hooks/softAlertModel'
 import { performFullReload, resolveBootBuildId, shouldReloadOnRefresh } from './hooks/refreshModel'
 import { useSessionNotifications } from './hooks/useSessionNotifications'
 import {
@@ -91,7 +84,6 @@ import {
   loadFeedPrefs,
   loadRailPrefs,
   RAIL_OVERLAY_QUERY,
-  resolveRailTab,
   saveFeedAutoHide,
   saveFeedClosed,
   saveFeedPinned,
@@ -102,7 +94,7 @@ import {
 } from './lib/feedDock'
 import { InboxRail } from './shell/InboxRail'
 import { formatPT, setDisplayTimeZone } from './utils/time'
-import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
+import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
 type Feedback = AskFeedback
 type ToastAction = { label: string; onClick: () => void }
@@ -111,7 +103,7 @@ const SIDEBAR_KEY = 'amaryl.sidebar.collapsed'
 const AGY_SETTLED_KEY = 'amaryl.agy.settled.v1'
 const AGY_SNOOZED_KEY = 'amaryl.agy.snoozed.v1'
 const MUTED_LEADS_KEY = 'amaryl.leads.muted.v1'
-const DISMISSED_FEED_KEY = 'amaryl.feed.dismissed.v1'
+const NO_RESOLVED_ALERTS: Set<string> = new Set()
 
 function loadStringSet(key: string): Set<string> {
   try {
@@ -156,13 +148,14 @@ function useMedia(query: string) {
 export function App() {
   const [route, navigate] = useRoute()
   const [inboxSelectedKey, setInboxSelectedKey] = useState<string | null>(null)
+  const [railSelectedKey, setRailSelectedKey] = useState<string | null>(null)
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
   // and is docked open by default at ultra unless the user explicitly closed or unpinned it.
   const isWide = useMedia(WIDE_QUERY)
   const isUltra = useMedia(ULTRA_QUERY)
-  // Under RAIL_DOCK_MIN_PX the tabbed Inbox | Feed rail is an overlay toggled by
+  // Under RAIL_DOCK_MIN_PX the unified inbox rail is an overlay toggled by
   // Cmd/Ctrl+I instead of a docked column.
   const isRailOverlayWidth = useMedia(RAIL_OVERLAY_QUERY)
 
@@ -242,8 +235,6 @@ export function App() {
   const [syncing, setSyncing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [pendingAnswered, setPendingAnswered] = useState<Record<string, { body: string; at: string }>>({})
-  const [optimisticResolvedAlerts, setOptimisticResolvedAlerts] = useState<Set<string>>(() => new Set())
-  const inFlightAlertResolvesRef = useRef<Set<string>>(new Set())
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [selectedOption, setSelectedOption] = useState<number | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
@@ -293,7 +284,6 @@ export function App() {
   const [settledAgy, setSettledAgy] = useState<Set<string>>(() => loadStringSet(AGY_SETTLED_KEY))
   const [snoozedAgy, setSnoozedAgy] = useState<Record<string, number>>(() => loadNumberMap(AGY_SNOOZED_KEY))
   const [mutedLeads, setMutedLeads] = useState<Set<string>>(() => loadStringSet(MUTED_LEADS_KEY))
-  const [dismissedFeed, setDismissedFeed] = useState<Set<string>>(() => loadStringSet(DISMISSED_FEED_KEY))
   const [healthSidebar, setHealthSidebar] = useState<SidebarConfig | null>(null)
 
   const passkey = (queue?.auth_mode || 'webauthn') === 'webauthn'
@@ -770,15 +760,9 @@ export function App() {
     })
   }, [queue])
 
-  useEffect(() => {
-    setOptimisticResolvedAlerts((prev) =>
-      reconcileOptimisticResolved(prev, queue?.alerts, inFlightAlertResolvesRef.current),
-    )
-  }, [queue?.alerts])
-
   const alerts = useMemo(
-    () => visibleSoftAlerts(queue?.alerts, optimisticResolvedAlerts),
-    [queue?.alerts, optimisticResolvedAlerts],
+    () => visibleSoftAlerts(queue?.alerts, NO_RESOLVED_ALERTS),
+    [queue?.alerts],
   )
   const blockerAlertsCount = useMemo(
     () => splitFeedAlerts(alerts).blockers.length,
@@ -849,8 +833,10 @@ export function App() {
     return priority[0] || other[0] || waiting[0] || null
   }, [askList, needs, waiting, routeAskId])
 
-  // A local selection only survives while the user stays on the same inbox route;
-  // deep links and route changes always win.
+  // Home's local selection only survives while the founder stays on the same inbox route;
+  // deep links and route changes always win. The rail keeps its own reading selection across
+  // route changes: a gate deep link still wins at render (see railExplicitKey), but leaving
+  // the route must not blank what the rail is reading.
   useEffect(() => {
     setInboxSelectedKey(null)
   }, [route.name, routeAskId])
@@ -898,10 +884,8 @@ export function App() {
 
   // The pin choice persists (localStorage). At ultra the Feed starts docked open unless the
   // stored choice says otherwise; below ultra it starts closed exactly as before.
-  const [feedPrefs] = useState(() => loadFeedPrefs())
-  const [feedInit] = useState(() => initialFeedState(feedPrefs, isUltra))
+  const [feedInit] = useState(() => initialFeedState(loadFeedPrefs(), isUltra))
   const [feedOpen, setFeedOpen] = useState(feedInit.open)
-  const [feedPinned, setFeedPinned] = useState(feedInit.pinned)
   const [feedAutoHide, setFeedAutoHide] = useState(() => loadFeedAutoHide())
   const updateFeedAutoHide = useCallback((next: boolean) => {
     setFeedAutoHide(next)
@@ -923,19 +907,12 @@ export function App() {
     setRailPrefs(next)
     saveRailPrefs(next)
   }, [])
-  const railTab = resolveRailTab(railPrefs, needs.length)
-  // The one tabbed Inbox | Feed rail is the right rail at every width: at and above
+  // The one right rail is the unified inbox at every width: at and above
   // RAIL_DOCK_MIN_PX it docks as a column when open, below it it is a dismissible
-  // overlay. The legacy Feed drawer never renders beside it.
+  // overlay.
   const railDocked = !isRailOverlayWidth && feedOpen
   const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
-  const setFeedPinnedPersisted = useCallback((pinned: boolean) => {
-    setFeedPinned(pinned)
-    saveFeedPinned(pinned)
-    // Pinning is an explicit "show it" gesture; clear any remembered close.
-    if (pinned) saveFeedClosed(false)
-  }, [])
   const closeFeed = useCallback(() => {
     setFeedOpen(false)
     if (railDocked) saveFeedClosed(true)
@@ -943,7 +920,6 @@ export function App() {
   const unpinInboxRail = useCallback(() => {
     // The overlay control is hidden; never let it (or any other path) write the docked pin pref.
     if (isRailOverlayWidth) return
-    setFeedPinned(false)
     saveFeedPinned(false)
     setFeedOpen(false)
     saveFeedClosed(true)
@@ -956,14 +932,6 @@ export function App() {
     if (!isRailOverlayWidth) saveFeedClosed(feedOpen)
     setFeedOpen(!feedOpen)
   }, [feedOpen, isRailOverlayWidth])
-  // A Feed button/ops-pill click opens the rail on its Feed tab when the rail is
-  // the overlay; Ctrl/Cmd+I and the palette keep the Inbox-first default.
-  const toggleFeedFromButton = useCallback(() => {
-    if (isRailOverlayWidth && !feedOpen && railPrefs.tab !== 'feed') {
-      updateRailPrefs({ ...railPrefs, tab: 'feed' })
-    }
-    toggleFeed()
-  }, [feedOpen, isRailOverlayWidth, railPrefs, toggleFeed, updateRailPrefs])
   const [overdue, setOverdue] = useState<TelemetryOverdueRoute[]>([])
   const triageCount = (board?.triage || []).filter((t) => t.triage_kind === 'blocked' || t.triage_kind === 'stalled').length
   const telemetry = useUiTelemetry({
@@ -976,7 +944,6 @@ export function App() {
     ultra: isUltra,
     tiles: panes.maximized ? 1 : panes.layout.visible,
   })
-  const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([])
   const [turnSeen, setTurnSeen] = useState<TurnSeenMap>(() => loadTurnSeenMap())
 
   // Overdue nudges follow the server's daily rollup; re-check after each flush window.
@@ -1200,23 +1167,6 @@ export function App() {
     [scopes?.products, board?.leads, openDiscussion],
   )
 
-  const discussBlockerAgy = useCallback(
-    (al: SoftAlert) => {
-      const repo = resolveRepoShortNameForItem({
-        repo: al.repo,
-        beadId: al.bead,
-        products: scopes?.products,
-        leads: board?.leads,
-      })
-      openDiscussion({
-        role: 'agy',
-        repo,
-        chips: [blockerToContextChip(al, repo)],
-      })
-    },
-    [scopes?.products, board?.leads, openDiscussion],
-  )
-
   const composerBridge = useMemo<ComposerContextBridge>(
     () => ({
       itemsByTarget: composerItemsByTarget,
@@ -1414,16 +1364,13 @@ export function App() {
   }, [totalAttentionCount])
 
   const recentFeed = useMemo(
-    () =>
-      buildSignalFeed(board, targets, notifications.unreadAgy, notifications.sessionAlerts).filter(
-        (item) => !dismissedFeed.has(item.id),
-      ),
-    [board, targets, notifications.unreadAgy, notifications.sessionAlerts, dismissedFeed],
+    () => buildSignalFeed(board, targets, notifications.unreadAgy, notifications.sessionAlerts),
+    [board, targets, notifications.unreadAgy, notifications.sessionAlerts],
   )
 
   const onInboxRoute = route.name === 'home' || route.name === 'needs'
   // Each repo's lead sessions, read for their latest widget (Discussions & Artifacts rows).
-  const inboxTails = useInboxTails(targets, onInboxRoute)
+  const inboxTails = useInboxTails(targets, onInboxRoute || railOpen)
 
   const homeInboxData = useMemo(
     () =>
@@ -1454,6 +1401,17 @@ export function App() {
     if (isNarrow) return { kind: 'none', key: null, item: null }
     return findHomeInboxSelection(homeInboxData, defaultHomeInboxSelection(homeInboxData))
   }, [route.name, inboxExplicitKey, homeInboxData, isNarrow])
+
+  // The rail owns its reading selection independently of the route: a gate deep link
+  // wins, otherwise its own row choice, otherwise the same most-urgent default Home uses.
+  const railExplicitKey = routeAskId ? askKey(routeAskId) : railSelectedKey
+  const railSelection = useMemo<HomeInboxSelection>(() => {
+    if (railExplicitKey) {
+      const explicit = findHomeInboxSelection(homeInboxData, railExplicitKey)
+      if (explicit.kind !== 'none') return explicit
+    }
+    return findHomeInboxSelection(homeInboxData, defaultHomeInboxSelection(homeInboxData))
+  }, [railExplicitKey, homeInboxData])
 
   // A brief's drill-in lands on Issues scoped to one track (`#/issues?track=<repo>:<track_id>`).
   const issuesTrackScope = useMemo(
@@ -1536,22 +1494,6 @@ export function App() {
     [showToast],
   )
 
-  const dismissFeedItems = useCallback(
-    (ids: string[]) => {
-      if (ids.length === 0) return
-      const prev = new Set(dismissedFeed)
-      const next = new Set(dismissedFeed)
-      for (const id of ids) next.add(id)
-      setDismissedFeed(next)
-      saveStringSet(DISMISSED_FEED_KEY, next)
-      showToast(`Dismissed ${ids.length} feed ${ids.length === 1 ? 'item' : 'items'}`, () => {
-        setDismissedFeed(prev)
-        saveStringSet(DISMISSED_FEED_KEY, prev)
-      })
-    },
-    [dismissedFeed, showToast],
-  )
-
   // Native macOS/iOS PWA Dock badge for pending founder decisions + session attention
   useEffect(() => {
     const nav = navigator as Navigator & {
@@ -1563,17 +1505,6 @@ export function App() {
     if (count > 0) void nav.setAppBadge(count).catch(() => {})
     else void nav.clearAppBadge().catch(() => {})
   }, [totalAttentionCount])
-
-  // Derive conditional low-quota alerts when the Feedbar opens
-  useEffect(() => {
-    if (!feedOpen) return
-    if (!usage) {
-      void refreshUsage(false)
-      return
-    }
-    // Only active primary/overflow lanes earn a Feed banner; idle providers stay in Fleet -> Usage.
-    setQuotaAlerts(buildFeedQuotaAlerts(usage))
-  }, [feedOpen, usage, refreshUsage])
 
   /** Cmd+. : toggle the agy buddy beside the lead, through the slot reducer. */
   const toggleAgy = useCallback(() => {
@@ -1843,31 +1774,6 @@ export function App() {
       }
     },
     [needs, route, navigate, showToast, refreshScopes],
-  )
-
-  const handleResolveAlert = useCallback(
-    async (key: string): Promise<boolean> => {
-      const cleanKey = key.trim()
-      if (!cleanKey) return false
-      inFlightAlertResolvesRef.current.add(cleanKey)
-      setOptimisticResolvedAlerts((prev) => applyOptimisticResolve(prev, cleanKey))
-      try {
-        const res = await resolveAlert(cleanKey)
-        if (res.alerts) {
-          setQueue((prev) => (prev ? { ...prev, alerts: res.alerts } : prev))
-        }
-        showToast('Resolved blocker alert')
-        void refreshScopes(true)
-        return true
-      } catch (err) {
-        setOptimisticResolvedAlerts((prev) => rollbackOptimisticResolve(prev, cleanKey))
-        showToast(err instanceof Error ? err.message : 'Failed to resolve alert')
-        return false
-      } finally {
-        inFlightAlertResolvesRef.current.delete(cleanKey)
-      }
-    },
-    [showToast, refreshScopes],
   )
 
   const runBeadAction = useCallback(
@@ -2467,9 +2373,9 @@ export function App() {
     [detailId, board, queue?.items],
   )
 
-  const askView = (
+  const renderAsk = (item: QueueItem | null) => (
     <AskView
-      item={inboxSelection.kind === 'gate' ? inboxSelection.item : selectedItem}
+      item={item}
       detail={detail}
       askListIds={askListIds}
       authMode={queue?.auth_mode || 'webauthn'}
@@ -2496,6 +2402,8 @@ export function App() {
       onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
     />
   )
+  const askView = renderAsk(inboxSelection.kind === 'gate' ? inboxSelection.item : selectedItem)
+  const railAskView = renderAsk(railSelection.kind === 'gate' ? railSelection.item : selectedItem)
 
   const demoBanner = shouldShowDemoBanner(queue?.demo, demoBannerDismissed) ? (
     <div
@@ -2535,6 +2443,13 @@ export function App() {
     </div>
   ) : null
 
+  // Home -> Sessions: remember Home so the toolbar's Back button returns to it.
+  const openInboxSession = (targetName: string) => {
+    const origin = captureReturnOrigin()
+    if (origin) setSessionReturnOrigin(origin)
+    openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
+  }
+
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
     view = (
@@ -2548,7 +2463,7 @@ export function App() {
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
         webPush={webPush}
-        onToggleFeed={() => toggleFeedFromButton()}
+        onToggleFeed={() => toggleFeed()}
         refreshingBriefs={briefsRefreshing}
         briefRefreshErrors={briefRefreshErrors}
         repoHues={inboxRepoHues}
@@ -2564,12 +2479,7 @@ export function App() {
           setInboxSelectedKey(null)
           if (routeAskId) navigate({ name: 'home' })
         }}
-        // Home -> Sessions: remember Home so the toolbar's Back button returns to it.
-        onOpenSession={(targetName) => {
-          const origin = captureReturnOrigin()
-          if (origin) setSessionReturnOrigin(origin)
-          openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
-        }}
+        onOpenSession={openInboxSession}
         onDetail={(issueId) => setDetailId(issueId)}
         onRefreshBrief={(repo) => void refreshBrief(repo)}
       />
@@ -2589,7 +2499,7 @@ export function App() {
         loading={loading}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => toggleFeedFromButton()}
+        onToggleFeed={() => toggleFeed()}
         onOpenDetail={openDetail}
         onBeadAction={runBeadAction}
         refreshing={globalRefreshing}
@@ -2631,7 +2541,7 @@ export function App() {
         onRefreshSpeed={(force) => void refreshSpeed(speedWindowRef.current, Boolean(force))}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
-        onToggleFeed={() => toggleFeedFromButton()}
+        onToggleFeed={() => toggleFeed()}
         onRefresh={() => void refreshFleet(true)}
         onRefreshUsage={() => void refreshUsage(true)}
         globalRefreshing={globalRefreshing}
@@ -2643,41 +2553,6 @@ export function App() {
     )
 
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
-
-  // One FeedDrawer, always embedded in the tabbed Inbox | Feed rail. The rail itself is
-  // docked at >= RAIL_DOCK_MIN_PX and an overlay below it, so no legacy standalone drawer
-  // renders beside it.
-  const feedNode = (docked: boolean, embedded = false) => (
-    <FeedDrawer
-      open={feedOpen && (!railOverlay || embedded)}
-      pinned={feedPinned}
-      docked={docked}
-      embedded={embedded}
-      passkey={passkey}
-      needs={needs}
-      alerts={alerts}
-      waiting={waiting}
-      holds={board?.review_holds ?? []}
-      recent={recentFeed}
-      quotaAlerts={quotaAlerts}
-      products={scopes?.products}
-      leads={board?.leads}
-      notificationsEnabled={notifications.browserEnabled}
-      chimeEnabled={notifications.chimeEnabled}
-      onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
-      onToggleChime={notifications.toggleChime}
-      onClose={closeFeed}
-      onTogglePin={() => setFeedPinnedPersisted(!feedPinned)}
-      onSubmitAnswer={answer}
-      onResolveAlert={handleResolveAlert}
-      onDiscussDecisionAgy={discussDecisionAgy}
-      onDiscussAlertAgy={discussBlockerAgy}
-      onDismissFeedItems={dismissFeedItems}
-      onOpenAsk={openAsk}
-      onOpenSession={(t) => openSession(t)}
-      onOpenDetail={setDetailId}
-    />
-  )
 
   return (
     <div className="oc-shell am-app flex h-full w-full min-h-0 min-w-0 overflow-hidden bg-background text-foreground" data-route={route.name}>
@@ -2773,7 +2648,7 @@ export function App() {
               unreadTargets={notifications.unreadTargets}
               unreadAgy={notifications.unreadAgy}
               onOpenSessions={() => setSheetOpen(true)}
-              onToggleFeed={() => toggleFeedFromButton()}
+              onToggleFeed={() => toggleFeed()}
               onNeeds={() => navigate({ name: 'needs' })}
               notificationsEnabled={notifications.browserEnabled}
               chimeEnabled={notifications.chimeEnabled}
@@ -2822,16 +2697,33 @@ export function App() {
           overlay={railOverlay}
           autoHide={feedAutoHide}
           prefs={railPrefs}
-          tab={railTab}
-          needs={needs}
-          waiting={waiting}
-          products={scopes?.products}
-          leads={board?.leads}
-          selectedId={selectedItem?.id ?? null}
-          onSelect={(id) => openAsk(id)}
-          onDiscussAgy={discussDecisionAgy}
-          ask={askView}
-          feed={feedNode(false, true)}
+          data={homeInboxData}
+          selected={railSelection}
+          ask={railAskView}
+          timeZone={board?.internals?.timezone}
+          alertsCount={blockerAlertsCount}
+          unreadFeed={hasUnreadFeed}
+          webPush={webPush}
+          refreshingBriefs={briefsRefreshing}
+          briefRefreshErrors={briefRefreshErrors}
+          repoHues={inboxRepoHues}
+          onToggleFeed={toggleFeed}
+          onSettings={openSettings}
+          // The rail reads in place: every row kind, decisions included, opens in the pane
+          // below the list without taking over the main view. (Home's list still navigates
+          // to the decision page.) A gate deep link shown in the rail gives way to the
+          // founder's own choice.
+          onSelect={(key) => {
+            setRailSelectedKey(key)
+            if (routeAskId) navigate({ name: 'home' })
+          }}
+          onBack={() => {
+            setRailSelectedKey(null)
+            if (routeAskId) navigate({ name: 'home' })
+          }}
+          onOpenSession={openInboxSession}
+          onDetail={(issueId) => setDetailId(issueId)}
+          onRefreshBrief={(repo) => void refreshBrief(repo)}
           onPrefsChange={updateRailPrefs}
           onClose={closeFeed}
           onTogglePin={unpinInboxRail}
