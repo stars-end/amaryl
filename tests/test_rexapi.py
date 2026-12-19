@@ -324,7 +324,7 @@ def test_owner_of_is_whoever_asserted_the_context(monkeypatch) -> None:
     assert owner_of({"id": "g", "_blocked_work": [], "assignee": "claude:x", "metadata": {"lead": "Data"}}) == "claude:x"
     assert owner_of({"id": "g", "_blocked_work": [], "assignee": "", "metadata": {"lead": "Data"}}) == "Data"
     assert owner_of({"id": "g", "_blocked_work": [], "created_by": "codex:01a2:host",
-                     "metadata": {"owner_session": "ses_lead_0001"}}) == "ses_lead_0001"
+                     "metadata": {"owner_session": "ses_example"}}) == "ses_example"
     assert owner_of({"id": "g", "_blocked_work": [], "created_by": "codex:01a2:host", "metadata": {}}) == "codex:01a2:host"
     assert owner_of({"id": "g", "_blocked_work": [], "metadata": {}}) == ""
 
@@ -341,35 +341,134 @@ def test_owner_of_is_whoever_asserted_the_context(monkeypatch) -> None:
 
 
 def test_owner_label_falls_back_to_owner_session_lead_when_blocked_assignee_is_null(monkeypatch, tmp_path) -> None:
-    """An unassigned blocked Bead still gets provenance when the gate names its owning
-    session: resolve that session to the pinned lead name, not an opaque id."""
+    """An unassigned blocked Bead still gets provenance when the blocked or gate Bead
+    names its owning session: resolve that session to the pinned lead name, never an
+    opaque session id or a worker actor string."""
     pins = tmp_path / "tab-sessions"
-    pins.write_text("helios-api=ses_lead_0001\n", encoding="utf-8")
-    gate = _gate("unassigned-owner-session", "2026-01-01T00:00:00Z", blocked=(1,))
+    pins.write_text("helios-api=ses_example\n", encoding="utf-8")
+    gate = _gate("unassigned-owner-session", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
     gate["_blocked_work"][0]["assignee"] = None
-    gate["created_by"] = "worker:ses_worker_0001:bd-x"
-    gate["metadata"]["owner_session"] = "ses_lead_0001"
+    gate["created_by"] = "worker:ses_example_worker:bd-x"
+    gate["metadata"]["owner_session"] = "ses_example"
     row = {i["id"]: i for i in _queue(monkeypatch, [gate], web_session_pins_file=pins)}["unassigned-owner-session"]
     assert row["owner_label"] == "helios-api"
+    assert "ses_" not in row["owner_label"].lower()
     assert row["age"], "the byline still pairs with the wait age"
+
+    # The owning session can live on the blocked Bead itself, even when the blocked
+    # row carries a worker actor as its assignee: the pinned lead still owns the work.
+    gate2 = _gate("unassigned-blocked-owner-session", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
+    gate2["_blocked_work"][0]["assignee"] = "worker:ses_example_worker:bd-y"
+    gate2["_blocked_work"][0]["metadata"]["owner_session"] = "ses_example"
+    gate2["created_by"] = "worker:ses_example_worker:bd-x"
+    row2 = {i["id"]: i for i in _queue(monkeypatch, [gate2], web_session_pins_file=pins)}["unassigned-blocked-owner-session"]
+    assert row2["owner_label"] == "helios-api"
+    assert "ses_" not in row2["owner_label"].lower()
+
+
+def test_owner_label_falls_back_to_repo_worker_when_owner_session_is_not_pinned(monkeypatch, tmp_path) -> None:
+    """An unpinned worker session (or worker creator) falls back to a readable role plus
+    repo, else Unattributed: the byline never contains raw session ids or actor strings."""
+    pins = tmp_path / "tab-sessions"
+    pins.write_text("other-lead=ses_example_other\n", encoding="utf-8")
+    gate = _gate("unpinned-owner-session", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
+    gate["_blocked_work"][0]["assignee"] = None
+    gate["created_by"] = "worker:ses_example_worker:bd-x"
+    gate["metadata"]["owner_session"] = "ses_example"
+    row = {i["id"]: i for i in _queue(monkeypatch, [gate], web_session_pins_file=pins)}["unpinned-owner-session"]
+    assert row["owner_label"] == "helios-api worker"
+    assert "ses_" not in row["owner_label"].lower()
+    assert row["age"]
+
+    # With no owning session at all, the worker creator still maps to a readable fallback.
+    gate2 = _gate("unpinned-worker-creator", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
+    gate2["_blocked_work"][0]["assignee"] = None
+    gate2["created_by"] = "worker:ses_example_worker:bd-x"
+    row2 = {i["id"]: i for i in _queue(monkeypatch, [gate2], web_session_pins_file=pins)}["unpinned-worker-creator"]
+    assert row2["owner_label"] == "helios-api worker"
+    assert "ses_" not in row2["owner_label"].lower()
+
+    # Without a repo to disambiguate a bare session id, open asks read Unattributed.
+    gate3 = _gate("unpinned-no-repo", "2026-01-01T00:00:00Z", blocked=(1,))
+    gate3["_blocked_work"][0]["assignee"] = None
+    gate3["created_by"] = "worker:ses_example_worker:bd-x"
+    gate3["metadata"]["owner_session"] = "ses_example"
+    row3 = {i["id"]: i for i in _queue(monkeypatch, [gate3], web_session_pins_file=pins)}["unpinned-no-repo"]
+    assert row3["owner_label"] == "Unattributed"
 
 
 def test_owner_label_falls_back_to_created_by_when_blocked_assignee_is_null(monkeypatch) -> None:
-    """With no assignee and no owning session, the gate's creator names the owner."""
-    gate = _gate("unassigned-created-by", "2026-01-01T00:00:00Z", blocked=(1,))
+    """With no assignee and no owning session, the gate's creator names the owner;
+    readable actor labels keep their detail, generic roles pair with the repo."""
+    gate = _gate("unassigned-created-by", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
     gate["_blocked_work"][0]["assignee"] = None
     gate["created_by"] = "codex:01a2:host"
     row = {i["id"]: i for i in _queue(monkeypatch, [gate])}["unassigned-created-by"]
     assert row["owner_label"] == "Codex · 01a2"
+    assert "ses_" not in row["owner_label"].lower()
 
-    # A worker actor id maps to a generic role; the owner fallback keeps the
-    # session suffix so the card never reads the bare role "per Worker".
-    gate["id"] = "unassigned-generic-worker"
-    gate["_blocked_work"][0]["id"] = "work-unassigned-generic-worker-0"
-    gate["created_by"] = "worker:ses_worker_0001:bd-x"
-    row = {i["id"]: i for i in _queue(monkeypatch, [gate])}["unassigned-generic-worker"]
-    assert row["owner_label"].startswith("Worker · ")
-    assert row["owner_label"] != "Worker"
+    # A tool session whose id is not pinned keeps a readable role plus repo.
+    gate2 = _gate("unassigned-tool-session", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
+    gate2["_blocked_work"][0]["assignee"] = None
+    gate2["created_by"] = "codex:ses_example_worker:host"
+    row2 = {i["id"]: i for i in _queue(monkeypatch, [gate2])}["unassigned-tool-session"]
+    assert row2["owner_label"] == "helios-api codex"
+    assert "ses_" not in row2["owner_label"].lower()
+
+
+def test_owner_label_never_returns_a_raw_session_id(monkeypatch, tmp_path) -> None:
+    """No provenance input yields raw session text, even when the session is unpinned."""
+    from amaryl.config import BoardConfig
+    from amaryl.rexapi import owner_label
+
+    pins = tmp_path / "tab-sessions"
+    pins.write_text("helios-api=ses_example\n", encoding="utf-8")
+    cfg = BoardConfig(demo=False, web_session_pins_file=pins)
+    pinned = {"ses_example": "helios-api", "ses_example_other": "other-lead"}
+    for raw in (
+        "ses_example_worker",
+        "worker:ses_example_worker:bd-x",
+        "codex:ses_example_worker:host",
+        "worker",
+        "ses_example",
+        "helios-api",
+        "codex:01a2:host",
+        "",
+    ):
+        label = owner_label(cfg, raw, pinned, repo="helios-api")
+        assert label, f"{raw!r} must never produce an empty byline"
+        assert "ses_" not in label.lower(), f"{raw!r} leaked a session id as {label!r}"
+
+
+def test_lead_field_stays_empty_for_an_unassigned_blocked_bead(monkeypatch, tmp_path) -> None:
+    """`lead` feeds Discuss/nudge/dispatch targets, so an unassigned blocked Bead must
+    not push owner_session or created_by into it; provenance belongs only in owner_label."""
+    pins = tmp_path / "tab-sessions"
+    pins.write_text("helios-api=ses_example\n", encoding="utf-8")
+    gate = _gate("unassigned-lead-field", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
+    gate["_blocked_work"][0]["assignee"] = None
+    gate["created_by"] = "worker:ses_example_worker:bd-x"
+    gate["metadata"]["owner_session"] = "ses_example"
+    row = {i["id"]: i for i in _queue(monkeypatch, [gate], web_session_pins_file=pins)}["unassigned-lead-field"]
+    assert row["lead"] == "", "no lead: the blocked Bead is unassigned and the gate names no lead"
+    assert row["owner_label"] == "helios-api"
+
+    # An explicit gate lead still ships unchanged.
+    gate2 = _gate("explicit-lead-field", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api",
+                  meta={"lead": "helios-api:oc"})
+    gate2["_blocked_work"][0]["assignee"] = None
+    gate2["created_by"] = "worker:ses_example_worker:bd-x"
+    gate2["metadata"]["owner_session"] = "ses_example"
+    row2 = {i["id"]: i for i in _queue(monkeypatch, [gate2], web_session_pins_file=pins)}["explicit-lead-field"]
+    assert row2["lead"] == "helios-api:oc"
+
+    # The lead never falls back to the blocked row's owning session either.
+    gate3 = _gate("legacy-lead-field", "2026-01-01T00:00:00Z", blocked=(1,), repo="helios-api")
+    gate3["_blocked_work"][0]["assignee"] = None
+    gate3["_blocked_work"][0]["metadata"]["owner_session"] = "ses_example"
+    row3 = {i["id"]: i for i in _queue(monkeypatch, [gate3], web_session_pins_file=pins)}["legacy-lead-field"]
+    assert row3["lead"] == ""
+    assert row3["owner_label"] == "helios-api"
 
 
 def test_founder_asks_keeps_blocked_metadata_for_prod_detection() -> None:
