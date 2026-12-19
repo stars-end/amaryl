@@ -16,7 +16,7 @@
  * repo's lead session tail carries the server-attached `widgets[]` of its
  * latest assistant message (the Discussions & Artifacts rows), and
  * `POST /api/scopes/<repo>/refresh` re-dates one brief (Refresh brief).
- * Needs Decision v1.1 (bd-hdmub.11): the gate rows carry the server's flat
+ * Needs Decision v1.1: the gate rows carry the server's flat
  * order fields (`effective_priority`, `repo_rank`, `risk`, `revision`), one is
  * `withdraw_requested`, and `POST /api/question` appends a `FENG_QUESTION`
  * comment and bumps the revision without ever resolving the gate.
@@ -136,7 +136,7 @@ function workersFor(repo) {
 const needsYou = new Set()
 
 /**
- * "Need more information" replies (bd-hdmub.11), keyed by Bead id, in the shape the real
+ * "Need more information" replies (Needs Decision v1.1), keyed by Bead id, in the shape the real
  * server returns from `/api/detail`: `POST /api/question` appends one `FENG_QUESTION` comment
  * to the gate and to the Bead it blocks, and bumps the gate's `comment_count`/`revision`
  * (`updated_at#<count>`) without ever resolving it. Cleared by `/__fixture/reset`.
@@ -342,7 +342,7 @@ const emptyBoard = {
 }
 
 const queueGates = [
-  // v1.1 (bd-hdmub.11): the server computes the flat Needs Decision order and the
+  // Needs Decision v1.1: the server computes the flat Needs Decision order and the
   // client consumes it. The fixture rows carry exactly the fields `rexapi.queue_items`
   // emits: effective_priority, repo_rank, risk (a badge, never a rank), tag,
   // withdraw_requested, comment_count and revision (`updated_at#<comment_count>`).
@@ -908,7 +908,7 @@ const server = createServer(async (req, res) => {
         answer: item?.answer ? { id: 'fixture-answer', created_at: item.answered_at || now(), text: item.answer } : null,
       })
     }
-    // "Need more information" (bd-hdmub.11): a non-consuming reply. The real server writes one
+    // "Need more information" (Needs Decision v1.1): a non-consuming reply. The real server writes one
     // FENG_QUESTION comment on the gate and its blocked Bead and leaves the gate open; there is
     // deliberately no `/api/answer` route here, so a reply that tried to resolve a gate would 404
     // and the gate's "nothing was written to /api/answer" check would fail on the request.

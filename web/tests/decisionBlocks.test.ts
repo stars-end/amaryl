@@ -141,7 +141,7 @@ describe('receipt strip (bd-hdmub.4.2)', () => {
   })
 })
 
-describe('provenance on owner-asserted strips (bd-hdmub.11)', () => {
+describe('provenance on owner-asserted strips (Needs Decision v1.1)', () => {
   const impact = diffImpactFor({ pr: '#412', pr_additions: 84, pr_deletions: 19, pr_files: 6, ci: 'green', key_hunk: '- a\n+ b' })!
   const receipt = receiptFor({ redZone: 'One-way.', context: { target_env: 'production', reversibility: 'irreversible', spend_cap: 400, spend_used: 360 } })!
 

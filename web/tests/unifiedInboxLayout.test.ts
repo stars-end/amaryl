@@ -250,6 +250,19 @@ test('the "Withdrawn by owner" strip is collapsed by default, expands on tap and
     } as never),
   )
   assert.match(openingTag(gateIds, 'inbox-withdrawn-toggle'), /aria-expanded="true"/, 'expanded on tap')
+  // Expanded, each withdrawn gate is a row that selects like any gate, and is labelled withdrawn:
+  // the muted styling is shared with Answered, the bucket is not.
+  const rowTag = (id: string): string => {
+    const at = gateIds.indexOf(`data-id="${id}"`)
+    assert.ok(at >= 0, `expanded strip renders the ${id} row`)
+    return gateIds.slice(gateIds.lastIndexOf('<', at), gateIds.indexOf('>', at) + 1)
+  }
+  for (const id of ['wd-1', 'wd-2']) {
+    const tag = rowTag(id)
+    assert.match(tag, /data-testid="inbox-row"/, `${id} renders as an inbox row`)
+    assert.match(tag, /data-bucket="withdrawn"/, `${id} is a withdrawn row, not an answered one`)
+  }
+  assert.doesNotMatch(gateIds, /data-bucket="answered"/, 'no withdrawn row is relabelled answered')
   // The strip sits after the live gates and before Answered; the live list is not disturbed.
   assert.ok(position(collapsed, 'inbox-section-decisions') < position(collapsed, 'inbox-withdrawn'))
   // No withdrawn rows: no strip at all.

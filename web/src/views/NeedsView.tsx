@@ -65,12 +65,18 @@ export function InboxRow({
   selectedId,
   onSelect,
   tone,
+  bucket,
   repoTitle,
 }: {
   item: QueueItem
   selectedId: string | null
   onSelect: (id: string) => void
   tone: 'risk' | 'muted'
+  /**
+   * The logical list this row belongs to, for `data-bucket`. Defaults to the live ask's own bucket
+   * and to `answered` for a muted row; a withdrawn row is muted but not answered, so it says so.
+   */
+  bucket?: 'priority' | 'other' | 'answered' | 'withdrawn'
   repoTitle?: string
 }) {
   const isRed = tone === 'risk' && Boolean(item.red_zone)
@@ -86,7 +92,7 @@ export function InboxRow({
       )}
       data-red={isRed ? 'true' : undefined}
       data-selected={isSelected ? 'true' : undefined}
-      data-bucket={tone === 'risk' ? item.bucket || 'other' : 'answered'}
+      data-bucket={bucket || (tone === 'risk' ? item.bucket || 'other' : 'answered')}
       data-tag={tone === 'risk' ? inboxTagOf(item) || undefined : undefined}
       data-testid="inbox-row"
       data-id={item.id}
@@ -248,6 +254,7 @@ export function InboxList({
                 selectedId={selectedId}
                 onSelect={onSelect}
                 tone="muted"
+                bucket="withdrawn"
               />
             ))}
         </section>

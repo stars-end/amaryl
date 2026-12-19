@@ -97,7 +97,7 @@ describe('Withdrawn by owner strip', () => {
     const groups = partitionInbox(needs, [])
     assert.deepEqual(groups.priority.map((i) => i.id), ['live-1'])
     assert.deepEqual(groups.withdrawn.map((i) => i.id), ['wd-1', 'wd-2'], 'withdrawn rows keep the flat order inside the strip')
-    const { buildHomeInboxData, defaultHomeInboxSelection } = await import('../src/inbox/inboxUnifiedModel.ts')
+    const { buildHomeInboxData, buildInboxData, defaultHomeInboxSelection } = await import('../src/inbox/inboxUnifiedModel.ts')
     const data = buildHomeInboxData({ needs })
     assert.deepEqual(data.withdrawn.map((i) => i.id), ['wd-1', 'wd-2'])
     assert.deepEqual(data.gates.map((i) => i.id), ['live-1'], 'withdrawn gates are not live gates')
@@ -105,6 +105,31 @@ describe('Withdrawn by owner strip', () => {
     assert.equal(defaultHomeInboxSelection(data), 'ask:live-1')
     // A deep link still opens the withdrawn gate: a lead cannot close it, only the owner resolves it.
     assert.equal(defaultHomeInboxSelection(data, { routeAskId: 'wd-2' }), 'ask:wd-2')
+
+    // ...and the key it produces has to resolve to that gate. The strip's row and a deep link both
+    // select `ask:<withdrawn id>`; an unresolvable key would open nothing.
+    const { findHomeInboxSelection, findInboxSelection } = await import('../src/inbox/inboxUnifiedModel.ts')
+    const withdrawn = findHomeInboxSelection(data, 'ask:wd-2')
+    assert.equal(withdrawn.kind, 'gate', 'a withdrawn gate key resolves to a gate, not to nothing')
+    if (withdrawn.kind !== 'gate') return
+    assert.equal(withdrawn.item.id, 'wd-2')
+    assert.equal(withdrawn.bucket, 'withdrawn')
+    // The live gate still resolves to its own row, and the first withdrawn one too.
+    const live = findHomeInboxSelection(data, 'ask:live-1')
+    assert.equal(live.kind === 'gate' && live.item.id, 'live-1')
+    assert.equal(live.kind === 'gate' && live.bucket, 'priority')
+    assert.equal(findHomeInboxSelection(data, 'ask:wd-1').kind, 'gate')
+    // An unknown id is still nothing: resolving withdrawn must not turn every key into a gate.
+    assert.deepEqual(findHomeInboxSelection(data, 'ask:nope'), { kind: 'none', key: null, item: null })
+    // The plain inbox resolver resolves withdrawn gates the same way.
+    const inbox = buildInboxData({ needs })
+    const row = findInboxSelection(inbox, 'ask:wd-2')
+    assert.ok(row && row.kind === 'ask', 'findInboxSelection resolves a withdrawn gate')
+    if (row && row.kind === 'ask') {
+      assert.equal(row.item.id, 'wd-2')
+      assert.equal(row.bucket, 'withdrawn')
+    }
+    assert.equal(findInboxSelection(inbox, 'ask:nope'), null)
   })
 })
 
