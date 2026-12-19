@@ -1491,13 +1491,29 @@ export function App() {
   // alone the rail rendered a list row, without description or comments. Fetch the rail's
   // own detail, reusing the main one when both read the same gate. It only loads while the
   // rail is open, and only for a gate: a reading row (brief, artifact, update) has none.
-  const railGateId = railOpen && railSelection.kind === 'gate' ? railSelection.item.id : null
+  // The rail reads its revision, not the main view's: a comment on the rail's gate (a question
+  // asked from the rail card, or the owner's reply) moves that row's revision, and the card
+  // has to read the thread again. The main detail is reused only while it is that gate's and
+  // as new as the row; past that the rail fetches for itself.
+  const railGate = railOpen && railSelection.kind === 'gate' ? railSelection : null
+  const railGateId = railGate ? railGate.item.id : null
+  const railRevision = railGate ? cardRevision(railGate.item) : ''
+  // The main view's detail may stand in for the rail's while it is the same gate's and as new
+  // as the rail's row. The rows are compared, not the detail: a row's revision is the one
+  // place a comment (a question from this card, the owner's reply) shows without a stamp.
+  const mainDetailIsCurrent =
+    Boolean(detail) &&
+    railGateId !== null &&
+    selectedItem !== null &&
+    selectedItem.id === railGateId &&
+    String(detail?.issue?.id || '') === railGateId &&
+    cardRevision(selectedItem) === railRevision
   useEffect(() => {
     if (!railGateId) {
       setRailDetail(null)
       return
     }
-    if (detail && String(detail.issue?.id || '') === railGateId) {
+    if (mainDetailIsCurrent) {
       setRailDetail(detail)
       return
     }
@@ -1508,7 +1524,7 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [railGateId, detail])
+  }, [railGateId, railRevision, detail, mainDetailIsCurrent])
 
   // A brief's drill-in lands on Issues scoped to one track (`#/issues?track=<repo>:<track_id>`).
   const issuesTrackScope = useMemo(
