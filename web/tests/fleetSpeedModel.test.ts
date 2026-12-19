@@ -86,6 +86,9 @@ describe('Shipping Speed: status is the snapshot, never recomputed', () => {
     assert.match(text, /oldest_open_pr_age_s_red/)
     assert.match(text, /52\.0h/)
     assert.match(text, /48\.0h/)
+    // a count metric keeps its plain numbers (120 >= 50, never 2m)
+    assert.match(text, /pool_saturated_warn 120 ≥ 50/)
+    assert.doesNotMatch(text, /pool_saturated_warn 2m|2m ≥ 50/)
     assert.equal(reasonText(fixture.primitives.control_plane), 'source unavailable')
     assert.equal(reasonText(fixture.primitives.waterfall), 'ttm_p90_warn 4.3h ≥ 4.0h · clean_dirty_penalty_warn 40m ≥ 30m')
     // a null observed (source unavailable) never prints as 0

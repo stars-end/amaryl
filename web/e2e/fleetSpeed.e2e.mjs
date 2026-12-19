@@ -81,6 +81,8 @@ for (const [w, h] of VIEWPORTS) {
   if (banner.status !== 'red') fail(`${tag}: banner status is "${banner.status}", expected red`)
   const bn = await page.locator('[data-testid="fleet-speed-bottleneck"]').innerText()
   if (!bn.includes('oldest_open_pr_age_s_red')) fail(`${tag}: banner does not name the queue_capacity reason (got "${bn}")`)
+  if (!bn.includes('pool_saturated_warn 120 ≥ 50')) fail(`${tag}: count reason is not plain numbers (got "${bn}")`)
+  if (bn.includes('2m ≥ 50')) fail(`${tag}: count reason formatted as a duration (got "${bn}")`)
   if (!banner.text.includes('Queue vs Capacity')) fail(`${tag}: banner does not name the bottleneck primitive`)
 
   const panels = await page.locator('[data-speed-panel]').evaluateAll((els) => els.map((e) => [e.dataset.speedPanel, e.dataset.status, Math.round(e.getBoundingClientRect().height)]))

@@ -78,7 +78,8 @@
     "queue_capacity": {
       "status": "red",
       "status_reasons": [
-        {"rule": "oldest_open_pr_age_s_red", "observed": 187200.0, "threshold": 172800}
+        {"rule": "oldest_open_pr_age_s_red", "observed": 187200.0, "threshold": 172800},
+        {"rule": "pool_saturated_warn", "observed": 120, "threshold": 50}
       ],
       "metrics": {
         "ready_p0": 2,
@@ -88,7 +89,7 @@
         "zero_worker_pct": 4.2,
         "oldest_open_pr_age_s": 187200.0,
         "stale_in_progress": 2,
-        "pool_saturated_events": 12
+        "pool_saturated_events": 120
       },
       "source_errors": {}
     },

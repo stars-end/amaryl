@@ -1792,6 +1792,8 @@ export interface ShippingSpeedReason {
   rule: string
   observed: number | null
   threshold: number | null
+  /** Unit of the metric (e.g. `seconds`, `count`); added by the server when known. */
+  unit?: string | null
 }
 
 export interface ShippingSpeedStage {

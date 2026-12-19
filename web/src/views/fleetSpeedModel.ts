@@ -131,27 +131,87 @@ export function bannerStatus(res: ShippingSpeedResponse | null): SpeedStatus {
   return top === 'ok' || top === 'warn' || top === 'red' ? top : 'unknown'
 }
 
-function formatObserved(value: number | null): string {
-  return value === null ? 'unknown' : formatReasonNumber(value)
+/** Assumed unit when the backend did not attach one to a reason. */
+const DEFAULT_REASON_UNIT = 'count'
+
+/**
+ * Time units for reason rules, mirroring the backend's metric definitions for
+ * snapshots that predate the per-reason `unit` field. Every other metric renders
+ * as a plain number; this is an explicit rule table, never a suffix guess.
+ */
+const DURATION_RULES: Readonly<Record<string, string>> = {
+  ttm_p50: 'seconds',
+  ttm_p50_s: 'seconds',
+  ttm_p90: 'seconds',
+  ttm_p90_s: 'seconds',
+  clean_dirty_penalty: 'seconds',
+  clean_dirty_penalty_s: 'seconds',
+  oldest_open_pr_age_s: 'seconds',
+  unit_duration_p90_max: 'seconds',
+  unit_duration_p90_max_s: 'seconds',
+  std_minutes: 'minutes',
+  slim_minutes: 'minutes',
+  runner_minutes: 'minutes',
+  amaryl_p95_ms: 'milliseconds',
 }
 
-function formatReasonNumber(value: number): string {
+function reasonRuleStem(rule: string): string {
+  return rule.replace(/_(warn|red)$/, '')
+}
+
+/** The metric unit for a status reason: the backend's `unit`, else the rule definition. */
+export function reasonUnit(reason: { rule: string; unit?: string | null }): string {
+  if (typeof reason.unit === 'string' && reason.unit.trim()) return reason.unit.trim().toLowerCase()
+  return DURATION_RULES[reasonRuleStem(reason.rule)] ?? DEFAULT_REASON_UNIT
+}
+
+function formatDurationReason(value: number): string {
   if (Math.abs(value) >= 3600) return `${(value / 3600).toFixed(1)}h`
   if (Math.abs(value) >= 60) return `${(value / 60).toFixed(0)}m`
   return Number.isInteger(value) ? String(value) : value.toFixed(1)
 }
 
+function formatPlainReason(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1)
+}
+
+/** Format a reason value in the metric's own unit: only time metrics become durations. */
+export function formatReasonValue(value: number, unit: string): string {
+  switch (unit) {
+    case 'seconds':
+    case 'second':
+    case 'sec':
+    case 's':
+    case 'duration':
+      return formatDurationReason(value)
+    case 'minutes':
+    case 'minute':
+    case 'min':
+      return formatDurationReason(value * 60)
+    case 'milliseconds':
+    case 'ms':
+      return formatMs(value)
+    default:
+      return formatPlainReason(value)
+  }
+}
+
+function formatObserved(value: number | null, unit: string): string {
+  return value === null ? 'unknown' : formatReasonValue(value, unit)
+}
+
 /**
  * One line explaining a non-ok status from `status_reasons`. A rule with a
- * threshold reads `rule observed ≥ threshold`; a source rule (`threshold: null`)
- * reads as the human form of its rule id.
+ * threshold reads `rule observed ≥ threshold` formatted in the metric's unit;
+ * a source rule (`threshold: null`) reads as the human form of its rule id.
  */
 export function reasonText(prim: ShippingSpeedPrimitive | null | undefined): string {
   const reasons = asArray<NonNullable<ShippingSpeedPrimitive['status_reasons']>[number]>(prim?.status_reasons)
   if (reasons.length === 0) return prim?.status === 'ok' ? '' : 'no reasons reported'
   const parts = reasons.map((r) => {
     if (r.threshold === null || r.threshold === undefined) return reasonRuleLabel(r.rule)
-    return `${r.rule} ${formatObserved(r.observed)} ≥ ${formatReasonNumber(r.threshold as number)}`
+    const unit = reasonUnit(r)
+    return `${r.rule} ${formatObserved(r.observed, unit)} ≥ ${formatReasonValue(r.threshold as number, unit)}`
   })
   return parts.join(' · ')
 }

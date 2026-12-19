@@ -111,6 +111,26 @@ def test_null_metrics_pass_through_unknown_never_zero(tmp_path: Path) -> None:
     assert snap["primitives"]["queue_capacity"]["source_errors"] == {"queue_source": "missing"}
 
 
+def test_status_reasons_carry_the_metric_unit(tmp_path: Path) -> None:
+    snap = _snapshot()
+    snap["primitives"]["queue_capacity"]["status_reasons"] = [
+        {"rule": "oldest_open_pr_age_s_red", "observed": 172800, "threshold": 86400},
+        {"rule": "pool_saturated_warn", "observed": 120, "threshold": 50},
+        {"rule": "mystery_warn", "observed": 7, "threshold": 3},
+    ]
+    state = _write_state(tmp_path, snap)
+    primitives = _reader(state).snapshot("24h")["snapshot"]["primitives"]
+    assert [r["unit"] for r in primitives["queue_capacity"]["status_reasons"]] == ["seconds", "count", "count"]
+    # a count rule stays a count even when its name mentions errors
+    assert primitives["friction"]["status_reasons"][0] == {
+        "rule": "worker_tool_errors_red",
+        "observed": 140,
+        "threshold": 100,
+        "unit": "count",
+    }
+    assert primitives["waterfall"]["status_reasons"] == []
+
+
 def test_window_rollup_from_snapshot_windows_is_passed_through(tmp_path: Path) -> None:
     rollup = {"samples": 24, "from": "a", "to": "b", "status_counts": {"waterfall": {"ok": 20}}, "metrics": {"waterfall.ttm_p90_s": 3600.0}, "prior": {"waterfall.ttm_p90_s": 3200.0}, "delta": {"waterfall.ttm_p90_s": 400.0}}
     state = _write_state(tmp_path, _snapshot(windows={"24h": rollup}))
@@ -214,6 +234,12 @@ def test_demo_endpoint_serves_synthetic_fixture(tmp_path: Path) -> None:
         assert isinstance(prim["source_errors"], dict), prim["source_errors"]
     friction = snap["primitives"]["friction"]
     assert friction["source_errors"] == {"worker_db": "missing"}
+    # the server annotates each reason with its metric's unit
+    units = {r["rule"]: r["unit"] for prim in snap["primitives"].values() for r in prim["status_reasons"]}
+    assert units["ttm_p90_warn"] == "seconds"
+    assert units["oldest_open_pr_age_s_red"] == "seconds"
+    assert units["queued_while_busy_warn"] == "count"
+    assert units["pool_saturated_warn"] == "count"
     assert friction["top_synthetic_wakes"] == {
         "count": 6,
         "top_sessions": [

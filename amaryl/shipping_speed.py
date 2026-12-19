@@ -49,6 +49,88 @@ PEAK_KEYS = frozenset(
 _MAX_HISTORY_BYTES = 2 * 1024 * 1024
 
 
+# Explicit unit for every metric the shipping collector can report, keyed by
+# the snapshot's metric name. Reason rules are formatted in this unit, so a
+# count is never rendered as minutes (no suffix guessing).
+METRIC_UNITS: dict[str, str] = {
+    # waterfall
+    "ttm_p50_s": "seconds",
+    "ttm_p90_s": "seconds",
+    "first_pass_clean_pct": "ratio",
+    "clean_dirty_penalty_s": "seconds",
+    "merged_count": "count",
+    # ci_burn
+    "gross_usd_per_day": "usd_per_day",
+    "std_minutes": "minutes",
+    "slim_minutes": "minutes",
+    "runner_minutes": "minutes",
+    "sampled_runs": "count",
+    # queue_capacity
+    "ready_p0": "count",
+    "ready_p1": "count",
+    "active_workers": "count",
+    "free_slots": "count",
+    "zero_worker_pct": "percent",
+    "oldest_open_pr_age_s": "seconds",
+    "stale_in_progress": "count",
+    "pool_saturated_events": "count",
+    # friction
+    "blocked_pct": "percent",
+    "queued_while_busy": "count",
+    "synthetic_wakes": "count",
+    "worker_tool_errors": "count",
+    "anomalies": "count",
+    "thrash_top_score": "score",
+    # control_plane
+    "unit_fail_pct_max": "percent",
+    "unit_duration_p90_max_s": "seconds",
+    "daemons_unhealthy": "count",
+    "operator_stopped_units": "count",
+    "max_restarts_24h": "count",
+    "max_rss_mb": "megabytes",
+    "amaryl_p95_ms": "milliseconds",
+}
+
+# Rule ids are `<metric>_<warn|red>`; these are the rule stems whose names differ
+# from the stored metric key.
+RULE_METRIC_KEYS: dict[str, str] = {
+    "ttm_p50": "ttm_p50_s",
+    "ttm_p90": "ttm_p90_s",
+    "clean_dirty_penalty": "clean_dirty_penalty_s",
+    "first_pass_clean": "first_pass_clean_pct",
+    "ci_burn_usd_per_day": "gross_usd_per_day",
+    "pool_saturated": "pool_saturated_events",
+    "unit_duration_p90_max": "unit_duration_p90_max_s",
+}
+
+
+def metric_unit_for_rule(rule: str) -> str:
+    """Unit of a status reason's metric; unknown rules default to a plain number."""
+    stem = rule.rsplit("_", 1)[0] if rule.endswith(("_warn", "_red")) else rule
+    key = RULE_METRIC_KEYS.get(stem, stem)
+    return METRIC_UNITS.get(key, "count")
+
+
+def annotate_reason_units(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Attach the metric's unit to every status_reason in a snapshot, once."""
+    primitives = snapshot.get("primitives")
+    if not isinstance(primitives, dict):
+        return snapshot
+    for primitive in primitives.values():
+        if not isinstance(primitive, dict):
+            continue
+        reasons = primitive.get("status_reasons")
+        if not isinstance(reasons, list):
+            continue
+        for reason in reasons:
+            if not isinstance(reason, dict) or "unit" in reason:
+                continue
+            rule = reason.get("rule")
+            if isinstance(rule, str) and rule:
+                reason["unit"] = metric_unit_for_rule(rule)
+    return snapshot
+
+
 def default_state_dir() -> Path:
     """``$XDG_STATE_HOME/dx-shipping-speed``, else ``~/.local/state/dx-shipping-speed``."""
     xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
@@ -93,7 +175,7 @@ class ShippingSpeedReader:
 
     def __init__(self, state_dir: Path | str, *, demo_snapshot: dict[str, Any] | None = None) -> None:
         self.state_dir = Path(state_dir)
-        self.demo_snapshot = demo_snapshot
+        self.demo_snapshot = annotate_reason_units(demo_snapshot) if demo_snapshot is not None else None
         self._lock = threading.Lock()
         self._cache: tuple[tuple[int, int], dict[str, Any]] | None = None
         self._history_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
@@ -139,6 +221,7 @@ class ShippingSpeedReader:
             return None, "corrupt"
         if data.get("schema_version") != SCHEMA_VERSION:
             return None, "unsupported_schema"
+        annotate_reason_units(data)
         with self._lock:
             self._cache = (stamp, data)
         return data, None
@@ -315,4 +398,4 @@ def load_demo_snapshot() -> dict[str, Any]:
     from importlib import resources
 
     raw = resources.files("amaryl.fixtures").joinpath("demo_shipping_speed.json").read_text(encoding="utf-8")
-    return json.loads(raw)
+    return annotate_reason_units(json.loads(raw))
