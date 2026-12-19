@@ -214,7 +214,7 @@
           "type": "boolean"
         }
       },
-      "description": "Inline comparison. Two columns accept WidgetV1 {label,left,right} rows; array rows must match the column count (cross-field rule checked by the validator)."
+      "description": "Inline comparison. Rows are closed {label,left,right} objects or legacy cell arrays; array rows must match the column count (cross-field rule checked by the validator)."
     },
     "diagram": {
       "type": "object",

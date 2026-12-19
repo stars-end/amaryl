@@ -458,7 +458,13 @@ def _validate_safe_expr(
                     f"{node_where}.live_ref: must be '<live_id>.<field>' string"
                 )
             live_id, dot, field = live_ref.partition(".")
-            if not dot or not live_id or not field or any(ch.isspace() for ch in field):
+            if (
+                not dot
+                or not _ID_RE.fullmatch(live_id)
+                or not field
+                or any(ch.isspace() for ch in field)
+                or len(live_ref) > MAX_TEXT_CHARS
+            ):
                 raise DecisionArtifactError(
                     f"{node_where}.live_ref: must be '<live_id>.<field>', got {live_ref!r}"
                 )
