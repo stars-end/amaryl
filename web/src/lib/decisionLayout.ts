@@ -95,10 +95,16 @@ export function validateDecisionLayout(
   const elements = layout.elements
   if (typeof root !== 'string' || root.trim().length === 0) {
     errors.push('layout.root must be a non-empty element id')
+  } else if (root !== 'root') {
+    errors.push('layout.root must be "root"')
   }
   if (!isRecord(elements)) {
     errors.push('layout.elements must be an object')
     return { ok: false, errors }
+  }
+  const rootNode = elements.root
+  if (!isRecord(rootNode) || rootNode.type !== 'Canvas') {
+    errors.push('layout.elements.root must be a Canvas node')
   }
   const nodeIds = Object.keys(elements)
   if (nodeIds.length === 0) errors.push('layout.elements must contain a root node')
@@ -108,6 +114,25 @@ export function validateDecisionLayout(
 
   const allowedRefs = new Set(artifactIds.map((id) => String(id)))
   const refsSeen = new Set<string>()
+  const parentOf = new Map<string, string>()
+  const trackChildren = (nid: string, children: unknown): void => {
+    if (!Array.isArray(children)) return
+    const seen = new Set<string>()
+    for (const child of children) {
+      if (typeof child !== 'string') continue
+      if (seen.has(child)) {
+        errors.push(`layout: node ${JSON.stringify(nid)} lists duplicate child ${JSON.stringify(child)}`)
+        continue
+      }
+      seen.add(child)
+      const prev = parentOf.get(child)
+      if (prev !== undefined) {
+        errors.push(`layout: node ${JSON.stringify(child)} has multiple parents (${JSON.stringify(prev)}, ${JSON.stringify(nid)})`)
+      } else {
+        parentOf.set(child, nid)
+      }
+    }
+  }
   for (const nid of nodeIds) {
     const raw = elements[nid]
     const where = `layout.elements[${JSON.stringify(nid)}]`
@@ -120,6 +145,7 @@ export function validateDecisionLayout(
       const nodeExtra = extraKeys(raw, CANVAS_KEYS)
       if (nodeExtra.length > 0) errors.push(`${where}: unexpected field(s) ${JSON.stringify(nodeExtra)}`)
       if (!isStringArray(raw.children)) errors.push(`${where}.children must be a list of element ids`)
+      trackChildren(nid, raw.children)
     } else if (type === 'GridRow') {
       const nodeExtra = extraKeys(raw, GRID_ROW_KEYS)
       if (nodeExtra.length > 0) errors.push(`${where}: unexpected field(s) ${JSON.stringify(nodeExtra)}`)
@@ -129,6 +155,7 @@ export function validateDecisionLayout(
         errors.push(`${where}.ratio must be one of 1:1, 2:1, 1:2`)
       }
       if (!isStringArray(raw.children)) errors.push(`${where}.children must be a list of element ids`)
+      trackChildren(nid, raw.children)
     } else if (type === 'Artifact') {
       const nodeExtra = extraKeys(raw, ARTIFACT_KEYS)
       if (nodeExtra.length > 0) errors.push(`${where}: unexpected field(s) ${JSON.stringify(nodeExtra)}`)
@@ -149,9 +176,13 @@ export function validateDecisionLayout(
       if (!Array.isArray(raw.children) || raw.children.length !== 0) {
         errors.push(`${where}.children must be an empty list on Artifact nodes`)
       }
+      trackChildren(nid, raw.children)
     } else {
       errors.push(`${where}.type must be Canvas, GridRow or Artifact`)
     }
+  }
+  if (typeof root === 'string' && parentOf.has(root)) {
+    errors.push(`layout: root node ${JSON.stringify(root)} must not be a child of another node`)
   }
 
   if (typeof root === 'string' && root.length > 0) {

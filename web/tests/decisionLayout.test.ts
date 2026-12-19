@@ -111,6 +111,29 @@ describe('decision layout binding (decision-card-layout.v1)', () => {
     noRoot.root = 'missing-root'
     cases.push(['missing root', noRoot])
 
+    const renamedRoot = validLayout()
+    const elementsWithCanvas = renamedRoot.elements as Record<string, unknown>
+    elementsWithCanvas.canvas = elementsWithCanvas.root
+    delete elementsWithCanvas.root
+    renamedRoot.root = 'canvas'
+    cases.push(['root must be named root', renamedRoot])
+
+    const nonCanvasRoot = validLayout()
+    ;(nonCanvasRoot.elements as Record<string, unknown>).root = {
+      type: 'GridRow',
+      columns: 1,
+      children: ['row1'],
+    }
+    cases.push(['root must be Canvas', nonCanvasRoot])
+
+    const duplicateChild = validLayout()
+    ;(duplicateChild.elements.root as { children: string[] }).children = ['row1', 'row1']
+    cases.push(['duplicate child', duplicateChild])
+
+    const multiParent = validLayout()
+    ;(multiParent.elements.root as { children: string[] }).children = ['row1', 'a1']
+    cases.push(['multiple parents', multiParent])
+
     for (const [label, layout] of cases) {
       const res = validateDecisionLayout(layout, artifactIds)
       assert.equal(res.ok, false, label)

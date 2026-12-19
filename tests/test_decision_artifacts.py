@@ -363,6 +363,21 @@ def test_invalid_layout_falls_back_to_artifact_order_with_warning() -> None:
     bad_cols = copy.deepcopy(base)
     bad_cols["elements"]["row"]["columns"] = 3
     bad_layouts.append(bad_cols)
+    # root must be named "root" and be a Canvas
+    renamed_root = copy.deepcopy(base)
+    renamed_root["elements"]["canvas"] = renamed_root["elements"].pop("root")
+    renamed_root["root"] = "canvas"
+    bad_layouts.append(renamed_root)
+    non_canvas_root = copy.deepcopy(base)
+    non_canvas_root["elements"]["root"] = {"type": "GridRow", "columns": 1, "children": ["row"]}
+    bad_layouts.append(non_canvas_root)
+    # duplicate children and multi-parent nodes (an artifact must never render twice)
+    duplicate_child = copy.deepcopy(base)
+    duplicate_child["elements"]["root"]["children"] = ["row", "row"]
+    bad_layouts.append(duplicate_child)
+    multi_parent = copy.deepcopy(base)
+    multi_parent["elements"]["root"]["children"] = ["row", "a0"]
+    bad_layouts.append(multi_parent)
     for idx, layout in enumerate(bad_layouts):
         view = D.build_decision_view(cfg, _issue(artifacts, layout), issue_id="gate-1")
         assert view["warnings"], idx

@@ -747,16 +747,40 @@ def validate_layout(layout: Any, artifact_ids: list[str] | set[str]) -> list[str
     elements = layout.get("elements")
     if not isinstance(root, str) or not root.strip():
         errors.append("layout.root must be a non-empty element id")
+    elif root != "root":
+        errors.append('layout.root must be "root"')
     if not isinstance(elements, dict):
         errors.append("layout.elements must be an object")
         return errors
     if not elements:
         errors.append("layout.elements must contain a root node")
+    root_node = elements.get("root")
+    if not isinstance(root_node, dict) or root_node.get("type") != "Canvas":
+        errors.append("layout.elements.root must be a Canvas node")
     if len(elements) > MAX_LAYOUT_NODES:
         errors.append(f"layout has {len(elements)} nodes (max {MAX_LAYOUT_NODES})")
 
     allowed_ids = {str(x) for x in artifact_ids}
     refs_seen: set[str] = set()
+    parent_of: dict[str, str] = {}
+
+    def _track_children(nid: str, children: Any) -> None:
+        if not isinstance(children, list):
+            return
+        seen_children: set[str] = set()
+        for child in children:
+            if not isinstance(child, str):
+                continue
+            if child in seen_children:
+                errors.append(f"layout: node {nid!r} lists duplicate child {child!r}")
+                continue
+            seen_children.add(child)
+            prev = parent_of.get(child)
+            if prev is not None:
+                errors.append(f"layout: node {child!r} has multiple parents ({prev!r}, {nid!r})")
+            else:
+                parent_of[child] = nid
+
     for nid, raw_node in elements.items():
         where = f"layout.elements[{nid!r}]"
         if not isinstance(raw_node, dict):
@@ -769,6 +793,7 @@ def validate_layout(layout: Any, artifact_ids: list[str] | set[str]) -> list[str
             children = raw_node.get("children")
             if not isinstance(children, list) or not all(isinstance(c, str) for c in children):
                 errors.append(f"{where}.children must be a list of element ids")
+            _track_children(nid, children)
         elif ntype == "GridRow":
             allowed = {"type", "columns", "ratio", "children"}
             _check_keys_safe(raw_node, allowed, where, errors)
@@ -780,6 +805,7 @@ def validate_layout(layout: Any, artifact_ids: list[str] | set[str]) -> list[str
             children = raw_node.get("children")
             if not isinstance(children, list) or not all(isinstance(c, str) for c in children):
                 errors.append(f"{where}.children must be a list of element ids")
+            _track_children(nid, children)
         elif ntype == "Artifact":
             allowed = {"type", "artifact_ref", "span", "children"}
             _check_keys_safe(raw_node, allowed, where, errors)
@@ -799,8 +825,12 @@ def validate_layout(layout: Any, artifact_ids: list[str] | set[str]) -> list[str
             children = raw_node.get("children")
             if not isinstance(children, list) or len(children) != 0:
                 errors.append(f"{where}.children must be an empty list on Artifact nodes")
+            _track_children(nid, children)
         else:
             errors.append(f"{where}.type must be Canvas, GridRow or Artifact")
+
+    if isinstance(root, str) and root in parent_of:
+        errors.append(f"layout: root node {root!r} must not be a child of another node")
 
     if isinstance(root, str) and root in elements:
         state: dict[str, int] = {}
