@@ -11,7 +11,6 @@
  * `updated_at`, session id or last turn) and otherwise once per `POLL_MS`
  * while the tab is visible, the same rhythm as the scopes poll.
  */
-import { isAgy, isCfHarness } from '../sessions/labels.ts'
 import type { AgyMessage, OpenCodeMessage, ReviewTarget } from '../types'
 import type { InboxSessionBundle } from '../inbox/inboxUnifiedModel'
 
@@ -34,10 +33,28 @@ export interface TailSource {
 }
 
 /**
+ * The endpoint a target's messages are readable through, if any. This is
+ * narrower than `isAgy`, which names any agy peer: a peer can be an agy
+ * session by app yet have no ACP session to read (a `rex-send-idle` target,
+ * as in the demo roster), and asking for its snapshot is a 404. Only a
+ * target whose messages the agy or OpenCode endpoints serve has a tail.
+ */
+export function tailHarness(target: ReviewTarget): 'agy' | 'opencode' | null {
+  const app = String(target.app || '').toLowerCase()
+  const mode = String(target.delivery_mode || '').toLowerCase()
+  // A harness with its own delivery mode is never an OpenCode session, whatever its app
+  // (the server's lead-target rule puts these first for the same reason).
+  if (mode === 'agy-acp') return 'agy'
+  if (mode === 'cf-harness' || app === 'cf-harness') return null
+  const isOc = app === 'opencode' || mode === 'opencode-http' || mode === 'opencode-pool' || Boolean(target.session_url)
+  return isOc && target.session_id ? 'opencode' : null
+}
+
+/**
  * Which sessions to read, and what identifies them. Lead sessions only (never
  * workers), in target order, deduplicated by target, capped at MAX_SESSIONS.
- * A harness whose messages are not read through the agy or OpenCode endpoints
- * (a cf-harness target) has no tail to read and is skipped.
+ * A target with no readable session (a cf-harness target, an agy peer with no
+ * ACP session, an OpenCode target without a session id) is skipped.
  */
 export function tailSources(targets: ReviewTarget[]): TailSource[] {
   const out: TailSource[] = []
@@ -45,16 +62,15 @@ export function tailSources(targets: ReviewTarget[]): TailSource[] {
   for (const target of targets) {
     if (seen.has(target.target_name)) continue
     seen.add(target.target_name)
-    if (isCfHarness(target)) continue
-    const agy = isAgy(target)
+    const harness = tailHarness(target)
+    if (!harness) continue
     // agy sessions are addressed by target name; OpenCode ones by session id.
-    const sessionId = agy ? target.target_name : target.session_id || ''
-    if (!sessionId) continue
+    const sessionId = harness === 'agy' ? target.target_name : (target.session_id as string)
     const base = target.window_label || target.target_name.replace(/:(oc|agy)$/, '')
     out.push({
       targetName: target.target_name,
       sessionId,
-      harness: agy ? 'agy' : 'opencode',
+      harness,
       repo: base,
       label: target.session_title || base,
       sessionUrl: target.session_url || null,
