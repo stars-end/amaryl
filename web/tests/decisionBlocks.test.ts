@@ -141,6 +141,37 @@ describe('receipt strip (bd-hdmub.4.2)', () => {
   })
 })
 
+describe('provenance on owner-asserted strips (Needs Decision v1.1)', () => {
+  const impact = diffImpactFor({ pr: '#412', pr_additions: 84, pr_deletions: 19, pr_files: 6, ci: 'green', key_hunk: '- a\n+ b' })!
+  const receipt = receiptFor({ redZone: 'One-way.', context: { target_env: 'production', reversibility: 'irreversible', spend_cap: 400, spend_used: 360 } })!
+
+  it('each strip ends with "per <owner> · <age>" so agent-asserted facts never read as board-verified', () => {
+    const diff = renderToStaticMarkup(createElement(DiffImpactBlock as any, { impact, provenance: 'per Helios agent · 2h' }))
+    assert.match(diff, /data-testid="ask-diff-provenance"[^>]*>[\s\S]*per Helios agent · 2h/)
+    const rcpt = renderToStaticMarkup(createElement(ReceiptStripBlock as any, { receipt, provenance: 'per Helios agent · 2h' }))
+    assert.match(rcpt, /data-testid="ask-receipt-provenance"[^>]*>[\s\S]*per Helios agent · 2h/)
+  })
+
+  it('renders no provenance at all without an owner, so a strip never claims a source it lacks', () => {
+    for (const html of [
+      renderToStaticMarkup(createElement(DiffImpactBlock as any, { impact })),
+      renderToStaticMarkup(createElement(DiffImpactBlock as any, { impact, provenance: '   ' })),
+      renderToStaticMarkup(createElement(ReceiptStripBlock as any, { receipt })),
+    ]) {
+      assert.doesNotMatch(html, /provenance/)
+      assert.doesNotMatch(html, /per /)
+    }
+  })
+
+  it('keeps the provenance after the facts, so it reads as a byline and not as a leading value', () => {
+    const diff = renderToStaticMarkup(createElement(DiffImpactBlock as any, { impact, provenance: 'per Helios agent · 2h' }))
+    assert.ok(diff.indexOf('+84') < diff.indexOf('per Helios agent'), '+84 precedes the byline')
+    assert.ok(diff.indexOf('CI green') < diff.indexOf('per Helios agent'), 'CI precedes the byline')
+    const rcpt = renderToStaticMarkup(createElement(ReceiptStripBlock as any, { receipt, provenance: 'per Helios agent · 2h' }))
+    assert.ok(rcpt.indexOf('$400') < rcpt.indexOf('per Helios agent'), 'the spend cap precedes the byline')
+  })
+})
+
 describe('side-by-side option cards (bd-hdmub.4.2)', () => {
   const options = ['Cut over at 02:00', 'Cut over now', 'Keep the old indexer']
   const details = [

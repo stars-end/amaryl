@@ -29,7 +29,7 @@ PAIR_SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,100}$")
 PAIR_TAB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 PAIR_LAUNCH_LOCK_PATH = Path.home() / ".local" / "state" / "amaryl" / "pair-launch.lock"
 
-from .asks import answer_once, ask_fields, load_ask_comments, load_waiting
+from .asks import answer_once, ask_fields, ask_question_once, load_ask_comments, load_waiting, question_comment_body
 from .backend import (
     _bd_json,
     _repo_from_metadata_or_labels,
@@ -38,6 +38,9 @@ from .backend import (
     classify_ask_urgency,
     clean,
     clear_read_caches,
+    comment_counts_for,
+    issue_revision,
+    revision_is_stale,
     dedupe_by_id,
     load_fast_queues,
     load_state,
@@ -47,6 +50,7 @@ from .backend import (
 )
 from .config import BoardConfig, PairTargetConfig, render_comment
 from .demo_data import demo_now
+from .names import actor_label
 from .session_identity import (
     list_loopback_sessions,
     list_loopback_workers,
@@ -128,28 +132,67 @@ def _blocked_has_prod_marker(blocked_work: Any) -> bool:
     )
 
 
-def inbox_bucket(fields: dict[str, Any] | None, urgency: str, blocked_work: Any) -> str:
-    """Priority: Red Zone, PROD/spend/public permission, or blocks active work."""
-    fields = fields or {}
-    if str(fields.get("red_zone") or "").strip():
-        return "priority"
-    if fields.get("ask_kind") == "permission" and _blocked_has_prod_marker(blocked_work):
-        return "priority"
-    if urgency == "blocking_active":
-        return "priority"
-    return "other"
+INBOX_FALLBACK_PRIORITY = 2
+_INACTIVE_STATUSES = {"closed", "deferred"}
 
 
-def inbox_tag(fields: dict[str, Any] | None, urgency: str, blocked_work: Any, bucket: str) -> str:
-    """One quiet, content-free row tag: Red Zone, PROD, blocks N, or empty."""
+def _open_blocked(blocked_work: Any) -> list[dict[str, Any]]:
+    """The blocked work rows that still wait on this decision."""
+    if not isinstance(blocked_work, list):
+        return []
+    return [
+        b for b in blocked_work
+        if isinstance(b, dict) and str(b.get("status") or "open").strip().lower() not in _INACTIVE_STATUSES
+    ]
+
+
+def effective_priority(issue: dict[str, Any]) -> int:
+    """The lowest priority among the open work the gate blocks; P2 when it blocks
+    nothing. The gate's own priority never counts: it is the ask, not the work."""
+    priorities = [priority_sort_key(b, default=-1) for b in _open_blocked(issue.get("_blocked_work"))]
+    priorities = [p for p in priorities if 0 <= p <= 3]
+    return min(priorities) if priorities else INBOX_FALLBACK_PRIORITY
+
+
+def owner_of(issue: dict[str, Any]) -> str:
+    """"per <owner>": who asserted the ask's context. That is the agent whose work the
+    gate holds: the blocked row with an owning session, else the first open blocked
+    row's assignee or lead, else the gate's own assignee or lead."""
+    blocked = _open_blocked(issue.get("_blocked_work"))
+    with_session = [b for b in blocked if str((b.get("metadata") or {}).get("owner_session") or "").strip()]
+    for row in with_session or blocked:
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        owner = str(row.get("assignee") or meta.get("lead") or "").strip()
+        if owner:
+            return owner
+    meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    return str(issue.get("assignee") or meta.get("lead") or "").strip()
+
+
+def inbox_risk(fields: dict[str, Any] | None, decision_context: dict[str, Any] | None = None) -> str:
+    """One caution badge: `red_zone` (PROD / Red Zone copy), `irreversible`, or empty.
+    Risk colours a row and weights the passkey; it never groups or sorts the list."""
     fields = fields or {}
     if str(fields.get("red_zone") or "").strip():
+        return "red_zone"
+    if (decision_context or {}).get("reversibility") == "irreversible":
+        return "irreversible"
+    return ""
+
+
+def inbox_tag(fields: dict[str, Any] | None, urgency: str, blocked_work: Any, risk: str = "") -> str:
+    """One quiet, content-free row tag: Red Zone, Irreversible, PROD, blocks N, or empty."""
+    fields = fields or {}
+    if risk == "red_zone":
         return "Red Zone"
+    if risk == "irreversible":
+        return "Irreversible"
     if fields.get("ask_kind") == "permission" and _blocked_has_prod_marker(blocked_work):
         return "PROD"
-    if bucket == "priority" and urgency == "blocking_active":
+    if urgency in {"blocking_active", "blocking_open"}:
         count = _blocked_work_active_count(blocked_work)
-        return f"blocks {count if count > 0 else 1}"
+        if count > 0:
+            return f"blocks {count}"
     return ""
 
 
@@ -158,9 +201,30 @@ def wait_since_for(issue: dict[str, Any]) -> str:
     return str(issue.get("created_at") or issue.get("updated_at") or "")
 
 
-def _wait_sort_key(item: dict[str, Any], index: int) -> tuple[int, bool, float, int]:
-    dt = parse_time(item.get("wait_since"))
-    return (0 if item.get("bucket") == "priority" else 1, dt is None, dt.timestamp() if dt else 0.0, index)
+def repo_rank_of(repo: str, order: list[str]) -> int:
+    """Position of the repo in the configured order; unlisted and empty repos sort after it."""
+    try:
+        return order.index(repo)
+    except ValueError:
+        return len(order)
+
+
+def withdraw_requested(issue: dict[str, Any]) -> bool:
+    """A lead marked the ask withdrawn (`withdraw_requested` metadata); the gate stays open."""
+    meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    value = meta.get("withdraw_requested")
+    return _marker_truthy(value) or isinstance(value, str) and bool(value.strip())
+
+
+def _inbox_sort_key(row: dict[str, Any], index: int) -> tuple[int, int, bool, float, int]:
+    dt = parse_time(row.get("wait_since"))
+    return (
+        int(row.get("effective_priority", INBOX_FALLBACK_PRIORITY)),
+        int(row.get("repo_rank", 0)),
+        dt is None,
+        dt.timestamp() if dt else 0.0,
+        index,
+    )
 
 
 def queue_items(cfg: BoardConfig) -> dict[str, Any]:
@@ -174,30 +238,45 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
     counts: dict[str, int] = {}
 
     counts["NEEDS YOU"] = len(fast["needs"])
+    repo_order = cfg.inbox_repo_order or list(cfg.sidebar_repos)
+    comment_counts = comment_counts_for(cfg, [i for i in fast["needs"] if i.get("id")])
     needs_rows: list[tuple[int, dict[str, Any] | None]] = []
     for order, issue in enumerate(fast["needs"]):
         iid = str(issue.get("id") or "")
         if not iid or iid in seen:
             continue
         seen.add(iid)
-        fields = ask_fields(cfg, issue, load_ask_comments(cfg, issue))
+        ask_comments = load_ask_comments(cfg, issue)
+        comment_count = comment_counts.get(iid, len(ask_comments))
+        fields = ask_fields(cfg, issue, ask_comments)
         blocked_work = issue.get("_blocked_work") or []
         urgency = classify_ask_urgency(issue)
         meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
-        bucket = inbox_bucket(fields, urgency, blocked_work)
+        risk = inbox_risk(fields, fields.get("decision_context"))
+        repo = _repo_from_metadata_or_labels(issue, limit=48)
+        eff_priority = effective_priority(issue)
+        owner = owner_of(issue)
         wait_since = wait_since_for(issue)
         items_row = {
             "id": iid,
             "title": iid,
             "subtitle": f"NEEDS YOU · {clean(fields['ask_headline'], 90)}",
-            "detail": "Red Zone" if fields["red_zone"] else f"P{issue.get('priority', '?')}",
+            "detail": f"P{eff_priority}",
             "age": age_text(wait_since, age_ref),
             "updated_at": str(issue.get("updated_at") or ""),
             "wait_since": wait_since,
-            "bucket": bucket,
-            "tag": inbox_tag(fields, urgency, blocked_work, bucket),
-            "repo": _repo_from_metadata_or_labels(issue, limit=48),
+            "effective_priority": eff_priority,
+            "repo_rank": repo_rank_of(repo, repo_order),
+            "risk": risk,
+            "tag": inbox_tag(fields, urgency, blocked_work, risk),
+            "withdraw_requested": withdraw_requested(issue),
+            # Card revision: `bd comments add` does not bump updated_at, so the count is its second half.
+            "comment_count": comment_count,
+            "revision": issue_revision(issue.get("updated_at"), comment_count),
+            "repo": repo,
             "lead": clean(meta.get("lead") or issue.get("assignee") or "", 48),
+            # Provenance for the CI, diff-impact and receipt strips ("per <owner> · <age>").
+            "owner_label": actor_label(owner) if owner else "",
             "icon": "star",
             "section": "NEEDS YOU",
             "needs_you": True,
@@ -231,7 +310,7 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
             },
         }
         needs_rows.append((order, items_row))
-    needs_rows.sort(key=lambda pair: _wait_sort_key(pair[1], pair[0]))
+    needs_rows.sort(key=lambda pair: _inbox_sort_key(pair[1], pair[0]))
     items.extend(row for _, row in needs_rows if row is not None)
 
     waiting = load_waiting(cfg)
@@ -298,6 +377,27 @@ def answer(
     return result
 
 
+def ask_question(
+    cfg: BoardConfig,
+    issue_id: str,
+    body: str,
+    *,
+    expected_updated_at: str = "",
+) -> dict[str, Any]:
+    """"Need more information": a non-consuming reply. The question is posted on the
+    gate and its blocked Bead, the delivery command wakes the owner, and the gate
+    stays open. A stale revision refuses the write like an answer would."""
+    if expected_updated_at:
+        conflict = check_expected_updated_at(cfg, issue_id, expected_updated_at)
+        if conflict is not None:
+            return {**conflict, "resolved": False, "gate_open": True}
+    result = ask_question_once(cfg, issue_id, body)
+    issue = result.pop("issue", None)
+    if result.get("ok"):
+        result["delivery"] = start_delivery(cfg, issue or {"id": issue_id}).as_json()
+    return result
+
+
 def redeliver(cfg: BoardConfig, issue_id: str) -> dict[str, Any]:
     """Run the delivery command again for an answered ask. answer-deliver gives each
     prompt a stable message id, so a repeat never makes a second turn."""
@@ -331,7 +431,8 @@ def _each(cfg: BoardConfig, issue_ids: list[str], bd_args) -> tuple[list[str], l
 
 
 def check_expected_updated_at(cfg: BoardConfig, issue_id: str, expected_updated_at: str) -> dict[str, Any] | None:
-    """Return a stale-revision conflict dict when `updated_at` changed since read, else None."""
+    """Return a stale-revision conflict dict when the Bead's revision changed since
+    read (`updated_at` or a new comment), else None."""
     expected_rev = (expected_updated_at or "").strip()
     if not expected_rev or cfg.demo:
         return None
@@ -340,7 +441,8 @@ def check_expected_updated_at(cfg: BoardConfig, issue_id: str, expected_updated_
     if not shown:
         return None
     current_rev = str(shown[0].get("updated_at") or "").strip()
-    if current_rev and current_rev != expected_rev:
+    count = comment_counts_for(cfg, [shown[0]]).get(safe_id)
+    if current_rev and revision_is_stale(expected_rev, current_rev, count):
         return {
             "ok": False,
             "id": safe_id,

@@ -170,8 +170,13 @@ describe('ultrawide Inbox | Feed rail', () => {
     assert.match(rail, /aria-selected=\{tab === 'inbox'\}/)
     assert.match(rail, /aria-selected=\{tab === 'feed'\}/)
     assert.match(needs, /grid-cols-\[340px_minmax\(0,1fr\)\]/)
-    assert.match(needs, /aria-label="Priority"/)
-    assert.match(needs, /aria-label="Everything else"/)
+    // v1.1: one Needs Decision list (no Priority / Everything else buckets) plus a collapsed
+    // "Withdrawn by owner" strip with a 1-tap dismiss, next to the Answered strip.
+    assert.doesNotMatch(needs, /aria-label="Priority"/)
+    assert.doesNotMatch(needs, /aria-label="Everything else"/)
+    assert.match(needs, /aria-label="Needs Decision" data-testid="inbox-priority"/)
+    assert.match(needs, /aria-label="Withdrawn by owner" data-testid="inbox-withdrawn"/)
+    assert.match(needs, /data-testid="inbox-withdrawn-dismiss"/)
     assert.match(needs, /aria-label="Answered"/)
   })
 })

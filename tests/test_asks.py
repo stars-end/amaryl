@@ -42,7 +42,11 @@ def test_gate_ask_fields_reach_the_rex_queue(store) -> None:
     assert item["options"] == ["Yes, 2 GB", "No, keep 1 GB", "Ask again after load test"]
     assert item["rec_index"] == 0, "lumen-park sees the same recommended option as the board"
     assert item["evidence"] == ["https://github.com/o/r/pull/1", "https://ci/run/2"]
-    assert item["red_zone"] == "PROD setting" and item["detail"] == "Red Zone"
+    assert item["red_zone"] == "PROD setting", "the Red Zone copy reaches the card"
+    # Needs Decision v1.1: one flat list. `detail` is the effective priority (the gate blocks
+    # P1 work), and risk is only a caution badge (`tag` / `risk`), never a bucket or a rank.
+    assert item["detail"] == "P1" and item["effective_priority"] == 1
+    assert item["tag"] == "Red Zone" and item["risk"] == "red_zone"
 
 
 def test_first_answer_wins_on_a_gate(store) -> None:
@@ -394,3 +398,113 @@ def test_draft_is_stored_for_the_board_and_refused_after_an_answer(store) -> Non
     run("--answer", gate, "--body", "$50")
     code, data = run("--draft", gate, "--body", "too late")
     assert code == 1 and "already answered" in data["message"], data
+
+
+def test_question_reply_never_resolves_the_gate_and_reaches_the_blocked_bead(monkeypatch, tmp_path: Path) -> None:
+    """"Need more information" is not an answer: it posts one FENG_QUESTION comment
+    on the gate and mirrors it onto the blocked Bead, wakes the owner through the
+    delivery command, and leaves the gate open in NEEDS YOU."""
+    import amaryl.asks as asks
+    import amaryl.backend as backend
+    from amaryl.rexapi import ask_question
+
+    calls: list[tuple[str, list[str]]] = []
+    deliveries: list[dict] = []
+    gate = {
+        "id": "gate-7", "title": "Approve the rollout?", "status": "open", "issue_type": "gate", "await_type": "human",
+        "created_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-05T00:00:00Z",
+        "metadata": {"ask": "Approve the rollout?"},
+        "_blocked_work": [{"id": "work-7", "title": "Roll out", "status": "in_progress", "assignee": "lead-a",
+                           "metadata": {"owner_session": "lead-a:oc"}}],
+    }
+
+    def fake_run_bd(_cfg, args, timeout=30, *, write=False):
+        calls.append(("write" if write else "read", list(args)))
+        return subprocess.CompletedProcess(args, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(backend, "_run_bd", fake_run_bd)
+    monkeypatch.setattr(asks, "_run_bd", fake_run_bd)
+    monkeypatch.setattr(asks, "_fresh", lambda _cfg, _iid: dict(gate))
+    monkeypatch.setattr(asks, "_recent_duplicate", lambda *_a: False)
+    monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "")
+    monkeypatch.setattr("amaryl.rexapi.check_expected_updated_at", lambda *_a: None)
+    monkeypatch.setattr("amaryl.rexapi.start_delivery", lambda _cfg, issue: deliveries.append(dict(issue)) or _StubDelivery())
+
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    result = ask_question(cfg, "gate-7", "Which region does this cover?")
+
+    assert result["ok"] is True and result["gate_open"] is True, result
+    assert "delivery" in result and result["delivery"]["status"] == "started"
+    writes = [args for kind, args in calls if kind == "write"]
+    assert not any(args[0] == "gate" for args in writes), "a question must never resolve the gate"
+    assert not any(args[:2] == ["human", "respond"] for args in writes)
+    added = [args for args in writes if args[:2] == ["comments", "add"]]
+    assert [args[2] for args in added] == ["gate-7", "work-7"], "mirrored onto the gate and the blocked Bead"
+    for args in added:
+        assert args[3].startswith("FENG_QUESTION ")
+        assert "Which region does this cover?" in args[3]
+    assert deliveries and deliveries[0]["id"] == "gate-7", "the owner is woken through delivery"
+
+
+class _StubDelivery:
+    status = "started"
+    message = "delivery started"
+
+    def as_json(self) -> dict:
+        return {"status": "started", "message": "delivery started"}
+
+
+def test_question_reply_refuses_a_closed_gate_and_empty_text(monkeypatch, tmp_path: Path) -> None:
+    import amaryl.asks as asks
+    from amaryl.rexapi import ask_question
+
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    assert ask_question(cfg, "gate-7", "   ")["ok"] is False
+    monkeypatch.setattr(asks, "_fresh", lambda _cfg, _iid: {"id": "gate-7", "status": "closed"})
+    monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "already answered at 2026-01-05T00:00:00Z")
+    refused = ask_question(cfg, "gate-7", "Which region?")
+    assert refused["ok"] is False and refused["already_answered"] is True
+
+
+def test_revision_follows_comment_count_and_rejects_a_stale_card(monkeypatch) -> None:
+    """`bd comments add` does not bump updated_at, so the card revision is
+    `<updated_at>#<comment_count>`. A comment posted since the card opened makes
+    the write 409; the bare stamp (older clients) still matches."""
+    from amaryl.backend import issue_revision, revision_is_stale
+
+    assert issue_revision("2026-01-05T00:00:00Z", 3) == "2026-01-05T00:00:00Z#3"
+    assert issue_revision("2026-01-05T00:00:00Z", -1) == "2026-01-05T00:00:00Z", "unknown count keeps the bare stamp"
+    assert not revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-05T00:00:00Z", 0)
+    assert not revision_is_stale("2026-01-05T00:00:00Z", "2026-01-05T00:00:00Z", 2), "older clients send the bare stamp"
+    assert revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-05T00:00:00Z", 1), "a new comment is a change"
+    assert revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-06T00:00:00Z", 0), "an edit is a change"
+    assert not revision_is_stale("2026-01-05T00:00:00Z#0", "2026-01-05T00:00:00Z", -1), "unknown count compares stamps only"
+
+    import amaryl.asks as asks
+    from amaryl.rexapi import check_expected_updated_at
+
+    shown = [{"id": "gate-9", "status": "open", "updated_at": "2026-01-05T00:00:00Z"}]
+    comments = [{"id": "c-1", "author": "lead", "created_at": "2026-01-06T00:00:00Z", "text": "Which region?"}]
+
+    def fake_bd_json(_cfg, args, strict=True):
+        if args[1] == "show":
+            return list(shown)
+        if args[1] == "comments":
+            return list(comments)
+        return []
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    import amaryl.backend as backend
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json_result", lambda c, args: backend._BdJsonResult(fake_bd_json(c, args), True))
+    backend.clear_read_caches()
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    stale = check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z#0")
+    assert stale and stale["stale_revision"] and stale["current_updated_at"] == "2026-01-05T00:00:00Z"
+    assert check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z#1") is None
+    assert check_expected_updated_at(cfg, "gate-9", "2026-01-05T00:00:00Z") is None

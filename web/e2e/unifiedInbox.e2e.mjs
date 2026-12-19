@@ -10,8 +10,7 @@
  * Gates:
  *   1. `#/home` and `#/needs` land on the same inbox; the four sections render
  *      in the fixed order Needs Decision, Discussions & Artifacts, Briefings,
- *      Updates; gates are ordered Priority then Everything else, oldest wait
- *      first, and Updates newest first;
+ *      Updates; gates are one flat list in the server's order and Updates newest first;
  *   2. selecting a gate opens the existing decision card and Approve still
  *      requires the passkey confirmation (no `/api/answer` write before confirm);
  *   3. selecting an Update opens a compact receipt with its PR/session link;
@@ -112,16 +111,19 @@ const reportErrors = (label, errors) => {
       if (!headings.includes(label)) fail(`sections: heading ${JSON.stringify(label)} missing from ${JSON.stringify(headings)}`)
     }
     if (headings.length === 4) log('sections: the four headings read Needs Decision, Discussions & Artifacts, Briefings, Updates')
+    // v1.1: one flat list in the server's (effective_priority, repo_rank, created_at) order.
+    // The P0 regular ask leads although the Red Zone P2 ask has waited longest: risk is a badge,
+    // never a rank. The withdrawn gate is not among the live rows (section 9 covers its strip).
     const gateIds = await page.locator('[data-testid="inbox-section-decisions"] [data-testid="inbox-row"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-id')))
-    if (JSON.stringify(gateIds) !== JSON.stringify(['fx-gate-red', 'fx-gate-blocks', 'fx-gate-other'])) {
-      fail(`order: gates are ${JSON.stringify(gateIds)}, expected Priority oldest wait first then Everything else`)
+    if (JSON.stringify(gateIds) !== JSON.stringify(['fx-gate-p0', 'fx-gate-other', 'fx-gate-red'])) {
+      fail(`order: gates are ${JSON.stringify(gateIds)}, expected the flat P0, P1, P2 order`)
     } else {
-      log('order: gates are Priority (oldest wait first) then Everything else')
+      log('order: gates are one flat list, P0 regular ask first and the Red Zone P2 ask last')
     }
     const selectedId = await page.locator('[data-testid="inbox-row"][data-selected="true"]').first().getAttribute('data-id')
-    if (selectedId !== 'fx-gate-red') fail(`selection: default gate is ${JSON.stringify(selectedId)}, expected fx-gate-red`)
-    else log('selection: first Priority gate is selected by default')
-    if (!(await page.locator('[data-testid="inbox-reading-pane"]').innerText()).includes('Ship the retry patch behind a flag?')) {
+    if (selectedId !== 'fx-gate-p0') fail(`selection: default gate is ${JSON.stringify(selectedId)}, expected fx-gate-p0`)
+    else log('selection: first gate of the flat list is selected by default')
+    if (!(await page.locator('[data-testid="inbox-reading-pane"]').innerText()).includes('Cut over the read replica?')) {
       fail('reading pane: default decision card does not show the selected gate headline')
     } else {
       log('reading pane: gate renders the decision card')
@@ -139,7 +141,7 @@ const reportErrors = (label, errors) => {
     await settle(page)
     const needsGateIds = await page.locator('[data-testid="inbox-section-decisions"] [data-testid="inbox-row"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-id')))
     const needsSelected = await page.locator('[data-testid="inbox-row"][data-selected="true"]').first().getAttribute('data-id')
-    if (JSON.stringify(needsGateIds) !== JSON.stringify(gateIds) || needsSelected !== 'fx-gate-red') {
+    if (JSON.stringify(needsGateIds) !== JSON.stringify(gateIds) || needsSelected !== 'fx-gate-p0') {
       fail(`#/needs: same inbox differs from #/home (gates=${JSON.stringify(needsGateIds)}, selected=${needsSelected})`)
     } else {
       log('#/home and #/needs land on the same inbox')
@@ -169,9 +171,16 @@ const reportErrors = (label, errors) => {
     if (selected !== 'fx-gate-other') fail(`gate selection: selected row is ${selected}, expected fx-gate-other`)
     else log('gate selection: clicking a row opens its decision card in the reading pane')
 
-    await page.goto(`${BASE}/#/home`)
+    // The passkey gate is opened on purpose: the flat list's default selection is the top
+    // ranked ask (a regular question needs no passkey), so this must not depend on list order.
+    await page.goto(`${BASE}/#/needs/fx-gate-red`)
     await page.locator('[data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 10000 })
     await settle(page)
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
+      null,
+      { timeout: 5000 },
+    )
     const approve = page.locator('[data-testid="inbox-reading-pane"] [data-testid="ask-approve"]')
     await approve.waitFor({ state: 'visible', timeout: 5000 })
     if (await approve.isDisabled()) fail('passkey: approve was disabled on the consequential gate')
@@ -841,6 +850,259 @@ const reportErrors = (label, errors) => {
     } finally {
       reportErrors(vp.name, errors)
       await ctx.close()
+    }
+  }
+}
+
+// ---- 9. Needs Decision v1.1: flat order, non-consuming reply, withdrawn strip ----------
+// Gates (Needs Decision v1.1):
+//   9a. the list is one flat list: a P0 regular ask ranks above the Red Zone P2 ask, and
+//       risk is only a caution badge (the Red Zone row keeps its badge, it never moves up);
+//   9b. "Need more information" posts a FENG_QUESTION comment, the card stays open with
+//       the owner thread inline, the row's revision moves with the comment count, and
+//       nothing is ever written to /api/answer;
+//   9c. a withdraw_requested gate renders in a collapsed "Withdrawn by owner" strip, expands
+//       on tap, and the 1-tap Dismiss hides it for the session while the gate stays open;
+//   9d. review PNGs `needs-decision-*.png` at 3440x1440, 1440x900 and 390x844.
+{
+  const reset = async () => {
+    await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+  }
+  const gateIds = (page) =>
+    page.locator('[data-testid="inbox-section-decisions"] [data-testid="inbox-row"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-id')))
+  const badgesOf = (page) =>
+    page.locator('[data-testid="inbox-section-decisions"] [data-testid="inbox-row"]').evaluateAll((els) =>
+      els.map((el) => [el.getAttribute('data-id'), el.getAttribute('data-tag')]))
+
+  // 9a. Flat order and risk as a badge.
+  {
+    await reset()
+    const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
+    try {
+      const ids = await gateIds(page)
+      if (JSON.stringify(ids) !== JSON.stringify(['fx-gate-p0', 'fx-gate-other', 'fx-gate-red'])) {
+        fail(`flat order: gates are ${JSON.stringify(ids)}, expected P0, P1 then the Red Zone P2 ask`)
+      } else {
+        log('flat order: P0 regular ask ranks above the P1 ask and the Red Zone P2 ask')
+      }
+      const badges = Object.fromEntries(await badgesOf(page))
+      if (badges['fx-gate-red'] !== 'Red Zone') fail(`flat order: the Red Zone ask lost its badge (${JSON.stringify(badges)})`)
+      else if (badges['fx-gate-p0'] !== 'blocks 2' || badges['fx-gate-other'] !== null) {
+        fail(`flat order: unexpected badges ${JSON.stringify(badges)}`)
+      } else {
+        log('risk as a badge: Red Zone and blocks N badges render without reordering the list')
+      }
+      // The two Priority/Everything-else buckets are gone: exactly one list section.
+      if ((await page.locator('[data-testid="inbox-other"]').count()) !== 0) fail('flat order: the "Everything else" bucket is back')
+      // The server's flat order is consumed as given: no client re-sort by wait age (the Red Zone
+      // ask is the oldest but is last) and none by risk.
+      const red = page.locator('[data-testid="inbox-row"][data-id="fx-gate-red"]')
+      const p0 = page.locator('[data-testid="inbox-row"][data-id="fx-gate-p0"]')
+      const [ry, py] = [await red.boundingBox(), await p0.boundingBox()]
+      if (ry && py && ry.y <= py.y) fail('flat order: the Red Zone P2 row renders above the P0 row')
+    } finally {
+      reportErrors('flat order', errors)
+      await ctx.close()
+    }
+  }
+
+  // 9b. "Need more information" is a non-consuming reply.
+  {
+    await reset()
+    const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
+    let answerWrites = 0
+    const questionWrites = []
+    page.on('request', (req) => {
+      if (req.method() !== 'POST') return
+      if (req.url().includes('/api/answer')) answerWrites += 1
+      if (req.url().includes('/api/question')) questionWrites.push(JSON.parse(req.postData() || '{}'))
+    })
+    // fx-gate-red blocks fx-201, so this also proves the mirror onto the blocked Bead.
+    const GATE = 'fx-gate-red'
+    const BLOCKED = 'fx-201'
+    const HEADLINE = 'Ship the retry patch behind a flag?'
+    try {
+      await page.locator(`[data-testid="inbox-row"][data-id="${GATE}"] button`).click()
+      const reading = page.locator('[data-testid="inbox-reading-pane"]')
+      await page.waitForFunction(
+        (h) => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes(h),
+        HEADLINE,
+        { timeout: 5000 },
+      )
+      // No passkey confirmation: the reply can only add a comment, so the device allowlist admits it.
+      const choice = reading.getByRole('radio', { name: /Need more information/ })
+      await choice.scrollIntoViewIfNeeded()
+      await choice.click()
+      const note = reading.getByPlaceholder('What do you need to know? (required)')
+      await note.scrollIntoViewIfNeeded()
+      await note.fill('Which dashboards read the old flag name?')
+      const send = reading.locator('[data-testid="ask-approve"]')
+      // The primary action is "Ask the owner" (followed by its Ctrl+Enter shortcut hint), not Approve.
+      const sendLabel = (await send.innerText()).split('\n')[0].trim()
+      if (sendLabel !== 'Ask the owner') {
+        fail(`question reply: the primary action reads ${JSON.stringify(sendLabel)}, expected "Ask the owner"`)
+      }
+      await send.click()
+      await page.waitForTimeout(400)
+      if (await page.locator('[data-slot="dialog-content"]').count()) fail('question reply: a confirmation dialog opened; a question needs no passkey')
+      await page.locator('[data-testid="ask-owner-thread"]').waitFor({ state: 'visible', timeout: 8000 })
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="ask-owner-question"]')?.textContent || '').includes('Which dashboards read the old flag name?'),
+        null,
+        { timeout: 5000 },
+      )
+      // Exactly one write, to /api/question, carrying the bare question and the revision the card opened at.
+      if (answerWrites !== 0) fail(`question reply: ${answerWrites} /api/answer write(s)`)
+      if (questionWrites.length !== 1) {
+        fail(`question reply: ${questionWrites.length} /api/question write(s), expected exactly 1`)
+      } else {
+        const body = questionWrites[0]
+        if (body.issue_id !== GATE || body.body !== 'Which dashboards read the old flag name?') {
+          fail(`question reply: unexpected payload ${JSON.stringify(body)}`)
+        }
+        if (!/^\S+#0$/.test(String(body.expected_updated_at || ''))) {
+          fail(`question reply: expected_updated_at is not the opened revision \`updated_at#count\`: ${JSON.stringify(body.expected_updated_at)}`)
+        }
+        if ('challenge_id' in body || 'webauthn' in body) fail('question reply: a passkey challenge was sent for a question')
+      }
+      // The gate stays open: still a live Needs Decision row, still selected, still needs-you.
+      const after = await gateIds(page)
+      if (JSON.stringify(after) !== JSON.stringify(['fx-gate-p0', 'fx-gate-other', 'fx-gate-red'])) {
+        fail(`question reply: the list changed after a question (${JSON.stringify(after)}); the gate must stay open`)
+      }
+      const selected = await page.locator('[data-testid="inbox-row"][data-selected="true"]').first().getAttribute('data-id')
+      if (selected !== GATE) fail(`question reply: selection moved to ${JSON.stringify(selected)}; the card must stay open`)
+      if (!(await reading.innerText()).includes(HEADLINE)) fail('question reply: the decision card closed after a question')
+      // Server-side: one FENG_QUESTION on the gate, mirrored onto the blocked Bead, revision at #1, still open.
+      const detail = await (await fetch(`${BASE}/api/detail/${GATE}`)).json()
+      const mirrored = await (await fetch(`${BASE}/api/detail/${BLOCKED}`)).json()
+      const isQ = (c) => String(c.text).startsWith('FENG_QUESTION ')
+      const posted = detail.comments.filter(isQ).length
+      if (posted !== 1) fail(`question reply: ${posted} FENG_QUESTION comment(s) on the gate, expected 1`)
+      if (!mirrored.comments.some(isQ)) fail(`question reply: nothing mirrored onto the blocked Bead ${BLOCKED}`)
+      const row = (await (await fetch(`${BASE}/api/queue`)).json()).items.find((i) => i.id === GATE)
+      if (row.comment_count !== 1 || !String(row.revision).endsWith('#1')) {
+        fail(`question reply: revision did not follow the comment count (${JSON.stringify([row.comment_count, row.revision])})`)
+      }
+      if (row.needs_you !== true) fail('question reply: the gate left NEEDS YOU')
+      log('question reply: one FENG_QUESTION on the gate, mirrored onto the blocked Bead, card open, no /api/answer write, no passkey')
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-1440x900-question-thread.png') })
+    } finally {
+      reportErrors('question reply', errors)
+      await ctx.close()
+    }
+  }
+
+  // 9c. Withdrawn by owner: collapsed strip, expands, 1-tap dismiss.
+  {
+    await reset()
+    const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
+    try {
+      const strip = page.locator('[data-testid="inbox-withdrawn"]')
+      await strip.waitFor({ state: 'visible', timeout: 8000 })
+      // Collapsed by default: the strip shows, its gate row does not.
+      if (await strip.locator('[data-testid="inbox-row"]').count()) fail('withdrawn: the strip is expanded by default')
+      if ((await page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"]').count()) !== 0) fail('withdrawn: the withdrawn gate is among the live rows')
+      const toggle = strip.locator('[data-testid="inbox-withdrawn-toggle"]')
+      if ((await toggle.getAttribute('aria-expanded')) !== 'false') fail('withdrawn: toggle is not aria-expanded=false while collapsed')
+      // The strip's accessible name is "Withdrawn by owner" and its visible label reads the same
+      // (the label is uppercased by CSS, so the visible text is compared case-insensitively).
+      const accessibleName = await strip.getAttribute('aria-label')
+      if (accessibleName !== 'Withdrawn by owner') fail(`withdrawn: strip accessible name is ${JSON.stringify(accessibleName)}, expected "Withdrawn by owner"`)
+      const labelText = (await strip.locator('[data-testid="inbox-withdrawn-toggle"]').innerText()).replace(/\s+/g, ' ').trim()
+      if (!/^withdrawn by owner\b/i.test(labelText)) fail(`withdrawn: strip reads ${JSON.stringify(labelText)}, not "Withdrawn by owner"`)
+      // The badge counts the withdrawn gates, so a collapsed strip still says how many are in it.
+      if (!/\b1\b/.test(labelText)) fail(`withdrawn: strip does not count its gates ${JSON.stringify(labelText)}`)
+      log('withdrawn: collapsed "Withdrawn by owner" strip (accessible name + visible label), no withdrawn row among the live gates')
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-1440x900-withdrawn-collapsed.png') })
+
+      await toggle.click()
+      await page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"]').waitFor({ state: 'visible', timeout: 4000 })
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') fail('withdrawn: toggle did not turn aria-expanded=true')
+      // The expanded row is a withdrawn ask, not an answered one: muted styling must not relabel it.
+      const withdrawnRow = page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"]')
+      if ((await withdrawnRow.getAttribute('data-bucket')) !== 'withdrawn') {
+        fail(`withdrawn: the expanded row's data-bucket is ${JSON.stringify(await withdrawnRow.getAttribute('data-bucket'))}, expected "withdrawn"`)
+      }
+      // Expanded: the withdrawn row opens its card like any gate (a lead still cannot close it).
+      await page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"] button').click()
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Retire the legacy import path?'),
+        null,
+        { timeout: 5000 },
+      )
+      log('withdrawn: expands on tap and the withdrawn gate still opens its card')
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-1440x900-withdrawn-expanded.png') })
+
+      // 1-tap dismiss: the strip goes for this session; the gate itself is untouched server-side.
+      await strip.locator('[data-testid="inbox-withdrawn-dismiss"]').click()
+      await strip.waitFor({ state: 'detached', timeout: 4000 })
+      const row = (await (await fetch(`${BASE}/api/queue`)).json()).items.find((i) => i.id === 'fx-gate-withdrawn')
+      if (!row || row.needs_you !== true || row.withdraw_requested !== true) fail('withdrawn: dismiss closed or un-flagged the gate; it must stay open')
+      if (JSON.stringify(await gateIds(page)) !== JSON.stringify(['fx-gate-p0', 'fx-gate-other', 'fx-gate-red'])) fail('withdrawn: dismiss disturbed the live list')
+      log('withdrawn: 1-tap Dismiss hides the strip for the session; the gate stays open')
+    } finally {
+      reportErrors('withdrawn', errors)
+      await ctx.close()
+    }
+  }
+
+  // 9d. Review PNGs across viewports, with the withdrawn strip expanded so a reviewer sees it.
+  {
+    await reset()
+    const VIEWPORTS = [
+      { name: '3440x1440', width: 3440, height: 1440 },
+      { name: '1440x900', width: 1440, height: 900 },
+      { name: '390x844', width: 390, height: 844 },
+    ]
+    for (const vp of VIEWPORTS) {
+      const { ctx, page, errors } = await openInbox({ width: vp.width, height: vp.height }, '#/home')
+      try {
+        // Ultrawide (>= 2200px) mirrors the list in the right rail, so the page carries two
+        // "Withdrawn by owner" strips there. This is scoped to the main list and asserts the mirror.
+        const strip = page.locator('[data-testid="inbox-list"] [data-testid="inbox-withdrawn"]')
+        await strip.waitFor({ state: 'visible', timeout: 8000 })
+        const strips = await page.locator('[data-testid="inbox-withdrawn"]').count()
+        if (strips !== (vp.width >= 2200 ? 2 : 1)) {
+          fail(`needs-decision ${vp.name}: ${strips} withdrawn strip(s), expected ${vp.width >= 2200 ? '2 (main list + right rail)' : '1'}`)
+        }
+        if (vp.width > 768) {
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `needs-decision-${vp.name}-flat-list.png`) })
+          // The Red Zone card: its strips carry the "per <owner> · <age>" provenance byline.
+          await page.locator('[data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
+          await page.waitForFunction(
+            () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
+            null,
+            { timeout: 5000 },
+          )
+          const provenance = page.locator('[data-testid="inbox-reading-pane"] [data-testid$="-provenance"]')
+          await provenance.first().waitFor({ state: 'visible', timeout: 5000 })
+          const labels = await provenance.allInnerTexts()
+          if (!labels.length || labels.some((l) => !/^per .+ · .+$/.test(l.trim()))) {
+            fail(`provenance ${vp.name}: strips do not read "per <owner> · <age>": ${JSON.stringify(labels)}`)
+          } else {
+            log(`provenance ${vp.name}: ${labels.length} strip(s) read ${JSON.stringify(labels[0].trim())}`)
+          }
+          await settle(page)
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `needs-decision-${vp.name}-red-zone-card.png`) })
+        } else {
+          // Phone: the list, then the Red Zone card full screen.
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-390x844-list.png') })
+          await page.locator('[data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
+          await page.waitForFunction(
+            () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
+            null,
+            { timeout: 5000 },
+          )
+          await settle(page)
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-390x844-red-zone-card.png') })
+        }
+        const overflow = await OVERFLOW(page)
+        if (overflow) fail(`needs-decision ${vp.name}: horizontal overflow (${overflow})`)
+      } finally {
+        reportErrors(`needs-decision ${vp.name}`, errors)
+        await ctx.close()
+      }
     }
   }
 }

@@ -191,6 +191,8 @@ class BoardConfig:
     sidebar_repos: list[str] = field(default_factory=list)
     # Optional per-repo colour override (any CSS colour; resolved to an OKLCH hue in the web client). */
     sidebar_repo_colors: dict[str, str] = field(default_factory=dict)
+    # Needs Decision repo rank override (`[inbox] repo_order`); empty falls back to sidebar_repos.
+    inbox_repo_order: list[str] = field(default_factory=list)
     pair_desktop_cli: str = ""
     pair_launcher_cli: str = ""
     pair_rex_session: str = "founder"
@@ -518,6 +520,13 @@ def _parse_sidebar_repos(cfg: BoardConfig, raw: Any) -> None:
     cfg.sidebar_repo_colors = colors
 
 
+def _parse_inbox(cfg: BoardConfig, inbox: Any) -> None:
+    """`[inbox] repo_order`: the Needs Decision repo rank; empty keeps `[sidebar] repos` order."""
+    if not isinstance(inbox, dict):
+        raise ValueError("inbox: must be a table")
+    cfg.inbox_repo_order = _parse_list(inbox.get("repo_order"))
+
+
 def _parse_pair_target(key: str, raw: Any) -> PairTargetConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"pair.targets.{key}: must be a table")
@@ -822,6 +831,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     elif "collapse_secondary_sections" in web:
         cfg.sidebar_collapse_secondary_sections = bool(web["collapse_secondary_sections"])
     _parse_sidebar_repos(cfg, sidebar.get("repos"))
+    _parse_inbox(cfg, data.get("inbox") or {})
 
     if pair.get("server"):
         raise ValueError("pair.server is not supported; use pair.desktop_cli")
@@ -1350,6 +1360,7 @@ def _apply_demo_presentation(cfg: BoardConfig, data: dict[str, Any]) -> BoardCon
     elif "collapse_secondary_sections" in web:
         cfg.sidebar_collapse_secondary_sections = bool(web["collapse_secondary_sections"])
     _parse_sidebar_repos(cfg, sidebar.get("repos"))
+    _parse_inbox(cfg, data.get("inbox") or {})
     if os.environ.get("AMARYL_SIDEBAR_PRIMARY_LEADS"):
         cfg.sidebar_primary_leads = _parse_list(os.environ["AMARYL_SIDEBAR_PRIMARY_LEADS"])
     if os.environ.get("AMARYL_SIDEBAR_AGY_ONLY_LEADS"):

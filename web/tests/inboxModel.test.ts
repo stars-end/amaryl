@@ -18,21 +18,11 @@ const make = (over: Partial<QueueItem> & { id: string }): QueueItem => ({
   ...over,
 })
 
-describe('decision inbox buckets, order and tags', () => {
-  it('puts Red Zone, PROD-marked permission and blocking active asks in Priority', () => {
+describe('decision inbox one list, order and tags', () => {
+  it('puts every open ask in the one list: risk never picks a bucket', () => {
     assert.equal(inboxBucketOf(make({ id: 'a', red_zone: 'spend' })), 'priority')
-    assert.equal(
-      inboxBucketOf(
-        make({
-          id: 'b',
-          ask_kind: 'permission',
-          blocked_work: [{ id: 'w', title: '', status: 'open', assignee: '', metadata: { class: 'prod' } }],
-        }),
-      ),
-      'priority',
-    )
     assert.equal(inboxBucketOf(make({ id: 'c', urgency: 'blocking_active' })), 'priority')
-    assert.equal(inboxBucketOf(make({ id: 'd', ask_kind: 'question' })), 'other')
+    assert.equal(inboxBucketOf(make({ id: 'd', ask_kind: 'question' })), 'priority')
   })
 
   it('keeps one quiet tag: Red Zone > PROD > blocks N > empty', () => {
@@ -64,14 +54,13 @@ describe('decision inbox buckets, order and tags', () => {
     assert.equal(inboxTagOf(make({ id: 'd' })), '')
   })
 
-  it('splits open asks into Priority and Everything else, sorted oldest wait first', () => {
-    const redLate = make({ id: 'red-late', red_zone: 'r', wait_since: '2026-01-03T00:00:00Z' })
-    const blocksOld = make({ id: 'blocks-old', urgency: 'blocking_active', wait_since: '2026-01-01T00:00:00Z' })
-    const plainNew = make({ id: 'plain-new', wait_since: '2026-01-05T00:00:00Z' })
-    const plainOld = make({ id: 'plain-old', wait_since: '2025-12-31T00:00:00Z' })
-    const groups = partitionInbox([plainNew, redLate, plainOld, blocksOld], [])
-    assert.deepEqual(groups.priority.map((i) => i.id), ['blocks-old', 'red-late'])
-    assert.deepEqual(groups.other.map((i) => i.id), ['plain-old', 'plain-new'])
+  it('keeps the server flat order: priority, repo rank, then oldest wait', () => {
+    const redP2 = make({ id: 'red-p2', red_zone: 'r', risk: 'red_zone', effective_priority: 2, repo_rank: 0, wait_since: '2026-01-01T00:00:00Z' })
+    const p0New = make({ id: 'p0-new', effective_priority: 0, repo_rank: 4, wait_since: '2026-01-05T00:00:00Z' })
+    const p2Old = make({ id: 'p2-old', effective_priority: 2, repo_rank: 0, wait_since: '2025-12-31T00:00:00Z' })
+    const groups = partitionInbox([redP2, p0New, p2Old], [])
+    assert.deepEqual(groups.priority.map((i) => i.id), ['p0-new', 'p2-old', 'red-p2'])
+    assert.deepEqual(groups.other, [])
   })
 
   it('breaks equal wait ties by the existing order and reads server bucket/tag when present', () => {

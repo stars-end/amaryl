@@ -38,6 +38,11 @@ export interface UnifiedInboxListProps {
   /** Whether the Answered gates are expanded. */
   answeredOpen: boolean
   onToggleAnswered: () => void
+  /** Whether the "Withdrawn by owner" strip is expanded; collapsed by default. */
+  withdrawnOpen: boolean
+  onToggleWithdrawn: () => void
+  /** 1-tap dismiss of the withdrawn strip for this session. */
+  onDismissWithdrawn: () => void
   /** Repos whose brief is being rewritten right now. */
   refreshingBriefs?: ReadonlySet<string>
   /** Per-repo brief refresh failure copy. */
@@ -303,6 +308,9 @@ export function UnifiedInboxList({
   onSettings,
   answeredOpen,
   onToggleAnswered,
+  withdrawnOpen,
+  onToggleWithdrawn,
+  onDismissWithdrawn,
   refreshingBriefs,
   briefRefreshErrors,
   repoHues,
@@ -312,8 +320,9 @@ export function UnifiedInboxList({
   onRefreshBrief,
 }: UnifiedInboxListProps) {
   const selectedGateId = selected.kind === 'gate' ? selected.item.id : null
-  const gateRow = (tone: 'risk' | 'muted') => (item: (typeof data.priority)[number]) => (
-    <InboxRow key={item.id} item={item} selectedId={selectedGateId} onSelect={(id) => onSelect(askKey(id))} tone={tone} />
+  // The bucket is stated, not inferred from the tone: a withdrawn row is muted, but it is not answered.
+  const gateRow = (tone: 'risk' | 'muted', bucket?: 'withdrawn') => (item: (typeof data.priority)[number]) => (
+    <InboxRow key={item.id} item={item} selectedId={selectedGateId} onSelect={(id) => onSelect(askKey(id))} tone={tone} bucket={bucket} />
   )
 
   return (
@@ -366,16 +375,47 @@ export function UnifiedInboxList({
         ) : (
           <>
             {data.priority.length > 0 && (
-              <section aria-label="Priority" data-testid="inbox-priority">
+              <section aria-label="Needs Decision" data-testid="inbox-priority">
                 {data.priority.map(gateRow('risk'))}
               </section>
             )}
-            {data.other.length > 0 && (
-              <section aria-label="Everything else" data-testid="inbox-other">
-                {data.other.map(gateRow('risk'))}
-              </section>
-            )}
           </>
+        )}
+        {(data.withdrawn || []).length > 0 && (
+          <section aria-label="Withdrawn by owner" data-testid="inbox-withdrawn" className="mt-2">
+            <div className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
+                aria-expanded={withdrawnOpen}
+                onClick={onToggleWithdrawn}
+                data-testid="inbox-withdrawn-toggle"
+              >
+                {withdrawnOpen ? (
+                  <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden />
+                ) : (
+                  <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />
+                )}
+                <span className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Withdrawn by owner
+                </span>
+                <Badge variant="outline" className="text-[10.5px]">
+                  {(data.withdrawn || []).length}
+                </Badge>
+              </button>
+              <button
+                type="button"
+                className="shrink-0 cursor-pointer rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                aria-label="Dismiss withdrawn asks for this session"
+                title="Dismiss for this session"
+                data-testid="inbox-withdrawn-dismiss"
+                onClick={onDismissWithdrawn}
+              >
+                Dismiss
+              </button>
+            </div>
+            {withdrawnOpen && (data.withdrawn || []).map(gateRow('muted', 'withdrawn'))}
+          </section>
         )}
         {data.waiting.length > 0 && (
           <section aria-label="Answered" data-testid="inbox-answered" className="mt-2">

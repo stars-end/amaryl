@@ -71,6 +71,7 @@ const data: HomeInboxData = {
   priority: [gate('g1')],
   other: [],
   waiting: [],
+  withdrawn: [],
   gates: [gate('g1')],
   artifacts: [artifact as HomeInboxData['artifacts'][number]],
   briefs: [brief],
@@ -206,4 +207,68 @@ test('the narrow layout still shows one of the two, as before', () => {
   const narrowNone = render({ isNarrow: true, selected: { kind: 'none', key: null, item: null } })
   assert.match(narrowNone, /data-testid="inbox-list"/, 'phone with no selection: the list')
   assert.doesNotMatch(narrowNone, /data-testid="inbox-reading-pane"/)
+})
+
+test('the "Withdrawn by owner" strip is collapsed by default, expands on tap and carries a dismiss', async () => {
+  const listMod = (await loadTsx('src/inbox/UnifiedInboxList.tsx')) as Record<string, (p: never) => unknown>
+  const withdrawnData: HomeInboxData = {
+    ...data,
+    withdrawn: [gate('wd-1'), gate('wd-2')],
+  }
+  const renderList = (over: Record<string, unknown>): string =>
+    renderToStaticMarkup(
+      createElement(listMod.UnifiedInboxList as never, {
+        data: withdrawnData,
+        selected: selectedBrief,
+        todayLabel: 'Monday, June 1',
+        answeredOpen: false,
+        onToggleAnswered: () => {},
+        withdrawnOpen: false,
+        onToggleWithdrawn: () => {},
+        onDismissWithdrawn: () => {},
+        onSelect: () => {},
+        ...over,
+      } as never),
+    )
+  const collapsed = renderList({})
+  assert.match(collapsed, /data-testid="inbox-withdrawn"/, 'the strip renders')
+  assert.match(collapsed, /Withdrawn by owner/)
+  assert.match(openingTag(collapsed, 'inbox-withdrawn-toggle'), /aria-expanded="false"/, 'collapsed by default')
+  assert.match(collapsed, /data-testid="inbox-withdrawn-dismiss"/, 'a 1-tap dismiss')
+  // Collapsed: the rows are not in the DOM (one strip, not a list of withdrawn gates).
+  const gateIds = renderToStaticMarkup(
+    createElement(listMod.UnifiedInboxList as never, {
+      data: withdrawnData,
+      selected: selectedBrief,
+      todayLabel: 'x',
+      answeredOpen: false,
+      onToggleAnswered: () => {},
+      withdrawnOpen: true,
+      onToggleWithdrawn: () => {},
+      onDismissWithdrawn: () => {},
+      onSelect: () => {},
+    } as never),
+  )
+  assert.match(openingTag(gateIds, 'inbox-withdrawn-toggle'), /aria-expanded="true"/, 'expanded on tap')
+  // Expanded, each withdrawn gate is a row that selects like any gate, and is labelled withdrawn:
+  // the muted styling is shared with Answered, the bucket is not.
+  const rowTag = (id: string): string => {
+    const at = gateIds.indexOf(`data-id="${id}"`)
+    assert.ok(at >= 0, `expanded strip renders the ${id} row`)
+    return gateIds.slice(gateIds.lastIndexOf('<', at), gateIds.indexOf('>', at) + 1)
+  }
+  for (const id of ['wd-1', 'wd-2']) {
+    const tag = rowTag(id)
+    assert.match(tag, /data-testid="inbox-row"/, `${id} renders as an inbox row`)
+    assert.match(tag, /data-bucket="withdrawn"/, `${id} is a withdrawn row, not an answered one`)
+  }
+  assert.doesNotMatch(gateIds, /data-bucket="answered"/, 'no withdrawn row is relabelled answered')
+  // The strip sits after the live gates and before Answered; the live list is not disturbed.
+  assert.ok(position(collapsed, 'inbox-section-decisions') < position(collapsed, 'inbox-withdrawn'))
+  // No withdrawn rows: no strip at all.
+  const clean = renderList({ data })
+  assert.doesNotMatch(clean, /inbox-withdrawn/, 'nothing to withdraw, nothing to show')
+  // A hand-built data object without the field never crashes the list.
+  const bare = renderList({ data: { ...data, withdrawn: undefined } })
+  assert.doesNotMatch(bare, /inbox-withdrawn/)
 })

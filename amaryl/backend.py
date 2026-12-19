@@ -367,6 +367,72 @@ def _bd_json(cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[
     return result.rows
 
 
+def issue_revision(updated_at: Any, comment_count: int | None) -> str:
+    """Card revision: `bd comments add` does not bump `updated_at`, so a comment
+    count is its second half (`<updated_at>#<count>`); unknown count = bare stamp."""
+    stamp = str(updated_at or "").strip()
+    if comment_count is None or comment_count < 0:
+        return stamp
+    return f"{stamp}#{comment_count}"
+
+
+def revision_is_stale(expected: Any, current_updated_at: Any, current_comment_count: int | None = None) -> bool:
+    """True when the revision the caller opened no longer matches the Bead.
+
+    Accepts the bare `updated_at` (older clients) and the full revision; a
+    comment posted since the card opened is a change the owner should see.
+    An unknown comment count compares stamps only."""
+    expected_rev = str(expected or "").strip()
+    stamp = str(current_updated_at or "").strip()
+    if not expected_rev or not stamp:
+        return False
+    if current_comment_count is None or current_comment_count < 0:
+        return expected_rev.split("#", 1)[0] != stamp
+    return expected_rev not in {stamp, issue_revision(stamp, current_comment_count)}
+
+
+def comment_counts_for(cfg: BoardConfig, issues: list[dict[str, Any]]) -> dict[str, int]:
+    """Comment count per Bead id (`bd comments add` does not bump `updated_at`, so
+    the count is the card revision's second half). Rows are cached by
+    `(scope, id, updated_at)`; a failed read yields -1 (unknown), never a guess."""
+    if cfg.demo:
+        by_id = load_demo_raw()["comments_by_id"]
+        return {str(i.get("id")): len(by_id.get(str(i.get("id")), [])) for i in issues if i.get("id")}
+    scope = _cache_scope(cfg)
+    counts: dict[str, int] = {}
+    to_fetch: list[tuple[str, str]] = []
+    with _CACHE_LOCK:
+        for issue in issues:
+            iid = str(issue.get("id") or "")
+            if not iid or iid in counts:
+                continue
+            stamp = str(issue.get("updated_at") or "").strip()
+            cached = _COMMENTS_CACHE.get((scope, iid, stamp)) if stamp else None
+            if cached is not None:
+                counts[iid] = len(cached)
+            else:
+                to_fetch.append((iid, stamp))
+    if to_fetch:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {pool.submit(_bd_json, cfg, ["--readonly", "comments", iid, "--json"], strict=False): (iid, stamp)
+                    for iid, stamp in to_fetch}
+            for fut in as_completed(futs):
+                iid, stamp = futs[fut]
+                try:
+                    rows = fut.result()
+                except Exception:
+                    rows = []
+                    counts[iid] = -1
+                    continue
+                counts.setdefault(iid, len(rows))
+                if stamp:
+                    with _CACHE_LOCK:
+                        if len(_COMMENTS_CACHE) >= _MAX_COMMENTS_CACHE:
+                            _COMMENTS_CACHE.pop(next(iter(_COMMENTS_CACHE)))
+                        _COMMENTS_CACHE[(scope, iid, stamp)] = list(rows)
+    return counts
+
+
 def dedupe_by_id(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[str] = set()
     out: list[dict[str, Any]] = []

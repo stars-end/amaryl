@@ -16,6 +16,10 @@
  * repo's lead session tail carries the server-attached `widgets[]` of its
  * latest assistant message (the Discussions & Artifacts rows), and
  * `POST /api/scopes/<repo>/refresh` re-dates one brief (Refresh brief).
+ * Needs Decision v1.1: the gate rows carry the server's flat
+ * order fields (`effective_priority`, `repo_rank`, `risk`, `revision`), one is
+ * `withdraw_requested`, and `POST /api/question` appends a `FENG_QUESTION`
+ * comment and bumps the revision without ever resolving the gate.
  *
  * Control endpoints for the test:
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
@@ -131,6 +135,39 @@ function workersFor(repo) {
 /** Targets marked needs-you through the control endpoint (cleared by /__fixture/needs-you with no target). */
 const needsYou = new Set()
 
+/**
+ * "Need more information" replies (Needs Decision v1.1), keyed by Bead id, in the shape the real
+ * server returns from `/api/detail`: `POST /api/question` appends one `FENG_QUESTION` comment
+ * to the gate and to the Bead it blocks, and bumps the gate's `comment_count`/`revision`
+ * (`updated_at#<count>`) without ever resolving it. Cleared by `/__fixture/reset`.
+ */
+const commentsById = new Map()
+
+/** The blocked Bead a gate's question mirrors onto, or none. */
+const blockedIdOf = (id) => {
+  const gate = queueGates.find((i) => i.id === id)
+  return gate?.blocked_work?.[0]?.id || ''
+}
+
+/** The live gate row: the static fixture plus whatever comments were posted since. */
+function gateWithComments(id) {
+  const gate = queueGates.find((i) => i.id === id)
+  if (!gate) return undefined
+  const count = commentsById.get(id)?.length || 0
+  return count === 0 ? gate : { ...gate, comment_count: count, revision: `${gate.updated_at}#${count}` }
+}
+
+/** Open `/api/events` streams, so a write can push `queue_changed` the way the real server does. */
+const sseClients = new Set()
+
+/** The queue as served right now: static fixture rows plus their posted comments. */
+const liveQueue = () => ({ ...queue, items: queueGates.map((g) => gateWithComments(g.id)) })
+
+function broadcastQueue() {
+  const payload = `event: queue_changed\ndata: ${JSON.stringify(liveQueue())}\n\n`
+  for (const res of sseClients) res.write(payload)
+}
+
 function targets() {
   const out = []
   for (const repo of REPOS) {
@@ -168,6 +205,23 @@ const json = (res, body, status = 200) => {
   res.writeHead(status, { 'content-type': 'application/json', 'cache': 'no-store' })
   res.end(JSON.stringify(body))
 }
+
+/** Read a JSON request body (small fixture payloads only). */
+const readJson = (req) =>
+  new Promise((resolve) => {
+    let raw = ''
+    req.on('data', (chunk) => {
+      raw += chunk
+    })
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {})
+      } catch {
+        resolve({})
+      }
+    })
+    req.on('error', () => resolve({}))
+  })
 
 // --- Streaming agy fixtures ----------------------------------------------------
 
@@ -288,21 +342,33 @@ const emptyBoard = {
 }
 
 const queueGates = [
+  // Needs Decision v1.1: the server computes the flat Needs Decision order and the
+  // client consumes it. The fixture rows carry exactly the fields `rexapi.queue_items`
+  // emits: effective_priority, repo_rank, risk (a badge, never a rank), tag,
+  // withdraw_requested, comment_count and revision (`updated_at#<comment_count>`).
+  // The list is NOT in priority order on purpose: a P0 regular ask must outrank the
+  // Red Zone P2 ask even though the Red Zone one has waited longest.
   {
     id: 'fx-gate-red',
     section: 'NEEDS YOU',
     needs_you: true,
     title: 'Ship the retry patch behind a flag?',
     subtitle: 'lumen-park · permission',
-    detail: 'Synthetic fixture gate awaiting a passkey decision.',
+    detail: 'P2',
     age: '6h',
     wait_since: agoMin(360),
     created_at: agoMin(360),
     updated_at: agoMin(20),
-    bucket: 'priority',
+    effective_priority: 2,
+    repo_rank: 0,
+    risk: 'red_zone',
     tag: 'Red Zone',
+    withdraw_requested: false,
+    comment_count: 0,
+    revision: `${agoMin(20)}#0`,
     repo: 'lumen-park',
     lead: 'lumen-park:oc',
+    owner_label: 'lumen-park owner',
     urgency: 'blocking_active',
     ask_kind: 'permission',
     ask_source: 'structured',
@@ -314,27 +380,33 @@ const queueGates = [
     rec_index: 0,
     rec_why: 'Small blast radius and immediately reversible.',
     options: ['Ship behind flag', 'Hold', 'Revert'],
-    owner_label: 'lumen-park owner',
     evidence: ['PR #412', 'Fixture run log'],
     red_zone: 'Touches production fixture spend',
-    blocked_work: [{ id: 'fx-201', title: 'Tighten fixture search ranking', status: 'in_progress' }],
-    priority: 1,
+    decision_context: { target_env: 'production', reversibility: 'reversible', ci: 'passing', pr: '#412', pr_additions: 84, pr_deletions: 19, pr_files: 6 },
+    blocked_work: [{ id: 'fx-201', title: 'Tighten fixture search ranking', status: 'in_progress', priority: 2 }],
+    priority: 2,
   },
   {
-    id: 'fx-gate-blocks',
+    id: 'fx-gate-p0',
     section: 'NEEDS YOU',
     needs_you: true,
     title: 'Cut over the read replica?',
     subtitle: 'quill-ferry · question',
-    detail: 'Synthetic fixture gate blocking active fixture work.',
+    detail: 'P0',
     age: '2h',
     wait_since: agoMin(120),
     created_at: agoMin(120),
     updated_at: agoMin(25),
-    bucket: 'priority',
+    effective_priority: 0,
+    repo_rank: 0,
+    risk: '',
     tag: 'blocks 2',
+    withdraw_requested: false,
+    comment_count: 0,
+    revision: `${agoMin(25)}#0`,
     repo: 'quill-ferry',
     lead: 'quill-ferry:oc',
+    owner_label: 'quill-ferry owner',
     urgency: 'blocking_active',
     ask_kind: 'question',
     ask_source: 'structured',
@@ -345,13 +417,12 @@ const queueGates = [
     rec_index: 0,
     rec_why: 'Unblocks both workers and the fixture lag is under a minute.',
     options: ['Cut over to the replica', 'Wait for primary'],
-    owner_label: 'quill-ferry owner',
     evidence: ['Fixture lag log'],
     blocked_work: [
-      { id: 'fx-211', title: 'Retry the fixture sync once', status: 'in_progress' },
-      { id: 'fx-212', title: 'Trim unused fixture styles', status: 'in_progress' },
+      { id: 'fx-211', title: 'Retry the fixture sync once', status: 'in_progress', priority: 0 },
+      { id: 'fx-212', title: 'Trim unused fixture styles', status: 'in_progress', priority: 1 },
     ],
-    priority: 2,
+    priority: 0,
   },
   {
     id: 'fx-gate-other',
@@ -359,15 +430,21 @@ const queueGates = [
     needs_you: true,
     title: 'Rename the feature flag?',
     subtitle: 'orchid-bay · question',
-    detail: 'Synthetic fixture gate in Everything else.',
+    detail: 'P1',
     age: '40m',
     wait_since: agoMin(40),
     created_at: agoMin(40),
     updated_at: agoMin(10),
-    bucket: 'other',
+    effective_priority: 1,
+    repo_rank: 1,
+    risk: '',
     tag: '',
+    withdraw_requested: false,
+    comment_count: 0,
+    revision: `${agoMin(10)}#0`,
     repo: 'orchid-bay',
     lead: 'orchid-bay:oc',
+    owner_label: 'orchid-bay owner',
     ask_kind: 'question',
     ask_source: 'structured',
     ask: 'Rename the feature flag?',
@@ -377,9 +454,43 @@ const queueGates = [
     rec_index: 0,
     rec_why: 'No functional change; avoids touching the fixture dashboard.',
     options: ['Keep the current flag name', 'Rename it'],
-    owner_label: 'orchid-bay owner',
     evidence: ['Flag usage note'],
-    priority: 3,
+    priority: 1,
+  },
+  // A lead asked to withdraw this ask. The gate stays open (a lead cannot close it);
+  // the client collapses it into the "Withdrawn by owner" strip.
+  {
+    id: 'fx-gate-withdrawn',
+    section: 'NEEDS YOU',
+    needs_you: true,
+    title: 'Retire the legacy import path?',
+    subtitle: 'sable-ridge · question',
+    detail: 'P1',
+    age: '3h',
+    wait_since: agoMin(180),
+    created_at: agoMin(180),
+    updated_at: agoMin(90),
+    effective_priority: 1,
+    repo_rank: 2,
+    risk: '',
+    tag: '',
+    withdraw_requested: true,
+    comment_count: 0,
+    revision: `${agoMin(90)}#0`,
+    repo: 'sable-ridge',
+    lead: 'sable-ridge:oc',
+    owner_label: 'sable-ridge owner',
+    ask_kind: 'question',
+    ask_source: 'structured',
+    ask: 'Retire the legacy import path?',
+    ask_headline: 'Retire the legacy import path?',
+    ask_context: 'The lead asked to withdraw this ask while the import path is re-planned.',
+    rec: 'Keep it for now',
+    rec_index: 0,
+    rec_why: 'The re-plan may still need the path.',
+    options: ['Keep it for now', 'Retire it'],
+    evidence: ['Import usage note'],
+    priority: 1,
   },
   {
     id: 'fx-gate-answered',
@@ -392,7 +503,6 @@ const queueGates = [
     wait_since: agoMin(1440),
     created_at: agoMin(1440),
     updated_at: agoMin(60),
-    bucket: 'other',
     tag: '',
     repo: 'sable-ridge',
     lead: 'sable-ridge:oc',
@@ -773,15 +883,19 @@ const server = createServer(async (req, res) => {
     if (p === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache': 'no-cache', connection: 'keep-alive' })
       res.write('retry: 15000\n\n')
-      req.on('close', () => res.end())
+      sseClients.add(res)
+      req.on('close', () => {
+        sseClients.delete(res)
+        res.end()
+      })
       return undefined
     }
     if (p === '/api/board') return json(res, emptyBoard)
-    if (p === '/api/queue') return json(res, queue)
+    if (p === '/api/queue') return json(res, liveQueue())
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
     if (detailMatch) {
       const id = decodeURIComponent(detailMatch[1])
-      const item = queueGates.find((i) => i.id === id)
+      const item = gateWithComments(id)
       return json(res, {
         issue: {
           id,
@@ -789,9 +903,44 @@ const server = createServer(async (req, res) => {
           status: item?.needs_you ? 'in_progress' : 'closed',
           updated_at: item?.updated_at || now(),
         },
-        comments: [],
+        comments: commentsById.get(id) || [],
         ask: item || undefined,
         answer: item?.answer ? { id: 'fixture-answer', created_at: item.answered_at || now(), text: item.answer } : null,
+      })
+    }
+    // "Need more information" (Needs Decision v1.1): a non-consuming reply. The real server writes one
+    // FENG_QUESTION comment on the gate and its blocked Bead and leaves the gate open; there is
+    // deliberately no `/api/answer` route here, so a reply that tried to resolve a gate would 404
+    // and the gate's "nothing was written to /api/answer" check would fail on the request.
+    if (p === '/api/question') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      const id = String(body?.issue_id || '')
+      const text = String(body?.body || '').trim()
+      const gate = queueGates.find((i) => i.id === id && i.needs_you)
+      if (!gate) return json(res, { ok: false, detail: `unknown open gate ${JSON.stringify(id)}` }, 404)
+      if (!text) return json(res, { ok: false, detail: 'Question text cannot be empty.' }, 400)
+      // A stale revision (the card opened at an older `updated_at#<count>`) is refused like the real writer.
+      const expected = String(body?.expected_updated_at || '').trim()
+      const current = gateWithComments(id).revision
+      if (expected && expected !== current && expected !== gate.updated_at) {
+        return json(res, { ok: false, id, stale_revision: true, current_updated_at: current, resolved: false, gate_open: true,
+          message: `${id} changed since you opened it (${expected} → ${current}).` }, 409)
+      }
+      const stamp = now()
+      const comment = { id: `c-fx-${id}-${(commentsById.get(id)?.length || 0) + 1}`, author: 'you', author_label: 'You', created_at: stamp, text: `FENG_QUESTION ${text}` }
+      const mirrors = [id, blockedIdOf(id)].filter(Boolean)
+      for (const target of [...new Set(mirrors)]) {
+        commentsById.set(target, [...(commentsById.get(target) || []), comment])
+      }
+      // Like the real writer, the queue is refreshed and pushed to every open event stream, so
+      // the card's revision (updated_at#<comment_count>) moves without waiting for the next poll.
+      broadcastQueue()
+      return json(res, {
+        ok: true, id, gate_open: true, resolved: false, already_answered: false,
+        comment: comment.text, mirrored: [...new Set(mirrors)],
+        message: `Question posted to ${id}; the gate stays open.`,
+        delivery: { target: id, status: 'started', message: 'delivery started' },
       })
     }
     if (p === '/api/work') return json(res, { entries: [], as_of: now() })
@@ -958,6 +1107,7 @@ const server = createServer(async (req, res) => {
       opencodeDown = false
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
+      commentsById.clear()
       return json(res, { ok: true })
     }
     return json(res, { detail: 'unknown control endpoint' }, 404)

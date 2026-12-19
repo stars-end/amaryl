@@ -138,7 +138,7 @@ describe('unified Home inbox slice: sections, pill and selection', () => {
   it('lists the four sections in the fixed spec order: Needs Decision, Discussions & Artifacts, Briefings, Updates', () => {
     assert.deepEqual([...HOME_INBOX_SECTION_ORDER], ['decisions', 'discussions', 'briefings', 'updates'])
     const data = buildHomeInboxData({
-      needs: [gate({ id: 'a', bucket: 'priority' })],
+      needs: [gate({ id: 'a' })],
       products: [product({ repo: 'repo-one' })],
       sessions: [session({ targetName: 'repo-one:agy' })],
       feed: [feedItem({ id: 'f1', ts: 10 })],
@@ -146,13 +146,13 @@ describe('unified Home inbox slice: sections, pill and selection', () => {
     assert.deepEqual(data.sections, ['decisions', 'discussions', 'briefings', 'updates'])
   })
 
-  it('orders gates Priority then Everything else, oldest wait first, and updates newest first', () => {
+  it('lists gates in the server flat order (priority, repo rank, oldest wait) and updates newest first', () => {
     const data = buildHomeInboxData({
       needs: [
-        gate({ id: 'other-new', bucket: 'other', wait_since: '2026-01-05T00:00:00Z' }),
-        gate({ id: 'prio-late', bucket: 'priority', wait_since: '2026-01-03T00:00:00Z' }),
-        gate({ id: 'other-old', bucket: 'other', wait_since: '2026-01-01T00:00:00Z' }),
-        gate({ id: 'prio-old', bucket: 'priority', wait_since: '2026-01-02T00:00:00Z' }),
+        gate({ id: 'p2-late', effective_priority: 2, repo_rank: 0, wait_since: '2026-01-05T00:00:00Z' }),
+        gate({ id: 'p1-new', effective_priority: 1, repo_rank: 2, wait_since: '2026-01-03T00:00:00Z' }),
+        gate({ id: 'p2-old', effective_priority: 2, repo_rank: 0, wait_since: '2026-01-01T00:00:00Z' }),
+        gate({ id: 'p0', effective_priority: 0, repo_rank: 9, wait_since: '2026-01-02T00:00:00Z' }),
       ],
       feed: [
         feedItem({ id: 'f-old', ts: Date.parse('2026-01-01T00:00:00Z') }),
@@ -160,9 +160,9 @@ describe('unified Home inbox slice: sections, pill and selection', () => {
       ],
       alerts: [alert({ key: 'a1', updated_at: '2026-01-02T00:00:00Z' })],
     })
-    assert.deepEqual(data.priority.map((i) => i.id), ['prio-old', 'prio-late'])
-    assert.deepEqual(data.other.map((i) => i.id), ['other-old', 'other-new'])
-    assert.deepEqual(data.gates.map((i) => i.id), ['prio-old', 'prio-late', 'other-old', 'other-new'])
+    assert.deepEqual(data.priority.map((i) => i.id), ['p0', 'p1-new', 'p2-old', 'p2-late'])
+    assert.deepEqual(data.other, [], 'one list, not two buckets')
+    assert.deepEqual(data.gates.map((i) => i.id), ['p0', 'p1-new', 'p2-old', 'p2-late'])
     assert.deepEqual(
       data.updates.map((i) => i.title),
       ['f-new', 'a1', 'f-old'],
@@ -179,7 +179,7 @@ describe('unified Home inbox slice: sections, pill and selection', () => {
     })
     assert.equal(empty.gateCount, 0)
     assert.equal(empty.gatesPill, '0 gates')
-    const nonEmpty = buildHomeInboxData({ needs: [gate({ id: 'a', bucket: 'priority' })] })
+    const nonEmpty = buildHomeInboxData({ needs: [gate({ id: 'a' })] })
     assert.equal(nonEmpty.gateCount, 1)
     assert.equal(nonEmpty.gatesPill, null)
   })
@@ -187,15 +187,15 @@ describe('unified Home inbox slice: sections, pill and selection', () => {
   it('selects the first gate by default, then the first artifact, brief, and only then an update', () => {
     const withGate = buildHomeInboxData({
       needs: [
-        gate({ id: 'other', bucket: 'other', wait_since: '2026-01-01T00:00:00Z' }),
-        gate({ id: 'prio', bucket: 'priority', wait_since: '2026-01-02T00:00:00Z' }),
+        gate({ id: 'second', effective_priority: 2, wait_since: '2026-01-01T00:00:00Z' }),
+        gate({ id: 'first', effective_priority: 1, wait_since: '2026-01-02T00:00:00Z' }),
       ],
       products: [product({ repo: 'repo-one' })],
       sessions: [session({ targetName: 'repo-one:agy' })],
       feed: [feedItem({ id: 'f1' })],
     })
-    assert.equal(defaultHomeInboxSelection(withGate), askKey('prio'))
-    assert.equal(defaultHomeInboxSelection(withGate, { routeAskId: 'other' }), askKey('other'))
+    assert.equal(defaultHomeInboxSelection(withGate), askKey('first'))
+    assert.equal(defaultHomeInboxSelection(withGate, { routeAskId: 'second' }), askKey('second'))
 
     // No gates: a session artifact is the next thing worth a look, then a brief, then the feed.
     const noGates = buildHomeInboxData({

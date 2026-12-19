@@ -138,6 +138,11 @@ collapse_secondary_sections = true
 # color = "#6ea8fe"
 repos = []
 
+[inbox]
+# Needs Decision repo rank: open asks sort by (effective priority, repo rank, wait age).
+# Empty keeps the [sidebar] repos order; repos not listed follow in first-seen order.
+repo_order = []
+
 [agy]
 # Enable native Antigravity CLI ACP sessions.
 enabled = true

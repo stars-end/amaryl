@@ -39,16 +39,20 @@ import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import type { AskFields, DetailResponse, QueueItem } from '../types'
 import { detectStaleRevision } from '../hooks/staleRevisionGuard'
+import { inboxRowAge } from '../lib/inboxModel'
 import { RefreshButton } from '../shell/RefreshButton'
 import { DeliveryLine } from './Delivery'
 import { computeStepNeighbors } from './issueDetailModel'
 import { canMarkNotNeeded } from '../lib/notNeededModel'
 import {
   buildContextPills,
+  cardRevision,
   evaluateLastView,
   evidenceItemsFor,
   optionDetailFor,
+  ownerThread,
   shouldGuardUnsentNote,
+  stripProvenance,
   type LastViewChange,
 } from '../lib/decisionCardModel'
 import type { EvidenceItem } from '../types'
@@ -63,6 +67,7 @@ import {
   DiffImpactBlock,
   MermaidEvidenceBlock,
   OptionCardsBlock,
+  Provenance,
   ReceiptStripBlock,
   ScreenshotCompareBlock,
 } from './decision-blocks/DecisionBlocks'
@@ -86,6 +91,15 @@ interface AskViewProps {
   submitting: boolean
   feedback: AskFeedback | null
   onSubmitAnswer: (
+    issueId: string,
+    body: string,
+    opts?: { expectedUpdatedAt?: string; force?: boolean },
+  ) => Promise<void | boolean>
+  /**
+   * "Need more information": a non-consuming reply (POST /api/question). It never
+   * resolves the gate and never goes through onSubmitAnswer.
+   */
+  onAskQuestion?: (
     issueId: string,
     body: string,
     opts?: { expectedUpdatedAt?: string; force?: boolean },
@@ -318,7 +332,8 @@ function buildChoices(ask: AskFields): Choice[] {
   ]
 }
 
-/** The exact text written to Beads. It names the decision and, for a prose ask, the comment it answers. */
+/** The exact text written to Beads. It names the decision and, for a prose ask, the comment it answers.
+ * "Need more information" never reaches it: that reply is a question comment (see onAskQuestion). */
 function composeAnswer(choice: Choice, note: string, ask: AskFields): string {
   const text = note.trim()
   let head: string
@@ -331,9 +346,6 @@ function composeAnswer(choice: Choice, note: string, ask: AskFields): string {
       break
     case 'decline':
       head = 'Decline'
-      break
-    case 'info':
-      head = 'Need more information'
       break
     default:
       head = ''
@@ -360,6 +372,7 @@ export function AskView({
   submitting,
   feedback,
   onSubmitAnswer,
+  onAskQuestion,
   onOpenPark,
   onOpenDefer,
   onDismissAsk,
@@ -403,7 +416,15 @@ export function AskView({
   const detailUpdatedAt = detailMatches && typeof detail?.issue?.updated_at === 'string'
     ? detail.issue.updated_at.trim()
     : ''
-  const itemUpdatedAt = typeof item?.updated_at === 'string' ? item.updated_at.trim() : ''
+  // Card revision: `updated_at#<comment_count>` (a new comment does not bump updated_at).
+  // The queue row is the only source: captured and live must have the same shape, or a
+  // bare `updated_at` compared with a `#count` revision reads as stale on every render.
+  // A row without `revision` (older server, synthetic fixtures) stays on the bare stamp.
+  const itemRevision = cardRevision(item)
+  // Only when the row carried no stamp at all does the detail's stand in.
+  const detailRevision = detailMatches && detailUpdatedAt && !itemRevision ? detailUpdatedAt : ''
+  // One live value feeds the captured baseline, the stale check and the last-view mark.
+  const liveRevision = itemRevision || detailRevision
 
   const ask: AskFields = useMemo(() => {
     if (!item) return {}
@@ -432,7 +453,7 @@ export function AskView({
     if (item?.id) {
       setCapturedRev({
         issueId: item.id,
-        updatedAt: itemUpdatedAt || detailUpdatedAt,
+        updatedAt: liveRevision,
         needsYou: Boolean(item.needs_you),
       })
     } else {
@@ -454,20 +475,20 @@ export function AskView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.id])
 
-  // Backfill captured updated_at once detail loads if queue item didn't carry it yet.
+  // Backfill the captured revision once detail loads if the queue row didn't carry one yet.
   useEffect(() => {
-    if (!item?.id || !detailMatches || !detailUpdatedAt) return
+    if (!item?.id || !detailMatches || !detailRevision) return
     setCapturedRev((prev) => {
       if (!prev || prev.issueId !== item.id || prev.updatedAt) return prev
-      return { ...prev, updatedAt: detailUpdatedAt }
+      return { ...prev, updatedAt: detailRevision }
     })
-  }, [item?.id, detailMatches, detailUpdatedAt])
+  }, [item?.id, detailMatches, detailRevision])
 
   // Highlight an ask whose revision changed since this browser last viewed it
   // (for example after a Discuss turn that updated the Bead).
   useEffect(() => {
     if (!item?.id) return
-    const live = itemUpdatedAt || detailUpdatedAt
+    const live = liveRevision
     if (!live) return
     if (lastViewRef.current?.issueId === item.id && lastViewRef.current?.updatedAt === live) return
     lastViewRef.current = { issueId: item.id, updatedAt: live }
@@ -479,7 +500,7 @@ export function AskView({
     }
     const change = evaluateLastView({ storage, issueId: item.id, liveUpdatedAt: live })
     setChangedSinceLastView(change.changed ? change : null)
-  }, [item?.id, itemUpdatedAt, detailUpdatedAt])
+  }, [item?.id, liveRevision])
 
   guardStateRef.current = {
     note,
@@ -593,6 +614,10 @@ export function AskView({
   })
   const showOptionCards = !isWaiting && optionCards.length > 0
   const isConsequential = Boolean(ask.red_zone) || ask.ask_kind === 'permission'
+  // Provenance for the CI, diff-impact and receipt strips: `per <owner> · <age>`.
+  const provenance = stripProvenance({ owner_label: item.owner_label || item.lead, age: inboxRowAge(item) })
+  // "Need more information" thread: what was asked back and what the owner answered.
+  const thread = detailMatches && detail?.comments ? ownerThread(detail.comments) : { questions: [], reply: null }
   const recordedAnswer = item.answer || (detailMatches ? detail?.answer?.text : '') || ''
   const description = typeof issueObj.description === 'string' ? issueObj.description.trim() : ''
   const showDescription = description && !/^ad-hoc gate blocking\b/i.test(description)
@@ -603,15 +628,24 @@ export function AskView({
       ? beadTitle || ask.ask_headline || item.id
       : ask.ask_headline || ask.ask || item.subtitle
 
-  const body = choice ? composeAnswer(choice, note, ask) : ''
+  // "Need more information" is a non-consuming reply (onAskQuestion), never an answer body.
+  const isQuestion = choice?.kind === 'info'
+  const body = choice && !isQuestion ? composeAnswer(choice, note, ask) : ''
   const approvalWithNote =
     note.trim().length > 0 && Boolean(choice && (choice.kind === 'option' || choice.kind === 'approve' || choice.kind === 'decline'))
-  const approveLabel = submitting ? 'Sending…' : approvalWithNote ? 'Approve with Notes' : 'Approve and send'
+  const approveLabel = submitting
+    ? 'Sending…'
+    : isQuestion
+      ? 'Ask the owner'
+      : approvalWithNote
+        ? 'Approve with Notes'
+        : 'Approve and send'
   const canSend =
-    Boolean(choice) && !submitting && !isWaiting && (!needsNote(choice) || note.trim().length > 0)
+    Boolean(choice) && !submitting && !isWaiting && (!needsNote(choice) || note.trim().length > 0) &&
+    !(choice?.kind === 'info' && !onAskQuestion)
   const needsConfirm = isConsequential && choice?.kind !== 'info'
 
-  const liveUpdatedAt = itemUpdatedAt || detailUpdatedAt
+  const liveUpdatedAt = liveRevision
   const staleCheck =
     capturedRev && capturedRev.issueId === item.id
       ? detectStaleRevision({
@@ -652,7 +686,7 @@ export function AskView({
   }
 
   const send = async (force = false) => {
-    if (!canSend || !body) return
+    if (!canSend) return
     if (isStale && !force) {
       setConfirmOpen(false)
       setStaleGuardOpen(true)
@@ -660,8 +694,16 @@ export function AskView({
     }
     setConfirmOpen(false)
     setStaleGuardOpen(false)
+    const expectedUpdatedAt = capturedRev?.issueId === item.id ? capturedRev.updatedAt || undefined : undefined
+    if (isQuestion) {
+      // "Need more information" is not an answer: it posts a comment and the gate stays open.
+      if (!onAskQuestion) return
+      await onAskQuestion(item.id, note.trim(), { expectedUpdatedAt, force })
+      return
+    }
+    if (!body) return
     await onSubmitAnswer(item.id, body, {
-      expectedUpdatedAt: capturedRev?.issueId === item.id ? capturedRev.updatedAt || undefined : undefined,
+      expectedUpdatedAt,
       force,
     })
   }
@@ -978,11 +1020,46 @@ export function AskView({
                     )}
                   </span>
                 ))}
+                {contextPills.some((pill) => pill.key === 'ci') && provenance && (
+                  <Provenance label={provenance} testId="ask-context-provenance" />
+                )}
               </div>
             )}
             <h1 className="text-lg font-semibold leading-snug tracking-tight text-foreground">
               {headline}
             </h1>
+
+            {thread.questions.length > 0 && (
+              <div data-testid="ask-owner-thread" className="space-y-1.5">
+                {thread.questions.map((q, i) => (
+                  <div
+                    key={q.id || i}
+                    data-testid="ask-owner-question"
+                    className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[13px]"
+                  >
+                    <div className="mb-0.5 text-[11px] text-muted-foreground">
+                      You asked{q.createdAt && ` · ${ago(q.createdAt)}`}
+                    </div>
+                    <p className="whitespace-pre-wrap break-words text-foreground">{q.text}</p>
+                  </div>
+                ))}
+                {thread.reply ? (
+                  <div
+                    data-testid="ask-owner-reply"
+                    className="rounded-md border border-[var(--color-live)]/25 bg-[var(--live-bg)] px-3 py-2 text-[13px]"
+                  >
+                    <div className="mb-0.5 text-[11px] text-muted-foreground">
+                      {thread.reply.author || 'Owner'} replied{thread.reply.createdAt && ` · ${ago(thread.reply.createdAt)}`}
+                    </div>
+                    <p className="whitespace-pre-wrap break-words text-foreground">{thread.reply.text}</p>
+                  </div>
+                ) : (
+                  <p data-testid="ask-owner-waiting" className="text-xs text-muted-foreground">
+                    Waiting on {item.owner_label || item.owner || 'the owner'} to answer.
+                  </p>
+                )}
+              </div>
+            )}
 
             {ask.ask_source !== 'comment' && ask.ask_source !== 'none' && ask.ask_context && (
               <p className="text-sm leading-relaxed text-foreground">{ask.ask_context}</p>
@@ -1058,7 +1135,7 @@ export function AskView({
 
           {receipt && (
             <div className="space-y-1.5">
-              <ReceiptStripBlock receipt={receipt} />
+              <ReceiptStripBlock receipt={receipt} provenance={provenance} />
               {receipt.redZone && (
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   Why only you can decide: this is a Red Zone ask. The first answer wins and the owner acts on it as
@@ -1140,7 +1217,7 @@ export function AskView({
           {(mermaidCode || diffImpact) && (
             <div className="space-y-2">
               {mermaidCode && <MermaidEvidenceBlock code={mermaidCode} />}
-              {diffImpact && <DiffImpactBlock impact={diffImpact} />}
+              {diffImpact && <DiffImpactBlock impact={diffImpact} provenance={provenance} />}
             </div>
           )}
 
@@ -1335,9 +1412,11 @@ export function AskView({
                         ? 'Choose a decision to continue.'
                         : needsNote(choice) && !note.trim()
                           ? 'Write your answer to continue.'
-                          : needsConfirm
-                            ? 'You will review this before it is sent.'
-                            : `Sends to ${item.owner || 'the owner'} and records it on ${item.id}.`}
+                          : isQuestion
+                            ? `Asks ${item.owner_label || item.owner || 'the owner'} on ${item.id}. The gate stays open until you decide.`
+                            : needsConfirm
+                              ? 'You will review this before it is sent.'
+                              : `Sends to ${item.owner || 'the owner'} and records it on ${item.id}.`}
                   </p>
                 </div>
               </form>

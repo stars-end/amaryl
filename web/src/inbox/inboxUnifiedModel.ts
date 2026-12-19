@@ -60,7 +60,7 @@ export interface InboxAskRow {
   kind: 'ask'
   key: string
   item: QueueItem
-  bucket: 'priority' | 'other' | 'answered'
+  bucket: 'priority' | 'other' | 'answered' | 'withdrawn'
 }
 
 export interface InboxArtifactItem {
@@ -103,6 +103,8 @@ export interface InboxData {
   priority: QueueItem[]
   other: QueueItem[]
   waiting: QueueItem[]
+  /** Open gates a lead asked to withdraw; collapsed into one strip, never counted as live. */
+  withdrawn: QueueItem[]
   artifacts: InboxArtifactItem[]
   briefs: InboxBriefItem[]
   updates: InboxUpdateItem[]
@@ -273,11 +275,12 @@ export function buildInboxData(input: {
   feed?: FeedItem[]
   alerts?: SoftAlert[]
 }): InboxData {
-  const { priority, other, waiting } = partitionInbox(input.needs, input.waiting || [])
+  const { priority, other, waiting, withdrawn } = partitionInbox(input.needs, input.waiting || [])
   return {
     priority,
     other,
     waiting,
+    withdrawn,
     artifacts: buildArtifactItems(input.sessions || []),
     briefs: buildBriefItems(input.products || []),
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
@@ -289,7 +292,9 @@ export interface HomeInboxData {
   priority: QueueItem[]
   other: QueueItem[]
   waiting: QueueItem[]
-  /** Open gates in list order: Priority then Everything else. */
+  /** Open gates a lead asked to withdraw; collapsed into one strip, never counted as live. */
+  withdrawn: QueueItem[]
+  /** Open gates in the server's flat order (one list). */
   gates: QueueItem[]
   /** Latest session widget per session, one row each. */
   artifacts: InboxArtifactItem[]
@@ -303,13 +308,13 @@ export interface HomeInboxData {
 }
 
 export type HomeInboxSelection =
-  | { kind: 'gate'; key: string; item: QueueItem; bucket: 'priority' | 'other' | 'answered' }
+  | { kind: 'gate'; key: string; item: QueueItem; bucket: 'priority' | 'other' | 'answered' | 'withdrawn' }
   | { kind: 'artifact'; key: string; item: InboxArtifactItem }
   | { kind: 'brief'; key: string; item: InboxBriefItem }
   | { kind: 'update'; key: string; item: InboxUpdateItem }
   | { kind: 'none'; key: null; item: null }
 
-type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'artifacts' | 'briefs' | 'updates'>
+type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'withdrawn' | 'artifacts' | 'briefs' | 'updates'>
 
 export function gatePillLabel(count: number): string {
   const n = Math.max(0, Math.trunc(count))
@@ -324,12 +329,13 @@ export function buildHomeInboxData(input: {
   feed?: FeedItem[]
   alerts?: SoftAlert[]
 }): HomeInboxData {
-  const { priority, other, waiting } = partitionInbox(input.needs, input.waiting || [])
+  const { priority, other, waiting, withdrawn } = partitionInbox(input.needs, input.waiting || [])
   const gateCount = priority.length + other.length
   return {
     priority,
     other,
     waiting,
+    withdrawn,
     gates: [...priority, ...other],
     artifacts: buildArtifactItems(input.sessions || []),
     briefs: buildBriefItems(input.products || []),
@@ -342,8 +348,9 @@ export function buildHomeInboxData(input: {
 
 /**
  * Default reading selection, most urgent first. A route deep link to a gate
- * wins, then open gates (Priority, Everything else, Answered), then a session
- * artifact, a brief, and only then the newest update.
+ * wins, then open gates (the one list, then Answered), then a session
+ * artifact, a brief, and only then the newest update. Withdrawn gates are never
+ * the default: a lead asked to withdraw them, so they only open on purpose.
  */
 export function defaultHomeInboxSelection(
   data: HomeInboxLookup,
@@ -369,6 +376,10 @@ export function findHomeInboxSelection(data: HomeInboxLookup, key: string | null
     if (other) return { kind: 'gate', key: sel.key, item: other, bucket: 'other' }
     const waiting = data.waiting.find((i) => i.id === id)
     if (waiting) return { kind: 'gate', key: sel.key, item: waiting, bucket: 'answered' }
+    // A withdrawn gate is never the default (see defaultHomeInboxSelection), but it still opens on
+    // purpose: a lead cannot close it, so the strip's row and a deep link must resolve to its card.
+    const withdrawn = data.withdrawn.find((i) => i.id === id)
+    if (withdrawn) return { kind: 'gate', key: sel.key, item: withdrawn, bucket: 'withdrawn' }
   }
   if (sel.kind === 'artifact' && sel.key) {
     const artifact = data.artifacts.find((i) => i.key === sel.key)
@@ -453,6 +464,8 @@ export function findInboxSelection(
     if (hitOther) return { kind: 'ask', key, item: hitOther, bucket: 'other' }
     const hitWaiting = data.waiting.find((i) => i.id === id)
     if (hitWaiting) return { kind: 'ask', key, item: hitWaiting, bucket: 'answered' }
+    const hitWithdrawn = data.withdrawn.find((i) => i.id === id)
+    if (hitWithdrawn) return { kind: 'ask', key, item: hitWithdrawn, bucket: 'withdrawn' }
     return null
   }
   if (key.startsWith('artifact:')) return data.artifacts.find((i) => i.key === key) || null

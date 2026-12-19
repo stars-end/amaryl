@@ -34,7 +34,16 @@ from .. import __version__, rexapi
 from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
 from ..asks import detail_ask
-from ..backend import _run_bd, default_repo_for_issue, extract_peer_reviews, fetch_detail, stamp_now, validate_bead_id
+from ..asks import question_comment_body
+from ..backend import (
+    _run_bd,
+    default_repo_for_issue,
+    extract_peer_reviews,
+    fetch_detail,
+    revision_is_stale,
+    stamp_now,
+    validate_bead_id,
+)
 from ..cf_harness import CfHarnessConfigError, CfHarnessProxy, CfHarnessUpstreamError
 from ..config import BoardConfig, ensure_local_token, load_board_token, load_local_token, render_comment
 from ..evals import DEFAULT_WINDOW, EvalsTracker, validate_window
@@ -219,6 +228,14 @@ class AnswerRequest(BaseModel):
     force: bool = False
     challenge_id: str
     webauthn: dict[str, Any] | None = None
+
+
+class QuestionRequest(BaseModel):
+    """A "Need more information" reply: the device allowlist alone admits it (no passkey)."""
+    issue_id: str
+    body: str
+    expected_updated_at: str = ""
+    force: bool = False
 
 
 class IntentRequest(BaseModel):
@@ -421,7 +438,8 @@ def create_app(
         if not expected_rev:
             return None
         current_rev = _demo_current_updated_at(issue_id)
-        if current_rev and current_rev != expected_rev:
+        # Same rule as the real writer: the revision is `updated_at#<comments>`.
+        if current_rev and revision_is_stale(expected_rev, current_rev, len(demo_comments.get(issue_id, []))):
             out: dict[str, Any] = {
                 "ok": False,
                 "id": issue_id,
@@ -545,6 +563,13 @@ def create_app(
                 patched_item = item
                 if iid in demo_issue_patches and demo_issue_patches[iid].get("updated_at"):
                     patched_item = {**item, "updated_at": demo_issue_patches[iid]["updated_at"]}
+                if patched_item.get("needs_you"):
+                    count = len(demo_comments.get(iid, []))
+                    patched_item = {
+                        **patched_item,
+                        "comment_count": count,
+                        "revision": f"{patched_item.get('updated_at') or ''}#{count}",
+                    }
                 items_out.append(patched_item)
         counts = dict(data.get("counts") or {})
         counts["NEEDS YOU"] = needs_count
@@ -1087,6 +1112,65 @@ def create_app(
         if not result.get("ok"):
             return _attach_session_cookie(JSONResponse(status_code=400, content=result), new_session)
         return _attach_session_cookie(JSONResponse(status_code=200, content=result), new_session)
+
+    @app.post("/api/question")
+    async def api_question(
+        req: QuestionRequest,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        """"Need more information": a non-consuming reply. No challenge and no passkey:
+        it can only add a comment, never resolve a gate, so the Tailscale device
+        allowlist that identified the caller is enough. The gate stays in NEEDS YOU."""
+        body_clean = req.body.strip()
+        if not body_clean:
+            raise HTTPException(status_code=400, detail="Question text cannot be empty.")
+        expected_rev = req.expected_updated_at.strip()
+        if cfg.demo:
+            conflict = None if req.force else _demo_stale_conflict(req.issue_id, expected_rev, action="question")
+            if conflict is not None:
+                return _attach_session_cookie(JSONResponse(status_code=409, content={**conflict, "resolved": False}), None)
+            try:
+                safe_id = validate_bead_id(req.issue_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            known = {str(i.get("id")) for i in poller.queue_snapshot.get("items") or []}
+            if safe_id not in known:
+                try:
+                    fetch_detail(cfg, safe_id)
+                except Exception as exc:
+                    raise HTTPException(status_code=404, detail=str(exc)) from exc
+            now = stamp_now()
+            text = question_comment_body(body_clean)
+            gate = next((i for i in poller.queue_snapshot.get("items") or [] if i.get("id") == safe_id), None)
+            mirrors = [safe_id, *(str(b.get("id")) for b in (gate or {}).get("blocked_work") or [] if b.get("id"))]
+            for target in dict.fromkeys(mirrors):
+                demo_comments.setdefault(target, []).append({
+                    "id": f"c-demo-{target}-{len(demo_comments.get(target, []))}",
+                    "author": cfg.actor,
+                    "created_at": now,
+                    "text": text,
+                })
+            await poller.refresh_queue(force_broadcast=True)
+            return _attach_session_cookie(JSONResponse(status_code=200, content={
+                "ok": True,
+                "id": safe_id,
+                "gate_open": True,
+                "resolved": False,
+                "already_answered": False,
+                "comment": text,
+                "mirrored": list(dict.fromkeys(mirrors)),
+                "message": f"Question posted to {safe_id} (demo mode).",
+                "delivery": {"target": safe_id, "status": "started", "message": "delivery started (demo mode)"},
+            }), None)
+
+        result = await asyncio.to_thread(
+            rexapi.ask_question, cfg, req.issue_id, body_clean, expected_updated_at=expected_rev,
+        )
+        if result.get("ok"):
+            scopes_tracker.invalidate()
+            poller.schedule_queue_refresh(force_broadcast=True)
+        status = 409 if result.get("stale_revision") or result.get("conflict") else (200 if result.get("ok") else 400)
+        return _attach_session_cookie(JSONResponse(status_code=status, content=result), None)
 
     @app.post("/api/deliver")
     async def api_deliver(req: DeliverRequest, _: CallerIdentity = Depends(require_caller)) -> dict[str, Any]:

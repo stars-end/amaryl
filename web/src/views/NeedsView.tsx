@@ -65,12 +65,18 @@ export function InboxRow({
   selectedId,
   onSelect,
   tone,
+  bucket,
   repoTitle,
 }: {
   item: QueueItem
   selectedId: string | null
   onSelect: (id: string) => void
   tone: 'risk' | 'muted'
+  /**
+   * The logical list this row belongs to, for `data-bucket`. Defaults to the live ask's own bucket
+   * and to `answered` for a muted row; a withdrawn row is muted but not answered, so it says so.
+   */
+  bucket?: 'priority' | 'other' | 'answered' | 'withdrawn'
   repoTitle?: string
 }) {
   const isRed = tone === 'risk' && Boolean(item.red_zone)
@@ -86,7 +92,7 @@ export function InboxRow({
       )}
       data-red={isRed ? 'true' : undefined}
       data-selected={isSelected ? 'true' : undefined}
-      data-bucket={tone === 'risk' ? item.bucket || 'other' : 'answered'}
+      data-bucket={bucket || (tone === 'risk' ? item.bucket || 'other' : 'answered')}
       data-tag={tone === 'risk' ? inboxTagOf(item) || undefined : undefined}
       data-testid="inbox-row"
       data-id={item.id}
@@ -148,7 +154,11 @@ export function InboxList({
   onRefresh,
 }: InboxListProps) {
   const [answeredOpen, setAnsweredOpen] = useState(false)
-  const { priority, other } = partitionInbox(needs, waiting)
+  // "Withdrawn by owner": collapsed by default, dismissed for the session only.
+  const [withdrawnOpen, setWithdrawnOpen] = useState(false)
+  const [withdrawnDismissed, setWithdrawnDismissed] = useState<ReadonlySet<string>>(new Set())
+  const { priority, withdrawn: allWithdrawn } = partitionInbox(needs, waiting)
+  const withdrawn = withdrawnDismissed.size === 0 ? allWithdrawn : allWithdrawn.filter((i) => !withdrawnDismissed.has(i.id))
   const repoTitleFor = (item: QueueItem) => {
     if (!onDiscussAgy) return undefined
     const repoLabel = resolveRepoShortNameForItem({
@@ -169,21 +179,21 @@ export function InboxList({
       <div className="flex items-center gap-2 px-2 pb-2">
         <h1 className="text-sm font-bold tracking-tight text-foreground">Needs you</h1>
         <Badge variant="outline" className="text-[10.5px]">
-          {needs.length}
+          {priority.length}
         </Badge>
         {showRefresh && onRefresh && (
           <RefreshButton className="am-desktop-only ml-auto" refreshing={refreshing} onRefresh={onRefresh} />
         )}
       </div>
-      {needs.length === 0 ? (
+      {priority.length === 0 ? (
         <p className="px-2 py-1 text-[13px] text-muted-foreground">Nothing needs your decision.</p>
       ) : (
         <>
           {priority.length > 0 && (
-            <section aria-label="Priority" data-testid="inbox-priority">
+            <section aria-label="Needs Decision" data-testid="inbox-priority">
               <div className="flex items-center gap-2 px-2 pb-1.5 pt-2">
                 <h2 className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Priority
+                  Needs Decision
                 </h2>
                 <Badge variant="outline" className="text-[10.5px]">
                   {priority.length}
@@ -201,29 +211,53 @@ export function InboxList({
               ))}
             </section>
           )}
-          {other.length > 0 && (
-            <section aria-label="Everything else" data-testid="inbox-other">
-              <div className="flex items-center gap-2 px-2 pb-1.5 pt-3">
-                <h2 className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Everything else
-                </h2>
-                <Badge variant="outline" className="text-[10.5px]">
-                  {other.length}
-                </Badge>
-              </div>
-              {other.map((i) => (
-                <InboxRow
-                  key={i.id}
-                  item={i}
-                  selectedId={selectedId}
-                  onSelect={onSelect}
-                  tone="risk"
-                  repoTitle={repoTitleFor(i)}
-                />
-              ))}
-            </section>
-          )}
         </>
+      )}
+      {withdrawn.length > 0 && (
+        <section aria-label="Withdrawn by owner" data-testid="inbox-withdrawn" className="mt-3">
+          <div className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
+              aria-expanded={withdrawnOpen}
+              onClick={() => setWithdrawnOpen((v) => !v)}
+              data-testid="inbox-withdrawn-toggle"
+            >
+              {withdrawnOpen ? (
+                <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden />
+              ) : (
+                <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />
+              )}
+              <span className="text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+                Withdrawn by owner
+              </span>
+              <Badge variant="outline" className="text-[10.5px]">
+                {withdrawn.length}
+              </Badge>
+            </button>
+            <button
+              type="button"
+              className="shrink-0 cursor-pointer rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label="Dismiss withdrawn asks for this session"
+              title="Dismiss for this session"
+              data-testid="inbox-withdrawn-dismiss"
+              onClick={() => setWithdrawnDismissed((prev) => new Set([...prev, ...withdrawn.map((i) => i.id)]))}
+            >
+              Dismiss
+            </button>
+          </div>
+          {withdrawnOpen &&
+            withdrawn.map((i) => (
+              <InboxRow
+                key={i.id}
+                item={i}
+                selectedId={selectedId}
+                onSelect={onSelect}
+                tone="muted"
+                bucket="withdrawn"
+              />
+            ))}
+        </section>
       )}
       {waiting.length > 0 && (
         <section aria-label="Answered" data-testid="inbox-answered" className="mt-3">
