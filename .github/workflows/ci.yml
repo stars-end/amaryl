@@ -334,6 +334,17 @@ jobs:
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
 
+      # Phone layout (session full-screen, sibling sheet, tab bar, composer at 390x844) and the
+      # unchanged desktop 2x1 at 1440x900 and 4x1 at 3440x1440.
+      - name: Phone layout screenshots (session full-screen, sibling sheet, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-layout-shots-shard${{ matrix.shard }}
+          path: e2e-shots/phone-layout-*.png
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Laptop rules screenshots (overlay open/closed, disabled 4x1 tooltip, 3440x1440 / 1440x900 / 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -495,7 +506,7 @@ jobs:
       # The final artifact names. Each is reassembled from the shards' `<name>-shard<N>` uploads.
       ARTIFACTS: >-
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
-        sidebar-simplify-shots
+        sidebar-simplify-shots phone-layout-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
         scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
@@ -540,6 +551,14 @@ jobs:
         with:
           name: evals-shots
           path: evals-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Phone layout screenshots (session full-screen, sibling sheet, tab bar, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-layout-shots
+          path: phone-layout-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Laptop rules screenshots

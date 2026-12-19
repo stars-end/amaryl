@@ -7,6 +7,7 @@ import {
   isModelUrl,
   migrateLayout,
   panelStorageFor,
+  phoneLayout,
   sizesFromPanelAutosave,
   sideOf,
   slotAt,
@@ -186,7 +187,13 @@ export function usePanes(
         if (themed !== profiles.profiles[desktopTier]) profiles = withProfile(profiles, desktopTier, themed)
       }
     }
-    return { profiles, tier: tierForWidth(bootWidth()) }
+    const tier = tierForWidth(bootWidth())
+    if (tier === 'phone') {
+      // The phone has no slot layouts: whatever the profile held, it boots on one session.
+      const phone = phoneLayout(profiles.profiles.phone)
+      if (phone !== profiles.profiles.phone) profiles = withProfile(profiles, 'phone', phone)
+    }
+    return { profiles, tier }
   })
   const [state, setState] = useState<SlotState>(() => initialSlotState(booted.profiles.profiles[booted.tier]))
   // Every tier's layout. The reducer only ever sees the active one; the others wait here untouched.
@@ -244,6 +251,14 @@ export function usePanes(
         tierRef.current = next
         // The tier being left saves its final layout; the new tier's saved layout becomes live.
         setProfiles((cur) => {
+          // Entering the phone tier puts its first session on screen as the one slot.
+          if (next === 'phone') {
+            const phone = phoneLayout(cur.profiles.phone)
+            if (phone !== cur.profiles.phone) {
+              setState(initialSlotState(phone))
+              return withProfile(cur, 'phone', phone)
+            }
+          }
           setState(initialSlotState(cur.profiles[next]))
           return cur
         })
@@ -340,7 +355,9 @@ export function usePanes(
 
   /** Cmd+Shift+N / explicit picker / drag-drop: place a session in a slot. */
   const place = useCallback(
-    (slot: number, targetName: string, url?: string | null, label?: string) => {
+    (slotIn: number, targetName: string, url?: string | null, label?: string) => {
+      // On the phone the one slot is slot 0: whatever asked for slot N opens there.
+      const slot = tierRef.current === 'phone' ? 0 : slotIn
       dispatch({ type: 'maximize', slot: null })
       dispatch({ type: 'place', slot, session: resolveSession(targetName, url, label), now: Date.now() })
     },
@@ -401,7 +418,7 @@ export function usePanes(
   }, [model, unreadVersion, resolveSession])
 
   const toggleQuad = useCallback(() => {
-    if (!isWideRef.current) return
+    if (!isWideRef.current || tierRef.current === 'phone') return
     dispatch({ type: 'maximize', slot: null })
     if (stateRef.current.layout.visible === 4) dispatch({ type: 'layout', choice: '2x1' })
     else dispatch({ type: 'layout', choice: '4x1', fill: defaultQuadSlots() })
@@ -409,6 +426,8 @@ export function usePanes(
 
   const setLayoutChoice = useCallback(
     (choice: LayoutChoice) => {
+      // The phone has no slot layouts: one session is always the whole layout there.
+      if (choice !== '1' && tierRef.current === 'phone') return
       if (choice === '4x1' && !isWideRef.current) return
       dispatch({ type: 'layout', choice, fill: defaultQuadSlots() })
     },

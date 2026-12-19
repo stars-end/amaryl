@@ -62,6 +62,8 @@ async function openPhone(page, doc = PAIR_DOC) {
   await openSeededSessions(page, `${BASE}/#/s`, doc, {
     headerSelector: '.oc-phone-bar',
     phoneSelector: '.oc-phone-bar',
+    // The phone has no slot layouts: a two-slot profile must land on one slot holding slot 0's session.
+    expectVisible: 1,
   })
   await page.locator('textarea[data-composer]').first().waitFor({ state: 'visible', timeout: 15000 })
 }
@@ -95,6 +97,7 @@ async function placeholderFacts(page) {
     clientHeight: el.clientHeight,
     scrollHeight: el.scrollHeight,
     lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+    paddingY: parseFloat(getComputedStyle(el).paddingTop) + parseFloat(getComputedStyle(el).paddingBottom),
     whiteSpace: getComputedStyle(el).whiteSpace,
     overflowWrap: getComputedStyle(el).overflowWrap,
   }))
@@ -152,14 +155,21 @@ async function placeholderFacts(page) {
       const b = el.getBoundingClientRect()
       return { x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom }
     }
-    return { session: r('.oc-session'), bar: r('.oc-phone-bar'), tabbar: r('.am-tabbar'), main: r('.am-main'), vw: innerWidth, vh: innerHeight }
+    return { session: r('.oc-session'), bar: r('.oc-phone-bar'), tabbar: r('.am-tabbar'), main: r('.am-main'), canvas: r('.am-canvas'), vw: innerWidth, vh: innerHeight }
   })
+  // Full-screen: the session spans the whole main column, from its top to the bottom tab bar.
   const s = box.session
-  if (!s || Math.abs(s.x) > 1 || Math.abs(s.y) > 1 || Math.abs(s.w - box.vw) > 1) {
+  const m = box.main
+  const bottom = box.tabbar ? box.tabbar.y : box.vh
+  // The session spans the main column edge to edge; its top is the canvas's (an app status
+  // banner may sit above it) and its bottom is the tab bar's.
+  if (!s || !m || Math.abs(s.x) > 1 || Math.abs(s.y - box.canvas.y) > 1 || Math.abs(s.w - box.vw) > 1 || Math.abs(s.right - box.vw) > 1) {
     fail(`phone: the session is not full-width (${JSON.stringify(s)} of ${box.vw}x${box.vh})`)
-  } else if (Math.abs(s.right - box.vw) > 1 || Math.abs(s.bottom - box.vh) > 1) {
-    fail(`phone: the session does not reach the viewport edges (${JSON.stringify(s)} of ${box.vw}x${box.vh})`)
-  } else log(`phone: the session fills the viewport (${s.w | 0}x${s.h | 0} at 0,0)`)
+  } else if (Math.abs(s.bottom - bottom) > 1) {
+    fail(`phone: the session does not reach the tab bar (${JSON.stringify(s)}, tab bar top ${bottom})`)
+  } else if (box.tabbar && Math.abs(box.tabbar.bottom - box.vh) > 1) {
+    fail(`phone: the tab bar does not reach the bottom edge (${JSON.stringify(box.tabbar)})`)
+  } else log(`phone: the session fills the screen above the tab bar (${s.w | 0}x${s.h | 0} at ${s.x | 0},${s.y | 0})`)
   if (box.bar && box.bar.x < -1) fail(`phone: the session bar leaves the viewport (${JSON.stringify(box.bar)})`)
   if (!(await noHorizontalOverflow(page))) fail('phone: horizontal overflow on the session route')
   else log('phone: no horizontal overflow on the session route')
@@ -208,6 +218,15 @@ async function placeholderFacts(page) {
   await sheet.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('phone: tapping the session title did not open the sibling sheet'))
   if ((await sheet.count()) > 0) {
     // A bottom sheet: pinned to the bottom edge, not a menu under the trigger.
+    // Vaul slides the sheet in: measure once its transform is final.
+    await page.waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel)
+        return el && el.getAnimations().every((a) => a.playState === 'finished') && Math.abs(el.getBoundingClientRect().bottom - innerHeight) < 1
+      },
+      SHEET,
+      { timeout: 5000 },
+    ).catch(() => {})
     const b = await sheet.boundingBox()
     if (!b || Math.abs(b.y + b.height - PHONE.height) > 1 || b.x < -1 || b.right > PHONE.width + 1) {
       fail(`phone: the sibling sheet is not a bottom sheet (${JSON.stringify(b)})`)
@@ -224,13 +243,13 @@ async function placeholderFacts(page) {
     const title = await sheet.locator('[data-testid="phone-repo-sheet-title"]').innerText().catch(() => '')
     if (!/lumen-park/.test(title)) fail(`phone: the sheet title ${JSON.stringify(title)} does not name the repo`)
     else log(`phone: the sheet is titled with the repo (${JSON.stringify(title.trim())})`)
-    const current = await rows.locator('[aria-current="true"], [aria-selected="true"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-key')))
+    const current = await sheet.locator('[role="option"][aria-selected="true"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-key')))
     if (JSON.stringify(current) !== '["lumen-park:oc"]') fail(`phone: the sheet does not mark the open session (${JSON.stringify(current)})`)
     else log('phone: the sheet marks the open session')
     // Sibling repos' sessions are not offered here.
     if ((await page.locator('[data-testid="session-switcher-list"]').count()) !== 0) fail('phone: the title opened the all-sessions dropdown, not the sibling sheet')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sibling-sheet-390x844.png') })
-    await rows.locator('[data-key="lumen-park:agy"]').click()
+    await page.locator(`${SHEET} [data-key="lumen-park:agy"]`).click({ timeout: 5000 }).catch((e) => fail(`phone: picking the sibling row failed: ${e.message.split('\n').slice(0, 2).join(' ')}`))
     await page.locator(SHEET).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail('phone: the sibling sheet stayed open after a pick'))
     await page.waitForFunction(() => document.querySelector('.oc-phone-bar [data-testid="session-switcher"]')?.getAttribute('data-session') === 'lumen-park:agy', null, { timeout: 8000 }).catch(() => {})
     const after = await page.locator('.oc-phone-bar ' + TRIGGER).getAttribute('data-session')
@@ -243,7 +262,7 @@ async function placeholderFacts(page) {
     // The sheet now offers the siblings of the new session (same repo, the other harness marked).
     await page.locator('.oc-phone-bar ' + TRIGGER).click()
     await sheet.waitFor({ state: 'visible', timeout: 5000 })
-    const marked = await sheet.locator('[aria-current="true"], [aria-selected="true"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-key')))
+    const marked = await sheet.locator('[role="option"][aria-selected="true"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-key')))
     if (JSON.stringify(marked) !== '["lumen-park:agy"]') fail(`phone: reopened, the sheet marks ${JSON.stringify(marked)}`)
     else log('phone: reopened, the sheet marks the new session')
     // Escape closes without a pick.
@@ -259,11 +278,13 @@ async function placeholderFacts(page) {
   const { ctx, page } = await newPage(PHONE)
   await openPhone(page)
   const f = await placeholderFacts(page)
-  const lines = Math.round(f.scrollHeight / f.lineHeight)
   if (f.scrollWidth > f.clientWidth + 1) fail(`phone: placeholder is clipped horizontally (${f.scrollWidth} > ${f.clientWidth}): ${JSON.stringify(f.text)}`)
   else log(`phone: placeholder scrollWidth ${f.scrollWidth} <= clientWidth ${f.clientWidth}`)
-  if (f.scrollHeight > f.clientHeight + 1 || lines > 1) fail(`phone: placeholder wraps to ${lines} lines (${f.scrollHeight} > ${f.clientHeight}, line ${f.lineHeight}): ${JSON.stringify(f.text)}`)
-  else log(`phone: placeholder stays on one line (${f.clientHeight}px box, ${f.lineHeight}px line)`)
+  // One line: the text needs no more height than the box gives, and the box holds exactly one line of text.
+  const lines = (f.clientHeight - f.paddingY) / f.lineHeight
+  if (f.scrollHeight > f.clientHeight + 1) fail(`phone: placeholder wraps and is clipped (${f.scrollHeight} > ${f.clientHeight}): ${JSON.stringify(f.text)}`)
+  else if (Math.abs(lines - 1) > 0.15) fail(`phone: the composer box holds ${lines.toFixed(2)} lines at rest (expected one)`)
+  else log(`phone: placeholder stays on one line, unclipped (${f.clientHeight}px box, one ${f.lineHeight}px line)`)
   if (/\n/.test(f.text)) fail('phone: the placeholder carries a line break')
   if (SHOTS) await page.locator('textarea[data-composer]:visible').first().scrollIntoViewIfNeeded().catch(() => {})
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-composer-390x844.png') })

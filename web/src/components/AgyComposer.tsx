@@ -13,6 +13,7 @@ import {
   type MutableRefObject,
 } from 'react'
 import { sessionStore } from '../sessions/sessionStore'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { ArrowUp, CornerDownRight, HelpCircle, ImagePlus, Quote, Sparkles, Square, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -116,6 +117,9 @@ export const AgyComposer = memo(
     const waitingOnBackground = status?.kind === 'waiting' || status?.kind === 'stalled'
     const [images, setImages] = useState<PendingImage[]>([])
     const [citations, setCitations] = useState<CitationItem[]>([])
+    // The composer is one line tall at rest. A full desktop placeholder wraps to a second line
+    // there and is clipped inside the textarea, so the phone gets a shorter one.
+    const phoneComposer = useMediaQuery('(max-width: 767px)')
     const composerCtx = useContext(ComposerContext)
     const contextItems = (targetName && composerCtx?.itemsByTarget[targetName]) || []
     const lastFocusTickRef = useRef(0)
@@ -567,13 +571,19 @@ export const AgyComposer = memo(
             className="agy-composer__input min-h-[34px] max-h-[180px] resize-none border-0 bg-transparent px-3 py-2 text-[length:var(--transcript-font-size)] leading-snug text-foreground shadow-none focus:outline-none focus-visible:outline-none focus-visible:ring-0"
             rows={1}
             placeholder={
-              waitingOnBackground
-                ? status?.kind === 'stalled'
-                  ? `Hold a message for ${label} (⌘↵ sends now and may interrupt the running background task)…`
-                  : `Hold a message until the background task finishes (⌘↵ sends now and may interrupt the running background task)…`
-                : isWorking
-                  ? `Queue follow-up for ${label} (⌘↵ to steer now)…`
-                  : `Message ${label}… (↑ recalls history)`
+              phoneComposer
+                ? waitingOnBackground
+                  ? 'Hold a message…'
+                  : isWorking
+                    ? 'Queue follow-up…'
+                    : `Message ${label}…`
+                : waitingOnBackground
+                  ? status?.kind === 'stalled'
+                    ? `Hold a message for ${label} (⌘↵ sends now and may interrupt the running background task)…`
+                    : `Hold a message until the background task finishes (⌘↵ sends now and may interrupt the running background task)…`
+                  : isWorking
+                    ? `Queue follow-up for ${label} (⌘↵ to steer now)…`
+                    : `Message ${label}… (↑ recalls history)`
             }
             value={draft}
             onChange={(e) => {

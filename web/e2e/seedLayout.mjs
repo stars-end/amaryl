@@ -58,10 +58,11 @@ export async function openSeededSessions(page, url, doc, opts) {
 /**
  * Wait until the persisted document, every column header and the mounted panes all show `doc`.
  * `headerSelector` matches the desktop column header (default: `header[aria-label="Session"]`);
- * the phone has no column header and shows one pane only. A gate that then resizes across a tier
+ * the phone has no column header and shows one pane only. `expectVisible` is the slot count
+ * the app must land on when it is not the seed's (the phone keeps one slot whatever it held). A gate that then resizes across a tier
  * edge (2200px / 1024px) lands on another profile: wait for `settleTier` before it acts.
  */
-export async function waitSeededLayout(page, doc, { headerSelector = 'header[aria-label="Session"]', phoneSelector = 'section[aria-label="Sessions"]' } = {}) {
+export async function waitSeededLayout(page, doc, { headerSelector = 'header[aria-label="Session"]', phoneSelector = 'section[aria-label="Sessions"]', expectVisible } = {}) {
   const want = doc.slots.map((s) => s.targetName ?? '')
   await page.locator(`${headerSelector}, ${phoneSelector}`).first().waitFor({ timeout: 15000 })
   // The persisted document is the source of truth and must be the seed once the app has loaded its
@@ -69,14 +70,14 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
   await page.waitForFunction(
     `(() => {
       const cur = ${READ_SLOTS_EXPR}
-      const doc = ${JSON.stringify({ visible: doc.visible, slots: doc.slots.map((s) => s.targetName ?? '') })}
+      const doc = ${JSON.stringify({ visible: expectVisible ?? doc.visible, slots: doc.slots.map((s) => s.targetName ?? '') })}
       if (!cur || cur.visible !== doc.visible) return false
       return doc.slots.every((name, i) => (cur.slots[i]?.targetName ?? '') === name)
     })()`,
     null,
     { timeout: 15000 },
   )
-  const filled = want.filter(Boolean).length
+  const filled = Math.min(want.filter(Boolean).length, expectVisible ?? doc.visible)
   await page.waitForFunction((n) => document.querySelectorAll('[data-pane-slot] .oc-pane__deck').length >= n, filled, { timeout: 15000 })
   // The session list must have built the model before a gate acts on it: "Open peer" resolves
   // the pane's peer through that model and does nothing while it is still loading. On desktop
@@ -118,7 +119,8 @@ export async function waitSeededLayout(page, doc, { headerSelector = 'header[ari
     )
   }
   const got = (await page.evaluate(READ_SLOTS_EXPR)).slots.map((s) => s?.targetName ?? '')
-  if (JSON.stringify(got.slice(0, 4)) !== JSON.stringify(want.slice(0, 4))) {
+  const shown = expectVisible ?? doc.visible
+  if (JSON.stringify(got.slice(0, shown)) !== JSON.stringify(want.slice(0, shown))) {
     throw new Error(`seeded layout is not on screen: persisted ${JSON.stringify(got)}, seeded ${JSON.stringify(want)}`)
   }
 }

@@ -307,11 +307,17 @@ export function toggleMaximizedSlot(current: number | null, index: number): numb
 }
 
 /**
- * Phone path: only the active slot is on screen, so "split" never applies.
- * Opening a workspace on phone always yields a single visible slot.
+ * Phone path: the phone has no slot layouts. Only one session is ever on screen, so the
+ * layout is always a single slot. The session that was active comes along to slot 0 (the
+ * phone shows the first slot); every other slot is kept as it was, untouched, so the
+ * laptop and ultrawide profiles lose nothing. Returns the same object when nothing changes.
  */
-export function phoneLayout(layout: SlotsLayout): SlotsLayout {
-  return layout.visible === 1 ? layout : { ...layout, visible: 1 }
+export function phoneLayout(layout: SlotsLayout, active = 0): SlotsLayout {
+  if (layout.visible === 1) return layout
+  const at = layout.slots.findIndex((s, i) => i < layout.visible && s.targetName)
+  const from = layout.slots[active]?.targetName ? active : at >= 0 ? at : -1
+  const slots = from > 0 ? [layout.slots[from], ...layout.slots.slice(1)] : layout.slots
+  return { ...layout, visible: 1, slots }
 }
 
 /** Whether slot `index` is shown, given a maximize override. */

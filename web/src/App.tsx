@@ -2705,7 +2705,9 @@ export function App() {
           </ComposerContext.Provider>
         </div>
 
-        {isPhone && route.name !== 'session' && (
+        {/* Phone: the bottom tab bar stays on every route, the session included, so the
+            sidebar (the Sessions sheet) is always one tap away. */}
+        {isPhone && (
           <TabBar
             route={route}
             needsCount={needs.length}

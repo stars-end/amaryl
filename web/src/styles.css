@@ -187,6 +187,13 @@ select:focus-visible,
   }
 }
 
+/* A textarea showing its placeholder is one line tall until typed into: the placeholder never
+   wraps (a second line would be clipped inside the box), it clips at the right edge instead. */
+textarea:not(:focus):placeholder-shown {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 /* Native modal <dialog> scroll containment (modern-web-guidance: dialog) */
 dialog.amaryl-modal {
   margin: auto;
@@ -314,6 +321,15 @@ dialog.Drawer::backdrop {
       --drawer-backdrop: 0;
     }
   }
+}
+
+/* The phone sibling sheet is a short bottom sheet, sized to its snap point: vaul pushes a
+   full-height sheet down by --snap-point-height so only the top part shows; here the sheet itself
+   is that top part, pinned to the bottom edge, so every row is inside the viewport and tappable. */
+.am-phone-repo-sheet[data-vaul-snap-points='true'] {
+  height: calc(100dvh - var(--snap-point-height, 0px));
+  max-height: none;
+  transform: none !important;
 }
 
 /* Resize handle hairline */

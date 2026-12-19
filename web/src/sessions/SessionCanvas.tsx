@@ -3,6 +3,7 @@ import {
   Bell,
   BellOff,
   Check,
+  ChevronDown,
   ChevronLeft,
   Copy,
   RefreshCw,
@@ -45,6 +46,9 @@ import type { OpenedSession } from './slotReducer'
 import { paneIdentity } from './paneIdentity'
 import { buildRepoGroups } from '../shell/sidebarRepoModel'
 import { LayoutGlyph, PaneOverflowMenu, SlotUsageMeter } from './PaneChromeBits'
+import { triggerIdentity } from './PaneSessionSwitcher'
+import type { SwitcherRow } from './sessionSwitcherModel'
+import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
 
 /**
  * Test-only mount probe. Lives inside each pane frame, which stays mounted per
@@ -331,6 +335,8 @@ export function SessionCanvas({
   // The per-column dropdown (the only session switcher): one list for every header, rebuilt only
   // when the sessions or the layout change. Badges come from the same unread sets the sidebar uses.
   const [switcherOpen, setSwitcherOpen] = useState<number | null>(null)
+  // Phone: the bottom sheet of sibling sessions in the open session's repo.
+  const [repoSheetOpen, setRepoSheetOpen] = useState(false)
   // Below `md` the phone bar replaces the desktop pane headers. `phone` picks which surface mounts a
   // switcher, so exactly one trigger per slot exists at any width (they share the open state per slot).
   const switcherList = useMemo(
@@ -414,7 +420,8 @@ export function SessionCanvas({
         onClose: index > 0 ? () => panes.closeSlot(index) : undefined,
         onHandoff,
         // `menu.onHandoff` is filled in by the pane that owns the transcript (it builds the summary).
-        menu: {
+        // The phone has no slot layout, so it has no pane menu (move-to-slot, maximise, close).
+        menu: isPhone ? null : {
           slot: index,
           slotCount: panes.layout.visible,
           onOpenPeer: () => openPeer(index),
@@ -440,6 +447,7 @@ export function SessionCanvas({
     panes.slots,
     panes.layout.visible,
     maximizedSlot,
+    isPhone,
     panes.reloadSlot,
     panes.setMaximizedSlot,
     panes.closeSlot,
@@ -487,7 +495,7 @@ export function SessionCanvas({
         onPointerDownCapture={() => panes.setActiveIndex(index)}
       >
         <MountProbe slot={index} />
-        {!mergedAcp && (
+        {!mergedAcp && !isPhone && (
           <div className="am-pane-toolbar am-pane-hd am-pane-hd--canvas am-pane-hd--rows flex shrink-0 flex-col gap-0 border-b border-border px-2 pl-3 max-md:hidden">
             {/* Row 1: column identity (the switcher), the session title, and the pane actions. */}
             <div className="am-pane-hd__r1 flex min-w-0 items-center justify-between gap-2">
@@ -579,6 +587,7 @@ export function SessionCanvas({
     )
   }
 
+  const repoSheetRepo = triggerIdentity(switcherList.rows, panes.slots[activeIndex]?.targetName ?? '').repo
   return (
     <TooltipProvider>
      <PaneSessionSwitcherContext.Provider value={switcherCtx}>
@@ -595,8 +604,10 @@ export function SessionCanvas({
         data-tier={panes.tier}
         aria-label="Sessions"
       >
+        {/* The slot layouts (1 | 2x1 | 4x1 | 2x2) and the split controls are desktop chrome: the phone has one session and no toolbar. */}
+        {!isPhone && (
         <header
-          className="am-toolbar grid h-9 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border bg-card px-3 max-md:hidden"
+          className="am-toolbar grid h-9 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border bg-card px-3"
           aria-label="Session"
           data-testid="session-toolbar"
         >
@@ -736,6 +747,7 @@ export function SessionCanvas({
             {onRefresh && <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />}
           </div>
         </header>
+        )}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" ref={canvasRef}>
           {/* Phone bar */}
@@ -756,7 +768,7 @@ export function SessionCanvas({
             </Button>
             {/* The phone header title is the session dropdown: the one switcher, no slot chrome. */}
             <div className="oc-phone-bar__title flex h-9 min-w-0 flex-1 items-center">
-              <PhoneSessionSwitcher />
+              <PhoneRepoSheetTrigger onOpen={() => setRepoSheetOpen(true)} />
             </div>
             {onOpenSessions && (
               <Button
@@ -819,6 +831,12 @@ export function SessionCanvas({
               ))}
             </div>
           ) : (
+          isPhone ? (
+            /* Phone: one session, full-screen. No panel group, no resize handle, no second frame. */
+            <div className="oc-phone-stage flex min-h-0 min-w-0 flex-1 flex-col" data-phone-stage>
+              {renderPane(activeIndex)}
+            </div>
+          ) : (
           <PanelGroup
             className="oc-panel-group min-h-0 flex-1"
             direction="horizontal"
@@ -851,8 +869,22 @@ export function SessionCanvas({
               {renderPane('right')}
             </Panel>
           </PanelGroup>
+          )
           )}
         </div>
+        {isPhone && (
+          <PhoneRepoSheet
+            open={repoSheetOpen}
+            repo={repoSheetRepo}
+            rows={switcherList.rows}
+            current={panes.slots[activeIndex]?.targetName ?? ''}
+            onPick={(row) => {
+              setRepoSheetOpen(false)
+              switcherCtx.onPick(activeIndex, row)
+            }}
+            onClose={() => setRepoSheetOpen(false)}
+          />
+        )}
         {!opencodeDown && (panes.undo || panes.notice) && (
           <div
             className="pointer-events-none absolute inset-x-0 top-[calc(var(--toolbar-h)+var(--pane-header-h)+8px)] z-50 flex flex-col items-center gap-2 px-4"
@@ -937,25 +969,115 @@ export function SessionCanvas({
 }
 
 /**
- * Phone: a single column, so the header dropdown belongs to the active slot. The same
- * component as the desktop headers, with a 36px touch trigger and no slot number.
+ * Phone: the session title in the top bar. Tapping it opens the bottom sheet of the sibling
+ * sessions in the same repo (see PhoneRepoSheet); the title names the open session.
  */
-function PhoneSessionSwitcher() {
+function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
   const ctx = useContext(PaneSessionSwitcherContext)
   const [active, setActive] = useState(0)
   const panes = useContext(ActiveSlotContext)
   useEffect(() => { if (panes != null) setActive(panes) }, [panes])
   if (!ctx) return null
-  // The switcher mounts only on its own surface (the phone here, the desktop pane headers there), from
-  // the one `phone` flag on the context. A trigger that was only CSS-hidden on the other width would
-  // still open with its slot, as a second list anchored to a hidden trigger at the viewport's origin.
   const targetName = ctx.slotNames[active] ?? ''
+  const { repo, hue, pill } = triggerIdentity(ctx.list.rows, targetName)
+  const label = targetName ? (ctx.list.rows.find((r) => r.key === targetName)?.label ?? repo) : repo
   return (
-    <div className="am-switcher--phone flex min-w-0 flex-1 items-center" data-slot-chrome="none">
-      {/* The phone switcher sits outside any pane frame, so the active column's session is passed in:
-          the trigger names it (repo dot, label, harness pill). */}
-      <PaneSessionSwitcher slot={active} phone targetName={targetName} />
-    </div>
+    <button
+      type="button"
+      className="am-phone-title flex h-9 min-w-0 max-w-full flex-1 cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent px-1 text-[13px] font-semibold text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      aria-haspopup="dialog"
+      aria-label={`Sessions in ${repo || 'this repo'}. Switch session`}
+      data-testid="session-switcher"
+      data-slot={active}
+      data-session={targetName || undefined}
+      data-repo={repo || undefined}
+      title="Sessions in this repo"
+      onClick={onOpen}
+    >
+      {hue != null && <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(hue) } as CSSProperties} aria-hidden />}
+      <span className="truncate" data-testid="switcher-label">{label}</span>
+      {pill && (
+        <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] font-semibold leading-4" data-harness-pill={pill}>
+          {pill}
+        </span>
+      )}
+      <ChevronDown size={12} className="shrink-0 text-muted-foreground" aria-hidden />
+    </button>
+  )
+}
+
+/**
+ * Phone: a bottom sheet listing the sibling sessions in the same repo as the open one.
+ * Choosing a row switches the one phone slot to it; the sheet closes on a pick, Escape
+ * or a drag / tap outside.
+ */
+const SHEET_SNAP = 0.45
+
+function PhoneRepoSheet({ open, repo, rows, current, onPick, onClose }: {
+  open: boolean
+  repo: string
+  rows: readonly SwitcherRow[]
+  current: string
+  onPick: (row: SwitcherRow) => void
+  onClose: () => void
+}) {
+  const siblings = useMemo(() => rows.filter((r) => r.repo === repo), [rows, repo])
+  return (
+    <Drawer open={open} onOpenChange={(v) => { if (!v) onClose() }} snapPoints={[SHEET_SNAP]} fadeFromIndex={0}>
+      <DrawerContent
+        className="am-phone-repo-sheet"
+        data-testid="phone-repo-sheet"
+        // The pane frame's focus capture must not see the portalled focus.
+        onFocusCapture={(e) => e.stopPropagation()}
+        onPointerDownCapture={(e) => e.stopPropagation()}
+      >
+        <DrawerHeader>
+          <DrawerTitle data-testid="phone-repo-sheet-title">
+            <span className="inline-flex items-center gap-1.5">
+              {repo && (
+                <>
+                  <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(siblings[0]?.hue ?? 0) } as CSSProperties} aria-hidden />
+                  <span>{repo}</span>
+                </>
+              )}
+            </span>
+          </DrawerTitle>
+          <DrawerDescription>Sessions in this repo</DrawerDescription>
+        </DrawerHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1" role="listbox" aria-label={`Sessions in ${repo}`}>
+          {siblings.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">No other session in this repo.</p>}
+          {siblings.map((r) => (
+            <button
+              key={r.key}
+              type="button"
+              role="option"
+              aria-selected={r.key === current}
+              className={cn(
+                'flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-3 py-2 text-left text-[14px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+                r.key === current && 'bg-accent font-semibold',
+              )}
+              data-testid="phone-repo-sheet-row"
+              data-key={r.key}
+              data-repo={r.repo}
+              onClick={() => onPick(r)}
+            >
+              <span className="min-w-0 flex-1 truncate">{r.label}</span>
+              <span className="inline-flex shrink-0 items-center gap-1">
+                {r.live && <span className="sb-dot sb-dot--live" aria-label="working" />}
+                {r.unread && <span className="sb-dot sb-dot--unread-dot size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-label="unread update" />}
+                {r.needsYou && (
+                  <span className="rounded-sm border border-[var(--attn-border)] bg-[var(--attn-bg)] px-1 font-mono text-[10px] font-semibold leading-4 text-[var(--color-attn)]">needs you</span>
+                )}
+                <span className={cn('rounded-sm border px-1 font-mono text-[10px] leading-4', r.harness === 'agy' ? 'border-border bg-card text-foreground' : 'border-transparent bg-muted text-muted-foreground')} data-harness-pill={r.pill}>
+                  {r.pill}
+                </span>
+                {r.key === current && <Check size={14} className="text-[var(--color-accent-ink)]" aria-label="open" />}
+              </span>
+            </button>
+          ))}
+        </div>
+      </DrawerContent>
+    </Drawer>
   )
 }
 
