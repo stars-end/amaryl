@@ -1217,6 +1217,8 @@ const reportErrors = (label, errors) => {
           const labels = await provenance.allInnerTexts()
           if (!labels.length || labels.some((l) => !/^per .+ · .+$/.test(l.trim()))) {
             fail(`provenance ${vp.name}: strips do not read "per <owner> · <age>": ${JSON.stringify(labels)}`)
+          } else if (!labels.some((l) => l.trim() === 'per lumen-park owner · 6h')) {
+            fail(`provenance ${vp.name}: unassigned blocked Bead byline is missing "per lumen-park owner · 6h": ${JSON.stringify(labels)}`)
           } else {
             log(`provenance ${vp.name}: ${labels.length} strip(s) read ${JSON.stringify(labels[0].trim())}`)
           }

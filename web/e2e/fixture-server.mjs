@@ -383,7 +383,15 @@ const queueGates = [
     evidence: ['PR #412', 'Fixture run log'],
     red_zone: 'Touches production fixture spend',
     decision_context: { target_env: 'production', reversibility: 'reversible', ci: 'passing', pr: '#412', pr_additions: 84, pr_deletions: 19, pr_files: 6 },
-    blocked_work: [{ id: 'fx-201', title: 'Tighten fixture search ranking', status: 'in_progress', priority: 2 }],
+    created_by: 'worker:ses_lumen_worker:fx-201',
+    blocked_work: [{
+      id: 'fx-201',
+      title: 'Tighten fixture search ranking',
+      status: 'in_progress',
+      priority: 2,
+      assignee: null,
+      metadata: { owner_session: 'ses_lumen_park' },
+    }],
     priority: 2,
   },
   {
