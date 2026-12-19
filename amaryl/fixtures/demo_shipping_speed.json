@@ -8,12 +8,13 @@
       "status": "warn",
       "status_reasons": [
         {"rule": "ttm_p90_warn", "observed": 15480.0, "threshold": 14400},
-        {"rule": "clean_dirty_penalty_warn", "observed": 2400.0, "threshold": 1800}
+        {"rule": "clean_dirty_penalty_warn", "observed": 2400.0, "threshold": 1800},
+        {"rule": "first_pass_clean_below_warn", "observed": 0.55, "threshold": 0.6}
       ],
       "metrics": {
         "ttm_p50_s": 5100.0,
         "ttm_p90_s": 15480.0,
-        "first_pass_clean_pct": 0.67,
+        "first_pass_clean_pct": 0.55,
         "clean_dirty_penalty_s": 2400.0,
         "merged_count": 23
       },
@@ -46,14 +47,18 @@
       "source_errors": {"git_history": "missing"}
     },
     "ci_burn": {
-      "status": "ok",
-      "status_reasons": [],
+      "status": "warn",
+      "status_reasons": [
+        {"rule": "ci_burn_repo_unavailable_warn", "observed": "2/3", "threshold": 3}
+      ],
       "metrics": {
         "gross_usd_per_day": 14.62,
         "std_minutes": 1520.0,
         "slim_minutes": 310.0,
         "runner_minutes": 1830.0,
-        "sampled_runs": 96
+        "sampled_runs": 96,
+        "repos_covered": 2,
+        "repos_total": 3
       },
       "top_workflows": [
         {"workflow": "ci.yml", "trigger": "pull_request", "runs": 61, "minutes": 812.0, "usd_per_day": 6.5, "p90_duration_s": 1020.0},
@@ -78,7 +83,7 @@
     "queue_capacity": {
       "status": "red",
       "status_reasons": [
-        {"rule": "oldest_open_pr_age_s_red", "observed": 187200.0, "threshold": 172800},
+        {"rule": "oldest_open_pr_age_red", "observed": 187200.0, "threshold": 172800},
         {"rule": "pool_saturated_warn", "observed": 120, "threshold": 50}
       ],
       "metrics": {
@@ -96,8 +101,10 @@
     "friction": {
       "status": "warn",
       "status_reasons": [
+        {"rule": "blocked_pct_warn", "observed": 22.4, "threshold": 15.0},
         {"rule": "queued_while_busy_warn", "observed": 38, "threshold": 25},
-        {"rule": "thrash_top_score_warn", "observed": 14, "threshold": 10}
+        {"rule": "thrash_top_score_warn", "observed": 14, "threshold": 10},
+        {"rule": "friction_backfilling", "observed": 88.4, "threshold": 100.0}
       ],
       "metrics": {
         "blocked_pct": 22.4,

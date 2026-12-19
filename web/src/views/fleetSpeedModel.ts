@@ -135,24 +135,53 @@ export function bannerStatus(res: ShippingSpeedResponse | null): SpeedStatus {
 const DEFAULT_REASON_UNIT = 'count'
 
 /**
- * Time units for reason rules, mirroring the backend's metric definitions for
- * snapshots that predate the per-reason `unit` field. Every other metric renders
- * as a plain number; this is an explicit rule table, never a suffix guess.
+ * Units for reason rules, mirroring the backend's explicit metric definitions
+ * for snapshots that predate the per-reason `unit` field. Every rule the live
+ * dx-shipping-speed collector emits is listed explicitly (counts, ratios,
+ * percents, USD/day, MB, ms, scores and durations alike), never guessed from a
+ * name suffix. Unknown rules still render as plain numbers.
  */
-const DURATION_RULES: Readonly<Record<string, string>> = {
+const REASON_RULE_UNITS: Readonly<Record<string, string>> = {
+  amaryl_p95_ms: 'milliseconds',
+  anomalies: 'count',
+  blocked_pct: 'percent',
+  ci_burn_repo_unavailable: 'count',
+  ci_burn_usd_per_day: 'usd_per_day',
+  clean_dirty_penalty: 'seconds',
+  collector_error: 'count',
+  daemons_unhealthy: 'count',
+  deadline_timeout: 'count',
+  first_pass_clean_below: 'ratio',
+  friction_backfilling: 'percent',
+  insufficient_merged_samples: 'count',
+  max_restarts_24h: 'count',
+  max_rss_mb: 'megabytes',
+  no_ci_runs: 'count',
+  no_control_samples: 'count',
+  no_friction_samples: 'count',
+  no_queue_samples: 'count',
+  oldest_open_pr_age: 'seconds',
+  pool_saturated: 'count',
+  queued_while_busy: 'count',
+  source_unavailable: 'count',
+  stale_in_progress: 'count',
+  thrash_top_score: 'score',
+  ttm_p90: 'seconds',
+  unit_fail_pct_max: 'percent',
+  worker_tool_errors: 'count',
+  zero_worker_pct: 'percent',
+  // older fixture spellings and adjacent metric definitions
+  clean_dirty_penalty_s: 'seconds',
+  first_pass_clean: 'ratio',
+  oldest_open_pr_age_s: 'seconds',
   ttm_p50: 'seconds',
   ttm_p50_s: 'seconds',
-  ttm_p90: 'seconds',
   ttm_p90_s: 'seconds',
-  clean_dirty_penalty: 'seconds',
-  clean_dirty_penalty_s: 'seconds',
-  oldest_open_pr_age_s: 'seconds',
   unit_duration_p90_max: 'seconds',
   unit_duration_p90_max_s: 'seconds',
   std_minutes: 'minutes',
   slim_minutes: 'minutes',
   runner_minutes: 'minutes',
-  amaryl_p95_ms: 'milliseconds',
 }
 
 function reasonRuleStem(rule: string): string {
@@ -162,7 +191,7 @@ function reasonRuleStem(rule: string): string {
 /** The metric unit for a status reason: the backend's `unit`, else the rule definition. */
 export function reasonUnit(reason: { rule: string; unit?: string | null }): string {
   if (typeof reason.unit === 'string' && reason.unit.trim()) return reason.unit.trim().toLowerCase()
-  return DURATION_RULES[reasonRuleStem(reason.rule)] ?? DEFAULT_REASON_UNIT
+  return REASON_RULE_UNITS[reasonRuleStem(reason.rule)] ?? DEFAULT_REASON_UNIT
 }
 
 function formatDurationReason(value: number): string {
@@ -175,8 +204,32 @@ function formatPlainReason(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1)
 }
 
-/** Format a reason value in the metric's own unit: only time metrics become durations. */
-export function formatReasonValue(value: number, unit: string): string {
+function formatPercentReason(value: number): string {
+  return `${value.toFixed(1)}%`
+}
+
+function formatRatioReason(value: number): string {
+  return `${(value * 100).toFixed(0)}%`
+}
+
+function formatUsdPerDayReason(value: number): string {
+  const sign = value < 0 ? '-' : ''
+  return `${sign}$${Math.abs(value).toFixed(2)}/d`
+}
+
+function formatMegabytesReason(value: number): string {
+  return `${Math.round(value)} MB`
+}
+
+/**
+ * Format a reason value in the metric's own unit. Non-numeric and non-finite
+ * values are rendered raw (a string observed value is never passed to
+ * `toFixed`); only time units become durations.
+ */
+export function formatReasonValue(value: unknown, unit: string): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return value === null || value === undefined ? 'unknown' : String(value)
+  }
   switch (unit) {
     case 'seconds':
     case 'second':
@@ -191,19 +244,34 @@ export function formatReasonValue(value: number, unit: string): string {
     case 'milliseconds':
     case 'ms':
       return formatMs(value)
+    case 'percent':
+      return formatPercentReason(value)
+    case 'ratio':
+    case 'fraction':
+      return formatRatioReason(value)
+    case 'usd_per_day':
+      return formatUsdPerDayReason(value)
+    case 'megabytes':
+    case 'mb':
+      return formatMegabytesReason(value)
+    case 'score':
+      return formatPlainReason(value)
+    case 'count':
     default:
       return formatPlainReason(value)
   }
 }
 
-function formatObserved(value: number | null, unit: string): string {
-  return value === null ? 'unknown' : formatReasonValue(value, unit)
+/** Below-threshold rules compare the other way round; every other rule is a lower bound. */
+function reasonComparator(rule: string): string {
+  return reasonRuleStem(rule).endsWith('_below') ? '≤' : '≥'
 }
 
 /**
  * One line explaining a non-ok status from `status_reasons`. A rule with a
- * threshold reads `rule observed ≥ threshold` formatted in the metric's unit;
- * a source rule (`threshold: null`) reads as the human form of its rule id.
+ * threshold reads `rule observed ≥ threshold` (or `≤` for a `_below_` rule)
+ * formatted in the metric's unit; a source rule (`threshold: null`) reads as
+ * the human form of its rule id.
  */
 export function reasonText(prim: ShippingSpeedPrimitive | null | undefined): string {
   const reasons = asArray<NonNullable<ShippingSpeedPrimitive['status_reasons']>[number]>(prim?.status_reasons)
@@ -211,7 +279,7 @@ export function reasonText(prim: ShippingSpeedPrimitive | null | undefined): str
   const parts = reasons.map((r) => {
     if (r.threshold === null || r.threshold === undefined) return reasonRuleLabel(r.rule)
     const unit = reasonUnit(r)
-    return `${r.rule} ${formatObserved(r.observed, unit)} ≥ ${formatReasonValue(r.threshold as number, unit)}`
+    return `${r.rule} ${formatReasonValue(r.observed, unit)} ${reasonComparator(r.rule)} ${formatReasonValue(r.threshold, unit)}`
   })
   return parts.join(' · ')
 }

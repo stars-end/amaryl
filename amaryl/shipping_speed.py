@@ -50,8 +50,9 @@ _MAX_HISTORY_BYTES = 2 * 1024 * 1024
 
 
 # Explicit unit for every metric the shipping collector can report, keyed by
-# the snapshot's metric name. Reason rules are formatted in this unit, so a
-# count is never rendered as minutes (no suffix guessing).
+# the snapshot's metric name (or rule-only definition where the reason carries
+# no standalone metric). Reason rules are formatted in this unit, so a count is
+# never rendered as minutes (no suffix guessing).
 METRIC_UNITS: dict[str, str] = {
     # waterfall
     "ttm_p50_s": "seconds",
@@ -65,6 +66,8 @@ METRIC_UNITS: dict[str, str] = {
     "slim_minutes": "minutes",
     "runner_minutes": "minutes",
     "sampled_runs": "count",
+    "repos_covered": "count",
+    "repos_total": "count",
     # queue_capacity
     "ready_p0": "count",
     "ready_p1": "count",
@@ -89,18 +92,60 @@ METRIC_UNITS: dict[str, str] = {
     "max_restarts_24h": "count",
     "max_rss_mb": "megabytes",
     "amaryl_p95_ms": "milliseconds",
+    # rule-only definitions without a standalone snapshot metric
+    "friction_backfilling": "percent",
+    "source_unavailable": "count",
+    "no_ci_runs": "count",
+    "no_queue_samples": "count",
+    "no_friction_samples": "count",
+    "no_control_samples": "count",
+    "deadline_timeout": "count",
+    "collector_error": "count",
 }
 
-# Rule ids are `<metric>_<warn|red>`; these are the rule stems whose names differ
-# from the stored metric key.
+# Every rule id emitted by the live dx-shipping-speed collector, keyed by its
+# stem (rule id without the trailing ``_warn`` / ``_red`` qualifier), mapped to
+# the metric definition whose unit formats it. All real rules are listed
+# explicitly so none falls through to the unknown-rule default. Legacy spellings
+# are kept for snapshots written before the collector was renamed.
 RULE_METRIC_KEYS: dict[str, str] = {
-    "ttm_p50": "ttm_p50_s",
-    "ttm_p90": "ttm_p90_s",
-    "clean_dirty_penalty": "clean_dirty_penalty_s",
-    "first_pass_clean": "first_pass_clean_pct",
+    # every live collector rule
+    "amaryl_p95_ms": "amaryl_p95_ms",
+    "anomalies": "anomalies",
+    "blocked_pct": "blocked_pct",
+    "ci_burn_repo_unavailable": "repos_total",
     "ci_burn_usd_per_day": "gross_usd_per_day",
+    "clean_dirty_penalty": "clean_dirty_penalty_s",
+    "collector_error": "collector_error",
+    "daemons_unhealthy": "daemons_unhealthy",
+    "deadline_timeout": "deadline_timeout",
+    "first_pass_clean_below": "first_pass_clean_pct",
+    "friction_backfilling": "friction_backfilling",
+    "insufficient_merged_samples": "merged_count",
+    "max_restarts_24h": "max_restarts_24h",
+    "max_rss_mb": "max_rss_mb",
+    "no_ci_runs": "no_ci_runs",
+    "no_control_samples": "no_control_samples",
+    "no_friction_samples": "no_friction_samples",
+    "no_queue_samples": "no_queue_samples",
+    "oldest_open_pr_age": "oldest_open_pr_age_s",
     "pool_saturated": "pool_saturated_events",
+    "queued_while_busy": "queued_while_busy",
+    "source_unavailable": "source_unavailable",
+    "stale_in_progress": "stale_in_progress",
+    "thrash_top_score": "thrash_top_score",
+    "ttm_p90": "ttm_p90_s",
+    "unit_fail_pct_max": "unit_fail_pct_max",
+    "worker_tool_errors": "worker_tool_errors",
+    "zero_worker_pct": "zero_worker_pct",
+    # legacy/older fixture spellings and metrics that are not thresholds today
+    "clean_dirty_penalty_s": "clean_dirty_penalty_s",
+    "first_pass_clean": "first_pass_clean_pct",
+    "oldest_open_pr_age_s": "oldest_open_pr_age_s",
+    "ttm_p50": "ttm_p50_s",
+    "ttm_p50_s": "ttm_p50_s",
     "unit_duration_p90_max": "unit_duration_p90_max_s",
+    "unit_duration_p90_max_s": "unit_duration_p90_max_s",
 }
 
 

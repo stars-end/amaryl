@@ -80,7 +80,8 @@ for (const [w, h] of VIEWPORTS) {
   }))
   if (banner.status !== 'red') fail(`${tag}: banner status is "${banner.status}", expected red`)
   const bn = await page.locator('[data-testid="fleet-speed-bottleneck"]').innerText()
-  if (!bn.includes('oldest_open_pr_age_s_red')) fail(`${tag}: banner does not name the queue_capacity reason (got "${bn}")`)
+  if (!bn.includes('oldest_open_pr_age_red')) fail(`${tag}: banner does not name the queue_capacity reason (got "${bn}")`)
+  if (bn.includes('oldest_open_pr_age_s_red')) fail(`${tag}: banner shows the stale rule name (got "${bn}")`)
   if (!bn.includes('pool_saturated_warn 120 ≥ 50')) fail(`${tag}: count reason is not plain numbers (got "${bn}")`)
   if (bn.includes('2m ≥ 50')) fail(`${tag}: count reason formatted as a duration (got "${bn}")`)
   if (!banner.text.includes('Queue vs Capacity')) fail(`${tag}: banner does not name the bottleneck primitive`)
@@ -100,6 +101,14 @@ for (const [w, h] of VIEWPORTS) {
   // faithful passthrough of the three fields that may currently be wrong in production
   for (const expected of ['Blocked', '22.4%', 'Ready P0', 'Ready P1']) {
     if (!body.includes(expected)) fail(`${tag}: "${expected}" missing from the page`)
+  }
+  for (const expected of [
+    'ci_burn_repo_unavailable_warn 2/3 ≥ 3',
+    'first_pass_clean_below_warn 55% ≤ 60%',
+    'blocked_pct_warn 22.4% ≥ 15.0%',
+    'friction_backfilling 88.4% ≥ 100.0%',
+  ]) {
+    if (!body.includes(expected)) fail(`${tag}: live reason chip "${expected}" missing from the page`)
   }
   const ciStage = await page.locator('[data-speed-panel="waterfall"] [data-stage="ci"]').getAttribute('data-status')
   if (ciStage !== 'ok') fail(`${tag}: the aggregate ci stage is "${ciStage}", expected ok`)
