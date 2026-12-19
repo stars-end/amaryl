@@ -2536,6 +2536,9 @@ async function checkLiveScopesFlow(browser) {
     await page.locator('[data-testid="brief-pane"]').waitFor({ state: 'visible', timeout: 5000 })
     await page.locator('[data-testid="inbox-back"], [data-testid="brief-refresh"]').first().waitFor({ state: 'visible', timeout: 5000 })
     if (!(await page.locator('[data-testid="brief-pane"]').innerText()).includes('Brief ·')) fail('home-inbox-desktop: the brief pane does not show its Brief clock')
+    // Back to a gate: the decision card returns and a brief never keeps the reading pane from a gate.
+    await page.locator('[data-testid="inbox-section-decisions"] [data-testid="inbox-row"] button').first().click()
+    await page.locator('[data-testid="brief-pane"]').waitFor({ state: 'detached', timeout: 5000 })
     await page.locator('[data-testid="inbox-section-updates"] [data-testid="inbox-update-row"]').first().waitFor({ state: 'visible', timeout: 8000 })
     const feedBtn = page.locator('.oc-feed-btn:visible').first()
     await feedBtn.waitFor({ state: 'visible', timeout: 5000 })

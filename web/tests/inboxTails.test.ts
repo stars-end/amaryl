@@ -48,6 +48,28 @@ describe('inbox session tails (Discussions & Artifacts feed)', () => {
     assert.equal(new Set(sources.map((s) => s.targetName)).size, MAX_SESSIONS)
   })
 
+  it('never asks for the tail of an agy peer that has no ACP session to read', () => {
+    // An agy app without an ACP session (a send-only peer): its snapshot is a 404,
+    // so it must not be requested at all, on the first read or on any poll.
+    const unreadable: ReviewTarget[] = [
+      target({ target_name: 'demo-b:agy', delivery_mode: 'rex-send-idle', app: 'antigravity', session_id: null }),
+      target({ target_name: 'demo-b:oc', delivery_mode: 'opencode-http', app: 'opencode', session_id: undefined }),
+    ]
+    assert.deepEqual(tailSources(unreadable), [])
+    assert.deepEqual(sourcesToRead(new Map(), tailSources(unreadable), true), [], 'a poll re-reads nothing for them either')
+    // A real ACP target and a pooled OpenCode worker target are both readable.
+    assert.deepEqual(
+      tailSources([
+        target({ target_name: 'demo-a:agy', delivery_mode: 'agy-acp', app: 'antigravity' }),
+        target({ target_name: 'pool:oc', delivery_mode: 'opencode-pool', app: 'opencode', session_id: 'ses_pool' }),
+      ]).map((s) => [s.targetName, s.harness, s.sessionId]),
+      [
+        ['demo-a:agy', 'agy', 'demo-a:agy'],
+        ['pool:oc', 'opencode', 'ses_pool'],
+      ],
+    )
+  })
+
   it('re-reads everything on a poll and only new or changed sessions in between', () => {
     const a = tailSources([target({ target_name: 'a:oc', session_id: 'sa', updated_at: 't1' })])[0]!
     const b = tailSources([target({ target_name: 'b:oc', session_id: 'sb', updated_at: 't1' })])[0]!
