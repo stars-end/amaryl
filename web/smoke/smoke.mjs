@@ -3220,7 +3220,7 @@ async function checkUltrawideFeedDock(browser) {
   }
 }
 
-// Decision inbox (bd-hdmub.2, v1.1 in bd-hdmub.11): one flat Needs Decision list in the server's
+// Decision inbox (bd-hdmub.2, Needs Decision v1.1): one flat Needs Decision list in the server's
 // (effective priority, repo rank, wait age) order, with an optional caution badge and a wait age,
 // the #/needs split on desktop, list-then-detail on a 390px phone, and the tabbed ultrawide rail
 // (Inbox default with open asks, remembered tab, vertical split, one rail, no horizontal overflow).
@@ -3229,7 +3229,7 @@ async function checkDecisionInbox(browser) {
   const noOverflow = async (page, tag) => {
     if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) fail(`${tag}: horizontal overflow`)
   }
-  // v1.1 (bd-hdmub.11): one flat list. A caution badge is optional (a regular ask has
+  // Needs Decision v1.1: one flat list. A caution badge is optional (a regular ask has
   // none) and, when present, must be one of the known risk/blocked badges: risk only
   // ever colours a row, it never groups or reorders the list.
   const assertBuckets = async (page, tag, root = null) => {

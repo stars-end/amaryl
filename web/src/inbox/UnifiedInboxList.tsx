@@ -320,8 +320,9 @@ export function UnifiedInboxList({
   onRefreshBrief,
 }: UnifiedInboxListProps) {
   const selectedGateId = selected.kind === 'gate' ? selected.item.id : null
-  const gateRow = (tone: 'risk' | 'muted') => (item: (typeof data.priority)[number]) => (
-    <InboxRow key={item.id} item={item} selectedId={selectedGateId} onSelect={(id) => onSelect(askKey(id))} tone={tone} />
+  // The bucket is stated, not inferred from the tone: a withdrawn row is muted, but it is not answered.
+  const gateRow = (tone: 'risk' | 'muted', bucket?: 'withdrawn') => (item: (typeof data.priority)[number]) => (
+    <InboxRow key={item.id} item={item} selectedId={selectedGateId} onSelect={(id) => onSelect(askKey(id))} tone={tone} bucket={bucket} />
   )
 
   return (
@@ -413,7 +414,7 @@ export function UnifiedInboxList({
                 Dismiss
               </button>
             </div>
-            {withdrawnOpen && (data.withdrawn || []).map(gateRow('muted'))}
+            {withdrawnOpen && (data.withdrawn || []).map(gateRow('muted', 'withdrawn'))}
           </section>
         )}
         {data.waiting.length > 0 && (

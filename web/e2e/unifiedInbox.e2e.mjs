@@ -855,7 +855,7 @@ const reportErrors = (label, errors) => {
 }
 
 // ---- 9. Needs Decision v1.1: flat order, non-consuming reply, withdrawn strip ----------
-// Gates (bd-hdmub.11):
+// Gates (Needs Decision v1.1):
 //   9a. the list is one flat list: a P0 regular ask ranks above the Red Zone P2 ask, and
 //       risk is only a caution badge (the Red Zone row keeps its badge, it never moves up);
 //   9b. "Need more information" posts a FENG_QUESTION comment, the card stays open with
@@ -1005,13 +1005,25 @@ const reportErrors = (label, errors) => {
       if ((await page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"]').count()) !== 0) fail('withdrawn: the withdrawn gate is among the live rows')
       const toggle = strip.locator('[data-testid="inbox-withdrawn-toggle"]')
       if ((await toggle.getAttribute('aria-expanded')) !== 'false') fail('withdrawn: toggle is not aria-expanded=false while collapsed')
-      if (!(await strip.innerText()).match(/Withdrawn by owner/)) fail('withdrawn: strip does not read "Withdrawn by owner"')
-      log('withdrawn: collapsed "Withdrawn by owner" strip, no withdrawn row among the live gates')
+      // The strip's accessible name is "Withdrawn by owner" and its visible label reads the same
+      // (the label is uppercased by CSS, so the visible text is compared case-insensitively).
+      const accessibleName = await strip.getAttribute('aria-label')
+      if (accessibleName !== 'Withdrawn by owner') fail(`withdrawn: strip accessible name is ${JSON.stringify(accessibleName)}, expected "Withdrawn by owner"`)
+      const labelText = (await strip.locator('[data-testid="inbox-withdrawn-toggle"]').innerText()).replace(/\s+/g, ' ').trim()
+      if (!/^withdrawn by owner\b/i.test(labelText)) fail(`withdrawn: strip reads ${JSON.stringify(labelText)}, not "Withdrawn by owner"`)
+      // The badge counts the withdrawn gates, so a collapsed strip still says how many are in it.
+      if (!/\b1\b/.test(labelText)) fail(`withdrawn: strip does not count its gates ${JSON.stringify(labelText)}`)
+      log('withdrawn: collapsed "Withdrawn by owner" strip (accessible name + visible label), no withdrawn row among the live gates')
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-1440x900-withdrawn-collapsed.png') })
 
       await toggle.click()
       await page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"]').waitFor({ state: 'visible', timeout: 4000 })
       if ((await toggle.getAttribute('aria-expanded')) !== 'true') fail('withdrawn: toggle did not turn aria-expanded=true')
+      // The expanded row is a withdrawn ask, not an answered one: muted styling must not relabel it.
+      const withdrawnRow = page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"]')
+      if ((await withdrawnRow.getAttribute('data-bucket')) !== 'withdrawn') {
+        fail(`withdrawn: the expanded row's data-bucket is ${JSON.stringify(await withdrawnRow.getAttribute('data-bucket'))}, expected "withdrawn"`)
+      }
       // Expanded: the withdrawn row opens its card like any gate (a lead still cannot close it).
       await page.locator('[data-testid="inbox-row"][data-id="fx-gate-withdrawn"] button').click()
       await page.waitForFunction(
@@ -1046,12 +1058,18 @@ const reportErrors = (label, errors) => {
     for (const vp of VIEWPORTS) {
       const { ctx, page, errors } = await openInbox({ width: vp.width, height: vp.height }, '#/home')
       try {
-        const strip = page.locator('[data-testid="inbox-withdrawn"]')
+        // Ultrawide (>= 2200px) mirrors the list in the right rail, so the page carries two
+        // "Withdrawn by owner" strips there. This is scoped to the main list and asserts the mirror.
+        const strip = page.locator('[data-testid="inbox-list"] [data-testid="inbox-withdrawn"]')
         await strip.waitFor({ state: 'visible', timeout: 8000 })
+        const strips = await page.locator('[data-testid="inbox-withdrawn"]').count()
+        if (strips !== (vp.width >= 2200 ? 2 : 1)) {
+          fail(`needs-decision ${vp.name}: ${strips} withdrawn strip(s), expected ${vp.width >= 2200 ? '2 (main list + right rail)' : '1'}`)
+        }
         if (vp.width > 768) {
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `needs-decision-${vp.name}-flat-list.png`) })
           // The Red Zone card: its strips carry the "per <owner> · <age>" provenance byline.
-          await page.locator('[data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
+          await page.locator('[data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
           await page.waitForFunction(
             () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
             null,
@@ -1070,7 +1088,7 @@ const reportErrors = (label, errors) => {
         } else {
           // Phone: the list, then the Red Zone card full screen.
           if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'needs-decision-390x844-list.png') })
-          await page.locator('[data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
+          await page.locator('[data-testid="inbox-list"] [data-testid="inbox-row"][data-id="fx-gate-red"] button').click()
           await page.waitForFunction(
             () => (document.querySelector('[data-testid="inbox-reading-pane"]')?.textContent || '').includes('Ship the retry patch behind a flag?'),
             null,

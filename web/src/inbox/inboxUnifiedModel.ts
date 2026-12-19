@@ -60,7 +60,7 @@ export interface InboxAskRow {
   kind: 'ask'
   key: string
   item: QueueItem
-  bucket: 'priority' | 'other' | 'answered'
+  bucket: 'priority' | 'other' | 'answered' | 'withdrawn'
 }
 
 export interface InboxArtifactItem {
@@ -308,13 +308,13 @@ export interface HomeInboxData {
 }
 
 export type HomeInboxSelection =
-  | { kind: 'gate'; key: string; item: QueueItem; bucket: 'priority' | 'other' | 'answered' }
+  | { kind: 'gate'; key: string; item: QueueItem; bucket: 'priority' | 'other' | 'answered' | 'withdrawn' }
   | { kind: 'artifact'; key: string; item: InboxArtifactItem }
   | { kind: 'brief'; key: string; item: InboxBriefItem }
   | { kind: 'update'; key: string; item: InboxUpdateItem }
   | { kind: 'none'; key: null; item: null }
 
-type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'artifacts' | 'briefs' | 'updates'>
+type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'withdrawn' | 'artifacts' | 'briefs' | 'updates'>
 
 export function gatePillLabel(count: number): string {
   const n = Math.max(0, Math.trunc(count))
@@ -376,6 +376,10 @@ export function findHomeInboxSelection(data: HomeInboxLookup, key: string | null
     if (other) return { kind: 'gate', key: sel.key, item: other, bucket: 'other' }
     const waiting = data.waiting.find((i) => i.id === id)
     if (waiting) return { kind: 'gate', key: sel.key, item: waiting, bucket: 'answered' }
+    // A withdrawn gate is never the default (see defaultHomeInboxSelection), but it still opens on
+    // purpose: a lead cannot close it, so the strip's row and a deep link must resolve to its card.
+    const withdrawn = data.withdrawn.find((i) => i.id === id)
+    if (withdrawn) return { kind: 'gate', key: sel.key, item: withdrawn, bucket: 'withdrawn' }
   }
   if (sel.kind === 'artifact' && sel.key) {
     const artifact = data.artifacts.find((i) => i.key === sel.key)
@@ -460,6 +464,8 @@ export function findInboxSelection(
     if (hitOther) return { kind: 'ask', key, item: hitOther, bucket: 'other' }
     const hitWaiting = data.waiting.find((i) => i.id === id)
     if (hitWaiting) return { kind: 'ask', key, item: hitWaiting, bucket: 'answered' }
+    const hitWithdrawn = data.withdrawn.find((i) => i.id === id)
+    if (hitWithdrawn) return { kind: 'ask', key, item: hitWithdrawn, bucket: 'withdrawn' }
     return null
   }
   if (key.startsWith('artifact:')) return data.artifacts.find((i) => i.key === key) || null
