@@ -644,6 +644,7 @@ export function UnifiedInboxView({
               briefs.map((item) => {
                 const isSelected = selected.kind === 'brief' && selected.key === item.key
                 const refreshing = refreshingBriefs?.has(item.repo) ?? false
+                const refreshError = briefRefreshErrors?.[item.repo]
                 const stale = briefStale(item.product)
                 const name = item.product.product_name || item.repo
                 return (
@@ -695,14 +696,27 @@ export function UnifiedInboxView({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="mr-1.5 h-7 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                        className={cn(
+                          'mr-1.5 h-7 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground',
+                          refreshError && !refreshing && 'text-[var(--color-risk)] hover:text-[var(--color-risk)]',
+                        )}
                         data-testid="brief-row-refresh"
-                        aria-label={`Refresh ${name} brief`}
+                        data-refresh-error={refreshError && !refreshing ? 'true' : undefined}
+                        aria-label={refreshError && !refreshing ? `Couldn't refresh ${name} brief. Retry` : `Refresh ${name} brief`}
+                        title={refreshError && !refreshing ? `Couldn't refresh: ${refreshError}` : undefined}
                         disabled={refreshing}
                         onClick={() => onRefreshBrief(item.repo)}
                       >
-                        {refreshing ? <RefreshCw size={11} className="motion-safe:animate-spin" aria-hidden /> : <ScrollText size={11} aria-hidden />}
-                        <span className="max-sm:hidden">{refreshing ? 'Refreshing…' : 'Refresh brief'}</span>
+                        {refreshing ? (
+                          <RefreshCw size={11} className="motion-safe:animate-spin" aria-hidden />
+                        ) : refreshError ? (
+                          <AlertTriangle size={11} aria-hidden />
+                        ) : (
+                          <ScrollText size={11} aria-hidden />
+                        )}
+                        <span className="max-sm:hidden">
+                          {refreshing ? 'Refreshing…' : refreshError ? 'Couldn’t refresh' : 'Refresh brief'}
+                        </span>
                       </Button>
                     )}
                   </div>

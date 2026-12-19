@@ -527,6 +527,35 @@ const reportErrors = (label, errors) => {
     if ((await page.locator('[data-testid="inbox-brief-row"]').count()) !== 2) fail('brief refresh: the brief row lost its place in the list')
     else log('brief refresh: the row keeps its place in the list')
 
+    // A failed refresh is said on the row where it was asked, not only in the pane. Fail the ledger's
+    // refresh once, then let the retry through.
+    const ledgerRow = page.locator('[data-testid="inbox-brief-row"][data-repo="orchid-bay/ledger"]')
+    const ledgerRefresh = ledgerRow.locator('[data-testid="brief-row-refresh"]')
+    if ((await ledgerRefresh.getAttribute('data-refresh-error')) !== null) fail('brief refresh error: the row shows an error before any refresh failed')
+    await page.route('**/api/scopes/orchid-bay%2Fledger/refresh', (route) =>
+      route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'fixture: brief source unavailable' }) }),
+    )
+    await ledgerRefresh.click()
+    await ledgerRow.locator('[data-testid="brief-row-refresh"][data-refresh-error="true"]').waitFor({ state: 'attached', timeout: 8000 })
+    const failedButton = await ledgerRefresh.evaluate((el) => ({
+      text: el.textContent.replace(/\s+/g, ' ').trim(),
+      title: el.getAttribute('title'),
+      label: el.getAttribute('aria-label'),
+      disabled: el.hasAttribute('disabled'),
+    }))
+    if (failedButton.disabled) fail('brief refresh error: the failed button stayed disabled, so the user cannot retry')
+    if (!failedButton.text.includes('Couldn’t refresh')) fail(`brief refresh error: the row does not say it failed: ${JSON.stringify(failedButton)}`)
+    if (!failedButton.title?.includes('fixture: brief source unavailable')) fail(`brief refresh error: the reason is not on the row: ${JSON.stringify(failedButton)}`)
+    else log('brief refresh error: a failed refresh is said on its row, with the reason, and the button can be retried')
+    await page.unroute('**/api/scopes/orchid-bay%2Fledger/refresh')
+    const retried = page.waitForResponse((r) => r.request().method() === 'POST' && refreshPath(r.url()) === '/api/scopes/orchid-bay/ledger/refresh')
+    await ledgerRefresh.click()
+    await retried
+    await ledgerRow.locator('[data-testid="brief-row-refresh"][data-refresh-error="true"]').waitFor({ state: 'detached', timeout: 8000 })
+    const clearedButton = await ledgerRefresh.evaluate((el) => ({ text: el.textContent.replace(/\s+/g, ' ').trim(), title: el.getAttribute('title') }))
+    if (clearedButton.title !== null || !clearedButton.text.includes('Refresh brief')) fail(`brief refresh error: the error outlived a successful retry: ${JSON.stringify(clearedButton)}`)
+    else log('brief refresh error: a successful retry clears it')
+
     // Selecting the row opens the brief in the reading pane.
     await firstRow.locator('button').first().click()
     const pane = page.locator('[data-testid="brief-pane"][data-repo="acme/widgets"]')
