@@ -186,6 +186,21 @@ def test_boolean_cells_are_valid_in_table_and_compare() -> None:
         assert D.validate_against_schema(artifact, schema) == []
 
 
+def test_live_provider_and_arm_filters_accept_empty_and_reject_over_eight() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for kind, field in (("live_quota", "providers"), ("live_evals", "arms")):
+        artifact = {"id": "x1", "kind": kind, field: []}
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == []
+        too_many = copy.deepcopy(artifact)
+        too_many[field] = [f"item-{i}" for i in range(9)]
+        assert D.validate_against_schema(too_many, schema)
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(too_many)
+
+
 def test_schema_rejects_what_the_validator_rejects() -> None:
     from amaryl import decision_artifacts as D
 

@@ -357,7 +357,7 @@ def _validate_live_quota(obj: dict[str, Any]) -> None:
     _check_id(obj, "live_quota")
     _check_title(obj, "live_quota")
     if "providers" in obj:
-        _check_short_text_list(obj["providers"], "live_quota.providers", max_items=MAX_PROVIDERS)
+        _check_short_text_list(obj["providers"], "live_quota.providers", min_items=0, max_items=MAX_PROVIDERS)
 
 
 def _validate_live_evals(obj: dict[str, Any]) -> None:
@@ -366,7 +366,7 @@ def _validate_live_evals(obj: dict[str, Any]) -> None:
     if "window" in obj and obj["window"] not in ("24h", "7d"):
         raise DecisionArtifactError("live_evals.window must be 24h or 7d")
     if "arms" in obj:
-        _check_short_text_list(obj["arms"], "live_evals.arms", max_items=MAX_ARMS)
+        _check_short_text_list(obj["arms"], "live_evals.arms", min_items=0, max_items=MAX_ARMS)
 
 
 def _validate_live_shipping(obj: dict[str, Any]) -> None:
