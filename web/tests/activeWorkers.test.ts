@@ -9,6 +9,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import {
   RECENT_LIMIT,
   buildActiveWorkers,
@@ -19,8 +21,15 @@ import {
 } from '../src/shell/activeWorkersModel.ts'
 import { REPO_HUE_PALETTE, buildRepoGroups } from '../src/shell/sidebarRepoModel.ts'
 import type { LeadRow, ReviewTarget, UsageResponse, WorkerSession } from '../src/types.ts'
+import { loadTsx } from './helpers/loadTsx.ts'
 
 const read = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), 'utf-8')
+
+// Rendered for real: the empty state is a claim about what the founder reads, not only about the model.
+const { ActiveWorkers, RailPrefsProvider } = (await loadTsx('src/shell/ActiveWorkers.tsx')) as {
+  ActiveWorkers: (p: never) => unknown
+  RailPrefsProvider: (p: never) => unknown
+}
 
 const T0 = Date.parse('2026-06-01T12:00:00Z')
 const at = (minAgo: number) => new Date(T0 - minAgo * 60_000).toISOString()
@@ -123,6 +132,55 @@ test('active workers: the summary counts the workers on the books and lists only
   const ok = buildActiveWorkers(model({ web: [oc('orchid-bay', [w('live', 'orchid-bay')])] }))
   assert.deepEqual(ok.attention, [])
   assert.equal(ok.summaryText, '1 worker · all healthy')
+})
+
+test('active workers: no worker on the books is exactly one empty-state line, owned by the section', () => {
+  const out = buildActiveWorkers(model({ web: [oc('orchid-bay', [])] }))
+  assert.deepEqual(out.running, [])
+  assert.equal(out.workerCount, 0)
+  // The summary stays the count line: `0 workers`, not a health claim about workers that are not there.
+  assert.equal(out.summaryText, '0 workers · all healthy')
+
+  /** The section, rendered for real at a stored fold choice (the default is collapsed). */
+  const render = (emptyText: string, workersOpen: boolean) =>
+    renderToStaticMarkup(
+      createElement(
+        RailPrefsProvider as never,
+        { prefs: workersOpen ? { workers: true } : {}, toggle: () => {} } as never,
+        createElement(ActiveWorkers as never, {
+          running: out.running,
+          attention: out.attention,
+          summaryText: out.summaryText,
+          panes: { slots: [], activeSlot: -1, onScreenSlot: () => false } as never,
+          onOpenSession: () => {},
+          onOpenFleet: () => {},
+          emptyText,
+        } as never),
+      ),
+    )
+
+  for (const open of [false, true]) {
+    const html = render('No workers running', open)
+    assert.match(html, /data-testid="active-workers"/)
+    assert.equal(html.includes(`aria-expanded="${open}"`), true, `aria-expanded should be ${open}`)
+    // The section owns its empty state: exactly one line, folded or not, and no Fleet link with nothing to list.
+    assert.equal((html.match(/No workers running/g) || []).length, 1, `workers ${open ? 'expanded' : 'collapsed'}: one empty-state line`)
+    assert.doesNotMatch(html, /data-testid="view-in-fleet"/)
+  }
+  // The line is whatever the sidebar names for the session inventory; the section never invents a second wording.
+  const connecting = render('Connecting…', false)
+  assert.match(connecting, /Connecting…/)
+  assert.doesNotMatch(connecting, /No workers running/)
+  // An empty wording draws no line: the sidebar passes it when the OpenCode-down banner already explains the state.
+  assert.doesNotMatch(render('', false), /<p[\s>]/)
+
+  // The Sidebar adds no second line under the section: it hands the wording over and the section draws it.
+  const sidebar = read('shell/Sidebar.tsx')
+  const workers = sidebar.indexOf('<ActiveWorkers')
+  assert.ok(workers >= 0)
+  const after = sidebar.slice(workers, sidebar.indexOf('<WorkerStats', workers))
+  assert.match(after, /emptyText=/, 'the sidebar passes the empty-state wording to the section')
+  assert.doesNotMatch(after, /<p[\s>]/, 'Sidebar renders its own empty-state paragraph beside the section')
 })
 
 test('active workers: label is the bead title when the board knows it, else the bead id; host and elapsed from the payload', () => {

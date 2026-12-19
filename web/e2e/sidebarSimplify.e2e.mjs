@@ -22,7 +22,12 @@
  *      sections collapse, remember their state across a reload, and Recent is
  *      capped (`recent` mix: seven finished, five listed);
  *   6. no horizontal overflow at 3440x1440, 1440x900 and 390x844, and the
- *      phone sheet gets the same summary + exception rows.
+ *      phone sheet gets the same summary + exception rows;
+ *   7. with no worker at all (`empty` mix) the rail shows exactly one
+ *      "No workers running" line, inside Active Workers, collapsed or
+ *      expanded, on the desktop rail and the phone sheet; the summary reads
+ *      "0 workers · all healthy". With OpenCode down the risk banner alone
+ *      speaks and the rail prints no empty-state line under it.
  *
  * Writes PNGs (default and expanded, 3440x1440 / 1440x900 / 390x844) to
  * SHOTS_DIR for lead review; they are CI artifacts, never committed.
@@ -69,8 +74,8 @@ async function newPage(viewport) {
 }
 
 /** Picks the fixture's worker mix, then opens a route. The mix lives in the fixture server, not the page. */
-async function openRoute(page, hash, mix = 'default') {
-  await fetch(`${BASE}/__fixture/workers?mix=${mix}`)
+async function openRoute(page, hash, mix = 'default', extra = '') {
+  await fetch(`${BASE}/__fixture/workers?mix=${mix}${extra}`)
   // A different hash on the same document only hash-navigates: force a fresh load so stored
   // preferences, not in-memory state, decide what renders.
   await page.goto(`${BASE}/?reload=${++loads}#${hash}`)
@@ -197,6 +202,59 @@ for (const mix of ['healthy', 'stalled']) {
     else log(`summary-stalled: the stalled worker is listed as an exception row (${stalled})`)
   }
   await ctx.close()
+}
+
+// ---- 3b. No workers: one empty-state line, and Active Workers owns it (gate 7) -------
+// Both the sidebar and the component used to print "No workers running", so a founder
+// read the same line twice. The `empty` mix carries no worker at all.
+{
+  /** Which visible section of the workers block holds the empty-state line (one entry per line). */
+  const emptyStateOwners = (page, root) =>
+    page.locator(`${root} [data-testid="sidebar-workers"]`).evaluate((el) => {
+      const shown = (n) => n.getClientRects().length > 0
+      return [...el.querySelectorAll('p')]
+        .filter((n) => shown(n) && /^No workers running$/.test((n.textContent ?? '').trim()))
+        .map((n) => n.closest('section')?.getAttribute('data-testid') ?? '(outside any section)')
+    })
+  const summaryText = async (page, root) => (await page.locator(`${root} [data-testid="active-workers-summary"]`).textContent())?.trim()
+
+  const desktop = await newPage({ width: 1440, height: 900 })
+  await openRoute(desktop.page, '/needs', 'empty')
+  for (const state of ['collapsed', 'expanded']) {
+    if (state === 'expanded') await expandWorkers(desktop.page)
+    const owners = await emptyStateOwners(desktop.page, SIDE)
+    if (owners.length !== 1) fail(`empty-${state}: ${owners.length} "No workers running" lines (${owners.join(', ')}), expected exactly one`)
+    else if (owners[0] !== 'active-workers') fail(`empty-${state}: the empty line sits in "${owners[0]}", expected Active Workers`)
+    else log(`empty-${state}: exactly one "No workers running" line, inside Active Workers`)
+  }
+  // With nothing on the books the summary is still the count line: `0 workers`, never a health claim.
+  const summary = await summaryText(desktop.page, SIDE)
+  if (summary !== '0 workers · all healthy') fail(`empty-1440: the summary reads "${summary}", expected "0 workers · all healthy"`)
+  else log(`empty-1440: the summary reads "${summary}"`)
+  await desktop.ctx.close()
+
+  // OpenCode down: the risk banner above the section already says so, and a bare "No workers running"
+  // beside it would claim the fleet is idle when only the list is unreadable. The rail adds no line.
+  const down = await newPage({ width: 1440, height: 900 })
+  await openRoute(down.page, '/needs', 'empty', '&opencode=down')
+  await down.page.locator(`${SIDE} [data-testid="sidebar-workers"] [role="status"]`).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('empty-opencode-down: no OpenCode-down banner'))
+  const quiet = await emptyStateOwners(down.page, SIDE)
+  const workersText = (await down.page.locator(`${SIDE} [data-testid="sidebar-workers"]`).textContent())?.replace(/\s+/g, ' ').trim()
+  if (quiet.length !== 0 || /No workers running/.test(workersText ?? '')) fail(`empty-opencode-down: the rail prints an empty-state line under the banner (${JSON.stringify(quiet)})`)
+  else log('empty-opencode-down: the banner alone speaks; no empty-state line under it')
+  await down.ctx.close()
+
+  const phone = await newPage({ width: 390, height: 844 })
+  await openRoute(phone.page, '/s', 'empty')
+  await phone.page.locator('section[aria-label="Sessions"]').waitFor({ timeout: 15000 })
+  await phone.page.locator('[data-testid="phone-sessions"]').click()
+  const sheet = phone.page.locator(SHEET)
+  await sheet.waitFor({ state: 'visible', timeout: 5000 })
+  await phone.page.waitForTimeout(400)
+  const owners = await emptyStateOwners(phone.page, SHEET)
+  if (owners.length !== 1) fail(`empty-phone-390: ${owners.length} "No workers running" lines (${owners.join(', ')}), expected exactly one`)
+  else log(`empty-phone-390: exactly one "No workers running" line, inside ${owners[0]}`)
+  await phone.ctx.close()
 }
 
 // ---- 4. Filled dots, no hollow shape, labelled controls; 5. stats line ----------------

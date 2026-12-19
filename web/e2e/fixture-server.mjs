@@ -15,7 +15,7 @@
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
  *   POST /__fixture/reset                          clear streamed state
- *   POST /__fixture/workers?mix=<default|healthy|recent|stalled>  pick the worker mix the rail gates run against
+ *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty>[&opencode=down]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  */
 import { createServer } from 'node:http'
@@ -93,11 +93,15 @@ function shippingSpeed(url) {
  *   healthy  the same five running, none needing attention
  *   recent   the same five running, plus seven finished (gates the Recent cap)
  *   stalled  the same five running, plus one stalled worker that needs no input
+ *   empty    no worker at all (gates the rail's empty state)
  */
 let workerMix = 'default'
+/** Served as `opencode: 'down'` (the real backend's watchdog verdict) until the next mix pick. */
+let opencodeDown = false
 
 function workersFor(repo) {
   const base = WORKERS[repo] ?? []
+  if (workerMix === 'empty') return []
   if (workerMix === 'healthy') return base.map((w) => ({ ...w, needs_attention: '' }))
   if (workerMix === 'recent' && repo === 'orchid-bay') {
     return base.concat(
@@ -693,7 +697,7 @@ const server = createServer(async (req, res) => {
       return json(res, r.body, r.status)
     }
     if (p === '/api/review-targets') {
-      return json(res, { available: true, session: 'fixture', opencode: 'ok', opencode_restart: false, default_lead: '', pin_command: '', sidebar, targets: targets() })
+      return json(res, { available: true, session: 'fixture', opencode: opencodeDown ? 'down' : 'ok', opencode_restart: false, default_lead: '', pin_command: '', sidebar, targets: targets() })
     }
     if (p === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache': 'no-cache', connection: 'keep-alive' })
@@ -786,10 +790,12 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/workers') {
       workerMix = url.searchParams.get('mix') || 'default'
-      return json(res, { ok: true, mix: workerMix })
+      opencodeDown = url.searchParams.get('opencode') === 'down'
+      return json(res, { ok: true, mix: workerMix, opencode: opencodeDown ? 'down' : 'ok' })
     }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
+      opencodeDown = false
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       return json(res, { ok: true })

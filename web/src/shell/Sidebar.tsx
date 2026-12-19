@@ -512,12 +512,19 @@ export function Sidebar(props: SidebarProps) {
               panes={panes}
               onOpenSession={props.onOpenSession}
               onOpenFleet={() => props.onNavigate({ name: 'fleet' })}
+              // The section draws the rail's one empty-state line. It names the session inventory, not the
+              // worker count: an empty list means nothing until the list itself has arrived. With OpenCode
+              // down the banner above already says so, and the rail adds nothing under it.
+              emptyText={
+                props.opencodeDown
+                  ? ''
+                  : props.available === false
+                    ? 'Sessions unavailable'
+                    : props.available === null
+                      ? 'Connecting…'
+                      : 'No workers running'
+              }
             />
-            {workers.running.length === 0 && !props.opencodeDown && (
-              <p className="px-2 py-1 text-xs text-muted-foreground">
-                {props.available === false ? 'Sessions unavailable' : props.available === null ? 'Connecting…' : 'No workers running'}
-              </p>
-            )}
             <WorkerStats model={workers} pool={poolMetrics} tall={tallDesktopSidebar} onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })} />
             <RecentWorkers recent={workers.recent} panes={panes} onOpenSession={props.onOpenSession} />
           </div>

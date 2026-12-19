@@ -14,6 +14,9 @@
  * open: focus when already on screen, else the first empty visible slot, else
  * the active column (Cmd+[ undoes the replace). The slot badge comes from the
  * reducer's own view of the layout, so it can never disagree with a click.
+ *
+ * With no worker on the books the section shows one empty-state line and
+ * nothing else in the rail repeats it.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -212,13 +215,21 @@ export interface ActiveWorkersProps {
   panes: Panes
   onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
   onOpenFleet: () => void
+  /**
+   * The rail's one empty-state line, shown when no worker is on the books. The sidebar knows whether the
+   * session inventory is still loading or unreachable, so it names the line; this section owns drawing
+   * it (collapsed or expanded) and nothing else may print a second one. Empty when a banner above
+   * already explains the state (OpenCode down): then the rail prints nothing for it.
+   */
+  emptyText?: string
 }
 
-export function ActiveWorkers({ running, attention, summaryText, panes, onOpenSession, onOpenFleet }: ActiveWorkersProps) {
+export function ActiveWorkers({ running, attention, summaryText, panes, onOpenSession, onOpenFleet, emptyText = '' }: ActiveWorkersProps) {
   const [expanded, toggle] = useRailSection('workers', false)
   const open = (row: ActiveWorkerRow) => (side: PaneSide) =>
     onOpenSession(row.key, side, row.label, row.url)
   const healthy = attention.length === 0
+  const empty = running.length === 0 && emptyText ? <p className="px-2 py-1 text-xs text-muted-foreground">{emptyText}</p> : null
   const rows = (list: ActiveWorkerRow[], withFleetLink = false) => (
     <>
       {list.map((row) => {
@@ -260,13 +271,9 @@ export function ActiveWorkers({ running, attention, summaryText, panes, onOpenSe
         </>
       }
       testid="active-workers"
-      collapsedBody={running.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">No workers running</p> : rows(attention)}
+      collapsedBody={empty ?? rows(attention)}
     >
-      {running.length === 0 ? (
-        <p className="px-2 py-1 text-xs text-muted-foreground">No workers running</p>
-      ) : (
-        rows(running, true)
-      )}
+      {empty ?? rows(running, true)}
     </RailSectionShell>
   )
 }
