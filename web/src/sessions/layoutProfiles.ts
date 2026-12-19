@@ -51,6 +51,10 @@ const THRESHOLDS: readonly number[] = [PHONE_MAX_PX + 1, LAPTOP_MAX_PX + 1]
 const TIER_INDEX: Record<LayoutTier, number> = { phone: 0, laptop: 1, ultrawide: 2 }
 
 /** The tier a window of `width` CSS px belongs to, with no hysteresis. */
+/** Upper edge (inclusive) of the phone shell: below it App swaps the sidebar for the tab bar. */
+export const PHONE_SHELL_MAX_PX = 767
+
+/** The tier a window of `width` CSS px belongs to, with no hysteresis. */
 export function tierForWidth(width: number): LayoutTier {
   if (!Number.isFinite(width)) return 'laptop'
   if (width >= THRESHOLDS[1]) return 'ultrawide'

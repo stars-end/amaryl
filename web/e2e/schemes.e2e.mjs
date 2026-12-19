@@ -496,12 +496,12 @@ const ACTIVE_TARGETS = [
   {
     id: 'switcher-current-row',
     at: 390,
-    label: 'phone session switcher (current session row)',
+    label: 'phone sibling sheet (current session row)',
     async ready(page) {
-      // On the phone the top bar's title is the session switcher; open it and measure the row of the
-      // session on screen, the one row painted with the accent wash.
+      // On the phone the top bar's title opens the repo sibling sheet; measure the row of the session
+      // on screen, the one row painted with the accent wash.
       await page.locator('.oc-phone-bar [data-testid="session-switcher"]').first().click({ timeout: 15000 })
-      const r = page.locator('[data-testid="session-switcher-list"] [role="option"][aria-selected="true"]').first()
+      const r = page.locator('[data-testid="phone-repo-sheet"] [role="option"][aria-selected="true"]').first()
       await r.waitFor({ timeout: 15000 })
       return r
     },

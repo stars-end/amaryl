@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import {
   applyDefaultColumnThemes,
   distinctColumnThemesActive,
@@ -22,6 +23,7 @@ import {
 import {
   decideTier,
   migrateProfiles,
+  PHONE_SHELL_MAX_PX,
   PROFILES_KEY,
   serializeProfiles,
   TIER_SETTLE_MS,
@@ -171,6 +173,10 @@ export function usePanes(
     }
   }
   const bootWidth = (): number => (typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1440)
+  // The phone shell is the band below the desktop sidebar's breakpoint, the same edge App.tsx
+  // uses to swap the sidebar for the tab bar. It is narrower than the phone *layout* tier
+  // (which starts at 1024): the 768-1023 band keeps the desktop shell and its slot layouts.
+  const isPhoneShell = useMediaQuery(`(max-width: ${PHONE_SHELL_MAX_PX}px)`)
   // One layout per viewport tier. The old flat key seeds only the tier the window opens in;
   // it is read here once and never written or removed, so an older build can still restore it.
   // Keys older than the flat one (v2/v4) still fold in when it is absent, as they always did.
@@ -187,13 +193,7 @@ export function usePanes(
         if (themed !== profiles.profiles[desktopTier]) profiles = withProfile(profiles, desktopTier, themed)
       }
     }
-    const tier = tierForWidth(bootWidth())
-    if (tier === 'phone') {
-      // The phone has no slot layouts: whatever the profile held, it boots on one session.
-      const phone = phoneLayout(profiles.profiles.phone)
-      if (phone !== profiles.profiles.phone) profiles = withProfile(profiles, 'phone', phone)
-    }
-    return { profiles, tier }
+    return { profiles, tier: tierForWidth(bootWidth()) }
   })
   const [state, setState] = useState<SlotState>(() => initialSlotState(booted.profiles.profiles[booted.tier]))
   // Every tier's layout. The reducer only ever sees the active one; the others wait here untouched.
@@ -201,6 +201,9 @@ export function usePanes(
   const [tier, setTier] = useState<LayoutTier>(booted.tier)
   const tierRef = useRef(tier)
   tierRef.current = tier
+  // True while the window is in the phone shell: there is no slot layout there.
+  const isPhoneShellRef = useRef(isPhoneShell)
+  isPhoneShellRef.current = isPhoneShell
   const dispatch = useCallback((action: SlotAction) => setState((cur) => slots(cur, action)), [])
   const { layout } = state
   // True when nothing was saved for this origin before this load: only then may defaults be seeded.
@@ -251,14 +254,6 @@ export function usePanes(
         tierRef.current = next
         // The tier being left saves its final layout; the new tier's saved layout becomes live.
         setProfiles((cur) => {
-          // Entering the phone tier puts its first session on screen as the one slot.
-          if (next === 'phone') {
-            const phone = phoneLayout(cur.profiles.phone)
-            if (phone !== cur.profiles.phone) {
-              setState(initialSlotState(phone))
-              return withProfile(cur, 'phone', phone)
-            }
-          }
           setState(initialSlotState(cur.profiles[next]))
           return cur
         })
@@ -282,7 +277,19 @@ export function usePanes(
     }
   }, [])
 
-  // Timers: the ring flash lasts 400ms, the undo toast 4s. Both are reducer actions.
+  // The phone shell has no slot layouts. Whenever the window is in it, the phone profile is one
+  // slot showing the session that was active (phoneLayout); it is written back like any other
+  // change, so the laptop and ultrawide profiles keep their own layouts untouched.
+  useEffect(() => {
+    if (!isPhoneShell) return
+    if (tierRef.current !== 'phone') return
+    setState((cur) => {
+      const next = phoneLayout(cur.layout, cur.active)
+      if (next === cur.layout) return cur
+      return { ...cur, layout: next, active: 0, maximized: null }
+    })
+  }, [isPhoneShell, tier])
+
   useEffect(() => {
     if (!state.flash) return
     const t = window.setTimeout(() => dispatch({ type: 'tick-flash', now: Date.now() }), FLASH_MS)
@@ -357,7 +364,7 @@ export function usePanes(
   const place = useCallback(
     (slotIn: number, targetName: string, url?: string | null, label?: string) => {
       // On the phone the one slot is slot 0: whatever asked for slot N opens there.
-      const slot = tierRef.current === 'phone' ? 0 : slotIn
+      const slot = isPhoneShellRef.current ? 0 : slotIn
       dispatch({ type: 'maximize', slot: null })
       dispatch({ type: 'place', slot, session: resolveSession(targetName, url, label), now: Date.now() })
     },
@@ -418,7 +425,7 @@ export function usePanes(
   }, [model, unreadVersion, resolveSession])
 
   const toggleQuad = useCallback(() => {
-    if (!isWideRef.current || tierRef.current === 'phone') return
+    if (!isWideRef.current || isPhoneShellRef.current) return
     dispatch({ type: 'maximize', slot: null })
     if (stateRef.current.layout.visible === 4) dispatch({ type: 'layout', choice: '2x1' })
     else dispatch({ type: 'layout', choice: '4x1', fill: defaultQuadSlots() })
@@ -427,7 +434,7 @@ export function usePanes(
   const setLayoutChoice = useCallback(
     (choice: LayoutChoice) => {
       // The phone has no slot layouts: one session is always the whole layout there.
-      if (choice !== '1' && tierRef.current === 'phone') return
+      if (choice !== '1' && isPhoneShellRef.current) return
       if (choice === '4x1' && !isWideRef.current) return
       dispatch({ type: 'layout', choice, fill: defaultQuadSlots() })
     },

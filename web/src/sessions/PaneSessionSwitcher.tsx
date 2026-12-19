@@ -1,13 +1,14 @@
 /**
  * The per-column session dropdown: `[N] ● repo · agy|OC ▾` in every pane header, the only
- * lead/session switcher on desktop (`1 | 2x1 | 4x1 | 2x2`) and phone (`1`).
+ * lead/session switcher on desktop (`1 | 2x1 | 4x1 | 2x2`). The phone has no column headers and
+ * switches sessions through its repo sibling sheet (SessionCanvas), so this mounts nothing there.
  *
  * One component, rendered by every pane header surface. It reads the list, the
  * layout and the pick handler from context (SessionCanvas provides them once), so a
  * streaming tick in one pane never rebuilds another pane's list.
  *
- *   - desktop trigger = the column's primary identity: `[N] ● <session title | repo> agy ▾`, title 15px
- *     semibold, number and pill 11px (phone trigger unchanged: the session label at 13px);
+ *   - trigger = the column's primary identity: `[N] ● <session title | repo> agy ▾`, title 15px
+ *     semibold, number and pill 11px;
  *   - grouped by repo, each repo its own `--repo-h` colour dot, in sidebar order;
  *   - explicit `agy` / `OC` text pill per row (never a bare shape);
  *   - needs-you and unread badges on the rows; a quiet roll-up badge on the trigger
@@ -28,23 +29,19 @@ export { triggerIdentity, titleRepeatsTrigger } from './sessionSwitcherModel'
 /** A stable empty list for a switcher with no provider (nothing is shown; the hooks still run). */
 const EMPTY_LIST: SwitcherList = { groups: [], rows: [] }
 
-export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: { slot: number; phone?: boolean; targetName?: string }) {
+export function PaneSessionSwitcher({ slot }: { slot: number }) {
   const ctx = useContext(PaneSessionSwitcherContext)
   const chrome = useContext(PaneChromeContext)
   const [query, setQuery] = useState('')
-  // The session this column shows: named in the pane chrome (desktop panes) or passed in (the phone
-  // switcher sits outside any pane frame).
-  const current = named ?? chrome?.targetName ?? ''
+  const current = chrome?.targetName ?? ''
   const list = ctx?.list ?? EMPTY_LIST
   const identity = useMemo(() => triggerIdentity(list.rows, current), [list, current])
   const rollup = useMemo(() => switcherRollup(list.rows), [list])
   const shown = useMemo(() => filterSwitcherRows(list.rows, query), [list, query])
-  // Exactly one trigger per slot exists in the DOM, whatever mounts it (the desktop pane headers, the
-  // phone top bar). Both share the open state per slot, so a trigger that is only CSS-hidden on the
-  // other surface would still open: a second list, anchored to the hidden trigger at the viewport's
-  // origin, over the top bar. So each surface mounts only on its own widths. (After every hook: the
-  // width can change under a mounted component.)
-  if (!ctx || ctx.phone !== phone) return null
+  // Desktop only. A trigger that was merely CSS-hidden on the phone would still open its list,
+  // anchored to the hidden trigger at the viewport's origin, over the top bar. (After every hook:
+  // the width can change under a mounted component.)
+  if (!ctx || ctx.phone) return null
   const { open, setOpen, onPick } = ctx
 
   return (
@@ -57,9 +54,9 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
             // overlaps its header neighbours: inside it only the label gives way (it truncates); outside,
             // the pane's adjacent title drops first when it repeats the trigger, or gives way in a narrow
             // pane (shell.css). The slot number, repo dot, harness pill, roll-up badge and caret keep
-            // their size. The phone trigger is unchanged (13px, the session label).
+            // their size.
             'am-switcher inline-flex max-w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
-            phone ? 'h-9 flex-1 px-1 text-[13px]' : 'h-[28px] px-1.5 text-[15px] font-semibold',
+            'h-[28px] px-1.5 text-[15px] font-semibold',
           )}
           aria-label={`Session in column ${slot + 1}: ${identity.repo || 'none'}. Switch session`}
           data-testid="session-switcher"
@@ -69,15 +66,13 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
           data-unread={rollup.unread > 0 ? '1' : undefined}
           title="Switch session"
         >
-          {!phone && (
-            <span className="am-switcher__n shrink-0 font-mono text-[11px] font-normal text-muted-foreground tabular-nums" aria-hidden>
-              {slot + 1}
-            </span>
-          )}
+          <span className="am-switcher__n shrink-0 font-mono text-[11px] font-normal text-muted-foreground tabular-nums" aria-hidden>
+            {slot + 1}
+          </span>
           {identity.hue != null && (
             <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(identity.hue) } as CSSProperties} aria-hidden />
           )}
-          <span className="am-switcher__repo am-switcher__label min-w-0 flex-1 truncate font-semibold leading-tight" data-testid="switcher-label">{current ? identity.title || identity.repo : identity.repo}</span>
+          <span className="am-switcher__repo am-switcher__label min-w-0 flex-1 truncate font-semibold leading-tight" data-testid="switcher-label">{identity.title || identity.repo}</span>
           {identity.pill && (
             <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[11px] font-semibold leading-4" data-harness-pill={identity.pill}>
               {identity.pill}
@@ -102,10 +97,9 @@ export function PaneSessionSwitcher({ slot, phone = false, targetName: named }: 
         className={cn(
           'am-switcher__list z-[100] p-0',
           'bg-popover data-[state=open]:animate-none data-[state=closed]:animate-none',
-          // Desktop: 560px (pixels, not rem: the app's root font is 13px), clamped to the viewport, so a full
-          // session title and its repo/harness metadata read without the ~18-character truncation. Phone
-          // keeps the full-width sheet.
-          phone ? 'w-[min(20.5rem,calc(100vw-1.25rem))]' : 'w-[min(560px,calc(100vw-1rem))]',
+          // 560px (pixels, not rem: the app's root font is 13px), clamped to the viewport, so a full
+          // session title and its repo/harness metadata read without the ~18-character truncation.
+          'w-[min(560px,calc(100vw-1rem))]',
         )}
         data-testid="session-switcher-list"
         onCloseAutoFocus={(e) => e.preventDefault()}

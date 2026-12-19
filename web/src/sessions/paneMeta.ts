@@ -116,16 +116,15 @@ export const PaneChromeContext = createContext<PaneChrome | null>(null)
 /** One session list for every pane header dropdown; provided once by SessionCanvas. */
 export interface SessionSwitcherContextValue {
   list: ReturnType<typeof import('./sessionSwitcherModel.ts').buildSwitcherList>
-  /** Target name per slot (`''` when empty): the phone switcher sits outside any pane frame and
-   *  names the active column's session from here. */
+  /** Target name per slot (`''` when empty): the phone title and sibling sheet sit outside any
+   *  pane frame and name the open slot's session from here. */
   slotNames: readonly string[]
   /** The slot whose dropdown is open, or null. Only one list is open at a time. */
   open: number | null
   setOpen: (slot: number | null) => void
   /** Show `row.key` in slot `slot` (trade with its column, or replace only this one). */
   onPick: (slot: number, row: { key: string }) => void
-  /** Below `md` the phone bar replaces the desktop pane headers. Exactly one switcher trigger per
-   *  slot exists at a time: the desktop headers mount theirs when false, the phone bar when true. */
+  /** True below `md`: the phone has no column headers, so no header dropdown mounts there. */
   phone: boolean
 }
 export const PaneSessionSwitcherContext = createContext<SessionSwitcherContextValue | null>(null)

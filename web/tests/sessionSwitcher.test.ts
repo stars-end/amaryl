@@ -292,19 +292,19 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
   const switcher = read('sessions/PaneSessionSwitcher.tsx')
   const shellCss = read('shell/shell.css')
 
-  it('exactly one trigger per slot is mounted: each surface only on its own widths', () => {
+  it('exactly one trigger per slot is mounted: the phone mounts none', () => {
     // The open state is per slot, so two mounted triggers of one slot open together and the portalled
     // list anchors to the last-mounted one (a hidden trigger at the viewport origin). Four sites mount
     // the desktop trigger (three pane kinds and the unmerged pane), so the gate lives in the switcher
-    // itself: it mounts only where the context's `phone` flag matches its own surface. It sits after
-    // every hook, since the width can change under a mounted component.
-    assert.match(switcher, /if \(!ctx \|\| ctx\.phone !== phone\) return null/)
-    const gate = switcher.indexOf('if (!ctx || ctx.phone !== phone) return null')
+    // itself: it mounts only outside the phone shell. It sits after every hook, since the width can
+    // change under a mounted component.
+    assert.match(switcher, /if \(!ctx \|\| ctx\.phone\) return null/)
+    const gate = switcher.indexOf('if (!ctx || ctx.phone) return null')
     const lastHook = Math.max(switcher.lastIndexOf('useMemo(', gate), switcher.lastIndexOf('useState(', gate), switcher.lastIndexOf('useContext(', gate))
     assert.ok(gate > lastHook, 'the mount gate comes after every hook')
     assert.match(canvas, /phone: isPhone,/)
-    assert.match(canvas, /<PaneSessionSwitcher slot=\{active\} phone targetName=\{targetName\} \/>/)
-    // The same component is the only switcher: nothing else renders a Popover with the switcher list.
+    assert.match(canvas, /<PaneSessionSwitcher slot=\{index\} \/>/)
+    // The same component is the only desktop switcher: nothing else renders a Popover with the switcher list.
     assert.match(switcher, /data-testid="session-switcher-list"/)
     for (const f of ['components/AgySessionPane.tsx', 'components/OpenCodeSessionPane.tsx', 'components/CfHarnessPane.tsx']) {
       const src = read(f)
@@ -313,11 +313,15 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     }
   })
 
-  it('the phone trigger names the active column from the switcher context, not from pane chrome it does not have', () => {
+  it('the phone title and its repo sibling sheet name the open slot from the switcher context, not from pane chrome it does not have', () => {
     assert.match(canvas, /slotNames: panes\.slots\.map\(\(s\) => s\?\.targetName \?\? ''\)/)
-    assert.match(canvas, /<PaneSessionSwitcher slot=\{active\} phone targetName=\{targetName\} \/>/)
-    assert.match(switcher, /const current = named \?\? chrome\?\.targetName \?\? ''/)
-    assert.match(switcher, /triggerIdentity\(list\.rows, current\)/)
+    assert.match(canvas, /<PhoneRepoSheetTrigger onOpen=\{\(\) => setRepoSheetOpen\(true\)\} \/>/)
+    assert.match(canvas, /const targetName = ctx\.slotNames\[active\] \?\? ''/)
+    assert.match(canvas, /triggerIdentity\(ctx\.list\.rows, targetName\)/)
+    // The sheet offers only the open session's repo, and a pick goes through the one switch handler.
+    assert.match(canvas, /rows\.filter\(\(r\) => r\.repo === repo\)/)
+    assert.match(canvas, /switcherCtx\.onPick\(activeIndex, row\)/)
+    assert.doesNotMatch(canvas, /<PaneSessionSwitcher slot=\{active\} phone/, 'the phone mounts no per-column dropdown trigger')
   })
 
   it('the list opens at once as an opaque top-layer surface, anchored and kept inside the viewport', () => {
