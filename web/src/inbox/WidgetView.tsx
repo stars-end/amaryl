@@ -15,7 +15,7 @@
  * by Mermaid in strict mode and sanitized; gallery images are re-checked here
  * even though the server only admits https URLs.
  */
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { Workflow } from 'lucide-react'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
 import { isSafeImageSrc } from '@/components/chat-blocks/schema'
@@ -131,30 +131,95 @@ function ChoicesWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'choices'
   )
 }
 
+type CompareObjectRow = { label: string; left: string | number | null; right: string | number | null }
+type CompareCell = string | number | null
+
+function compareCellText(cell: CompareCell | undefined): string {
+  return cellText(cell)
+}
+
 function CompareWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'compare' }> }) {
+  const highlight = Boolean(widget.highlight_diff)
+  const hasObjectRows = widget.rows.some((row) => !Array.isArray(row))
+  const columns = widget.columns
   return (
-    <div data-testid="widget-compare" data-widget-kind="compare" className="flex min-w-0 flex-col gap-2">
+    <div
+      data-testid="widget-compare"
+      data-widget-kind="compare"
+      data-diff={highlight ? 'true' : undefined}
+      className="flex min-w-0 flex-col gap-2"
+    >
       <WidgetTitle title={widget.title} kind="compare" />
       <div className="min-w-0 overflow-x-auto rounded-lg border border-border bg-card">
         <Table className="text-[12.5px]">
           <TableHeader>
             <TableRow className="bg-muted/50 hover:bg-muted/50">
-              <TableHead className="pl-3.5 text-[11.5px]">Metric</TableHead>
-              {widget.columns.map((col, i) => (
-                <TableHead key={`${col.label}-${i}`} className={cn('text-[11.5px]', alignClass(col.align), i === widget.columns.length - 1 && 'pr-3.5')}>
+              {hasObjectRows && <TableHead className="pl-3.5 text-[11.5px]">Metric</TableHead>}
+              {columns.map((col, i) => (
+                <TableHead
+                  key={`${col.label}-${i}`}
+                  className={cn(
+                    'text-[11.5px]',
+                    alignClass(col.align),
+                    !hasObjectRows && i === 0 && 'pl-3.5',
+                    i === columns.length - 1 && 'pr-3.5',
+                  )}
+                >
                   {col.label}
                 </TableHead>
               ))}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {widget.rows.map((row, i) => (
-              <TableRow key={`${row.label}-${i}`}>
-                <TableCell className="py-2 pl-3.5 font-medium text-foreground">{row.label}</TableCell>
-                <TableCell className="py-2 text-muted-foreground">{cellText(row.left)}</TableCell>
-                <TableCell className="py-2 pr-3.5 text-muted-foreground">{cellText(row.right)}</TableCell>
-              </TableRow>
-            ))}
+            {widget.rows.map((row, i) => {
+              if (Array.isArray(row)) {
+                const baseline = compareCellText(row[0])
+                return (
+                  <TableRow key={`row-${i}`}>
+                    {hasObjectRows && <TableCell className="py-2 pl-3.5 text-muted-foreground">—</TableCell>}
+                    {columns.map((_, j) => {
+                      const cell = row[j]
+                      const differs = highlight && j > 0 && compareCellText(cell) !== baseline
+                      return (
+                        <TableCell
+                          key={j}
+                          data-diff-cell={differs ? 'true' : undefined}
+                          className={cn(
+                            'py-2 text-muted-foreground',
+                            alignClass(columns[j]?.align),
+                            j === 0 && 'font-medium text-foreground',
+                            j === 0 && !hasObjectRows && 'pl-3.5',
+                            j === columns.length - 1 && 'pr-3.5',
+                            differs && 'bg-muted font-medium text-foreground',
+                          )}
+                        >
+                          {cellText(cell)}
+                        </TableCell>
+                      )
+                    })}
+                  </TableRow>
+                )
+              }
+              const objectRow = row as CompareObjectRow
+              const differs = highlight && compareCellText(objectRow.left) !== compareCellText(objectRow.right)
+              return (
+                <TableRow key={`${objectRow.label}-${i}`}>
+                  <TableCell className="py-2 pl-3.5 font-medium text-foreground">{objectRow.label}</TableCell>
+                  <TableCell
+                    data-diff-cell={differs ? 'true' : undefined}
+                    className={cn('py-2 text-muted-foreground', differs && 'bg-muted font-medium text-foreground')}
+                  >
+                    {cellText(objectRow.left)}
+                  </TableCell>
+                  <TableCell
+                    data-diff-cell={differs ? 'true' : undefined}
+                    className={cn('py-2 pr-3.5 text-muted-foreground', differs && 'bg-muted font-medium text-foreground')}
+                  >
+                    {cellText(objectRow.right)}
+                  </TableCell>
+                </TableRow>
+              )
+            })}
           </TableBody>
         </Table>
       </div>
@@ -162,7 +227,36 @@ function CompareWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'compare'
   )
 }
 
+function sortKey(value: string | number | null | undefined): [number, string | number] {
+  if (value === null || value === undefined) return [2, '']
+  if (typeof value === 'number') return [0, value]
+  return [1, value]
+}
+
 function TableWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'table' }> }) {
+  const sortable = Boolean(widget.sortable)
+  const [sortCol, setSortCol] = useState<number | null>(null)
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  const rows = useMemo(() => {
+    if (!sortable || sortCol === null) return widget.rows
+    const dir = sortDir === 'asc' ? 1 : -1
+    return [...widget.rows].sort((a, b) => {
+      const [ka, va] = sortKey(a[sortCol])
+      const [kb, vb] = sortKey(b[sortCol])
+      if (ka !== kb) return (ka - kb) * dir
+      if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir
+      return String(va).localeCompare(String(vb)) * dir
+    })
+  }, [sortable, sortCol, sortDir, widget.rows])
+  const toggleSort = (col: number) => {
+    if (!sortable) return
+    if (sortCol === col) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSortCol(col)
+      setSortDir('asc')
+    }
+  }
   return (
     <div data-testid="widget-table" data-widget-kind="table" className="flex min-w-0 flex-col gap-2">
       <WidgetTitle title={widget.title} kind="table" />
@@ -172,13 +266,29 @@ function TableWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'table' }> 
             <TableRow className="bg-muted/50 hover:bg-muted/50">
               {widget.columns.map((col, i) => (
                 <TableHead key={`${col.label}-${i}`} className={cn('text-[11.5px]', alignClass(col.align), i === 0 && 'pl-3.5')}>
-                  {col.label}
+                  {sortable ? (
+                    <button
+                      type="button"
+                      data-testid="widget-table-sort"
+                      data-sort-col={i}
+                      aria-label={`Sort by ${col.label}`}
+                      onClick={() => toggleSort(i)}
+                      className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-[inherit] text-[inherit] text-muted-foreground hover:text-foreground"
+                    >
+                      <span>{col.label}</span>
+                      <span aria-hidden className="text-[9px]">
+                        {sortCol === i ? (sortDir === 'asc' ? '▲' : '▼') : '↕'}
+                      </span>
+                    </button>
+                  ) : (
+                    col.label
+                  )}
                 </TableHead>
               ))}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {widget.rows.map((row, i) => (
+            {rows.map((row, i) => (
               <TableRow key={i}>
                 {row.map((cell, j) => (
                   <TableCell
@@ -199,11 +309,58 @@ function TableWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'table' }> 
 
 function GalleryWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'gallery' }> }) {
   const items = widget.items.filter((item) => isHttpsImage(item.src))
+  const hasBefore = items.some((item) => item.role === 'before')
+  const hasAfter = items.some((item) => item.role === 'after')
+  const scrub = Boolean(widget.compare_slider) && hasBefore && hasAfter
+  const [role, setRole] = useState<'before' | 'after'>('before')
+  const active = scrub
+    ? items.filter((item) => item.role === role)
+    : items
+  const shown = scrub && active.length === 0 ? items.filter((item) => item.role === (role === 'before' ? 'after' : 'before')) : active
   return (
     <div data-testid="widget-gallery" data-widget-kind="gallery" className="flex min-w-0 flex-col gap-2">
       <WidgetTitle title={widget.title} kind="gallery" />
+      {scrub && (
+        <div
+          data-testid="decision-gallery-scrub"
+          role="group"
+          aria-label="Before and after images"
+          className="inline-flex w-fit items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5"
+        >
+          {(['before', 'after'] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              data-testid={`decision-gallery-scrub-${option}`}
+              aria-pressed={role === option}
+              onClick={() => setRole(option)}
+              className={cn(
+                'cursor-pointer rounded px-2.5 py-1 text-[11.5px] font-medium capitalize',
+                role === option ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {option}
+            </button>
+          ))}
+        </div>
+      )}
       {items.length === 0 ? (
         <p className="m-0 text-[12px] text-muted-foreground">No displayable images.</p>
+      ) : scrub ? (
+        <ul className="m-0 grid list-none grid-cols-1 gap-2 p-0">
+          {shown.map((item, i) => (
+            <li key={`${item.src}-${i}`} className="flex min-w-0 flex-col gap-1" data-testid="widget-gallery-item">
+              <img
+                src={item.src}
+                alt={item.caption || ''}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="block aspect-video w-full rounded-md border border-border bg-muted object-cover"
+              />
+              {item.caption && <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{item.caption}</span>}
+            </li>
+          ))}
+        </ul>
       ) : (
         <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2 p-0">
           {items.map((item, i) => (

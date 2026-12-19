@@ -46,6 +46,7 @@ from ..backend import (
 )
 from ..cf_harness import CfHarnessConfigError, CfHarnessProxy, CfHarnessUpstreamError
 from ..config import BoardConfig, ensure_local_token, load_board_token, load_local_token, render_comment
+from ..decision_artifacts import build_decision_view
 from ..evals import DEFAULT_WINDOW, EvalsTracker, validate_window
 from ..fleet_activity import build_fleet_activity
 from ..intents import create_intent
@@ -926,8 +927,23 @@ def create_app(
             )
         for comment in detail["comments"]:
             comment["author_label"] = actor_label(comment.get("author"), cfg.actor)
+        # Validated + locally hydrated artifact view (only when the gate opts in via
+        # decision_artifacts metadata; legacy v1.1 cards stay byte-for-byte unchanged).
+        decision_view = await asyncio.to_thread(
+            build_decision_view,
+            cfg,
+            detail["issue"],
+            issue_id=safe_id,
+            readers={
+                "evals": lambda window: evals_tracker.snapshot(window=window),
+                "shipping": speed_reader,
+            },
+        )
         # The Ask screen reads what was asked and what was answered from here, also for answered asks.
-        return {**detail, **detail_ask(cfg, detail["issue"], detail["comments"])}
+        payload = {**detail, **detail_ask(cfg, detail["issue"], detail["comments"])}
+        if decision_view is not None:
+            payload["decision_view"] = decision_view
+        return payload
 
     @app.get("/api/events")
     async def api_events(request: Request, _: CallerIdentity = Depends(require_caller)) -> StreamingResponse:

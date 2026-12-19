@@ -30,6 +30,7 @@ PAIR_TAB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 PAIR_LAUNCH_LOCK_PATH = Path.home() / ".local" / "state" / "amaryl" / "pair-launch.lock"
 
 from .asks import answer_once, ask_fields, ask_question_once, load_ask_comments, load_waiting, question_comment_body
+from .decision_artifacts import decision_artifact_summary
 from .backend import (
     _bd_json,
     _repo_from_metadata_or_labels,
@@ -415,6 +416,8 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
             "needs_you": True,
             "urgency": urgency,
             "blocked_work": blocked_work,
+            # Lightweight only: the queue never validates+hydrates full decision views.
+            **decision_artifact_summary(issue),
             **{
                 k: fields[k]
                 for k in (

@@ -74,6 +74,7 @@ import {
   ReceiptStripBlock,
   ScreenshotCompareBlock,
 } from './decision-blocks/DecisionBlocks'
+import { DecisionArtifactView } from './decision-blocks/DecisionArtifactView'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -1318,6 +1319,10 @@ export function AskView({
                 </button>
               </div>
             </div>
+          )}
+
+          {detailMatches && detail?.decision_view && (
+            <DecisionArtifactView view={detail.decision_view} provenance={provenance} />
           )}
 
           {isWaiting && (

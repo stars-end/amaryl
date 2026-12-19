@@ -7,7 +7,9 @@
       "priority": 1,
       "issue_type": "gate",
       "await_type": "human",
-      "blocks": ["demo-101"],
+      "blocks": [
+        "demo-101"
+      ],
       "age_minutes": 14,
       "description": "Human gate blocking Helios v2 public key rollout until burst quota tier is approved.",
       "metadata": {
@@ -23,7 +25,9 @@
         "pr_additions": 84,
         "pr_deletions": 19,
         "pr_files": 6,
-        "pr_key_hunk": "@@ -41,7 +41,9 @@ func (k *Key) Limit() int\n-\treturn sharedBurstLimit\n+\tif k.Override > 0 {\n+\t\treturn k.Override\n+\t}\n+\treturn sharedBurstLimit"
+        "pr_key_hunk": "@@ -41,7 +41,9 @@ func (k *Key) Limit() int\n-\treturn sharedBurstLimit\n+\tif k.Override > 0 {\n+\t\treturn k.Override\n+\t}\n+\treturn sharedBurstLimit",
+        "decision_artifacts": "[{\"columns\":[{\"label\":\"Before\"},{\"label\":\"After\"}],\"highlight_diff\":true,\"id\":\"tier-compare\",\"kind\":\"compare\",\"rows\":[{\"label\":\"Default burst\",\"left\":\"60 req/min shared cap\",\"right\":\"120 req/min per-key override\"},{\"label\":\"Bulk caller latency\",\"left\":\"p99 210 ms\",\"right\":\"p99 160 ms\"},{\"label\":\"Blast radius\",\"left\":\"Shared across keys\",\"right\":\"Isolated per key\"}],\"title\":\"Burst tier: before and after\"},{\"id\":\"evals-24h\",\"kind\":\"live_evals\",\"title\":\"Model quality (24h)\",\"window\":\"24h\"},{\"compare_slider\":true,\"id\":\"rollout-gallery\",\"items\":[{\"caption\":\"Before: shared 60 req/min cap\",\"role\":\"before\",\"src\":\"https://example.com/helios/before.png\"},{\"caption\":\"After: per-key 120 req/min override\",\"role\":\"after\",\"src\":\"https://example.com/helios/after.png\"}],\"kind\":\"gallery\",\"title\":\"Console before and after\"},{\"id\":\"rollout-flow\",\"kind\":\"diagram\",\"source\":\"flowchart LR\\n  Gate[Approve tier] --> Config[Write default tier]\\n  Config --> Keys[Apply per-key override]\",\"title\":\"Rollout flow\"}]",
+        "decision_layout": "{\"catalog_version\":\"decision-card-layout.v1\",\"elements\":{\"grid0\":{\"children\":[\"n-tier-compare\",\"n-evals-24h\"],\"columns\":2,\"ratio\":\"2:1\",\"type\":\"GridRow\"},\"grid1\":{\"children\":[\"n-rollout-gallery\",\"n-rollout-flow\"],\"columns\":2,\"ratio\":\"1:1\",\"type\":\"GridRow\"},\"n-evals-24h\":{\"artifact_ref\":\"evals-24h\",\"children\":[],\"type\":\"Artifact\"},\"n-rollout-flow\":{\"artifact_ref\":\"rollout-flow\",\"children\":[],\"type\":\"Artifact\"},\"n-rollout-gallery\":{\"artifact_ref\":\"rollout-gallery\",\"children\":[],\"type\":\"Artifact\"},\"n-tier-compare\":{\"artifact_ref\":\"tier-compare\",\"children\":[],\"type\":\"Artifact\"},\"root\":{\"children\":[\"grid0\",\"grid1\"],\"type\":\"Canvas\"}},\"root\":\"root\"}"
       }
     },
     {
@@ -33,7 +37,9 @@
       "priority": 1,
       "issue_type": "gate",
       "await_type": "human",
-      "blocks": ["demo-104"],
+      "blocks": [
+        "demo-104"
+      ],
       "age_minutes": 95,
       "description": "Human gate blocking the Helios v2 production release.",
       "metadata": {
@@ -49,7 +55,9 @@
         "target_env": "production",
         "spend_cap": 400,
         "spend_used": 120,
-        "red_zone": "Production release; a one-way key migration cannot be rolled back."
+        "red_zone": "Production release; a one-way key migration cannot be rolled back.",
+        "decision_artifacts": "[{\"id\":\"quota-gateway\",\"kind\":\"live_quota\",\"providers\":[\"claude\",\"openai\"],\"title\":\"Gateway quota\"},{\"id\":\"shipping-24h\",\"kind\":\"live_shipping\",\"repo\":\"helios\",\"title\":\"Shipping speed (24h)\"}]",
+        "decision_layout": "{\"catalog_version\":\"decision-card-layout.v1\",\"elements\":{\"grid0\":{\"children\":[\"n-quota-gateway\",\"n-shipping-24h\"],\"columns\":2,\"ratio\":\"1:1\",\"type\":\"GridRow\"},\"n-quota-gateway\":{\"artifact_ref\":\"quota-gateway\",\"children\":[],\"type\":\"Artifact\"},\"n-shipping-24h\":{\"artifact_ref\":\"shipping-24h\",\"children\":[],\"type\":\"Artifact\"},\"root\":{\"children\":[\"grid0\"],\"type\":\"Canvas\"}},\"root\":\"root\"}"
       }
     },
     {
@@ -74,7 +82,9 @@
         "pr_additions": 212,
         "pr_deletions": 37,
         "pr_files": 9,
-        "pr_key_hunk": "@@ -140,6 +140,10 @@ def replay(segment):\n     if wal_offset == last_offset:\n-        apply(segment)\n+        return  # idempotent cursor guard\n+    apply(segment)\n+    last_offset = wal_offset"
+        "pr_key_hunk": "@@ -140,6 +140,10 @@ def replay(segment):\n     if wal_offset == last_offset:\n-        apply(segment)\n+        return  # idempotent cursor guard\n+    apply(segment)\n+    last_offset = wal_offset",
+        "decision_artifacts": "[{\"id\":\"pool-status\",\"kind\":\"live_pool\",\"scope\":\"all\",\"title\":\"Worker pool\"},{\"id\":\"tree-atlas\",\"kind\":\"live_bead_tree\",\"root_id\":\"demo-g1\",\"title\":\"Work tree\"},{\"columns\":[{\"label\":\"Suite\"},{\"label\":\"Result\"},{\"align\":\"right\",\"label\":\"Duration\"}],\"id\":\"launch-runs\",\"kind\":\"table\",\"rows\":[[\"API smoke\",\"pass\",\"42s\"],[\"Web smoke\",\"pass\",\"18s\"],[\"Quota check\",\"pass\",\"9s\"]],\"sortable\":true,\"title\":\"Launch smoke runs\"}]",
+        "decision_layout": "{\"catalog_version\":\"decision-card-layout.v1\",\"elements\":{\"grid0\":{\"children\":[\"n-pool-status\",\"n-tree-atlas\"],\"columns\":2,\"ratio\":\"1:1\",\"type\":\"GridRow\"},\"grid1\":{\"children\":[\"n-launch-runs\"],\"columns\":1,\"type\":\"GridRow\"},\"n-launch-runs\":{\"artifact_ref\":\"launch-runs\",\"children\":[],\"type\":\"Artifact\"},\"n-pool-status\":{\"artifact_ref\":\"pool-status\",\"children\":[],\"type\":\"Artifact\"},\"n-tree-atlas\":{\"artifact_ref\":\"tree-atlas\",\"children\":[],\"type\":\"Artifact\"},\"root\":{\"children\":[\"grid0\",\"grid1\"],\"type\":\"Canvas\"}},\"root\":\"root\"}"
       }
     },
     {
@@ -104,7 +114,11 @@
       "priority": 1,
       "issue_type": "task",
       "assignee": "agent:helios-lead",
-      "labels": ["human", "focus:now", "helios"],
+      "labels": [
+        "human",
+        "focus:now",
+        "helios"
+      ],
       "age_minutes": 14,
       "description": "Helios API v2 is ready for staging rollout. Blocked on human gate demo-g1 for quota tier decision.",
       "metadata": {
@@ -114,7 +128,11 @@
         "lead": "Helios API"
       },
       "dependencies": [
-        {"id": "demo-100", "title": "Helios API v2 launch milestone", "type": "parent"}
+        {
+          "id": "demo-100",
+          "title": "Helios API v2 launch milestone",
+          "type": "parent"
+        }
       ],
       "comments": [
         {
@@ -131,11 +149,16 @@
       "priority": 1,
       "issue_type": "feature",
       "assignee": "agent:worker-01:atlas",
-      "labels": ["focus:now", "atlas"],
+      "labels": [
+        "focus:now",
+        "atlas"
+      ],
       "age_minutes": 8,
       "heartbeat_minutes": 3,
       "description": "Reduce peak RSS of the streaming indexer by 45% using bounded ring buffers.",
-      "metadata": {"lead": "Atlas Core"},
+      "metadata": {
+        "lead": "Atlas Core"
+      },
       "comments": [
         {
           "author": "agent:worker-01:atlas",
@@ -151,11 +174,16 @@
       "priority": 1,
       "issue_type": "feature",
       "assignee": "agent:worker-02:vega",
-      "labels": ["focus:now", "vega"],
+      "labels": [
+        "focus:now",
+        "vega"
+      ],
       "age_minutes": 22,
       "heartbeat_minutes": 5,
       "description": "Support full keyboard navigation and instant filter highlight in the Vega command palette.",
-      "metadata": {"lead": "Vega UI"},
+      "metadata": {
+        "lead": "Vega UI"
+      },
       "comments": [
         {
           "author": "agent:vega-lead",
@@ -171,10 +199,15 @@
       "priority": 1,
       "issue_type": "task",
       "assignee": "",
-      "labels": ["focus:now", "helios"],
+      "labels": [
+        "focus:now",
+        "helios"
+      ],
       "age_minutes": 180,
       "description": "Verify out-of-order webhook deliveries preserve exactly-once ledger writes.",
-      "metadata": {"lead": "Helios API"},
+      "metadata": {
+        "lead": "Helios API"
+      },
       "comments": []
     },
     {
@@ -184,10 +217,14 @@
       "priority": 0,
       "issue_type": "bug",
       "assignee": "agent:worker-03:atlas",
-      "labels": ["atlas"],
+      "labels": [
+        "atlas"
+      ],
       "age_minutes": 2880,
       "description": "Worker stalled after partial checkpoint replay on synthetic fault injection.",
-      "metadata": {"lead": "Atlas Core"},
+      "metadata": {
+        "lead": "Atlas Core"
+      },
       "comments": [
         {
           "author": "agent:atlas-lead",
@@ -203,10 +240,14 @@
       "priority": 0,
       "issue_type": "task",
       "assignee": "",
-      "labels": ["helios"],
+      "labels": [
+        "helios"
+      ],
       "age_minutes": 480,
       "description": "Synthetic test certificate for staging OAuth loop expires next week.",
-      "metadata": {"lead": "Helios API"},
+      "metadata": {
+        "lead": "Helios API"
+      },
       "comments": []
     },
     {
@@ -216,10 +257,14 @@
       "priority": 2,
       "issue_type": "chore",
       "assignee": "agent:legacy-runner",
-      "labels": ["atlas"],
+      "labels": [
+        "atlas"
+      ],
       "age_minutes": 64800,
       "description": "Older than 30 days; separated into the old triage count so recent actionable issues stay visible.",
-      "metadata": {"lead": "Atlas Core"},
+      "metadata": {
+        "lead": "Atlas Core"
+      },
       "comments": []
     },
     {
@@ -229,11 +274,15 @@
       "priority": 1,
       "issue_type": "feature",
       "assignee": "agent:worker-04:atlas",
-      "labels": ["atlas"],
+      "labels": [
+        "atlas"
+      ],
       "age_minutes": 12,
       "closed_minutes_ago": 12,
       "description": "Merged and verified on staging with 3.4x throughput improvement.",
-      "metadata": {"lead": "Atlas Core"},
+      "metadata": {
+        "lead": "Atlas Core"
+      },
       "comments": [
         {
           "author": "agent:atlas-lead",
@@ -249,11 +298,15 @@
       "priority": 2,
       "issue_type": "task",
       "assignee": "agent:worker-05:vega",
-      "labels": ["vega"],
+      "labels": [
+        "vega"
+      ],
       "age_minutes": 95,
       "closed_minutes_ago": 95,
       "description": "WCAG AA contrast verified across all modal surfaces.",
-      "metadata": {"lead": "Vega UI"},
+      "metadata": {
+        "lead": "Vega UI"
+      },
       "comments": [
         {
           "author": "agent:vega-lead",
@@ -269,11 +322,15 @@
       "priority": 1,
       "issue_type": "feature",
       "assignee": "agent:helios-lead",
-      "labels": ["helios"],
+      "labels": [
+        "helios"
+      ],
       "age_minutes": 210,
       "closed_minutes_ago": 210,
       "description": "Added standard Retry-After and X-RateLimit-Remaining headers.",
-      "metadata": {"lead": "Helios API"},
+      "metadata": {
+        "lead": "Helios API"
+      },
       "comments": []
     },
     {
@@ -338,9 +395,21 @@
   "lead_status": {
     "source": "demo-fixture",
     "leads": [
-      {"slug": "atlas-core", "state": "working", "age_seconds": 180},
-      {"slug": "helios-api", "state": "working", "age_seconds": 420},
-      {"slug": "vega-ui", "state": "idle", "age_seconds": 960}
+      {
+        "slug": "atlas-core",
+        "state": "working",
+        "age_seconds": 180
+      },
+      {
+        "slug": "helios-api",
+        "state": "working",
+        "age_seconds": 420
+      },
+      {
+        "slug": "vega-ui",
+        "state": "idle",
+        "age_seconds": 960
+      }
     ]
   },
   "specs": [
@@ -348,14 +417,32 @@
       "repo": "helios-api",
       "spec_source": "specs/helios-api",
       "spec_source_revision": "a1b2c3d4e5f6",
-      "counts": {"proven": 5, "failing": 2, "unproven": 0},
+      "counts": {
+        "proven": 5,
+        "failing": 2,
+        "unproven": 0
+      },
       "source_observations": [
-        {"env": "dev", "source_sha": "7c8d9e0f1a2b", "age_minutes": 25},
-        {"env": "prod", "source_sha": "3a4b5c6d7e8f", "age_minutes": 140}
+        {
+          "env": "dev",
+          "source_sha": "7c8d9e0f1a2b",
+          "age_minutes": 25
+        },
+        {
+          "env": "prod",
+          "source_sha": "3a4b5c6d7e8f",
+          "age_minutes": 140
+        }
       ],
       "failing_details": [
-        {"requirement": "webhook_replay_idempotency", "path": "specs/helios-api/webhooks.md"},
-        {"requirement": "burst_quota_header_precision", "path": "specs/helios-api/quotas.md"}
+        {
+          "requirement": "webhook_replay_idempotency",
+          "path": "specs/helios-api/webhooks.md"
+        },
+        {
+          "requirement": "burst_quota_header_precision",
+          "path": "specs/helios-api/quotas.md"
+        }
       ]
     }
   ],

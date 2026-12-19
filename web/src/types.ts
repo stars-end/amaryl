@@ -1,4 +1,6 @@
 /** What became of the delivery of a recorded answer to the agent that owns the work. */
+import type { DecisionLayout } from './lib/decisionLayout'
+
 export interface DeliveryState {
   state: 'sending' | 'delivered' | 'queued' | 'failed' | 'none'
   at: string
@@ -486,6 +488,8 @@ export interface DetailResponse {
   ask?: AskFields
   /** The newest answer the board recorded on this Bead. */
   answer?: { id: string; created_at?: string | null; text: string } | null
+  /** Validated + locally hydrated Decision Artifact v1 view (only when metadata opts in). */
+  decision_view?: DecisionView | null
 }
 
 export interface WorkerSession {
@@ -623,7 +627,12 @@ export interface WidgetCompare {
   kind: 'compare'
   title?: string
   columns: WidgetColumn[]
-  rows: Array<{ label: string; left: string | number | null; right: string | number | null }>
+  rows: Array<
+    | { label: string; left: string | number | null; right: string | number | null }
+    | Array<string | number | null>
+  >
+  /** Decision artifact only: highlight cells that differ between columns. */
+  highlight_diff?: boolean
 }
 
 export interface WidgetTable {
@@ -631,6 +640,8 @@ export interface WidgetTable {
   title?: string
   columns: WidgetColumn[]
   rows: Array<Array<string | number | null>>
+  /** Decision artifact only: render client-side column sort controls. */
+  sortable?: boolean
 }
 
 export interface WidgetDiagram {
@@ -642,11 +653,116 @@ export interface WidgetDiagram {
 export interface WidgetGallery {
   kind: 'gallery'
   title?: string
-  items: Array<{ src: string; caption?: string }>
+  items: Array<{ src: string; caption?: string; role?: 'before' | 'after' }>
+  /** Decision artifact only: render a before/after scrub control when both roles exist. */
+  compare_slider?: boolean
 }
 
 export type WidgetV1 = WidgetChoices | WidgetCompare | WidgetTable | WidgetDiagram | WidgetGallery
 export type WidgetKind = WidgetV1['kind']
+
+// --- Decision Artifact v1 (decision-card-layout.v1 + live refs) ---
+export type DecisionCell = string | number | null
+
+export interface DecisionArtifactBase {
+  id: string
+  title?: string
+}
+
+export interface DecisionTableArtifact extends DecisionArtifactBase {
+  kind: 'table'
+  columns: WidgetColumn[]
+  rows: DecisionCell[][]
+  sortable?: boolean
+}
+
+export interface DecisionCompareArtifact extends DecisionArtifactBase {
+  kind: 'compare'
+  columns: WidgetColumn[]
+  rows: Array<
+    | { label: string; left: DecisionCell; right: DecisionCell }
+    | DecisionCell[]
+  >
+  highlight_diff?: boolean
+}
+
+export interface DecisionDiagramArtifact extends DecisionArtifactBase {
+  kind: 'diagram'
+  source: string
+}
+
+export interface DecisionGalleryArtifact extends DecisionArtifactBase {
+  kind: 'gallery'
+  items: Array<{ src: string; caption?: string; role?: 'before' | 'after' }>
+  compare_slider?: boolean
+}
+
+export interface DecisionLivePoolArtifact extends DecisionArtifactBase {
+  kind: 'live_pool'
+  scope?: 'all' | 'colab' | 'local'
+}
+
+export interface DecisionLiveQuotaArtifact extends DecisionArtifactBase {
+  kind: 'live_quota'
+  providers?: string[]
+}
+
+export interface DecisionLiveEvalsArtifact extends DecisionArtifactBase {
+  kind: 'live_evals'
+  window?: '24h' | '7d'
+  arms?: string[]
+}
+
+export interface DecisionLiveShippingArtifact extends DecisionArtifactBase {
+  kind: 'live_shipping'
+  repo?: string
+}
+
+export interface DecisionLiveBeadTreeArtifact extends DecisionArtifactBase {
+  kind: 'live_bead_tree'
+  root_id?: string
+}
+
+export interface DecisionParamPickerArtifact extends DecisionArtifactBase {
+  kind: 'param_picker'
+  target?: string
+  params: Array<{ name: string; label?: string; options: string[] }>
+}
+
+export interface DecisionApprovalMatrixArtifact extends DecisionArtifactBase {
+  kind: 'approval_matrix'
+  columns: Array<{ label: string }>
+  rows: DecisionCell[][]
+  required_approvals?: number
+  policy?: string
+}
+
+export type DecisionArtifact =
+  | DecisionTableArtifact
+  | DecisionCompareArtifact
+  | DecisionDiagramArtifact
+  | DecisionGalleryArtifact
+  | DecisionLivePoolArtifact
+  | DecisionLiveQuotaArtifact
+  | DecisionLiveEvalsArtifact
+  | DecisionLiveShippingArtifact
+  | DecisionLiveBeadTreeArtifact
+  | DecisionParamPickerArtifact
+  | DecisionApprovalMatrixArtifact
+
+export interface LiveArtifactResult {
+  status: 'ok' | 'unavailable' | string
+  as_of?: string
+  reason?: string
+  [key: string]: unknown
+}
+
+export interface DecisionView {
+  layout: DecisionLayout | null
+  artifacts: DecisionArtifact[]
+  resolved_live: Record<string, LiveArtifactResult>
+  warnings: string[]
+}
 
 export interface WidgetEntry {
   index: number

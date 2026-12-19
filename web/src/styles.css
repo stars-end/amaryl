@@ -323,6 +323,20 @@ dialog.Drawer::backdrop {
   }
 }
 
+/* Decision artifact GridRow ratios: 1-column stack below the container breakpoint;
+   at >= 560px the row keeps its declared column count and ratio. */
+@container (min-width: 560px) {
+  .decision-grid-row[data-columns="2"][data-ratio="2:1"] {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+  .decision-grid-row[data-columns="2"][data-ratio="1:2"] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  }
+  .decision-grid-row[data-columns="2"][data-ratio="1:1"] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
 /* Resize handle hairline */
 [data-panel-resize-handle-id] {
   width: 1px;

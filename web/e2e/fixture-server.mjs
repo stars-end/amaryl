@@ -464,6 +464,9 @@ const queueGates = [
     rec_why: 'No functional change; avoids touching the fixture dashboard.',
     options: ['Keep the current flag name', 'Rename it'],
     evidence: ['Flag usage note'],
+    artifact_count: 8,
+    has_live_artifacts: true,
+    has_interactive_binding: false,
     priority: 1,
   },
   // A lead asked to withdraw this ask. The gate stays open (a lead cannot close it);
@@ -524,6 +527,148 @@ const queueGates = [
     delivery: { state: 'delivered', at: agoMin(60), target: 'sable-ridge:oc', lead: 'sable-ridge:oc', session: 'ses_sable_ridge', detail: 'Delivered to fixture lead.' },
   },
 ]
+
+// Decision Artifact v1 synthetic view for fx-gate-other (Needs Decision v1.2).
+// Mirrors a validated + locally hydrated `GET /api/detail/<id>` `decision_view`:
+// an invalid layout would stay client-side fallback-free, while live refs carry
+// explicit `as_of` or `unavailable` reasons.
+const decisionArtifactsFixture = [
+  {
+    id: 'fx-compare',
+    kind: 'compare',
+    title: 'Retry path: before and after',
+    columns: [{ label: 'Before' }, { label: 'After' }],
+    rows: [
+      { label: 'Attempts', left: 'single request', right: '3-step backoff' },
+      { label: 'Blast radius', left: 'all traffic', right: 'flagged cohort' },
+    ],
+    highlight_diff: true,
+  },
+  {
+    id: 'fx-evals',
+    kind: 'live_evals',
+    title: 'Model quality · 24h',
+    window: '24h',
+  },
+  {
+    id: 'fx-table',
+    kind: 'table',
+    title: 'Fixture smoke runs',
+    columns: [{ label: 'Suite' }, { label: 'Duration', align: 'right' }],
+    rows: [
+      ['zebra', 42],
+      ['alpha', 9],
+      ['middle', 18],
+    ],
+    sortable: true,
+  },
+  {
+    id: 'fx-gallery',
+    kind: 'gallery',
+    title: 'Console before and after',
+    items: [
+      { src: 'https://example.com/fixture/before.png', caption: 'Before: single request', role: 'before' },
+      { src: 'https://example.com/fixture/after.png', caption: 'After: flagged retry', role: 'after' },
+    ],
+    compare_slider: true,
+  },
+  {
+    id: 'fx-diagram',
+    kind: 'diagram',
+    title: 'Retry flow',
+    source: 'flowchart LR\n  Flag[Feature flag] --> Retry[Retry with backoff] --> Confirm[Confirm delivery]',
+  },
+  {
+    id: 'fx-pool',
+    kind: 'live_pool',
+    title: 'Worker pool',
+    scope: 'all',
+  },
+  {
+    id: 'fx-quota',
+    kind: 'live_quota',
+    title: 'Gateway quota',
+    providers: ['claude', 'openai'],
+  },
+  {
+    id: 'fx-shipping',
+    kind: 'live_shipping',
+    title: 'Shipping speed · 24h',
+    repo: 'helios',
+  },
+]
+
+const decisionLayoutFixture = {
+  catalog_version: 'decision-card-layout.v1',
+  root: 'root',
+  elements: {
+    root: { type: 'Canvas', children: ['row-compare', 'row-media', 'row-ops', 'row-live'] },
+    'row-compare': { type: 'GridRow', columns: 2, ratio: '2:1', children: ['n-compare', 'n-evals'] },
+    'n-compare': { type: 'Artifact', artifact_ref: 'fx-compare', span: 1, children: [] },
+    'n-evals': { type: 'Artifact', artifact_ref: 'fx-evals', span: 1, children: [] },
+    'row-media': { type: 'GridRow', columns: 2, ratio: '1:1', children: ['n-table', 'n-gallery'] },
+    'n-table': { type: 'Artifact', artifact_ref: 'fx-table', span: 1, children: [] },
+    'n-gallery': { type: 'Artifact', artifact_ref: 'fx-gallery', span: 1, children: [] },
+    'row-ops': { type: 'GridRow', columns: 2, ratio: '1:1', children: ['n-diagram', 'n-pool'] },
+    'n-diagram': { type: 'Artifact', artifact_ref: 'fx-diagram', span: 1, children: [] },
+    'n-pool': { type: 'Artifact', artifact_ref: 'fx-pool', span: 1, children: [] },
+    'row-live': { type: 'GridRow', columns: 2, ratio: '1:1', children: ['n-quota', 'n-shipping'] },
+    'n-quota': { type: 'Artifact', artifact_ref: 'fx-quota', span: 1, children: [] },
+    'n-shipping': { type: 'Artifact', artifact_ref: 'fx-shipping', span: 1, children: [] },
+  },
+}
+
+const decisionViewFixture = {
+  layout: decisionLayoutFixture,
+  artifacts: decisionArtifactsFixture,
+  resolved_live: {
+    'fx-evals': {
+      status: 'ok',
+      as_of: '2026-12-19T12:00:00Z',
+      window: '24h',
+      demo: true,
+      summary: {
+        total_calls: 910,
+        total_errors: 7,
+        error_rate: 0.0077,
+        total_beads: 25,
+        merged_beads: 23,
+        total_cost_usd: 1.84,
+      },
+      arms: [
+        { model: 'provider-a/coder-flash-4', beads: 16, merged: 15, first_pass_pct: 86.7, canary_verdict: 'PASS' },
+      ],
+    },
+    'fx-pool': {
+      status: 'ok',
+      as_of: '2026-12-19T12:00:00Z',
+      scope: 'all',
+      workers: [
+        { session_id: 'demo-local-worker-1', bead_id: 'fx-211', state: 'running', backend: 'local' },
+        { session_id: 'demo-colab-worker-1', bead_id: 'fx-212', state: 'running', backend: 'colab', host: 'demo-colab' },
+      ],
+      counts: { total: 2, running: 2, by_backend: { local: 1, colab: 1 } },
+      host: { as_of: '2026-12-19T12:00:00Z', hostname: 'demo-host', memory: { total_gb: 32, used_gb: 10.6, used_pct: 33 } },
+    },
+    'fx-quota': {
+      status: 'unavailable',
+      reason: 'quota reader is offline',
+    },
+    'fx-shipping': {
+      status: 'ok',
+      as_of: '2026-12-19T12:00:00Z',
+      window: '24h',
+      shipping_status: 'red',
+      repo: 'helios',
+      primitives: {
+        waterfall: { status: 'red' },
+        ci_burn: { status: 'ok' },
+        queue_capacity: { status: 'ok' },
+      },
+    },
+  },
+  warnings: [],
+}
 
 const queueAlerts = [
   {
@@ -921,6 +1066,7 @@ const server = createServer(async (req, res) => {
         comments: commentsById.get(id) || [],
         ask: item || undefined,
         answer: item?.answer ? { id: 'fixture-answer', created_at: item.answered_at || now(), text: item.answer } : null,
+        ...(rich ? { decision_view: decisionViewFixture } : {}),
       })
     }
     // "Need more information" (Needs Decision v1.1): a non-consuming reply. The real server writes one
