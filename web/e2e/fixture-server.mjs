@@ -11,6 +11,12 @@
  * `/api/review-targets` payload carries them: running, needs-you and finished,
  * with host and timestamps. `/api/usage` carries a remote slot capacity.
  *
+ * Home's Unified Priority Inbox reads three more things here: the product
+ * scopes carry real tracks plus a second product (the Briefings rows), each
+ * repo's lead session tail carries the server-attached `widgets[]` of its
+ * latest assistant message (the Discussions & Artifacts rows), and
+ * `POST /api/scopes/<repo>/refresh` re-dates one brief (Refresh brief).
+ *
  * Control endpoints for the test:
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
@@ -466,13 +472,55 @@ const product = (repo, name, ageSeconds) => ({
   recently_completed_tracks: [],
   source: 'fixture',
 })
-const scopes = {
+
+/** A track scope row, shaped like `/api/scopes` carries it. */
+const track = (id, name, status = 'active', over = {}) => ({
+  id,
+  name,
+  repo: '',
+  summary: '',
+  epic_ids: [],
+  epics: [],
+  children: [],
+  done: 2,
+  total: 4,
+  in_progress: 1,
+  blocked: status === 'blocked' ? 1 : 0,
+  open: 2,
+  closed_24h: 0,
+  verifying_dev: false,
+  status,
+  shipped_at: '',
+  latest_proof: '',
+  next_milestone: '',
+  active_workers: [],
+  recent_prs: [],
+  ...over,
+})
+
+const widgetProduct = product('acme/widgets', 'Widgets', 20 * 60)
+widgetProduct.tracks = [
+  track('search-ranking', 'Search ranking', 'active'),
+  track('sync-retry', 'Sync retry', 'blocked', { blocked: 2 }),
+  track('flag-cleanup', 'Flag cleanup', 'needs_decision'),
+]
+// Refreshing a brief re-dates it: `updated_at` moves to "now" and the deltas reset.
+const briefRefreshes = new Map() // repo -> ISO time of the last refresh
+
+function productWithBrief(repo) {
+  const base = repo === 'acme/widgets' ? widgetProduct : product(repo, repo.split('/')[1] || repo, 3 * 3600)
+  const refreshedAt = briefRefreshes.get(repo)
+  if (!refreshedAt) return base
+  return { ...base, updated_at: refreshedAt, summary_age_seconds: Math.max(0, (Date.now() - Date.parse(refreshedAt)) / 1000), deltas_since_summary: 0 }
+}
+
+const scopes = () => ({
   as_of: now(),
   source_state: 'ok',
   scopes_dir: '/fixtures',
   pulse: {},
-  products: [product('acme/widgets', 'Widgets', 20 * 60)],
-}
+  products: [productWithBrief('acme/widgets'), productWithBrief('orchid-bay/ledger')],
+})
 
 const usage = {
   as_of: now(),
@@ -724,7 +772,15 @@ const server = createServer(async (req, res) => {
       })
     }
     if (p === '/api/work') return json(res, { entries: [], as_of: now() })
-    if (p === '/api/scopes') return json(res, scopes)
+    if (p === '/api/scopes') return json(res, scopes())
+    const scopeRefresh = /^\/api\/scopes\/([^/]+)\/refresh$/.exec(p)
+    if (scopeRefresh) {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const repo = decodeURIComponent(scopeRefresh[1])
+      if (!scopes().products.some((item) => item.repo === repo)) return json(res, { ok: false, repo, reason: 'unknown repo' }, 404)
+      briefRefreshes.set(repo, now())
+      return json(res, { ok: true, repo })
+    }
     if (p === '/api/usage') return json(res, usage)
     if (p === '/api/agy/accounts') return json(res, { ok: true, active_account: '', accounts: [] })
     if (p === '/api/agy/sessions') return json(res, { available: true, sessions: [], workspaces: [] })
@@ -770,8 +826,68 @@ const server = createServer(async (req, res) => {
       req.on('close', () => res.end())
       return undefined
     }
-    const ocGet = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)$/.exec(p)
-    if (ocGet) return json(res, { session_id: ocGet[1], server: 'local', title: 'lead', cwd: '/fixtures', state: 'idle', messages: [], permissions: [] })
+    // The OpenCode lead tail: `GET .../<id>/messages` (the page the panes and the inbox read)
+    // and the bare `GET .../<id>`. `ses_lumen_park` (the lumen-park lead) ends on an assistant
+    // message carrying a server-validated `amaryl-widget` block, so Home lists it under
+    // Discussions & Artifacts. The widgets here are exactly the published schema examples.
+    const ocGet = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)(\/messages)?$/.exec(p)
+    if (ocGet) {
+      const id = ocGet[1]
+      const messages =
+        id === 'ses_lumen_park'
+          ? [
+              { id: `${id}-m0`, role: 'user', text: 'Compare the read paths before the cutover.', created_at: agoMin(90) },
+              {
+                id: `${id}-m1`,
+                role: 'assistant',
+                text: 'Here is the side-by-side, and the choice I would make.',
+                created_at: agoMin(65),
+                widgets: [
+                  {
+                    index: 0,
+                    widget: {
+                      kind: 'choices',
+                      title: 'Cut over the read replica?',
+                      prompt: 'Pick one; your reply goes to the session as a normal message.',
+                      options: [
+                        { label: 'Cut over to the replica', detail: 'Unblocks both fixture workers' },
+                        { label: 'Wait for primary', detail: 'Zero risk, fixture lag stays' },
+                      ],
+                    },
+                  },
+                  {
+                    index: 1,
+                    widget: {
+                      kind: 'compare',
+                      title: 'Before and after the index',
+                      columns: [{ label: 'Before' }, { label: 'After' }],
+                      rows: [
+                        { label: 'p95 query', left: '1.2s', right: '0.4s' },
+                        { label: 'Rows scanned', left: 410000, right: 1200 },
+                        { label: 'Cost', left: null, right: 'unchanged' },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ]
+          : [
+              { id: `${id}-m0`, role: 'user', text: 'Fixture lead conversation. ', created_at: agoMin(120) },
+              { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', created_at: agoMin(60) },
+            ]
+      return json(res, {
+        session_id: id,
+        server: 'local',
+        title: `${id} lead`,
+        cwd: '/fixtures',
+        state: 'idle',
+        updated_at: now(),
+        messages,
+        permissions: [],
+        has_more: false,
+        cursor: null,
+      })
+    }
     return json(res, { detail: 'fixture: not routed' }, 404)
   }
   if (p.startsWith('/__fixture/')) {
