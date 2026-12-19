@@ -50,6 +50,7 @@ from .backend import (
 )
 from .config import BoardConfig, PairTargetConfig, render_comment
 from .demo_data import demo_now
+from .names import actor_label
 from .session_identity import (
     list_loopback_sessions,
     list_loopback_workers,
@@ -153,6 +154,21 @@ def effective_priority(issue: dict[str, Any]) -> int:
     return min(priorities) if priorities else INBOX_FALLBACK_PRIORITY
 
 
+def owner_of(issue: dict[str, Any]) -> str:
+    """"per <owner>": who asserted the ask's context. That is the agent whose work the
+    gate holds: the blocked row with an owning session, else the first open blocked
+    row's assignee or lead, else the gate's own assignee or lead."""
+    blocked = _open_blocked(issue.get("_blocked_work"))
+    with_session = [b for b in blocked if str((b.get("metadata") or {}).get("owner_session") or "").strip()]
+    for row in with_session or blocked:
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        owner = str(row.get("assignee") or meta.get("lead") or "").strip()
+        if owner:
+            return owner
+    meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    return str(issue.get("assignee") or meta.get("lead") or "").strip()
+
+
 def inbox_risk(fields: dict[str, Any] | None, decision_context: dict[str, Any] | None = None) -> str:
     """One caution badge: `red_zone` (PROD / Red Zone copy), `irreversible`, or empty.
     Risk colours a row and weights the passkey; it never groups or sorts the list."""
@@ -239,6 +255,7 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
         risk = inbox_risk(fields, fields.get("decision_context"))
         repo = _repo_from_metadata_or_labels(issue, limit=48)
         eff_priority = effective_priority(issue)
+        owner = owner_of(issue)
         wait_since = wait_since_for(issue)
         items_row = {
             "id": iid,
@@ -258,6 +275,8 @@ def queue_items(cfg: BoardConfig) -> dict[str, Any]:
             "revision": issue_revision(issue.get("updated_at"), comment_count),
             "repo": repo,
             "lead": clean(meta.get("lead") or issue.get("assignee") or "", 48),
+            # Provenance for the CI, diff-impact and receipt strips ("per <owner> · <age>").
+            "owner_label": actor_label(owner) if owner else "",
             "icon": "star",
             "section": "NEEDS YOU",
             "needs_you": True,

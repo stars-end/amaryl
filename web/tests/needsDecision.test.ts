@@ -13,7 +13,7 @@ import {
   sortInboxFlat,
   splitWithdrawn,
 } from '../src/lib/inboxModel.ts'
-import { ownerThread, stripProvenance } from '../src/lib/decisionCardModel.ts'
+import { cardRevision, ownerThread, stripProvenance } from '../src/lib/decisionCardModel.ts'
 import { QUESTION_PREFIX, askQuestion, composeQuestion } from '../src/api.ts'
 import type { QueueItem } from '../src/types.ts'
 
@@ -108,12 +108,44 @@ describe('Withdrawn by owner strip', () => {
   })
 })
 
+describe('card revision (bd comments add does not bump updated_at)', () => {
+  it('takes the queue row as the only source, so captured and live always share one shape', () => {
+    // A server row with a revision: `<updated_at>#<comment_count>`, the comment count is the second half.
+    assert.equal(cardRevision({ updated_at: '2026-01-10T00:00:00Z', revision: '2026-01-10T00:00:00Z#3' }), '2026-01-10T00:00:00Z#3')
+    // A row without one (older server, synthetic fixture): the bare stamp, never a client-built `#count`.
+    assert.equal(cardRevision({ updated_at: '2026-01-10T00:00:00Z' }), '2026-01-10T00:00:00Z')
+    assert.equal(cardRevision({ revision: '  ' , updated_at: '2026-01-10T00:00:00Z' }), '2026-01-10T00:00:00Z')
+    assert.equal(cardRevision({}), '')
+    assert.equal(cardRevision(null), '')
+  })
+
+  it('flags a new comment as a change: the revision moves with the comment count', () => {
+    const opened = cardRevision({ updated_at: 'T', revision: 'T#0' })
+    const commented = cardRevision({ updated_at: 'T', revision: 'T#1' })
+    assert.notEqual(opened, commented, 'a comment posted since the card opened changes the revision')
+    assert.equal(cardRevision({ updated_at: 'T', revision: 'T#0' }), opened, 'the same count is the same revision')
+  })
+})
+
 describe('provenance label', () => {
   it('reads "per <owner> · <age>" and degrades to an empty string without an owner', () => {
     assert.equal(stripProvenance({ owner_label: 'Helios agent', age: '2h' }), 'per Helios agent · 2h')
     assert.equal(stripProvenance({ owner_label: 'Helios agent' }), 'per Helios agent')
     assert.equal(stripProvenance({ age: '2h' }), '')
     assert.equal(stripProvenance(null), '')
+  })
+
+  it('is wired onto the CI, diff-impact and receipt strips, and nowhere without an owner', async () => {
+    const { readFileSync } = await import('node:fs')
+    const card = readFileSync(new URL('../src/components/AskView.tsx', import.meta.url), 'utf8')
+    // The label is the queue row's owner (readable label, else the lead) and the ask's wait age.
+    assert.match(card, /stripProvenance\(\{ owner_label: item\.owner_label \|\| item\.lead, age: inboxRowAge\(item\) \}\)/)
+    // CI: on the context strip, only when a CI pill is actually there and there is an owner.
+    assert.match(card, /contextPills\.some\(\(pill\) => pill\.key === 'ci'\) && provenance && \(/)
+    assert.match(card, /<Provenance label=\{provenance\} testId="ask-context-provenance" \/>/)
+    // Diff-impact and receipt: the same label on both owner-asserted strips.
+    assert.match(card, /<DiffImpactBlock impact=\{diffImpact\} provenance=\{provenance\} \/>/)
+    assert.match(card, /<ReceiptStripBlock receipt=\{receipt\} provenance=\{provenance\} \/>/)
   })
 })
 

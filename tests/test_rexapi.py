@@ -295,6 +295,46 @@ def test_demo_queue_carries_inbox_fields() -> None:
         assert item["wait_since"]
         assert isinstance(item["tag"], str)
         assert item["tag"] in {"Red Zone", "PROD", "Irreversible", ""} or item["tag"].startswith("blocks ")
+    # Provenance ("per <owner> · <age>"): the Red Zone card's strips name who asserted them.
+    red = next(i for i in needs if i["tag"] == "Red Zone")
+    assert red["owner_label"], "the Red Zone demo gate names its owner"
+    assert red["age"], "the provenance age is the ask's wait age"
+
+
+def test_owner_of_is_whoever_asserted_the_context(monkeypatch) -> None:
+    """"per <owner>": the agent whose work the gate holds. A blocked row with an owning
+    session wins over one without; an assignee wins over the row's lead; a gate that
+    blocks nothing falls back to its own assignee or lead; no owner anywhere is blank,
+    so a strip never claims provenance it does not have."""
+    from amaryl.rexapi import owner_of
+
+    def row(iid: str, *, assignee: str = "", session: str = "", lead: str = "", status: str = "open") -> dict:
+        return {"id": iid, "status": status, "assignee": assignee,
+                "metadata": {"owner_session": session, "lead": lead}}
+
+    # The row with an owning session is the one waiting on this decision.
+    gate = {"id": "g", "_blocked_work": [row("w-plain", assignee="codex:a"), row("w-session", assignee="codex:b", session="ses_b")]}
+    assert owner_of(gate) == "codex:b"
+    # Closed blocked work is not waiting on the gate.
+    gate = {"id": "g", "_blocked_work": [row("w-closed", assignee="codex:old", status="closed"), row("w-open", assignee="codex:new")]}
+    assert owner_of(gate) == "codex:new"
+    # An unassigned blocked row still names its lead.
+    assert owner_of({"id": "g", "_blocked_work": [row("w", lead="Helios API")]}) == "Helios API"
+    # A gate that blocks nothing: its own assignee, else its lead.
+    assert owner_of({"id": "g", "_blocked_work": [], "assignee": "claude:x", "metadata": {"lead": "Data"}}) == "claude:x"
+    assert owner_of({"id": "g", "_blocked_work": [], "assignee": "", "metadata": {"lead": "Data"}}) == "Data"
+    assert owner_of({"id": "g", "_blocked_work": [], "metadata": {}}) == ""
+
+    # The queue row carries it as a readable label beside the wait age.
+    needs = [
+        _gate("owned", "2026-01-01T00:00:00Z", blocked=(1,)),
+        _gate("unowned", "2026-01-02T00:00:00Z", blocked=()),
+    ]
+    needs[0]["_blocked_work"][0]["assignee"] = "codex:01a2:host"
+    by_id = {i["id"]: i for i in _queue(monkeypatch, needs)}
+    assert by_id["owned"]["owner_label"] == "Codex · 01a2", "names.actor_label gives the readable form"
+    assert by_id["owned"]["age"], "the label pairs with the wait age"
+    assert by_id["unowned"]["owner_label"] == ""
 
 
 def test_founder_asks_keeps_blocked_metadata_for_prod_detection() -> None:
