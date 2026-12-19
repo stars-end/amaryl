@@ -170,23 +170,23 @@ jobs:
 
   # The web bundle is built once here and shared with the browser and wheel jobs
   # through an artifact, so they run in parallel instead of one after the other.
-  # It also runs the audit that covers the bundle a wheel would ship.
+  # The public-tree audit, which needs the blocklist secrets, runs only in the
+  # `audit` job; this job gets no secrets.
   web-build:
     name: Web build
     if: github.event_name != 'schedule'
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      # Not `needs: changes`: the build starts at once and overlaps the classifier
-      # instead of queueing 10s behind it. Only the steps are gated, and the jobs
-      # that consume the bundle do wait for the classifier.
+      # "true" when the change touched nothing but **/*.md, docs/** or
+      # openspec/**: then every step after the checkout is skipped and the job
+      # reports success straight away (no npm ci, no build).
       DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
     steps:
-      # Every step after the checkout is skipped on a docs-only change, so the
-      # job then reports success straight away.
       - uses: actions/checkout@v5
         with:
-          # Audit the PR's own head, not the synthetic refs/pull/N/merge commit
+          # Test the PR's own head, not the synthetic refs/pull/N/merge commit
           # that GitHub authors on behalf of an account (see the test job).
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
@@ -199,19 +199,11 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # No amaryl install: build_web.py and the audit script import only the standard
-      # library plus amaryl.web.bundle, which they load straight from the checkout.
+      # No amaryl install: build_web.py imports only the standard library plus
+      # amaryl.web.bundle, which it loads straight from the checkout.
       - name: Build web bundle (runs npm ci)
         if: env.DOCS_ONLY != 'true'
         run: python scripts/build_web.py --force-ci
-      # amaryl/web_dist is gitignored and candidate_files() includes it once built, so
-      # this is the audit that covers the bundle a wheel would ship.
-      - name: Public-tree audit (built bundle and working tree, both blocklists)
-        if: env.DOCS_ONLY != 'true'
-        env:
-          AUDIT_BLOCKLIST: ${{ secrets.AUDIT_BLOCKLIST }}
-          AUDIT_TARGET_BLOCKLIST: ${{ secrets.AUDIT_TARGET_BLOCKLIST }}
-        run: python scripts/audit_public_tree.py
       - name: Upload web bundle
         if: env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -222,13 +214,12 @@ jobs:
           retention-days: 1
 
   # `npm run smoke` and `npm run e2e` are Playwright suites that each take minutes.
-  # They only need the built bundle, Chromium and the package, so each runs as
-  # parallel shards on separate runners instead of one serial step list. The smoke
-  # takes no screenshots; the e2e shards upload with a shard suffix and the
-  # `screenshots` job merges them back under the original artifact names.
-  # Each suite is a list of independent checks, so it runs as matrix shards on
-  # separate runners (web/shard.mjs assigns every check to exactly one shard).
-  # Local `npm run smoke` / `npm run e2e` without SHARD still run everything.
+  # They only need the built bundle, Chromium and (for the smoke) the package, so
+  # each runs as matrix shards on separate runners instead of one serial step list
+  # (web/shard.mjs assigns every check to exactly one shard). Local `npm run smoke`
+  # / `npm run e2e` without SHARD still run everything. The smoke takes no
+  # screenshots; the e2e shards upload with a shard suffix and the `screenshots`
+  # job merges them back under the original artifact names.
   web-smoke:
     name: Web smoke (every screen, desktop and phone, shard ${{ matrix.shard }})
     if: github.event_name != 'schedule'
@@ -356,7 +347,8 @@ jobs:
             e2e-shots/session-switcher-wide-phone-390x844.png
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
-          retention-days: 1      - name: Model Evals screenshots (3440x1440, 1440x900, 390x844)
+          retention-days: 1
+      - name: Model Evals screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -459,52 +451,185 @@ jobs:
   # Artifacts cannot be written twice under one name, so the e2e shards upload with a
   # shard suffix and this job merges them back under the names reviewers know. Each
   # screenshot is written by exactly one spec, so the merge only ever appends.
+  # One runner does the whole merge: sixteen matrix legs spent longer queueing and
+  # booting than the merge itself takes.
   screenshots:
     name: Screenshot artifacts (merge e2e shards)
     # Runs after a failed gate too, so the screenshots that show the failure are
-    # still assembled; only a cancelled run has nothing worth keeping.
-    if: github.event_name != 'schedule' && needs.web-e2e.result != 'cancelled'
+    # still assembled; only a cancelled run has nothing worth keeping. `always()`
+    # keeps it from being skipped by the chain when web-e2e fails.
+    if: always() && github.event_name != 'schedule' && needs.web-e2e.result != 'cancelled'
     needs: [changes, web-e2e]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        # `strict: true` keeps the original "this artifact must exist and be non-empty"
-        # guarantee for the artifacts that had it; the rest may legitimately be empty.
-        artifact:
-          - { name: e2e-shots, strict: false }
-          - { name: evals-shots, strict: true }
-          - { name: laptop-rules-shots, strict: false }
-          - { name: sidebar-collapse-shots, strict: true }
-          - { name: shipping-speed-shots, strict: true }
-          - { name: model-quality-shots, strict: true }
-          - { name: scheme-catppuccin, strict: false }
-          - { name: scheme-calm, strict: false }
-          - { name: scheme-vivid, strict: false }
-          - { name: scheme-midnight, strict: false }
-          - { name: scheme-high-contrast, strict: false }
-          - { name: scheme-tokyo-night, strict: false }
-          - { name: scheme-nord, strict: false }
-          - { name: scheme-light, strict: false }
-          - { name: scheme-picker-and-columns, strict: false }
+    timeout-minutes: 10
+    env:
+      DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+      # A failed shard uploads only the screenshots it took before failing, so
+      # even an artifact that must exist may be incomplete then. "Must exist and
+      # be non-empty" is enforced only once every gate has passed; otherwise the
+      # partial set is kept for debugging.
+      STRICT: ${{ needs.web-e2e.result == 'success' && 'true' || 'false' }}
+      # The final artifact names. Each is reassembled from the shards' `<name>-shard<N>` uploads.
+      ARTIFACTS: >-
+        e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
+        shipping-speed-shots model-quality-shots pane-headers-shots
+        scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
+        scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
+        scheme-picker-and-columns
+      # A strict artifact fails this job when it is missing after a green gate.
     steps:
-      - name: Merge the shard uploads into ${{ matrix.artifact.name }}
-        if: needs.changes.outputs.docs_only != 'true'
+      - name: Download every shard upload
+        if: always() && env.DOCS_ONLY != 'true'
         uses: actions/download-artifact@v5
         with:
-          pattern: ${{ matrix.artifact.name }}-shard*
-          path: ${{ matrix.artifact.name }}
-          merge-multiple: true
-      - name: Upload ${{ matrix.artifact.name }}
-        if: needs.changes.outputs.docs_only != 'true'
+          # One directory per shard upload, named after it:
+          # shards/<artifact>-shard<N>/ holds that shard's part of the artifact.
+          pattern: "*-shard*"
+          path: shards
+          merge-multiple: false
+      - name: Combine the shards under the original artifact names
+        if: always() && env.DOCS_ONLY != 'true'
+        run: |
+          set -euo pipefail
+          for name in $ARTIFACTS; do
+            mkdir -p "$name"
+            for part in shards/"$name"-shard*; do
+              [ -d "$part" ] || continue
+              cp -R "$part"/. "$name"/
+            done
+            echo "$name: $(find "$name" -type f | wc -l) file(s)"
+          done
+      # One upload step per artifact: upload-artifact takes a single name. Strict
+      # artifacts fail the job when missing after every gate passed; the rest may
+      # legitimately be empty.
+      - name: Upload E2E screenshots (3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact.name }}
-          path: ${{ matrix.artifact.name }}/
-          if-no-files-found: ${{ matrix.artifact.strict && 'error' || 'ignore' }}
+          name: e2e-shots
+          path: e2e-shots/
+          if-no-files-found: ignore
           retention-days: 14
-
+      - name: Upload Model Evals screenshots (3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-shots
+          path: evals-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Laptop rules screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: laptop-rules-shots
+          path: laptop-rules-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Collapsed sidebar strip screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidebar-collapse-shots
+          path: sidebar-collapse-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Shipping Speed screenshots (3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: shipping-speed-shots
+          path: shipping-speed-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Model quality card screenshots (sidebar vendor and model)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-quality-shots
+          path: model-quality-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Pane header and session switcher screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pane-headers-shots
+          path: pane-headers-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Catppuccin screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-catppuccin
+          path: scheme-catppuccin/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Calm screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-calm
+          path: scheme-calm/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Vivid screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-vivid
+          path: scheme-vivid/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Midnight screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-midnight
+          path: scheme-midnight/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload High-contrast screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-high-contrast
+          path: scheme-high-contrast/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Tokyo Night screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-tokyo-night
+          path: scheme-tokyo-night/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Nord screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-nord
+          path: scheme-nord/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Light screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-light
+          path: scheme-light/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload Theme picker and per-column override screenshots
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheme-picker-and-columns
+          path: scheme-picker-and-columns/
+          if-no-files-found: ignore
+          retention-days: 14
   # The generated bundle only ships inside a built distribution. Build the wheel from
   # the bundle above, then prove an end user needs no Node: install it into a fresh
   # venv with Node removed from PATH and fetch the shell over HTTP.
@@ -520,12 +645,21 @@ jobs:
       - uses: actions/checkout@v5
         with:
           # Test the PR's own head, not the synthetic refs/pull/N/merge commit
-          # that GitHub authors on behalf of an account.
+          # that GitHub authors on behalf of an account (see the test job).
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: ./.github/actions/browser-setup
+      - uses: actions/setup-python@v5
+        if: env.DOCS_ONLY != 'true'
         with:
-          docs-only: ${{ env.DOCS_ONLY }}
-          with-amaryl: "true"
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # The bundle built by web-build, dropped straight into the package.
+      - name: Restore the web bundle built by web-build
+        if: env.DOCS_ONLY != 'true'
+        uses: actions/download-artifact@v5
+        with:
+          name: web-dist
+          path: amaryl/web_dist
       - name: Build wheel with the bundled web UI
         if: env.DOCS_ONLY != 'true'
         run: |
@@ -553,10 +687,11 @@ jobs:
 
   # The public-tree audit is a privacy gate, so it runs on every change, docs-only
   # included. Scanning the full git history takes the better part of a minute, so it
-  # runs once per change here instead of inside every Python leg (the bundle itself
-  # is audited by web-build).
+  # runs once per change here instead of inside every Python leg. This is the only
+  # job that receives the blocklist secrets: it audits the working tree, the built
+  # bundle and the full history.
   audit:
-    name: Public-tree audit (working tree and full history)
+    name: Public-tree audit (working tree, built bundle and full history)
     needs: [changes, web-build]
     if: always() && needs.web-build.result != 'cancelled'
     runs-on: ubuntu-24.04
@@ -570,10 +705,10 @@ jobs:
           # Audit the PR's own head, not the synthetic refs/pull/N/merge commit
           # that GitHub authors on behalf of an account.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      # web-build ran the bundle audit. Its bundle is restored here so the history
-      # scan sees the same built output. On a docs-only change (or when web-build
-      # failed before producing one) there is nothing to restore; the history scan,
-      # the part only this job covers, runs either way.
+      # amaryl/web_dist is gitignored and candidate_files() includes it once built,
+      # so the bundle a wheel would ship is audited too. On a docs-only change (or
+      # when web-build failed before producing one) there is nothing to restore;
+      # the working-tree and history scan runs either way.
       - name: Restore the web bundle built by web-build
         if: env.DOCS_ONLY != 'true' && needs.web-build.result == 'success'
         uses: actions/download-artifact@v5
