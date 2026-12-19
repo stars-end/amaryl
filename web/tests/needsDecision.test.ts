@@ -1,0 +1,155 @@
+// Needs Decision v1.1: the web consumes the server's flat
+// (effective_priority, repo_rank, created_at) order, risk is only a badge,
+// provenance strips say "per <owner> · <age>", withdrawn asks collapse into one
+// strip, and "Need more information" is a non-consuming reply that never
+// touches /api/answer.
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  inboxBucketOf,
+  inboxRiskOf,
+  inboxTagOf,
+  partitionInbox,
+  sortInboxFlat,
+  splitWithdrawn,
+} from '../src/lib/inboxModel.ts'
+import { ownerThread, stripProvenance } from '../src/lib/decisionCardModel.ts'
+import { QUESTION_PREFIX, askQuestion, composeQuestion } from '../src/api.ts'
+import type { QueueItem } from '../src/types.ts'
+
+const gate = (over: Partial<QueueItem> & { id: string }): QueueItem => ({
+  title: over.id,
+  subtitle: '',
+  detail: '',
+  section: 'NEEDS YOU',
+  needs_you: true,
+  ask: over.id,
+  ask_headline: over.id,
+  updated_at: '2026-01-10T00:00:00Z',
+  ...over,
+})
+
+describe('Needs Decision flat order comes from the backend', () => {
+  it('keeps the server order and never regroups by risk or bucket', () => {
+    // The server order: P0 regular ask above a P2 Red Zone ask.
+    const server = [
+      gate({ id: 'p0', effective_priority: 0, repo_rank: 0, wait_since: '2026-01-05T00:00:00Z', tag: '' }),
+      gate({ id: 'p1', effective_priority: 1, repo_rank: 2, wait_since: '2026-01-02T00:00:00Z', tag: 'blocks 1' }),
+      gate({ id: 'rz', effective_priority: 2, repo_rank: 1, wait_since: '2026-01-01T00:00:00Z', tag: 'Red Zone', red_zone: 'spend cap', risk: 'red_zone' }),
+    ]
+    const { priority, other } = partitionInbox(server, [])
+    assert.deepEqual(priority.map((i) => i.id), ['p0', 'p1', 'rz'])
+    assert.deepEqual(other, [], 'there is one list, not two buckets')
+  })
+
+  it('applies (effective_priority, repo_rank, created_at) only as a client safety net', () => {
+    const shuffled = [
+      gate({ id: 'p2-old', effective_priority: 2, repo_rank: 1, wait_since: '2026-01-01T00:00:00Z' }),
+      gate({ id: 'p1', effective_priority: 1, repo_rank: 5, wait_since: '2026-01-09T00:00:00Z' }),
+      gate({ id: 'p2-ranked', effective_priority: 2, repo_rank: 0, wait_since: '2026-01-08T00:00:00Z' }),
+      gate({ id: 'p0', effective_priority: 0, repo_rank: 3, wait_since: '2026-01-07T00:00:00Z' }),
+    ]
+    assert.deepEqual(
+      sortInboxFlat(shuffled).map((i) => i.id),
+      ['p0', 'p1', 'p2-ranked', 'p2-old'],
+      'priority, then repo rank, then oldest wait',
+    )
+    // A gate with no repo sorts after every listed repo; ties keep server order.
+    const unranked = [
+      gate({ id: 'listed', effective_priority: 1, repo_rank: 0, wait_since: '2026-01-02T00:00:00Z' }),
+      gate({ id: 'unlisted', effective_priority: 1, repo_rank: 99, wait_since: '2026-01-01T00:00:00Z' }),
+    ]
+    assert.deepEqual(sortInboxFlat(unranked).map((i) => i.id), ['listed', 'unlisted'])
+  })
+
+  it('reports one caution badge from risk and never uses it to sort', () => {
+    assert.equal(inboxRiskOf(gate({ id: 'a', risk: 'irreversible' })), 'irreversible')
+    assert.equal(inboxRiskOf(gate({ id: 'b', red_zone: 'prod' })), 'red_zone')
+    assert.equal(inboxRiskOf(gate({ id: 'c' })), '')
+    assert.equal(inboxBucketOf(gate({ id: 'd', red_zone: 'x' })), 'priority', 'legacy field: every open ask is in the one list')
+    assert.equal(inboxTagOf(gate({ id: 'e', risk: 'irreversible' })), 'Irreversible')
+    assert.equal(inboxTagOf(gate({ id: 'f', tag: 'Red Zone' })), 'Red Zone')
+  })
+})
+
+describe('Withdrawn by owner strip', () => {
+  it('collapses withdrawn asks into one strip and leaves the live list in order', () => {
+    const needs = [
+      gate({ id: 'live-1', effective_priority: 0 }),
+      gate({ id: 'wd-1', effective_priority: 1, withdraw_requested: true }),
+      gate({ id: 'live-2', effective_priority: 2 }),
+      gate({ id: 'wd-2', effective_priority: 3, withdraw_requested: true }),
+    ]
+    const { live, withdrawn } = splitWithdrawn(needs)
+    assert.deepEqual(live.map((i) => i.id), ['live-1', 'live-2'])
+    assert.deepEqual(withdrawn.map((i) => i.id), ['wd-1', 'wd-2'])
+    // No withdrawn rows: the strip has nothing to show.
+    const clean = splitWithdrawn([gate({ id: 'live-1' })])
+    assert.deepEqual(clean.withdrawn, [])
+  })
+})
+
+describe('provenance label', () => {
+  it('reads "per <owner> · <age>" and degrades to an empty string without an owner', () => {
+    assert.equal(stripProvenance({ owner_label: 'Helios agent', age: '2h' }), 'per Helios agent · 2h')
+    assert.equal(stripProvenance({ owner_label: 'Helios agent' }), 'per Helios agent')
+    assert.equal(stripProvenance({ age: '2h' }), '')
+    assert.equal(stripProvenance(null), '')
+  })
+})
+
+describe('owner replies render inline', () => {
+  it('threads the founder questions and the latest owner reply after the last one', () => {
+    const thread = ownerThread([
+      { id: 'c1', author: 'lead:helios', created_at: '2026-01-02T00:00:00Z', text: 'Ready to ship.' },
+      { id: 'c2', author: 'amaryl', author_label: 'You', created_at: '2026-01-03T00:00:00Z', text: 'FENG_QUESTION Which region?' },
+      { id: 'c3', author: 'lead:helios', created_at: '2026-01-03T01:00:00Z', text: 'us-east-1 only.' },
+      { id: 'c4', author: 'amaryl', author_label: 'You', created_at: '2026-01-04T00:00:00Z', text: 'FENG_QUESTION And the budget?' },
+      { id: 'c5', author: 'lead:helios', created_at: '2026-01-04T02:00:00Z', text: 'The cap is $120.' },
+      { id: 'c6', author: 'amaryl', author_label: 'You', created_at: '2026-01-04T03:00:00Z', text: 'HUMAN_ANSWER Approve' },
+      // A lead quoting the prefix is not a founder question.
+      { id: 'c7', author: 'lead:atlas', created_at: '2026-01-04T04:00:00Z', text: 'FENG_QUESTION was asked earlier.' },
+    ])
+    assert.deepEqual(thread.questions.map((q) => q.text), ['Which region?', 'And the budget?'])
+    assert.equal(thread.reply?.text, 'The cap is $120.')
+    // No question yet: no thread, even with comments.
+    assert.deepEqual(ownerThread([{ id: 'c1', text: 'Ready to ship.' }]), { questions: [], reply: null })
+    assert.deepEqual(ownerThread(undefined), { questions: [], reply: null })
+  })
+})
+
+describe('Need more information is a non-consuming reply', () => {
+  it('composes a bare question (no "Need more information:" answer prefix)', () => {
+    assert.equal(composeQuestion('  Which region?  '), 'Which region?')
+    assert.equal(composeQuestion('   '), '')
+    assert.equal(QUESTION_PREFIX, 'FENG_QUESTION')
+  })
+
+  it('posts to /api/question and never calls /api/answer', async () => {
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      calls.push({ url, method: init?.method || 'GET', body: init?.body ? JSON.parse(String(init.body)) : {} })
+      return new Response(JSON.stringify({ ok: true, id: 'demo-g1', gate_open: true, resolved: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof fetch
+    try {
+      const res = await askQuestion('demo-g1', 'Which region?', { expectedUpdatedAt: '2026-01-10T00:00:00Z#0' })
+      assert.equal(res.status, 200)
+      assert.equal(res.data.gate_open, true)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].method, 'POST')
+    assert.equal(new URL(calls[0].url, 'http://x').pathname, '/api/question')
+    assert.ok(!calls.some((c) => c.url.includes('/api/answer')), 'never posts an answer')
+    assert.equal(calls[0].body.issue_id, 'demo-g1')
+    assert.equal(calls[0].body.body, 'Which region?')
+    assert.ok(!('challenge_id' in calls[0].body), 'no passkey challenge')
+    assert.ok(!('webauthn' in calls[0].body))
+  })
+})

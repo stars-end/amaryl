@@ -577,3 +577,28 @@ def test_question_reply_endpoint_refuses_a_caller_outside_the_allowlist(tmp_path
             "/api/question", json={"issue_id": "demo-g1", "body": "Which?"}, headers={"x-forwarded-for": "198.51.100.10"},
         )
         assert ok.status_code == 200 and ok.json()["resolved"] is False
+
+
+def test_question_bumps_the_demo_revision_so_a_stale_card_cannot_answer(tmp_path: Path) -> None:
+    """A question is a comment: it changes the card revision without touching
+    updated_at, so an answer composed on the pre-question card is refused (409)
+    until the owner reloads; the fresh revision goes through."""
+    cfg = _demo_cfg(tmp_path)
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    with TestClient(app) as client:
+        row = lambda: next(i for i in client.get("/api/queue").json()["items"] if i["id"] == "demo-g1")  # noqa: E731
+        opened = row()["revision"]
+        assert client.post("/api/question", json={"issue_id": "demo-g1", "body": "Which region?"}).status_code == 200
+        assert row()["revision"] == f"{row()['updated_at']}#1"
+        digest = payload_sha256({"body": "Approve 120 req/min with per-key override", "mode": "a", "lead": "", "expected_updated_at": opened})
+        ch = client.post("/api/auth/challenge", json={"action": "answer", "issue_id": "demo-g1", "payload_sha256": digest})
+        assert ch.status_code == 200
+        stale = client.post("/api/answer", json={
+            "issue_id": "demo-g1", "body": "Approve 120 req/min with per-key override", "mode": "a", "lead": "",
+            "expected_updated_at": opened, "challenge_id": ch.json()["challenge_id"],
+        })
+        assert stale.status_code == 409 and stale.json()["stale_revision"] is True
+        assert stale.json()["current_updated_at"] == row()["updated_at"]
+        # The same stale revision is refused for a second question too, and `force` is the explicit override.
+        forced = client.post("/api/question", json={"issue_id": "demo-g1", "body": "And the budget?", "expected_updated_at": opened, "force": True})
+        assert forced.status_code == 200 and row()["comment_count"] == 2

@@ -171,3 +171,62 @@ export function evaluateLastView(opts: {
   rememberLastViewedRevision(opts.storage, opts.issueId, opts.liveUpdatedAt)
   return result
 }
+
+/** Comment prefix the server writes for a "Need more information" reply. */
+export const QUESTION_PREFIX = 'FENG_QUESTION'
+
+/**
+ * The card revision: `<updated_at>#<comment_count>` when the queue row carries
+ * a count (`bd comments add` does not bump updated_at), else the bare stamp.
+ */
+export function cardRevision(item: { updated_at?: string; revision?: string } | null | undefined): string {
+  if (!item) return ''
+  if (typeof item.revision === 'string' && item.revision.trim()) return item.revision.trim()
+  return String(item.updated_at || '').trim()
+}
+
+export function isQuestionComment(comment: { text?: string } | null | undefined): boolean {
+  return String(comment?.text || '').trimStart().startsWith(QUESTION_PREFIX)
+}
+
+export interface OwnerThread {
+  /** The owner's "Need more information" replies, oldest first. */
+  questions: Array<{ id: string; author: string; createdAt: string; text: string }>
+  /** The latest owner (lead) reply after the last question. */
+  reply: { id: string; author: string; createdAt: string; text: string } | null
+}
+
+/**
+ * The question thread on a card: what the founder asked back and what the
+ * owner answered since. Pure so the card renders it inline and tests stay headless.
+ */
+export function ownerThread(
+  comments: ReadonlyArray<{ id?: string; author?: string; author_label?: string; created_at?: string; text?: string }> | undefined,
+): OwnerThread {
+  type Row = { id: string; author: string; createdAt: string; text: string }
+  const rows: Row[] = (comments || [])
+    .map((c) => ({
+      id: String(c.id || ''),
+      author: c.author_label || c.author || '',
+      createdAt: String(c.created_at || ''),
+      text: String(c.text || ''),
+    }))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  // The server labels the board's own actor `You`; that is the founder's voice here.
+  const mine = (r: Row) => r.author.trim().toLowerCase() === 'you'
+  const questions = rows
+    .filter((r) => mine(r) && r.text.trimStart().startsWith(QUESTION_PREFIX))
+    .map((r) => ({ ...r, text: r.text.trimStart().slice(QUESTION_PREFIX.length).trim() }))
+  if (questions.length === 0) return { questions: [], reply: null }
+  const lastQ = questions[questions.length - 1]
+  const reply = rows.find((r) => r.id !== lastQ.id && r.createdAt >= lastQ.createdAt && !mine(r) && r.text.trim()) || null
+  return { questions, reply }
+}
+
+/** The provenance copy for the CI, diff-impact and receipt strips. */
+export function stripProvenance(item: { owner_label?: string; owner?: string; age?: string } | null | undefined, age = ''): string {
+  const owner = String(item?.owner_label || item?.owner || '').trim()
+  if (!owner) return ''
+  const waited = String(item?.age || age || '').trim()
+  return waited ? `per ${owner} · ${waited}` : `per ${owner}`
+}

@@ -35,7 +35,15 @@ from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
 from ..asks import detail_ask
 from ..asks import question_comment_body
-from ..backend import _run_bd, default_repo_for_issue, extract_peer_reviews, fetch_detail, stamp_now, validate_bead_id
+from ..backend import (
+    _run_bd,
+    default_repo_for_issue,
+    extract_peer_reviews,
+    fetch_detail,
+    revision_is_stale,
+    stamp_now,
+    validate_bead_id,
+)
 from ..cf_harness import CfHarnessConfigError, CfHarnessProxy, CfHarnessUpstreamError
 from ..config import BoardConfig, ensure_local_token, load_board_token, load_local_token, render_comment
 from ..evals import DEFAULT_WINDOW, EvalsTracker, validate_window
@@ -430,7 +438,8 @@ def create_app(
         if not expected_rev:
             return None
         current_rev = _demo_current_updated_at(issue_id)
-        if current_rev and current_rev != expected_rev:
+        # Same rule as the real writer: the revision is `updated_at#<comments>`.
+        if current_rev and revision_is_stale(expected_rev, current_rev, len(demo_comments.get(issue_id, []))):
             out: dict[str, Any] = {
                 "ok": False,
                 "id": issue_id,

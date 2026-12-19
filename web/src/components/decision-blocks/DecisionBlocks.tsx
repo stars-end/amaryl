@@ -32,6 +32,24 @@ function imgFallback(label: string) {
   }
 }
 
+/**
+ * `per <owner> · <age>`: who vouched for a strip's facts and how long the ask
+ * has waited. Renders nothing without an owner, so a strip never claims
+ * provenance it does not have.
+ */
+export const Provenance = memo(function Provenance({ label, testId }: { label: string; testId: string }) {
+  const text = String(label || '').trim()
+  if (!text) return null
+  return (
+    <span
+      data-testid={testId}
+      className="ml-auto inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground"
+    >
+      <span className="truncate">{text}</span>
+    </span>
+  )
+})
+
 /** Before/After screenshot compare with a lightbox on either image. */
 export const ScreenshotCompareBlock = memo(function ScreenshotCompareBlock({
   compare,
@@ -191,10 +209,13 @@ export const MermaidEvidenceBlock = memo(function MermaidEvidenceBlock({ code }:
 export const DiffImpactBlock = memo(function DiffImpactBlock({
   impact,
   defaultOpen = false,
+  provenance = '',
 }: {
   impact: DiffImpact
   /** Start with the key hunk expanded (used by tests). */
   defaultOpen?: boolean
+  /** `per <owner> · <age>`; empty renders nothing. */
+  provenance?: string
 }) {
   const total = impact.additions + impact.deletions
   const addPct = total > 0 ? (impact.additions / total) * 100 : 0
@@ -235,6 +256,7 @@ export const DiffImpactBlock = memo(function DiffImpactBlock({
             CI {impact.ci}
           </span>
         )}
+        <Provenance label={provenance} testId="ask-diff-provenance" />
       </div>
       {impact.keyHunk && (
         <Collapsible className="mt-1.5" defaultOpen={defaultOpen}>
@@ -257,7 +279,14 @@ export const DiffImpactBlock = memo(function DiffImpactBlock({
 })
 
 /** Receipt strip for Red Zone / spend / release asks. */
-export const ReceiptStripBlock = memo(function ReceiptStripBlock({ receipt }: { receipt: ReceiptStrip }) {
+export const ReceiptStripBlock = memo(function ReceiptStripBlock({
+  receipt,
+  provenance = '',
+}: {
+  receipt: ReceiptStrip
+  /** `per <owner> · <age>`; empty renders nothing. */
+  provenance?: string
+}) {
   const pct = spendMeterPct(receipt.spendCap, receipt.spendUsed)
   const tone = receipt.redZone || receipt.irreversible ? 'attn' : 'neutral'
   return (
@@ -313,6 +342,7 @@ export const ReceiptStripBlock = memo(function ReceiptStripBlock({ receipt }: { 
             )}
           </span>
         )}
+        <Provenance label={provenance} testId="ask-receipt-provenance" />
       </div>
     </div>
   )

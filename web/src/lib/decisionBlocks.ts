@@ -48,6 +48,17 @@ export function screenshotCompareFor(items: readonly EvidenceItem[]): Screenshot
   return before && after ? { before, after } : null
 }
 
+/**
+ * Who vouched for a strip's facts and how long the ask has waited: `per <owner> · <age>`.
+ * Empty without an owner, so a strip never claims provenance it does not have.
+ */
+export function provenanceLabel(opts: { ownerLabel?: string | null; age?: string | null }): string {
+  const owner = String(opts.ownerLabel || '').trim()
+  if (!owner) return ''
+  const age = String(opts.age || '').trim()
+  return age ? `per ${owner} · ${age}` : `per ${owner}`
+}
+
 export interface DiffImpact {
   pr: string
   additions: number

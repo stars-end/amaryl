@@ -25,8 +25,10 @@ from .backend import (
     classify_blocked_kind,
     clean,
     clear_read_caches,
+    comment_counts_for,
     is_open_ask,
     parse_owner_options,
+    revision_is_stale,
     parse_time,
     stamp_now,
     utc_now,
@@ -882,7 +884,9 @@ def answer_once(
                             "message": f"{issue_id} was {reason}. Nothing written."}
             expected_rev = (expected_updated_at or "").strip()
             current_rev = str(issue.get("updated_at") or "").strip()
-            if expected_rev and not force and current_rev and current_rev != expected_rev:
+            # Comments do not bump updated_at; a new one since the card opened is still a change.
+            count = comment_counts_for(cfg, [issue]).get(str(issue.get("id") or ""))
+            if expected_rev and not force and current_rev and revision_is_stale(expected_rev, current_rev, count):
                 return {
                     "ok": False,
                     "id": issue_id,
