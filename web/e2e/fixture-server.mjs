@@ -36,7 +36,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureBundle } from '../ensure-bundle.mjs'
-import { ARTIFACT_FIXTURE_PATH, ARTIFACT_FIXTURE_PNG, ARTIFACT_FIXTURE_TEXT_PATHS } from './artifactFixture.mjs'
+import {
+  ARTIFACT_ANNOTATE_FIXTURE_PATH,
+  ARTIFACT_ANNOTATE_PNG,
+  ARTIFACT_FIXTURE_PATH,
+  ARTIFACT_FIXTURE_PNG,
+  ARTIFACT_FIXTURE_TEXT_PATHS,
+} from './artifactFixture.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -270,6 +276,14 @@ function readSyntheticArtifactSource(rawPath) {
     return {
       name: path.posix.basename(text),
       body: ARTIFACT_FIXTURE_PNG,
+      kind: 'png',
+      mime: 'image/png',
+    }
+  }
+  if (text === ARTIFACT_ANNOTATE_FIXTURE_PATH) {
+    return {
+      name: path.posix.basename(text),
+      body: ARTIFACT_ANNOTATE_PNG,
       kind: 'png',
       mime: 'image/png',
     }

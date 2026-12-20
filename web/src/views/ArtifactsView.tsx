@@ -12,6 +12,11 @@
  *   a validated file name, never from any URL the listing carried.
  * - Text is text: React escapes it, whatever it contains.
  *
+ * Annotate mode (PNG/WebP/JPEG and text; HTML is out of scope) shows pins, boxes or
+ * text highlights in `ArtifactAnnotator`. Its Send to draft validates the payload
+ * and hands it to `onSendAnnotations`, which only queues a composer draft: nothing
+ * here or there sends.
+ *
  * On a phone (or whenever `narrow` is set) the list and the viewer are one screen at
  * a time; otherwise the viewer sits beside the list.
  *
@@ -27,6 +32,7 @@ import { cn } from '@/lib/utils'
 import { getArtifactFile } from '../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import { ArtifactCarousel } from '@/components/artifacts/ArtifactCarousel'
+import { ArtifactAnnotator, type AnnotationDraft } from '@/components/artifacts/ArtifactAnnotator'
 import {
   artifactKindLabel,
   buildArtifactsGallery,
@@ -38,7 +44,8 @@ import {
   type ArtifactFile,
   type ArtifactManifest,
 } from '@/lib/artifactsGallery'
-import type { AnnotationPayload } from '@/lib/annotations'
+import { isAnnotatableFileKind } from '@/lib/annotationGeometry'
+import { validateAnnotationsPayload, type Annotation, type AnnotationPayload } from '@/lib/annotations'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
@@ -73,8 +80,7 @@ export interface ArtifactsViewProps {
   /**
    * Send-to-draft for artifact annotations: serialize `payload` into a Markdown
    * feedback block and queue it into the owning session's composer through the
-   * same Pick path. Never sends. Wired for the annotation viewer; no visible
-   * viewer calls it yet.
+   * same Pick path. Never sends. The Annotate mode in the viewer calls it.
    */
   onSendAnnotations?: (manifest: ArtifactManifest, payload: AnnotationPayload) => boolean
 }
@@ -82,6 +88,32 @@ export interface ArtifactsViewProps {
 /** The same-origin source of one stored file: opaque id, validated name, nothing else. */
 export function artifactFileSrc(artifactId: string, file: ArtifactFile): string {
   return `/api/artifacts/${encodeURIComponent(artifactId)}/files/${encodeURIComponent(file.name)}`
+}
+
+/**
+ * The revision an annotation payload names: the content hash of the file being
+ * annotated (the store addresses files by it), falling back to the manifest's
+ * creation time and finally its opaque id. Never empty, so the payload validates.
+ */
+function annotationRevision(manifest: ArtifactManifest, file: ArtifactFile): string {
+  return file.sha256 || manifest.createdAt || manifest.id
+}
+
+interface AnnotationStoreState {
+  /** The artifact/file this state belongs to; anything else resets to Interact. */
+  key: string
+  active: boolean
+  annotations: Annotation[]
+  nextId: number
+  sendNote: string | null
+}
+
+const EMPTY_ANNOTATION_STATE: AnnotationStoreState = {
+  key: '',
+  active: false,
+  annotations: [],
+  nextId: 1,
+  sendNote: null,
 }
 
 function RepoFilter({ repo, all, onRepoChange }: { repo: string | null; all: ArtifactManifest[]; onRepoChange: (r: string | null) => void }) {
@@ -261,6 +293,7 @@ export function ArtifactsView({
   onSelect,
   onClose,
   onPick,
+  onSendAnnotations,
 }: ArtifactsViewProps) {
   const gallery = buildArtifactsGallery(artifacts, { repo, selectedId })
   const selected = gallery.selected
@@ -274,6 +307,97 @@ export function ArtifactsView({
   const showList = !narrow || !selected
   const showViewer = Boolean(selected)
   const { text: fileText, loading: textLoading, error: textError } = useArtifactText(selected?.manifest ?? null, file, text)
+  const annotatable = file !== null && isAnnotatableFileKind(file.kind)
+  // Annotations belong to the one artifact file they were drawn on, the way the picked
+  // file does: switching artifact or file starts on Interact with an empty list.
+  const annotationKey = selected && file ? `${selected.manifest.id}/${file.name}` : ''
+  const [annotationStore, setAnnotationStore] = useState<AnnotationStoreState>(EMPTY_ANNOTATION_STATE)
+  const annotationStateForFile = annotationStore.key === annotationKey ? annotationStore : null
+  const annotating = annotatable && annotationStateForFile?.active === true
+  const annotations = annotationStateForFile?.annotations ?? []
+  const sendNote = annotationStateForFile?.sendNote ?? null
+  const updateAnnotations = (change: (state: AnnotationStoreState) => AnnotationStoreState) => {
+    setAnnotationStore((previous) => {
+      const base = previous.key === annotationKey ? previous : { ...EMPTY_ANNOTATION_STATE, key: annotationKey }
+      return change(base)
+    })
+  }
+  const setAnnotating = (active: boolean) => {
+    updateAnnotations((state) => ({ ...state, active, sendNote: null }))
+  }
+  const onAddAnnotation = (draft: AnnotationDraft) => {
+    updateAnnotations((state) => {
+      const id = `ann-${state.nextId}`
+      const createdAt = new Date().toISOString()
+      const annotation: Annotation =
+        draft.kind === 'image_pin'
+          ? { id, kind: 'image_pin', target: draft.target, comment: '', createdAt }
+          : draft.kind === 'image_box'
+            ? { id, kind: 'image_box', target: draft.target, comment: '', createdAt }
+            : { id, kind: 'md_highlight', target: draft.target, comment: '', createdAt }
+      return {
+        ...state,
+        active: true,
+        annotations: [...state.annotations, annotation],
+        nextId: state.nextId + 1,
+        sendNote: null,
+      }
+    })
+  }
+  const onCommentChange = (id: string, comment: string) => {
+    updateAnnotations((state) => ({
+      ...state,
+      annotations: state.annotations.map((annotation) =>
+        annotation.id === id ? ({ ...annotation, comment } as Annotation) : annotation,
+      ),
+      sendNote: null,
+    }))
+  }
+  const onDeleteAnnotation = (id: string) => {
+    updateAnnotations((state) => ({
+      ...state,
+      annotations: state.annotations.filter((annotation) => annotation.id !== id),
+      sendNote: null,
+    }))
+  }
+  const canSendAnnotations =
+    annotating &&
+    annotations.length > 0 &&
+    annotations.every((annotation) => annotation.comment.trim().length > 0) &&
+    typeof onSendAnnotations === 'function'
+  const onSendDraft = () => {
+    if (!selected || !file || !onSendAnnotations) {
+      updateAnnotations((state) => ({ ...state, sendNote: 'No session is wired here, so nothing was drafted.' }))
+      return
+    }
+    const payload: AnnotationPayload = {
+      artifact_id: selected.manifest.id,
+      revision: annotationRevision(selected.manifest, file),
+      annotations,
+    }
+    let valid: AnnotationPayload
+    try {
+      valid = validateAnnotationsPayload(payload)
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : String(err)
+      updateAnnotations((state) => ({ ...state, sendNote: `Cannot draft these annotations: ${reason}` }))
+      return
+    }
+    let drafted = false
+    try {
+      // onSendAnnotations queues the Markdown draft into the owning session's composer
+      // and opens it (the carousel Pick's queue); it never sends.
+      drafted = onSendAnnotations(selected.manifest, valid)
+    } catch {
+      drafted = false
+    }
+    updateAnnotations((state) => ({
+      ...state,
+      sendNote: drafted
+        ? 'Draft queued in the owning session’s composer. Nothing was sent.'
+        : 'No live session owns this artifact, so nothing was drafted.',
+    }))
+  }
   const onOpenFile = (fileName: string) => {
     if (selected) setPicked({ artifactId: selected.manifest.id, fileName })
   }
@@ -359,10 +483,42 @@ export function ArtifactsView({
             <h2 className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={selected.manifest.title}>
               {selected.manifest.title}
             </h2>
-            {file && (
+            {file && !(narrow && annotatable) && (
               <span className="shrink-0 truncate text-[11px] text-muted-foreground tabular-nums" data-testid="artifact-viewer-meta">
                 {selected.manifest.repo} · {formatRelativeAge(selected.manifest.createdAt)}
               </span>
+            )}
+            {annotatable && (
+              <div
+                className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted p-0.5"
+                role="group"
+                aria-label="View mode"
+              >
+                <button
+                  type="button"
+                  data-testid="artifact-viewer-mode-interact"
+                  aria-pressed={!annotating}
+                  onClick={() => setAnnotating(false)}
+                  className={cn(
+                    'inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:h-8 max-sm:px-2 max-sm:text-[11px]',
+                    !annotating ? 'bg-accent text-foreground' : 'bg-transparent text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Interact
+                </button>
+                <button
+                  type="button"
+                  data-testid="artifact-viewer-mode-annotate"
+                  aria-pressed={annotating}
+                  onClick={() => setAnnotating(true)}
+                  className={cn(
+                    'inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:h-8 max-sm:px-2 max-sm:text-[11px]',
+                    annotating ? 'bg-accent text-foreground' : 'bg-transparent text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Annotate
+                </button>
+              </div>
             )}
             {/* One way out of the detail on a phone: Back. A Close beside it would be the
                 same action twice in the same bar. */}
@@ -388,7 +544,24 @@ export function ArtifactsView({
           {file ? (
             <>
               <ViewerFileList manifest={selected.manifest} file={file} onOpenFile={onOpenFile} />
-              <ViewerBody manifest={selected.manifest} file={file} text={fileText} textLoading={textLoading} textError={textError} />
+              {annotating ? (
+                <ArtifactAnnotator
+                  manifest={selected.manifest}
+                  file={file}
+                  text={fileText}
+                  textLoading={textLoading}
+                  textError={textError}
+                  annotations={annotations}
+                  onAddAnnotation={onAddAnnotation}
+                  onCommentChange={onCommentChange}
+                  onDeleteAnnotation={onDeleteAnnotation}
+                  onSendDraft={onSendDraft}
+                  canSend={canSendAnnotations}
+                  sendNote={sendNote}
+                />
+              ) : (
+                <ViewerBody manifest={selected.manifest} file={file} text={fileText} textLoading={textLoading} textError={textError} />
+              )}
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-viewer-nothing">

@@ -8,7 +8,7 @@
  * bound Needs Decision answers (the exact `[bindings]` body for a param
  * picker and an approval matrix, on Home and in the rail), then the
  * session widgets in the inbox reading pane, then the artifact gallery and its
- * full-window carousel with Pick) against the built
+ * full-window carousel with Pick and its viewer's Annotate mode) against the built
  * `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -69,6 +69,7 @@ const SPECS = [
   'artifacts.e2e.mjs',
   'artifactsGallery.e2e.mjs',
   'artifactCarousel.e2e.mjs',
+  'artifactsAnnotate.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

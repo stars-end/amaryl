@@ -1,0 +1,646 @@
+/**
+ * Binding behavioural gate for the artifact viewer's Annotate mode.
+ *
+ *   node e2e/artifactsAnnotate.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Gates:
+ *   1. an image artifact opens Interact | Annotate; Annotate is keyboard
+ *      reachable; a click adds a normalized image_pin and a drag adds a
+ *      normalized image_box relative to the rendered image (object-fit:
+ *      contain); each opens a comment field; delete removes one; Send to
+ *      draft is disabled until every annotation has a comment.
+ *   2. Send to draft queues the exact canonical Markdown draft (heading, one
+ *      line per annotation, fenced canonical JSON) into the owning session's
+ *      composer and makes no POST: nothing is sent;
+ *   3. a Markdown artifact's Annotate mode selects text, records a
+ *      md_highlight with source offsets + quote, comments it, and drafts the
+ *      exact payload into the owning composer, again with no POST;
+ *   4. the image surface is usable from the keyboard: arrows move the cursor,
+ *      Enter pins, B boxes;
+ *   5. review PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into
+ *      SHOTS_DIR (`artifacts-annotate-*.png`), with no overflow and a header
+ *      that holds one row on the phone.
+ *
+ * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which
+ * seeds the gallery with made-up repositories and artifacts only: no real
+ * session, path or host.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+import {
+  ARTIFACT_ANNOTATE_FIXTURE_PATH,
+  ARTIFACT_FIXTURE_MD,
+} from './artifactFixture.mjs'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+const browser = await chromium.launch()
+const errors = []
+
+const GALLERY = '[data-testid="artifacts-gallery"]'
+const ROW = '[data-testid="gallery-row"]'
+const VIEWER = '[data-testid="artifact-viewer"]'
+const IMAGE_STAGE = '[data-testid="artifact-annotate-image-stage"]'
+const TEXT_STAGE = '[data-testid="artifact-annotate-text-stage"]'
+const OVERLAY = '[data-testid="artifact-annotate-overlay"]'
+const MODE_ANNOTATE = '[data-testid="artifact-viewer-mode-annotate"]'
+const MODE_INTERACT = '[data-testid="artifact-viewer-mode-interact"]'
+const SEND = '[data-testid="annotations-send-draft"]'
+const ANNOTATE_TITLE = 'Annotate dashboard'
+const PRICING_TITLE = 'Pricing spec'
+
+async function newPage(viewport, deviceScaleFactor = 1) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console: ${m.text()}`)
+  })
+  return { ctx, page }
+}
+
+const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `artifacts-annotate-${name}.png`) }) : Promise.resolve())
+const attr = (el, name) => el.getAttribute(name)
+
+/** Every request the page makes from here on, with its method. Cleared per gate. */
+function recordRequests(page) {
+  const seen = []
+  const onRequest = (req) => seen.push({ method: req.method(), url: req.url() })
+  page.on('request', onRequest)
+  return { seen, stop: () => page.off('request', onRequest) }
+}
+
+/** Reset the fixture store to its seeded gallery, then add the larger annotation screenshot. */
+async function resetAndSeed() {
+  const reset = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+  if (!reset.ok) fail(`fixture: reset answered ${reset.status}`)
+  const ingest = await fetch(`${BASE}/api/artifacts`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      repo: 'lumen-park',
+      title: ANNOTATE_TITLE,
+      ownerTarget: 'lumen-park:oc',
+      ownerHarness: 'opencode',
+      files: [ARTIFACT_ANNOTATE_FIXTURE_PATH],
+    }),
+  })
+  if (!ingest.ok) {
+    fail(`fixture: annotation image ingest answered ${ingest.status()} (${await ingest.text()})`)
+    return null
+  }
+  const annotate = await ingest.json()
+  const listing = await (await fetch(`${BASE}/api/artifacts`)).json()
+  const pricing = (listing.artifacts || []).find((a) => a.title === PRICING_TITLE)
+  if (!annotate?.id || !annotate?.files?.[0] || !pricing) {
+    fail('fixture: seeded manifests are missing')
+    return null
+  }
+  return {
+    annotate: { manifest: annotate, sha256: annotate.files[0].sha256 },
+    pricing: { manifest: pricing, sha256: pricing.files.find((f) => f.name === 'pricing-spec.md')?.sha256 ?? '' },
+  }
+}
+
+async function openGallery(page) {
+  await page.goto(`${BASE}/#/artifacts`)
+  await page.locator(GALLERY).waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator(ROW).first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForTimeout(250)
+}
+
+async function openAnnotatable(page, title) {
+  await page.locator(ROW, { hasText: title }).click()
+  await page.locator(VIEWER).waitFor({ state: 'visible', timeout: 5000 })
+}
+
+/** The rendered image content rect under object-fit: contain, plus the overlay's own box. */
+async function imageGeometry(page) {
+  return page.evaluate(() => {
+    const img = document.querySelector('[data-testid="artifact-annotate-image-stage"] [data-testid="artifact-viewer-image"]')
+    const overlay = document.querySelector('[data-testid="artifact-annotate-overlay"]')
+    if (!img || !overlay) return null
+    const r = img.getBoundingClientRect()
+    const nw = img.naturalWidth
+    const nh = img.naturalHeight
+    if (!nw || !nh || r.width <= 0 || r.height <= 0) return null
+    const scale = Math.min(r.width / nw, r.height / nh)
+    const width = nw * scale
+    const height = nh * scale
+    const fitted = {
+      left: r.left + (r.width - width) / 2,
+      top: r.top + (r.height - height) / 2,
+      width,
+      height,
+    }
+    const o = overlay.getBoundingClientRect()
+    return {
+      fitted,
+      overlay: { left: o.left, top: o.top, width: o.width, height: o.height },
+      natural: { width: nw, height: nh },
+    }
+  })
+}
+
+const GRID = 10_000
+const clamp01 = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v)
+const grid = (v) => Math.round(clamp01(v) * GRID)
+
+function expectedPin(fitted, x, y) {
+  return {
+    x: grid((x - fitted.left) / fitted.width) / GRID,
+    y: grid((y - fitted.top) / fitted.height) / GRID,
+  }
+}
+
+function expectedBox(fitted, start, end) {
+  const x1 = grid((start.x - fitted.left) / fitted.width)
+  const x2 = grid((end.x - fitted.left) / fitted.width)
+  const y1 = grid((start.y - fitted.top) / fitted.height)
+  const y2 = grid((end.y - fitted.top) / fitted.height)
+  const left = Math.min(x1, x2)
+  const right = Math.max(x1, x2)
+  const top = Math.min(y1, y2)
+  const bottom = Math.max(y1, y2)
+  return { x: left / GRID, y: top / GRID, w: (right - left) / GRID, h: (bottom - top) / GRID }
+}
+
+async function openAnnotate(page) {
+  await page.locator(MODE_ANNOTATE).waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator(MODE_ANNOTATE).click()
+  await page.locator('[data-testid="artifact-annotator"]').waitFor({ state: 'visible', timeout: 5000 })
+}
+
+async function waitForAnnotatorImage(page) {
+  await page.locator(IMAGE_STAGE).waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator(OVERLAY).waitFor({ state: 'visible', timeout: 8000 })
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector('[data-testid="artifact-annotate-image-stage"] [data-testid="artifact-viewer-image"]')
+      return Boolean(img && img.complete && img.naturalWidth > 0)
+    },
+    null,
+    { timeout: 8000 },
+  )
+  const geom = await imageGeometry(page)
+  if (!geom) {
+    fail('annotate: the image geometry could not be measured')
+    return null
+  }
+  if (geom.natural.width !== 800 || geom.natural.height !== 450) {
+    fail(`annotate: fixture image natural size is ${geom.natural.width}x${geom.natural.height}, expected 800x450`)
+  }
+  const dx = Math.abs(geom.overlay.left - geom.fitted.left)
+  const dy = Math.abs(geom.overlay.top - geom.fitted.top)
+  const dw = Math.abs(geom.overlay.width - geom.fitted.width)
+  const dh = Math.abs(geom.overlay.height - geom.fitted.height)
+  if (dx > 1 || dy > 1 || dw > 1 || dh > 1) {
+    fail(`annotate: overlay does not cover the rendered image content (overlay ${JSON.stringify(geom.overlay)}, fitted ${JSON.stringify(geom.fitted)})`)
+  } else {
+    log(`annotate: the overlay covers the rendered image content (${Math.round(geom.fitted.width)}x${Math.round(geom.fitted.height)})`)
+  }
+  return geom
+}
+
+async function collectAnnotations(page) {
+  return page.locator('[data-testid="annotation-item"]').evaluateAll((items) =>
+    items.map((el) => ({
+      id: el.getAttribute('data-annotation-id'),
+      kind: el.getAttribute('data-kind'),
+      createdAt: el.getAttribute('data-created-at'),
+      comment: el.querySelector('[data-testid="annotation-comment-input"]')?.value ?? '',
+    })),
+  )
+}
+
+const oneLine = (raw) => raw.replace(/\s+/g, ' ').trim()
+const displayCoordinate = (value) => String(Number(value.toFixed(4)))
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = canonicalize(value[key])
+    return out
+  }
+  return value
+}
+
+function annotationLine(annotation) {
+  const comment = oneLine(annotation.comment)
+  if (annotation.kind === 'image_pin') {
+    const { x, y } = annotation.target
+    return `- **image_pin** (${displayCoordinate(x)}, ${displayCoordinate(y)}): ${comment}`
+  }
+  if (annotation.kind === 'image_box') {
+    const { x, y, w, h } = annotation.target
+    return `- **image_box** (${displayCoordinate(x)}, ${displayCoordinate(y)}, ${displayCoordinate(w)}, ${displayCoordinate(h)}): ${comment}`
+  }
+  const { startOffset, endOffset, quote } = annotation.target
+  return `- **md_highlight** ${startOffset}–${endOffset} ${JSON.stringify(oneLine(quote))}: ${comment}`
+}
+
+/** The exact bytes `serializeAnnotationsDraft` produces, built independently here. */
+function expectedDraft(manifest, revision, annotations) {
+  const payload = { artifact_id: manifest.id, revision, annotations }
+  return [
+    `## Annotation feedback · ${manifest.title}`,
+    ...annotations.map(annotationLine),
+    '```amaryl-annotations',
+    JSON.stringify(canonicalize(payload)),
+    '```',
+  ].join('\n')
+}
+
+async function sendToDraft(page, expected, label) {
+  const requests = recordRequests(page)
+  await page.locator(SEND).click()
+  await page.locator('[data-route="session"]').waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail(`${label}: Send to draft did not open the owning session`))
+  const composer = page.locator('textarea').first()
+  await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: no composer on screen after Send to draft`))
+  await page
+    .waitForFunction((el) => el.value.trim() !== '', await composer.elementHandle(), { timeout: 5000 })
+    .catch(() => fail(`${label}: the composer stayed empty after Send to draft`))
+  const draft = await composer.inputValue().catch(() => '')
+  await page.waitForTimeout(700)
+  requests.stop()
+  const writes = requests.seen.filter((r) => r.method !== 'GET')
+  if (writes.length) {
+    fail(`${label}: Send to draft made ${writes.length} non-GET request(s); annotations must only draft:\n    ${writes.map((r) => `${r.method} ${r.url}`).join('\n    ')}`)
+  } else {
+    log(`${label}: Send to draft made no POST — everything stayed a draft`)
+  }
+  if (draft !== expected) {
+    fail(`${label}: composer draft differs from the exact expected Markdown\n--- expected ---\n${expected}\n--- actual ---\n${draft}`)
+  } else {
+    log(`${label}: the composer holds the exact canonical annotation draft (${draft.length} chars)`)
+  }
+  const owned = await page.locator('[data-session="lumen-park:oc"]').count()
+  if (owned === 0) fail(`${label}: the draft did not open the owning session lumen-park:oc`)
+  else log(`${label}: the draft went to the owning session (lumen-park:oc)`)
+  const focused = await page.evaluate(() => document.activeElement?.tagName ?? null)
+  if (focused !== 'TEXTAREA') fail(`${label}: focus is on ${focused}, expected the composer`)
+  else log(`${label}: the composer has focus, Send is the founder's next key`)
+  return draft
+}
+
+async function fillComment(page, index, comment) {
+  const input = page.locator('[data-testid="annotation-item"]').nth(index).locator('[data-testid="annotation-comment-input"]')
+  await input.fill(comment)
+}
+
+// ---- 1–2. Image: pin, box, delete, comments, exact draft, no POST (1440x900, dpr 2) ----
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 2)
+  const seeded = await resetAndSeed()
+  await openGallery(page)
+  await openAnnotatable(page, ANNOTATE_TITLE)
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector('[data-testid="artifact-viewer-image"]')
+      return Boolean(img && img.complete && img.naturalWidth > 0)
+    },
+    null,
+    { timeout: 8000 },
+  )
+  const interact = page.locator(MODE_INTERACT)
+  const annotate = page.locator(MODE_ANNOTATE)
+  if ((await interact.getAttribute('aria-pressed')) !== 'true' || (await annotate.getAttribute('aria-pressed')) !== 'false') {
+    fail('annotate-1440: Interact is not the default view')
+  } else if ((await page.locator('[data-testid="artifact-annotator"]').count()) !== 0) {
+    fail('annotate-1440: the annotator mounted before Annotate was chosen')
+  } else {
+    log('annotate-1440: Interact is the default view; the annotator waits for Annotate')
+  }
+  await page.waitForTimeout(800)
+  const requests = recordRequests(page)
+
+  // Keyboard activation of the mode toggle.
+  await annotate.focus()
+  await page.keyboard.press('Enter')
+  await page.locator('[data-testid="artifact-annotator"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-1440: Enter on Annotate did not open the annotator'))
+  if ((await annotate.getAttribute('aria-pressed')) === 'true') log('annotate-1440: Annotate opens from the keyboard')
+  else fail('annotate-1440: Annotate is not marked pressed after keyboard activation')
+
+  const geom = await waitForAnnotatorImage(page)
+  if (!geom) {
+    await ctx.close()
+  } else {
+    const fitted = geom.fitted
+    // A click adds a pin, opening its comment field.
+    const pinAt = { x: Math.round(fitted.left + fitted.width * 0.25), y: Math.round(fitted.top + fitted.height * 0.25) }
+    await page.mouse.click(pinAt.x, pinAt.y)
+    await page.locator('[data-testid="annotation-pin"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-1440: clicking the image added no pin'))
+    const pin = await page.locator('[data-testid="annotation-pin"]').first().evaluate((el) => ({
+      x: Number(el.getAttribute('data-x')),
+      y: Number(el.getAttribute('data-y')),
+    }))
+    const wantPin = expectedPin(fitted, pinAt.x, pinAt.y)
+    if (pin.x !== wantPin.x || pin.y !== wantPin.y) {
+      fail(`annotate-1440: pin coordinates are (${pin.x}, ${pin.y}), expected (${wantPin.x}, ${wantPin.y})`)
+    } else {
+      log(`annotate-1440: a click adds an image_pin at the normalized point (${pin.x}, ${pin.y})`)
+    }
+    await page
+      .waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'annotation-comment-input', null, { timeout: 3000 })
+      .then(() => log('annotate-1440: adding a pin opens and focuses its comment field'))
+      .catch(() => fail('annotate-1440: adding a pin did not focus a comment field'))
+    if (!(await page.locator(SEND).isDisabled())) fail('annotate-1440: Send to draft is enabled while the pin has no comment')
+    await fillComment(page, 0, 'Move this card up')
+
+    // A drag adds a normalized box.
+    const dragStart = { x: Math.round(fitted.left + fitted.width * 0.5), y: Math.round(fitted.top + fitted.height * 0.5) }
+    const dragEnd = { x: Math.round(fitted.left + fitted.width * 0.75), y: Math.round(fitted.top + fitted.height * 0.75) }
+    await page.mouse.move(dragStart.x, dragStart.y)
+    await page.mouse.down()
+    await page.mouse.move(dragEnd.x, dragEnd.y, { steps: 10 })
+    await page.mouse.up()
+    await page.locator('[data-testid="annotation-box"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-1440: dragging the image added no box'))
+    const box = await page.locator('[data-testid="annotation-box"]').first().evaluate((el) => ({
+      x: Number(el.getAttribute('data-x')),
+      y: Number(el.getAttribute('data-y')),
+      w: Number(el.getAttribute('data-w')),
+      h: Number(el.getAttribute('data-h')),
+    }))
+    const wantBox = expectedBox(fitted, dragStart, dragEnd)
+    if (box.x !== wantBox.x || box.y !== wantBox.y || box.w !== wantBox.w || box.h !== wantBox.h) {
+      fail(`annotate-1440: box is ${JSON.stringify(box)}, expected ${JSON.stringify(wantBox)}`)
+    } else {
+      log(`annotate-1440: a drag adds an image_box at ${JSON.stringify(box)}`)
+    }
+    await fillComment(page, 1, 'Crop this table')
+
+    // Delete removes one annotation and its overlay.
+    const extraAt = { x: Math.round(fitted.left + fitted.width * 0.25), y: Math.round(fitted.top + fitted.height * 0.75) }
+    await page.mouse.click(extraAt.x, extraAt.y)
+    await page.locator('[data-testid="annotation-item"]').nth(2).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-1440: the third pin was not listed'))
+    if ((await page.locator('[data-testid="annotation-pin"]').count()) !== 2) fail('annotate-1440: expected two pins with the temporary one')
+    await page.locator('[data-testid="annotation-item"]').nth(2).locator('[data-testid="annotation-delete"]').click()
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="annotation-item"]').length === 2, null, { timeout: 3000 }).catch(() => fail('annotate-1440: Delete did not remove the annotation'))
+    if ((await page.locator('[data-testid="annotation-pin"]').count()) !== 1) fail('annotate-1440: Delete left the deleted pin on the image')
+    else log('annotate-1440: Delete removes the annotation from the list and the image')
+    if (await page.locator(SEND).isDisabled()) fail('annotate-1440: Send to draft is still disabled after every annotation has a comment')
+    else log('annotate-1440: Send to draft enables once every annotation has a comment')
+
+    const items = await collectAnnotations(page)
+    if (items.length !== 2 || items[0].kind !== 'image_pin' || items[1].kind !== 'image_box') {
+      fail(`annotate-1440: unexpected annotation list ${JSON.stringify(items)}`)
+    }
+    if (!items.every((item) => /^ann-\d+$/.test(item.id || '') && /^\d{4}-\d{2}-\d{2}T/.test(item.createdAt || ''))) {
+      fail(`annotate-1440: annotation ids/createdAt are not well-formed: ${JSON.stringify(items)}`)
+    }
+    const payloadAnnotations = [
+      { id: items[0].id, kind: 'image_pin', target: wantPin, comment: 'Move this card up', createdAt: items[0].createdAt },
+      { id: items[1].id, kind: 'image_box', target: wantBox, comment: 'Crop this table', createdAt: items[1].createdAt },
+    ]
+    const expected = expectedDraft(seeded.annotate.manifest, seeded.annotate.sha256, payloadAnnotations)
+    await shot(page, '1440x900')
+    await sendToDraft(page, expected, 'annotate-1440')
+    await shot(page, 'draft-1440x900')
+    requests.stop()
+    if (!(await noHorizontalOverflow(page))) fail('annotate-1440: horizontal overflow')
+    await ctx.close()
+  }
+}
+
+// ---- 3. Markdown: select text, highlight with source offsets, comment, exact draft, no POST ----
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  const seeded = await resetAndSeed()
+  await openGallery(page)
+  await openAnnotatable(page, PRICING_TITLE)
+  await page
+    .waitForFunction(
+      () => (document.querySelector('[data-testid="artifact-viewer-text"]')?.textContent || '').includes('One price per product.'),
+      null,
+      { timeout: 8000 },
+    )
+    .catch(() => fail('annotate-text: the pricing spec text did not load'))
+  await page.waitForTimeout(800)
+  const requests = recordRequests(page)
+  await openAnnotate(page)
+  await page.locator(TEXT_STAGE).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-text: no text annotation surface'))
+
+  const source = ARTIFACT_FIXTURE_MD.toString()
+  const quote = 'One price per product.'
+  const startOffset = source.indexOf(quote)
+  const endOffset = startOffset + quote.length
+  if (startOffset < 0) fail('annotate-text: the quote is missing from the source fixture')
+
+  const rects = await page.evaluate((needle) => {
+    const pre = document.querySelector('[data-testid="artifact-viewer-text"]')
+    if (!pre) return null
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const index = (node.nodeValue || '').indexOf(needle)
+      if (index < 0) continue
+      const range = document.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index + needle.length)
+      return [...range.getClientRects()].map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }))
+    }
+    return null
+  }, quote)
+  if (!rects || rects.length === 0) {
+    fail('annotate-text: could not locate the quote in the rendered text')
+  } else {
+    // A real mouse selection from the left edge of the first character to the right edge
+    // of the last; the component captures it on mouseup.
+    const first = rects[0]
+    const last = rects[rects.length - 1]
+    const y = (first.top + first.bottom) / 2
+    await page.mouse.move(first.left + 1, y)
+    await page.mouse.down()
+    await page.mouse.move(last.right - 1, y, { steps: 8 })
+    await page.mouse.up()
+  }
+  const mark = page.locator('[data-testid="artifact-viewer-md-highlight"]').first()
+  await mark.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-text: selecting text and releasing added no md_highlight'))
+  if ((await mark.count()) > 0) {
+    const highlighted = await mark.evaluate((el) => ({
+      text: el.textContent || '',
+      start: Number(el.getAttribute('data-start-offset')),
+      end: Number(el.getAttribute('data-end-offset')),
+    }))
+    if (highlighted.text !== quote || highlighted.start !== startOffset || highlighted.end !== endOffset) {
+      fail(`annotate-text: highlight is ${JSON.stringify(highlighted)}, expected ${JSON.stringify({ text: quote, start: startOffset, end: endOffset })}`)
+    } else {
+      log(`annotate-text: the selection became an md_highlight at source offsets ${startOffset}–${endOffset} with the exact quote`)
+    }
+  }
+  await page
+    .waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'annotation-comment-input', null, { timeout: 3000 })
+    .then(() => log('annotate-text: the highlight opens and focuses its comment field'))
+    .catch(() => fail('annotate-text: the highlight did not focus a comment field'))
+  await fillComment(page, 0, 'Clarify the rounding rule')
+  if (await page.locator(SEND).isDisabled()) fail('annotate-text: Send to draft is disabled after the highlight has a comment')
+  const items = await collectAnnotations(page)
+  if (items.length !== 1 || items[0].kind !== 'md_highlight') {
+    fail(`annotate-text: unexpected annotation list ${JSON.stringify(items)}`)
+  }
+  const payloadAnnotations = [
+    {
+      id: items[0].id,
+      kind: 'md_highlight',
+      target: { startOffset, endOffset, quote },
+      comment: 'Clarify the rounding rule',
+      createdAt: items[0].createdAt,
+    },
+  ]
+  const expected = expectedDraft(seeded.pricing.manifest, seeded.pricing.sha256, payloadAnnotations)
+  await sendToDraft(page, expected, 'annotate-text')
+  requests.stop()
+  await ctx.close()
+}
+
+// ---- 4. Keyboard image annotations + 3440x1440 dpr 1 PNG ----
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 }, 1)
+  await resetAndSeed()
+  await openGallery(page)
+  await openAnnotatable(page, ANNOTATE_TITLE)
+  await openAnnotate(page)
+  const geom = await waitForAnnotatorImage(page)
+  if (geom) {
+    const stage = page.locator(IMAGE_STAGE)
+    await stage.focus()
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await page.locator('[data-testid="annotation-pin"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-3440: Enter on the image surface added no keyboard pin'))
+    const pin = await page.locator('[data-testid="annotation-pin"]').first().evaluate((el) => ({
+      x: Number(el.getAttribute('data-x')),
+      y: Number(el.getAttribute('data-y')),
+    }))
+    if (pin.x !== 0.52 || pin.y !== 0.51) fail(`annotate-3440: keyboard cursor pin is (${pin.x}, ${pin.y}), expected (0.52, 0.51)`)
+    else log('annotate-3440: arrow keys move the keyboard cursor and Enter pins (0.52, 0.51)')
+    await fillComment(page, 0, 'Keyboard pin')
+    await stage.focus()
+    await page.keyboard.press('b')
+    await page.locator('[data-testid="annotation-box"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-3440: B on the image surface added no keyboard box'))
+    const box = (await page.locator('[data-testid="annotation-box"]').count()) > 0
+      ? await page.locator('[data-testid="annotation-box"]').first().evaluate((el) => ({
+          x: Number(el.getAttribute('data-x')),
+          y: Number(el.getAttribute('data-y')),
+          w: Number(el.getAttribute('data-w')),
+          h: Number(el.getAttribute('data-h')),
+        }))
+      : null
+    if (!box || box.x !== 0.42 || box.y !== 0.41 || box.w !== 0.2 || box.h !== 0.2) {
+      fail(`annotate-3440: keyboard box is ${JSON.stringify(box)}, expected {x:0.42,y:0.41,w:0.2,h:0.2}`)
+    } else {
+      log('annotate-3440: B adds a 0.2x0.2 keyboard box around the cursor')
+    }
+    await fillComment(page, 1, 'Keyboard box')
+    if (!(await noHorizontalOverflow(page))) fail('annotate-3440: horizontal overflow')
+    else log('annotate-3440: no horizontal overflow')
+    await shot(page, '3440x1440')
+  }
+  await ctx.close()
+}
+
+// ---- 5. Phone 390x844: image + text annotate, header fits, no overflow, PNG ----
+{
+  const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await resetAndSeed()
+  await openGallery(page)
+  await openAnnotatable(page, ANNOTATE_TITLE)
+  await openAnnotate(page)
+  const geom = await waitForAnnotatorImage(page)
+  if (geom) {
+    const fitted = geom.fitted
+    const pinAt = { x: Math.round(fitted.left + fitted.width * 0.25), y: Math.round(fitted.top + fitted.height * 0.25) }
+    await page.mouse.click(pinAt.x, pinAt.y)
+    await page.locator('[data-testid="annotation-pin"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-390: the phone tap added no pin'))
+    await fillComment(page, 0, 'Phone pin')
+    const dragStart = { x: Math.round(fitted.left + fitted.width * 0.5), y: Math.round(fitted.top + fitted.height * 0.5) }
+    const dragEnd = { x: Math.round(fitted.left + fitted.width * 0.75), y: Math.round(fitted.top + fitted.height * 0.75) }
+    await page.mouse.move(dragStart.x, dragStart.y)
+    await page.mouse.down()
+    await page.mouse.move(dragEnd.x, dragEnd.y, { steps: 8 })
+    await page.mouse.up()
+    await page.locator('[data-testid="annotation-box"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-390: the phone drag added no box'))
+    await fillComment(page, 1, 'Phone box')
+    if ((await page.locator(SEND).isDisabled())) fail('annotate-390: Send to draft is disabled with commented annotations')
+    if (!(await noHorizontalOverflow(page))) fail('annotate-390: horizontal overflow on image annotate')
+    else log('annotate-390: the phone image annotate surface has no horizontal overflow')
+    // Header controls stay in one row, inside the bar, not overlapping.
+    const fit = await page.evaluate(() => {
+      const bar = document.querySelector('[data-testid="artifact-viewer"] header')
+      if (!bar) return null
+      const r = bar.getBoundingClientRect()
+      const boxes = [...bar.querySelectorAll('button, h2')]
+        .filter((el) => el.getClientRects().length > 0)
+        .map((el) => {
+          const b = el.getBoundingClientRect()
+          return { id: el.getAttribute('data-testid') || el.tagName.toLowerCase(), x: b.x, right: b.right, top: b.top, bottom: b.bottom }
+        })
+      const overlaps = []
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const a = boxes[i]
+          const b = boxes[j]
+          if (a.x < b.right - 0.5 && b.x < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlaps.push(`${a.id}/${b.id}`)
+        }
+      }
+      return {
+        inside: boxes.every((b) => b.x >= r.x - 0.5 && b.right <= r.right + 0.5),
+        overlaps,
+        oneRow: r.height <= Math.max(...boxes.map((b) => b.bottom - b.top)) + 5,
+        titleWidth: (() => {
+          const h = boxes.find((b) => b.id === 'h2')
+          return h ? h.right - h.x : 0
+        })(),
+      }
+    })
+    if (!fit || !fit.inside || fit.overlaps.length || !fit.oneRow || fit.titleWidth < 40) {
+      fail(`annotate-390: viewer header does not fit one row: ${JSON.stringify(fit)}`)
+    } else {
+      log('annotate-390: the viewer header holds one row, controls inside and clear of each other')
+    }
+    await shot(page, '390x844')
+  }
+  // Back to the list, then the Markdown surface on the phone.
+  await page.locator('[data-testid="artifact-viewer-back"]').click()
+  await page.locator(ROW).first().waitFor({ state: 'visible', timeout: 5000 })
+  await openAnnotatable(page, PRICING_TITLE)
+  await openAnnotate(page)
+  await page
+    .waitForFunction(
+      () => (document.querySelector('[data-testid="artifact-viewer-text"]')?.textContent || '').includes('One price per product.'),
+      null,
+      { timeout: 8000 },
+    )
+    .catch(() => fail('annotate-390: the pricing spec text did not load on the phone'))
+  if ((await page.locator('[data-testid="annotations-highlight-selection"]').count()) !== 1) fail('annotate-390: no Highlight selection control on the phone')
+  if (!(await noHorizontalOverflow(page))) fail('annotate-390: horizontal overflow on text annotate')
+  else log('annotate-390: the phone text annotate surface has no horizontal overflow')
+  await shot(page, 'text-390x844')
+  await ctx.close()
+}
+
+await browser.close()
+
+// Leave the shared fixture server as the other gallery specs expect it.
+await fetch(`${BASE}/__fixture/reset`, { method: 'POST' }).catch(() => {})
+
+const realErrors = errors.filter((e) => !/favicon|404|net::ERR|Failed to load resource/.test(e))
+if (realErrors.length) fail(`browser errors:\n  ${realErrors.slice(0, 10).join('\n  ')}`)
+
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s)`)
+  process.exit(1)
+}
+console.log('\nartifacts annotate e2e: all gates passed')

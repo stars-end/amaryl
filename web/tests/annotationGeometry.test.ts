@@ -46,7 +46,7 @@ describe('fittedImageRect (object-fit: contain)', () => {
 
   it('pillarboxes a tall image inside a tall box', () => {
     const rect = fittedImageRect({ left: 5, top: 5, width: 200, height: 500 }, { width: 400, height: 200 })
-    assert.deepEqual(rect, { left: 5, top: 180, width: 200, height: 100 })
+    assert.deepEqual(rect, { left: 5, top: 205, width: 200, height: 100 })
   })
 
   it('falls back to the element box when intrinsic dimensions are missing', () => {
@@ -131,8 +131,8 @@ describe('text offset math', () => {
 
   it('sums preceding text nodes so a selection across highlight segments stays source-relative', () => {
     const texts = ['hello ', 'annotation ', 'world']
-    assert.deepEqual(textOffsetsFromNodes(texts, 0, 3, 1, 4), { startOffset: 3, endOffset: 11 })
-    assert.deepEqual(textOffsetsFromNodes(texts, 1, 2, 2, 5), { startOffset: 8, endOffset: 17 })
+    assert.deepEqual(textOffsetsFromNodes(texts, 0, 3, 1, 5), { startOffset: 3, endOffset: 11 })
+    assert.deepEqual(textOffsetsFromNodes(texts, 1, 2, 2, 5), { startOffset: 8, endOffset: 22 })
   })
 
   it('orders reversed start/end endpoints and rejects a collapsed selection', () => {
@@ -176,7 +176,7 @@ describe('text offset math', () => {
   it('measures a selection against the source, not the rendered highlight splits', () => {
     const source = 'One price per product. One price per product.'
     const second = source.lastIndexOf('One price')
-    const target = highlightFromSelection(source, ['One price ', 'per product. One price per product.'], 0, 0, 1, 22)
+    const target = highlightFromSelection(source, ['One price ', 'per product. One price per product.'], 1, 13, 1, 22)
     assert.deepEqual(target, {
       startOffset: second,
       endOffset: second + 'One price'.length,
