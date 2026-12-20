@@ -1,0 +1,178 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  ARTIFACT_CSP,
+  ARTIFACT_THEME_VAR_NAMES,
+  buildArtifactSrcDoc,
+  type ArtifactThemeVars,
+} from '../src/lib/artifactSrcDoc.ts'
+
+const THEME: ArtifactThemeVars = {
+  '--foreground': 'var(--t1)',
+  '--muted-foreground': 'var(--t3)',
+  '--border': 'var(--line)',
+  '--chart-1': 'var(--c-info)',
+  '--chart-2': 'var(--c-live)',
+  '--chart-3': 'var(--c-attention)',
+  '--chart-4': 'var(--t3)',
+  '--chart-5': 'var(--t4)',
+  '--font-sans': '"Inter Variable", "Inter", sans-serif',
+}
+
+function headInner(doc: string): string {
+  const match = /<head[^>]*>([\s\S]*?)<\/head>/i.exec(doc)
+  assert.ok(match, 'srcDoc must contain a head element')
+  return match[1]
+}
+
+function openingMeta(doc: string): string {
+  const match = /<meta\b[^>]*>/i.exec(headInner(doc))
+  assert.ok(match, 'head must contain the CSP meta')
+  return match[0]
+}
+
+describe('artifact srcDoc builder', () => {
+  it('locks the exact Content-Security-Policy directive set', () => {
+    assert.equal(
+      ARTIFACT_CSP,
+      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+    )
+    assert.deepEqual(ARTIFACT_THEME_VAR_NAMES, [
+      '--foreground',
+      '--muted-foreground',
+      '--border',
+      '--chart-1',
+      '--chart-2',
+      '--chart-3',
+      '--chart-4',
+      '--chart-5',
+      '--font-sans',
+    ])
+  })
+
+  it('puts the CSP meta as the first element in head, then the theme style, then the artifact', () => {
+    const doc = buildArtifactSrcDoc('<p>hello</p>', THEME)
+    const head = headInner(doc)
+
+    assert.equal(
+      openingMeta(doc),
+      `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`,
+    )
+    assert.ok(
+      head.startsWith(`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`),
+      'no tag or whitespace may precede the CSP meta in head',
+    )
+    assert.ok(head.indexOf('Content-Security-Policy') < head.indexOf('<style>'))
+    assert.ok(checkStyle(head))
+    assert.ok(doc.indexOf('</style>') < doc.indexOf('<p>hello</p>'))
+    assert.match(doc, /<body[^>]*><p>hello<\/p><\/body>/i)
+  })
+
+  it('handles an artifact with no head element', () => {
+    const doc = buildArtifactSrcDoc('<!DOCTYPE html><section class="card">No head</section>', THEME)
+    assert.equal(doc.match(/<head\b/gi)?.length, 1)
+    assert.equal(headInner(doc).indexOf('<section'), -1)
+    assert.equal(
+      openingMeta(doc),
+      `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`,
+    )
+    assert.match(doc, /<body[^>]*><section class="card">No head<\/section><\/body>/i)
+  })
+
+  it('preserves an existing head and body while keeping our CSP first and style ahead of head content', () => {
+    const input = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Prototype</title>
+    <style>.card { border: 1px solid var(--border); }</style>
+  </head>
+  <body class="prototype-surface">
+    <main class="card">Body copy</main>
+  </body>
+</html>`
+    const doc = buildArtifactSrcDoc(input, THEME)
+    const head = headInner(doc)
+
+    assert.ok(head.startsWith(`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`))
+    const styleIndex = head.indexOf('<style>')
+    assert.ok(styleIndex > 0)
+    assert.ok(styleIndex < head.indexOf('<title>Prototype</title>'))
+    assert.match(head, /<title>Prototype<\/title>/)
+    assert.match(head, /\.card \{ border: 1px solid var\(--border\); \}/)
+    assert.match(doc, /<html lang="en">/i)
+    assert.match(doc, /<body class="prototype-surface">/i)
+    assert.match(doc, /<main class="card">Body copy<\/main>/)
+  })
+
+  it('keeps hostile meta and base tags after the CSP, whether they sit before or inside head', () => {
+    const hostilePolicy = `<meta http-equiv="Content-Security-Policy" content="default-src *">`
+    const hostileBase = `<base href="/stolen/">`
+    const cases = [
+      `${hostileMetaRefresh()}${hostilePolicy}${hostileBase}<!DOCTYPE html><html><head><title>Early</title></head><body><p>one</p></body></html>`,
+      `<head>${hostileBase}${hostilePolicy}${hostileMetaRefresh()}<title>Inside</title></head><body><p>two</p></body>`,
+      `<html><head>\n  ${hostileBase}\n  ${hostilePolicy}\n</head><body><p>three</p></body></html>`,
+      `${hostileBase.toUpperCase()}${hostileMetaRefresh().toUpperCase()}<div>four</div>`,
+    ]
+
+    for (const input of cases) {
+      const doc = buildArtifactSrcDoc(input, THEME)
+      const head = headInner(doc)
+      const cspIndex = head.indexOf(`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`)
+      assert.equal(cspIndex, 0, 'our CSP meta must be the first element in head')
+      const firstMeta = openingMeta(doc)
+      assert.equal(
+        firstMeta,
+        `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`,
+        'a hostile meta must never become the first meta in head',
+      )
+
+      const ourCspAt = doc.indexOf(`content="${ARTIFACT_CSP}"`)
+      assert.ok(ourCspAt >= 0)
+      for (const hostile of ['<base', '<meta http-equiv="refresh"', '<meta http-equiv="Content-Security-Policy" content="default-src *">']) {
+        let at = doc.toLowerCase().indexOf(hostile.toLowerCase())
+        while (at !== -1) {
+          if (at !== ourCspAt && !(hostile.startsWith('<meta http-equiv="Content-Security-Policy"') && doc.slice(at).startsWith('<meta http-equiv="Content-Security-Policy" content="' + ARTIFACT_CSP + '"'))) {
+            assert.ok(at > ourCspAt, `${hostile} must not precede our CSP meta`)
+          }
+          at = doc.toLowerCase().indexOf(hostile.toLowerCase(), at + 1)
+        }
+      }
+    }
+  })
+
+  it('includes every required theme variable and ignores unrelated keys or values', () => {
+    const extra = { ...THEME, '--not-allowed': 'leak' } as ArtifactThemeVars
+    const doc = buildArtifactSrcDoc('<div>x</div>', extra)
+    const head = headInner(doc)
+    const style = /<style>([\s\S]*?)<\/style>/i.exec(head)
+    assert.ok(style)
+    for (const name of ARTIFACT_THEME_VAR_NAMES) {
+      assert.ok(style[1].includes(`${name}:`), `${name} must be present in the theme style`)
+    }
+    assert.equal(style[1].includes('--not-allowed'), false)
+    assert.match(style[1], /--font-sans:"Inter Variable", "Inter", sans-serif/)
+  })
+
+  it('cannot break out of the theme style through a hostile variable value', () => {
+    const hostile = {
+      ...THEME,
+      '--foreground': 'red;}</style><script>alert(1)</script>',
+    }
+    const doc = buildArtifactSrcDoc('<p>safe</p>', hostile)
+    assert.equal(doc.match(/<\/style>/gi)?.length, 1)
+    assert.equal(/<script/i.test(doc), false)
+    assert.equal(doc.includes('</style><script>alert(1)</script>'), false)
+    assert.match(doc, /<p>safe<\/p>/)
+  })
+})
+
+function checkStyle(head: string): boolean {
+  const match = /<style>([\s\S]*?)<\/style>/i.exec(head)
+  if (!match) return false
+  return ARTIFACT_THEME_VAR_NAMES.every((name) => match[1].includes(`${name}:`))
+}
+
+function hostileMetaRefresh(): string {
+  return `<meta http-equiv="refresh" content="0;url=/elsewhere">`
+}
