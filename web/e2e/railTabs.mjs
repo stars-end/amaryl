@@ -6,9 +6,8 @@
  * rail was a single pane.
  *
  * - exactly three tabs, in order, each a `role="tab"` button with an accessible name;
- * - exactly one of them selected;
- * - the Artifacts tab is a hand-off to #/artifacts: it owns no panel, so there are exactly
- *   two tabpanels, Inbox's and Feed's.
+ * - exactly one of them selected, with exactly one panel showing, and that panel is the
+ *   selected tab's (the Artifacts tab owns no panel: it hands off to #/artifacts).
  */
 export const RAIL_TAB_ORDER = ['inbox', 'artifacts', 'feed']
 
@@ -32,9 +31,9 @@ export async function assertRailTabs(rail, tag, fail, log = () => {}) {
     fail(`${tag}: rail tabs are ${testids.join(', ') || '(none)'}, expected ${expected.join(', ')}`)
     return false
   }
-  const selected = await tabs.evaluateAll((els) => els.filter((el) => el.getAttribute('aria-selected') === 'true').length)
-  if (selected !== 1) {
-    fail(`${tag}: expected exactly one selected rail tab, found ${selected}`)
+  const selected = await tabs.evaluateAll((els) => els.filter((el) => el.getAttribute('aria-selected') === 'true').map((el) => el.getAttribute('data-testid') || ''))
+  if (selected.length !== 1) {
+    fail(`${tag}: expected exactly one selected rail tab, found ${selected.length}`)
     return false
   }
   const listlists = await rail.locator('[role="tablist"]').count()
@@ -42,11 +41,15 @@ export async function assertRailTabs(rail, tag, fail, log = () => {}) {
     fail(`${tag}: expected one tablist in the rail, found ${listlists}`)
     return false
   }
-  const panels = await rail.locator('[role="tabpanel"]').count()
-  if (panels !== 2) {
-    fail(`${tag}: expected the Inbox and Feed panels only (Artifacts is a route), found ${panels} panels`)
+  // One panel is showing: the selected tab's own. (Artifacts owns none, so on that tab no
+  // panel is expected; the Inbox or Feed tab always has one.)
+  const panelFor = { 'inbox-rail-tab-inbox': 'inbox-rail-panel-inbox', 'inbox-rail-tab-feed': 'inbox-rail-panel-feed' }
+  const panels = await rail.locator('[role="tabpanel"]').evaluateAll((els) => els.map((el) => el.id))
+  const wantPanel = panelFor[selected[0]]
+  if (wantPanel && panels.join(',') !== wantPanel) {
+    fail(`${tag}: expected only the selected tab's panel (${wantPanel}), found ${panels.join(', ') || '(none)'}`)
     return false
   }
-  log(`${tag}: rail tabs are Inbox | Artifacts | Feed, one selected`)
+  log(`${tag}: rail tabs are Inbox | Artifacts | Feed, one selected, its panel showing`)
   return true
 }
