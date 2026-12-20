@@ -40,6 +40,7 @@ import { LAYOUT_CHOICES, LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, MAX_
 import { planQuad } from './quadLayout'
 import type { Panes } from './usePanes'
 import { PaneSessionSwitcher, titleRepeatsTrigger, triggerIdentity } from './PaneSessionSwitcher'
+import { formatTriggerLabel } from './sessionSwitcherModel'
 import { buildSwitcherList, pinnedGroups } from './sessionSwitcherModel'
 import { PaneChromeContext, PaneMetaContext, PaneSessionSwitcherContext, type HandoffDraft, type PaneChrome } from './paneMeta'
 import { createSlotMetaStore } from './paneMetaStore'
@@ -1009,8 +1010,8 @@ function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
   useEffect(() => { if (panes != null) setActive(panes) }, [panes])
   if (!ctx) return null
   const targetName = ctx.slotNames[active] ?? ''
-  const { repo, hue, pill } = triggerIdentity(ctx.list.rows, targetName)
-  const label = targetName ? (ctx.list.rows.find((r) => r.key === targetName)?.label ?? repo) : repo
+  const { repo, hue, pill, title } = triggerIdentity(ctx.list.rows, targetName)
+  const label = formatTriggerLabel(repo, title)
   return (
     <button
       type="button"
@@ -1025,7 +1026,16 @@ function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
       onClick={onOpen}
     >
       {hue != null && <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(hue) } as CSSProperties} aria-hidden />}
-      <span className="am-switcher__repo min-w-0 flex-1 truncate" data-testid="switcher-label">{label}</span>
+      <span
+        className="am-switcher__repo am-switcher__label flex min-w-0 flex-1 truncate items-center gap-1"
+        data-testid="switcher-label"
+        title={label.text}
+      >
+        <span className="am-switcher__repo-name shrink-0 whitespace-nowrap" data-testid="switcher-repo">{label.prefix}</span>
+        {label.title && (
+          <span className="am-switcher__title min-w-0 flex-1 truncate" data-testid="switcher-title">{` ${label.title}`}</span>
+        )}
+      </span>
       {pill && (
         <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] font-semibold leading-4" data-harness-pill={pill}>
           {pill}

@@ -135,7 +135,10 @@ describe('pane header layout', () => {
     assert.doesNotMatch(wide, /\.am-pane-hd__r2 \.am-pane-hd__meta \{ display: none; \}/)
     // The title is Row 1's whole point: no tier may hide it (it was `display: none` at <=280px and <=520px).
     assert.doesNotMatch(css, /\.am-pane-hd__title \{ display: none; \}/)
-    assert.match(narrow, /\.am-switcher__repo, \.am-switcher__pill \{ display: none; \}/)
+    // The trigger always spells out `<repo> / <title>` and its harness, even in the narrow tier;
+    // only the Row 2 info and the badge label give way.
+    assert.doesNotMatch(css, /\.am-switcher__repo[^}]*display: none/)
+    assert.doesNotMatch(css, /\.am-switcher__pill[^}]*display: none/)
     assert.match(narrow, /\.am-role-badge__label \{ display: none; \}/)
   })
   it('every pane surface uses the two-row header class (common header, OpenCode, agy, CF)', () => {

@@ -27,6 +27,11 @@
  *  10. the desktop dropdown is >= 540px wide (viewport-clamped) with untruncated 13px titles that
  *      wrap to two lines; every pane header is two rows with a >= 15px semibold Row 1 title at
  *      3440x1440 (4x1) and 1440x900 (2x1); no horizontal overflow at 3440x1440 / 1440x900 / 390x844.
+ *  11. every OC and agy pane header trigger (and the phone title trigger) always spells out
+ *      `<repo> / <title>` before the harness pill at 15px semibold: synthetic titles cover the
+ *      embedded-repo dedup (`lead-X · <repo>` -> `<repo> / lead-X`), `title === repo`, and a long
+ *      title in 4x1 where the title truncates while `<repo> /` stays shrink-0 and fully visible.
+ *      No child overlap, no horizontal overflow; PNGs at 3440x1440 (4x1), 1440x900 (2x1), 390x844.
  *
  * Writes PNGs (3440x1440 4x1, 1440x900 2x1, 390x844 phone) to SHOTS_DIR for lead review.
  */
@@ -1071,6 +1076,171 @@ await gate('10. Wide dropdown with untruncated titles; two-row headers with a >=
     else log(`phone: the sessions sheet is a ${dg.w.toFixed(0)}px sheet inside the viewport, no dropdown opens`)
     if ((await page.locator(`${LIST}`).count()) !== 0) fail('phone: the title opened the desktop dropdown')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-wide-phone-390x844.png') })
+    await ctx.close()
+  }
+})
+
+
+/** Overlay synthetic session titles on /api/review-targets (synthetic fixtures only). */
+const withSyntheticTitles = async (page, titles) => {
+  await page.route('**/api/review-targets', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    for (const target of body.targets ?? []) {
+      const title = titles[target.target_name]
+      if (typeof title === 'string') target.session_title = title
+    }
+    await route.fulfill({ status: response.status(), headers: response.headers(), body: JSON.stringify(body) })
+  })
+}
+
+/** Painted facts of one session trigger: full `<repo> / <title>`, the shrink-0 prefix, the harness pill. */
+const triggerLabelFacts = (trigger) => {
+    const box = (x) => {
+      const r = x.getBoundingClientRect()
+      return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.width, h: r.height }
+    }
+    const label = trigger.querySelector('[data-testid="switcher-label"]')
+    const prefix = trigger.querySelector('[data-testid="switcher-repo"]')
+    const title = trigger.querySelector('[data-testid="switcher-title"]')
+    const pill = trigger.querySelector('[data-harness-pill]')
+    const cs = label ? getComputedStyle(label) : null
+    const t = box(trigger)
+    const p = prefix ? box(prefix) : null
+    const ti = title ? box(title) : null
+    return {
+      slot: trigger.getAttribute('data-slot'),
+      text: (label?.textContent || '').replace(/\s+/g, ' ').trim(),
+      prefixText: (prefix?.textContent || '').trim(),
+      titleText: (title?.textContent || '').trim(),
+      pill: (pill?.textContent || '').trim(),
+      labelSize: cs ? parseFloat(cs.fontSize) : 0,
+      labelWeight: cs ? Number(cs.fontWeight) : 0,
+      prefixShrink: prefix ? getComputedStyle(prefix).flexShrink : '',
+      prefixVisible: Boolean(prefix) && prefix.getClientRects().length > 0 && getComputedStyle(prefix).display !== 'none' && getComputedStyle(prefix).visibility !== 'hidden',
+      prefixWhole: Boolean(prefix) && prefix.scrollWidth <= prefix.clientWidth + 1,
+      prefixInside: Boolean(p) && p.x >= t.x - 0.5 && p.right <= t.right + 0.5 && p.x >= -0.5 && p.right <= innerWidth + 0.5,
+      titleInside: Boolean(ti) ? ti.x >= t.x - 0.5 && ti.right <= t.right + 0.5 : true,
+      titleTruncated: Boolean(title) && title.scrollWidth > title.clientWidth + 1,
+      prefixOverlapsTitle: Boolean(p && ti) && p.right > ti.x + 0.5,
+      triggerOverflow: trigger.scrollWidth > trigger.clientWidth + 1,
+      triggerBox: t,
+    }
+}
+
+/** Assert one trigger against its expected `<repo> / <title>` + harness pill. */
+const assertTriggerLabel = (tag, facts, want, opts = {}) => {
+  const issues = []
+  if (facts.text !== want.text) issues.push(`text ${JSON.stringify(facts.text)} != ${JSON.stringify(want.text)}`)
+  if (facts.prefixText !== want.prefix) issues.push(`prefix ${JSON.stringify(facts.prefixText)} != ${JSON.stringify(want.prefix)}`)
+  if (facts.titleText !== want.title) issues.push(`title ${JSON.stringify(facts.titleText)} != ${JSON.stringify(want.title)}`)
+  if (facts.pill !== want.pill) issues.push(`pill ${JSON.stringify(facts.pill)} != ${JSON.stringify(want.pill)}`)
+  if (!(facts.labelSize >= (opts.minSize ?? 15))) issues.push(`label ${facts.labelSize}px < ${opts.minSize ?? 15}px`)
+  if (!(facts.labelWeight >= 600)) issues.push(`label weight ${facts.labelWeight}`)
+  if (facts.prefixShrink !== '0') issues.push(`prefix flexShrink ${JSON.stringify(facts.prefixShrink)} != "0"`)
+  if (!facts.prefixVisible) issues.push('repo prefix not visible')
+  if (!facts.prefixWhole) issues.push('repo prefix is clipped')
+  if (!facts.prefixInside) issues.push(`repo prefix outside trigger/viewport ${JSON.stringify(facts.triggerBox)}`)
+  if (!facts.titleInside) issues.push('title paints past trigger')
+  if (facts.prefixOverlapsTitle) issues.push('repo prefix overlaps title')
+  if (facts.triggerOverflow) issues.push('trigger paints past its own box')
+  if (opts.expectTitleTruncated !== undefined && facts.titleTruncated !== opts.expectTitleTruncated) {
+    issues.push(`title truncated=${facts.titleTruncated}, expected ${opts.expectTitleTruncated}`)
+  }
+  if (issues.length) fail(`${tag}: ${issues.join('; ')}`)
+  else log(`${tag}: ${JSON.stringify(facts.text)} + ${facts.pill} at ${facts.labelSize}px/${facts.labelWeight}, repo prefix shrink-0 visible`)
+}
+
+await gate('11. Every OC and agy pane header and the phone title show `<repo> / <title>` before the harness pill', async () => {
+  const LONG_AGY = 'Investigating Dev Regressions And Production Status Across The Whole Fleet While Reviewing Catppuccin PR Testing'
+  const titles = {
+    'lumen-park:agy': 'Catppuccin PR Testing And Amaryl Lead',
+    'lumen-park:oc': 'lead-lumen · lumen-park',
+    'quill-ferry:agy': LONG_AGY,
+    'quill-ferry:oc': 'quill-ferry lead',
+    'orchid-bay:agy': 'orchid-bay',
+    'orchid-bay:oc': 'orchid-bay',
+  }
+  // 4x1 at 3440x1440: OC and agy panes side by side, including the embedded-repo dedup, title === repo,
+  // and a long title that must truncate while `<repo> /` stays fully visible.
+  {
+    const { ctx, page } = await newPage({ width: 3440, height: 1440 })
+    await withSyntheticTitles(page, titles)
+    await openSessions(page, { visible: 4, slots: [AGY('lumen-park'), OC('lumen-park'), AGY('quill-ferry'), OC('orchid-bay')] })
+    const cases = [
+      { slot: 0, harness: 'agy', want: { text: 'lumen-park / Catppuccin PR Testing And Amaryl Lead', prefix: 'lumen-park /', title: 'Catppuccin PR Testing And Amaryl Lead', pill: 'agy' } },
+      { slot: 1, harness: 'OC', want: { text: 'lumen-park / lead-lumen', prefix: 'lumen-park /', title: 'lead-lumen', pill: 'OC' } },
+      { slot: 2, harness: 'agy', want: { text: `quill-ferry / ${LONG_AGY}`, prefix: 'quill-ferry /', title: LONG_AGY, pill: 'agy' }, truncated: true },
+      { slot: 3, harness: 'OC', want: { text: 'orchid-bay', prefix: 'orchid-bay', title: '', pill: 'OC' } },
+    ]
+    const triggers = page.locator(`[data-pane-slot] ${TRIGGER}`)
+    if ((await triggers.count()) !== 4) fail(`labels(4x1): ${await triggers.count()} triggers, expected 4`)
+    for (const c of cases) {
+      const trigger = page.locator(`[data-pane-slot="${c.slot}"] ${TRIGGER}`).first()
+      const facts = await trigger.evaluate(triggerLabelFacts)
+      assertTriggerLabel(`labels(4x1, ${c.harness})`, facts, c.want, c.truncated ? { expectTitleTruncated: true } : {})
+      const geo = await trigger.evaluate(triggerGeometry)
+      if (geo.overlaps.length || !geo.inside) fail(`labels(4x1, ${c.harness}): trigger children overlap ${geo.overlaps.join('; ')}${geo.inside ? '' : ' (outside trigger)'}`)
+      const hit = await trigger.evaluate(headerOverlaps)
+      if (hit.overlaps.length) fail(`labels(4x1, ${c.harness}): trigger overlaps header siblings ${hit.overlaps.join(', ')}`)
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+    if (overflow > 0) fail(`labels(4x1): horizontal overflow of ${overflow}px`)
+    else log('labels(4x1): no horizontal overflow at 3440x1440')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-labels-4x1-3440x1440.png') })
+    await ctx.close()
+  }
+  // 2x1 at 1440x900: an OC and an agy pane side by side, both spelling `<repo> / <title>`.
+  {
+    const { ctx, page } = await newPage({ width: 1440, height: 900 })
+    await withSyntheticTitles(page, titles)
+    await openSessions(page, { visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')] })
+    const cases = [
+      { slot: 0, harness: 'OC', want: { text: 'lumen-park / lead-lumen', prefix: 'lumen-park /', title: 'lead-lumen', pill: 'OC' } },
+      { slot: 1, harness: 'agy', want: { text: 'lumen-park / Catppuccin PR Testing And Amaryl Lead', prefix: 'lumen-park /', title: 'Catppuccin PR Testing And Amaryl Lead', pill: 'agy' } },
+    ]
+    for (const c of cases) {
+      const trigger = page.locator(`[data-pane-slot="${c.slot}"] ${TRIGGER}`).first()
+      const facts = await trigger.evaluate(triggerLabelFacts)
+      assertTriggerLabel(`labels(2x1, ${c.harness})`, facts, c.want)
+      const geo = await trigger.evaluate(triggerGeometry)
+      if (geo.overlaps.length || !geo.inside) fail(`labels(2x1, ${c.harness}): trigger children overlap ${geo.overlaps.join('; ')}${geo.inside ? '' : ' (outside trigger)'}`)
+      const hit = await trigger.evaluate(headerOverlaps)
+      if (hit.overlaps.length) fail(`labels(2x1, ${c.harness}): trigger overlaps header siblings ${hit.overlaps.join(', ')}`)
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+    if (overflow > 0) fail(`labels(2x1): horizontal overflow of ${overflow}px`)
+    else log('labels(2x1): no horizontal overflow at 1440x900')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-labels-2x1-1440x900.png') })
+    await ctx.close()
+  }
+  // Phone 390x844: the same formatter on the title trigger; OC dedup, then an agy long title truncates
+  // while `<repo> /` stays visible, with no horizontal overflow.
+  {
+    const { ctx, page } = await newPage({ width: 390, height: 844 })
+    await withSyntheticTitles(page, titles)
+    await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
+    await page.waitForFunction(() => (document.querySelector('.oc-phone-bar [data-testid="switcher-label"]')?.textContent || '').includes(' / '), null, { timeout: 5000 })
+    const trigger = page.locator(`.oc-phone-bar ${TRIGGER}`).first()
+    const first = await trigger.evaluate(triggerLabelFacts)
+    assertTriggerLabel('labels(phone, OC)', first, { text: 'lumen-park / lead-lumen', prefix: 'lumen-park /', title: 'lead-lumen', pill: 'OC' }, { minSize: 13 })
+    const geo1 = await trigger.evaluate(triggerGeometry)
+    if (geo1.overlaps.length || !geo1.inside) fail(`labels(phone, OC): trigger children overlap ${geo1.overlaps.join('; ')}`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-labels-phone-390x844.png') })
+    await trigger.click({ timeout: 5000 })
+    const sheet = page.locator('[data-testid="phone-repo-sheet"]')
+    await sheet.waitFor({ state: 'visible', timeout: 5000 })
+    await sheet.locator('[data-key="quill-ferry:agy"]').click()
+    await page.waitForFunction(() => document.querySelector('.oc-phone-bar [data-testid="session-switcher"]')?.getAttribute('data-session') === 'quill-ferry:agy', null, { timeout: 8000 })
+    const secondTrigger = page.locator(`.oc-phone-bar ${TRIGGER}`).first()
+    const second = await secondTrigger.evaluate(triggerLabelFacts)
+    assertTriggerLabel('labels(phone, agy long)', second, { text: `quill-ferry / ${LONG_AGY}`, prefix: 'quill-ferry /', title: LONG_AGY, pill: 'agy' }, { minSize: 13, expectTitleTruncated: true })
+    const geo2 = await secondTrigger.evaluate(triggerGeometry)
+    if (geo2.overlaps.length || !geo2.inside) fail(`labels(phone, agy): trigger children overlap ${geo2.overlaps.join('; ')}`)
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+    if (overflow > 0) fail(`labels(phone): horizontal overflow of ${overflow}px`)
+    else log('labels(phone): no horizontal overflow at 390x844')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-labels-phone-agy-390x844.png') })
     await ctx.close()
   }
 })

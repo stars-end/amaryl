@@ -50,12 +50,12 @@ describe('two-row pane header', () => {
     // No container tier may hide the title any more: the title is the point of Row 1.
     const tiers = shell.slice(shell.indexOf('@container am-pane'))
     assert.doesNotMatch(tiers, /\.am-pane-hd__title \{ display: none; \}/, 'no container query hides the title')
-    // The switcher trigger is Row 1's primary identity: when the adjacent title repeats it, the copy is
-    // dropped (it only truncated beside the trigger) and comes back in the narrow tier, where the
-    // trigger is down to `[N] ● ▾`.
+    // The switcher trigger is Row 1's primary identity at every tier: when the adjacent title repeats
+    // it, the copy is dropped everywhere (the trigger always spells out `<repo> / <title>`; it never
+    // shrinks down to `[N] ● ▾`).
     assert.match(shell, /\.am-pane-hd__title\[data-redundant='true'\] \{ display: none; \}/)
     const narrowTier = tiers.slice(tiers.indexOf('@container am-pane (max-width: 280px)'))
-    assert.match(narrowTier, /\.am-pane-hd__title\[data-redundant='true'\] \{ display: inline-flex; \}/)
+    assert.doesNotMatch(narrowTier, /\.am-pane-hd__title\[data-redundant='true'\]/)
     for (const f of PANES) assert.match(read(f), /data-redundant=\{(?:chrome\?|d)\.titleRepeatsTrigger \|\| undefined\}/, `${f}: Row 1 title yields to the trigger`)
     // Inside the fixed-height header the title is one line that gives way with an ellipsis (never by
     // hiding); the full title is on the element and wraps in the dropdown rows.

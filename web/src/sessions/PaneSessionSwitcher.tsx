@@ -1,5 +1,5 @@
 /**
- * The per-column session dropdown: `[N] ● repo · agy|OC ▾` in every pane header, the only
+ * The per-column session dropdown: `[N] ● <repo> / <title> agy|OC ▾` in every pane header, the only
  * lead/session switcher on desktop (`1 | 2x1 | 4x1 | 2x2`). The phone has no column headers and
  * switches sessions through its own bottom sheet (SessionCanvas: the same list, the open
  * session's repo pinned first), so this mounts nothing there.
@@ -8,8 +8,8 @@
  * layout and the pick handler from context (SessionCanvas provides them once), so a
  * streaming tick in one pane never rebuilds another pane's list.
  *
- *   - trigger = the column's primary identity: `[N] ● <session title | repo> agy ▾`, title 15px
- *     semibold, number and pill 11px;
+ *   - trigger = the column's primary identity: `[N] ● <repo> / <session title> agy ▾`, title 15px
+ *     semibold, number and pill 11px; `<repo> /` stays shrink-0 so narrow columns truncate the title;
  *   - grouped by repo, each repo its own `--repo-h` colour dot, in sidebar order;
  *   - explicit `agy` / `OC` text pill per row (never a bare shape);
  *   - needs-you and unread badges on the rows; a quiet roll-up badge on the trigger
@@ -23,7 +23,7 @@ import { ChevronDown, Search } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { PaneChromeContext, PaneSessionSwitcherContext } from './paneMeta'
-import { filterSwitcherRows, switcherRollup, triggerIdentity, type SwitcherList } from './sessionSwitcherModel'
+import { filterSwitcherRows, formatTriggerLabel, switcherRollup, triggerIdentity, type SwitcherList } from './sessionSwitcherModel'
 
 export { triggerIdentity, titleRepeatsTrigger } from './sessionSwitcherModel'
 
@@ -37,6 +37,7 @@ export function PaneSessionSwitcher({ slot }: { slot: number }) {
   const current = chrome?.targetName ?? ''
   const list = ctx?.list ?? EMPTY_LIST
   const identity = useMemo(() => triggerIdentity(list.rows, current), [list, current])
+  const label = useMemo(() => formatTriggerLabel(identity.repo, identity.title), [identity])
   const rollup = useMemo(() => switcherRollup(list.rows), [list])
   const shown = useMemo(() => filterSwitcherRows(list.rows, query), [list, query])
   // Desktop only. A trigger that was merely CSS-hidden on the phone would still open its list,
@@ -50,16 +51,14 @@ export function PaneSessionSwitcher({ slot }: { slot: number }) {
       <PopoverTrigger
           type="button"
           className={cn(
-            // The trigger is Row 1's primary identity on desktop: the session title (else the repo) at 15px
-            // semibold, the slot number and harness pill at 11px. It keeps the size of its content and never
-            // overlaps its header neighbours: inside it only the label gives way (it truncates); outside,
-            // the pane's adjacent title drops first when it repeats the trigger, or gives way in a narrow
-            // pane (shell.css). The slot number, repo dot, harness pill, roll-up badge and caret keep
-            // their size.
+            // The trigger is Row 1's primary identity on desktop: `<repo> / <session title>` at 15px
+            // semibold, the slot number and harness pill at 11px. `<repo> /` is shrink-0 and the title
+            // truncates inside its own span, so a narrow pane never hides the project name. The slot
+            // number, repo dot, harness pill, roll-up badge and caret keep their size.
             'am-switcher inline-flex max-w-full min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-accent',
             'h-[28px] px-1.5 text-[15px] font-semibold',
           )}
-          aria-label={`Session in column ${slot + 1}: ${identity.repo || 'none'}. Switch session`}
+          aria-label={`Session in column ${slot + 1}: ${label.text || 'none'}. Switch session`}
           data-testid="session-switcher"
           data-slot={slot}
           data-session={current || undefined}
@@ -73,7 +72,16 @@ export function PaneSessionSwitcher({ slot }: { slot: number }) {
           {identity.hue != null && (
             <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(identity.hue) } as CSSProperties} aria-hidden />
           )}
-          <span className="am-switcher__repo am-switcher__label min-w-0 flex-1 truncate font-semibold leading-tight" data-testid="switcher-label">{identity.title || identity.repo}</span>
+          <span
+            className="am-switcher__repo am-switcher__label flex min-w-0 flex-1 truncate font-semibold leading-tight items-center gap-1"
+            data-testid="switcher-label"
+            title={label.text}
+          >
+            <span className="am-switcher__repo-name shrink-0 whitespace-nowrap" data-testid="switcher-repo">{label.prefix}</span>
+            {label.title && (
+              <span className="am-switcher__title min-w-0 flex-1 truncate" data-testid="switcher-title">{` ${label.title}`}</span>
+            )}
+          </span>
           {identity.pill && (
             <span className="am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[11px] font-semibold leading-4" data-harness-pill={identity.pill}>
               {identity.pill}

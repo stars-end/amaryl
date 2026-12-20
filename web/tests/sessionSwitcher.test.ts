@@ -11,7 +11,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fc from 'fast-check'
 
-import { buildSwitcherList, filterSwitcherRows, HARNESS_PILL, pinnedGroups, switcherRollup, titleRepeatsTrigger, triggerIdentity } from '../src/sessions/sessionSwitcherModel.ts'
+import { buildSwitcherList, filterSwitcherRows, formatTriggerLabel, HARNESS_PILL, pinnedGroups, switcherRollup, titleRepeatsTrigger, triggerIdentity } from '../src/sessions/sessionSwitcherModel.ts'
 import { initialSlotState, slots, isVisible, slotOfSession, type OpenedSession, type SlotState } from '../src/sessions/slotReducer.ts'
 import { defaultLayout, makeSlot, MAX_SLOTS, type SlotsLayout } from '../src/sessions/paneSlots.ts'
 import { paneMenuItems } from '../src/sessions/paneMenu.ts'
@@ -438,17 +438,28 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     assert.match(shellCss, /\.am-pane-hd__title \{ max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)
   })
 
-  it('only the label gives way inside a trigger; number, dot, pill, badge and caret keep their box', () => {
+  it('only the title gives way inside a trigger; `<repo> /` stays shrink-0 and number, dot, pill, badge and caret keep their box', () => {
     for (const cls of ['am-switcher__n', 'am-switcher__dot', 'am-switcher__pill', 'am-switcher__needs']) {
       const tag = switcher.slice(switcher.indexOf(`className="${cls}`))
       const own = tag.slice(0, tag.indexOf('>'))
       assert.match(own, /\bshrink-0\b/, `${cls} keeps its size`)
     }
     const label = switcher.slice(switcher.indexOf('className="am-switcher__repo'), switcher.indexOf('data-testid="switcher-label"'))
-    assert.match(label, /min-w-0 flex-1 truncate font-semibold/, 'the label alone shrinks and truncates')
+    assert.match(label, /min-w-0 flex-1 truncate font-semibold/, 'the label shrinks as a whole')
+    // The repo prefix is shrink-0, never truncated; the title alone gives way with an ellipsis.
+    assert.match(switcher, /am-switcher__repo-name shrink-0 whitespace-nowrap/)
+    assert.match(switcher, /am-switcher__title min-w-0 flex-1 truncate/)
+    assert.match(switcher, /formatTriggerLabel\(identity\.repo, identity\.title\)/)
+    // The desktop pane header and the phone title use the same formatter and structure.
+    assert.match(canvas, /import \{ formatTriggerLabel \} from '\.\/sessionSwitcherModel'/)
+    assert.match(canvas, /formatTriggerLabel\(repo, title\)/)
+    const phone = canvas.slice(canvas.indexOf('function PhoneRepoSheetTrigger('), canvas.indexOf('function PhoneRepoSheet('))
+    assert.match(phone, /am-switcher__repo-name shrink-0 whitespace-nowrap/)
+    assert.match(phone, /am-switcher__title min-w-0 flex-1 truncate/)
+    assert.match(phone, /data-testid="switcher-label"/)
     // The trigger is Row 1's primary identity (15px semibold, h-7). The phone has no trigger here:
     // its title opens the sessions sheet (SessionCanvas).
-    assert.match(switcher, /'h-\[28px\] px-1.5 text-\[15px\] font-semibold'/)
+    assert.match(switcher, /'h-\[28px\] px-1\.5 text-\[15px\] font-semibold'/)
     assert.doesNotMatch(switcher, /phone \?/, 'the dropdown has no phone branch (the phone switches through its sessions sheet)')
     assert.match(switcher, /am-switcher__n shrink-0 font-mono text-\[11px\]/)
     assert.match(switcher, /am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-\[11px\]/)
@@ -458,6 +469,70 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
 
   it('the phone trigger shows the harness pill (the phone no longer hides it)', () => {
     assert.doesNotMatch(shellCss, /\.am-switcher--phone \.am-switcher__pill \{ display: none; \}/)
+  })
+})
+
+describe('trigger label formatter: always `<repo> / <title>` before the harness pill', () => {
+  it('spells out the repo, then the title; a missing title falls back to the repo alone', () => {
+    assert.deepEqual(formatTriggerLabel('acme-web', 'Catppuccin PR Testing And Amaryl Lead'), {
+      repo: 'acme-web',
+      title: 'Catppuccin PR Testing And Amaryl Lead',
+      prefix: 'acme-web /',
+      text: 'acme-web / Catppuccin PR Testing And Amaryl Lead',
+    })
+    assert.deepEqual(formatTriggerLabel('lumen-park', ''), { repo: 'lumen-park', title: '', prefix: 'lumen-park', text: 'lumen-park' })
+    assert.deepEqual(formatTriggerLabel('lumen-park', '   '), { repo: 'lumen-park', title: '', prefix: 'lumen-park', text: 'lumen-park' })
+  })
+
+  it('never duplicates the repo when the title already embeds it', () => {
+    assert.deepEqual(formatTriggerLabel('acme-web', 'lead-acme · acme-web'), {
+      repo: 'acme-web',
+      title: 'lead-acme',
+      prefix: 'acme-web /',
+      text: 'acme-web / lead-acme',
+    })
+    assert.deepEqual(formatTriggerLabel('lumen-park', 'lumen-park lead'), {
+      repo: 'lumen-park',
+      title: 'lead',
+      prefix: 'lumen-park /',
+      text: 'lumen-park / lead',
+    })
+    assert.deepEqual(formatTriggerLabel('lumen-park', 'lumen-park buddy'), {
+      repo: 'lumen-park',
+      title: 'buddy',
+      prefix: 'lumen-park /',
+      text: 'lumen-park / buddy',
+    })
+    // Case does not matter, and a title that is only the repo shows just the repo.
+    assert.deepEqual(formatTriggerLabel('acme-web', 'Lead-Acme · ACME-WEB'), {
+      repo: 'acme-web',
+      title: 'Lead-Acme',
+      prefix: 'acme-web /',
+      text: 'acme-web / Lead-Acme',
+    })
+    assert.deepEqual(formatTriggerLabel('lumen-park', 'Lumen-Park'), { repo: 'lumen-park', title: '', prefix: 'lumen-park', text: 'lumen-park' })
+    assert.deepEqual(formatTriggerLabel('acme-web', 'acme-web'), { repo: 'acme-web', title: '', prefix: 'acme-web', text: 'acme-web' })
+  })
+
+  it('property: the output starts with the repo, names it at most once, and separates prefix and title', () => {
+    const word = fc.stringMatching(/^[A-Za-z][A-Za-z-]{0,10}$/)
+    const textArb = fc.string({ maxLength: 40 })
+    fc.assert(
+      fc.property(word, textArb, (repo, rawTitle) => {
+        const label = formatTriggerLabel(repo, rawTitle)
+        assert.ok(label.text.startsWith(repo), `${JSON.stringify(label)} starts with ${JSON.stringify(repo)}`)
+        assert.ok(label.text.toLowerCase().split(repo.toLowerCase()).length - 1 <= 1, `${JSON.stringify(label)} repeats ${JSON.stringify(repo)}`)
+        if (label.title) {
+          assert.equal(label.prefix, `${repo} /`)
+          assert.equal(label.text, `${repo} / ${label.title}`)
+          assert.equal(label.title.toLowerCase().includes(repo.toLowerCase()), false, 'title carries no repo copy')
+        } else {
+          assert.equal(label.prefix, repo)
+          assert.equal(label.text, repo)
+        }
+      }),
+      { numRuns: 400 },
+    )
   })
 })
 
@@ -488,14 +563,15 @@ describe('header trigger identity', () => {
     assert.equal(titleRepeatsTrigger('sable-ridge', triggerIdentity(rows, 'sable-ridge:oc')), true)
   })
 
-  it('property: the title is redundant iff, trimmed and case-folded, it equals the trigger title or (no trigger title) the repo', () => {
+  it('property: the title is redundant iff it repeats the raw title, the formatted trigger title/text, or the repo', () => {
     const word = fc.stringMatching(/^[A-Za-z-]{0,12}$/)
     fc.assert(
       fc.property(word, word, word, (repo, label, title) => {
         const id = triggerIdentity([{ ...rows[0], repo, label }], `${repo}:oc`)
+        const shown = formatTriggerLabel(id.repo, id.title)
         const t = title.trim().toLowerCase()
-        const expected = t !== '' && (t === id.title.trim().toLowerCase() || (id.title === '' && t === repo.trim().toLowerCase()))
-        assert.equal(titleRepeatsTrigger(title, id), expected)
+        const candidates = [id.title, shown.title, shown.text, id.repo].map((x) => x.trim().toLowerCase()).filter(Boolean)
+        assert.equal(titleRepeatsTrigger(title, id), t !== '' && candidates.includes(t))
       }),
       { numRuns: 300 },
     )

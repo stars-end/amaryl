@@ -444,9 +444,26 @@ async function placeholderFacts(page) {
     if (!agy) fail('phone: the picked agy session is not on screen after the pick')
     const live = await page.evaluate(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.profiles.v1') || 'null')?.profiles?.phone)
     if (live?.visible !== 1 || live?.slots?.[0]?.targetName !== 'quill-ferry:agy') fail(`phone: the phone profile is ${JSON.stringify(live?.visible)} / ${live?.slots?.[0]?.targetName}`)
-    // The title now names the new session and its repo's hue.
-    const trig = await page.locator('.oc-phone-bar ' + TRIGGER).evaluate((el) => ({ repo: el.getAttribute('data-repo'), label: (el.querySelector('[data-testid="switcher-label"]')?.textContent || '').trim() }))
+    // The title now names `<repo> / <title>` and its repo's hue; the repo prefix stays shrink-0/visible.
+    const trig = await page.locator('.oc-phone-bar ' + TRIGGER).evaluate((el) => {
+      const label = el.querySelector('[data-testid="switcher-label"]')
+      const prefix = el.querySelector('[data-testid="switcher-repo"]')
+      const title = el.querySelector('[data-testid="switcher-title"]')
+      const t = el.getBoundingClientRect()
+      const p = prefix?.getBoundingClientRect()
+      return {
+        repo: el.getAttribute('data-repo'),
+        label: (label?.textContent || '').replace(/\s+/g, ' ').trim(),
+        prefix: (prefix?.textContent || '').trim(),
+        title: (title?.textContent || '').trim(),
+        prefixShrink: prefix ? getComputedStyle(prefix).flexShrink : '',
+        prefixInside: Boolean(p) && p.x >= t.x - 0.5 && p.right <= t.right + 0.5 && p.x >= -0.5 && p.right <= innerWidth + 0.5,
+      }
+    })
     if (trig.repo !== 'quill-ferry') fail(`phone: the title names repo ${JSON.stringify(trig.repo)} after the pick, expected quill-ferry`)
+    if (trig.label !== 'quill-ferry / buddy' || trig.prefix !== 'quill-ferry /' || trig.title !== 'buddy') fail(`phone: the title is ${JSON.stringify(trig.label)} (${JSON.stringify(trig.prefix)} + ${JSON.stringify(trig.title)}), expected "quill-ferry / buddy"`)
+    else if (trig.prefixShrink !== '0' || !trig.prefixInside) fail(`phone: the repo prefix is not shrink-0/inside the trigger (${JSON.stringify(trig)})`)
+    else log(`phone: the title reads ${JSON.stringify(trig.label)} with its shrink-0 repo prefix inside the trigger`)
     // Reopened, the sheet now pins the NEW session's repo first and marks the new session. Only
     // reached when the pick closed the sheet (a sheet still open blocks its own title).
     if (!closedAfterPick) fail('phone: skipped the reopen check: the sheet never closed after the pick')

@@ -235,9 +235,10 @@ await gate('1. Two-row headers: 15px semibold title in Row 1 of every column, co
   await page.waitForTimeout(500)
   const narrow = (await headerRows(page)).filter((t) => t.w <= 280)
   if (narrow.length === 0) fail('header tiers: 2x2 at 768px did not reach the narrow tier')
-  else if (narrow.some((t) => t.switcherLabel !== 'none')) fail(`header tiers: narrow tier wrong ${JSON.stringify(narrow)}`)
-  else if (narrow.some((t) => !t.title?.shown || t.title.size < 15)) fail(`narrow tier: the Row 1 title is hidden or small (it is Row 1's name again when the trigger is down to [N] ● ▾) ${JSON.stringify(narrow.map((t) => t.title))}`)
-  else log(`narrow tier (<= 280px): dropdown down to [N] ● ▾, the Row 1 title still shown at ${narrow[0].title.size}px (${narrow.map((t) => t.w).join('/')}px)`)
+  else if (narrow.some((t) => t.switcherLabel === 'none')) fail(`header tiers: narrow tier hides the switcher repo/title ${JSON.stringify(narrow)}`)
+  else if (narrow.some((t) => !t.title?.shown || t.title.size < 15 || t.title.weight < 600)) fail(`narrow tier: the Row 1 identity is hidden or small ${JSON.stringify(narrow.map((t) => t.title))}`)
+  else if (narrow.some((t) => !/\b\w[\w-]* \/ /.test(t.title.text))) fail(`narrow tier: the trigger no longer spells <repo> / <title> ${JSON.stringify(narrow.map((t) => t.title?.text))}`)
+  else log(`narrow tier (<= 280px): the trigger still spells <repo> / <title> at ${narrow[0].title.size}px with the title truncating inside its span (${narrow.map((t) => t.w).join('/')}px)`)
   await ctx.close()
 })
 /** Row 1 identity, as painted: the switcher label's type, and whether anything in the strip is cut off. */

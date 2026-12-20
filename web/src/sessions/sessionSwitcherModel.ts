@@ -178,6 +178,63 @@ export function switcherRollup(rows: readonly SwitcherRow[]): SwitcherRollup {
   return { needsYou, unread }
 }
 
+/** The shrink-0 repo prefix and the truncating title the trigger paints before its harness pill. */
+export interface TriggerLabel {
+  repo: string
+  /** Distinct session title with any embedded repo copy removed; `''` when only the repo remains. */
+  title: string
+  /** The part that never truncates: `<repo> /` when a title follows, else `<repo>`. */
+  prefix: string
+  /** Full visible text: `<repo> / <title>`, or just `<repo>` when there is no distinct title. */
+  text: string
+}
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * One pure formatter for every session trigger (desktop pane header and phone title):
+ * always spell out `<repo> / <title>` before the harness pill, keeping the repo visible.
+ * A title that already embeds the repo (`lead-x · <repo>`) loses that copy so the repo is
+ * never named twice, and a title equal to the repo collapses to the bare repo name.
+ */
+export function formatTriggerLabel(repoValue: string, titleValue?: string | null): TriggerLabel {
+  const repo = (repoValue ?? '').trim()
+  const rawTitle = (titleValue ?? '').trim()
+  if (!repo || !rawTitle) {
+    const title = repo ? '' : rawTitle
+    return { repo, title, prefix: repo, text: repo || title }
+  }
+  // Remove whole-token copies of the repo (separated by whitespace or punctuation) first, so
+  // `lead-x · acme-web` becomes `lead-x` rather than mangling the lead name.
+  const boundary = '[\\s·•/|—–:,;()\\[\\]{}]'
+  const tokenRe = new RegExp(`(^|${boundary})${escapeRegExp(repo)}(?=$|${boundary})`, 'gi')
+  let title = rawTitle
+  let removed = false
+  title = title.replace(tokenRe, (_, before: string) => {
+    removed = true
+    return before
+  })
+  // Guarantee the repo never appears twice, even as an embedded substring.
+  const repoLower = repo.toLowerCase()
+  while (title.toLowerCase().includes(repoLower)) {
+    removed = true
+    const at = title.toLowerCase().indexOf(repoLower)
+    title = `${title.slice(0, at)} ${title.slice(at + repo.length)}`
+  }
+  title = title.replace(/\s+/g, ' ').trim()
+  if (removed) {
+    title = title
+      .replace(/\s*([·•/|—–])(?:\s*\1)*\s*/g, ' $1 ')
+      .replace(/^[\s·•/|—–:,;()\[\]{}-]+/, '')
+      .replace(/[\s·•/|—–:,;()\[\]{}-]+$/, '')
+      .trim()
+  }
+  if (!title || title.toLowerCase() === repoLower) {
+    return { repo, title: '', prefix: repo, text: repo }
+  }
+  return { repo, title, prefix: `${repo} /`, text: `${repo} / ${title}` }
+}
+
 /**
  * Which repo and harness a header trigger names: repo from the sidebar groups, harness from the row.
  * `title` is the session's own title (the dropdown row label) when it has one, else `''`; the desktop
@@ -196,5 +253,12 @@ export function triggerIdentity(rows: readonly SwitcherRow[], targetName: string
  */
 export const titleRepeatsTrigger = (title: string | undefined, identity: { title: string; repo: string }) => {
   const t = (title ?? '').trim().toLowerCase()
-  return Boolean(t) && (t === identity.title.trim().toLowerCase() || (!identity.title && t === identity.repo.trim().toLowerCase()))
+  if (!t) return false
+  const label = formatTriggerLabel(identity.repo, identity.title)
+  return (
+    t === identity.title.trim().toLowerCase() ||
+    t === label.title.trim().toLowerCase() ||
+    t === label.text.trim().toLowerCase() ||
+    t === identity.repo.trim().toLowerCase()
+  )
 }

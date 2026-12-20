@@ -158,8 +158,9 @@
 
 /* Pane headers (two rows: 60px, 64px in the four-column row; desktop only, phone keeps its wrapping
    header). Each pane frame is a size container, so the header sheds secondary chrome by the pane's
-   own width (not the viewport): the Row 1 title is ALWAYS shown at every tier; only Row 2's meta
-   and the switcher's own extras give way (repo name at <=280px). */
+   own width (not the viewport): the Row 1 identity is ALWAYS shown at every tier; only Row 2's
+   secondary info gives way. The switcher trigger keeps `<repo> /` and its harness pill visible and
+   truncates only the session title span. */
 @media (min-width: 768px) {
   .am-pane-frame { container-type: inline-size; container-name: am-pane; }
   .am-pane-hd { height: var(--pane-header-h); min-height: var(--pane-header-h); overflow: hidden; }
@@ -178,15 +179,12 @@
     .am-pane-hd__r2 .am-pane-hd__info { display: none; }
     .am-pane-hd__snippets { display: none; }
     .am-role-badge.am-pane-hd__badge { max-width: 120px; }
-    .am-switcher__repo { max-width: 120px; }
   }
   @container am-pane (max-width: 280px) {
     .am-role-badge.am-pane-hd__badge { max-width: none; padding: 0 5px; }
     .am-role-badge.am-pane-hd__badge .am-role-badge__label { display: none; }
-    /* Narrow column: the dropdown trigger keeps `[N] ● ▾` (column, repo hue, affordance); names are in the list. */
-    .am-switcher__repo, .am-switcher__pill { display: none; }
-    /* The trigger is down to `[N] ● ▾` here, so the title it repeated is Row 1's name again. */
-    .am-pane-hd__title[data-redundant='true'] { display: inline-flex; }
+    /* Narrow column: the dropdown trigger still names `<repo> / <title>` and its harness; the
+       title truncates inside its span while `<repo> /` stays shrink-0 and visible. */
   }
 }
 @media (max-width: 767px) {
