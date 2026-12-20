@@ -68,6 +68,8 @@ describe('ArtifactsView: the Interact | Annotate toggle', () => {
       assert.equal(attr(interact, 'aria-pressed'), 'true', 'Interact is the default view')
       assert.equal(attr(annotate, 'aria-pressed'), 'false')
       assert.match(html, /role="group"[^>]*aria-label="View mode"/)
+      assert.doesNotMatch(interact, /transition-colors/, 'the active pill paints immediately, never mid-fade')
+      assert.doesNotMatch(annotate, /transition-colors/, 'the active pill paints immediately, never mid-fade')
       // The default view still renders the ordinary viewer body, not the annotator.
       assert.doesNotMatch(html, /data-testid="artifact-annotator"/)
     })
@@ -101,6 +103,9 @@ describe('ArtifactAnnotator (static render)', () => {
       textError: null,
     })
     assert.match(html, /data-testid="artifact-annotate-image-stage"/)
+    const frame = /<div\b[^>]*data-testid="artifact-annotate-image-frame"[^>]*>/.exec(html)?.[0] || ''
+    assert.ok(frame, 'the image and overlay live in one tight frame')
+    assert.match(html, /data-testid="artifact-annotate-image-frame"[\s\S]*<img\b[^>]*data-testid="artifact-viewer-image"/)
     assert.equal(attr(/<img\b[^>]*data-testid="artifact-viewer-image"[^>]*>/.exec(html)?.[0] || '', 'src'), `/api/artifacts/${item.id}/files/shot.png`)
     assert.match(html, /data-testid="annotations-empty"/)
     const send = tag(html, 'annotations-send-draft')
@@ -170,5 +175,24 @@ describe('Annotate mode source: no send and no store write', () => {
     assert.doesNotMatch(annotatorSource, /XMLHttpRequest|sendBeacon/)
     assert.doesNotMatch(annotatorSource, /method\s*:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/i)
     assert.doesNotMatch(annotatorSource, /dangerouslySetInnerHTML/)
+  })
+
+  it('measures the image rect relative to the tight image frame, not the outer stage', () => {
+    const frameAt = annotatorSource.indexOf('data-testid="artifact-annotate-image-frame"')
+    const imgAt = annotatorSource.indexOf('data-testid="artifact-viewer-image"', frameAt)
+    const overlayAt = annotatorSource.indexOf('data-testid="artifact-annotate-overlay"', imgAt)
+    assert.ok(frameAt >= 0 && imgAt > frameAt && overlayAt > imgAt, 'the overlay is nested inside the frame with the img')
+    assert.match(annotatorSource, /const frame = frameRef\.current/)
+    assert.match(annotatorSource, /const frameRect = frame\.getBoundingClientRect\(\)/)
+    assert.doesNotMatch(annotatorSource, /stageRect/, 'the overlay must not be positioned from the centering stage')
+  })
+
+  it('keeps a text selection through the Highlight selection click and uses readable pin/box badges', () => {
+    assert.match(annotatorSource, /data-testid="annotations-highlight-selection"[\s\S]{0,300}onMouseDown=\{\(event\) => event\.preventDefault\(\)\}/)
+    assert.match(
+      annotatorSource,
+      /data-testid="annotation-pin"[\s\S]{0,500}size-5 -translate-x-1\/2 -translate-y-1\/2[^"]*text-\[10px\]/,
+    )
+    assert.match(annotatorSource, /-top-5 left-0 inline-flex size-5[^"]*text-\[10px\]/)
   })
 })

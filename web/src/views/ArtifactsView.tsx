@@ -500,7 +500,7 @@ export function ArtifactsView({
                   aria-pressed={!annotating}
                   onClick={() => setAnnotating(false)}
                   className={cn(
-                    'inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:h-8 max-sm:px-2 max-sm:text-[11px]',
+                    'inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[10.5px] font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:h-8 max-sm:px-2 max-sm:text-[11px]',
                     !annotating ? 'bg-accent text-foreground' : 'bg-transparent text-muted-foreground hover:text-foreground',
                   )}
                 >
@@ -512,7 +512,7 @@ export function ArtifactsView({
                   aria-pressed={annotating}
                   onClick={() => setAnnotating(true)}
                   className={cn(
-                    'inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:h-8 max-sm:px-2 max-sm:text-[11px]',
+                    'inline-flex h-5 cursor-pointer items-center rounded-sm px-1.5 text-[10.5px] font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-sm:h-8 max-sm:px-2 max-sm:text-[11px]',
                     annotating ? 'bg-accent text-foreground' : 'bg-transparent text-muted-foreground hover:text-foreground',
                   )}
                 >

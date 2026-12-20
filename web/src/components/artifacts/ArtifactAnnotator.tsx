@@ -89,7 +89,9 @@ function ImageAnnotationWorkspace({
   sendNote,
 }: Omit<ArtifactAnnotatorProps, 'text' | 'textLoading' | 'textError'>) {
   const stageRef = useRef<HTMLDivElement>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
+  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
   const [contentRect, setContentRect] = useState<Rect | null>(null)
   const [dragPreview, setDragPreview] = useState<ImageBoxTarget | null>(null)
   const [cursor, setCursor] = useState<ImagePinTarget>({ x: 0.5, y: 0.5 })
@@ -98,32 +100,44 @@ function ImageAnnotationWorkspace({
   const src = fileSrc(manifest, file)
 
   const viewportContentRect = (): Rect | null => {
-    const stage = stageRef.current
     const img = imgRef.current
-    if (!stage || !img) return null
+    if (!img) return null
     const imageRect = img.getBoundingClientRect()
     if (imageRect.width <= 0 || imageRect.height <= 0) return null
-    const natural =
+    const naturalSize =
       img.naturalWidth > 0 && img.naturalHeight > 0
         ? { width: img.naturalWidth, height: img.naturalHeight }
         : null
     return fittedImageRect(
       { left: imageRect.left, top: imageRect.top, width: imageRect.width, height: imageRect.height },
-      natural,
+      naturalSize,
+    )
+  }
+
+  const syncNatural = () => {
+    const img = imgRef.current
+    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return
+    const width = img.naturalWidth
+    const height = img.naturalHeight
+    setNatural((previous) =>
+      previous && previous.width === width && previous.height === height ? previous : { width, height },
     )
   }
 
   const measure = () => {
-    const stage = stageRef.current
+    // The frame is the tight wrapper around the <img>; measuring inside it keeps
+    // the overlay pinned to the image no matter where the centering stage moves
+    // the frame (for example when the phone's Annotations panel grows).
+    const frame = frameRef.current
     const rect = viewportContentRect()
-    if (!stage || !rect) {
+    if (!frame || !rect) {
       setContentRect(null)
       return
     }
-    const stageRect = stage.getBoundingClientRect()
+    const frameRect = frame.getBoundingClientRect()
     const local: Rect = {
-      left: rect.left - stageRect.left + stage.scrollLeft,
-      top: rect.top - stageRect.top + stage.scrollTop,
+      left: rect.left - frameRect.left + frame.scrollLeft,
+      top: rect.top - frameRect.top + frame.scrollTop,
       width: rect.width,
       height: rect.height,
     }
@@ -131,22 +145,24 @@ function ImageAnnotationWorkspace({
   }
 
   useEffect(() => {
+    setNatural(null)
     setContentRect(null)
+    syncNatural()
     measure()
     const stage = stageRef.current
+    const frame = frameRef.current
     const img = imgRef.current
-    const onLoad = () => measure()
-    img?.addEventListener('load', onLoad)
-    window.addEventListener('resize', onLoad)
+    const onResize = () => measure()
+    window.addEventListener('resize', onResize)
     let observer: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => measure())
       if (stage) observer.observe(stage)
+      if (frame) observer.observe(frame)
       if (img) observer.observe(img)
     }
     return () => {
-      img?.removeEventListener('load', onLoad)
-      window.removeEventListener('resize', onLoad)
+      window.removeEventListener('resize', onResize)
       observer?.disconnect()
     }
     // `src` is the image identity; layout changes are observed, not re-subscribed.
@@ -271,96 +287,110 @@ function ImageAnnotationWorkspace({
         onFocus={() => setShowCursor(true)}
         onBlur={() => setShowCursor(false)}
       >
-        <img
-          ref={imgRef}
-          src={src}
-          alt={manifest.title}
-          title={file.name}
-          data-testid="artifact-viewer-image"
-          data-file={file.name}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          draggable={false}
-          onLoad={measure}
-          className="block max-h-full max-w-full select-none object-contain"
-        />
-        {contentRect && (
-          <div
-            className="pointer-events-none absolute"
-            data-testid="artifact-annotate-overlay"
-            style={{
-              left: contentRect.left,
-              top: contentRect.top,
-              width: contentRect.width,
-              height: contentRect.height,
+        <div
+          ref={frameRef}
+          data-testid="artifact-annotate-image-frame"
+          className="relative max-h-full max-w-full shrink-0"
+          style={natural ? { aspectRatio: `${natural.width} / ${natural.height}` } : undefined}
+        >
+          <img
+            ref={imgRef}
+            src={src}
+            alt={manifest.title}
+            title={file.name}
+            data-testid="artifact-viewer-image"
+            data-file={file.name}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            draggable={false}
+            onLoad={() => {
+              syncNatural()
+              measure()
             }}
-          >
-            {dragPreview && (
-              <div
-                data-testid="annotation-drag-preview"
-                className="absolute border-2 border-dashed border-primary bg-accent/30"
-                style={{
-                  left: `${dragPreview.x * 100}%`,
-                  top: `${dragPreview.y * 100}%`,
-                  width: `${dragPreview.w * 100}%`,
-                  height: `${dragPreview.h * 100}%`,
-                }}
-              />
-            )}
-            {annotations.map((annotation, index) => {
-              if (annotation.kind === 'image_pin') {
-                return (
-                  <span
-                    key={annotation.id}
-                    data-testid="annotation-pin"
-                    data-annotation-id={annotation.id}
-                    data-x={annotation.target.x}
-                    data-y={annotation.target.y}
-                    className="absolute inline-flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-primary bg-primary text-[9px] font-bold text-primary-foreground shadow-[var(--shadow-popover)]"
-                    style={{ left: `${annotation.target.x * 100}%`, top: `${annotation.target.y * 100}%` }}
-                  >
-                    {index + 1}
-                  </span>
-                )
-              }
-              if (annotation.kind === 'image_box') {
-                return (
-                  <span
-                    key={annotation.id}
-                    data-testid="annotation-box"
-                    data-annotation-id={annotation.id}
-                    data-x={annotation.target.x}
-                    data-y={annotation.target.y}
-                    data-w={annotation.target.w}
-                    data-h={annotation.target.h}
-                    className="absolute border-2 border-primary bg-accent/30"
-                    style={{
-                      left: `${annotation.target.x * 100}%`,
-                      top: `${annotation.target.y * 100}%`,
-                      width: `${annotation.target.w * 100}%`,
-                      height: `${annotation.target.h * 100}%`,
-                    }}
-                  >
-                    <span className="absolute -top-4 left-0 inline-flex size-4 items-center justify-center rounded-full border border-primary bg-primary text-[9px] font-bold text-primary-foreground">
+            className={
+              natural
+                ? 'block h-full w-full select-none object-contain'
+                : 'block max-h-full max-w-full select-none object-contain'
+            }
+          />
+          {contentRect && (
+            <div
+              className="pointer-events-none absolute"
+              data-testid="artifact-annotate-overlay"
+              style={{
+                left: contentRect.left,
+                top: contentRect.top,
+                width: contentRect.width,
+                height: contentRect.height,
+              }}
+            >
+              {dragPreview && (
+                <div
+                  data-testid="annotation-drag-preview"
+                  className="absolute border-2 border-dashed border-primary bg-accent/30"
+                  style={{
+                    left: `${dragPreview.x * 100}%`,
+                    top: `${dragPreview.y * 100}%`,
+                    width: `${dragPreview.w * 100}%`,
+                    height: `${dragPreview.h * 100}%`,
+                  }}
+                />
+              )}
+              {annotations.map((annotation, index) => {
+                if (annotation.kind === 'image_pin') {
+                  return (
+                    <span
+                      key={annotation.id}
+                      data-testid="annotation-pin"
+                      data-annotation-id={annotation.id}
+                      data-x={annotation.target.x}
+                      data-y={annotation.target.y}
+                      className="absolute inline-flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-primary bg-primary text-[10px] font-bold text-primary-foreground shadow-[var(--shadow-popover)]"
+                      style={{ left: `${annotation.target.x * 100}%`, top: `${annotation.target.y * 100}%` }}
+                    >
                       {index + 1}
                     </span>
-                  </span>
-                )
-              }
-              return null
-            })}
-            {showCursor && (
-              <span
-                data-testid="annotation-keyboard-cursor"
-                className="absolute inline-flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-dashed border-primary bg-card text-[10px] font-bold text-foreground"
-                style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
-              >
-                +
-              </span>
-            )}
-          </div>
-        )}
+                  )
+                }
+                if (annotation.kind === 'image_box') {
+                  return (
+                    <span
+                      key={annotation.id}
+                      data-testid="annotation-box"
+                      data-annotation-id={annotation.id}
+                      data-x={annotation.target.x}
+                      data-y={annotation.target.y}
+                      data-w={annotation.target.w}
+                      data-h={annotation.target.h}
+                      className="absolute border-2 border-primary bg-accent/30"
+                      style={{
+                        left: `${annotation.target.x * 100}%`,
+                        top: `${annotation.target.y * 100}%`,
+                        width: `${annotation.target.w * 100}%`,
+                        height: `${annotation.target.h * 100}%`,
+                      }}
+                    >
+                      <span className="absolute -top-5 left-0 inline-flex size-5 items-center justify-center rounded-full border border-primary bg-primary text-[10px] font-bold text-primary-foreground">
+                        {index + 1}
+                      </span>
+                    </span>
+                  )
+                }
+                return null
+              })}
+              {showCursor && (
+                <span
+                  data-testid="annotation-keyboard-cursor"
+                  className="absolute inline-flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-dashed border-primary bg-card text-[10px] font-bold text-foreground"
+                  style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
+                >
+                  +
+                </span>
+              )}
+            </div>
+          )}
+        </div>
       </div>
       <AnnotationPanel
         annotations={annotations}
@@ -511,6 +541,8 @@ function TextAnnotationWorkspace({
             className="h-6 px-2 text-[11px] max-sm:h-8"
             data-testid="annotations-highlight-selection"
             title="Select text in the artifact, then add a highlight comment. Selecting text also opens a comment field."
+            // Keep the browser selection alive while the click lands on this button.
+            onMouseDown={(event) => event.preventDefault()}
             onClick={captureSelection}
           >
             Highlight selection

@@ -182,6 +182,72 @@ async function openAnnotate(page) {
   await page.locator('[data-testid="artifact-annotator"]').waitFor({ state: 'visible', timeout: 5000 })
 }
 
+async function assertOverlayAligned(page, label) {
+  const geom = await imageGeometry(page)
+  if (!geom) {
+    fail(`${label}: the image geometry could not be measured after annotations`)
+    return null
+  }
+  const dx = Math.abs(geom.overlay.left - geom.fitted.left)
+  const dy = Math.abs(geom.overlay.top - geom.fitted.top)
+  const dw = Math.abs(geom.overlay.width - geom.fitted.width)
+  const dh = Math.abs(geom.overlay.height - geom.fitted.height)
+  if (dx > 1 || dy > 1 || dw > 1 || dh > 1) {
+    fail(
+      `${label}: overlay drifted from the rendered image after annotations (overlay ${JSON.stringify(geom.overlay)}, fitted ${JSON.stringify(geom.fitted)})`,
+    )
+  } else {
+    log(`${label}: the overlay still covers the rendered image after annotations (${Math.round(geom.fitted.width)}x${Math.round(geom.fitted.height)})`)
+  }
+  return geom
+}
+
+async function assertToggleSettled(page, label) {
+  const state = await page.evaluate(() => {
+    const annotate = document.querySelector('[data-testid="artifact-viewer-mode-annotate"]')
+    const interact = document.querySelector('[data-testid="artifact-viewer-mode-interact"]')
+    if (!annotate || !interact) return null
+    const a = getComputedStyle(annotate)
+    const i = getComputedStyle(interact)
+    return {
+      pressed: annotate.getAttribute('aria-pressed'),
+      annotateBg: a.backgroundColor,
+      interactBg: i.backgroundColor,
+      annotateTransition: a.transitionDuration,
+    }
+  })
+  if (!state || state.pressed !== 'true' || state.annotateBg === state.interactBg) {
+    fail(`${label}: Annotate does not paint as the active pill (${JSON.stringify(state)})`)
+    return
+  }
+  if (!state.annotateTransition.split(',').every((d) => d.trim() === '0s')) {
+    fail(`${label}: Annotate still transitions its colours; shots can catch it mid-fade (${JSON.stringify(state)})`)
+    return
+  }
+  log(`${label}: the mode toggle paints Annotate active with no colour transition`)
+}
+
+async function assertOverlayCoversFitted(page, label) {
+  const geom = await imageGeometry(page)
+  if (!geom) {
+    fail(`${label}: the image geometry could not be measured`)
+    return null
+  }
+  if (geom.natural.width !== 800 || geom.natural.height !== 450) {
+    fail(`${label}: fixture image natural size is ${geom.natural.width}x${geom.natural.height}, expected 800x450`)
+  }
+  const dx = Math.abs(geom.overlay.left - geom.fitted.left)
+  const dy = Math.abs(geom.overlay.top - geom.fitted.top)
+  const dw = Math.abs(geom.overlay.width - geom.fitted.width)
+  const dh = Math.abs(geom.overlay.height - geom.fitted.height)
+  if (dx > 1 || dy > 1 || dw > 1 || dh > 1) {
+    fail(`${label}: overlay does not cover the rendered image content (overlay ${JSON.stringify(geom.overlay)}, fitted ${JSON.stringify(geom.fitted)})`)
+  } else {
+    log(`${label}: the overlay covers the rendered image content (${Math.round(geom.fitted.width)}x${Math.round(geom.fitted.height)})`)
+  }
+  return geom
+}
+
 async function waitForAnnotatorImage(page) {
   await page.locator(IMAGE_STAGE).waitFor({ state: 'visible', timeout: 5000 })
   await page.locator(OVERLAY).waitFor({ state: 'visible', timeout: 8000 })
@@ -193,24 +259,61 @@ async function waitForAnnotatorImage(page) {
     null,
     { timeout: 8000 },
   )
-  const geom = await imageGeometry(page)
-  if (!geom) {
-    fail('annotate: the image geometry could not be measured')
+  return assertOverlayCoversFitted(page, 'annotate')
+}
+
+async function assertFullyOnScreen(page, selector, label) {
+  const rect = await page.evaluate((sel) => {
+    const el = document.querySelector(sel)
+    if (!el) return null
+    const b = el.getBoundingClientRect()
+    return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: innerWidth, height: innerHeight }
+  }, selector)
+  if (
+    !rect ||
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    rect.left < -1 ||
+    rect.top < -1 ||
+    rect.right > rect.width + 1 ||
+    rect.bottom > rect.height + 1
+  ) {
+    fail(`${label}: ${selector} is not fully on screen for the review PNG (${JSON.stringify(rect)})`)
+    return false
+  }
+  log(`${label}: ${selector} is fully on screen for the review PNG`)
+  return true
+}
+
+async function selectTextQuote(page, needle, label) {
+  const rects = await page.evaluate((text) => {
+    const pre = document.querySelector('[data-testid="artifact-viewer-text"]')
+    if (!pre) return null
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const index = (node.nodeValue || '').indexOf(text)
+      if (index < 0) continue
+      const range = document.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index + text.length)
+      return [...range.getClientRects()].map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }))
+    }
     return null
+  }, needle)
+  if (!rects || rects.length === 0) {
+    fail(`${label}: could not locate the quote in the rendered text`)
+    return false
   }
-  if (geom.natural.width !== 800 || geom.natural.height !== 450) {
-    fail(`annotate: fixture image natural size is ${geom.natural.width}x${geom.natural.height}, expected 800x450`)
-  }
-  const dx = Math.abs(geom.overlay.left - geom.fitted.left)
-  const dy = Math.abs(geom.overlay.top - geom.fitted.top)
-  const dw = Math.abs(geom.overlay.width - geom.fitted.width)
-  const dh = Math.abs(geom.overlay.height - geom.fitted.height)
-  if (dx > 1 || dy > 1 || dw > 1 || dh > 1) {
-    fail(`annotate: overlay does not cover the rendered image content (overlay ${JSON.stringify(geom.overlay)}, fitted ${JSON.stringify(geom.fitted)})`)
-  } else {
-    log(`annotate: the overlay covers the rendered image content (${Math.round(geom.fitted.width)}x${Math.round(geom.fitted.height)})`)
-  }
-  return geom
+  // A real mouse selection from the left edge of the first character to the right edge
+  // of the last; the component captures it on mouseup.
+  const first = rects[0]
+  const last = rects[rects.length - 1]
+  const y = (first.top + first.bottom) / 2
+  await page.mouse.move(first.left + 1, y)
+  await page.mouse.down()
+  await page.mouse.move(last.right - 1, y, { steps: 8 })
+  await page.mouse.up()
+  return true
 }
 
 async function collectAnnotations(page) {
@@ -332,6 +435,7 @@ async function fillComment(page, index, comment) {
   await page.locator('[data-testid="artifact-annotator"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-1440: Enter on Annotate did not open the annotator'))
   if ((await annotate.getAttribute('aria-pressed')) === 'true') log('annotate-1440: Annotate opens from the keyboard')
   else fail('annotate-1440: Annotate is not marked pressed after keyboard activation')
+  await assertToggleSettled(page, 'annotate-1440')
 
   const geom = await waitForAnnotatorImage(page)
   if (!geom) {
@@ -380,6 +484,9 @@ async function fillComment(page, index, comment) {
       log(`annotate-1440: a drag adds an image_box at ${JSON.stringify(box)}`)
     }
     await fillComment(page, 1, 'Crop this table')
+    // The panel grew with the annotations; the overlay must still sit on the rendered image.
+    await page.waitForTimeout(250)
+    await assertOverlayAligned(page, 'annotate-1440')
 
     // Delete removes one annotation and its overlay.
     const extraAt = { x: Math.round(fitted.left + fitted.width * 0.25), y: Math.round(fitted.top + fitted.height * 0.75) }
@@ -438,33 +545,8 @@ async function fillComment(page, index, comment) {
   const endOffset = startOffset + quote.length
   if (startOffset < 0) fail('annotate-text: the quote is missing from the source fixture')
 
-  const rects = await page.evaluate((needle) => {
-    const pre = document.querySelector('[data-testid="artifact-viewer-text"]')
-    if (!pre) return null
-    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT)
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const index = (node.nodeValue || '').indexOf(needle)
-      if (index < 0) continue
-      const range = document.createRange()
-      range.setStart(node, index)
-      range.setEnd(node, index + needle.length)
-      return [...range.getClientRects()].map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }))
-    }
-    return null
-  }, quote)
-  if (!rects || rects.length === 0) {
-    fail('annotate-text: could not locate the quote in the rendered text')
-  } else {
-    // A real mouse selection from the left edge of the first character to the right edge
-    // of the last; the component captures it on mouseup.
-    const first = rects[0]
-    const last = rects[rects.length - 1]
-    const y = (first.top + first.bottom) / 2
-    await page.mouse.move(first.left + 1, y)
-    await page.mouse.down()
-    await page.mouse.move(last.right - 1, y, { steps: 8 })
-    await page.mouse.up()
-  }
+  await assertToggleSettled(page, 'annotate-text')
+  await selectTextQuote(page, quote, 'annotate-text')
   const mark = page.locator('[data-testid="artifact-viewer-md-highlight"]').first()
   await mark.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-text: selecting text and releasing added no md_highlight'))
   if ((await mark.count()) > 0) {
@@ -499,6 +581,13 @@ async function fillComment(page, index, comment) {
     },
   ]
   const expected = expectedDraft(seeded.pricing.manifest, seeded.pricing.sha256, payloadAnnotations)
+  // Before Send to draft: the rendered <mark> and its comment card are visible.
+  if ((await page.locator('[data-testid="annotation-item"] [data-testid="annotation-comment-input"]').inputValue().catch(() => '')) !== 'Clarify the rounding rule') {
+    fail('annotate-text: the comment card does not hold the highlight comment before the shot')
+  }
+  await assertFullyOnScreen(page, '[data-testid="artifact-viewer-md-highlight"]', 'annotate-text')
+  await assertFullyOnScreen(page, '[data-testid="annotation-item"] [data-testid="annotation-comment-input"]', 'annotate-text')
+  await shot(page, 'text-1440x900')
   await sendToDraft(page, expected, 'annotate-text')
   requests.stop()
   await ctx.close()
@@ -574,6 +663,24 @@ async function fillComment(page, index, comment) {
     await page.locator('[data-testid="annotation-box"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-390: the phone drag added no box'))
     await fillComment(page, 1, 'Phone box')
     if ((await page.locator(SEND).isDisabled())) fail('annotate-390: Send to draft is disabled with commented annotations')
+    // The panel grew with the annotations; re-measure after both the pin and the box.
+    await page.waitForTimeout(250)
+    const settled = await assertOverlayAligned(page, 'annotate-390')
+    if (settled) {
+      const pinBox = await page.locator('[data-testid="annotation-pin"]').first().evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+      })
+      const expectedPinCenter = {
+        x: settled.fitted.left + 0.25 * settled.fitted.width,
+        y: settled.fitted.top + 0.25 * settled.fitted.height,
+      }
+      if (Math.abs(pinBox.x - expectedPinCenter.x) > 3 || Math.abs(pinBox.y - expectedPinCenter.y) > 3) {
+        fail(`annotate-390: the pin sits at (${pinBox.x.toFixed(1)}, ${pinBox.y.toFixed(1)}), expected its normalized point on the rendered image (${expectedPinCenter.x.toFixed(1)}, ${expectedPinCenter.y.toFixed(1)})`)
+      } else {
+        log('annotate-390: the pin still sits on its normalized point on the rendered image')
+      }
+    }
     if (!(await noHorizontalOverflow(page))) fail('annotate-390: horizontal overflow on image annotate')
     else log('annotate-390: the phone image annotate surface has no horizontal overflow')
     // Header controls stay in one row, inside the bar, not overlapping.
@@ -625,8 +732,37 @@ async function fillComment(page, index, comment) {
     )
     .catch(() => fail('annotate-390: the pricing spec text did not load on the phone'))
   if ((await page.locator('[data-testid="annotations-highlight-selection"]').count()) !== 1) fail('annotate-390: no Highlight selection control on the phone')
+  await assertToggleSettled(page, 'annotate-390-text')
+  const phoneSource = ARTIFACT_FIXTURE_MD.toString()
+  const phoneQuote = 'One price per product.'
+  const phoneStart = phoneSource.indexOf(phoneQuote)
+  const phoneEnd = phoneStart + phoneQuote.length
+  await selectTextQuote(page, phoneQuote, 'annotate-390-text')
+  const phoneMark = page.locator('[data-testid="artifact-viewer-md-highlight"]').first()
+  await phoneMark.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('annotate-390: selecting text on the phone added no md_highlight'))
+  if ((await phoneMark.count()) > 0) {
+    const highlighted = await phoneMark.evaluate((el) => ({
+      text: el.textContent || '',
+      start: Number(el.getAttribute('data-start-offset')),
+      end: Number(el.getAttribute('data-end-offset')),
+    }))
+    if (highlighted.text !== phoneQuote || highlighted.start !== phoneStart || highlighted.end !== phoneEnd) {
+      fail(`annotate-390: phone highlight is ${JSON.stringify(highlighted)}, expected offsets ${phoneStart}–${phoneEnd}`)
+    } else {
+      log(`annotate-390: the phone selection renders a <mark> at source offsets ${phoneStart}–${phoneEnd}`)
+    }
+  }
+  await page
+    .waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'annotation-comment-input', null, { timeout: 3000 })
+    .catch(() => fail('annotate-390: the phone highlight did not focus its comment field'))
+  await fillComment(page, 0, 'Phone review note')
+  const phoneCard = await page.locator('[data-testid="annotation-item"] [data-testid="annotation-comment-input"]').first().inputValue().catch(() => '')
+  if (phoneCard !== 'Phone review note') fail('annotate-390: the highlight comment card does not hold the phone comment')
   if (!(await noHorizontalOverflow(page))) fail('annotate-390: horizontal overflow on text annotate')
   else log('annotate-390: the phone text annotate surface has no horizontal overflow')
+  // The phone PNG shows both the rendered <mark> in the Markdown and its comment card.
+  await assertFullyOnScreen(page, '[data-testid="artifact-viewer-md-highlight"]', 'annotate-390-text')
+  await assertFullyOnScreen(page, '[data-testid="annotation-item"] [data-testid="annotation-comment-input"]', 'annotate-390-text')
   await shot(page, 'text-390x844')
   await ctx.close()
 }
