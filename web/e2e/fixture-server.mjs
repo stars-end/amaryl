@@ -45,6 +45,7 @@ import {
   ARTIFACT_FIXTURE_PNG,
   ARTIFACT_FIXTURE_TEXT_PATHS,
   ARTIFACT_VIDEO_FIXTURE_PATH,
+  ARTIFACT_VIDEO_SECOND_FIXTURE_PATH,
   ARTIFACT_VIDEO_WEBM,
 } from './artifactFixture.mjs'
 
@@ -294,7 +295,7 @@ function readSyntheticArtifactSource(rawPath) {
       mime: 'image/png',
     }
   }
-  if (text === ARTIFACT_VIDEO_FIXTURE_PATH) {
+  if (text === ARTIFACT_VIDEO_FIXTURE_PATH || text === ARTIFACT_VIDEO_SECOND_FIXTURE_PATH) {
     return {
       name: path.posix.basename(text),
       body: ARTIFACT_VIDEO_WEBM,
@@ -1485,6 +1486,22 @@ const server = createServer(async (req, res) => {
     if (artifactFrames) {
       if (req.method !== 'POST') return artifactJson(res, { detail: 'Method Not Allowed' }, 405)
       return handleArtifactFrameUpload(req, res, artifactFrames[1])
+    }
+    const artifactFrameRead = /^\/api\/artifacts\/([0-9a-f]{64})\/frames\/([0-9a-f]{64}\.png)$/.exec(p)
+    if (artifactFrameRead) {
+      if (req.method !== 'GET') return artifactJson(res, { detail: 'Method Not Allowed' }, 405)
+      const body = artifactFramesById.get(artifactFrameRead[1])?.get(artifactFrameRead[2])
+      if (!body) return artifactJson(res, { detail: 'Artifact frame not found' }, 404)
+      res.writeHead(200, {
+        'content-type': 'image/png',
+        'content-length': String(body.length),
+        'content-disposition': `inline; filename="${artifactFrameRead[2]}"`,
+        'content-security-policy': "sandbox; default-src 'none'",
+        'cache-control': 'private, no-store',
+        ...ARTIFACT_SECURITY_HEADERS,
+      })
+      res.end(body)
+      return
     }
     const artifactFile = /^\/api\/artifacts\/([0-9a-f]{64})\/(?:files|file)\/(.+)$/.exec(p)
     if (artifactFile) {

@@ -9,13 +9,22 @@
  *      bytes are served with `Accept-Ranges: bytes`, 206 for a byte range,
  *      416 for an unsatisfiable one, and the artifact security headers;
  *   2. Annotate mode shows the video, and after pausing on a frame, "Comment on
- *      frame" captures that paused frame to a real PNG and POSTs it to
+ *      frame" (in the video stage bar beside the status, not in the panel
+ *      header) captures that paused frame to a real PNG and POSTs it to
  *      `/api/artifacts/<id>/frames` as image/png; the stored name is the
  *      sha256 of the posted PNG + `.png`;
- *   3. the video_frame annotation carries `{timeSec, frameFile}` and Send to
- *      draft queues the exact canonical Markdown draft into the owning
- *      session's composer, with no POST from the draft step;
- *   4. review PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into
+ *   3. the video_frame annotation carries `{timeSec, frameFile}`, its card
+ *      shows a local blob: thumbnail and a `Frame at <time>s` label (revoked on
+ *      delete and leaving Annotate; remount falls back to the authenticated
+ *      GET frame route), and Send to draft queues the exact canonical Markdown
+ *      draft into the owning session's composer, with no POST from the draft
+ *      step;
+ *   4. "Comment on frame" is disabled before video data is ready, while
+ *      seeking and while playing, and switching videos starts a clean paused
+ *      state;
+ *   5. the annotations panel header is only `Annotations N` + `Send to draft`,
+ *      uncrushed at 1440x900 and 3440x1440;
+ *   6. review PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into
  *      SHOTS_DIR (`artifacts-video-*.png`), with no horizontal overflow.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which
@@ -25,7 +34,7 @@ import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { ARTIFACT_VIDEO_FIXTURE_PATH } from './artifactFixture.mjs'
+import { ARTIFACT_VIDEO_FIXTURE_PATH, ARTIFACT_VIDEO_SECOND_FIXTURE_PATH } from './artifactFixture.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -50,7 +59,12 @@ const ADD_FRAME = '[data-testid="annotations-add-frame"]'
 const VIEWER_VIDEO = '[data-testid="artifact-viewer-video"]'
 const ANNOTATE_VIDEO = '[data-testid="artifact-annotate-video"]'
 const VIDEO_STAGE = '[data-testid="artifact-annotate-video-stage"]'
+const VIDEO_BAR = '[data-testid="artifact-annotate-video-bar"]'
+const PANEL = '[data-testid="artifact-annotations-panel"]'
+const PANEL_HEADER = '[data-testid="annotations-panel-header"]'
 const ANNOTATION_ITEM = '[data-testid="annotation-item"]'
+const THUMBNAIL = '[data-testid="annotation-frame-thumbnail"]'
+const FRAME_TIME_LABEL = '[data-testid="annotation-frame-time"]'
 const TITLE = 'Annotate clip'
 const FRAME_TIME = 0.5
 const COMMENT = 'The paused frame is a flat blue rectangle.'
@@ -58,6 +72,24 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 async function newPage(viewport, deviceScaleFactor = 1) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor })
+  // Track the local object URLs so the gate can assert the captured frame's
+  // thumbnail uses one and that it is revoked on delete / leaving Annotate.
+  await ctx.addInitScript(() => {
+    const created = []
+    const revoked = []
+    const create = URL.createObjectURL.bind(URL)
+    const revoke = URL.revokeObjectURL.bind(URL)
+    URL.createObjectURL = (blob) => {
+      const url = create(blob)
+      created.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url) => {
+      revoked.push(url)
+      return revoke(url)
+    }
+    window.__artifactObjectUrls = { created, revoked }
+  })
   const page = await ctx.newPage()
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
   page.on('console', (m) => {
@@ -67,7 +99,22 @@ async function newPage(viewport, deviceScaleFactor = 1) {
 }
 
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
-const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `artifacts-video-${name}.png`) }) : Promise.resolve())
+const shot = async (page, name) => {
+  if (!SHOTS) return
+  // Wait for the annotator video to settle (data decoded, no seek in flight)
+  // before taking the review screenshot.
+  await page
+    .waitForFunction(
+      () => {
+        const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+        return Boolean(v && v.readyState >= 2 && !v.seeking)
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .catch(() => {})
+  await page.screenshot({ path: path.join(SHOTS, `artifacts-video-${name}.png`) })
+}
 
 function recordRequests(page) {
   const seen = []
@@ -88,7 +135,7 @@ async function resetAndSeed() {
       title: TITLE,
       ownerTarget: 'lumen-park:oc',
       ownerHarness: 'opencode',
-      files: [ARTIFACT_VIDEO_FIXTURE_PATH],
+      files: [ARTIFACT_VIDEO_FIXTURE_PATH, ARTIFACT_VIDEO_SECOND_FIXTURE_PATH],
     }),
   })
   if (!ingest.ok) {
@@ -137,7 +184,7 @@ async function pauseAt(page, timeSec) {
     .waitForFunction(
       () => {
         const v = document.querySelector('[data-testid="artifact-annotate-video"]')
-        return Boolean(v && v.readyState >= 2 && v.videoWidth > 0)
+        return Boolean(v && v.readyState >= 2 && !v.seeking && v.videoWidth > 0)
       },
       null,
       { timeout: 10000 },
@@ -149,10 +196,14 @@ async function pauseAt(page, timeSec) {
         const v = document.querySelector('[data-testid="artifact-annotate-video"]')
         if (!v) return resolve(null)
         const settle = () => {
+          if (v.readyState < 2 || v.seeking) {
+            setTimeout(settle, 25)
+            return
+          }
           v.pause()
           resolve(v.currentTime)
         }
-        if (Math.abs(v.currentTime - target) < 0.0005 && v.readyState >= 2) {
+        if (Math.abs(v.currentTime - target) < 0.0005 && v.readyState >= 2 && !v.seeking) {
           settle()
           return
         }
@@ -165,6 +216,16 @@ async function pauseAt(page, timeSec) {
   if (actual === null || Math.abs(actual - timeSec) > 0.05) {
     fail(`video: could not pause at ${timeSec}s (currentTime=${actual})`)
   }
+  await page
+    .waitForFunction(
+      () => {
+        const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+        return Boolean(v && v.readyState >= 2 && !v.seeking && v.paused)
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .catch(() => fail('video: the paused frame never settled (readyState >= 2, not seeking)'))
   return actual
 }
 
@@ -203,6 +264,145 @@ function expectedDraft(manifest, revision, annotations) {
     JSON.stringify(canonicalize(payload)),
     '```',
   ].join('\n')
+}
+
+async function assertVideoBarAndPanel(page, label) {
+  const facts = await page.evaluate(() => {
+    const bar = document.querySelector('[data-testid="artifact-annotate-video-bar"]')
+    const status = bar?.querySelector('[data-testid="artifact-annotate-video-status"]')
+    const button = bar?.querySelector('[data-testid="annotations-add-frame"]')
+    const panel = document.querySelector('[data-testid="artifact-annotations-panel"]')
+    const header = document.querySelector('[data-testid="annotations-panel-header"]')
+    const send = header?.querySelector('[data-testid="annotations-send-draft"]')
+    const count = header?.querySelector('[data-testid="annotations-count"]')
+    if (!bar || !status || !button || !panel || !header || !send || !count) return null
+    const b = button.getBoundingClientRect()
+    const s = status.getBoundingClientRect()
+    const br = bar.getBoundingClientRect()
+    const h = header.getBoundingClientRect()
+    const sr = send.getBoundingClientRect()
+    const cr = count.getBoundingClientRect()
+    return {
+      buttonInBar: bar.contains(button),
+      statusInBar: bar.contains(status),
+      buttonInPanel: panel.contains(button),
+      buttonInHeader: header.contains(button),
+      buttonBesideStatus: Math.abs((b.top + b.bottom) / 2 - (s.top + s.bottom) / 2) <= 12,
+      buttonWithinBar: b.left >= br.left - 0.5 && b.right <= br.right + 0.5 && b.top >= br.top - 0.5 && b.bottom <= br.bottom + 0.5,
+      headerText: Array.from(header.childNodes)
+        .map((node) => (node.textContent || '').trim())
+        .filter(Boolean)
+        .join(' '),
+      headerHeight: h.height,
+      sendInsideHeader: sr.left >= h.left - 0.5 && sr.right <= h.right + 0.5 && sr.top >= h.top - 0.5 && sr.bottom <= h.bottom + 0.5,
+      sendNotCrushed: send.scrollWidth <= send.clientWidth + 1,
+      countBeforeSend: cr.right <= sr.left + 0.5,
+      sendText: (send.textContent || '').trim(),
+    }
+  })
+  if (!facts) {
+    fail(`${label}: the video stage bar or annotation panel header is missing`)
+    return
+  }
+  if (!facts.buttonInBar || !facts.statusInBar) fail(`${label}: Comment on frame and the status are not both in the video stage bar`)
+  if (facts.buttonInPanel || facts.buttonInHeader) fail(`${label}: Comment on frame is still in the annotations panel header`)
+  if (!facts.buttonBesideStatus) fail(`${label}: Comment on frame is not beside the paused status text`)
+  if (!facts.buttonWithinBar) fail(`${label}: Comment on frame overflows the video stage bar`)
+  if (!facts.sendInsideHeader || !facts.sendNotCrushed) fail(`${label}: Send to draft is crushed or outside the panel header`)
+  if (!facts.countBeforeSend) fail(`${label}: the annotation count overlaps Send to draft`)
+  if (facts.sendText !== 'Send to draft') fail(`${label}: panel header button text is ${JSON.stringify(facts.sendText)}`)
+  if (!/^Annotations \d+ Send to draft$/.test(facts.headerText)) {
+    fail(`${label}: panel header is ${JSON.stringify(facts.headerText)}, expected only Annotations N and Send to draft`)
+  }
+  const width = page.viewportSize()?.width ?? 1440
+  if (width >= 1024 && facts.headerHeight > 40) fail(`${label}: the panel header wrapped (${facts.headerHeight}px tall)`)
+  log(`${label}: status + Comment on frame share the video bar; panel header is only Annotations N + Send to draft`)
+}
+
+/** Hold the video bytes, assert Comment on frame is disabled before data, then release. */
+async function assertCaptureDisabledBeforeData(manifest, file, label) {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 1)
+  await openGallery(page)
+  await openVideo(page)
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const pattern = new RegExp(`/api/artifacts/${manifest.id}/files/`)
+  await page.route(pattern, async (route) => {
+    await gate
+    await route.continue().catch(() => {})
+  })
+  await page.locator(MODE_ANNOTATE).click()
+  await page.locator(VIDEO_STAGE).waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator(ANNOTATE_VIDEO).waitFor({ state: 'visible', timeout: 5000 })
+  const before = await page.evaluate(() => {
+    const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+    const b = document.querySelector('[data-testid="annotations-add-frame"]')
+    const s = document.querySelector('[data-testid="artifact-annotate-video-status"]')
+    if (!v || !b) return null
+    return { readyState: v.readyState, disabled: b.disabled, status: (s?.textContent || '').trim() }
+  })
+  if (!before) {
+    fail(`${label}: no annotator video or Comment on frame button while loading`)
+  } else {
+    if (before.readyState >= 2) fail(`${label}: the video was not held before data (readyState=${before.readyState})`)
+    if (!before.disabled) fail(`${label}: Comment on frame is enabled before video data is ready`)
+    if (!/Loading/.test(before.status)) fail(`${label}: loading status is ${JSON.stringify(before.status)}`)
+    else log(`${label}: Comment on frame is disabled before data (readyState=${before.readyState}, status ${JSON.stringify(before.status)})`)
+  }
+  release()
+  await page
+    .waitForFunction(
+      () => {
+        const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+        const b = document.querySelector('[data-testid="annotations-add-frame"]')
+        return Boolean(v && b && v.readyState >= 2 && !v.seeking && v.paused && !b.disabled)
+      },
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => log(`${label}: Comment on frame enabled once the video data loaded`))
+    .catch(() => fail(`${label}: Comment on frame never enabled after the video data loaded`))
+  await ctx.close()
+}
+
+/** Seeking disables Comment on frame; the settled paused frame re-enables it. */
+async function assertSeekingGate(page, label) {
+  await page
+    .waitForFunction(
+      () => {
+        const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+        const b = document.querySelector('[data-testid="annotations-add-frame"]')
+        return Boolean(v && b && v.readyState >= 2 && !v.seeking && v.paused && !b.disabled)
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .catch(() => fail(`${label}: Comment on frame is not enabled on the settled paused frame`))
+  const gate = await page.evaluate(async () => {
+    const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+    const b = document.querySelector('[data-testid="annotations-add-frame"]')
+    const s = document.querySelector('[data-testid="artifact-annotate-video-status"]')
+    if (!v || !b || !s) return null
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 40))
+    v.dispatchEvent(new Event('seeking'))
+    await settle()
+    const seeking = { disabled: b.disabled, status: (s.textContent || '').trim() }
+    v.dispatchEvent(new Event('seeked'))
+    await settle()
+    const seeked = { disabled: b.disabled, status: (s.textContent || '').trim() }
+    return { seeking, seeked }
+  })
+  if (!gate) {
+    fail(`${label}: no video stage status/button to check while seeking`)
+    return
+  }
+  if (!gate.seeking.disabled) fail(`${label}: Comment on frame stayed enabled while seeking`)
+  if (!/Seeking/.test(gate.seeking.status)) fail(`${label}: seeking status is ${JSON.stringify(gate.seeking.status)}`)
+  if (gate.seeked.disabled) fail(`${label}: Comment on frame stayed disabled after the seek settled`)
+  if (!/Paused/.test(gate.seeked.status)) fail(`${label}: settled status is ${JSON.stringify(gate.seeked.status)}`)
+  log(`${label}: Comment on frame is disabled while seeking and re-enabled once the paused frame settles`)
 }
 
 /** Capture the paused frame, verify the upload, and return the annotation target. */
@@ -248,15 +448,43 @@ async function addPausedFrameComment(page, manifest, file, label, timeSec = FRAM
 
   const item = page.locator(`${ANNOTATION_ITEM}[data-kind="video_frame"]`).first()
   await item.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: no video_frame annotation appeared`))
-  const summary = await item.locator('[data-testid="annotation-summary"]').textContent().catch(() => '')
-  const expectedSummary = `video_frame ${displayTime(at)} ${frameFile}`
-  if (summary !== expectedSummary) {
-    fail(`${label}: annotation summary is ${JSON.stringify(summary)}, expected ${JSON.stringify(expectedSummary)}`)
+  const itemFrameFile = await item.getAttribute('data-frame-file').catch(() => null)
+  if (itemFrameFile !== frameFile) {
+    fail(`${label}: annotation card data-frame-file is ${JSON.stringify(itemFrameFile)}, expected ${frameFile}`)
+  }
+  const thumb = item.locator(THUMBNAIL).first()
+  await thumb.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: the video_frame card has no thumbnail image`))
+  const thumbSrc = await thumb.getAttribute('src').catch(() => null)
+  if (!thumbSrc || !thumbSrc.startsWith('blob:')) {
+    fail(`${label}: thumbnail src is ${JSON.stringify(thumbSrc)}, expected a local blob: object URL`)
   } else {
-    log(`${label}: annotation summary is ${JSON.stringify(summary)}`)
+    const created = await page.evaluate(() => window.__artifactObjectUrls?.created || [])
+    if (!created.includes(thumbSrc)) fail(`${label}: thumbnail ${thumbSrc} is not a URL.createObjectURL() preview of the captured PNG`)
+  }
+  const thumbTitle = await thumb.getAttribute('title').catch(() => null)
+  const thumbData = await thumb.getAttribute('data-frame-file').catch(() => null)
+  if (thumbTitle !== frameFile || thumbData !== frameFile) {
+    fail(`${label}: thumbnail keeps ${JSON.stringify(thumbTitle)} / ${JSON.stringify(thumbData)} for the full frameFile, expected ${frameFile}`)
+  }
+  await page
+    .waitForFunction(
+      (selector) => {
+        const img = document.querySelector(selector)
+        return Boolean(img && img.complete && img.naturalWidth > 0)
+      },
+      `${ANNOTATION_ITEM}[data-kind="video_frame"] ${THUMBNAIL}`,
+      { timeout: 5000 },
+    )
+    .catch(() => fail(`${label}: the frame thumbnail image did not load`))
+  const timeLabel = (await item.locator(FRAME_TIME_LABEL).textContent().catch(() => ''))?.trim()
+  const expectedTime = `Frame at ${displayTime(at)}`
+  if (timeLabel !== expectedTime) {
+    fail(`${label}: annotation time label is ${JSON.stringify(timeLabel)}, expected ${JSON.stringify(expectedTime)}`)
+  } else {
+    log(`${label}: card shows a blob: thumbnail and ${JSON.stringify(timeLabel)} for ${frameFile.slice(0, 12)}…png`)
   }
   await item.locator('[data-testid="annotation-comment-input"]').fill(COMMENT)
-  return { timeSec: at, frameFile }
+  return { timeSec: at, frameFile, thumbSrc }
 }
 
 async function screenshotAt(size, dpr, name, manifest, file) {
@@ -269,10 +497,24 @@ async function screenshotAt(size, dpr, name, manifest, file) {
     await ctx.close()
     return
   }
+  if (size.width >= 1024) await assertVideoBarAndPanel(page, `shot-${name}`)
   await page.waitForTimeout(300)
   if (!(await noHorizontalOverflow(page))) fail(`shot-${name}: horizontal overflow at ${size.width}x${size.height}`)
   else log(`shot-${name}: no horizontal overflow at ${size.width}x${size.height}`)
   await shot(page, name)
+  if (target.thumbSrc) {
+    await page.locator('[data-testid="annotation-delete"]').click()
+    await page
+      .locator(ANNOTATION_ITEM)
+      .waitFor({ state: 'detached', timeout: 5000 })
+      .catch(() => fail(`shot-${name}: deleting the video_frame annotation left its card behind`))
+    const urls = await page.evaluate(() => window.__artifactObjectUrls || { created: [], revoked: [] })
+    if (!urls.revoked.includes(target.thumbSrc)) {
+      fail(`shot-${name}: the thumbnail object URL was not revoked when its annotation was deleted`)
+    } else {
+      log(`shot-${name}: deleting the annotation revoked its thumbnail object URL`)
+    }
+  }
   await ctx.close()
 }
 
@@ -351,6 +593,35 @@ if (failures.length === 0) log(`video-1440: Range serving returns 206/416 and th
 await openAnnotate(page)
 const target = await addPausedFrameComment(page, manifest, file, 'video-1440')
 if (target) {
+  await assertVideoBarAndPanel(page, 'video-1440')
+  await assertSeekingGate(page, 'video-1440')
+
+  // Leaving Annotate unmounts the annotator and revokes its local preview URL;
+  // re-entering falls back to the authenticated GET frame route.
+  await page.locator('[data-testid="artifact-viewer-mode-interact"]').click()
+  await page.locator(VIEWER_VIDEO).waitFor({ state: 'visible', timeout: 5000 })
+  const afterLeave = await page.evaluate(() => window.__artifactObjectUrls || { created: [], revoked: [] })
+  if (!afterLeave.revoked.includes(target.thumbSrc)) {
+    fail('video-1440: leaving Annotate did not revoke the captured frame object URL')
+  } else {
+    log('video-1440: leaving Annotate revoked the captured frame object URL')
+  }
+  await openAnnotate(page)
+  const fallbackSrc = `/api/artifacts/${manifest.id}/frames/${target.frameFile}`
+  await page
+    .waitForFunction(
+      (expected) => {
+        const img = document.querySelector('[data-testid="annotation-frame-thumbnail"]')
+        return Boolean(img && img.getAttribute('src') === expected && img.complete && img.naturalWidth > 0)
+      },
+      fallbackSrc,
+      { timeout: 8000 },
+    )
+    .then(() => log('video-1440: the remounted annotator loads the stored frame through the authenticated GET route'))
+    .catch(() => fail('video-1440: the remounted annotator did not load the stored frame from the GET frame route'))
+  await assertVideoBarAndPanel(page, 'video-1440 remount')
+  await assertSeekingGate(page, 'video-1440 remount')
+
   await page.waitForTimeout(300)
   if (!(await noHorizontalOverflow(page))) fail('shot-1440: horizontal overflow')
   else log('shot-1440: no horizontal overflow at 1440x900')
@@ -411,7 +682,74 @@ if (target) {
 }
 await ctx.close()
 
-// ---- 4. Remaining review sizes -------------------------------------------------------
+// ---- 4. Capture gating before data and across a video switch ------------------------
+await assertCaptureDisabledBeforeData(manifest, file, 'video-before-data')
+
+{
+  const { ctx: switchCtx, page: switchPage } = await newPage({ width: 1440, height: 900 }, 1)
+  await openGallery(switchPage)
+  await openVideo(switchPage)
+  await openAnnotate(switchPage)
+  await pauseAt(switchPage, FRAME_TIME)
+  await switchPage.evaluate(() => {
+    const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+    if (v) v.play().catch(() => {})
+  })
+  await switchPage
+    .waitForFunction(
+      () => {
+        const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+        const b = document.querySelector('[data-testid="annotations-add-frame"]')
+        const s = document.querySelector('[data-testid="artifact-annotate-video-status"]')
+        return Boolean(v && !v.paused && b && b.disabled && /Playing/.test(s?.textContent || ''))
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .then(() => log('video-switch: playing disables Comment on frame'))
+    .catch(() => fail('video-switch: playing did not disable Comment on frame'))
+  await switchPage.locator('[data-testid="artifact-viewer-file"][data-file="second-clip.webm"]').click()
+  await switchPage.locator(VIEWER_VIDEO).waitFor({ state: 'visible', timeout: 5000 })
+  const viewerSrc = await switchPage.locator(VIEWER_VIDEO).getAttribute('src')
+  if (viewerSrc !== `/api/artifacts/${manifest.id}/files/second-clip.webm`) {
+    fail(`video-switch: viewer src after switching files is ${JSON.stringify(viewerSrc)}`)
+  }
+  await openAnnotate(switchPage)
+  const fresh = await switchPage.evaluate(() => {
+    const v = document.querySelector('[data-testid="artifact-annotate-video"]')
+    const b = document.querySelector('[data-testid="annotations-add-frame"]')
+    const s = document.querySelector('[data-testid="artifact-annotate-video-status"]')
+    const count = document.querySelector('[data-testid="annotations-count"]')
+    const err = document.querySelector('[data-testid="artifact-annotate-video-error"]')
+    return {
+      src: v?.getAttribute('src'),
+      paused: v?.paused,
+      readyState: v?.readyState,
+      disabled: b?.disabled,
+      status: (s?.textContent || '').trim(),
+      count: (count?.textContent || '').trim(),
+      error: (err?.textContent || '').trim(),
+    }
+  })
+  const problems = []
+  if (fresh.src !== `/api/artifacts/${manifest.id}/files/second-clip.webm`) {
+    problems.push(`new annotator video src is ${JSON.stringify(fresh.src)}`)
+  }
+  if (fresh.paused !== true) problems.push(`the new video is not paused (paused=${fresh.paused})`)
+  if (fresh.readyState < 2) problems.push(`the new video is not ready (readyState=${fresh.readyState})`)
+  if (fresh.disabled !== false) problems.push('Comment on frame is not enabled on the fresh paused video')
+  if (!/Paused/.test(fresh.status)) problems.push(`new status is ${JSON.stringify(fresh.status)}`)
+  if (fresh.count !== '0') problems.push(`annotations did not reset (count=${JSON.stringify(fresh.count)})`)
+  if (fresh.error !== '') problems.push(`stale capture note ${JSON.stringify(fresh.error)}`)
+  if (problems.length) {
+    for (const problem of problems) fail(`video-switch: ${problem}`)
+  } else {
+    log('video-switch: switching videos starts a fresh paused, ready state with no stale note or annotations')
+  }
+  await switchCtx.close()
+}
+
+// ---- 5. Remaining review sizes -------------------------------------------------------
 await screenshotAt({ width: 3440, height: 1440 }, 1, '3440x1440@1x', manifest, file)
 await screenshotAt({ width: 390, height: 844 }, 1, '390x844', manifest, file)
 

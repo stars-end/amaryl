@@ -424,20 +424,40 @@ draft** only queues a composer draft.
   likewise accepts toggles only from `window.parent` with the exact two-key
   shape.
 - **Video — paused frames.** Annotate mode shows the same `<video controls>`
-  and says `Pause the video to comment on a frame.` **Comment on frame** is
-  enabled once metadata is ready and the video is paused. Clicking it draws
-  the paused frame to a `<canvas>`, encodes it as PNG (`image/png`), uploads
-  it with `POST /api/artifacts/<artifact id>/frames` (same caller auth and
-  security headers as the other artifact routes; `Content-Type: image/png`
-  only), and adds a `video_frame` annotation whose target is `{timeSec,
-  frameFile}` (`timeSec` = paused `currentTime`, finite ≥ 0; `frameFile` =
-  `<sha256>.png` returned by the server). The server accepts only `image/png`,
-  verifies the PNG signature, caps the body at 2 MB (`413`), names the file by
-  its sha256, stores it beside the immutable manifest at `<artifact
-  dir>/frames/<sha256>.png` (scoped to that artifact id; path traversal ids are
-  rejected), and is idempotent: repeating the same bytes returns the same
-  `{frameFile, sha256, bytes}` without rewriting. A bad type or signature is
-  `415`.
+  under a stage bar that carries the playback status and **Comment on frame**;
+  the annotations panel header carries only `Annotations N` and **Send to
+  draft**. The status says `Loading the video frame…` until the video has
+  decoded data (`readyState >= 2`), `Seeking — wait for the frame to settle.`
+  while seeking, `Playing — pause the video to comment on a frame.` while
+  playing, and `Paused — add a comment on this frame.` on a settled paused
+  frame. **Comment on frame** is enabled only when the video is paused, has
+  `readyState >= 2`, is not seeking and no capture is in flight; switching to
+  another video resets readiness, paused/seeking state, the capture note and
+  frame previews. Clicking it draws the paused frame to a `<canvas>`, encodes
+  it as PNG (`image/png`), uploads it with `POST /api/artifacts/<artifact
+  id>/frames` (same caller auth and security headers as the other artifact
+  routes; `Content-Type: image/png` only), and adds a `video_frame` annotation
+  whose target is `{timeSec, frameFile}` (`timeSec` = paused `currentTime`,
+  finite ≥ 0; `frameFile` = `<sha256>.png` returned by the server). The server
+  accepts only `image/png`, verifies the PNG signature, caps the body at 2 MB
+  (`413`), names the file by its sha256, stores it beside the immutable
+  manifest at `<artifact dir>/frames/<sha256>.png` (scoped to that artifact
+  id; path traversal ids are rejected), and is idempotent: repeating the same
+  bytes returns the same `{frameFile, sha256, bytes}` without rewriting. A bad
+  type or signature is `415`.
+- **Video — frame cards.** Each `video_frame` annotation card shows a
+  thumbnail of the captured frame and the time label `Frame at <timeSec>s`,
+  while keeping the full `frameFile` in the card's `title` and
+  `data-frame-file`. The thumbnail prefers the local `blob:` object URL created
+  from the captured PNG blob and revokes it when the annotation is deleted, the
+  video changes or the annotator unmounts. When no local preview exists (for
+  example after re-entering Annotate) it falls back to the read-only
+  authenticated `GET /api/artifacts/<artifact id>/frames/<frameFile>`, which
+  serves only names exactly 64 lowercase hex characters + `.png`, stays inside
+  that artifact's own `frames` directory with no symlinks, verifies the bytes
+  still match the sha256 the name encodes (`500` if tampered), and answers with
+  `image/png`, `Cache-Control: private, no-store`, `Content-Disposition:
+  inline`, a sandboxed CSP and the artifact security headers.
 
 The annotations panel lists each annotation with a comment field and delete;
 **Send to draft** is enabled only when there is at least one annotation and

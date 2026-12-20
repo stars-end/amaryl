@@ -923,7 +923,7 @@ function AnnotationPanel({
       aria-label="Annotations"
       data-testid="artifact-annotations-panel"
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5" data-testid="annotations-panel-header">
         <h3 className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground">
           Annotations{' '}
           <span className="tabular-nums text-muted-foreground" data-testid="annotations-count">

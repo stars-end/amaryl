@@ -39,6 +39,9 @@ export const ARTIFACT_VIDEO_WEBM = Buffer.from(ARTIFACT_VIDEO_WEBM_BASE64, 'base
 /** Synthetic configured worktree root: `<worktree>/.amaryl-artifacts/annotate-clip.webm`. */
 export const ARTIFACT_VIDEO_FIXTURE_PATH = 'worktrees/lumen-park/.amaryl-artifacts/annotate-clip.webm'
 
+/** A second synthetic video path (same tiny clip) for switching-video gates. */
+export const ARTIFACT_VIDEO_SECOND_FIXTURE_PATH = 'worktrees/lumen-park/.amaryl-artifacts/second-clip.webm'
+
 /**
  * Synthetic text fixtures for the artifact gallery's e2e, one per kind the viewer opens:
  * an HTML prototype and a Markdown spec. Inert by construction: the prototype's script only
