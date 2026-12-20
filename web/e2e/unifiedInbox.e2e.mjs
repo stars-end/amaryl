@@ -857,7 +857,7 @@ const reportErrors = (label, errors) => {
   }
 }
 
-// ---- 8. Right rail: the unified inbox, stacked, under its Inbox | Artifacts | Feed strip ----
+// ---- 8. Right rail: the unified inbox, stacked, under its Inbox | Feed strip ----
 {
   const orderOf = (root) =>
     root.evaluate((el) => {
@@ -888,7 +888,7 @@ const reportErrors = (label, errors) => {
         log(`rail-${width}: rail opens as the ${width >= 1600 ? 'docked column' : 'overlay'}`)
       }
 
-      // The rail's header is the Inbox | Artifacts | Feed strip (railTabs.mjs).
+      // The rail's header is the Inbox | Feed strip with its Artifacts link (railTabs.mjs).
       await assertRailTabs(rail, `rail-${width}`, fail, log)
 
       const railList = rail.locator('[data-testid="inbox-list"]')

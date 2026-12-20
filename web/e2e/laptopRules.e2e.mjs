@@ -153,8 +153,8 @@ const noHorizontalOverflow = (page) =>
     fail('overlay-1440: rail missing after Cmd+I')
   } else {
     log('overlay-1440: Cmd+I opens the rail')
-    // The rail's header is the Inbox | Artifacts | Feed strip. Selecting a row is overlay
-    // state and must not touch the pinned preference or reveal the docked unpin control.
+    // The rail's header is the Inbox | Feed strip with its Artifacts link. Selecting a row is
+    // overlay state and must not touch the pinned preference or reveal the docked unpin control.
     const rail = page.locator(RAIL)
     await assertRailTabs(rail, 'overlay-1440', fail, log)
     const briefRow = rail.locator('[data-testid="inbox-brief-row"]').first()
@@ -198,7 +198,7 @@ for (const width of [1600, 1728, 2000]) {
   await page.addInitScript(() => {
     try {
       // Pinned preference set: the docked rail must still be the one right rail (Inbox |
-      // Artifacts | Feed), never double-rendered with a standalone Feed drawer.
+      // Feed, with the Artifacts link), never double-rendered with a standalone Feed drawer.
       localStorage.setItem('amaryl.feed.pinned.v1', '1')
     } catch {
       /* ignore */

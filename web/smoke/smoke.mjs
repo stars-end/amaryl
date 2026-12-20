@@ -4,7 +4,7 @@
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { READ_SLOTS_EXPR, expandWorkers, seedFlatExpr } from '../e2e/slotsDocument.mjs'
-import { assertRailTabs } from '../e2e/railTabs.mjs'
+import { assertRailArtifactsLink, assertRailTabs } from '../e2e/railTabs.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -973,8 +973,8 @@ async function checkSoftAlertsFlow(browser) {
   }
 
   // The Feed button opens the right rail as the unified inbox (an overlay below 1600px): the
-  // same two alerts sit in its Updates section under the Inbox | Artifacts | Feed strip
-  // (opened on Inbox), and the old FeedDrawer card list is gone from the Inbox tab.
+  // same two alerts sit in its Updates section under the Inbox | Feed strip with its Artifacts
+  // link (opened on Inbox), and the old FeedDrawer card list is gone from the Inbox tab.
   await feedBtn.click()
   const rail = page.locator(INBOX_RAIL)
   await rail.waitFor({ state: 'visible', timeout: 5000 })
@@ -982,6 +982,7 @@ async function checkSoftAlertsFlow(browser) {
   if ((await rail.getAttribute('data-overlay')) !== 'true') fail('soft-alerts: the rail should be the overlay at 1440px')
   if ((await rail.getAttribute('data-docked')) !== null) fail('soft-alerts: an overlay rail must not be marked docked')
   await assertRailTabs(rail, 'soft-alerts', fail)
+  await assertRailArtifactsLink(rail, 'soft-alerts', false, fail)
   if ((await page.locator('[data-testid="feed-blockers-section"]').count()) !== 0) fail('soft-alerts: the legacy FeedDrawer blockers section still renders')
   const railUpdates = rail.locator('[data-testid="inbox-section-updates"]')
   await railUpdates.waitFor({ state: 'visible', timeout: 5000 })
@@ -2688,8 +2689,8 @@ async function checkLiveScopesFlow(browser) {
     await inbox.waitFor({ state: 'visible', timeout: 8000 })
 
     // Feed opens the right rail from the inbox header: the unified inbox as an overlay at
-    // this width, the same section order as Home, the Inbox | Artifacts | Feed strip, list above
-    // reading pane.
+    // this width, the same section order as Home, the Inbox | Feed strip with its Artifacts
+    // link, list above reading pane.
     await feedBtn.click()
     const rail = page.locator(INBOX_RAIL)
     await rail.waitFor({ state: 'visible', timeout: 5000 })
@@ -2697,6 +2698,7 @@ async function checkLiveScopesFlow(browser) {
     if ((await rail.getAttribute('data-overlay')) !== 'true') fail('home-inbox-desktop: the rail should be the overlay at 1440px')
     if ((await rail.getAttribute('data-docked')) !== null) fail('home-inbox-desktop: an overlay rail must not be marked docked')
     await assertRailTabs(rail, 'home-inbox-desktop', fail)
+    await assertRailArtifactsLink(rail, 'home-inbox-desktop', false, fail)
     const railSections = await rail
       .locator('[data-testid="inbox-list"] [data-section]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-section')))
@@ -3204,9 +3206,9 @@ const INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates']
 
 /**
  * Assert the rail is the one unified inbox, stacked: the same list as Home (same section order)
- * above the reading pane, full width, under its Inbox | Artifacts | Feed strip (opened on
- * Inbox). Returns the rail locator, or null when there is not exactly one rail (already
- * reported).
+ * above the reading pane, full width, under its Inbox | Feed strip with the Artifacts link
+ * (opened on Inbox). Returns the rail locator, or null when there is not exactly one rail
+ * (already reported).
  */
 async function assertStackedInboxRail(page, tag) {
   const rail = page.locator(INBOX_RAIL)
@@ -3215,9 +3217,11 @@ async function assertStackedInboxRail(page, tag) {
     fail(`${tag}: expected exactly one inbox rail, got ${rails}`)
     return null
   }
-  // The strip is Inbox | Artifacts | Feed; the Inbox tab is the one showing here.
+  // The strip is Inbox | Feed, then the Artifacts link; the Inbox tab is the one showing here.
+  // None of these flows is on #/artifacts, so the link must not claim to be current.
   const tabsOk = await assertRailTabs(rail, tag, fail)
   if (tabsOk && (await rail.getAttribute('data-tab')) !== 'inbox') fail(`${tag}: the rail should open on its Inbox tab`)
+  await assertRailArtifactsLink(rail, tag, false, fail)
   const view = rail.locator('[data-testid="unified-inbox"]')
   if ((await view.count()) !== 1) {
     fail(`${tag}: rail does not render exactly one unified inbox`)
