@@ -534,6 +534,36 @@ describe('canonical [bindings] payload', () => {
     }
   })
 
+  it('rejects __proto__ keys instead of silently dropping them', () => {
+    const ownProto = JSON.parse('{"__proto__":{"polluted":true},"a":1}') as Record<string, unknown>
+    assert.ok(Object.prototype.hasOwnProperty.call(ownProto, '__proto__'))
+    assert.throws(() => formatBindingsPayload(ownProto), /__proto__/)
+    assert.equal(({} as Record<string, unknown>).polluted, undefined)
+
+    const nestedProto = JSON.parse('{"nested":[{"__proto__":1}]}') as Record<string, unknown>
+    assert.throws(() => formatBindingsPayload(nestedProto), /__proto__/)
+    assert.equal(({} as Record<string, unknown>).polluted, undefined)
+
+    const definedProto: Record<string, unknown> = { a: 1 }
+    Object.defineProperty(definedProto, '__proto__', { value: 'x', enumerable: true, configurable: true })
+    assert.throws(() => formatBindingsPayload(definedProto), /__proto__/)
+    assert.equal(formatBindingsPayload({ a: 1 }), '{"a":1}')
+  })
+
+  it('throws on non-finite numbers instead of emitting null', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.throws(() => formatBindingsPayload({ value: bad }), /finite/i, String(bad))
+      assert.throws(() => formatBindingsPayload({ nested: [{ value: bad }] }), /finite/i, String(bad))
+      assert.throws(
+        () => formatBindingsPayload({ ok: 1, bad }),
+        /finite/i,
+        `${String(bad)} alongside a finite value`,
+      )
+    }
+    assert.throws(() => buildAnswerBody('Approve', { amount: Number.NaN }), /finite/i)
+    assert.equal(formatBindingsPayload({ ok: 1, zero: 0, neg: -2.5 }), '{"neg":-2.5,"ok":1,"zero":0}')
+  })
+
   it('round-trips seeded random bindings values through build and parse', () => {
     const rand = seededRandom(0xbeef)
     const options = ['Approve', 'Hold', 'Defer']
