@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { installDomGlobals } from './helpers/installDom.ts'
 import {
+  ARTIFACT_ANNOTATE_SHIM,
   ARTIFACT_CSP,
   ARTIFACT_THEME_VAR_NAMES,
   buildArtifactSrcDoc,
@@ -15,6 +16,7 @@ const THEME: ArtifactThemeVars = {
   '--foreground': 'var(--t1)',
   '--muted-foreground': 'var(--t3)',
   '--border': 'var(--line)',
+  '--ring': 'var(--accent-line-strong)',
   '--chart-1': 'var(--c-info)',
   '--chart-2': 'var(--c-live)',
   '--chart-3': 'var(--c-attention)',
@@ -45,6 +47,7 @@ describe('artifact srcDoc builder', () => {
       '--foreground',
       '--muted-foreground',
       '--border',
+      '--ring',
       '--chart-1',
       '--chart-2',
       '--chart-3',
@@ -210,6 +213,36 @@ describe('artifact srcDoc builder', () => {
     assert.match(shim, /slice\(0, 200\)/)
     assert.doesNotMatch(shim, /allow-same-origin/)
     assert.doesNotMatch(shim, /<\/script/i)
+  })
+
+  it('draws the hover outline with a host accent border, a dual light/dark halo, a soft fill and a crosshair cursor', () => {
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /overlay\.style\.cssText\s*=/, 'the shim sets the hover overlay style')
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /border:2px solid var\(--ring/, 'the outline border uses the host accent ring token')
+    const boxShadow = /box-shadow\s*:\s*([^;']+)/i.exec(ARTIFACT_ANNOTATE_SHIM)?.[1] ?? ''
+    assert.match(boxShadow, /\bwhite\b/i, 'the halo has a light ring')
+    assert.match(boxShadow, /\bblack\b/i, 'the halo has a dark ring')
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /background:color-mix\([^;']*transparent\)/i, 'the outline has a subtle translucent fill')
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /cursor:\s*crosshair/i, 'the shim paints a crosshair cursor while on')
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /!important/)
+  })
+
+  it('swallows pointer, mouse, click and submit in the capture phase and blocks focus into inputs', () => {
+    for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click', 'submit']) {
+      assert.ok(ARTIFACT_ANNOTATE_SHIM.includes(`'${type}'`), `the shim listens for ${type}`)
+    }
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /addEventListener\([\s\S]*?,\s*true\s*\)/, 'listeners are capture-phase')
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /preventDefault\(\)/)
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /stopImmediatePropagation\(\)/)
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /focusin/, 'the shim watches focus moves')
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /isEditable\(/)
+    for (const tag of ['input', 'textarea', 'select']) assert.ok(ARTIFACT_ANNOTATE_SHIM.includes(tag), `inputs include ${tag}`)
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /\.blur\(\)/, 'editable focus is blurred away')
+  })
+
+  it('trims leading ancestor segments in cssPath so the selector stays within 200 characters', () => {
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /parts\.shift\(\)/)
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /parts\.join\(' > '\)\.length > 200/)
+    assert.match(ARTIFACT_ANNOTATE_SHIM, /path\.length > 200 \? '' : path/)
   })
 
   it('keeps the shim once, after the CSP, when the artifact has no head element', () => {

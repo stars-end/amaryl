@@ -21,10 +21,16 @@
  *      SHOTS_DIR (`artifacts-annotate-*.png`), with no overflow and a header
  *      that holds one row on the phone.
  *   6. an HTML prototype's Annotate mode drives the parent-owned srcDoc shim:
- *      the sandbox stays `allow-scripts` only, a click picks an element and
- *      drafts an exact html_element payload, and forged postMessages (from
- *      window.top, from a second iframe, or a bad shape from the frame itself)
- *      create no annotation.
+ *      the sandbox stays `allow-scripts` only, a status strip warns that clicks
+ *      are paused, a click picks an element and drafts an exact html_element
+ *      payload, the hover outline is dual-contrast with a crosshair cursor,
+ *      pointer/mouse/submit events are swallowed and focus cannot move into an
+ *      input, and forged postMessages (from window.top, from a second iframe,
+ *      or a bad shape from the frame itself) create no annotation.
+ *   7. an HTML pick at 3440x1440 keeps its trimmed selector under the 200-char
+ *      cap, and its PNG is written.
+ *   8. at 390x844 the painted html_element box still matches the live element
+ *      after the Annotations panel settles, and the phone PNG is written.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which
  * seeds the gallery with made-up repositories and artifacts only: no real
@@ -480,6 +486,57 @@ async function measureHtmlElement(page, selector) {
 
 const annotationCount = (page) => page.locator('[data-testid="annotation-item"]').count()
 
+const HTML_STATUS_TEXT = 'Annotate mode · prototype clicks are paused — click any element to anchor a note'
+
+/** Move the mouse over an element inside the sandboxed frame and read the outline/cursor. */
+async function hoverOutlineStyle(page, frame, selector) {
+  const measured = await measureHtmlElement(page, selector)
+  const frameBox = await page.locator(FRAME).boundingBox()
+  if (!measured || !frameBox) return null
+  await page.mouse.move(
+    frameBox.x + measured.rect.x + measured.rect.width / 2,
+    frameBox.y + measured.rect.y + measured.rect.height / 2,
+  )
+  await page.waitForTimeout(120)
+  return frame.evaluate((sel) => {
+    const overlay = document.querySelector('[data-amaryl-annotate-outline]')
+    const target = document.querySelector(sel)
+    if (!overlay || !target) return null
+    const outline = getComputedStyle(overlay)
+    return {
+      display: outline.display,
+      borderWidth: outline.borderTopWidth,
+      borderColor: outline.borderTopColor,
+      boxShadow: outline.boxShadow,
+      backgroundColor: outline.backgroundColor,
+      cursor: getComputedStyle(target).cursor,
+    }
+  }, selector)
+}
+
+function isDualContrastOutline(style) {
+  if (!style) return false
+  const hasLightRing = /(white|255,\s*255,\s*255)/i.test(style.boxShadow)
+  const hasDarkRing = /(black|0,\s*0,\s*0)/i.test(style.boxShadow)
+  const hasFill = style.backgroundColor !== 'transparent' && style.backgroundColor !== 'rgba(0, 0, 0, 0)'
+  const hasBorder = style.borderColor !== 'transparent' && style.borderColor !== 'rgba(0, 0, 0, 0)'
+  return style.display === 'block' && parseFloat(style.borderWidth) > 0 && hasBorder && hasLightRing && hasDarkRing && hasFill
+}
+
+async function assertDualContrastHover(page, frame, selector, label) {
+  const style = await hoverOutlineStyle(page, frame, selector)
+  if (!isDualContrastOutline(style)) {
+    fail(`${label}: hover outline on ${selector} is not dual-contrast (${JSON.stringify(style)})`)
+    return false
+  }
+  if (style.cursor !== 'crosshair') {
+    fail(`${label}: hover cursor on ${selector} is ${JSON.stringify(style.cursor)}, expected crosshair`)
+    return false
+  }
+  log(`${label}: hover outline on ${selector} is dual-contrast with a crosshair cursor`)
+  return true
+}
+
 /** A second sandboxed iframe posts a valid-looking pick to the parent; wait until it reaches the host. */
 async function forgeFromSecondIframe(page) {
   const delivered = await page.evaluate(
@@ -900,6 +957,20 @@ async function forgeFromSecondIframe(page) {
   await page.waitForTimeout(300)
   if ((await annotationCount(page)) !== 0) fail('html-1440: an annotation exists before any pick')
 
+  // The status strip above the frame says what Annotate did to the prototype's clicks.
+  const statusStrip = page.locator('[data-testid="artifact-annotate-html-status"]')
+  const stripVisible = await statusStrip.isVisible().catch(() => false)
+  const stripText = stripVisible ? (await statusStrip.innerText()).replace(/\s+/g, ' ').trim() : null
+  const stripBox = stripVisible ? await statusStrip.boundingBox() : null
+  const frameBoxBefore = await page.locator(FRAME).boundingBox()
+  if (!stripVisible || stripText !== HTML_STATUS_TEXT) {
+    fail(`html-1440: HTML annotate status strip is ${JSON.stringify(stripText)}, expected ${JSON.stringify(HTML_STATUS_TEXT)}`)
+  } else if (!stripBox || !frameBoxBefore || stripBox.y + stripBox.height > frameBoxBefore.y + 1) {
+    fail(`html-1440: the status strip is not above the frame (${JSON.stringify(stripBox)} vs ${JSON.stringify(frameBoxBefore)})`)
+  } else {
+    log('html-1440: the compact status strip above the frame says clicks are paused')
+  }
+
   // Forged messages: top window, a second iframe, and bad shapes from the real frame.
   await page.evaluate(() =>
     window.postMessage(
@@ -932,36 +1003,106 @@ async function forgeFromSecondIframe(page) {
     log('html-1440: forged messages (window.top, a second iframe, bad shapes from the frame) created no annotation')
   }
 
+  // Hover outline: dual-contrast on light and dark prototypes, with a crosshair cursor.
+  if (frame) {
+    await assertDualContrastHover(page, frame, '#pay', 'html-1440')
+    await assertDualContrastHover(page, frame, '#dark-action', 'html-1440')
+  }
+
+  // Focus cannot move into inputs, and submit is swallowed in the capture phase.
+  if (frame) {
+    const focusAttempt = await frame.evaluate(() => {
+      const input = document.querySelector('#note-input')
+      if (!input) return null
+      input.focus()
+      return {
+        activeId: document.activeElement && document.activeElement.id,
+        activeTag: document.activeElement && document.activeElement.tagName,
+      }
+    })
+    if (!focusAttempt || focusAttempt.activeId === 'note-input') {
+      fail(`html-1440: focus moved into an input while Annotate was on (${JSON.stringify(focusAttempt)})`)
+    } else {
+      log('html-1440: focus does not move into an input while Annotate is on')
+    }
+    const submitState = await frame.evaluate(() => {
+      const form = document.querySelector('#note-form')
+      if (!form) return null
+      const event = new Event('submit', { bubbles: true, cancelable: true })
+      const notCanceled = form.dispatchEvent(event)
+      return {
+        defaultPrevented: event.defaultPrevented,
+        notCanceled,
+        submitted: document.body.dataset.submitted ?? null,
+        leaked: document.body.dataset.leaked ?? null,
+      }
+    })
+    if (
+      !submitState ||
+      !submitState.defaultPrevented ||
+      submitState.notCanceled ||
+      submitState.submitted !== null ||
+      /\bsubmit\b/.test(submitState.leaked || '')
+    ) {
+      fail(`html-1440: a capture-phase submit was not swallowed (${JSON.stringify(submitState)})`)
+    } else {
+      log('html-1440: the shim swallows submit in the capture phase before the artifact handler')
+    }
+  }
+
+  // A click on an input is swallowed too, does not focus it, and still picks it.
+  if (frame) {
+    await page.frameLocator(FRAME).locator('#note-input').click()
+    await page
+      .locator('[data-testid="annotation-item"]')
+      .first()
+      .waitFor({ state: 'visible', timeout: 5000 })
+      .catch(() => fail('html-1440: clicking the input added no html_element annotation'))
+    const inputFocus = await frame.evaluate(() => ({
+      activeId: document.activeElement && document.activeElement.id,
+      leaked: document.body.dataset.leaked ?? null,
+      focusin: document.body.dataset.focusin ?? null,
+    }))
+    if (inputFocus.activeId === 'note-input') {
+      fail(`html-1440: clicking an input moved focus into it while Annotate was on (${JSON.stringify(inputFocus)})`)
+    } else if (inputFocus.leaked !== null) {
+      fail(`html-1440: pointer/mouse events reached the artifact handler (${JSON.stringify(inputFocus.leaked)})`)
+    } else if (inputFocus.focusin !== null) {
+      fail(`html-1440: focusin reached the artifact handler (${JSON.stringify(inputFocus.focusin)})`)
+    } else {
+      log('html-1440: clicking an input is swallowed, does not focus it, and still picks the element')
+    }
+    // Remove the temporary input pick so the draft assertion below has exactly one #pay annotation.
+    await page
+      .locator('[data-testid="annotation-delete"]')
+      .first()
+      .click()
+      .catch(() => fail('html-1440: could not delete the temporary input annotation'))
+    await page
+      .waitForFunction(() => document.querySelectorAll('[data-testid="annotation-item"]').length === 0, null, { timeout: 3000 })
+      .catch(() => fail('html-1440: deleting the temporary input annotation did not empty the list'))
+  }
+
   // A real click on the prototype's button becomes an html_element annotation.
   const measured = await measureHtmlElement(page, '#pay')
   if (!measured) {
     fail('html-1440: could not measure the prototype button for the expected draft')
   } else {
     if (measured.outerText !== 'Pay now') fail(`html-1440: fixture button outerText is ${JSON.stringify(measured.outerText)}`)
-    // Hovering outlines the element inside the frame.
-    const frameBox = await page.locator(FRAME).boundingBox()
-    if (frameBox) {
-      await page.mouse.move(
-        frameBox.x + measured.rect.x + measured.rect.width / 2,
-        frameBox.y + measured.rect.y + measured.rect.height / 2,
-      )
-      await page.waitForTimeout(120)
-      const outline = await frame.evaluate(() => {
-        const o = document.querySelector('[data-amaryl-annotate-outline]')
-        return o ? getComputedStyle(o).display : null
-      })
-      if (outline === 'block') log('html-1440: hovering an element outlines it inside the frame')
-      else fail(`html-1440: hovering the element drew no outline (${outline})`)
-    }
     await page.frameLocator(FRAME).locator('#pay').click()
     await page.locator('[data-testid="annotation-item"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-1440: clicking an element added no html_element annotation'))
     await page
       .waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'annotation-comment-input', null, { timeout: 3000 })
       .then(() => log('html-1440: the element pick opens and focuses its comment field'))
       .catch(() => fail('html-1440: the element pick did not focus a comment field'))
-    const swallowed = await frame.evaluate(() => document.body.dataset.paid ?? null)
-    if (swallowed === 'yes') fail('html-1440: the shim did not swallow the artifact click handler')
-    else log('html-1440: the shim swallowed the click before the artifact handler')
+    const swallowed = await frame.evaluate(() => ({
+      paid: document.body.dataset.paid ?? null,
+      leaked: document.body.dataset.leaked ?? null,
+    }))
+    if (swallowed.paid === 'yes') fail('html-1440: the shim did not swallow the artifact click handler')
+    else if (swallowed.leaked !== null) {
+      fail(`html-1440: pointer/mouse events reached the artifact handler (${JSON.stringify(swallowed.leaked)})`)
+    } else log('html-1440: pointerdown, mousedown, mouseup and click are swallowed before artifact handlers')
     const items = await collectAnnotations(page)
     if (items.length !== 1 || items[0].kind !== 'html_element') {
       fail(`html-1440: unexpected annotation list ${JSON.stringify(items)}`)
@@ -992,7 +1133,7 @@ async function forgeFromSecondIframe(page) {
   await ctx.close()
 }
 
-// ---- 7. HTML annotate at 3440x1440 (dpr 1): pick, comment, PNG ----
+// ---- 7. HTML annotate at 3440x1440 (dpr 1): deep selector trimmed, pick, comment, PNG ----
 {
   const { ctx, page } = await newPage({ width: 3440, height: 1440 }, 1)
   await resetAndSeed()
@@ -1000,18 +1141,29 @@ async function forgeFromSecondIframe(page) {
   await openAnnotatable(page, HTML_ANNOTATE_TITLE)
   await openAnnotate(page)
   await page.locator(HTML_STAGE).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-3440: no HTML annotation surface'))
-  await page.frameLocator(FRAME).locator('#copy').waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('html-3440: the prototype did not load'))
+  await page.frameLocator(FRAME).locator('.deep-target').waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('html-3440: the prototype did not load'))
   await page.waitForTimeout(300)
-  await page.frameLocator(FRAME).locator('#copy').click()
-  await page.locator('[data-testid="annotation-item"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-3440: clicking the copy added no html_element annotation'))
-  await fillComment(page, 0, 'Mention the shipping cost')
+  await page.frameLocator(FRAME).locator('.deep-target').click()
+  await page.locator('[data-testid="annotation-item"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-3440: clicking the deep element added no html_element annotation'))
+  const deepSummary = await page.locator('[data-testid="annotation-summary"]').first().innerText().catch(() => '')
+  const deepSelector = deepSummary.replace(/^html_element\s+/, '')
+  if (deepSelector.length === 0 || deepSelector.length > 200) {
+    fail(`html-3440: deep selector is ${deepSelector.length} chars (${JSON.stringify(deepSelector)}), expected at most 200`)
+  } else if (!deepSelector.endsWith('span.deep-target')) {
+    fail(`html-3440: deep selector ${JSON.stringify(deepSelector)} does not end at the picked span.deep-target`)
+  } else if (/^body(?: >|$)/.test(deepSelector) || deepSelector.split(' > ').length >= 14) {
+    fail(`html-3440: deep selector ${JSON.stringify(deepSelector)} did not trim leading ancestor segments`)
+  } else {
+    log(`html-3440: the deep element pick trims leading ancestors to ${deepSelector.length} chars (${deepSelector})`)
+  }
+  if ((await annotationCount(page)) > 0) await fillComment(page, 0, 'Mention the shipping cost')
   if (!(await noHorizontalOverflow(page))) fail('html-3440: horizontal overflow')
   else log('html-3440: no horizontal overflow')
   await shot(page, 'html-3440x1440')
   await ctx.close()
 }
 
-// ---- 8. Phone 390x844: HTML element annotate, comment card and PNG ----
+// ---- 8. Phone 390x844: HTML element annotate, stable frame, exact box, PNG ----
 {
   const { ctx, page } = await newPage({ width: 390, height: 844 })
   await resetAndSeed()
@@ -1021,9 +1173,58 @@ async function forgeFromSecondIframe(page) {
   await page.locator(HTML_STAGE).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-390: no HTML annotation surface'))
   await page.frameLocator(FRAME).locator('#heading').waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('html-390: the prototype did not load on the phone'))
   await page.waitForTimeout(300)
+  const frameBefore = await page.locator(FRAME).boundingBox()
   await page.frameLocator(FRAME).locator('#heading').click()
   await page.locator('[data-testid="annotation-item"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-390: tapping the heading added no html_element annotation'))
-  await fillComment(page, 0, 'Phone element note')
+  if ((await annotationCount(page)) > 0) await fillComment(page, 0, 'Phone element note')
+  await page.waitForTimeout(300)
+  const frameAfter = await page.locator(FRAME).boundingBox()
+  if (!frameBefore || !frameAfter || Math.abs(frameAfter.height - frameBefore.height) > 1) {
+    fail(`html-390: the frame height changed after the panel grew (${JSON.stringify(frameBefore)} -> ${JSON.stringify(frameAfter)})`)
+  } else {
+    log(`html-390: the phone stage/panel split holds the frame height at ${Math.round(frameAfter.height)}px as the panel fills`)
+  }
+  const headingFrame = await artifactFrame(page, '#heading')
+  const alignment = await page.evaluate(() => {
+    const box = document.querySelector('[data-testid="annotation-html-box"]')
+    const iframe = document.querySelector('[data-testid="sandboxed-artifact-frame"] iframe')
+    if (!box || !iframe) return null
+    const b = box.getBoundingClientRect()
+    const f = iframe.getBoundingClientRect()
+    return {
+      box: { left: b.left, top: b.top, width: b.width, height: b.height },
+      frame: { left: f.left, top: f.top, width: f.width, height: f.height },
+    }
+  })
+  const headingLive = headingFrame
+    ? await headingFrame.evaluate(() => {
+        const el = document.querySelector('#heading')
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { left: r.left, top: r.top, width: r.width, height: r.height }
+      })
+    : null
+  if (!alignment || !headingLive) {
+    fail('html-390: could not measure the painted box and the live #heading after the panel settled')
+  } else {
+    const expected = {
+      left: alignment.frame.left + headingLive.left,
+      top: alignment.frame.top + headingLive.top,
+      width: headingLive.width,
+      height: headingLive.height,
+    }
+    const drift = Math.max(
+      Math.abs(alignment.box.left - expected.left),
+      Math.abs(alignment.box.top - expected.top),
+      Math.abs(alignment.box.width - expected.width),
+      Math.abs(alignment.box.height - expected.height),
+    )
+    if (drift > 2) {
+      fail(`html-390: the painted html_element box drifted from #heading by ${drift.toFixed(1)}px (box ${JSON.stringify(alignment.box)}, expected ${JSON.stringify(expected)})`)
+    } else {
+      log(`html-390: the painted html_element box still matches #heading within ${drift.toFixed(1)}px after the panel settles`)
+    }
+  }
   if (!(await noHorizontalOverflow(page))) fail('html-390: horizontal overflow')
   else log('html-390: the phone HTML annotate surface has no horizontal overflow')
   await shot(page, 'html-390x844')

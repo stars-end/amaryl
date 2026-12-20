@@ -128,6 +128,10 @@ describe('ArtifactAnnotator (static render)', () => {
     assert.match(html, /<iframe\b[^>]*sandbox="allow-scripts"/)
     assert.doesNotMatch(html, /allow-same-origin/)
     assert.match(html, /data-testid="annotations-empty"/)
+    const status = /<p\b[^>]*data-testid="artifact-annotate-html-status"[^>]*>([\s\S]*?)<\/p>/.exec(html)
+    assert.ok(status, 'the HTML annotation surface carries a status strip')
+    assert.equal(status[1].trim(), 'Annotate mode · prototype clicks are paused — click any element to anchor a note')
+    assert.ok(html.indexOf('artifact-annotate-html-status') < html.indexOf('sandboxed-artifact-frame'), 'the status strip sits above the frame')
   })
 
   it('lists an html_element annotation with its summary, comment field, delete control and Send state', () => {
@@ -245,5 +249,22 @@ describe('Annotate mode source: no send and no store write', () => {
     assert.match(annotatorSource, /kind:\s*'html_element'/)
     assert.match(annotatorSource, /data-testid="artifact-annotate-html-stage"/)
     assert.doesNotMatch(annotatorSource, /allow-same-origin/)
+  })
+
+  it('keeps the phone stage/panel split stable and paints the HTML overlay on the frame wrapper', () => {
+    const asideAt = annotatorSource.indexOf('<aside')
+    const panelAt = annotatorSource.indexOf('data-testid="artifact-annotations-panel"')
+    assert.ok(asideAt >= 0 && panelAt > asideAt, 'the annotation panel is an aside')
+    const aside = annotatorSource.slice(asideAt, panelAt)
+    assert.match(aside, /\bh-\[45%\]/, 'the phone panel has a fixed share of the annotator height')
+    assert.match(aside, /\bmd:h-auto\b/, 'the desktop sidebar keeps its natural height')
+    assert.doesNotMatch(aside, /max-h-\[45%\]/, 'the phone panel cannot grow and shrink the iframe')
+
+    const statusAt = annotatorSource.indexOf('data-testid="artifact-annotate-html-status"')
+    const frameAt = annotatorSource.indexOf('<SandboxedArtifactFrame', statusAt)
+    const overlayAt = annotatorSource.indexOf('data-testid="artifact-annotate-html-overlay"', frameAt)
+    assert.ok(statusAt >= 0 && frameAt > statusAt, 'the HTML status strip precedes the frame')
+    assert.ok(overlayAt > frameAt, 'the HTML box overlay follows the frame inside its wrapper')
+    assert.match(annotatorSource.slice(statusAt, frameAt), /artifact-annotate-html-frame/, 'the overlay wrapper wraps the frame')
   })
 })

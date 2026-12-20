@@ -68,16 +68,29 @@ export const ARTIFACT_FIXTURE_MD = Buffer.from(
  * Its script marks only its own document on click, so a pick can prove the
  * shim swallowed the artifact's click handler.
  */
+const ANNOTATE_DEEP_CHAIN =
+  Array.from({ length: 12 }, (_, i) => `<div class="deep-layer-${String(i).padStart(2, '0')}">`).join('') +
+  '<span class="deep-target">Deep target</span>' +
+  '</div>'.repeat(12)
+
 export const ARTIFACT_ANNOTATE_HTML = Buffer.from(
   [
     '<!doctype html>',
     '<html><head><meta charset="utf-8"><title>Annotate panel</title>',
-    '<style>body{font-family:sans-serif;padding:24px}button{padding:8px 16px}</style></head>',
+    '<style>body{font-family:sans-serif;padding:24px}button{padding:8px 16px}#dark-panel{background:#0f172a;color:#f8fafc;padding:12px 16px;margin-top:16px;border-radius:6px}#dark-panel p{margin:0 0 8px}#dark-action{cursor:pointer;background:#f8fafc;color:#0f172a}#note-form{margin-top:16px;display:flex;gap:8px}</style></head>',
     '<body>',
     '<h1 id="heading">Checkout panel</h1>',
     '<p id="copy">Free returns within 30 days.</p>',
     '<button id="pay">Pay now</button>',
-    "<script>document.getElementById('pay').addEventListener('click', () => { document.body.dataset.paid = 'yes' })</" + 'script>',
+    '<div id="dark-panel"><p id="dark-copy">Dark surface</p><button id="dark-action">Dark action</button></div>',
+    ANNOTATE_DEEP_CHAIN,
+    '<form id="note-form" action="/submit"><input id="note-input" aria-label="Note"><button id="note-submit" type="submit">Submit</button></form>',
+    '<script>',
+    "  ['pointerdown','mousedown','mouseup','click','submit'].forEach(function(t){window.addEventListener(t,function(){document.body.dataset.leaked=(document.body.dataset.leaked?document.body.dataset.leaked+',':'')+t},true)});",
+    "  window.addEventListener('focusin',function(){document.body.dataset.focusin='yes'},true);",
+    "  document.getElementById('pay').addEventListener('click',function(){document.body.dataset.paid='yes'});",
+    "  document.getElementById('note-form').addEventListener('submit',function(){document.body.dataset.submitted='yes'});",
+    '</script>',
     '</body></html>',
     '',
   ].join('\n'),
