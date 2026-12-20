@@ -1143,3 +1143,29 @@ export async function replyOpenCodePermission(
   if (status >= 400) throw failure(status, data.detail, 'Failed to submit permission decision')
   return data
 }
+
+export async function getArtifactFile(artifactId: string, fileName: string): Promise<string> {
+  const url = `/api/artifacts/${encodeURIComponent(artifactId)}/files/${encodeURIComponent(fileName)}`
+  let res: Response
+  try {
+    res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { Accept: 'text/html, text/plain;q=0.9, */*;q=0.1' },
+    })
+  } catch {
+    throw new Error(UNREACHABLE)
+  }
+  observeServerBuildHeader(res.headers.get('X-Amaryl-Build'))
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    let detail = ''
+    try {
+      const parsed = JSON.parse(text) as { detail?: unknown }
+      if (typeof parsed.detail === 'string') detail = parsed.detail
+    } catch {
+      detail = text
+    }
+    throw failure(res.status, detail.trim() || undefined, 'Failed to load artifact')
+  }
+  return res.text()
+}
