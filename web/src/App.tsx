@@ -107,6 +107,7 @@ import {
 } from './lib/feedDock'
 import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
+import { ReviewView } from './views/ReviewView'
 import { listArtifacts } from './api'
 import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
@@ -2483,6 +2484,7 @@ export function App() {
       { id: 'view:fleet', label: 'Fleet', shortcut: 'G F', icon: <Activity size={14} />, route: { name: 'fleet' } },
       { id: 'view:issues', label: 'Issues', shortcut: 'G I', icon: <Layers size={14} />, route: { name: 'issues', filter: 'active' } },
       { id: 'view:artifacts', label: 'Artifacts', icon: <Package size={14} />, route: { name: 'artifacts' } },
+      { id: 'view:review', label: 'Review', icon: <SquarePen size={14} />, route: { name: 'review' } },
       { id: 'view:issues-focus', label: 'Issues · Focus', icon: <Sparkles size={14} />, route: { name: 'issues', filter: 'focus' } },
       { id: 'view:issues-triage', label: 'Issues · Triage', shortcut: 't', icon: <Layers size={14} />, route: { name: 'issues', filter: 'triage' } },
       { id: 'view:issues-all', label: 'Issues · All', shortcut: 'a', icon: <Layers size={14} />, route: { name: 'issues', filter: 'all' } },
@@ -3016,6 +3018,8 @@ export function App() {
         onSendDiagramDraft={onSendDiagramDraft}
       />
     )
+  else if (route.name === 'review')
+    view = <ReviewView narrow={isPhone} />
 
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
 

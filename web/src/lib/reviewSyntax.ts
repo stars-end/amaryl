@@ -144,7 +144,6 @@ function tokenizeLine(line: string, language: Exclude<ReviewLanguage, 'plain'>):
   const tokens: SyntaxToken[] = []
   const keywords = KEYWORDS[language]
   const cStyleComments = language === 'js' || language === 'css'
-  const lineComments = language === 'js' || language === 'python' || language === 'shell' || language === 'yaml'
   const dashComments = language === 'sql'
   const hashComments = language === 'python' || language === 'shell' || language === 'yaml'
   const strings = new Set(language === 'js' || language === 'shell' ? ["'", '"', '`'] : ["'", '"'])

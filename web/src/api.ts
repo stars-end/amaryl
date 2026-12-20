@@ -1223,6 +1223,24 @@ export async function uploadArtifactFrame(artifactId: string, png: Blob): Promis
   return { frameFile: record.frameFile, sha256: record.sha256, bytes: record.bytes }
 }
 
+/**
+ * The guided review payload for `#/review`: the raw guide JSON and unified
+ * diff text. Both stay untrusted; `GuidedReviewViewer` validates them before
+ * rendering anything.
+ */
+export interface ReviewPayload {
+  guide: unknown
+  patch: string
+}
+
+export async function getReview(): Promise<ReviewPayload> {
+  const { status, data } = await fetchRetry<{ guide?: unknown; patch?: unknown } & { detail?: string }>('/api/review', {
+    cache: 'no-store',
+  })
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load review')
+  return { guide: data?.guide, patch: typeof data?.patch === 'string' ? data.patch : '' }
+}
+
 export async function getArtifactFile(artifactId: string, fileName: string): Promise<string> {
   const url = `/api/artifacts/${encodeURIComponent(artifactId)}/files/${encodeURIComponent(fileName)}`
   let res: Response

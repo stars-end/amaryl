@@ -29,6 +29,7 @@
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty>[&opencode=down]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
+ *   POST /__fixture/review?fixture=<valid|invalid> pick the guided review fixture served on `/api/review`
  */
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -48,6 +49,7 @@ import {
   ARTIFACT_VIDEO_SECOND_FIXTURE_PATH,
   ARTIFACT_VIDEO_WEBM,
 } from './artifactFixture.mjs'
+import { reviewPayload } from './reviewFixture.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -159,6 +161,9 @@ const commentsById = new Map()
 
 /** Whether the bound (Group C) gates are in the Needs Decision list; on through `/__fixture/bound-gates`. */
 let boundGatesOn = false
+
+/** Which guided review fixture `/api/review` serves: `valid` or `invalid`. */
+let reviewFixture = 'valid'
 
 /**
  * Every gate row the fixture knows, in the list's flat order: the base gates, then the bound
@@ -1517,6 +1522,10 @@ const server = createServer(async (req, res) => {
       return serveArtifactFile(req, res, artifactFile[1], fileName)
     }
     if (p.startsWith('/api/artifacts/')) return artifactJson(res, { detail: 'Not found' }, 404)
+    if (p === '/api/review') {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      return json(res, reviewPayload(reviewFixture))
+    }
     if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'webauthn', sidebar })
     if (p === '/api/shipping-speed') {
       const r = shippingSpeed(url)
@@ -1775,10 +1784,15 @@ const server = createServer(async (req, res) => {
       boundGatesOn = url.searchParams.get('on') !== '0'
       return json(res, { ok: true, bound_gates: boundGatesOn ? boundGates.map((g) => g.id) : [] })
     }
+    if (p === '/__fixture/review') {
+      reviewFixture = url.searchParams.get('fixture') === 'invalid' ? 'invalid' : 'valid'
+      return json(res, { ok: true, fixture: reviewFixture })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       opencodeDown = false
       boundGatesOn = false
+      reviewFixture = 'valid'
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()
