@@ -315,7 +315,7 @@ describe('Video artifacts in the viewer and annotator', () => {
     assert.match(annotatorHtml, /Pause the video to comment on a frame/)
   })
 
-  it('lists a video_frame annotation with its time and frame file', () => {
+  it('lists a video_frame annotation with a thumbnail, a time label and the full frame file', () => {
     const frameFile = `${'c'.repeat(64)}.png`
     const html = renderAnnotator({
       manifest: videoItem,
@@ -340,8 +340,43 @@ describe('Video artifacts in the viewer and annotator', () => {
       sendNote: null,
     })
     assert.match(html, /data-testid="annotation-item"[^>]*data-kind="video_frame"/)
-    assert.match(html, /data-testid="annotation-summary"[^>]*>video_frame 0\.5s [0-9a-f]{64}\.png</)
+    assert.match(html, /data-testid="annotation-item"[^>]*data-frame-file="[0-9a-f]{64}\.png"/)
+    const thumb = /<img\b[^>]*data-testid="annotation-frame-thumbnail"[^>]*>/.exec(html)?.[0] || ''
+    assert.ok(thumb, 'the video_frame card shows a thumbnail of the captured frame')
+    assert.equal(attr(thumb, 'src'), `/api/artifacts/${videoItem.id}/frames/${frameFile}`)
+    assert.equal(attr(thumb, 'title'), frameFile)
+    assert.equal(attr(thumb, 'data-frame-file'), frameFile)
+    assert.match(html, /data-testid="annotation-frame-time"[^>]*>Frame at 0\.5s</)
     assert.match(html, /data-testid="annotation-comment-input"[^>]*>Button overlaps the caption<\/textarea>/)
+  })
+
+  it('places Comment on frame in the video stage bar beside the status, not in the annotations header', () => {
+    const annotatorHtml = renderAnnotator({
+      manifest: videoItem,
+      file: videoItem.files[0],
+      text: null,
+      textLoading: false,
+      textError: null,
+      annotations: [],
+      onAddAnnotation: noop,
+      onCommentChange: noop,
+      onDeleteAnnotation: noop,
+      onSendDraft: noop,
+      canSend: false,
+      sendNote: null,
+    })
+    const barAt = annotatorHtml.indexOf('data-testid="artifact-annotate-video-bar"')
+    const statusAt = annotatorHtml.indexOf('data-testid="artifact-annotate-video-status"', barAt)
+    const buttonAt = annotatorHtml.indexOf('data-testid="annotations-add-frame"', barAt)
+    const videoAt = annotatorHtml.indexOf('data-testid="artifact-annotate-video"', barAt)
+    const panelAt = annotatorHtml.indexOf('data-testid="artifact-annotations-panel"')
+    assert.ok(barAt >= 0 && statusAt > barAt && buttonAt > statusAt && videoAt > buttonAt, 'status and Comment on frame share the stage bar above the video')
+    assert.ok(panelAt > videoAt, 'the annotations panel follows the stage')
+    assert.doesNotMatch(annotatorHtml.slice(panelAt), /annotations-add-frame/, 'the panel header carries no Comment on frame button')
+    const panel = annotatorHtml.slice(panelAt)
+    assert.match(panel, /data-testid="annotations-count"/)
+    assert.match(panel, /data-testid="annotations-send-draft"/)
+    assert.ok(panel.indexOf('annotations-send-draft') < panel.indexOf('data-testid="annotation-list"'), 'the panel header is only Annotations N and Send to draft')
   })
 
   it('captures the paused frame through a canvas and uploads it through the api helper only', () => {
@@ -358,5 +393,12 @@ describe('Video artifacts in the viewer and annotator', () => {
     assert.match(apiSource, /\/api\/artifacts\/\$\{encodeURIComponent\(artifactId\)\}\/frames/)
     assert.match(apiSource, /'image\/png'/)
     assert.match(apiSource, /method:\s*'POST'/)
+  })
+
+  it('tracks a captured frame preview with an object URL and revokes it', () => {
+    const annotatorSource = readFileSync(new URL('../src/components/artifacts/ArtifactAnnotator.tsx', import.meta.url), 'utf8')
+    assert.match(annotatorSource, /URL\.createObjectURL\(/)
+    assert.match(annotatorSource, /URL\.revokeObjectURL\(/)
+    assert.match(annotatorSource, /useEffect\([\s\S]{0,600}\[src\]/, 'video state resets in a useEffect on src')
   })
 })

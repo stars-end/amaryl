@@ -848,9 +848,104 @@ def test_api_frame_upload_requires_same_auth_as_artifacts(tmp_path: Path) -> Non
     c2 = TestClient(create_app(cfg2, unsafe_demo_auth=False, start_poller=False))
     no_auth = c2.post(f"/api/artifacts/{aid}/frames", content=png_bytes(), headers={"content-type": "image/png"})
     assert no_auth.status_code == 403
+    no_auth_read = c2.get(f"/api/artifacts/{aid}/frames/{'b' * 64}.png")
+    assert no_auth_read.status_code == 403
+    assert no_auth_read.headers["referrer-policy"] == "no-referrer"
+    assert no_auth_read.headers["x-content-type-options"] == "nosniff"
     authed = c2.post(
         f"/api/artifacts/{aid}/frames",
         content=png_bytes(),
         headers={"content-type": "image/png", "authorization": "Bearer fixture-local-token"},
     )
     assert authed.status_code == 404  # authenticated, artifact absent
+    authed_read = c2.get(
+        f"/api/artifacts/{aid}/frames/{'b' * 64}.png",
+        headers={"authorization": "Bearer fixture-local-token"},
+    )
+    assert authed_read.status_code == 404  # authenticated, artifact absent
+
+
+def test_api_frame_read_serves_stored_png_with_containment_and_name_checks(tmp_path: Path) -> None:
+    app, cfg, worktrees, _ = _demo_app(tmp_path)
+    wt_art = worktrees / "wt-1" / ".amaryl-artifacts"
+    client = TestClient(app)
+    src = wt_art / "clip.webm"
+    src.write_bytes(webm_bytes(b"\x00" * 32))
+    first = _post_ingest(client, str(src), repo="video-repo", title="first").json()
+    second = _post_ingest(client, str(src), repo="video-repo", title="second").json()
+    mid = first["id"]
+    other_id = second["id"]
+    store: ArtifactStore = app.state.artifact_store
+    artifact_dir = cfg.state_dir / "artifacts" / "video-repo" / mid
+    other_dir = cfg.state_dir / "artifacts" / "video-repo" / other_id
+
+    frame = png_bytes(2, 2)
+    frame_sha = hashlib.sha256(frame).hexdigest()
+    frame_file = f"{frame_sha}.png"
+    assert _post_frame(client, mid, frame).status_code == 200
+    url = f"/api/artifacts/{mid}/frames/{frame_file}"
+
+    got = client.get(url)
+    assert got.status_code == 200
+    assert got.content == frame
+    assert got.headers["content-type"].split(";")[0] == "image/png"
+    assert got.headers["content-length"] == str(len(frame))
+    assert got.headers["cache-control"] == "private, no-store"
+    assert got.headers["referrer-policy"] == "no-referrer"
+    assert got.headers["x-content-type-options"] == "nosniff"
+    assert got.headers["content-disposition"].startswith("inline")
+    # No Range on a frame: a range header is ignored, the whole PNG is returned.
+    assert store.read_frame(mid, frame_file) == frame
+
+    # Missing frame and a frame belonging to another artifact are 404, never cross-read.
+    assert client.get(f"/api/artifacts/{mid}/frames/{'a' * 64}.png").status_code == 404
+    assert client.get(f"/api/artifacts/{other_id}/frames/{frame_file}").status_code == 404
+    assert not (other_dir / "frames").exists()
+
+    # Bad names are refused before any filesystem walk: not 64 lowercase hex + .png.
+    for bad in (
+        "not-a-frame.png",
+        f"{'a' * 63}.png",
+        f"{'a' * 65}.png",
+        f"{'A' * 64}.png",
+        f"{'g' * 64}.png",
+        f"{'a' * 64}.jpg",
+        f"{frame_sha}.png.bak",
+        "..%2Fescape.png",
+    ):
+        resp = client.get(f"/api/artifacts/{mid}/frames/{bad}")
+        assert resp.status_code in (403, 404), (bad, resp.status_code, resp.text)
+        assert resp.headers["referrer-policy"] == "no-referrer"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+    for bad in ("..", "../escape.png", "a" * 32 + "/" + "a" * 31 + ".png", frame_sha + ".png/.."):
+        with pytest.raises(ArtifactForbidden):
+            store.read_frame(mid, bad)
+    with pytest.raises(ArtifactForbidden):
+        store.read_frame(mid, "not-a-frame.png")
+
+    # A symlinked frame entry is refused even when its target is a valid PNG.
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(png_bytes(3, 1))
+    outside_sha = hashlib.sha256(outside.read_bytes()).hexdigest()
+    symlink = artifact_dir / "frames" / f"{outside_sha}.png"
+    os.symlink(outside, symlink)
+    assert client.get(f"/api/artifacts/{mid}/frames/{outside_sha}.png").status_code == 403
+    symlink.unlink()
+
+    # A symlinked frames directory is refused too.
+    real_frames = artifact_dir / "frames"
+    moved = artifact_dir / "frames-real"
+    real_frames.rename(moved)
+    os.symlink(moved, real_frames)
+    assert client.get(url).status_code == 403
+    real_frames.unlink()
+    moved.rename(real_frames)
+
+    # A tampered file whose bytes no longer match its sha256 name fails closed.
+    stored = real_frames / frame_file
+    os.chmod(stored, 0o644)
+    stored.write_bytes(png_bytes(4, 1))
+    resp = client.get(url)
+    assert resp.status_code == 500
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert resp.headers["x-content-type-options"] == "nosniff"
