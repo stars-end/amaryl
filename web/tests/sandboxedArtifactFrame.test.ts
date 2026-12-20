@@ -91,8 +91,10 @@ describe('SandboxedArtifactFrame', () => {
 
   it('accepts picks only from its own frame and validates them strictly before calling onAnnotatePick', () => {
     const component = readFileSync(new URL('../src/components/artifacts/SandboxedArtifactFrame.tsx', import.meta.url), 'utf8')
-    assert.match(component, /event\.source\s*!==\s*frame\.contentWindow/)
-    assert.match(component, /validateAnnotatePickMessage\(event\.data\)/)
+    const messages = readFileSync(new URL('../src/lib/annotationMessages.ts', import.meta.url), 'utf8')
+    assert.match(messages, /source\s*!==\s*frameWindow/)
+    assert.match(messages, /validateAnnotatePickMessage\(data\)/)
+    assert.match(component, /parseAnnotatePickEvent\(event\.source, event\.data, frame\.contentWindow\)/)
     assert.match(component, /addEventListener\('message'/)
     assert.match(component, /removeEventListener\('message'/)
     assert.match(component, /postMessage\(\s*\{\s*type:\s*ANNOTATE_TOGGLE_TYPE,\s*on:\s*annotate\s*\}/)

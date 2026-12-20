@@ -10,6 +10,215 @@
 export const ARTIFACT_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
 
+/**
+ * Parent-owned shim injected first into the srcDoc (after the CSP meta, before
+ * any artifact markup). It is inert until the parent posts
+ * `{type: "amaryl-annotate", on: true}`; while on it outlines the hovered
+ * element, swallows the click, and posts one strict pick to the parent.
+ *
+ * The script is static and covered by the existing `script-src 'unsafe-inline'`
+ * policy; no nonce or broader directive is added.
+ */
+export const ARTIFACT_ANNOTATE_SHIM = String.raw`(function () {
+  'use strict';
+  var on = false;
+  var overlay = null;
+  var hovered = null;
+  var TAG_RE = /^[a-z][a-z0-9-]*$/;
+  var IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+  var GRID = 10000;
+
+  function uniqueId(el) {
+    var id = el && el.getAttribute ? el.getAttribute('id') : '';
+    if (!id || !IDENT_RE.test(id)) return '';
+    try {
+      return document.querySelectorAll('#' + id).length === 1 ? id : '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function cssPath(el) {
+    var own = uniqueId(el);
+    if (own) return '#' + own;
+    var parts = [];
+    var node = el;
+    var steps = 0;
+    while (node && node.nodeType === 1 && node !== document.documentElement && steps < 32) {
+      var tag = String(node.tagName || '').toLowerCase();
+      if (!TAG_RE.test(tag)) return '';
+      var piece = tag;
+      var nid = node.getAttribute ? node.getAttribute('id') : '';
+      if (nid && IDENT_RE.test(nid)) {
+        piece += '#' + nid;
+      } else if (node.classList) {
+        for (var i = 0; i < node.classList.length; i += 1) {
+          if (IDENT_RE.test(node.classList[i])) {
+            piece += '.' + node.classList[i];
+            break;
+          }
+        }
+      }
+      parts.unshift(piece);
+      node = node.parentElement;
+      steps += 1;
+    }
+    return parts.length ? parts.join(' > ') : '';
+  }
+
+  function ensureOverlay() {
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.setAttribute('data-amaryl-annotate-outline', '');
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.style.cssText =
+      'position:fixed;pointer-events:none;z-index:2147483647;margin:0;padding:0;' +
+      'border:2px solid var(--foreground, currentColor);background:transparent;border-radius:2px;' +
+      'box-sizing:border-box;display:none;';
+    (document.body || document.documentElement).appendChild(overlay);
+    return overlay;
+  }
+
+  function hideOutline() {
+    if (overlay) overlay.style.display = 'none';
+  }
+
+  function drawOutline(el) {
+    if (!on || !el || el === overlay) {
+      hideOutline();
+      return;
+    }
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) {
+      hideOutline();
+      return;
+    }
+    var o = ensureOverlay();
+    o.style.display = 'block';
+    o.style.left = r.left + 'px';
+    o.style.top = r.top + 'px';
+    o.style.width = r.width + 'px';
+    o.style.height = r.height + 'px';
+  }
+
+  function boxFor(el) {
+    var r = el.getBoundingClientRect();
+    var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (vw <= 0 || vh <= 0 || r.width <= 0 || r.height <= 0) return null;
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) return null;
+    function gx(v) {
+      var clamped = v <= 0 ? 0 : v >= vw ? 1 : v / vw;
+      return Math.round(clamped * GRID);
+    }
+    function gy(v) {
+      var clamped = v <= 0 ? 0 : v >= vh ? 1 : v / vh;
+      return Math.round(clamped * GRID);
+    }
+    var l = gx(r.left);
+    var rr = gx(r.right);
+    var t = gy(r.top);
+    var b = gy(r.bottom);
+    if (rr <= l) rr = Math.min(GRID, l + 1);
+    if (rr <= l) l = Math.max(0, rr - 1);
+    if (b <= t) b = Math.min(GRID, t + 1);
+    if (b <= t) t = Math.max(0, b - 1);
+    if (rr <= l || b <= t) return null;
+    return { x: l / GRID, y: t / GRID, w: (rr - l) / GRID, h: (b - t) / GRID };
+  }
+
+  function pickText(el) {
+    var text = '';
+    try {
+      text = String(el.outerText != null ? el.outerText : el.textContent || '');
+    } catch (err) {
+      text = String(el.textContent || '');
+    }
+    return text.length > 200 ? text.slice(0, 200) : text;
+  }
+
+  function isToggle(data) {
+    if (!data || typeof data !== 'object') return false;
+    var keys = Object.keys(data);
+    if (keys.length !== 2) return false;
+    if (Object.prototype.hasOwnProperty.call(data, 'type') === false) return false;
+    if (Object.prototype.hasOwnProperty.call(data, 'on') === false) return false;
+    return data.type === 'amaryl-annotate' && typeof data.on === 'boolean';
+  }
+
+  window.addEventListener(
+    'message',
+    function (event) {
+      if (event.source !== window.parent) return;
+      if (!isToggle(event.data)) return;
+      on = event.data.on;
+      if (!on) {
+        hovered = null;
+        hideOutline();
+      }
+    },
+    false
+  );
+
+  window.addEventListener(
+    'mouseover',
+    function (event) {
+      if (!on) return;
+      var target = event.target;
+      if (!target || target.nodeType !== 1 || target === overlay) return;
+      hovered = target;
+      drawOutline(hovered);
+    },
+    true
+  );
+
+  window.addEventListener(
+    'mouseout',
+    function (event) {
+      if (!on) return;
+      if (event.relatedTarget === null || event.relatedTarget === undefined) {
+        hovered = null;
+        hideOutline();
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    'scroll',
+    function () {
+      if (on && hovered) drawOutline(hovered);
+    },
+    true
+  );
+
+  window.addEventListener(
+    'click',
+    function (event) {
+      if (!on) return;
+      var target = event.target;
+      if (!target || target.nodeType !== 1 || target === overlay) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+      var selector = cssPath(target);
+      if (!selector) return;
+      var box = boxFor(target);
+      if (!box) return;
+      window.parent.postMessage(
+        {
+          type: 'amaryl-annotate-pick',
+          selector: selector,
+          outerText: pickText(target),
+          box: box,
+        },
+        '*'
+      );
+    },
+    true
+  );
+})();`
+
 export const ARTIFACT_THEME_VAR_NAMES = [
   '--foreground',
   '--muted-foreground',
@@ -26,6 +235,7 @@ export type ArtifactThemeVarName = (typeof ARTIFACT_THEME_VAR_NAMES)[number]
 export type ArtifactThemeVars = Partial<Record<ArtifactThemeVarName, string>>
 
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`
+const ANNOTATE_SHIM_TAG = `<script data-amaryl-annotate-shim>${ARTIFACT_ANNOTATE_SHIM}</script>`
 
 const HEAD_OPEN_RE = /<head(?:\s[^>]*)?>/i
 const HEAD_CLOSE_RE = /<\/head\s*>/i
@@ -92,5 +302,5 @@ function splitArtifactDocument(input: string): ArtifactDocumentParts {
 export function buildArtifactSrcDoc(html: string, themeVars: ArtifactThemeVars = {}): string {
   const { head, body } = splitArtifactDocument(String(html ?? ''))
   const themeStyle = buildThemeStyle(themeVars)
-  return `<!DOCTYPE html><html><head>${CSP_META}${themeStyle}${head}</head><body>${body}</body></html>`
+  return `<!DOCTYPE html><html><head>${CSP_META}${ANNOTATE_SHIM_TAG}${themeStyle}${head}</head><body>${body}</body></html>`
 }

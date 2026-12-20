@@ -480,9 +480,9 @@ async function measureHtmlElement(page, selector) {
 
 const annotationCount = (page) => page.locator('[data-testid="annotation-item"]').count()
 
-/** A second sandboxed iframe in the host page posts a valid-looking pick to the parent. */
+/** A second sandboxed iframe posts a valid-looking pick to the parent; wait until it reaches the host. */
 async function forgeFromSecondIframe(page) {
-  await page.evaluate(
+  const delivered = await page.evaluate(
     () =>
       new Promise((resolve) => {
         const forged = document.createElement('iframe')
@@ -492,13 +492,23 @@ async function forgeFromSecondIframe(page) {
         forged.srcdoc =
           '<!doctype html><script>parent.postMessage({type:"amaryl-annotate-pick",selector:"#forged-second",outerText:"Forged second",box:{x:0,y:0,w:0.25,h:0.25}},"*")</' +
           'script>'
+        const onMessage = (event) => {
+          if (event.data && event.data.selector === '#forged-second') {
+            window.removeEventListener('message', onMessage)
+            forged.remove()
+            resolve(true)
+          }
+        }
+        window.addEventListener('message', onMessage)
         document.body.appendChild(forged)
         setTimeout(() => {
+          window.removeEventListener('message', onMessage)
           forged.remove()
-          resolve()
-        }, 500)
+          resolve(false)
+        }, 2000)
       }),
   )
+  if (!delivered) fail('html-1440: the second-iframe forgery never posted to the parent')
 }
 
 // ---- 1–2. Image: pin, box, delete, comments, exact draft, no POST (1440x900, dpr 2) ----

@@ -10,7 +10,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { Annotation, ImageBoxTarget, ImagePinTarget, MarkdownHighlightTarget } from '@/lib/annotations'
+import type { Annotation, HtmlElementTarget, ImageBoxTarget, ImagePinTarget, MarkdownHighlightTarget } from '@/lib/annotations'
+import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import {
   fittedImageRect,
   highlightFromOffsets,
@@ -26,6 +27,7 @@ export type AnnotationDraft =
   | { kind: 'image_pin'; target: ImagePinTarget }
   | { kind: 'image_box'; target: ImageBoxTarget }
   | { kind: 'md_highlight'; target: MarkdownHighlightTarget }
+  | { kind: 'html_element'; target: HtmlElementTarget }
 
 export interface ArtifactAnnotatorProps {
   manifest: ArtifactManifest
@@ -554,6 +556,79 @@ function TextAnnotationWorkspace({
   )
 }
 
+function HtmlAnnotationWorkspace({
+  manifest,
+  file,
+  annotations,
+  onAddAnnotation,
+  onCommentChange,
+  onDeleteAnnotation,
+  onSendDraft,
+  canSend,
+  sendNote,
+}: Omit<ArtifactAnnotatorProps, 'text' | 'textLoading' | 'textError'>) {
+  const htmlAnnotations = annotations.filter(
+    (annotation): annotation is Extract<Annotation, { kind: 'html_element' }> => annotation.kind === 'html_element',
+  )
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row" data-testid="artifact-annotator">
+      <div
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        data-testid="artifact-annotate-html-stage"
+      >
+        <SandboxedArtifactFrame
+          artifactId={manifest.id}
+          fileName={file.name}
+          title={manifest.title}
+          className="min-h-0 flex-1"
+          annotate
+          onAnnotatePick={(pick) => {
+            onAddAnnotation({
+              kind: 'html_element',
+              target: { selector: pick.selector, outerText: pick.outerText, box: pick.box },
+            })
+          }}
+        />
+        {htmlAnnotations.length > 0 && (
+          <div
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+            data-testid="artifact-annotate-html-overlay"
+          >
+            {htmlAnnotations.map((annotation, index) => (
+              <span
+                key={annotation.id}
+                data-testid="annotation-html-box"
+                data-annotation-id={annotation.id}
+                data-selector={annotation.target.selector}
+                className="absolute border-2 border-primary bg-accent/20"
+                style={{
+                  left: `${annotation.target.box.x * 100}%`,
+                  top: `${annotation.target.box.y * 100}%`,
+                  width: `${annotation.target.box.w * 100}%`,
+                  height: `${annotation.target.box.h * 100}%`,
+                }}
+              >
+                <span className="absolute -top-5 left-0 inline-flex size-5 items-center justify-center rounded-full border border-primary bg-primary text-[10px] font-bold text-primary-foreground">
+                  {index + 1}
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      <AnnotationPanel
+        annotations={annotations}
+        onCommentChange={onCommentChange}
+        onDeleteAnnotation={onDeleteAnnotation}
+        onSendDraft={onSendDraft}
+        canSend={canSend}
+        sendNote={sendNote}
+        help="Click an element in the prototype to anchor an annotation, then write a comment."
+      />
+    </div>
+  )
+}
+
 function AnnotationPanel({
   annotations,
   onCommentChange,
@@ -674,6 +749,21 @@ function AnnotationPanel({
 }
 
 export function ArtifactAnnotator(props: ArtifactAnnotatorProps) {
+  if (props.file.kind === 'html') {
+    return (
+      <HtmlAnnotationWorkspace
+        manifest={props.manifest}
+        file={props.file}
+        annotations={props.annotations}
+        onAddAnnotation={props.onAddAnnotation}
+        onCommentChange={props.onCommentChange}
+        onDeleteAnnotation={props.onDeleteAnnotation}
+        onSendDraft={props.onSendDraft}
+        canSend={props.canSend}
+        sendNote={props.sendNote}
+      />
+    )
+  }
   if (IMAGE_KINDS.has(props.file.kind)) {
     return (
       <ImageAnnotationWorkspace

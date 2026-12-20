@@ -36,11 +36,16 @@ export interface HighlightSegment {
 
 const ANNOTATABLE_IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp'])
 const ANNOTATABLE_TEXT_KINDS: ReadonlySet<string> = new Set(['md', 'txt', 'mmd', 'dot', 'svg'])
+const ANNOTATABLE_HTML_KINDS: ReadonlySet<string> = new Set(['html'])
 const GRID = 10_000
 
-/** The viewer's Annotate mode covers PNG/WebP/JPEG and text; HTML is a later slice. */
+/** The viewer's Annotate mode covers image, text and sandboxed HTML artifacts. */
 export function isAnnotatableFileKind(kind: string): boolean {
-  return ANNOTATABLE_IMAGE_KINDS.has(kind) || ANNOTATABLE_TEXT_KINDS.has(kind)
+  return (
+    ANNOTATABLE_IMAGE_KINDS.has(kind) ||
+    ANNOTATABLE_TEXT_KINDS.has(kind) ||
+    ANNOTATABLE_HTML_KINDS.has(kind)
+  )
 }
 
 const isFiniteNumber = (value: unknown): value is number =>

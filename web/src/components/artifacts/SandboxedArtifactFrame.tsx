@@ -7,13 +7,18 @@
  * forms, or downloads. The srcDoc builder puts the CSP meta first in head and
  * embeds only this artifact's HTML plus the allowlisted theme variables.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { getArtifactFile } from '../../api'
 import {
   ARTIFACT_THEME_VAR_NAMES,
   buildArtifactSrcDoc,
   type ArtifactThemeVars,
 } from '../../lib/artifactSrcDoc'
+import {
+  ANNOTATE_TOGGLE_TYPE,
+  parseAnnotatePickEvent,
+  type HtmlAnnotatePick,
+} from '../../lib/annotationMessages'
 
 export interface SandboxedArtifactFrameProps {
   artifactId: string
@@ -38,6 +43,13 @@ export interface SandboxedArtifactFrameProps {
    */
   shieldClicks?: boolean
   onInteract?: () => void
+  /**
+   * Annotate mode: tell the parent-owned shim inside the srcDoc to outline and
+   * swallow clicks, and accept a strict pick only from this frame's window.
+   * Off by default; the sandbox stays `allow-scripts` alone.
+   */
+  annotate?: boolean
+  onAnnotatePick?: (pick: HtmlAnnotatePick) => void
 }
 
 function readArtifactThemeVars(): ArtifactThemeVars {
@@ -59,7 +71,10 @@ export function SandboxedArtifactFrame({
   themeVars,
   shieldClicks = false,
   onInteract,
+  annotate = false,
+  onAnnotatePick,
 }: SandboxedArtifactFrameProps) {
+  const iframeRef = useRef<HTMLIFrameElement>(null)
   const [html, setHtml] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -83,6 +98,29 @@ export function SandboxedArtifactFrame({
     return buildArtifactSrcDoc(html, themeVars ?? readArtifactThemeVars())
   }, [html, themeVars])
 
+  // Toggle the shim as soon as the document (re)loads or the mode changes. The
+  // frame is opaque, so the target origin is '*': the message carries only the
+  // boolean mode, and only that frame's contentWindow receives it.
+  useEffect(() => {
+    const frame = iframeRef.current
+    if (frame?.contentWindow) {
+      frame.contentWindow.postMessage({ type: ANNOTATE_TOGGLE_TYPE, on: annotate }, '*')
+    }
+  }, [annotate, srcDoc])
+
+  // A pick is untrusted input: accept only messages whose source is this
+  // frame's own window and whose payload passes the strict validator.
+  useEffect(() => {
+    if (!annotate || typeof onAnnotatePick !== 'function') return
+    const handleMessage = (event: MessageEvent) => {
+      const frame = iframeRef.current
+      const pick = frame ? parseAnnotatePickEvent(event.source, event.data, frame.contentWindow) : null
+      if (pick) onAnnotatePick(pick)
+    }
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
+  }, [annotate, onAnnotatePick])
+
   return (
     <div className={['relative h-full w-full', className].filter(Boolean).join(' ')} data-testid="sandboxed-artifact-frame">
       {error ? (
@@ -92,11 +130,18 @@ export function SandboxedArtifactFrame({
       ) : (
         <>
           <iframe
+            ref={iframeRef}
             // Out of the tab order when shielded: the keyboard must never land in the frame.
             tabIndex={shieldClicks ? -1 : undefined}
             title={title}
             sandbox="allow-scripts"
             srcDoc={srcDoc}
+            onLoad={() => {
+              const frame = iframeRef.current
+              if (frame?.contentWindow) {
+                frame.contentWindow.postMessage({ type: ANNOTATE_TOGGLE_TYPE, on: annotate }, '*')
+              }
+            }}
             className="h-full w-full border-0"
           />
           {shieldClicks && (

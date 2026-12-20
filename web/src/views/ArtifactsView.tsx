@@ -12,10 +12,10 @@
  *   a validated file name, never from any URL the listing carried.
  * - Text is text: React escapes it, whatever it contains.
  *
- * Annotate mode (PNG/WebP/JPEG and text; HTML is out of scope) shows pins, boxes or
- * text highlights in `ArtifactAnnotator`. Its Send to draft validates the payload
- * and hands it to `onSendAnnotations`, which only queues a composer draft: nothing
- * here or there sends.
+ * Annotate mode (PNG/WebP/JPEG, text, and sandboxed HTML) shows pins, boxes,
+ * text highlights or element anchors in `ArtifactAnnotator`. Its Send to draft
+ * validates the payload and hands it to `onSendAnnotations`, which only queues
+ * a composer draft: nothing here or there sends.
  *
  * On a phone (or whenever `narrow` is set) the list and the viewer are one screen at
  * a time; otherwise the viewer sits beside the list.
@@ -334,7 +334,9 @@ export function ArtifactsView({
           ? { id, kind: 'image_pin', target: draft.target, comment: '', createdAt }
           : draft.kind === 'image_box'
             ? { id, kind: 'image_box', target: draft.target, comment: '', createdAt }
-            : { id, kind: 'md_highlight', target: draft.target, comment: '', createdAt }
+            : draft.kind === 'md_highlight'
+              ? { id, kind: 'md_highlight', target: draft.target, comment: '', createdAt }
+              : { id, kind: 'html_element', target: draft.target, comment: '', createdAt }
       return {
         ...state,
         active: true,
