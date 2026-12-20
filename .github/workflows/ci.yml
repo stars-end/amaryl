@@ -396,6 +396,17 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      # The guided code review viewer (#/review): walkthrough, all files, invalid guide, phone.
+      - name: Guided review screenshots (3440x1440, 1440x900@2x, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-shots-shard${{ matrix.shard }}
+          path: e2e-shots/review-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Collapsed sidebar strip screenshots (collapsed/expanded 3440x1440 and 1440x900, phone 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -615,7 +626,7 @@ jobs:
         sidebar-simplify-shots phone-layout-shots settings-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots decision-artifacts-shots
-        artifacts-shots
+        artifacts-shots review-shots
         widget-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
         scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
@@ -741,6 +752,14 @@ jobs:
         with:
           name: artifacts-shots
           path: artifacts-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Guided review screenshots (walkthrough, all files, invalid guide; 3440x1440, 1440x900@2x, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-shots
+          path: review-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Widget screenshots (every session widget kind, 3440x1440, 1440x900, 390x844)
