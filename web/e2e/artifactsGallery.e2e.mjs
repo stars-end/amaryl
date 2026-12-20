@@ -72,6 +72,16 @@ async function openGallery(page, hash = '#/artifacts') {
   await page.waitForTimeout(250)
 }
 
+/**
+ * Start from the seeded gallery. The fixture server is shared by every spec in the shard, and
+ * another spec may have ingested an artifact before this one ran (the artifacts API gate does),
+ * so the listing is whatever was left behind until the server is reset and re-seeded.
+ */
+async function resetGallery() {
+  const res = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+  if (!res.ok) fail(`fixture: reset answered ${res.status}`)
+}
+
 const rowTitles = (page) => page.locator(ROW).evaluateAll((els) => els.map((el) => el.getAttribute('data-title')))
 
 /** Facts about the frame showing an HTML artifact, read from the host page. */
@@ -91,6 +101,7 @@ const frameFacts = (page) =>
   })
 
 // ---- 1. Entry from the rail, the listing and the filter (1440x900) -------------------------
+await resetGallery()
 {
   const { ctx, page } = await newPage({ width: 1440, height: 900 })
   await page.goto(`${BASE}/#/`)
@@ -241,6 +252,7 @@ const frameFacts = (page) =>
 // ---- 4. Phone 390x844: list, then full-screen detail, then back --------------------------
 {
   const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await resetGallery()
   await openGallery(page)
   if ((await page.locator(VIEWER).count()) !== 0) fail('phone-390: a viewer is open before anything is selected')
   if ((await page.locator(GALLERY).getAttribute('data-list')) !== 'true') fail('phone-390: the list is not the first screen')
@@ -265,7 +277,7 @@ const frameFacts = (page) =>
   await page.locator('[data-testid="artifact-viewer-back"]').click()
   await page.waitForTimeout(200)
   if ((await page.locator(VIEWER).count()) !== 0) fail('phone-390: Back left the detail open')
-  else if ((await page.locator(ROW).count()) !== 3) fail('phone-390: Back did not return to the list')
+  else if ((await rowTitles(page)).join('|') !== SEEDED_NEWEST_FIRST.join('|')) fail(`phone-390: Back did not return to the list (${(await rowTitles(page)).join(' | ') || '(none)'})`)
   else log('phone-390: Back returns to the list')
   await shot(page, 'list-390x844')
   await ctx.close()
