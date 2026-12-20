@@ -162,7 +162,7 @@ describe('right rail width prefs', () => {
     assert.equal(ULTRA_PX - 220 - INBOX_RAIL_EXPANDED_WIDTH, 1260)
   })
 
-  it('renders one unified inbox rail at every width, docked at 1600px and above, with no tabs', () => {
+  it('renders one unified inbox rail at every width, docked at 1600px and above', () => {
     const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
     const rail = readFileSync(new URL('../src/shell/InboxRail.tsx', import.meta.url), 'utf8')
     const needs = readFileSync(new URL('../src/views/NeedsView.tsx', import.meta.url), 'utf8')
@@ -183,11 +183,12 @@ describe('right rail width prefs', () => {
     assert.match(app, /const toggleFeed = useCallback\(\(\) => \{\s*if \(!isRailOverlayWidth\) saveFeedClosed\(feedOpen\)/)
     assert.doesNotMatch(app, /if \(!railOverlay\) saveFeedClosed/)
     assert.doesNotMatch(app, /if \(railOverlay\) return/)
-    // The rail renders the unified inbox stacked: list above pane, no Inbox/Feed tabs.
+    // The rail renders the unified inbox stacked: list above pane. Its header carries the
+    // Inbox | Artifacts | Feed tab strip (railTabs.test.ts); the resizable two-panel split
+    // it once had is gone for good.
     assert.match(rail, /INBOX_RAIL_KEY/)
     assert.match(rail, /<UnifiedInboxView[\s\S]*?layout="stacked"/)
-    assert.doesNotMatch(rail, /role="tab"/)
-    assert.doesNotMatch(rail, /role="tablist"/)
+    assert.match(rail, /role="tablist"/)
     assert.doesNotMatch(rail, /PanelGroup/)
     assert.match(needs, /grid-cols-\[340px_minmax\(0,1fr\)\]/)
     // v1.1: one Needs Decision list (no Priority / Everything else buckets) plus a collapsed

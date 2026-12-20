@@ -1,0 +1,274 @@
+/**
+ * The artifact gallery's pure model: what the `#/artifacts` list shows for one
+ * `/api/artifacts` listing, per repo.
+ *
+ * The listing is the server's manifest array (`GET /api/artifacts[?repo=]`).
+ * The model never trusts it: a manifest that is not shaped like one, or an id
+ * that is not opaque hex, is dropped rather than rendered, and a file is only
+ * ever shown by the kind the server sniffed from its bytes.
+ */
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  ARTIFACT_ID_RE,
+  artifactFileLabel,
+  artifactKindLabel,
+  buildArtifactsGallery,
+  galleryRepoOptions,
+  gallerySummary,
+  normalizeRepoFilter,
+  primaryArtifactFile,
+  viewerFile,
+  type ArtifactManifest,
+} from '../src/lib/artifactsGallery.ts'
+
+const hex = (seed: string, n = 64) => (seed.repeat(Math.ceil(n / seed.length)) + seed).slice(0, n).replace(/[^0-9a-f]/g, '0')
+
+const manifest = (over: Partial<ArtifactManifest> & { id?: string } = {}): ArtifactManifest =>
+  ({
+    id: hex('ab12'),
+    repo: 'lumen-park',
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    title: 'Checkout flow prototype',
+    createdAt: '2026-06-01T12:00:00Z',
+    status: 'ready',
+    files: [
+      { name: 'checkout.html', path: 'files/1', kind: 'html', mime: 'text/html', bytes: 1200, sha256: '1' },
+    ],
+    widgets: [],
+    ...over,
+  }) as ArtifactManifest
+
+const png = (name: string) => ({ name, path: `files/${name}`, kind: 'png', mime: 'image/png', bytes: 90, sha256: name })
+
+describe('normalizeRepoFilter', () => {
+  it('treats blank as "every repo" and trims what it keeps', () => {
+    assert.equal(normalizeRepoFilter(''), null)
+    assert.equal(normalizeRepoFilter('   '), null)
+    assert.equal(normalizeRepoFilter(null), null)
+    assert.equal(normalizeRepoFilter(undefined), null)
+    assert.equal(normalizeRepoFilter('  lumen-park '), 'lumen-park')
+  })
+
+  it('refuses a value that is not a repository slug (the server would 400 on it)', () => {
+    // The server's slug rule: starts alnum, then alnum . _ -, at most 64 chars.
+    assert.equal(normalizeRepoFilter('../etc'), null)
+    assert.equal(normalizeRepoFilter('a/b'), null)
+    assert.equal(normalizeRepoFilter('-lead'), null)
+    assert.equal(normalizeRepoFilter('x'.repeat(65)), null)
+    assert.equal(normalizeRepoFilter('a.b_c-1'), 'a.b_c-1')
+  })
+})
+
+describe('buildArtifactsGallery', () => {
+  it('is newest first, tie-broken by id, so the order never depends on the server', () => {
+    const a = manifest({ id: hex('aa'), createdAt: '2026-06-01T10:00:00Z', title: 'older' })
+    const b = manifest({ id: hex('bb'), createdAt: '2026-06-02T10:00:00Z', title: 'newer' })
+    const c = manifest({ id: hex('cc'), createdAt: '2026-06-01T10:00:00Z', title: 'same time, later id' })
+    const g = buildArtifactsGallery([a, b, c], { repo: null })
+    assert.deepEqual(
+      g.rows.map((r) => r.manifest.title),
+      ['newer', 'same time, later id', 'older'],
+    )
+  })
+
+  it('filters by repo, and only lists the repos that really have artifacts', () => {
+    const g = buildArtifactsGallery(
+      [manifest({ id: hex('aa'), repo: 'lumen-park' }), manifest({ id: hex('bb'), repo: 'harbor-lane' })],
+      { repo: 'harbor-lane' },
+    )
+    assert.deepEqual(g.rows.map((r) => r.manifest.repo), ['harbor-lane'])
+    assert.deepEqual(galleryRepoOptions(g.rows).map((o) => o.repo), ['harbor-lane'])
+  })
+
+  it('offers every repo, sorted, with a count, when no filter is set', () => {
+    const g = buildArtifactsGallery(
+      [
+        manifest({ id: hex('aa'), repo: 'zeta-line' }),
+        manifest({ id: hex('bb'), repo: 'lumen-park' }),
+        manifest({ id: hex('cc'), repo: 'lumen-park' }),
+      ],
+      { repo: null },
+    )
+    assert.deepEqual(galleryRepoOptions(g.rows), [
+      { repo: 'lumen-park', count: 2 },
+      { repo: 'zeta-line', count: 1 },
+    ])
+    assert.equal(g.total, 3)
+  })
+
+  it('counts across repos as `total`, so a filtered list can say "3 of 5"', () => {
+    const all = [
+      manifest({ id: hex('aa'), repo: 'lumen-park' }),
+      manifest({ id: hex('bb'), repo: 'lumen-park' }),
+      manifest({ id: hex('cc'), repo: 'harbor-lane' }),
+      manifest({ id: hex('dd'), repo: 'harbor-lane' }),
+      manifest({ id: hex('ee'), repo: 'harbor-lane' }),
+    ]
+    const g = buildArtifactsGallery(all, { repo: 'lumen-park' })
+    assert.equal(g.rows.length, 2)
+    assert.equal(g.total, 5)
+  })
+
+  it('drops anything that is not a well-shaped manifest instead of rendering it', () => {
+    const good = manifest({ id: hex('ab12') })
+    const bad: unknown[] = [
+      null,
+      undefined,
+      'a string',
+      42,
+      {},
+      manifest({ id: 'not-hex' }),
+      manifest({ id: 'abc' }),
+      manifest({ id: hex('ab12').toUpperCase() }),
+      manifest({ repo: '' }),
+      manifest({ title: undefined as unknown as string }),
+      manifest({ createdAt: 123 as unknown as string }),
+      manifest({ files: 'checkout.html' }),
+      manifest({ files: [null, 7, { name: 'x' }] }),
+    ]
+    const g = buildArtifactsGallery([bad[0], good, ...bad.slice(1)] as unknown[], { repo: null })
+    assert.equal(g.rows.length, 1)
+    assert.equal(g.rows[0].manifest.id, good.id)
+  })
+
+  it('keeps an artifact whose files are all unusable, so the viewer can say so', () => {
+    const g = buildArtifactsGallery([manifest({ files: [] })], { repo: null })
+    assert.equal(g.rows.length, 1)
+    assert.equal(primaryArtifactFile(g.rows[0].manifest), null)
+  })
+
+  it('keeps the manifests it was given untouched', () => {
+    const a = manifest({ id: hex('aa') })
+    const before = JSON.stringify(a)
+    buildArtifactsGallery([a], { repo: null })
+    assert.equal(JSON.stringify(a), before)
+  })
+
+  it('takes a missing or malformed listing as empty', () => {
+    assert.equal(buildArtifactsGallery(undefined as unknown as ArtifactManifest[], { repo: null }).rows.length, 0)
+    assert.equal(buildArtifactsGallery(null as unknown as ArtifactManifest[], { repo: null }).rows.length, 0)
+    assert.equal(buildArtifactsGallery('nope' as unknown as ArtifactManifest[], { repo: null }).rows.length, 0)
+  })
+
+  it('names the one row that is open, by id, when that id is in the list', () => {
+    const a = manifest({ id: hex('aa') })
+    const b = manifest({ id: hex('bb') })
+    const g = buildArtifactsGallery([a, b], { repo: null, selectedId: b.id })
+    assert.equal(g.selected?.manifest.id, b.id)
+    assert.equal(g.rows.find((r) => r.selected)?.manifest.id, b.id)
+    // Not in the list (other repo, or gone): nothing is selected, and nothing throws.
+    const missing = buildArtifactsGallery([a], { repo: null, selectedId: hex('ff') })
+    assert.equal(missing.selected, null)
+    assert.equal(missing.rows.some((r) => r.selected), false)
+  })
+
+  it('does not select a row the repo filter hid', () => {
+    const a = manifest({ id: hex('aa'), repo: 'lumen-park' })
+    const b = manifest({ id: hex('bb'), repo: 'harbor-lane' })
+    const g = buildArtifactsGallery([a, b], { repo: 'lumen-park', selectedId: b.id })
+    assert.equal(g.selected, null)
+  })
+})
+
+describe('primaryArtifactFile', () => {
+  it('prefers the one file that can be viewed: HTML, then an image, then text', () => {
+    const html = { name: 'a.html', path: 'files/a', kind: 'html', mime: 'text/html', bytes: 1, sha256: 'a' }
+    const text = { name: 'b.md', path: 'files/b', kind: 'md', mime: 'text/markdown', bytes: 1, sha256: 'b' }
+    const image = png('c.png')
+    assert.equal(primaryArtifactFile(manifest({ files: [text, image, html] }))?.name, 'a.html')
+    assert.equal(primaryArtifactFile(manifest({ files: [text, image] }))?.name, 'c.png')
+    assert.equal(primaryArtifactFile(manifest({ files: [text] }))?.name, 'b.md')
+  })
+
+  it('keeps the file order among equals', () => {
+    const first = png('one.png')
+    const second = png('two.png')
+    assert.equal(primaryArtifactFile(manifest({ files: [second, first] }))?.name, 'two.png')
+  })
+
+  it('refuses a file whose name could escape the store', () => {
+    const evil = (name: string) => ({ name, path: 'files/x', kind: 'png', mime: 'image/png', bytes: 1, sha256: 'x' })
+    assert.equal(primaryArtifactFile(manifest({ files: [evil('../secret.png')] })), null)
+    assert.equal(primaryArtifactFile(manifest({ files: [evil('a/b.png')] })), null)
+    assert.equal(primaryArtifactFile(manifest({ files: [evil('..\\b.png')] })), null)
+    assert.equal(primaryArtifactFile(manifest({ files: [evil('')] })), null)
+    assert.equal(primaryArtifactFile(manifest({ files: [evil('c.png')] }))?.name, 'c.png')
+  })
+
+  it('takes the first file of a multi-file artifact and exposes the rest', () => {
+    const shot = png('shot.png')
+    const proto = { name: 'p.html', path: 'files/p', kind: 'html', mime: 'text/html', bytes: 1, sha256: 'p' }
+    const m = manifest({ files: [shot, proto] })
+    assert.equal(primaryArtifactFile(m)?.name, 'p.html')
+    assert.equal(m.files.length, 2)
+  })
+})
+
+describe('viewerFile', () => {
+  const shot = png('shot.png')
+  const proto = { name: 'p.html', path: 'files/p', kind: 'html', mime: 'text/html', bytes: 1, sha256: 'p' }
+  const notes = { name: 'n.md', path: 'files/n', kind: 'md', mime: 'text/markdown', bytes: 1, sha256: 'n' }
+  const dot = { name: 'd.dot', path: 'files/d', kind: 'dot', mime: 'text/vnd.graphviz', bytes: 1, sha256: 'd' }
+  const weird = { name: 'w.bin', path: 'files/w', kind: 'bin', mime: 'application/octet-stream', bytes: 1, sha256: 'w' }
+  const m = () => manifest({ files: [shot, proto, notes, dot, weird] })
+
+  it('finds a file by the name the user picked, only within this manifest', () => {
+    assert.equal(viewerFile(m(), 'shot.png')?.name, 'shot.png')
+    assert.equal(viewerFile(m(), 'nope.png'), null)
+  })
+
+  it('finds the file the route names, falling back to the primary', () => {
+    assert.equal(viewerFile(m(), null)?.name, 'p.html')
+    assert.equal(viewerFile(m(), undefined)?.name, 'p.html')
+    assert.equal(viewerFile(manifest({ files: [] }), null), null)
+  })
+})
+
+describe('labels', () => {
+  it('names each server kind in the founder\'s words', () => {
+    assert.equal(artifactKindLabel('html'), 'Prototype')
+    assert.equal(artifactKindLabel('png'), 'Screenshot')
+    assert.equal(artifactKindLabel('jpeg'), 'Screenshot')
+    assert.equal(artifactKindLabel('webp'), 'Screenshot')
+    assert.equal(artifactKindLabel('gif'), 'Screenshot')
+    assert.equal(artifactKindLabel('md'), 'Spec')
+    assert.equal(artifactKindLabel('txt'), 'Text')
+    assert.equal(artifactKindLabel('mmd'), 'Diagram')
+    assert.equal(artifactKindLabel('dot'), 'Diagram')
+    assert.equal(artifactKindLabel('svg'), 'Diagram')
+    assert.equal(artifactKindLabel('whatever'), 'File')
+  })
+
+  it('labels a file by kind and a readable size', () => {
+    assert.equal(artifactFileLabel(png('shot.png')), 'Screenshot')
+    assert.equal(artifactFileLabel({ ...png('shot.png'), bytes: 2048 }), 'Screenshot · 2.0 KB')
+    assert.equal(artifactFileLabel({ ...notes, bytes: 3_500_000 }), 'Spec · 3.3 MB')
+    assert.equal(artifactFileLabel({ name: 'w.bin', path: 'files/w', kind: 'bin', mime: '', bytes: 0, sha256: 'w' }), 'File · 0 B')
+  })
+
+  it('summarises a row: kinds, file count and a relative age', () => {
+    const now = Date.parse('2026-06-01T13:00:00Z')
+    const single = manifest({ createdAt: '2026-06-01T12:00:00Z' })
+    assert.equal(gallerySummary(single, now), '1h')
+    const multi = manifest({ createdAt: '2026-06-01T12:00:00Z', files: [png('a.png'), png('b.png'), proto] })
+    assert.equal(gallerySummary(multi, now), 'Screenshot, Prototype · 3 files · 1h')
+    const kinds = manifest({ files: [png('a.png'), png('b.png')] })
+    assert.equal(gallerySummary(kinds, now), 'Screenshot · 2 files · 1h')
+  })
+
+  it('says nothing for a time it cannot read', () => {
+    assert.equal(gallerySummary(manifest({ createdAt: 'not a date' }), Date.now()), '')
+  })
+})
+
+describe('ARTIFACT_ID_RE', () => {
+  it('is exactly the server\'s opaque id shape', () => {
+    assert.match(hex('ab12'), ARTIFACT_ID_RE)
+    assert.doesNotMatch(hex('ab12').slice(63), ARTIFACT_ID_RE)
+    assert.doesNotMatch(hex('ab12') + '0', ARTIFACT_ID_RE)
+    assert.doesNotMatch(`${hex('ab12')}/files/x`, ARTIFACT_ID_RE)
+    assert.doesNotMatch('ABCD'.repeat(16), ARTIFACT_ID_RE)
+  })
+})

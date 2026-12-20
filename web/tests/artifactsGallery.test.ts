@@ -1,0 +1,265 @@
+/**
+ * The gallery's `/api/artifacts` client against a fake fetch, and the two
+ * surfaces that read it.
+ *
+ * List: `GET /api/artifacts[?repo=<slug>]` with same-origin credentials.
+ * Viewer: HTML is rendered ONLY by `SandboxedArtifactFrame` (sandbox="allow-scripts",
+ * srcDoc, never a fetchable src); an image is a plain same-origin `<img>`; text is
+ * text; no artifact bytes are ever placed in the host document as markup.
+ */
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { loadTsx } from './helpers/loadTsx.ts'
+import { listArtifacts, UNREACHABLE } from '../src/api.ts'
+
+const hex = (seed: string) => seed.repeat(64 / seed.length)
+
+const file = (name: string, kind: string, mime: string) =>
+  ({ name, path: `files/${name}`, kind, mime, bytes: 4096, sha256: name })
+
+const manifest = (over: Record<string, unknown> = {}) => ({
+  id: hex('ab12'),
+  repo: 'lumen-park',
+  ownerTarget: 'lumen-park:oc',
+  ownerHarness: 'opencode',
+  title: 'Checkout flow prototype',
+  createdAt: '2026-06-01T12:00:00Z',
+  status: 'ready',
+  files: [file('checkout.html', 'html', 'text/html')],
+  widgets: [],
+  ...over,
+})
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+/** Swap in a fake fetch for one call; returns what it was asked. */
+async function withFetch<T>(
+  reply: (url: string, init: RequestInit | undefined) => Response,
+  run: () => Promise<T>,
+): Promise<{ result: T; calls: Array<{ url: string; init?: RequestInit }> }> {
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    calls.push({ url, init })
+    return reply(url, init)
+  }) as typeof fetch
+  try {
+    return { result: await run(), calls }
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+describe('listArtifacts', () => {
+  it('lists every artifact with same-origin credentials', async () => {
+    const { result, calls } = await withFetch(() => jsonResponse({ artifacts: [manifest()] }), () => listArtifacts())
+    assert.deepEqual(result, [manifest()])
+    assert.equal(calls.length, 1)
+    assert.equal(new URL(calls[0].url, 'http://localhost').pathname, '/api/artifacts')
+    assert.equal(new URL(calls[0].url, 'http://localhost').search, '')
+    assert.equal(calls[0].init?.credentials, 'same-origin')
+  })
+
+  it('scopes the listing to one repo', async () => {
+    const { calls } = await withFetch(() => jsonResponse({ artifacts: [] }), () => listArtifacts('lumen-park'))
+    const u = new URL(calls[0].url, 'http://localhost')
+    assert.equal(u.pathname, '/api/artifacts')
+    assert.equal(u.searchParams.get('repo'), 'lumen-park')
+  })
+
+  it('never sends a blank repo filter', async () => {
+    const { calls } = await withFetch(() => jsonResponse({ artifacts: [] }), () => listArtifacts(''))
+    assert.equal(new URL(calls[0].url, 'http://localhost').search, '')
+  })
+
+  it('reads a bare array as the listing too, and an empty or malformed body as none', async () => {
+    const bare = await withFetch(() => jsonResponse([manifest()]), () => listArtifacts())
+    assert.equal(bare.result.length, 1)
+    const empty = await withFetch(() => jsonResponse({}), () => listArtifacts())
+    assert.deepEqual(empty.result, [])
+    const junk = await withFetch(() => jsonResponse({ artifacts: { nope: true } }), () => listArtifacts())
+    assert.deepEqual(junk.result, [])
+  })
+
+  it('surfaces the server\'s reason on a rejected listing', async () => {
+    await assert.rejects(
+      () =>
+        withFetch(() => jsonResponse({ detail: 'Invalid repository slug: x' }, 400), () => listArtifacts('x')).then(
+          (r) => r.result,
+        ),
+      /Invalid repository slug/,
+    )
+  })
+
+  it('reports a transient gateway failure as unreachable, not as a raw proxy page', async () => {
+    // 502/503/504 retry inside an 8s budget. The fake answers 502 at once, so the
+    // retries spend the budget in waits; the message must still be the readable one.
+    await assert.rejects(
+      () => withFetch(() => new Response('<html>bad gateway</html>', { status: 502 }), () => listArtifacts()).then((r) => r.result),
+      (err: unknown) => err instanceof Error && err.message === UNREACHABLE,
+    )
+  })
+
+  it('does not let a network failure escape as a raw error', async () => {
+    await assert.rejects(
+      () =>
+        withFetch(() => {
+          throw new TypeError('Failed to fetch')
+        }, () => listArtifacts()).then((r) => r.result),
+      (err: unknown) => err instanceof Error && err.message === UNREACHABLE,
+    )
+  })
+})
+
+describe('ArtifactsView (static render)', () => {
+  const mod = (await loadTsx('src/views/ArtifactsView.tsx')) as Record<string, (p: never) => unknown>
+  const render = (props: Record<string, unknown>) => String(renderToStaticMarkup(createElement(mod.ArtifactsView as never, props as never)))
+
+  const htmlManifest = manifest({ id: hex('ab12') })
+  const shotManifest = manifest({
+    id: hex('cd34'),
+    title: 'Order confirmation screen',
+    createdAt: '2026-06-02T09:30:00Z',
+    files: [file('confirm.png', 'png', 'image/png')],
+  })
+  const specManifest = manifest({
+    id: hex('ef56'),
+    repo: 'harbor-lane',
+    title: 'Pricing spec',
+    createdAt: '2026-06-03T18:00:00Z',
+    files: [file('pricing.md', 'md', 'text/markdown')],
+  })
+  const listing = [htmlManifest, shotManifest, specManifest]
+  const noop = () => {}
+  const base = { artifacts: listing, repo: null, selectedId: null, onRepoChange: noop, onSelect: noop, onClose: noop }
+  const rows = (html: string) => [...html.matchAll(/<li\b[^>]*data-testid="gallery-row"[^>]*>/g)]
+  const attr = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1]
+
+  it('lists every artifact as a row: title, repo, kind and age, newest first', () => {
+    const html = render(base)
+    assert.equal(rows(html).length, 3)
+    const titles = rows(html).map((m) => /data-title="([^"]*)"/.exec(m[0])?.[1])
+    assert.deepEqual(titles, ['Pricing spec', 'Order confirmation screen', 'Checkout flow prototype'])
+    assert.match(html, /data-testid="gallery-row-kind">Spec</)
+    assert.match(html, /data-testid="gallery-row-kind">Prototype</)
+    assert.match(html, /data-testid="gallery-row-kind">Screenshot</)
+    assert.match(html, /data-repo="lumen-park"/)
+    assert.match(html, /data-repo="harbor-lane"/)
+  })
+
+  it('shows only the one repo when filtered, and marks that option active', () => {
+    const html = render({ ...base, repo: 'lumen-park' })
+    assert.equal(rows(html).length, 2)
+    assert.doesNotMatch(html, /Pricing spec/)
+    const active = [...html.matchAll(/<button\b[^>]*data-testid="gallery-repo-option"[^>]*>/g)].filter((m) =>
+      /\saria-pressed="true"/.test(m[0]),
+    )
+    assert.equal(active.length, 1)
+    assert.equal(attr(active[0][0], 'data-repo'), 'lumen-park')
+  })
+
+  it('offers "All repos" plus each repo with a count', () => {
+    const html = render(base)
+    const options = [...html.matchAll(/<button\b[^>]*data-testid="gallery-repo-option"[^>]*>/g)]
+    assert.deepEqual(
+      options.map((m) => [attr(m[0], 'data-repo'), attr(m[0], 'data-count')]),
+      [
+        ['', '3'],
+        ['harbor-lane', '1'],
+        ['lumen-park', '2'],
+      ],
+    )
+  })
+
+  it('says so when there are no artifacts, and differently from a failed load', () => {
+    const empty = render({ ...base, artifacts: [], repo: 'lumen-park' })
+    assert.match(empty, /data-testid="gallery-empty"/)
+    assert.doesNotMatch(empty, /data-testid="gallery-error"/)
+    const failed = render({ ...base, error: UNREACHABLE })
+    assert.match(failed, /data-testid="gallery-error"/)
+    assert.doesNotMatch(failed, /data-testid="gallery-empty"/)
+    assert.match(failed, /role="alert"/)
+    assert.match(failed, /is restarting/)
+  })
+
+  it('marks the open row selected', () => {
+    const html = render({ ...base, selectedId: shotManifest.id })
+    const selected = rows(html).filter((m) => /\saria-current="true"/.test(m[0]))
+    assert.equal(selected.length, 1)
+    assert.equal(attr(selected[0][0], 'data-id'), shotManifest.id)
+  })
+
+  it('renders an HTML artifact ONLY inside SandboxedArtifactFrame', () => {
+    const html = render({ ...base, selectedId: htmlManifest.id })
+    assert.match(html, /data-testid="artifact-viewer"/)
+    const frames = html.match(/<iframe\b[^>]*>/g) || []
+    assert.equal(frames.length, 1, 'one frame for the one open artifact')
+    assert.equal(attr(frames[0], 'sandbox'), 'allow-scripts')
+    assert.doesNotMatch(frames[0], /\bsrc=/i, 'the frame is fed by srcDoc, not a fetchable src')
+    assert.match(html, /data-testid="sandboxed-artifact-frame"/)
+  })
+
+  it('renders an image artifact with a plain same-origin img, never an iframe', () => {
+    const html = render({ ...base, selectedId: shotManifest.id })
+    assert.doesNotMatch(html, /<iframe/)
+    const img = /<img\b[^>]*data-testid="artifact-viewer-image"[^>]*>|<img\b[^>]*>/.exec(html)
+    assert.ok(img, 'the image viewer renders an img')
+    assert.equal(attr(img[0], 'src'), `/api/artifacts/${shotManifest.id}/files/confirm.png`)
+    assert.equal(attr(img[0], 'alt'), 'Order confirmation screen')
+    assert.equal(attr(img[0], 'referrerpolicy'), 'no-referrer')
+  })
+
+  it('shows a text artifact as text, never as markup', () => {
+    const html = render({
+      ...base,
+      artifacts: [specManifest],
+      selectedId: specManifest.id,
+      text: '<img src=x onerror=alert(1)><script>alert(2)</script>',
+    })
+    assert.doesNotMatch(html, /<script>alert/)
+    assert.doesNotMatch(html, /<img src=x onerror/)
+    assert.match(html, /&lt;script&gt;alert\(2\)&lt;\/script&gt;/)
+    assert.match(html, /data-testid="artifact-viewer-text"/)
+  })
+
+  it('gives the viewer a heading naming the artifact and a close control', () => {
+    const html = render({ ...base, selectedId: shotManifest.id })
+    const heading = /<h2\b[^>]*>([^<]*)<\/h2>/.exec(html)
+    assert.ok(heading, 'the viewer has a heading')
+    assert.equal(heading[1], 'Order confirmation screen')
+    assert.match(html, /data-testid="artifact-viewer-close"/)
+    assert.equal(attr(/<button\b[^>]*data-testid="artifact-viewer-close"[^>]*>/.exec(html)?.[0] || '', 'aria-label'), 'Close artifact')
+  })
+
+  it('lists an artifact\'s files so a multi-file artifact is reachable file by file', () => {
+    const multi = manifest({ id: hex('ab12'), files: [file('checkout.html', 'html', 'text/html'), file('notes.png', 'png', 'image/png')] })
+    const html = render({ ...base, artifacts: [multi], selectedId: multi.id })
+    const files = [...html.matchAll(/<button\b[^>]*data-testid="artifact-viewer-file"[^>]*>/g)]
+    assert.deepEqual(
+      files.map((m) => attr(m[0], 'data-file')),
+      ['checkout.html', 'notes.png'],
+    )
+  })
+
+  it('renders no viewer, no frame and no image while nothing is selected', () => {
+    const html = render(base)
+    assert.doesNotMatch(html, /data-testid="artifact-viewer"/)
+    assert.doesNotMatch(html, /<iframe/)
+    assert.doesNotMatch(html, /<img/)
+  })
+})
+
+describe('ArtifactsView source: the viewer cannot render artifact HTML itself', () => {
+  const source = readFileSync(new URL('../src/views/ArtifactsView.tsx', import.meta.url), 'utf8')
+  it('has no markup-injection sink, no frame and no srcDoc of its own', () => {
+    assert.doesNotMatch(source, /dangerouslySetInnerHTML/)
+    assert.doesNotMatch(source, /\bsrcDoc=|\bsrcdoc=/i, 'only SandboxedArtifactFrame builds a srcDoc')
+    assert.doesNotMatch(source, /<iframe/)
+    assert.match(source, /<SandboxedArtifactFrame\b/)
+  })
+})
