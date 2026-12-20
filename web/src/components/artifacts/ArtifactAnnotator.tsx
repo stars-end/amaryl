@@ -576,45 +576,57 @@ function HtmlAnnotationWorkspace({
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         data-testid="artifact-annotate-html-stage"
       >
-        <SandboxedArtifactFrame
-          artifactId={manifest.id}
-          fileName={file.name}
-          title={manifest.title}
-          className="min-h-0 flex-1"
-          annotate
-          onAnnotatePick={(pick) => {
-            onAddAnnotation({
-              kind: 'html_element',
-              target: { selector: pick.selector, outerText: pick.outerText, box: pick.box },
-            })
-          }}
-        />
-        {htmlAnnotations.length > 0 && (
-          <div
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-            data-testid="artifact-annotate-html-overlay"
-          >
-            {htmlAnnotations.map((annotation, index) => (
-              <span
-                key={annotation.id}
-                data-testid="annotation-html-box"
-                data-annotation-id={annotation.id}
-                data-selector={annotation.target.selector}
-                className="absolute border-2 border-primary bg-accent/20"
-                style={{
-                  left: `${annotation.target.box.x * 100}%`,
-                  top: `${annotation.target.box.y * 100}%`,
-                  width: `${annotation.target.box.w * 100}%`,
-                  height: `${annotation.target.box.h * 100}%`,
-                }}
-              >
-                <span className="absolute -top-5 left-0 inline-flex size-5 items-center justify-center rounded-full border border-primary bg-primary text-[10px] font-bold text-primary-foreground">
-                  {index + 1}
+        <p
+          className="m-0 shrink-0 border-b border-border bg-muted px-3 py-1.5 text-[11px] leading-4 text-muted-foreground"
+          role="status"
+          data-testid="artifact-annotate-html-status"
+        >
+          Annotate mode · prototype clicks are paused — click any element to anchor a note
+        </p>
+        <div
+          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+          data-testid="artifact-annotate-html-frame"
+        >
+          <SandboxedArtifactFrame
+            artifactId={manifest.id}
+            fileName={file.name}
+            title={manifest.title}
+            className="min-h-0 flex-1"
+            annotate
+            onAnnotatePick={(pick) => {
+              onAddAnnotation({
+                kind: 'html_element',
+                target: { selector: pick.selector, outerText: pick.outerText, box: pick.box },
+              })
+            }}
+          />
+          {htmlAnnotations.length > 0 && (
+            <div
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+              data-testid="artifact-annotate-html-overlay"
+            >
+              {htmlAnnotations.map((annotation, index) => (
+                <span
+                  key={annotation.id}
+                  data-testid="annotation-html-box"
+                  data-annotation-id={annotation.id}
+                  data-selector={annotation.target.selector}
+                  className="absolute border-2 border-primary bg-accent/20"
+                  style={{
+                    left: `${annotation.target.box.x * 100}%`,
+                    top: `${annotation.target.box.y * 100}%`,
+                    width: `${annotation.target.box.w * 100}%`,
+                    height: `${annotation.target.box.h * 100}%`,
+                  }}
+                >
+                  <span className="absolute -top-5 left-0 inline-flex size-5 items-center justify-center rounded-full border border-primary bg-primary text-[10px] font-bold text-primary-foreground">
+                    {index + 1}
+                  </span>
                 </span>
-              </span>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
       </div>
       <AnnotationPanel
         annotations={annotations}
@@ -650,7 +662,7 @@ function AnnotationPanel({
 }) {
   return (
     <aside
-      className="flex max-h-[45%] min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-t border-border bg-card md:max-h-none md:w-[300px] md:border-t-0 md:border-l"
+      className="flex h-[45%] min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-t border-border bg-card md:h-auto md:w-[300px] md:border-t-0 md:border-l"
       aria-label="Annotations"
       data-testid="artifact-annotations-panel"
     >

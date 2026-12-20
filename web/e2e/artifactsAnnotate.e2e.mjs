@@ -1062,13 +1062,14 @@ async function forgeFromSecondIframe(page) {
       activeId: document.activeElement && document.activeElement.id,
       leaked: document.body.dataset.leaked ?? null,
       focusin: document.body.dataset.focusin ?? null,
+      focusleaked: document.body.dataset.focusleaked ?? null,
     }))
     if (inputFocus.activeId === 'note-input') {
       fail(`html-1440: clicking an input moved focus into it while Annotate was on (${JSON.stringify(inputFocus)})`)
     } else if (inputFocus.leaked !== null) {
       fail(`html-1440: pointer/mouse events reached the artifact handler (${JSON.stringify(inputFocus.leaked)})`)
-    } else if (inputFocus.focusin !== null) {
-      fail(`html-1440: focusin reached the artifact handler (${JSON.stringify(inputFocus.focusin)})`)
+    } else if (inputFocus.focusin !== null || inputFocus.focusleaked !== null) {
+      fail(`html-1440: focus events reached the artifact handler (${JSON.stringify(inputFocus)})`)
     } else {
       log('html-1440: clicking an input is swallowed, does not focus it, and still picks the element')
     }

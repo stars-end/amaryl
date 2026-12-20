@@ -24,6 +24,7 @@ export const ARTIFACT_ANNOTATE_SHIM = String.raw`(function () {
   var on = false;
   var overlay = null;
   var hovered = null;
+  var cursorStyle = null;
   var TAG_RE = /^[a-z][a-z0-9-]*$/;
   var IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
   var GRID = 10000;
@@ -40,7 +41,10 @@ export const ARTIFACT_ANNOTATE_SHIM = String.raw`(function () {
 
   function cssPath(el) {
     var own = uniqueId(el);
-    if (own) return '#' + own;
+    if (own) {
+      var ownPath = '#' + own;
+      return ownPath.length > 200 ? '' : ownPath;
+    }
     var parts = [];
     var node = el;
     var steps = 0;
@@ -63,7 +67,11 @@ export const ARTIFACT_ANNOTATE_SHIM = String.raw`(function () {
       node = node.parentElement;
       steps += 1;
     }
-    return parts.length ? parts.join(' > ') : '';
+    while (parts.length > 1 && parts.join(' > ').length > 200) {
+      parts.shift();
+    }
+    var path = parts.join(' > ');
+    return path.length > 200 ? '' : path;
   }
 
   function ensureOverlay() {
@@ -73,14 +81,29 @@ export const ARTIFACT_ANNOTATE_SHIM = String.raw`(function () {
     overlay.setAttribute('aria-hidden', 'true');
     overlay.style.cssText =
       'position:fixed;pointer-events:none;z-index:2147483647;margin:0;padding:0;' +
-      'border:2px solid var(--foreground, currentColor);background:transparent;border-radius:2px;' +
-      'box-sizing:border-box;display:none;';
+      'border:2px solid var(--ring, var(--foreground, currentColor));' +
+      'background:color-mix(in srgb, var(--ring, var(--foreground, currentColor)) 14%, transparent);' +
+      'box-shadow:0 0 0 1px white,0 0 0 3px black;' +
+      'border-radius:2px;box-sizing:border-box;display:none;';
     (document.body || document.documentElement).appendChild(overlay);
     return overlay;
   }
 
   function hideOutline() {
     if (overlay) overlay.style.display = 'none';
+  }
+
+  function setCursor(enabled) {
+    if (enabled) {
+      if (cursorStyle) return;
+      cursorStyle = document.createElement('style');
+      cursorStyle.setAttribute('data-amaryl-annotate-cursor', '');
+      cursorStyle.textContent = 'html, html * { cursor: crosshair !important; }';
+      (document.head || document.documentElement).appendChild(cursorStyle);
+      return;
+    }
+    if (cursorStyle && cursorStyle.parentNode) cursorStyle.parentNode.removeChild(cursorStyle);
+    cursorStyle = null;
   }
 
   function drawOutline(el) {
@@ -146,19 +169,63 @@ export const ARTIFACT_ANNOTATE_SHIM = String.raw`(function () {
     return data.type === 'amaryl-annotate' && typeof data.on === 'boolean';
   }
 
+  function isEditable(target) {
+    if (!target || target.nodeType !== 1) return false;
+    var tag = String(target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'option') return true;
+    if (target.isContentEditable) return true;
+    var editable = target.getAttribute ? target.getAttribute('contenteditable') : null;
+    return editable !== null && editable !== 'false';
+  }
+
+  function swallow(event) {
+    event.preventDefault();
+    if (typeof event.stopPropagation === 'function') event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+  }
+
   window.addEventListener(
     'message',
     function (event) {
       if (event.source !== window.parent) return;
       if (!isToggle(event.data)) return;
       on = event.data.on;
-      if (!on) {
+      if (on) {
+        setCursor(true);
+        if (isEditable(document.activeElement) && typeof document.activeElement.blur === 'function') {
+          document.activeElement.blur();
+        }
+      } else {
         hovered = null;
         hideOutline();
+        setCursor(false);
       }
     },
     false
   );
+
+  var SWALLOWED = ['pointerdown', 'mousedown', 'mouseup', 'submit'];
+  for (var s = 0; s < SWALLOWED.length; s += 1) {
+    window.addEventListener(
+      SWALLOWED[s],
+      function (event) {
+        if (!on) return;
+        swallow(event);
+      },
+      true
+    );
+  }
+
+  function blockEditableFocus(event) {
+    if (!on) return;
+    var target = event.target;
+    if (!isEditable(target)) return;
+    swallow(event);
+    if (typeof target.blur === 'function') target.blur();
+  }
+
+  window.addEventListener('focus', blockEditableFocus, true);
+  window.addEventListener('focusin', blockEditableFocus, true);
 
   window.addEventListener(
     'mouseover',
@@ -196,11 +263,9 @@ export const ARTIFACT_ANNOTATE_SHIM = String.raw`(function () {
     'click',
     function (event) {
       if (!on) return;
+      swallow(event);
       var target = event.target;
       if (!target || target.nodeType !== 1 || target === overlay) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
       var selector = cssPath(target);
       if (!selector) return;
       var box = boxFor(target);
@@ -223,6 +288,7 @@ export const ARTIFACT_THEME_VAR_NAMES = [
   '--foreground',
   '--muted-foreground',
   '--border',
+  '--ring',
   '--chart-1',
   '--chart-2',
   '--chart-3',
