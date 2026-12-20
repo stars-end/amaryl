@@ -27,6 +27,19 @@ export const ARTIFACT_ANNOTATE_PNG = Buffer.from(ARTIFACT_ANNOTATE_PNG_BASE64, '
 export const ARTIFACT_ANNOTATE_FIXTURE_PATH = 'worktrees/lumen-park/.amaryl-artifacts/annotate-dashboard.png'
 
 /**
+ * A tiny real WebM clip for the video artifact e2e: 320x180, one second at
+ * 10 fps, solid blue, VP8 (939 bytes). Small enough to commit as base64 and
+ * still decodes in Chromium, so a paused frame can be captured to a real PNG.
+ */
+export const ARTIFACT_VIDEO_WEBM_BASE64 =
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAN7EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEfTbuMU6uEHFO7a1OsggNl7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECPQAAAAAAAFlSua8KuAQAAAAAAADnXgQFzxYjVm57vcR5XLJyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAX14QDgirCCAUC6gbSagQISVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjAuMTYuMTAwc3PWY8CLY8WI1Zue73EeVyxnyKFFo4dFTkNPREVSRIeUTGF2YzYwLjMxLjEwMiBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1Qb/ngQCjQKOBAACA0A8AnQEqQAG0AABHCIWFiIWEiAICAnWqA/gD+gIGtqT3BoFkn2vbmyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eyc4eycuAP7p7P/+7CnunGf/7sL//I38fOjf+QyAo52BAGQAsQIAARAQABgAGFgv9AAIgAQzX61yT5WAAKOdgQDIALECAAEQEAAYABhYL/QACIAEM1+tck+VgACjnYEBLACxAgABEBAAGAAYWC/0AAiABDNfrXJPlYAAo52BAZAAsQIAARAQABgAGFgv9AAIgAQzX61yT5WAAKOdgQH0ALECAAEQEAAYABhYL/QACIAEM1+tck+VgACjnYECWACxAgABEBAAGAAYWC/0AAiABDNfrXJPlYAAo5yBArwAkQIAARAQFGAAYWC/0AAiABDNfrXJPlYAo52BAyAAsQIAARAQABgAGFgv9AAIgAQzX61yT5WAAKOdgQOEALECAAEQEAAYABhYL/QACIAEM1+tck+VgAAcU7trkbuPs4EAt4r3gQHxggGg8IED'
+
+export const ARTIFACT_VIDEO_WEBM = Buffer.from(ARTIFACT_VIDEO_WEBM_BASE64, 'base64')
+
+/** Synthetic configured worktree root: `<worktree>/.amaryl-artifacts/annotate-clip.webm`. */
+export const ARTIFACT_VIDEO_FIXTURE_PATH = 'worktrees/lumen-park/.amaryl-artifacts/annotate-clip.webm'
+
+/**
  * Synthetic text fixtures for the artifact gallery's e2e, one per kind the viewer opens:
  * an HTML prototype and a Markdown spec. Inert by construction: the prototype's script only
  * writes into its own document, so the gallery gate can tell a frame that ran (sandboxed,

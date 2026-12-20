@@ -6,7 +6,8 @@
  *
  * - HTML renders ONLY inside `SandboxedArtifactFrame`. This file never builds a
  *   srcDoc, an iframe, or a markup sink of its own.
- * - An image is a plain same-origin `<img>`; text is text.
+ * - An image is a plain same-origin `<img>`; a video is a plain `<video controls>`;
+ *   text is text.
  *
  * The carousel owns the keyboard, and the host can never hear a keystroke that goes
  * into an opaque frame. So a prototype is behind a shield until the founder asks to

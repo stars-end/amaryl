@@ -24,6 +24,7 @@
  * Control endpoints for the test:
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
+ *   GET  /__fixture/frames?artifact=<id>           paused-frame PNGs stored beside an artifact
  *   POST /__fixture/reset                          clear streamed state (and switch the bound gates off)
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty>[&opencode=down]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
@@ -43,6 +44,8 @@ import {
   ARTIFACT_FIXTURE_PATH,
   ARTIFACT_FIXTURE_PNG,
   ARTIFACT_FIXTURE_TEXT_PATHS,
+  ARTIFACT_VIDEO_FIXTURE_PATH,
+  ARTIFACT_VIDEO_WEBM,
 } from './artifactFixture.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
@@ -259,6 +262,8 @@ const ARTIFACT_SECURITY_HEADERS = {
  * synthetic path resolves; nothing else is read.
  */
 const artifactsById = new Map()
+/** Paused-frame PNGs stored beside an artifact: artifactId -> Map(frameFile -> Buffer). */
+const artifactFramesById = new Map()
 const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex')
 
 const artifactJson = (res, body, status = 200) => {
@@ -287,6 +292,14 @@ function readSyntheticArtifactSource(rawPath) {
       body: ARTIFACT_ANNOTATE_PNG,
       kind: 'png',
       mime: 'image/png',
+    }
+  }
+  if (text === ARTIFACT_VIDEO_FIXTURE_PATH) {
+    return {
+      name: path.posix.basename(text),
+      body: ARTIFACT_VIDEO_WEBM,
+      kind: 'webm',
+      mime: 'video/webm',
     }
   }
   // The gallery's text fixtures (an HTML prototype, a Markdown spec), by configured path.
@@ -365,22 +378,98 @@ function ingestFixtureArtifact(body) {
   return { status: 200, body: manifest }
 }
 
-function serveArtifactFile(res, artifactId, fileName) {
+/** Parse one `bytes=` Range header against a body of `total` bytes. */
+function parseFixtureRange(header, total) {
+  if (header === undefined || header === null || !String(header).trim()) return { span: null }
+  const raw = String(header).trim()
+  const m = /^bytes=(\d*)-(\d*)$/.exec(raw)
+  if (!m || total <= 0 || (m[1] === '' && m[2] === '')) return { invalid: true }
+  if (m[1] === '') {
+    const suffix = Number(m[2])
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return { invalid: true }
+    return { span: [Math.max(0, total - suffix), total - 1] }
+  }
+  const start = Number(m[1])
+  const end = m[2] === '' ? total - 1 : Number(m[2])
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= total || end < start) return { invalid: true }
+  return { span: [start, Math.min(end, total - 1)] }
+}
+
+function serveArtifactFile(req, res, artifactId, fileName) {
   const stored = artifactsById.get(artifactId)
   if (!stored) return artifactJson(res, { detail: 'Artifact not found' }, 404)
   const record = stored.manifest.files.find((file) => file.name === fileName || file.sha256 === fileName)
   const body = record ? stored.files.get(record.name) : null
   if (!record || !body) return artifactJson(res, { detail: 'Artifact file not found' }, 404)
   const safeName = record.name.replace(/"/g, "'")
-  res.writeHead(200, {
+  const baseHeaders = {
     'content-type': record.mime,
-    'content-length': String(body.length),
     'content-disposition': `inline; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(record.name)}`,
     'content-security-policy': "sandbox; default-src 'none'",
     'cache-control': 'private, no-store',
+    'accept-ranges': 'bytes',
     ...ARTIFACT_SECURITY_HEADERS,
-  })
+  }
+  const parsed = parseFixtureRange(req.headers.range, body.length)
+  if (parsed.invalid) {
+    res.writeHead(416, { ...baseHeaders, 'content-range': `bytes */${body.length}`, 'content-length': '0' })
+    res.end()
+    return
+  }
+  if (parsed.span) {
+    const [start, end] = parsed.span
+    const chunk = body.subarray(start, end + 1)
+    res.writeHead(206, {
+      ...baseHeaders,
+      'content-range': `bytes ${start}-${end}/${body.length}`,
+      'content-length': String(chunk.length),
+    })
+    res.end(chunk)
+    return
+  }
+  res.writeHead(200, { ...baseHeaders, 'content-length': String(body.length) })
   res.end(body)
+}
+
+/** Read a raw request body, stopping with `tooLarge` once it exceeds `cap` bytes. */
+const readRawBody = (req, cap) =>
+  new Promise((resolve) => {
+    const chunks = []
+    let size = 0
+    let tooLarge = false
+    req.on('data', (chunk) => {
+      if (tooLarge) return
+      size += chunk.length
+      if (size > cap) {
+        tooLarge = true
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve({ body: Buffer.concat(chunks), tooLarge }))
+    req.on('error', () => resolve({ body: Buffer.concat(chunks), tooLarge }))
+  })
+
+/** Store a paused-frame PNG beside one artifact, content-addressed by sha256. */
+async function handleArtifactFrameUpload(req, res, artifactId) {
+  if (!artifactsById.has(artifactId)) return artifactJson(res, { detail: 'Artifact not found' }, 404)
+  const mediaType = String(req.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase()
+  if (mediaType !== 'image/png') return artifactJson(res, { detail: 'Frame uploads must be image/png' }, 415)
+  const cap = 2 * 1024 * 1024
+  const { body, tooLarge } = await readRawBody(req, cap)
+  if (tooLarge) return artifactJson(res, { detail: 'Frame exceeds the 2 MB cap' }, 413)
+  if (!body.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return artifactJson(res, { detail: 'Frame is not a PNG image' }, 415)
+  }
+  const sha256 = sha256Hex(body)
+  const frameFile = `${sha256}.png`
+  let frames = artifactFramesById.get(artifactId)
+  if (!frames) {
+    frames = new Map()
+    artifactFramesById.set(artifactId, frames)
+  }
+  if (!frames.has(frameFile)) frames.set(frameFile, Buffer.from(body))
+  return artifactJson(res, { frameFile, sha256, bytes: body.length })
 }
 
 // --- Streaming agy fixtures ----------------------------------------------------
@@ -1392,6 +1481,11 @@ const server = createServer(async (req, res) => {
       if (!stored) return artifactJson(res, { detail: 'Artifact not found' }, 404)
       return artifactJson(res, stored.manifest)
     }
+    const artifactFrames = /^\/api\/artifacts\/([0-9a-f]{64})\/frames$/.exec(p)
+    if (artifactFrames) {
+      if (req.method !== 'POST') return artifactJson(res, { detail: 'Method Not Allowed' }, 405)
+      return handleArtifactFrameUpload(req, res, artifactFrames[1])
+    }
     const artifactFile = /^\/api\/artifacts\/([0-9a-f]{64})\/(?:files|file)\/(.+)$/.exec(p)
     if (artifactFile) {
       let fileName = artifactFile[2]
@@ -1403,7 +1497,7 @@ const server = createServer(async (req, res) => {
       if (fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) {
         return artifactJson(res, { detail: 'Invalid artifact file name' }, 403)
       }
-      return serveArtifactFile(res, artifactFile[1], fileName)
+      return serveArtifactFile(req, res, artifactFile[1], fileName)
     }
     if (p.startsWith('/api/artifacts/')) return artifactJson(res, { detail: 'Not found' }, 404)
     if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'webauthn', sidebar })
@@ -1636,6 +1730,18 @@ const server = createServer(async (req, res) => {
     if (p === '/__fixture/state') {
       return json(res, Object.fromEntries([...streams].map(([k, v]) => [k, { chunks: v.chunks, clients: v.clients.size, messages: v.messages.length }])))
     }
+    if (p === '/__fixture/frames') {
+      const artifactId = url.searchParams.get('artifact') || ''
+      const frames = artifactFramesById.get(artifactId) || new Map()
+      return json(res, {
+        frames: [...frames.entries()].map(([frameFile, body]) => ({
+          frameFile,
+          bytes: body.length,
+          sha256: sha256Hex(body),
+          base64: body.toString('base64'),
+        })),
+      })
+    }
     if (p === '/__fixture/needs-you') {
       const target = url.searchParams.get('target') || ''
       if (target) needsYou.add(decodeURIComponent(target))
@@ -1660,6 +1766,7 @@ const server = createServer(async (req, res) => {
       streams.clear()
       commentsById.clear()
       artifactsById.clear()
+      artifactFramesById.clear()
       seedGalleryFixtures()
       return json(res, { ok: true })
     }

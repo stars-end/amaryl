@@ -271,23 +271,32 @@ artifact, so both survive a reload; the bare route lists every repository.
   descending), never the server's order. The filter strip shows `All repos`
   with the total, then each repository alphabetically with its count; it is
   hidden when there is only one repository. A row shows the title, its kind
-  pill (`Prototype`, `Screenshot`, `Spec`, `Text`, `Diagram`, `File`), repo,
-  file kinds/count and age.
+  pill (`Prototype`, `Screenshot`, `Video`, `Spec`, `Text`, `Diagram`, `File`),
+  repo, file kinds/count and age.
 - **Layout.** On desktop the viewer is a split beside a `340px` list. On a
   phone (`narrow`, below `768px`) it is one screen at a time: the list, then
   the full-width detail with a **Back** control; the detail has one way back.
   An open artifact shows its title, repo and age, a file strip when it has more
   than one viewable file, and **Full screen**. The picked file resets with each
   artifact. The viewer opens the primary file: the HTML prototype if there is
-  one, else the first image, else the first text file.
+  one, else the first image, else the first video, else the first text file.
 - **Rendering.** HTML renders only inside `SandboxedArtifactFrame`: an
   `srcdoc` iframe with `sandbox="allow-scripts"` alone (opaque origin, no
   network, no same-origin, forms, popups or top navigation) and a CSP meta
   first in `head` (`default-src 'none'`, inline script/style only, `img-src
   data: blob:`, `connect-src 'none'`, `frame-src 'none'`, `base-uri 'none'`,
   `form-action 'none'`). An image is a plain same-origin `<img>` built from the
-  opaque id and validated file name; text is escaped React text in a `<pre>`,
-  and a failed text read shows an error instead of an empty page.
+  opaque id and validated file name; a video is a plain same-origin `<video
+  controls preload="metadata" playsinline>` built the same way; text is escaped
+  React text in a `<pre>`, and a failed text read shows an error instead of an
+  empty page.
+- **Video.** `mp4`, `webm` and `mov` are content-sniffed at ingest (ISO BMFF
+  `ftyp`/media atoms for MP4/MOV, EBML DocType `webm` for WebM), never by
+  extension, and admitted up to 100 MB. Stored video is served inline with its
+  sniffed MIME type (`video/mp4`, `video/webm`, `video/quicktime`),
+  `Accept-Ranges: bytes`, `206 Partial Content` + `Content-Range` for one byte
+  range, and `416` + `Content-Range: bytes */<size>` for a malformed or
+  unsatisfiable range. Video is never read as text or HTML.
 
 ### Right rail strip
 
@@ -362,11 +371,13 @@ buttons and its file strip.
 
 ### Annotate mode
 
-Annotatable files are images (`png`, `jpeg`, `webp`), text (`md`, `txt`,
-`mmd`, `dot`, `svg`) and `html`. The viewer header shows `Interact | Annotate`
-for them. Annotations are local to the open artifact/file (switching artifact
-or file starts on Interact with an empty list) and are never written to the
-server; **Send to draft** only queues a composer draft.
+Annotatable files are images (`png`, `jpeg`, `webp`), video (`mp4`, `webm`,
+`mov`), text (`md`, `txt`, `mmd`, `dot`, `svg`) and `html`. The viewer header
+shows `Interact | Annotate` for them. Annotations are local to the open
+artifact/file (switching artifact or file starts on Interact with an empty
+list); the annotation list is never written to the server (a paused video
+frame's PNG is uploaded beside its artifact when captured), and **Send to
+draft** only queues a composer draft.
 
 - **Images — pins and boxes.** A click on the rendered image adds an
   `image_pin` (normalized `x`, `y` in 0..1); a drag beyond 4px adds an
@@ -412,6 +423,21 @@ server; **Send to draft** only queues a composer draft.
   source or a bad shape from the frame itself — is dropped silently. The shim
   likewise accepts toggles only from `window.parent` with the exact two-key
   shape.
+- **Video — paused frames.** Annotate mode shows the same `<video controls>`
+  and says `Pause the video to comment on a frame.` **Comment on frame** is
+  enabled once metadata is ready and the video is paused. Clicking it draws
+  the paused frame to a `<canvas>`, encodes it as PNG (`image/png`), uploads
+  it with `POST /api/artifacts/<artifact id>/frames` (same caller auth and
+  security headers as the other artifact routes; `Content-Type: image/png`
+  only), and adds a `video_frame` annotation whose target is `{timeSec,
+  frameFile}` (`timeSec` = paused `currentTime`, finite ≥ 0; `frameFile` =
+  `<sha256>.png` returned by the server). The server accepts only `image/png`,
+  verifies the PNG signature, caps the body at 2 MB (`413`), names the file by
+  its sha256, stores it beside the immutable manifest at `<artifact
+  dir>/frames/<sha256>.png` (scoped to that artifact id; path traversal ids are
+  rejected), and is idempotent: repeating the same bytes returns the same
+  `{frameFile, sha256, bytes}` without rewriting. A bad type or signature is
+  `415`.
 
 The annotations panel lists each annotation with a comment field and delete;
 **Send to draft** is enabled only when there is at least one annotation and
@@ -430,7 +456,7 @@ The payload is:
   "annotations": [
     {
       "id": "ann-1",
-      "kind": "image_pin | image_box | md_highlight | html_element",
+      "kind": "image_pin | image_box | md_highlight | html_element | video_frame",
       "target": { "...": "per kind below" },
       "comment": "<non-empty string>",
       "createdAt": "<non-empty string>"
@@ -445,6 +471,7 @@ The payload is:
 | `image_box` | `{x, y, w, h}` normalized `0..1`; `w`,`h` > 0; `x+w ≤ 1`; `y+h ≤ 1` |
 | `md_highlight` | `{startOffset, endOffset, quote}`: non-negative safe integers with `endOffset > startOffset`, non-empty quote (UTF-16 source offsets) |
 | `html_element` | `{selector, outerText, box}`: non-empty selector string, string `outerText`, and a normalized box as above |
+| `video_frame` | `{timeSec, frameFile}`: finite `timeSec` ≥ 0 and `frameFile` exactly 64 lowercase hex + `.png` |
 
 Validation is strict at every level: exact keys (no unknown or symbol keys),
 plain objects, no own `__proto__`, a non-empty `annotations` array, unique
@@ -461,6 +488,7 @@ Markdown block:
 - **image_box** (x, y, w, h): <comment>
 - **md_highlight** start–end "<quote>": <comment>
 - **html_element** "<selector>" "<outerText>": <comment>
+- **video_frame** <timeSec>s <frameFile>: <comment>
 ```amaryl-annotations
 {...compact canonical JSON of the payload...}
 ```
@@ -469,7 +497,8 @@ Markdown block:
 The title is whitespace-collapsed, capped at 120 characters (with `…`) and
 falls back to `Untitled artifact` when empty. Each bullet is one line
 (whitespace in the comment/quote/selector/text collapsed) and rounds
-coordinates to 4 decimals for display only; the JSON keeps full precision.
+coordinates to 4 decimals and frame times to 3 decimals for display only; the
+JSON keeps full precision.
 The fenced `amaryl-annotations` block holds the validated payload as compact
 canonical JSON with object keys sorted recursively and array order preserved.
 `parseAnnotationsDraft(markdown)` finds the first opening fence (three or
@@ -483,8 +512,9 @@ draft round-trips exactly.
 `artifactsRoute`, `railTabs`, `artifactCarousel`, `annotations`,
 `annotationGeometry`, `annotationMessages`, `artifactSrcDoc`,
 `sandboxedArtifactFrame` and `annotationViewer`; browser gates
-`artifactsGallery.e2e.mjs`, `artifactCarousel.e2e.mjs` and
-`artifactsAnnotate.e2e.mjs` at `3440×1440`, `1440×900` and `390×844`.
+`artifactsGallery.e2e.mjs`, `artifactCarousel.e2e.mjs`,
+`artifactsAnnotate.e2e.mjs` and `artifactsVideo.e2e.mjs` at `3440×1440`,
+`1440×900` and `390×844`.
 
 ## 7. Configuration (`[web]` in `config.toml`)
 

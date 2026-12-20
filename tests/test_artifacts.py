@@ -711,6 +711,11 @@ def test_api_video_range_serving_and_security_headers(tmp_path: Path) -> None:
     assert head.headers["content-range"] == f"bytes 0-9/{len(data)}"
     assert head.headers["content-length"] == "10"
     assert head.headers["accept-ranges"] == "bytes"
+    # Range responses must never be gzip-encoded, even when the caller accepts gzip.
+    gz_head = client.get(url, headers={"range": "bytes=0-9", "accept-encoding": "gzip"})
+    assert gz_head.status_code == 206
+    assert gz_head.content == data[:10]
+    assert "content-encoding" not in gz_head.headers
 
     open_ended = client.get(url, headers={"range": "bytes=100-"})
     assert open_ended.status_code == 206

@@ -8,14 +8,15 @@
  *
  * - HTML renders ONLY inside `SandboxedArtifactFrame` (opaque origin, no network,
  *   srcDoc). This file never builds a srcDoc, an iframe, or a markup sink of its own.
- * - An image is a plain same-origin `<img>`, its source built from the opaque id and
- *   a validated file name, never from any URL the listing carried.
+ * - An image is a plain same-origin `<img>` and a video a plain `<video controls>`,
+ *   their source built from the opaque id and a validated file name, never from any
+ *   URL the listing carried.
  * - Text is text: React escapes it, whatever it contains.
  *
- * Annotate mode (PNG/WebP/JPEG, text, and sandboxed HTML) shows pins, boxes,
- * text highlights or element anchors in `ArtifactAnnotator`. Its Send to draft
- * validates the payload and hands it to `onSendAnnotations`, which only queues
- * a composer draft: nothing here or there sends.
+ * Annotate mode (PNG/WebP/JPEG, video, text, and sandboxed HTML) shows pins, boxes,
+ * text highlights, element anchors or paused video frames in `ArtifactAnnotator`.
+ * Its Send to draft validates the payload and hands it to `onSendAnnotations`, which
+ * only queues a composer draft: nothing here or there sends.
  *
  * On a phone (or whenever `narrow` is set) the list and the viewer are one screen at
  * a time; otherwise the viewer sits beside the list.
