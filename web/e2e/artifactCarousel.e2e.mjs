@@ -117,7 +117,8 @@ const draftedNotSent = (page, draft) =>
       const named = (b) => [b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent.trim()].some((s) => s && /^(send|submit)\b/i.test(s))
       const sends = [...document.querySelectorAll('button')].filter(named)
       const head = draft.slice(0, 40)
-      // The draft's own textarea holds the text; count the other places it appears.
+      // The draft's text in any leaf of the page other than the composer: that would be
+      // a posted message. (A textarea's value is not its textContent, so the box never matches.)
       const elsewhere = [...document.querySelectorAll('body *')]
         .filter((el) => el.children.length === 0 && el !== area && (el.textContent || '').includes(head))
         .map((el) => el.tagName.toLowerCase() + (el.getAttribute('data-testid') ? `[${el.getAttribute('data-testid')}]` : ''))
