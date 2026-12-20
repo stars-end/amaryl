@@ -62,6 +62,10 @@ function fileSrc(manifest: ArtifactManifest, file: ArtifactFile): string {
   return `/api/artifacts/${encodeURIComponent(manifest.id)}/files/${encodeURIComponent(file.name)}`
 }
 
+function frameFileSrc(manifest: ArtifactManifest, frameFile: string): string {
+  return `/api/artifacts/${encodeURIComponent(manifest.id)}/frames/${encodeURIComponent(frameFile)}`
+}
+
 function formatCoord(value: number): string {
   return String(Number(value.toFixed(4)))
 }
@@ -586,13 +590,69 @@ function VideoAnnotationWorkspace({
   const videoRef = useRef<HTMLVideoElement>(null)
   const [paused, setPaused] = useState(true)
   const [ready, setReady] = useState(false)
+  const [seeking, setSeeking] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [captureNote, setCaptureNote] = useState<string | null>(null)
+  const [frameUrls, setFrameUrls] = useState<Record<string, string>>({})
+  const frameUrlsRef = useRef<Map<string, string>>(new Map())
+  const generationRef = useRef(0)
   const src = fileSrc(manifest, file)
+
+  // A new video starts from scratch: its own readiness, paused state, note and
+  // frame previews. Object URLs from the previous video are revoked here and
+  // again on unmount.
+  useEffect(() => {
+    generationRef.current += 1
+    setReady(false)
+    setPaused(true)
+    setSeeking(false)
+    setUploading(false)
+    setCaptureNote(null)
+    for (const url of frameUrlsRef.current.values()) URL.revokeObjectURL(url)
+    frameUrlsRef.current.clear()
+    setFrameUrls({})
+    return () => {
+      generationRef.current += 1
+      for (const url of frameUrlsRef.current.values()) URL.revokeObjectURL(url)
+      frameUrlsRef.current.clear()
+    }
+  }, [src])
+
+  const syncReady = () => {
+    const video = videoRef.current
+    if (!video) return
+    setReady(video.readyState >= 2)
+    setSeeking(video.seeking)
+  }
+
+  const deleteAnnotation = (id: string) => {
+    const target = annotations.find((annotation) => annotation.id === id)
+    if (target?.kind === 'video_frame') {
+      const frameFile = target.target.frameFile
+      const stillUsed = annotations.some(
+        (annotation) => annotation.id !== id && annotation.kind === 'video_frame' && annotation.target.frameFile === frameFile,
+      )
+      if (!stillUsed) {
+        const url = frameUrlsRef.current.get(frameFile)
+        if (url) {
+          URL.revokeObjectURL(url)
+          frameUrlsRef.current.delete(frameFile)
+          setFrameUrls(Object.fromEntries(frameUrlsRef.current))
+        }
+      }
+    }
+    onDeleteAnnotation(id)
+  }
+
+  const canCapture = paused && ready && !seeking && !uploading
 
   const captureFrame = () => {
     const video = videoRef.current
-    if (!video || uploading || !video.paused) return
+    if (!video || uploading) return
+    if (!canCapture || video.readyState < 2 || video.seeking || !video.paused) {
+      setCaptureNote('Pause the video and wait for the frame to settle.')
+      return
+    }
     const width = video.videoWidth
     const height = video.videoHeight
     if (!width || !height) {
@@ -609,9 +669,11 @@ function VideoAnnotationWorkspace({
     }
     context.drawImage(video, 0, 0, width, height)
     const timeSec = Number.isFinite(video.currentTime) && video.currentTime >= 0 ? video.currentTime : 0
+    const generation = generationRef.current
     setUploading(true)
     setCaptureNote(null)
     canvas.toBlob((blob) => {
+      if (generation !== generationRef.current) return
       if (!blob) {
         setUploading(false)
         setCaptureNote('Could not encode the video frame as PNG.')
@@ -619,80 +681,128 @@ function VideoAnnotationWorkspace({
       }
       uploadArtifactFrame(manifest.id, blob)
         .then((descriptor) => {
-          onAddAnnotation({ kind: 'video_frame', target: { timeSec, frameFile: descriptor.frameFile } })
+          if (generation !== generationRef.current) return
+          const frameFile = descriptor.frameFile
+          if (!frameUrlsRef.current.has(frameFile)) {
+            const url = URL.createObjectURL(blob)
+            frameUrlsRef.current.set(frameFile, url)
+            setFrameUrls(Object.fromEntries(frameUrlsRef.current))
+          }
+          onAddAnnotation({ kind: 'video_frame', target: { timeSec, frameFile } })
         })
         .catch((err: unknown) => {
+          if (generation !== generationRef.current) return
           setCaptureNote(err instanceof Error ? err.message : String(err))
         })
         .finally(() => {
-          setUploading(false)
+          if (generation === generationRef.current) setUploading(false)
         })
     }, 'image/png')
   }
 
+  const statusText = !paused
+    ? 'Playing — pause the video to comment on a frame.'
+    : seeking
+      ? 'Seeking — wait for the frame to settle.'
+      : !ready
+        ? 'Loading the video frame…'
+        : 'Paused — add a comment on this frame.'
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row" data-testid="artifact-annotator">
       <div
-        className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto bg-muted p-3"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         data-testid="artifact-annotate-video-stage"
       >
-        <video
-          ref={videoRef}
-          src={src}
-          controls
-          preload="metadata"
-          playsInline
-          title={file.name}
-          data-testid="artifact-annotate-video"
-          data-file={file.name}
-          onLoadedMetadata={() => setReady(true)}
-          onCanPlay={() => setReady(true)}
-          onPlay={() => setPaused(false)}
-          onPause={() => setPaused(true)}
-          className="max-h-full max-w-full bg-black object-contain"
-        />
-        <p
-          className="m-0 text-center text-[11px] text-muted-foreground"
-          role="status"
-          data-testid="artifact-annotate-video-status"
+        <div
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-1.5"
+          data-testid="artifact-annotate-video-bar"
         >
-          {paused ? 'Paused — add a comment on this frame.' : 'Playing — pause the video to comment on a frame.'}
-        </p>
-        {captureNote && (
-          <div
-            className="max-w-full rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground"
-            role="alert"
-            data-testid="artifact-annotate-video-error"
+          <p
+            className="m-0 min-w-0 flex-1 text-[11px] leading-4 text-muted-foreground"
+            role="status"
+            data-testid="artifact-annotate-video-status"
           >
-            {captureNote}
-          </div>
-        )}
-      </div>
-      <AnnotationPanel
-        annotations={annotations}
-        onCommentChange={onCommentChange}
-        onDeleteAnnotation={onDeleteAnnotation}
-        onSendDraft={onSendDraft}
-        canSend={canSend}
-        sendNote={sendNote}
-        action={
+            {statusText}
+          </p>
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            className="h-6 px-2 text-[11px] max-sm:h-8"
+            className="h-6 shrink-0 whitespace-nowrap px-2 text-[11px] max-sm:h-8"
             data-testid="annotations-add-frame"
-            disabled={!paused || !ready || uploading}
+            disabled={!canCapture}
             title={
-              paused
-                ? 'Upload the paused frame and add a comment anchored to it.'
-                : 'Pause the video to comment on a frame.'
+              !paused
+                ? 'Pause the video to comment on a frame.'
+                : seeking
+                  ? 'Wait for the video to finish seeking.'
+                  : !ready
+                    ? 'The video frame is still loading.'
+                    : uploading
+                      ? 'Capturing the paused frame…'
+                      : 'Upload the paused frame and add a comment anchored to it.'
             }
             onClick={captureFrame}
           >
             {uploading ? 'Capturing…' : 'Comment on frame'}
           </Button>
-        }
+        </div>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto bg-muted p-3">
+          <video
+            ref={videoRef}
+            src={src}
+            controls
+            preload="metadata"
+            playsInline
+            title={file.name}
+            data-testid="artifact-annotate-video"
+            data-file={file.name}
+            onLoadedMetadata={syncReady}
+            onLoadedData={syncReady}
+            onCanPlay={syncReady}
+            onCanPlayThrough={syncReady}
+            onPlaying={syncReady}
+            onWaiting={syncReady}
+            onStalled={syncReady}
+            onSeeking={() => {
+              syncReady()
+              setSeeking(true)
+            }}
+            onSeeked={() => {
+              setSeeking(false)
+              syncReady()
+            }}
+            onPlay={() => {
+              setPaused(false)
+              syncReady()
+            }}
+            onPause={() => {
+              setPaused(true)
+              syncReady()
+            }}
+            className="max-h-full max-w-full bg-black object-contain"
+          />
+          {captureNote && (
+            <div
+              className="max-w-full rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground"
+              role="alert"
+              data-testid="artifact-annotate-video-error"
+            >
+              {captureNote}
+            </div>
+          )}
+        </div>
+      </div>
+      <AnnotationPanel
+        annotations={annotations}
+        onCommentChange={onCommentChange}
+        onDeleteAnnotation={deleteAnnotation}
+        onSendDraft={onSendDraft}
+        canSend={canSend}
+        sendNote={sendNote}
+        videoFrameUrls={frameUrls}
+        videoFrameSrc={(frameFile) => frameFileSrc(manifest, frameFile)}
         help="Pause the video to comment on a frame. The paused frame is uploaded and attached to your comment."
       />
     </div>
@@ -793,6 +903,8 @@ function AnnotationPanel({
   sendNote,
   action,
   help,
+  videoFrameUrls,
+  videoFrameSrc,
 }: {
   annotations: Annotation[]
   onCommentChange: (id: string, comment: string) => void
@@ -802,6 +914,8 @@ function AnnotationPanel({
   sendNote: string | null
   action?: ReactNode
   help: string
+  videoFrameUrls?: Record<string, string>
+  videoFrameSrc?: (frameFile: string) => string
 }) {
   return (
     <aside
@@ -821,7 +935,7 @@ function AnnotationPanel({
           type="button"
           variant="default"
           size="sm"
-          className="h-6 px-2 text-[11px] max-sm:h-8"
+          className="h-6 shrink-0 whitespace-nowrap px-2 text-[11px] max-sm:h-8"
           data-testid="annotations-send-draft"
           disabled={!canSend}
           title={
@@ -857,6 +971,7 @@ function AnnotationPanel({
                 data-kind={annotation.kind}
                 data-annotation-id={annotation.id}
                 data-created-at={annotation.createdAt}
+                data-frame-file={annotation.kind === 'video_frame' ? annotation.target.frameFile : undefined}
                 className="mb-1.5 rounded-md border border-border bg-background p-2 last:mb-0"
               >
                 <div className="flex items-start gap-1.5">
@@ -864,9 +979,39 @@ function AnnotationPanel({
                     {index + 1}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="mb-1 truncate text-[11px] text-muted-foreground" title={annotationLabel(annotation)} data-testid="annotation-summary">
-                      {annotationLabel(annotation)}
-                    </div>
+                    {annotation.kind === 'video_frame' ? (
+                      <div className="mb-1.5 flex items-center gap-2" data-testid="annotation-frame">
+                        <img
+                          src={videoFrameUrls?.[annotation.target.frameFile] ?? videoFrameSrc?.(annotation.target.frameFile) ?? ''}
+                          alt={`Frame at ${formatTime(annotation.target.timeSec)}`}
+                          title={annotation.target.frameFile}
+                          data-frame-file={annotation.target.frameFile}
+                          data-testid="annotation-frame-thumbnail"
+                          className="h-12 w-20 shrink-0 rounded-sm border border-border bg-black object-contain"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate text-[11px] font-medium text-foreground"
+                            title={annotation.target.frameFile}
+                            data-frame-file={annotation.target.frameFile}
+                            data-testid="annotation-frame-time"
+                          >
+                            Frame at {formatTime(annotation.target.timeSec)}
+                          </div>
+                          <div
+                            className="truncate font-mono text-[10px] text-muted-foreground"
+                            title={annotation.target.frameFile}
+                            data-frame-file={annotation.target.frameFile}
+                          >
+                            {annotation.target.frameFile}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mb-1 truncate text-[11px] text-muted-foreground" title={annotationLabel(annotation)} data-testid="annotation-summary">
+                        {annotationLabel(annotation)}
+                      </div>
+                    )}
                     <textarea
                       value={annotation.comment}
                       onChange={(event) => onCommentChange(annotation.id, event.target.value)}

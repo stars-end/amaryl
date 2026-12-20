@@ -376,7 +376,8 @@ describe('Video artifacts in the viewer and annotator', () => {
     const panel = annotatorHtml.slice(panelAt)
     assert.match(panel, /data-testid="annotations-count"/)
     assert.match(panel, /data-testid="annotations-send-draft"/)
-    assert.ok(panel.indexOf('annotations-send-draft') < panel.indexOf('data-testid="annotation-list"'), 'the panel header is only Annotations N and Send to draft')
+    const headerEnd = panel.indexOf('data-testid="annotations-empty"')
+    assert.ok(headerEnd > 0 && panel.indexOf('annotations-send-draft') < headerEnd, 'the panel header is only Annotations N and Send to draft')
   })
 
   it('captures the paused frame through a canvas and uploads it through the api helper only', () => {
