@@ -12,7 +12,7 @@ import {
 } from '../lib/feedDock'
 import type { SoftAlert } from '../types'
 import type { HomeInboxData, HomeInboxSelection } from '../inbox/inboxUnifiedModel'
-import { UnifiedInboxView } from '../inbox/UnifiedInboxView'
+import { UnifiedInboxView, type InboxWidgetChoiceHandler } from '../inbox/UnifiedInboxView'
 
 interface Props {
   /** Under 1600px the rail is a dismissible overlay rather than a docked column. */
@@ -40,6 +40,8 @@ interface Props {
   onResolveAlert?: (key: string) => Promise<boolean>
   /** Opens the alert's repo session with the alert as context. */
   onDiscussAlertAgy?: (alert: SoftAlert) => void
+  /** Sends a choices-widget pick to the owning session as an ordinary user message. */
+  onWidgetChoice?: InboxWidgetChoiceHandler
   onPrefsChange: (next: RailPrefs) => void
   /** Docked only: expand, or restore the docked width. Keeps the card mounted, so it prompts nothing. */
   onToggleExpanded?: () => void
@@ -77,6 +79,7 @@ export function InboxRail({
   onRefreshBrief,
   onResolveAlert,
   onDiscussAlertAgy,
+  onWidgetChoice,
   onPrefsChange,
   onToggleExpanded,
   onClose,
@@ -215,6 +218,7 @@ export function InboxRail({
           onRefreshBrief={onRefreshBrief}
           onResolveAlert={onResolveAlert}
           onDiscussAlertAgy={onDiscussAlertAgy}
+          onWidgetChoice={onWidgetChoice}
         />
       </div>
 

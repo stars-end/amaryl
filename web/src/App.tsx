@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
-import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
@@ -42,7 +42,8 @@ import { TabBar } from './shell/TabBar'
 import './shell/shell.css'
 import { FleetView } from './views/FleetView'
 import type { SpeedWindow } from './views/fleetSpeedModel'
-import { UnifiedInboxView } from './inbox/UnifiedInboxView'
+import { UnifiedInboxView, type InboxWidgetChoiceHandler } from './inbox/UnifiedInboxView'
+import { composeWidgetChoiceMessage } from './inbox/WidgetView'
 import {
   askKey,
   buildHomeInboxData,
@@ -1982,6 +1983,17 @@ export function App() {
     [showToast, refreshScopes],
   )
 
+  // A choices-widget pick is an ordinary user message to the owning session,
+  // never a gate answer: agy takes its target, OpenCode its session id.
+  const handleWidgetChoice = useCallback<InboxWidgetChoiceHandler>(async (item, selection) => {
+    const text = composeWidgetChoiceMessage(selection.option, selection.note)
+    if (item.harness === 'opencode') {
+      await sendOpenCodePrompt(item.sessionId, text)
+    } else {
+      await sendAgyPrompt(item.targetName, text)
+    }
+  }, [])
+
   const runBeadAction = useCallback(
     async (issueId: string, params: BeadActionParams): Promise<boolean> => {
       try {
@@ -2744,6 +2756,7 @@ export function App() {
         onRefreshBrief={(repo) => void refreshBrief(repo)}
         onResolveAlert={handleResolveAlert}
         onDiscussAlertAgy={discussAlertAgy}
+        onWidgetChoice={handleWidgetChoice}
       />
     )
   else if (route.name === 'issues')
@@ -2992,6 +3005,7 @@ export function App() {
           onRefreshBrief={(repo) => void refreshBrief(repo)}
           onResolveAlert={handleResolveAlert}
           onDiscussAlertAgy={discussAlertAgy}
+          onWidgetChoice={handleWidgetChoice}
           onPrefsChange={updateRailPrefs}
           onToggleExpanded={toggleRailExpanded}
           onClose={closeFeed}

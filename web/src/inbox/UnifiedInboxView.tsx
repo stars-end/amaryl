@@ -5,7 +5,8 @@ import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatTodayLabel, getDisplayTimeZone } from '../utils/time'
 import type { HomeInboxData, HomeInboxSelection } from './inboxUnifiedModel'
 import { UnifiedInboxList } from './UnifiedInboxList'
-import { UnifiedInboxPane } from './UnifiedInboxPane'
+import { UnifiedInboxPane, type InboxWidgetChoiceHandler } from './UnifiedInboxPane'
+export type { InboxWidgetChoiceHandler } from './UnifiedInboxPane'
 
 /**
  * `split`: the list beside the reading pane (Home today).
@@ -43,6 +44,8 @@ export interface UnifiedInboxViewProps {
   onResolveAlert?: (key: string) => Promise<boolean>
   /** Opens the alert's repo session with the alert as context. */
   onDiscussAlertAgy?: (alert: SoftAlert) => void
+  /** Sends a choices-widget pick to the owning session as an ordinary user message. */
+  onWidgetChoice?: InboxWidgetChoiceHandler
 }
 
 /**
@@ -73,6 +76,7 @@ export function UnifiedInboxView({
   onRefreshBrief,
   onResolveAlert,
   onDiscussAlertAgy,
+  onWidgetChoice,
 }: UnifiedInboxViewProps) {
   // Owned here rather than by the list: the list unmounts on a phone whenever a
   // pane opens, and Answered should stay as the founder left it after Back.
@@ -155,6 +159,7 @@ export function UnifiedInboxView({
           onRefreshBrief={onRefreshBrief}
           onResolveAlert={onResolveAlert}
           onDiscussAlertAgy={onDiscussAlertAgy}
+          onWidgetChoice={onWidgetChoice}
         />
       )}
     </div>

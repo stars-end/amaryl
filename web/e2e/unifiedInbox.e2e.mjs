@@ -22,8 +22,9 @@
  *      to the per-repo refresh endpoint and the row keeps its place, and the
  *      brief drills into its repo's track scopes;
  *   7. a Discussions & Artifacts row (a session's latest widget) renders the
- *      widget protocol content full height, display only: no gate control, and
- *      nothing is ever written to `/api/answer`;
+ *      widget protocol content full height: choices are session pick controls
+ *      (pick+note sends one ordinary prompt to the owning session; Undo re-opens),
+ *      never gate controls, and nothing is ever written to `/api/answer`;
  *   8. zero horizontal overflow and review PNGs at 3440x1440, 1440x900, 390x844
  *      after animations have settled: inbox-home-*.png, inbox-briefing-*.png and
  *      inbox-artifact-*.png;
@@ -669,7 +670,7 @@ const reportErrors = (label, errors) => {
   }
 }
 
-// ---- 7. Discussions & Artifacts: widget content, display only ------------------------
+// ---- 7. Discussions & Artifacts: widget content, choices send a prompt --------------
 {
   const { ctx, page, errors } = await openInbox({ width: 1440, height: 900 }, '#/home')
   let answerWrites = 0
@@ -763,17 +764,65 @@ const reportErrors = (label, errors) => {
     if (!compareText.includes('p95 query') || !compareText.includes('410000') || !compareText.includes('unchanged')) fail(`artifact pane: compare content missing: ${JSON.stringify(compareText)}`)
     else log('artifact pane: the compare widget renders both columns and null cells')
 
-    // Display only: a choices widget is not a gate and has nothing to click.
+    // A choices widget is a session widget, not a gate: its options are pick controls,
+    // a pick+note sends one ordinary prompt to the owning session, and Undo re-opens.
     if ((await pane.locator('[data-testid="ask-approve"]').count()) !== 0) fail('artifact pane: a widget rendered gate approval controls')
-    if ((await pane.locator('button, a, input, select, textarea').count()) > 1) {
-      // Only the "Open session" jump may be a control; the widget itself has none.
-      const controls = await pane.locator('button, a, input, select, textarea').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid') || el.tagName.toLowerCase()))
-      fail(`artifact pane: widget rendered interactive controls: ${JSON.stringify(controls)}`)
+    const choiceButtons = choices.locator('[data-testid="widget-choice-option"]')
+    if ((await choiceButtons.count()) !== 2) {
+      fail(`artifact pane: choices rendered ${await choiceButtons.count()} pick controls, expected 2`)
     } else {
-      log('artifact pane: the widgets render no controls (display only)')
+      log('artifact pane: choices render one pick control per option')
     }
-    if ((await choices.locator('button, [role="button"], [role="radio"], [role="option"], input').count()) !== 0) fail('artifact pane: choices options are selectable controls')
-    else log('artifact pane: choices options are plain list items, not options to pick')
+    const noteBox = choices.locator('[data-testid="widget-choice-note"]')
+    if ((await noteBox.count()) !== 1) fail('artifact pane: choices are missing the optional note box')
+    else {
+      // The prompt POST is signed like the session pane's own prompt; the fixture has no
+      // signer, so demo mode stands in. The fixture also has no prompt write endpoint.
+      const sentPrompts = []
+      await ctx.route('**/api/auth/challenge', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ challenge_id: 'fixture-challenge', demo_bypass: true }),
+        }),
+      )
+      await ctx.route('**/api/opencode/sessions/ses_lumen_park/prompt', (route) => {
+        const body = JSON.parse(route.request().postData() || '{}')
+        sentPrompts.push(body)
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true, message: { id: 'fixture-choice-sent', role: 'user', text: body.text } }),
+        })
+      })
+      const note = 'fixture lag is fine'
+      await noteBox.fill(note)
+      await choiceButtons.nth(1).click()
+      const answered = choices.locator('[data-testid="widget-choice-answered"]')
+      await answered.waitFor({ state: 'visible', timeout: 5000 })
+
+      if (sentPrompts.length !== 1) {
+        fail(`artifact pane: expected one prompt write, got ${sentPrompts.length}`)
+      } else if (sentPrompts[0].text !== `Wait for primary: ${note}`) {
+        fail(`artifact pane: prompt text was ${JSON.stringify(sentPrompts[0].text)}`)
+      } else {
+        log('artifact pane: pick+note sends one ordinary prompt to the owning session')
+      }
+      const answeredText = await answered.innerText()
+      if (!answeredText.includes('Wait for primary') || !answeredText.includes(note)) {
+        fail(`artifact pane: answered state missing the pick and note: ${JSON.stringify(answeredText)}`)
+      } else {
+        log('artifact pane: the answered state shows the pick and its note')
+      }
+      await choices.locator('[data-testid="widget-choice-undo"]').click()
+      if ((await choiceButtons.count()) !== 2 || (await answered.count()) !== 0) {
+        fail('artifact pane: Undo did not re-open the choices')
+      } else if (sentPrompts.length !== 1) {
+        fail('artifact pane: Undo sent another prompt')
+      } else {
+        log('artifact pane: Undo re-opens the choices without sending another prompt')
+      }
+    }
 
     // The reading pane fills the available height.
     const box = await pane.boundingBox()

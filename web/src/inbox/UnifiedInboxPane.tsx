@@ -12,7 +12,12 @@ import { formatPTTooltip } from '../utils/time'
 import type { SoftAlert } from '../types'
 import type { InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
 import { artifactHeadline, artifactMeta, briefStale, briefTracks, type HomeInboxSelection } from './inboxUnifiedModel'
-import { WidgetList } from './WidgetView'
+import { WidgetList, type WidgetChoiceSelection } from './WidgetView'
+
+export type InboxWidgetChoiceHandler = (
+  item: InboxArtifactItem,
+  selection: WidgetChoiceSelection,
+) => void | Promise<void>
 
 export interface UnifiedInboxPaneProps {
   selected: HomeInboxSelection
@@ -36,6 +41,11 @@ export interface UnifiedInboxPaneProps {
   onResolveAlert?: (key: string) => Promise<boolean>
   /** Opens the alert's repo session with the alert as context ("Discuss with <repo> · agy"). */
   onDiscussAlertAgy?: (alert: SoftAlert) => void
+  /**
+   * Sends a choices-widget pick to the owning session as an ordinary user message.
+   * The pane binds the selected artifact; the host owns the actual session send.
+   */
+  onWidgetChoice?: InboxWidgetChoiceHandler
 }
 
 function updateKindLabel(item: InboxUpdateItem): string {
@@ -369,11 +379,13 @@ function ArtifactPane({
   isNarrow,
   onBack,
   onOpenSession,
+  onWidgetChoice,
 }: {
   item: InboxArtifactItem
   isNarrow: boolean
   onBack: () => void
   onOpenSession: (targetName: string) => void
+  onWidgetChoice?: InboxWidgetChoiceHandler
 }) {
   const meta = artifactMeta(item)
   return (
@@ -397,7 +409,7 @@ function ArtifactPane({
             {artifactHeadline(item)}
           </h2>
           <p className="m-0 text-[12px] leading-5 text-muted-foreground">
-            Display only: a widget never resolves a gate. Replying sends a normal message to the session.
+            A session widget, never a gate. Replying sends a normal message to the session.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {item.sessionUrl ? (
@@ -408,7 +420,10 @@ function ArtifactPane({
             ) : null}
           </div>
         </header>
-        <WidgetList widgets={item.widgets.map((w) => w.widget)} />
+        <WidgetList
+          widgets={item.widgets.map((w) => w.widget)}
+          onWidgetChoice={onWidgetChoice ? (selection) => onWidgetChoice(item, selection) : undefined}
+        />
       </div>
     </div>
   )
@@ -426,6 +441,7 @@ export function UnifiedInboxPane({
   onRefreshBrief,
   onResolveAlert,
   onDiscussAlertAgy,
+  onWidgetChoice,
 }: UnifiedInboxPaneProps) {
   return (
     <section
@@ -453,7 +469,14 @@ export function UnifiedInboxPane({
           onRefresh={onRefreshBrief ? () => onRefreshBrief(selected.item.repo) : undefined}
         />
       ) : selected.kind === 'artifact' ? (
-        <ArtifactPane item={selected.item} isNarrow={isNarrow} onBack={onBack} onOpenSession={onOpenSession} />
+        <ArtifactPane
+          key={selected.item.key}
+          item={selected.item}
+          isNarrow={isNarrow}
+          onBack={onBack}
+          onOpenSession={onOpenSession}
+          onWidgetChoice={onWidgetChoice}
+        />
       ) : selected.kind === 'gate' ? (
         <div className="h-full min-h-0 min-w-0 overflow-hidden">{ask}</div>
       ) : (

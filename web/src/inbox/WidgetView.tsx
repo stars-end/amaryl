@@ -6,11 +6,11 @@
  * and parsed it (amaryl/widgets.py) and attached it to the assistant message;
  * the client never parses widget fences itself.
  *
- * Invariant (SPEC.md, session widgets): a widget is DISPLAY ONLY. It never
- * resolves a gate or writes to Beads: choices render as plain list items and
- * only local view controls (table sort, gallery lightbox/scrub) are clickable.
- * Replying to one is a normal message to the owning session, sent from the
- * session itself.
+ * Invariant (SPEC.md, session widgets): a widget is never a gate and can never
+ * write to Beads. A `choices` widget can compose an ordinary user message to
+ * the owning session when the inbox wires `onWidgetChoice`; nothing here calls
+ * the gate answer API. Otherwise only local view controls (table sort, gallery
+ * lightbox/scrub) are clickable.
  *
  * Every string is rendered as text (React escapes it); diagram SVG is rendered
  * by Mermaid in strict mode and sanitized; gallery images are re-checked here
@@ -18,14 +18,14 @@
  * server's shape and size limits defensively so a hostile or malformed payload
  * reaching the browser falls back to inert text instead of rendering.
  */
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Maximize2, Workflow } from 'lucide-react'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
 import { isSafeImageSrc } from '@/components/chat-blocks/schema'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import type { WidgetV1 } from '../types'
+import type { WidgetChoiceOption, WidgetChoices, WidgetV1 } from '../types'
 
 const MAX_DIAGRAM_CHARS = 8_000
 const MAX_WIDGET_CHARS = 32_000
@@ -224,27 +224,201 @@ function WidgetTitle({ title, kind }: { title?: string; kind: WidgetV1['kind'] }
   return <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">{label}</h3>
 }
 
-function ChoicesWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'choices' }> }) {
+/** What a pick (and optional note) sends to the owning session's callback. */
+export interface WidgetChoiceSelection {
+  widget: WidgetChoices
+  option: WidgetChoiceOption
+  note: string
+}
+
+export type WidgetChoiceHandler = (selection: WidgetChoiceSelection) => void | Promise<void>
+
+/** The ordinary user message composed from a pick: `<label>` or `<label>: <note>`. */
+export function composeWidgetChoiceMessage(option: WidgetChoiceOption, note = ''): string {
+  const label = option.label.trim()
+  const cleanNote = note.trim()
+  return cleanNote ? `${label}: ${cleanNote}` : label
+}
+
+function widgetChoiceSignature(widget: WidgetChoices): string {
+  return [
+    widget.title ?? '',
+    widget.prompt,
+    ...widget.options.map((option) => `${option.label}\u0000${option.detail ?? ''}`),
+  ].join('\u0001')
+}
+
+function ChoicesWidget({
+  widget,
+  onWidgetChoice,
+}: {
+  widget: WidgetChoices
+  onWidgetChoice?: WidgetChoiceHandler
+}) {
+  const noteId = useId()
+  const [note, setNote] = useState('')
+  const [answered, setAnswered] = useState<WidgetChoiceSelection | null>(null)
+  const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
+  const answeredRef = useRef(false)
+  const runRef = useRef(0)
+  const signature = widgetChoiceSignature(widget)
+
+  // A different widget in the same slot starts fresh; an unchanged one (the same
+  // message re-read on a poll) keeps its answered state.
+  useEffect(() => {
+    runRef.current += 1
+    answeredRef.current = false
+    setAnswered(null)
+    setError('')
+    setSending(false)
+    setNote('')
+  }, [signature])
+
+  const fail = (e: unknown) => {
+    answeredRef.current = false
+    setAnswered(null)
+    setSending(false)
+    setError(e instanceof Error && e.message.trim() ? e.message : 'Could not send your choice.')
+  }
+
+  const pickChoice = (option: WidgetChoiceOption) => {
+    if (!onWidgetChoice || answeredRef.current) return
+    const selection: WidgetChoiceSelection = { widget, option, note: note.trim() }
+    answeredRef.current = true
+    const runId = ++runRef.current
+    setError('')
+    setAnswered(selection)
+    setSending(true)
+    let result: void | Promise<void>
+    try {
+      result = onWidgetChoice(selection)
+    } catch (e) {
+      if (runRef.current === runId) fail(e)
+      return
+    }
+    void Promise.resolve(result).then(
+      () => {
+        if (runRef.current === runId) setSending(false)
+      },
+      (e: unknown) => {
+        if (runRef.current === runId) fail(e)
+      },
+    )
+  }
+
+  const undoChoice = () => {
+    if (!answeredRef.current) return
+    runRef.current += 1
+    answeredRef.current = false
+    setAnswered(null)
+    setSending(false)
+    setError('')
+  }
+
+  const interactive = Boolean(onWidgetChoice)
+  const options = widget.options.map((option, i) => (
+    <li
+      key={`${option.label}-${i}`}
+      data-testid="widget-choice"
+      className={cn(
+        'flex min-w-0 items-start gap-2.5 rounded-md text-[13px] leading-5 text-foreground',
+        !interactive && 'px-2.5 py-2',
+      )}
+    >
+      {interactive ? (
+        <button
+          type="button"
+          data-testid="widget-choice-option"
+          data-choice-index={i}
+          onClick={() => pickChoice(option)}
+          className="flex w-full cursor-pointer items-start gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-2 text-left font-[inherit] text-[inherit] text-foreground transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <span className="mt-[7px] size-2 shrink-0 rounded-full border border-muted-foreground/60 bg-transparent" aria-hidden />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="min-w-0 break-words">{option.label}</span>
+            {option.detail && <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{option.detail}</span>}
+          </span>
+        </button>
+      ) : (
+        <>
+          <span className="mt-[7px] size-2 shrink-0 rounded-full border border-muted-foreground/60 bg-transparent" aria-hidden />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="min-w-0 break-words">{option.label}</span>
+            {option.detail && <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{option.detail}</span>}
+          </span>
+        </>
+      )}
+    </li>
+  ))
+
   return (
-    <div data-testid="widget-choices" data-widget-kind="choices" className="flex min-w-0 flex-col gap-2">
+    <div
+      data-testid="widget-choices"
+      data-widget-kind="choices"
+      data-answered={answered ? 'true' : undefined}
+      className="flex min-w-0 flex-col gap-2"
+    >
       <WidgetTitle title={widget.title} kind="choices" />
       <p className="m-0 text-[12.5px] leading-5 text-muted-foreground">{widget.prompt}</p>
-      <ul className="m-0 list-none rounded-lg border border-border bg-card p-1.5 focus-visible:outline-none" data-testid="widget-choice-list">
-        {widget.options.map((option, i) => (
-          // Not a control: a choice is listed, never selected here (a reply is a normal session message).
-          <li
-            key={`${option.label}-${i}`}
-            data-testid="widget-choice"
-            className="flex min-w-0 items-start gap-2.5 rounded-md px-2.5 py-2 text-[13px] leading-5 text-foreground"
+      {answered ? (
+        <div
+          data-testid="widget-choice-answered"
+          data-pending={sending ? 'true' : undefined}
+          className="flex min-w-0 flex-wrap items-start gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-[13px] leading-5"
+        >
+          <span className="mt-1.5 size-2 shrink-0 rounded-full bg-[var(--color-live)]" aria-hidden />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-[11.5px] text-muted-foreground">{sending ? 'Sending…' : 'You answered'}</span>
+            <span className="min-w-0 break-words text-foreground">{answered.option.label}</span>
+            {answered.note && (
+              <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{answered.note}</span>
+            )}
+          </span>
+          <button
+            type="button"
+            data-testid="widget-choice-undo"
+            onClick={undoChoice}
+            className="shrink-0 cursor-pointer rounded-md border border-input bg-transparent px-2 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <span className="mt-[7px] size-2 shrink-0 rounded-full border border-muted-foreground/60 bg-transparent" aria-hidden />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="min-w-0 break-words">{option.label}</span>
-              {option.detail && <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{option.detail}</span>}
-            </span>
-          </li>
-        ))}
-      </ul>
+            Undo
+          </button>
+        </div>
+      ) : (
+        <>
+          <ul
+            className="m-0 list-none rounded-lg border border-border bg-card p-1.5 focus-visible:outline-none"
+            data-testid="widget-choice-list"
+          >
+            {options}
+          </ul>
+          {interactive && (
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={noteId} className="sr-only">
+                Add a note (optional)
+              </label>
+              <textarea
+                id={noteId}
+                data-testid="widget-choice-note"
+                rows={2}
+                defaultValue={note}
+                onInput={(e) => setNote(e.currentTarget.value)}
+                placeholder="Add a note (optional)"
+                className="min-h-14 w-full resize-y rounded-md border border-input bg-muted px-2.5 py-1.5 text-[13px] leading-relaxed text-foreground transition-colors placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              />
+            </div>
+          )}
+          {error && (
+            <p
+              role="alert"
+              data-testid="widget-choice-error"
+              className="m-0 rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-2.5 py-1.5 text-[12px] text-destructive"
+            >
+              {error}
+            </p>
+          )}
+        </>
+      )}
     </div>
   )
 }
@@ -539,10 +713,16 @@ function DiagramWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'diagram'
 }
 
 /** One validated widget, by kind. Unknown kinds render nothing rather than guessing. */
-export function WidgetView({ widget }: { widget: WidgetV1 }) {
+export function WidgetView({
+  widget,
+  onWidgetChoice,
+}: {
+  widget: WidgetV1
+  onWidgetChoice?: WidgetChoiceHandler
+}) {
   switch (widget.kind) {
     case 'choices':
-      return <ChoicesWidget widget={widget} />
+      return <ChoicesWidget widget={widget} onWidgetChoice={onWidgetChoice} />
     case 'compare':
       return compareFits(widget) ? <CompareWidget widget={widget} /> : <WidgetFallback kind="compare" />
     case 'table':
@@ -557,11 +737,17 @@ export function WidgetView({ widget }: { widget: WidgetV1 }) {
 }
 
 /** All widgets of one message, in order. */
-export function WidgetList({ widgets }: { widgets: WidgetV1[] }) {
+export function WidgetList({
+  widgets,
+  onWidgetChoice,
+}: {
+  widgets: WidgetV1[]
+  onWidgetChoice?: WidgetChoiceHandler
+}) {
   return (
     <div data-testid="widget-list" className="flex min-w-0 flex-col gap-4">
       {widgets.map((widget, i) => (
-        <WidgetView key={`${widget.kind}-${i}`} widget={widget} />
+        <WidgetView key={`${widget.kind}-${i}`} widget={widget} onWidgetChoice={onWidgetChoice} />
       ))}
     </div>
   )
