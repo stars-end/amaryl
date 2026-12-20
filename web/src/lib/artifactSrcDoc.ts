@@ -27,10 +27,9 @@ export type ArtifactThemeVars = Partial<Record<ArtifactThemeVarName, string>>
 
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`
 
-const HTML_OPEN_RE = /<html(\s[^>]*)?>/i
 const HEAD_OPEN_RE = /<head(?:\s[^>]*)?>/i
 const HEAD_CLOSE_RE = /<\/head\s*>/i
-const BODY_OPEN_RE = /<body(\s[^>]*)?>/i
+const BODY_OPEN_RE = /<body(?:\s[^>]*)?>/i
 const BODY_CLOSE_RE = /<\/body\s*>/i
 const DOCUMENT_WRAPPER_RE = /<!doctype[^>]*>|<\/?html(?:\s[^>]*)?>/gi
 
@@ -54,17 +53,11 @@ function buildThemeStyle(themeVars: ArtifactThemeVars): string {
 }
 
 interface ArtifactDocumentParts {
-  htmlAttrs: string
-  bodyAttrs: string
   head: string
   body: string
 }
 
 function splitArtifactDocument(input: string): ArtifactDocumentParts {
-  let htmlAttrs = ''
-  const htmlMatch = HTML_OPEN_RE.exec(input)
-  if (htmlMatch?.[1]) htmlAttrs = htmlMatch[1].trim()
-
   let rest = input
   let head = ''
   const headOpen = HEAD_OPEN_RE.exec(rest)
@@ -77,10 +70,8 @@ function splitArtifactDocument(input: string): ArtifactDocumentParts {
     }
   }
 
-  let bodyAttrs = ''
   const bodyOpen = BODY_OPEN_RE.exec(rest)
   if (bodyOpen) {
-    if (bodyOpen[1]) bodyAttrs = bodyOpen[1].trim()
     rest = rest.slice(0, bodyOpen.index) + rest.slice(bodyOpen.index + bodyOpen[0].length)
     const bodyClose = BODY_CLOSE_RE.exec(rest)
     if (bodyClose) {
@@ -89,7 +80,7 @@ function splitArtifactDocument(input: string): ArtifactDocumentParts {
   }
 
   rest = rest.replace(DOCUMENT_WRAPPER_RE, '').trim()
-  return { htmlAttrs, bodyAttrs, head, body: rest }
+  return { head, body: rest }
 }
 
 /**
@@ -99,9 +90,7 @@ function splitArtifactDocument(input: string): ArtifactDocumentParts {
  * document chrome, URLs, or sibling artifact content crosses the boundary.
  */
 export function buildArtifactSrcDoc(html: string, themeVars: ArtifactThemeVars = {}): string {
-  const { htmlAttrs, bodyAttrs, head, body } = splitArtifactDocument(String(html ?? ''))
-  const htmlOpen = htmlAttrs ? `<html ${htmlAttrs}>` : '<html>'
-  const bodyOpen = bodyAttrs ? `<body ${bodyAttrs}>` : '<body>'
+  const { head, body } = splitArtifactDocument(String(html ?? ''))
   const themeStyle = buildThemeStyle(themeVars)
-  return `<!DOCTYPE html>${htmlOpen}<head>${CSP_META}${themeStyle}${head}</head>${bodyOpen}${body}</body></html>`
+  return `<!DOCTYPE html><html><head>${CSP_META}${themeStyle}${head}</head><body>${body}</body></html>`
 }

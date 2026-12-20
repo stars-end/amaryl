@@ -83,7 +83,7 @@ describe('artifact srcDoc builder', () => {
     assert.match(doc, /<body[^>]*><section class="card">No head<\/section><\/body>/i)
   })
 
-  it('preserves an existing head and body while keeping our CSP first and style ahead of head content', () => {
+  it('preserves an existing head and body content while keeping our CSP first and stripping raw wrapper attributes', () => {
     const input = `<!doctype html>
 <html lang="en">
   <head>
@@ -103,8 +103,10 @@ describe('artifact srcDoc builder', () => {
     assert.ok(styleIndex < head.indexOf('<title>Prototype</title>'))
     assert.match(head, /<title>Prototype<\/title>/)
     assert.match(head, /\.card \{ border: 1px solid var\(--border\); \}/)
-    assert.match(doc, /<html lang="en">/i)
-    assert.match(doc, /<body class="prototype-surface">/i)
+    assert.match(doc, /<html>/i)
+    assert.doesNotMatch(doc, /<html lang=/i)
+    assert.match(doc, /<body>/i)
+    assert.doesNotMatch(doc, /prototype-surface/)
     assert.match(doc, /<main class="card">Body copy<\/main>/)
   })
 
