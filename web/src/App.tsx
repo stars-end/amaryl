@@ -3089,36 +3089,41 @@ export function App() {
           onTabChange={updateRailPane}
           onOpenArtifacts={() => navigate({ name: 'artifacts' })}
           needsCount={needs.length}
+          // The FeedDrawer is built only while its tab is showing. On the Inbox tab there is
+          // nothing to mount: building it to return null still ran the component on every
+          // render of the rail, which is every keystroke in a note.
           feed={
-            <FeedDrawer
-              open={tabShowsFeed}
-              pinned
-              docked={railDocked}
-              embedded
-              passkey={passkey}
-              needs={needs}
-              alerts={alerts}
-              waiting={waiting}
-              holds={board?.review_holds ?? []}
-              recent={recentFeed}
-              quotaAlerts={quotaAlerts}
-              products={scopes?.products}
-              leads={board?.leads}
-              notificationsEnabled={notifications.browserEnabled}
-              chimeEnabled={notifications.chimeEnabled}
-              onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
-              onToggleChime={notifications.toggleChime}
-              onClose={closeFeed}
-              onTogglePin={unpinInboxRail}
-              onSubmitAnswer={answer}
-              onResolveAlert={handleResolveAlert}
-              onDiscussDecisionAgy={discussDecisionAgy}
-              onDiscussAlertAgy={discussBlockerAgy}
-              onDismissFeedItems={dismissFeedItems}
-              onOpenAsk={openAsk}
-              onOpenSession={(t) => openSession(t)}
-              onOpenDetail={setDetailId}
-            />
+            tabShowsFeed ? (
+              <FeedDrawer
+                open
+                pinned
+                docked={railDocked}
+                embedded
+                passkey={passkey}
+                needs={needs}
+                alerts={alerts}
+                waiting={waiting}
+                holds={board?.review_holds ?? []}
+                recent={recentFeed}
+                quotaAlerts={quotaAlerts}
+                products={scopes?.products}
+                leads={board?.leads}
+                notificationsEnabled={notifications.browserEnabled}
+                chimeEnabled={notifications.chimeEnabled}
+                onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
+                onToggleChime={notifications.toggleChime}
+                onClose={closeFeed}
+                onTogglePin={unpinInboxRail}
+                onSubmitAnswer={answer}
+                onResolveAlert={handleResolveAlert}
+                onDiscussDecisionAgy={discussDecisionAgy}
+                onDiscussAlertAgy={discussBlockerAgy}
+                onDismissFeedItems={dismissFeedItems}
+                onOpenAsk={openAsk}
+                onOpenSession={(t) => openSession(t)}
+                onOpenDetail={setDetailId}
+              />
+            ) : null
           }
           autoHide={feedAutoHide}
           prefs={railPrefs}
