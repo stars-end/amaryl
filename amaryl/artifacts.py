@@ -40,9 +40,10 @@ ARTIFACT_KINDS: tuple[str, ...] = (
     "mmd",
     "dot",
     "svg",
+    "diagramjson",
 )
 IMAGE_KINDS = frozenset({"png", "jpeg", "webp", "gif"})
-TEXT_KINDS = frozenset({"md", "txt", "html", "mmd", "dot", "svg"})
+TEXT_KINDS = frozenset({"md", "txt", "html", "mmd", "dot", "svg", "diagramjson"})
 # SVG and HTML are never served as executable documents: they go out as
 # text/plain + attachment + CSP sandbox.
 DOCUMENT_KINDS = frozenset({"html", "svg"})
@@ -58,6 +59,7 @@ KIND_MIMES: dict[str, str] = {
     "mmd": "text/vnd.mermaid",
     "dot": "text/vnd.graphviz",
     "svg": "image/svg+xml",
+    "diagramjson": "application/json",
 }
 
 MAX_TEXT_BYTES = 512 * 1024
@@ -309,6 +311,26 @@ def image_dimensions(kind: str, data: bytes) -> tuple[int, int]:
     return width, height
 
 
+def _looks_like_diagram_json(text: str) -> bool:
+    """Whether the bytes are a JSON object shaped like an editable diagram.
+
+    Sniffing stays content-only (never the filename): any JSON object naming a
+    version plus nodes or edges is the diagram kind, even when the body is
+    hostile or oversized. The web viewer validates it strictly and refuses it
+    with a readable error; the store still serves it as inert text.
+    """
+    stripped = text.lstrip()
+    if not stripped.startswith("{"):
+        return False
+    try:
+        obj = json.loads(stripped)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(obj, dict):
+        return False
+    return "version" in obj and ("nodes" in obj or "edges" in obj)
+
+
 def _sniff_text(data: bytes) -> tuple[str, str]:
     if _PRIVATE_KEY_RE.search(data):
         raise ArtifactForbidden("Private key material cannot be ingested")
@@ -327,6 +349,8 @@ def _sniff_text(data: bytes) -> tuple[str, str]:
         return "svg", KIND_MIMES["svg"]
     if _HTML_START_RE.match(markup):
         return "html", KIND_MIMES["html"]
+    if _looks_like_diagram_json(text):
+        return "diagramjson", KIND_MIMES["diagramjson"]
     if _DOT_START_RE.match(text):
         return "dot", KIND_MIMES["dot"]
     if _MMD_START_RE.match(text):

@@ -39,6 +39,7 @@ import { ensureBundle } from '../ensure-bundle.mjs'
 import {
   ARTIFACT_ANNOTATE_FIXTURE_PATH,
   ARTIFACT_ANNOTATE_PNG,
+  ARTIFACT_DIAGRAM_FIXTURE_PATHS,
   ARTIFACT_FIXTURE_PATH,
   ARTIFACT_FIXTURE_PNG,
   ARTIFACT_FIXTURE_TEXT_PATHS,
@@ -290,6 +291,10 @@ function readSyntheticArtifactSource(rawPath) {
   }
   // The gallery's text fixtures (an HTML prototype, a Markdown spec), by configured path.
   for (const fixture of Object.values(ARTIFACT_FIXTURE_TEXT_PATHS)) {
+    if (text === fixture.path) return { name: path.posix.basename(text), body: fixture.body, kind: fixture.kind, mime: fixture.mime }
+  }
+  // Editable `.diagram.json` fixtures (valid, hostile and oversized), by configured path.
+  for (const fixture of Object.values(ARTIFACT_DIAGRAM_FIXTURE_PATHS)) {
     if (text === fixture.path) return { name: path.posix.basename(text), body: fixture.body, kind: fixture.kind, mime: fixture.mime }
   }
   return null

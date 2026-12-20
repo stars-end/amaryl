@@ -105,3 +105,53 @@ export const ARTIFACT_FIXTURE_TEXT_PATHS = {
   'pricing-spec.md': { path: 'worktrees/lumen-park/.amaryl-artifacts/pricing-spec.md', body: ARTIFACT_FIXTURE_MD, kind: 'md', mime: 'text/markdown' },
   'annotate-panel.html': { path: ARTIFACT_ANNOTATE_HTML_PATH, body: ARTIFACT_ANNOTATE_HTML, kind: 'html', mime: 'text/html' },
 }
+
+
+/**
+ * Synthetic editable `.diagram.json` fixture for the diagram viewer e2e: three
+ * nodes in one row and two labelled edges. Coordinates are world units in the
+ * viewer's 800x480 viewBox, so moving a node has an exact expected value.
+ */
+export const ARTIFACT_DIAGRAM_FIXTURE_JSON = {
+  version: 1,
+  nodes: [
+    { id: 'cart', label: 'Cart', x: 70, y: 110, w: 150, h: 60 },
+    { id: 'address', label: 'Address', x: 320, y: 110, w: 160, h: 60 },
+    { id: 'pay', label: 'Payment', x: 580, y: 110, w: 140, h: 60 },
+  ],
+  edges: [
+    { id: 'e1', from: 'cart', to: 'address', label: 'continue' },
+    { id: 'e2', from: 'address', to: 'pay', label: 'checkout' },
+  ],
+}
+
+export const ARTIFACT_DIAGRAM_FIXTURE = Buffer.from(JSON.stringify(ARTIFACT_DIAGRAM_FIXTURE_JSON), 'utf8')
+export const ARTIFACT_DIAGRAM_FIXTURE_PATH = 'worktrees/lumen-park/.amaryl-artifacts/checkout-diagram.diagram.json'
+
+/**
+ * A schema-hostile `.diagram.json`: valid JSON with an own `__proto__` key on
+ * a node. The server sniffs it as the diagram kind; the viewer must refuse it
+ * with a readable error and render no SVG.
+ */
+export const ARTIFACT_DIAGRAM_HOSTILE = Buffer.from(
+  '{"version":1,"nodes":[{"id":"a","label":"A","x":0,"y":0,"__proto__":{"polluted":true}}],"edges":[]}',
+  'utf8',
+)
+export const ARTIFACT_DIAGRAM_HOSTILE_PATH = 'worktrees/lumen-park/.amaryl-artifacts/hostile.diagram.json'
+
+/**
+ * A valid JSON object larger than the viewer's 256 KiB cap but under the
+ * server's 512 KiB text cap: the viewer must refuse it as too large before
+ * parsing and render no SVG.
+ */
+export const ARTIFACT_DIAGRAM_OVERSIZED = Buffer.from(
+  `{"version":1,"nodes":[{"id":"a","label":"A","x":0,"y":0}],"edges":[],"padding":"${'x'.repeat(300 * 1024)}"}`,
+  'utf8',
+)
+export const ARTIFACT_DIAGRAM_OVERSIZED_PATH = 'worktrees/lumen-park/.amaryl-artifacts/oversized.diagram.json'
+
+export const ARTIFACT_DIAGRAM_FIXTURE_PATHS = {
+  diagram: { path: ARTIFACT_DIAGRAM_FIXTURE_PATH, body: ARTIFACT_DIAGRAM_FIXTURE, kind: 'diagramjson', mime: 'application/json' },
+  hostile: { path: ARTIFACT_DIAGRAM_HOSTILE_PATH, body: ARTIFACT_DIAGRAM_HOSTILE, kind: 'diagramjson', mime: 'application/json' },
+  oversized: { path: ARTIFACT_DIAGRAM_OVERSIZED_PATH, body: ARTIFACT_DIAGRAM_OVERSIZED, kind: 'diagramjson', mime: 'application/json' },
+}

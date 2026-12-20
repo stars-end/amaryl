@@ -111,6 +111,7 @@ import { listArtifacts } from './api'
 import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
 import { serializeAnnotationsDraft, type AnnotationPayload } from './lib/annotations'
+import { serializeDiagramDraft, type DiagramJson } from './lib/diagramJson'
 import { formatPT, setDisplayTimeZone } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
@@ -1321,6 +1322,25 @@ export function App() {
         return false
       }
       return queueArtifactDraft(manifest, text, `Annotation feedback: ${manifest.title}`)
+    },
+    [queueArtifactDraft],
+  )
+
+  /**
+   * Export changes, for the editable `.diagram.json` viewer: serialize the edited
+   * diagram as a canonical Markdown draft and queue it into the owning session's
+   * composer through the same `pendingDraftByTarget` queue as annotations. Never
+   * sends. An invalid diagram drafts nothing.
+   */
+  const onSendDiagramDraft = useCallback(
+    (manifest: ArtifactManifest, diagram: DiagramJson): boolean => {
+      let text: string
+      try {
+        text = serializeDiagramDraft(diagram, manifest.title)
+      } catch {
+        return false
+      }
+      return queueArtifactDraft(manifest, text, `Diagram changes: ${manifest.title}`)
     },
     [queueArtifactDraft],
   )
@@ -2993,6 +3013,7 @@ export function App() {
         onClose={() => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}) })}
         onPick={pickArtifact}
         onSendAnnotations={onSendAnnotations}
+        onSendDiagramDraft={onSendDiagramDraft}
       />
     )
 

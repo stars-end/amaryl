@@ -33,7 +33,9 @@ import { getArtifactFile } from '../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import { ArtifactCarousel } from '@/components/artifacts/ArtifactCarousel'
 import { ArtifactAnnotator, type AnnotationDraft } from '@/components/artifacts/ArtifactAnnotator'
+import { DiagramJsonViewer } from '@/components/artifacts/DiagramJsonViewer'
 import {
+  DIAGRAM_JSON_KIND,
   artifactKindLabel,
   buildArtifactsGallery,
   formatRelativeAge,
@@ -46,6 +48,7 @@ import {
 } from '@/lib/artifactsGallery'
 import { isAnnotatableFileKind } from '@/lib/annotationGeometry'
 import { validateAnnotationsPayload, type Annotation, type AnnotationPayload } from '@/lib/annotations'
+import type { DiagramJson } from '@/lib/diagramJson'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
@@ -83,6 +86,12 @@ export interface ArtifactsViewProps {
    * same Pick path. Never sends. The Annotate mode in the viewer calls it.
    */
   onSendAnnotations?: (manifest: ArtifactManifest, payload: AnnotationPayload) => boolean
+  /**
+   * Export changes, for the editable `.diagram.json` viewer: serialize the edited
+   * diagram as a Markdown draft and queue it into the owning session's composer
+   * through the same Pick path. Never sends.
+   */
+  onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
 }
 
 /** The same-origin source of one stored file: opaque id, validated name, nothing else. */
@@ -245,7 +254,21 @@ function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile |
 }
 
 /** How one file is shown. Decided by the sniffed kind alone. */
-function ViewerBody({ manifest, file, text, textLoading, textError }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean; textError?: string | null }) {
+function ViewerBody({
+  manifest,
+  file,
+  text,
+  textLoading,
+  textError,
+  onSendDiagramDraft,
+}: {
+  manifest: ArtifactManifest
+  file: ArtifactFile
+  text?: string | null
+  textLoading?: boolean
+  textError?: string | null
+  onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
+}) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
     return <SandboxedArtifactFrame artifactId={manifest.id} fileName={file.name} title={manifest.title} className="min-h-0 flex-1" />
@@ -265,6 +288,20 @@ function ViewerBody({ manifest, file, text, textLoading, textError }: { manifest
           className="max-h-full max-w-full object-contain"
         />
       </div>
+    )
+  }
+  if (file.kind === DIAGRAM_JSON_KIND) {
+    // The editable diagram: strict schema parse, SVG rendered with React elements
+    // only, client-side edits, and Export that only queues a composer draft.
+    return (
+      <DiagramJsonViewer
+        manifest={manifest}
+        file={file}
+        text={text ?? null}
+        textLoading={textLoading === true}
+        textError={textError ?? null}
+        onExport={onSendDiagramDraft}
+      />
     )
   }
   if (textError) {
@@ -294,6 +331,7 @@ export function ArtifactsView({
   onClose,
   onPick,
   onSendAnnotations,
+  onSendDiagramDraft,
 }: ArtifactsViewProps) {
   const gallery = buildArtifactsGallery(artifacts, { repo, selectedId })
   const selected = gallery.selected
@@ -562,7 +600,14 @@ export function ArtifactsView({
                   sendNote={sendNote}
                 />
               ) : (
-                <ViewerBody manifest={selected.manifest} file={file} text={fileText} textLoading={textLoading} textError={textError} />
+                <ViewerBody
+                  manifest={selected.manifest}
+                  file={file}
+                  text={fileText}
+                  textLoading={textLoading}
+                  textError={textError}
+                  onSendDiagramDraft={onSendDiagramDraft}
+                />
               )}
             </>
           ) : (
@@ -591,6 +636,7 @@ export function ArtifactsView({
             const drafted = onPick ? onPick(manifest, fileName) : false
             setPickMissed(drafted ? null : manifest.id)
           }}
+          onSendDiagramDraft={onSendDiagramDraft}
         />
       )}
     </div>

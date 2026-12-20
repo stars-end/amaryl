@@ -70,6 +70,7 @@ const SPECS = [
   'artifactsGallery.e2e.mjs',
   'artifactCarousel.e2e.mjs',
   'artifactsAnnotate.e2e.mjs',
+  'artifactsDiagram.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

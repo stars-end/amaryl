@@ -8,6 +8,7 @@
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   DIAGRAM_FENCE_INFO,
   DiagramJsonError,
@@ -164,9 +165,11 @@ describe('validateDiagramJson: the exact schema', () => {
       nodes: [{ id: 'a', label: 'A', x: 1, y: 2 }],
       edges: [],
     })
+    // A UTF-8 BOM is whitespace to the server sniffer and must not break the browser parse.
+    assert.deepEqual(parseDiagramJson('\ufeff{"version":1,"nodes":[],"edges":[]}'), { version: 1, nodes: [], edges: [] })
     assert.throws(
       () => parseDiagramJson('{"version":1,'),
-      (err: unknown) => err instanceof DiagramJsonError && /invalid json/i.test(err.message),
+      (err: unknown) => err instanceof DiagramJsonError && /invalid diagram json|not valid json/i.test(err.message),
     )
     assert.throws(
       () => parseDiagramJson('{"version":1,"nodes":[{"id":"a","label":"A","x":0,"y":0,"extra":1}],"edges":[]}'),
@@ -248,5 +251,23 @@ describe('canonical JSON and the Export draft', () => {
     const heading = long.split('\n')[0]
     assert.ok(heading.length <= '## Diagram changes · '.length + 120)
     assert.ok(heading.endsWith('…'))
+  })
+})
+
+
+describe('DiagramJsonViewer source: SVG is built from React elements only', () => {
+  const source = readFileSync(new URL('../src/components/artifacts/DiagramJsonViewer.tsx', import.meta.url), 'utf8')
+
+  it('has no markup sink or script evaluation', () => {
+    assert.doesNotMatch(source, /innerHTML|dangerouslySetInnerHTML|insertAdjacentHTML|createContextualFragment/)
+    assert.doesNotMatch(source, /\beval\s*\(|new Function\b/)
+  })
+
+  it('draws nodes, edges and labels as SVG elements', () => {
+    assert.match(source, /<svg\b/)
+    assert.match(source, /<rect\b/)
+    assert.match(source, /<text\b/)
+    assert.match(source, /<line\b/)
+    assert.match(source, /<path\b/)
   })
 })

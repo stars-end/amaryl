@@ -23,13 +23,17 @@ export const ARTIFACT_KINDS = [
   'mmd',
   'dot',
   'svg',
+  'diagramjson',
 ] as const
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
 
 const IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
 /** Kinds this viewer can open on their own, and how. */
 const HTML_KINDS: ReadonlySet<string> = new Set(['html'])
-const TEXT_KINDS: ReadonlySet<string> = new Set(['md', 'txt', 'mmd', 'dot', 'svg'])
+const TEXT_KINDS: ReadonlySet<string> = new Set(['md', 'txt', 'mmd', 'dot', 'svg', 'diagramjson'])
+
+/** The editable `.diagram.json` kind: parsed strictly and rendered as an SVG diagram. */
+export const DIAGRAM_JSON_KIND = 'diagramjson'
 
 /** The server's repository slug rule (scopes.validate_repo_slug), mirrored so a bad filter never leaves the client. */
 const REPO_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -227,7 +231,7 @@ export function artifactKindLabel(kind: string): string {
   if (IMAGE_KINDS.has(kind)) return 'Screenshot'
   if (kind === 'md') return 'Spec'
   if (kind === 'txt') return 'Text'
-  if (kind === 'mmd' || kind === 'dot' || kind === 'svg') return 'Diagram'
+  if (kind === 'mmd' || kind === 'dot' || kind === 'svg' || kind === DIAGRAM_JSON_KIND) return 'Diagram'
   return 'File'
 }
 

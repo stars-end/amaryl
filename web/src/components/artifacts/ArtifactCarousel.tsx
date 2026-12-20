@@ -26,7 +26,9 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getArtifactFile } from '../../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
-import { formatRelativeAge, isViewableFile, primaryArtifactFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
+import { DiagramJsonViewer } from '@/components/artifacts/DiagramJsonViewer'
+import { DIAGRAM_JSON_KIND, formatRelativeAge, isViewableFile, primaryArtifactFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
+import type { DiagramJson } from '@/lib/diagramJson'
 import { buildArtifactCarousel, pickDraftFileName, stepFrom } from '@/lib/artifactCarousel'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
@@ -77,7 +79,7 @@ function useArtifactText(artifactId: string | null, file: ArtifactFile | null, o
  * gives a keystroke to the host, so the carousel's arrow keys and Escape pause until
  * they click Done. The carousel says so in a bar; it never leaves the keys silently dead.
  */
-function CarouselBody({ manifest, file, text, textLoading, textError, interacting, onInteract }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean; textError?: string | null; interacting: boolean; onInteract: () => void }) {
+function CarouselBody({ manifest, file, text, textLoading, textError, interacting, onInteract, onSendDiagramDraft }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean; textError?: string | null; interacting: boolean; onInteract: () => void; onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean }) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
     return (
@@ -108,6 +110,19 @@ function CarouselBody({ manifest, file, text, textLoading, textError, interactin
       </div>
     )
   }
+  if (file.kind === DIAGRAM_JSON_KIND) {
+    return (
+      <DiagramJsonViewer
+        manifest={manifest}
+        file={file}
+        text={text ?? null}
+        textLoading={textLoading === true}
+        textError={textError ?? null}
+        onExport={onSendDiagramDraft}
+        errorTestId="artifact-carousel-error"
+      />
+    )
+  }
   if (textError) {
     return (
       <div className="m-3 self-start rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground" role="alert" data-testid="artifact-carousel-error">
@@ -135,9 +150,11 @@ export interface ArtifactCarouselProps {
   onClose: () => void
   /** Pick: queue a draft for the owning session's composer. Never sends. */
   onPick: (manifest: ArtifactManifest, fileName: string | null) => void
+  /** Export changes from the editable `.diagram.json` viewer. Never sends. */
+  onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
 }
 
-export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable = false, onStep, onClose, onPick }: ArtifactCarouselProps) {
+export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable = false, onStep, onClose, onPick, onSendDiagramDraft }: ArtifactCarouselProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   // The founder's place is an index into the list as it stands, and the list is the one
@@ -331,6 +348,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
               textError={textError}
               interacting={interacting}
               onInteract={enterInteraction}
+              onSendDiagramDraft={onSendDiagramDraft}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-carousel-nothing">
