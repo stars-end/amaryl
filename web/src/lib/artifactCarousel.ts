@@ -8,7 +8,7 @@
  * A Pick never sends: it produces text for the composer and names the one session
  * that owns the artifact, and the founder presses Send.
  */
-import type { ArtifactManifest, GalleryRow } from './artifactsGallery.ts'
+import { isViewableFile, primaryArtifactFile, type ArtifactManifest, type GalleryRow } from './artifactsGallery.ts'
 
 export interface ArtifactCarousel {
   /** The ids being stepped through, in list order (newest first). */
@@ -59,6 +59,29 @@ export function stepFrom(index: number, count: number, delta: number): number {
 
 /** The store's id is the one handle in a draft, so it is checked here, at the point it becomes text. */
 const ARTIFACT_ID_RE = /^[0-9a-f]{64}$/
+
+/**
+ * The kinds a draft does not name on their own: a prototype or an image shown by default
+ * IS the artifact, and its file name would say nothing the title does not.
+ */
+const SELF_EVIDENT_KINDS: ReadonlySet<string> = new Set(['html', 'png', 'jpeg', 'webp', 'gif'])
+
+/**
+ * The file a Pick names, or null for "the artifact". `selected` is the file the founder
+ * chose from the artifact's file list; null, or a name that is not one of this artifact's
+ * viewable files, means no choice was made.
+ *
+ * - A file the founder chose is always named, whatever its kind: with several files in
+ *   the artifact, the name is what tells the session which one is meant.
+ * - With no choice, the file shown by default is named only when it is a text file: a
+ *   prototype or an image shown by default is the artifact itself.
+ */
+export function pickDraftFileName(manifest: Pick<ArtifactManifest, 'files'>, selected: string | null | undefined): string | null {
+  const chosen = selected ? manifest.files.find((f) => f.name === selected) : undefined
+  if (chosen && isViewableFile(chosen)) return chosen.name
+  const shown = primaryArtifactFile(manifest)
+  return shown && !SELF_EVIDENT_KINDS.has(shown.kind) ? shown.name : null
+}
 
 /** A draft is one line and short: a longer title is cut, never wrapped. */
 const MAX_TITLE = 120

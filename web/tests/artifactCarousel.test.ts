@@ -209,26 +209,26 @@ describe('pickDraftText', () => {
     const several = manifest(1, { title: 'Checkout flow', files })
     assert.equal(pickDraftFileName(several, 'admin.html'), 'admin.html')
     assert.equal(pickDraftFileName(several, 'shot.png'), 'shot.png', 'a selected image is named too')
-    assert.equal(pickDraftFileName(several, 'checkout.html'), 'checkout.html', 'the primary file too, once the founder selects it from the list')
+    assert.equal(pickDraftFileName(several, 'checkout.html'), 'checkout.html', 'the primary too, once the founder selects it from the list')
+    assert.equal(pickDraftFileName(several, 'notes.md'), 'notes.md')
     assert.equal(
       pickDraftText(several, pickDraftFileName(several, 'admin.html')),
       `About "admin.html" in the artifact "Checkout flow" (lumen-park) ${hex('aa', 1)}: `,
     )
   })
 
-  it('leaves an HTML prototype or an image unnamed while it is simply the artifact: one file to show, or the one shown by default', () => {
-    assert.equal(pickDraftFileName(manifest(1), 'a1.html'), null, 'one file to show: selecting it names nothing the artifact does not')
-    assert.equal(pickDraftFileName(manifest(1), null), null)
-    const several = manifest(2, {
+  it('with nothing selected, names the file shown by default only when it is a text file: a prototype or an image by default is the artifact', () => {
+    assert.equal(pickDraftFileName(manifest(1), null), null, 'one HTML file')
+    const mixed = manifest(2, {
       files: [
+        { name: 'notes.md', path: 'files/x4', kind: 'md', mime: 'text/markdown', bytes: 10, sha256: 'x4' },
         { name: 'checkout.html', path: 'files/x1', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x1' },
-        { name: 'admin.html', path: 'files/x2', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x2' },
       ],
     })
-    assert.equal(pickDraftFileName(several, null), null, 'several files, none selected: the primary is "the artifact"')
-    assert.equal(pickDraftFileName(several, 'nope.html'), null, 'a name that is not one of its files is no selection')
+    // The HTML prototype is what opens first whatever order the files sit in, so it is "the artifact".
+    assert.equal(pickDraftFileName(mixed, null), null)
     const shot = manifest(3, { files: [{ name: 'shot.png', path: 'files/x3', kind: 'png', mime: 'image/png', bytes: 10, sha256: 'x3' }] })
-    assert.equal(pickDraftFileName(shot, 'shot.png'), null)
+    assert.equal(pickDraftFileName(shot, null), null)
   })
 
   it('always names a text file: the artifact\'s one, or the founder\'s choice among several', () => {
@@ -242,6 +242,17 @@ describe('pickDraftText', () => {
       ],
     })
     assert.equal(pickDraftFileName(several, 'notes.md'), 'notes.md')
+  })
+
+  it('treats a name that is not one of the artifact\'s viewable files as no selection', () => {
+    const several = manifest(1, {
+      files: [
+        { name: 'checkout.html', path: 'files/x1', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x1' },
+        { name: 'data.csv', path: 'files/x5', kind: 'file', mime: 'text/csv', bytes: 10, sha256: 'x5' },
+      ],
+    })
+    assert.equal(pickDraftFileName(several, 'nope.html'), null, 'not a file of this artifact: back to the default, the prototype')
+    assert.equal(pickDraftFileName(several, 'data.csv'), null, 'a file the viewer cannot open is not a selection')
   })
 
   it('names no file for an artifact with nothing the viewer can show', () => {

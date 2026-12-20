@@ -13,14 +13,18 @@
  *   3. the sandboxed iframe has an opaque origin: its document cannot be read from the
  *     host, its script cannot touch the host, and it is `sandbox="allow-scripts"` with
  *     a srcDoc and no src. A click on the prototype lands on a shield first, so the
- *     frame never takes the keyboard; "Interact" lowers the shield for the founder to use
+ *     frame never takes the keyboard; and the shield never eats a click in silence: an
+ *     "Interact" button sits in the header beside Pick and the shield itself carries a
+ *     visible pill saying what it is. Either one lowers the shield for the founder to use
  *     the prototype (its script runs in the frame and the host learns nothing), and Done
  *     brings the arrow keys and Esc back;
  *   4. the carousel makes zero network requests beyond `/api/artifacts`: every request
  *     while it is open, stepped and closed is same-origin and under `/api/artifacts`;
  *   5. Pick fills the composer of the session that owns the artifact, and no POST ever
- *     leaves the page: nothing is sent until the founder presses Send;
- *   6. PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into SHOTS_DIR.
+ *     leaves the page: nothing is sent until the founder presses Send. The drafted
+ *     composer is screenshotted, draft in place and Send not pressed;
+ *   6. PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into SHOTS_DIR; on the
+ *     phone the header holds its row with nothing crowded out.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which seeds the
  * gallery with made-up repositories and artifacts only: no real session, path or host.
@@ -51,6 +55,8 @@ const FRAME = CAROUSEL + ' [data-testid="sandboxed-artifact-frame"] iframe'
 const EXPAND = '[data-testid="artifact-viewer-expand"]'
 const PICK = '[data-testid="artifact-carousel-pick"]'
 const SHIELD = CAROUSEL + ' [data-testid="artifact-frame-shield"]'
+const INTERACT = CAROUSEL + ' [data-testid="artifact-carousel-interact"]'
+const SHIELD_PILL = CAROUSEL + ' [data-testid="artifact-frame-shield"] [data-testid="artifact-frame-shield-pill"]'
 const INTERACTING = CAROUSEL + ' [data-testid="artifact-carousel-interacting"]'
 const DONE = CAROUSEL + ' [data-testid="artifact-carousel-done"]'
 const POSITION = '[data-testid="artifact-carousel-position"]'
@@ -97,6 +103,99 @@ function recordRequests(page) {
 
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `artifacts-carousel-${name}.png`) }) : Promise.resolve())
+
+/**
+ * What is actually painted of a control, so "it is on the page" can never pass for
+ * "the founder can see it": its box inside the viewport, that it shows its own ink (not
+ * transparent text over a transparent ground), and that a click at its centre lands on
+ * it: on the control, on something inside it (an icon), or on its own ancestor, which is
+ * where a display-only pill inside a button hands its click. Anything else on top
+ * (a scrim, another control, the page's own chrome) is a cover.
+ */
+const paintOf = (locator) =>
+  locator.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const s = getComputedStyle(el)
+    const opaque = (c) => c && c !== 'transparent' && !/^rgba\(.*, 0\)$/.test(c)
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+    return {
+      x: r.x,
+      y: r.y,
+      width: r.width,
+      height: r.height,
+      inside: r.x >= 0 && r.y >= 0 && r.right <= window.innerWidth + 0.5 && r.bottom <= window.innerHeight + 0.5,
+      ink: s.visibility !== 'hidden' && s.opacity !== '0' && opaque(s.color),
+      onTop: hit !== null && (el === hit || el.contains(hit) || hit.contains(el)),
+      landedOn: hit ? `${hit.tagName.toLowerCase()}${hit.getAttribute('data-testid') ? `[${hit.getAttribute('data-testid')}]` : ''}` : 'nothing',
+    }
+  })
+
+const visibleControl = (label, name, p) => {
+  if (p.width < 1 || p.height < 1) fail(`${label}: the ${name} has no box`)
+  else if (!p.inside) fail(`${label}: the ${name} is outside the window (${JSON.stringify(p)})`)
+  else if (!p.ink) fail(`${label}: the ${name} is painted with no ink (${JSON.stringify(p)})`)
+  else if (!p.onTop) fail(`${label}: something is drawn over the ${name}: a click at its centre lands on ${p.landedOn} (${JSON.stringify(p)})`)
+  else log(`${label}: the ${name} is visible (${Math.round(p.width)}x${Math.round(p.height)} at ${Math.round(p.x)},${Math.round(p.y)})`)
+}
+
+/** The header's controls, each fully inside the bar and clear of the ones beside it. */
+const headerFits = (page) =>
+  page.evaluate(() => {
+    const bar = document.querySelector('[data-testid="artifact-carousel"] header')
+    const r = bar.getBoundingClientRect()
+    const kids = [...bar.querySelectorAll('button, span, h2')].filter((el) => el.getClientRects().length > 0)
+    const boxes = kids.map((el) => {
+      const b = el.getBoundingClientRect()
+      return { test: el.getAttribute('data-testid') || el.tagName.toLowerCase(), x: b.x, right: b.right, top: b.top, bottom: b.bottom }
+    })
+    const overlaps = []
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]
+        const b = boxes[j]
+        if (a.x < b.right - 0.5 && b.x < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) overlaps.push(`${a.test}/${b.test}`)
+      }
+    }
+    const inside = boxes.every((b) => b.x >= r.x - 0.5 && b.right <= r.right + 0.5 && b.top >= r.y - 0.5 && b.bottom <= r.bottom + 0.5)
+    // The title is not squeezed to nothing by the controls beside it.
+    const title = boxes.find((b) => b.test === 'h2')
+    const titleKept = Boolean(title) && title.right - title.x >= 60
+    // One bar, not two: a header that wrapped is taller than its tallest control.
+    const tallest = Math.max(...boxes.map((b) => b.bottom - b.top))
+    const oneRow = r.height <= tallest + 5
+    return { bar: { width: r.width, height: r.height }, boxes, overlaps, inside, titleKept, oneRow }
+  })
+
+const checkHeaderFits = async (label, page) => {
+  const f = await headerFits(page)
+  if (!f.inside) fail(`${label}: a header control spills out of the bar (${JSON.stringify(f.boxes)})`)
+  if (f.overlaps.length) fail(`${label}: header controls overlap: ${f.overlaps.join(', ')} (${JSON.stringify(f.boxes)})`)
+  if (!f.titleKept) fail(`${label}: the title is squeezed to nothing by the controls (${JSON.stringify(f.boxes)})`)
+  if (!f.oneRow) fail(`${label}: the header wrapped onto two rows (${JSON.stringify(f.bar)})`)
+  if (f.inside && !f.overlaps.length && f.titleKept && f.oneRow) log(`${label}: the header holds one row (${Math.round(f.bar.width)}x${Math.round(f.bar.height)}), ${f.boxes.length} controls, none overlapping`)
+}
+
+/** The shield must be seen before it is understood: the header's Interact, and the pill on the shield. */
+async function checkShieldIsAnnounced(label, page) {
+  const interact = page.locator(INTERACT)
+  if ((await interact.count()) !== 1) {
+    fail(`${label}: no Interact button in the carousel header`)
+  } else {
+    const text = (await interact.innerText()).trim()
+    if (text !== 'Interact') fail(`${label}: the header's Interact button reads "${text}", expected "Interact"`)
+    visibleControl(label, 'Interact button', await paintOf(interact))
+    // It sits in the header, beside Pick.
+    const inHeader = await interact.evaluate((el) => Boolean(el.closest('header')) && Boolean(el.closest('header')?.querySelector('[data-testid="artifact-carousel-pick"]')))
+    if (!inHeader) fail(`${label}: the Interact button is not in the header with Pick`)
+  }
+  if ((await page.locator(SHIELD_PILL).count()) !== 1) {
+    fail(`${label}: the shield has no pill on it`)
+  } else {
+    const text = (await page.locator(SHIELD_PILL).innerText()).replace(/\s+/g, ' ').trim()
+    if (!text.includes('Click to interact')) fail(`${label}: the shield's pill reads "${text}", expected it to say "Click to interact"`)
+    visibleControl(label, 'shield pill', await paintOf(page.locator(SHIELD_PILL)))
+  }
+}
 
 async function resetGallery() {
   const res = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
@@ -188,11 +287,20 @@ const frameFacts = (page) =>
     fail(`carousel-1440: the shield does not cover the frame (shield ${JSON.stringify(shieldBox)}, frame ${JSON.stringify(frameBox)})`)
   } else log('carousel-1440: a shield covers the frame, and the frame is out of the tab order')
 
+  // The shield is not silent. A click on the prototype lands on it, so it has to be seen
+  // before it is understood: the header offers Interact beside Pick, and the shield itself
+  // says what it is, in something painted. Both are real, visible, unobscured controls.
+  await checkShieldIsAnnounced('carousel-1440', page)
+  await shot(page, 'shielded-1440x900@2x')
+
   // Interact: the shield is down, the prototype's own button takes a click inside the frame,
   // its script runs there (and only there), and the carousel says its keys are paused.
-  await page.locator(SHIELD).click({ position: { x: 160, y: 120 } })
+  // Entered by the header's button, the way the founder who reads the chrome will do it.
+  await page.locator(INTERACT).click()
   await page.locator(INTERACTING).waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('carousel-1440: Interact did not say the keys are paused'))
   if ((await page.locator(SHIELD).count()) !== 0) fail('carousel-1440: the shield is still up after Interact')
+  if ((await page.locator(INTERACT).count()) !== 0) fail('carousel-1440: the Interact button is still offered while already interacting')
+  if ((await page.locator(INTERACTING).isVisible()) && !(await paintOf(page.locator(INTERACTING))).onTop) fail('carousel-1440: the paused-keys bar is drawn over')
   const frame = page.frameLocator(FRAME)
   await frame.locator('#pay').click({ timeout: 8000 }).catch(() => fail('carousel-1440: the prototype\'s button did not take a click inside the frame'))
   const frameOrigin = await page.evaluate(async () => {
@@ -216,6 +324,19 @@ const frameFacts = (page) =>
   await page.locator(SHIELD).waitFor({ state: 'attached', timeout: 3000 }).catch(() => fail('carousel-1440: Done did not bring the shield back'))
   if ((await page.locator(INTERACTING).count()) !== 0) fail('carousel-1440: the paused-keys bar outlived Done')
   else log('carousel-1440: Done hands the keyboard back to the carousel')
+  // And the shield is announced again, as before.
+  await page.locator(SHIELD_PILL).waitFor({ state: 'attached', timeout: 3000 }).catch(() => fail('carousel-1440: the shield came back from Done without its pill'))
+  if ((await page.locator(INTERACT).count()) !== 1) fail('carousel-1440: the Interact button did not come back with the shield')
+
+  // The shield itself is the other way in: a click anywhere on it, the pill included,
+  // enters the interaction, and leaves the frame's keyboard pause for a keystroke.
+  await page.locator(SHIELD_PILL).click()
+  await page.locator(INTERACTING).waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('carousel-1440: a click on the shield\'s pill did not enter the interaction'))
+  if ((await page.locator(SHIELD).count()) !== 0) fail('carousel-1440: the shield is still up after a click on its pill')
+  else log('carousel-1440: a click on the shield (its pill) enters the interaction too')
+  await shot(page, 'interacting-1440x900@2x')
+  await page.locator(DONE).click()
+  await page.locator(SHIELD).waitFor({ state: 'attached', timeout: 3000 }).catch(() => fail('carousel-1440: Done did not bring the shield back a second time'))
 
   // Arrow keys step, and the position says where the founder is. Right after a click in the
   // prototype (above), which is the case the shield exists for.
@@ -344,6 +465,60 @@ const frameFacts = (page) =>
   // The carousel is gone with the gallery: the founder is looking at the draft.
   if ((await page.locator(CAROUSEL).count()) !== 0) fail('pick-1440: the carousel is still over the session after Pick')
 
+  // Drafted, and clearly not sent. The draft is still in the box, and the box is on screen
+  // in the PNG, so what the founder sees is text waiting for Send.
+  const afterPick = await page.evaluate(() => {
+    const areas = [...document.querySelectorAll('textarea')]
+    const area = (document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null) ?? areas[0] ?? null
+    const r = area?.getBoundingClientRect()
+    return {
+      draft: area?.value ?? null,
+      composer: r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    }
+  })
+  if (afterPick.draft !== draft) fail(`pick-1440: the draft changed before Send (${JSON.stringify(afterPick.draft)})`)
+  const c = afterPick.composer
+  if (!c) fail('pick-1440: no composer box on screen after Pick')
+  else if (c.width < 1 || c.height < 1) fail(`pick-1440: the composer has no box (${JSON.stringify(c)})`)
+  else if (c.x < 0 || c.y < 0 || c.x + c.width > afterPick.viewport.width + 1 || c.y + c.height > afterPick.viewport.height + 1) fail(`pick-1440: the composer is not whole on screen (${JSON.stringify(c)} in ${JSON.stringify(afterPick.viewport)})`)
+  else log(`pick-1440: the composer is whole on screen, ${Math.round(c.width)}x${Math.round(c.height)}, with the draft in it`)
+  await shot(page, 'pick-1440x900')
+
+  requests.stop()
+  await ctx.close()
+}
+
+// ---- 5b. Pick on a phone: the draft in the composer, drafted and not sent ------------------------
+// Same gate as above at 390x844, for the PNG: the owning session's composer holds the draft,
+// the composer is on screen, and no POST left the page.
+{
+  const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await resetGallery()
+  await page.goto(`${BASE}/#/artifacts`)
+  await page.locator(GALLERY).waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator(ROW).first().waitFor({ state: 'visible', timeout: 15000 })
+  // On a phone the gallery is a list; the row opens the viewer, and its Full screen the carousel.
+  await page.locator(ROW, { hasText: 'Order confirmation screen' }).click()
+  await page.locator(EXPAND).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+  await page.locator(EXPAND).click()
+  await page.locator(CAROUSEL).waitFor({ state: 'visible', timeout: 5000 })
+  await page.waitForTimeout(1500)
+  const requests = recordRequests(page)
+  await page.locator(PICK).click()
+  await page.waitForTimeout(1500)
+
+  const posts = requests.seen.filter((r) => r.method !== 'GET')
+  if (posts.length) fail(`pick-390: Pick made ${posts.length} non-GET request(s); it must never send:\n    ${posts.map((r) => `${r.method} ${r.url}`).join('\n    ')}`)
+  else log('pick-390: Pick made no POST: nothing was sent')
+  const composer = page.locator('textarea').first()
+  await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('pick-390: no composer is on screen after Pick'))
+  const draft = await composer.inputValue().catch(() => '')
+  if (!draft.includes('(lumen-park)')) fail(`pick-390: the composer does not hold a lumen-park draft ("${draft}")`)
+  else log(`pick-390: the owning session's composer holds the draft: ${JSON.stringify(draft)}`)
+  if ((await page.locator(CAROUSEL).count()) !== 0) fail('pick-390: the carousel is still over the session after Pick')
+  await shot(page, 'pick-390x844')
+
   requests.stop()
   await ctx.close()
 }
@@ -370,6 +545,9 @@ const frameFacts = (page) =>
   if (!box || box.width < 389 || box.height < 843) fail(`carousel-390: the carousel is not the whole window (${JSON.stringify(box)})`)
   if (!(await noHorizontalOverflow(page))) fail('carousel-390: horizontal overflow')
   else log('carousel-390: the carousel covers the whole phone screen, no overflow')
+  // The header must not crowd: Interact and Pick are both there, on one row, each seen whole.
+  await checkShieldIsAnnounced('carousel-390', page)
+  await checkHeaderFits('carousel-390', page)
   await shot(page, '390x844')
   await ctx.close()
 }

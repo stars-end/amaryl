@@ -157,7 +157,7 @@ export function isViewableFile(file: ArtifactFile): boolean {
  * chosen, however early they sit. Checks the name again here, at the point a file is
  * about to become a request, so no caller order can skip it.
  */
-export function primaryArtifactFile(manifest: ArtifactManifest): ArtifactFile | null {
+export function primaryArtifactFile(manifest: Pick<ArtifactManifest, 'files'>): ArtifactFile | null {
   const viewable = manifest.files.filter(isViewableFile)
   return viewable.find((f) => HTML_KINDS.has(f.kind)) ?? viewable.find((f) => IMAGE_KINDS.has(f.kind)) ?? viewable[0] ?? null
 }
@@ -166,7 +166,7 @@ export function primaryArtifactFile(manifest: ArtifactManifest): ArtifactFile | 
  * The file to show: the one the user picked, when it is this artifact's and can be
  * opened, else the primary. A name from outside the manifest never resolves.
  */
-export function viewerFile(manifest: ArtifactManifest, fileName: string | null | undefined): ArtifactFile | null {
+export function viewerFile(manifest: Pick<ArtifactManifest, 'files'>, fileName: string | null | undefined): ArtifactFile | null {
   if (fileName) {
     const picked = manifest.files.find((f) => f.name === fileName)
     if (picked && isViewableFile(picked)) return picked

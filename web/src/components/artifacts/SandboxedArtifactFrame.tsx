@@ -32,6 +32,9 @@ export interface SandboxedArtifactFrameProps {
    * `onInteract` is called instead. The surface decides what interaction means (the
    * carousel offers it as an explicit mode). Off by default; the gallery viewer, where
    * clicking a prototype is the point, is unchanged.
+   *
+   * The shield carries a visible pill that says what it is ("Click to interact…"): a
+   * click eaten by an invisible layer is a click the founder cannot account for.
    */
   shieldClicks?: boolean
   onInteract?: () => void
@@ -98,13 +101,29 @@ export function SandboxedArtifactFrame({
           />
           {shieldClicks && (
             // The shield: the same box as the frame, transparent, and the click's target.
+            // It is never silent. A click on the prototype lands here, not on the frame, so
+            // it has to be seen before it is understood: a pill sits on it and says what it
+            // is. The pill is a span inside the one button (not a button of its own), so a
+            // click on it is the shield's click and nothing else.
             <button
               type="button"
               aria-label="Interact with this prototype (arrow keys and Esc pause while you do)"
               data-testid="artifact-frame-shield"
               onClick={onInteract}
               className="absolute inset-0 cursor-pointer border-0 bg-transparent"
-            />
+            >
+              <span
+                aria-hidden="true"
+                data-testid="artifact-frame-shield-pill"
+                className="pointer-events-none absolute bottom-4 left-1/2 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-md border border-[var(--line-strong)] bg-popover px-3 py-1.5 text-[11.5px] text-foreground shadow-[var(--shadow-popover)]"
+              >
+                <span className="font-medium">Click to interact</span>
+                <span aria-hidden="true" className="text-muted-foreground">
+                  ·
+                </span>
+                <span className="truncate text-muted-foreground">←/→ step · Esc close</span>
+              </span>
+            </button>
           )}
         </>
       )}

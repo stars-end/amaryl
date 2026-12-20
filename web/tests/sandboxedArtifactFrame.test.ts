@@ -49,6 +49,30 @@ describe('SandboxedArtifactFrame', () => {
     assert.doesNotMatch(html, /tabindex="0"|tabindex="1"/i, 'the frame is only ever taken out of the order, never put in it')
   })
 
+  it('the shield is never silent: a visible pill on it says what it is, and is not a second control', () => {
+    // A click on the prototype lands on the shield, not the frame. A layer that eats a
+    // click and shows nothing is a click the founder cannot account for, so the shield
+    // carries its own notice: "Click to interact", and what the keys do meanwhile.
+    const html = render({ artifactId: 'a'.repeat(64), fileName: 'prototype.html', shieldClicks: true })
+    const open = /<button\b[^>]*data-testid="artifact-frame-shield"[^>]*>/i.exec(html)?.[0]
+    assert.ok(open, 'the shield is a button')
+    const close = html.indexOf('</button>', html.indexOf('data-testid="artifact-frame-shield"'))
+    const inside = html.slice(html.indexOf('data-testid="artifact-frame-shield"'), close)
+    const pill = /<span\b[^>]*data-testid="artifact-frame-shield-pill"[^>]*>/i.exec(inside)?.[0]
+    assert.ok(pill, 'the pill is inside the shield, so a click on it is the shield\'s click')
+    assert.match(pill, /aria-hidden="true"/, 'the button\'s aria-label is the name; the pill is not read twice')
+    assert.doesNotMatch(inside, /<button\b/i, 'no button nested in the shield: one control, one click target')
+    // Painted, not transparent: a ground, a border and a shadow from the scheme tokens.
+    assert.match(pill, /bg-popover/)
+    assert.match(pill, /border-\[var\(--line-strong\)\]/)
+    assert.match(pill, /shadow-\[var\(--shadow-popover\)\]/)
+    const text = inside.replace(/<[^>]+>/g, '').replace(/<!--.*?-->/g, '')
+    assert.match(text, /Click to interact/)
+    assert.match(text, /←\/→ step · Esc close/)
+    // Without the shield there is no pill: the gallery viewer's prototype is simply clicked.
+    assert.doesNotMatch(render({ artifactId: 'a'.repeat(64), fileName: 'prototype.html' }), /artifact-frame-shield-pill/)
+  })
+
   it('is unchanged by default: no shield, the frame in the document order (the gallery viewer)', () => {
     const html = render({ artifactId: 'a'.repeat(64), fileName: 'prototype.html' })
     assert.doesNotMatch(/<iframe\b[^>]*>/i.exec(html)?.[0] ?? '', /tabindex/i)

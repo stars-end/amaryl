@@ -8,13 +8,14 @@
  *   srcDoc, an iframe, or a markup sink of its own.
  * - An image is a plain same-origin `<img>`; text is text.
  *
- * Pick drafts a short reference into the owning session's composer. It never sends:
- * the founder presses Send. The text and the owning session are decided by
- * `artifactCarousel.ts`; this component only hands the manifest to `onPick`.
- *
  * The carousel owns the keyboard, and the host can never hear a keystroke that goes
  * into an opaque frame. So a prototype is behind a shield until the founder asks to
- * interact with it (see CarouselBody); the frame never simply takes the focus.
+ * interact with it (see CarouselBody); the frame never simply takes the focus. The
+ * shield is never silent: it carries a visible pill, and the header offers Interact.
+ *
+ * Pick drafts a short reference into the owning session's composer. It never sends:
+ * the founder presses Send. The text, the file it names and the owning session are
+ * decided by `artifactCarousel.ts`; this component only hands the manifest to `onPick`.
  *
  * The dialog is a plain `open` one, not `showModal()`: the app's own key handler steps
  * aside whenever a `dialog[open]` is on the page, so the arrow keys and Escape are the
@@ -26,7 +27,7 @@ import { Button } from '@/components/ui/button'
 import { getArtifactFile } from '../../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import { formatRelativeAge, isViewableFile, primaryArtifactFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
-import { buildArtifactCarousel, stepFrom } from '@/lib/artifactCarousel'
+import { buildArtifactCarousel, pickDraftFileName, stepFrom } from '@/lib/artifactCarousel'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
@@ -154,11 +155,20 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
   // so a name from one artifact never carries into the next, where it may not exist).
   const [picked, setPicked] = useState<{ artifactId: string; fileName: string } | null>(null)
   const file = current ? (picked?.artifactId === current.manifest.id ? viewerFile(current.manifest, picked.fileName) : viewerFile(current.manifest, null)) : null
+  // True when the file showing is one the founder chose from the artifact's file list, not
+  // simply the one it opens on: Pick then names that file in the draft (the model decides).
+  const pickedForThis = current !== null && picked?.artifactId === current.manifest.id
   // Interacting with the prototype it is showing, and nothing else: stepping to another
   // artifact, or closing, is leaving it, and the next one starts shielded.
   const [interactingId, setInteractingId] = useState<string | null>(null)
   const interacting = current !== null && interactingId === current.manifest.id
+  const enterInteraction = () => {
+    if (current) setInteractingId(current.manifest.id)
+  }
   const leaveInteraction = () => setInteractingId(null)
+  // A prototype is behind the shield while it is showing and not being used. Everything
+  // that says so (the header's Interact) hangs on this one fact.
+  const shielded = file !== null && file.kind === 'html' && !interacting
   // Stepping away is leaving a prototype the founder was using, so the next artifact
   // starts shielded. (Closing ends it too: the carousel unmounts with its state.)
   const step = (id: string) => {
@@ -238,7 +248,8 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
             <h2 id={titleId} className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={current.manifest.title}>
               {current.manifest.title}
             </h2>
-            <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums" data-testid="artifact-carousel-meta">
+            {/* Off on a phone: the bar has no room for it beside Interact, Pick and the position. */}
+            <span className="hidden shrink-0 text-[11px] text-muted-foreground tabular-nums max-sm:hidden sm:inline" data-testid="artifact-carousel-meta">
               {current.manifest.repo} · {formatRelativeAge(current.manifest.createdAt)}
             </span>
             {multiple && (
@@ -246,13 +257,29 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
                 {index + 1} / {manifests.length}
               </span>
             )}
+            {shielded && (
+              // The shield over a prototype is seen on the prototype itself, and named here
+              // too, in the chrome: the other way into the interaction, for a founder who
+              // reads the header before touching anything. Gone while interacting, when the
+              // bar under the header says the keys are paused and Done is the way out.
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="artifact-carousel-interact"
+                title="Use this prototype. Its clicks and keys go to it; arrow keys and Esc pause here until you press Done."
+                onClick={enterInteraction}
+              >
+                Interact
+              </Button>
+            )}
             <Button
               type="button"
               variant="secondary"
               size="sm"
               data-testid="artifact-carousel-pick"
               title="Draft a reference to this artifact into the session that made it. Nothing is sent until you press Send."
-              onClick={() => onPick(current.manifest, file?.kind === 'html' || (file && IMAGE_FILE_KINDS.has(file.kind)) ? null : file?.name ?? null)}
+              onClick={() => onPick(current.manifest, file ? pickDraftFileName(current.manifest, pickedForThis ? file.name : null) : null)}
             >
               Pick
             </Button>
@@ -303,7 +330,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
               textLoading={textLoading}
               textError={textError}
               interacting={interacting}
-              onInteract={() => current && setInteractingId(current.manifest.id)}
+              onInteract={enterInteraction}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-carousel-nothing">
@@ -312,11 +339,13 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
           )}
           {multiple && (
             <>
+              {/* Solid, bordered and shadowed: these sit over whatever the artifact paints (a
+                  prototype's own colours), so a translucent one can vanish into it. */}
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="absolute top-1/2 left-2 size-9 -translate-y-1/2 rounded-full border border-border bg-background/90"
+                className="absolute top-1/2 left-2 size-9 -translate-y-1/2 rounded-full border border-[var(--line-strong)] bg-card text-foreground shadow-[var(--shadow-popover)] hover:bg-accent"
                 aria-label="Previous artifact (ArrowLeft)"
                 data-testid="artifact-carousel-prev"
                 onClick={() => prev && step(prev.id)}
@@ -327,7 +356,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="absolute top-1/2 right-2 size-9 -translate-y-1/2 rounded-full border border-border bg-background/90"
+                className="absolute top-1/2 right-2 size-9 -translate-y-1/2 rounded-full border border-[var(--line-strong)] bg-card text-foreground shadow-[var(--shadow-popover)] hover:bg-accent"
                 aria-label="Next artifact (ArrowRight)"
                 data-testid="artifact-carousel-next"
                 onClick={() => next && step(next.id)}
