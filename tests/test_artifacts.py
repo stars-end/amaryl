@@ -222,6 +222,11 @@ def test_sniffing_uses_content_not_extension_for_all_v1_kinds(tmp_path: Path) ->
         "mmd": (b"graph TD\n  A --> B\n", "mmd", "text/vnd.mermaid"),
         "dot": (b"digraph G {\n  A -> B;\n}\n", "dot", "text/vnd.graphviz"),
         "svg": (b'<svg viewBox="0 0 1 1"><rect width="1" height="1"/></svg>', "svg", "image/svg+xml"),
+        "diagramjson": (
+            b'{"version":1,"nodes":[{"id":"a","label":"A","x":0,"y":0}],"edges":[]}',
+            "diagramjson",
+            "application/json",
+        ),
     }
     assert set(samples) == set(ARTIFACT_KINDS)
     for want_kind, (data, _kind, want_mime) in samples.items():
