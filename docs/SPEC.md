@@ -46,6 +46,8 @@ These hold for every version and every agent platform.
 | One answer writer, first answer wins, optional delivery hook | Shipped (0.6) |
 | Work view per owner: in flight, stuck, shipped (read-only) | Shipped (0.8) |
 | Founder intents: create one `founder-intent` item with `requested_by` metadata, nothing else | Approved, not built |
+| Artifact gallery: `#/artifacts` with per-repo filter, viewer, carousel, Pick, and annotations (image, text, HTML) | Shipped |
+| Right rail: Inbox and Feed tabs with an Artifacts route link | Shipped |
 | Two-key decisions: an ordinary ask whose evidence lists the batch | Covered by asks |
 | Widgets: strict `amaryl-widget` blocks in session replies (choices, compare, table, diagram, gallery) | Protocol v1 defined; parser shipped; UI pending |
 | Screen layer: Textual now; a thin OpenTUI or small web frontend later | Textual shipped; web PWA spec in [WEB_SPEC.md](WEB_SPEC.md) |

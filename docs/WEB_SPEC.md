@@ -252,6 +252,240 @@ pane with Refresh brief; a `choices` widget reply sends a session prompt and
 never calls `/api/answer`; smoke at `1440×900` and `390×844` with zero
 horizontal overflow.
 
+## 6b. Artifacts: gallery, carousel, Pick, and annotations
+
+The `#/artifacts` route is the artifact gallery. Its rail entry is the
+**Artifacts** link in the right rail's header strip (see below). The route takes
+`?repo=<slug>` for the repository filter and `?a=<artifact id>` for the open
+artifact, so both survive a reload; the bare route lists every repository.
+
+### Gallery and viewer
+
+- **Listing.** The gallery reads `GET /api/artifacts` once for the whole
+  listing (and again on a manual refresh). Filtering is client-side, so the
+  repository choices always cover every repository and switching repositories
+  never refetches. Manifests are parsed and validated on the client; a file's
+  kind is the server-sniffed kind (never its extension), its name is validated
+  against traversal, and the opaque id is 64 lowercase hex characters.
+- **Order and filter.** Rows are **newest first** by `createdAt` (ties by id
+  descending), never the server's order. The filter strip shows `All repos`
+  with the total, then each repository alphabetically with its count; it is
+  hidden when there is only one repository. A row shows the title, its kind
+  pill (`Prototype`, `Screenshot`, `Spec`, `Text`, `Diagram`, `File`), repo,
+  file kinds/count and age.
+- **Layout.** On desktop the viewer is a split beside a `340px` list. On a
+  phone (`narrow`, below `768px`) it is one screen at a time: the list, then
+  the full-width detail with a **Back** control; the detail has one way back.
+  An open artifact shows its title, repo and age, a file strip when it has more
+  than one viewable file, and **Full screen**. The picked file resets with each
+  artifact. The viewer opens the primary file: the HTML prototype if there is
+  one, else the first image, else the first text file.
+- **Rendering.** HTML renders only inside `SandboxedArtifactFrame`: an
+  `srcdoc` iframe with `sandbox="allow-scripts"` alone (opaque origin, no
+  network, no same-origin, forms, popups or top navigation) and a CSP meta
+  first in `head` (`default-src 'none'`, inline script/style only, `img-src
+  data: blob:`, `connect-src 'none'`, `frame-src 'none'`, `base-uri 'none'`,
+  `form-action 'none'`). An image is a plain same-origin `<img>` built from the
+  opaque id and validated file name; text is escaped React text in a `<pre>`,
+  and a failed text read shows an error instead of an empty page.
+
+### Right rail strip
+
+The App shell has one right rail. Its header is a tablist of two tabs,
+**Inbox** and **Feed**, with an **Artifacts** link beside the tablist (Inbox |
+Feed, then Artifacts):
+
+- **Inbox** (default, remembered under `amaryl.inbox.rail.tab.v1`) shows the
+  unified inbox stacked: the same four sections, list above reading pane, same
+  answer writer as Home.
+- **Feed** shows the existing `FeedDrawer` embedded in the rail, never as a
+  second rail, overlay or sheet.
+- **Artifacts** is a route link (`<a href="#/artifacts">`), not a tab and not a
+  pane: it owns no panel, is marked `aria-current="page"` while `#/artifacts`
+  is showing, and leaves the Inbox/Feed pane untouched so the rail still works
+  on that route. Below `1600px` the rail is a dismissible overlay and the link
+  closes it on the way to the gallery; a docked rail stays open.
+
+The rail is a docked `440–480px` column at `1600px` and wider when open, and a
+dismissible overlay below `1600px`. Its width persists under
+`amaryl.inbox.rail.v1` (width only). At ultrawide (`≥ 2200px`) the header's
+expand toggle widens the docked rail to `720px` for the session only; Esc
+restores the stored width. It starts closed below the ultrawide tier; at
+ultrawide it starts docked open unless the stored prefs closed or unpinned it.
+
+### Full-window carousel and Pick
+
+**Full screen** in the viewer opens `ArtifactCarousel`: a full-window
+`<dialog open>` over the gallery, starting on the artifact the viewer had open
+and stepping through the gallery's current filtered rows in list order (newest
+first, wrapping at both ends, duplicate ids once). It shows one artifact with
+the same renderers as the viewer (no third way to render an artifact), its
+title, repo/age, position `n / total` when there are several, previous/next
+buttons and its file strip.
+
+- **Keys.** `ArrowLeft`/`ArrowRight` step (heard on `window` in capture; left
+  alone when focus is on a carousel input, textarea, select, slider or listbox
+  that owns arrows). `Esc` closes the carousel and returns focus to the
+  **Full screen** button that opened it; the stepped-to artifact is left
+  selected in the gallery. The Close button does the same.
+- **Interact shield.** An HTML prototype is covered by a transparent shield
+  while it is not being used: the iframe is out of the tab order
+  (`tabindex="-1"`), the shield carries a visible pill (`Click to interact ·
+  ←/→ step · Esc close`), and the header offers **Interact**. Clicking either
+  the shield or **Interact** lowers the shield; the frame then takes clicks
+  and its own keyboard, and a bar says the carousel's arrow keys and Esc are
+  paused with a **Done** button. `Esc` first leaves the interaction; **Done**
+  brings the shield and the carousel's keys back. Stepping to another artifact
+  or closing leaves the interaction, so the next prototype starts shielded.
+  Non-HTML files are not shielded, and the gallery viewer itself is not
+  shielded.
+- **Pick.** **Pick** in the carousel header drafts a reference into the
+  owning session's composer, opens that session and focuses the composer. It
+  **never sends**: the founder presses Send. The draft is one line ending in
+  `: ` for the founder's own words:
+  `About the artifact "<title>" (<repo>) <id>: ` or, when naming a file,
+  `About "<file>" in the artifact "<title>" (<repo>) <id>: `. The title is
+  collapsed and capped at 120 characters, the repo at 64, and the opaque id is
+  included only when it is 64 lowercase hex; no path, URL or host is ever in
+  the draft. A file the founder chose from the file strip is always named; the
+  default file is named only when it is a text file (a default prototype or
+  image is self-evident).
+- **Owner resolution order.** The draft goes to the first live session target
+  matching: (1) `manifest.ownerTarget`, matched by exact session name
+  (trimmed, case-insensitive, by name alone); else (2) the repository's own
+  `agy` session (`app` is `antigravity` or `delivery_mode` starts with `agy`,
+  with the target name's repo prefix before `:` matching `manifest.repo`);
+  else (3) the repository's lead session (same repo prefix); else (4) no
+  session, so nothing is drafted and the carousel says `No live session for
+  <repo>: nothing was drafted.` for that artifact. The note is keyed per
+  artifact and does not follow the founder to the next one.
+
+### Annotate mode
+
+Annotatable files are images (`png`, `jpeg`, `webp`), text (`md`, `txt`,
+`mmd`, `dot`, `svg`) and `html`. The viewer header shows `Interact | Annotate`
+for them. Annotations are local to the open artifact/file (switching artifact
+or file starts on Interact with an empty list) and are never written to the
+server; **Send to draft** only queues a composer draft.
+
+- **Images — pins and boxes.** A click on the rendered image adds an
+  `image_pin` (normalized `x`, `y` in 0..1); a drag beyond 4px adds an
+  `image_box` (normalized `x`, `y`, `w`, `h` in 0..1). Coordinates are relative
+  to the fitted `object-fit: contain` image content, snapped to a `1e-4` grid,
+  and overlays stay pinned to that content. Numbered pins and boxes render over
+  the image. Keyboard: arrow keys move a cursor (1% per press, 5% with Shift),
+  `Enter`/`Space` adds a pin and `B` adds a 0.2 × 0.2 box.
+- **Markdown/text — highlights.** The source is shown as plain text in a
+  `<pre>`. Selecting text (on mouseup/touchend, `Ctrl`/`Cmd+Enter`, or the
+  **Highlight selection** button) adds an `md_highlight` whose `target` is
+  `{startOffset, endOffset, quote}`: UTF-16 string offsets into the source and
+  the quote sliced from that source. Highlights render as `<mark>` segments
+  without changing the text; overlapping ranges merge for display while
+  keeping their ids. `text` must match the joined DOM text exactly or the
+  selection is refused.
+- **HTML — parent-owned shim.** `SandboxedArtifactFrame` in annotate mode
+  injects a static parent-owned shim into the `srcdoc` immediately after the
+  CSP meta and before any artifact markup; the sandbox stays `allow-scripts`
+  alone and the existing inline-script policy is unchanged. The shim is inert
+  until the parent posts `{type: "amaryl-annotate", on: boolean}` to the
+  frame's `contentWindow` (target origin `*`; the message carries only the
+  boolean mode). While on, a status strip rendered above the frame says
+  `Annotate mode · prototype clicks are paused — click any element to anchor
+  a note`; inside the frame the shim draws a dual-contrast hover outline and
+  crosshair cursor, swallows pointer/mouse/click/submit events and blocks
+  focus into editable elements, then on a click posts `{type:
+  "amaryl-annotate-pick", selector, outerText, box}` to the parent. The
+  selector is a plain CSS path (a unique `#id` or up to 32
+  `tag`/`#id`/`.class` steps, shortened by dropping leading segments to at
+  most 200 characters), the box is normalized to the iframe viewport (`0..1`,
+  `1e-4` grid), and `outerText` is capped at 200 characters.
+- **Trust rule for HTML picks.** A pick is untrusted input. The parent accepts
+  it only when `event.source === iframe.contentWindow` (and that window
+  exists) **and** the payload passes the strict validator: a plain object with
+  exactly `type`, `selector`, `outerText`, `box` and no own `__proto__` or
+  unknown/symbol keys; `type` exactly `amaryl-annotate-pick`; `selector` a
+  non-empty trimmed plain CSS path (a bare `#id`, or tag/`#id`/`.class`
+  segments joined by ` > ` or one space; at most 200 chars, no
+  `script`/`javascript`); `outerText` a string of at most 200 chars; `box` exactly `{x, y, w, h}` with finite
+  normalized numbers (`x`,`y` in `0..1`; `w`,`h` > 0 and ≤ 1; `x+w ≤ 1`,
+  `y+h ≤ 1`). Anything else — the top window, a sibling iframe, a missing
+  source or a bad shape from the frame itself — is dropped silently. The shim
+  likewise accepts toggles only from `window.parent` with the exact two-key
+  shape.
+
+The annotations panel lists each annotation with a comment field and delete;
+**Send to draft** is enabled only when there is at least one annotation and
+every annotation has a non-empty (trimmed) comment. Sending validates the
+payload, checks `payload.artifact_id` is the open manifest, serializes it, and
+queues it through the same Pick path and owner resolution; it never sends.
+
+### Send-to-draft format (`amaryl-annotations`)
+
+The payload is:
+
+```json
+{
+  "artifact_id": "<64 lowercase hex>",
+  "revision": "<non-empty: file sha256, else manifest createdAt, else manifest id>",
+  "annotations": [
+    {
+      "id": "ann-1",
+      "kind": "image_pin | image_box | md_highlight | html_element",
+      "target": { "...": "per kind below" },
+      "comment": "<non-empty string>",
+      "createdAt": "<non-empty string>"
+    }
+  ]
+}
+```
+
+| Kind | `target` |
+|---|---|
+| `image_pin` | `{x, y}` normalized `0..1` |
+| `image_box` | `{x, y, w, h}` normalized `0..1`; `w`,`h` > 0; `x+w ≤ 1`; `y+h ≤ 1` |
+| `md_highlight` | `{startOffset, endOffset, quote}`: non-negative safe integers with `endOffset > startOffset`, non-empty quote (UTF-16 source offsets) |
+| `html_element` | `{selector, outerText, box}`: non-empty selector string, string `outerText`, and a normalized box as above |
+
+Validation is strict at every level: exact keys (no unknown or symbol keys),
+plain objects, no own `__proto__`, a non-empty `annotations` array, unique
+annotation ids, non-empty `id`/`comment`/`createdAt`/`revision`, a 64-hex
+`artifact_id`, and finite normalized coordinates. Errors carry the offending
+field path.
+
+`serializeAnnotationsDraft(payload, title)` validates first, then emits one
+Markdown block:
+
+````markdown
+## Annotation feedback · <title>
+- **image_pin** (x, y): <comment>
+- **image_box** (x, y, w, h): <comment>
+- **md_highlight** start–end "<quote>": <comment>
+- **html_element** "<selector>" "<outerText>": <comment>
+```amaryl-annotations
+{...compact canonical JSON of the payload...}
+```
+````
+
+The title is whitespace-collapsed, capped at 120 characters (with `…`) and
+falls back to `Untitled artifact` when empty. Each bullet is one line
+(whitespace in the comment/quote/selector/text collapsed) and rounds
+coordinates to 4 decimals for display only; the JSON keeps full precision.
+The fenced `amaryl-annotations` block holds the validated payload as compact
+canonical JSON with object keys sorted recursively and array order preserved.
+`parseAnnotationsDraft(markdown)` finds the first opening fence (three or
+more backticks followed by the info string `amaryl-annotations`, up to three
+leading spaces), matches a closing fence of at least the same length, parses
+the JSON and runs the same strict validator, returning null when the fence is
+missing or unclosed, the JSON is malformed, or the payload fails; a valid
+draft round-trips exactly.
+
+*Check:* `web/tests/` — `artifactsGalleryModel`, `artifactsGallery`,
+`artifactsRoute`, `railTabs`, `artifactCarousel`, `annotations`,
+`annotationGeometry`, `annotationMessages`, `artifactSrcDoc`,
+`sandboxedArtifactFrame` and `annotationViewer`; browser gates
+`artifactsGallery.e2e.mjs`, `artifactCarousel.e2e.mjs` and
+`artifactsAnnotate.e2e.mjs` at `3440×1440`, `1440×900` and `390×844`.
+
 ## 7. Configuration (`[web]` in `config.toml`)
 
 ```toml

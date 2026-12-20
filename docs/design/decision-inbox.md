@@ -19,8 +19,9 @@ wide right reading pane. Below the ask sections sit **Discussions & Artifacts**,
 resolved under passkey is a formal decision. A session widget (`amaryl-widget`
 block: choices, compare, table, diagram, gallery) is a discussion artifact
 scoped to its session; a reply to it is a normal user message to that session
-and never substitutes for a gate. §5.2's Inbox | Feed rail at ultra is
-superseded by this single inbox.
+and never substitutes for a gate. The one right rail beside Sessions carries
+this same unified inbox in its **Inbox** tab (stacked), its **Feed** tab, and
+an **Artifacts** route link to `#/artifacts` (§5.2).
 
 ## 1. Goal
 
@@ -37,8 +38,9 @@ four things:
 2. A row is a **headline plus one quiet tag**. No score, no breakdown.
 3. The **card** is short: question, preselected recommendation, other options,
    evidence, and four actions.
-4. On desktop the inbox is a full left-right split; on ultrawide it lives in
-   the **one right rail** beside Sessions, tabbed Inbox | Feed.
+4. On desktop the inbox is a full left-right split in the main view; the
+   **one right rail** beside Sessions carries the same inbox stacked in its
+   Inbox tab, a Feed tab, and an Artifacts route link.
 
 ## 2. What already exists and is reused unchanged
 
@@ -52,7 +54,7 @@ four things:
 | Discuss | `App.tsx` `discussDecisionAgy` → open the repo's agy session with the decision attached | Card action. |
 | Not needed | `POST /api/effectiveness/label`, `lib/notNeededModel.ts` | Card action. Also the label the optional PR 2 is judged on. |
 | Defer / Park | `rexapi.defer()`, `rexapi.park()` | Card keeps Defer; Park stays on the row menu. |
-| Feed rail | `lib/feedDock.ts` (`WIDE_PX = 1800`, `ULTRA_PX = 2200`), `shell/FeedDrawer.tsx`, `shell/feedModel.ts` | Becomes the Feed tab of the one right rail at ultrawide. |
+| Feed rail | `lib/feedDock.ts` (`WIDE_PX = 1800`, `ULTRA_PX = 2200`, `RAIL_DOCK_MIN_PX = 1600`), `shell/FeedDrawer.tsx`, `shell/feedModel.ts`, `shell/InboxRail.tsx` | The Feed tab of the one right rail, with the Inbox tab and the Artifacts route link. |
 | Sessions | `sessions/paneSlots.ts` (1, 2 or 4 visible slots), `sessions/attentionRanking.ts` | Untouched. The rail sits outside the session panel group. |
 | Phone shell | `App.tsx` `isPhone` (`max-width: 767px`), `NeedsView` `showList`/`showAsk`, `shell/TabBar.tsx`, `#/needs/<id>` | List then detail, already there. |
 
@@ -133,8 +135,9 @@ Width tiers are the existing ones: phone `< 768`, narrow `< 1024`, desktop
 
 ### 5.1 Desktop and wide (1024–2199): full left-right split
 
-`#/needs` takes the whole main area. List left, card right. Nothing else in
-the row; the Feed stays its overlay sheet.
+`#/needs` takes the whole main area. List left, card right; the one right
+rail (§5.2) is a dismissible overlay below `1600px` and a docked column at
+`1600px` and wider when open.
 
 ```
 ┌───────────┬──────────────────────────────┬───────────────────────────────────────────┐
@@ -160,46 +163,41 @@ the row; the Feed stays its overlay sheet.
 - Keyboard unchanged: `j`/`k` move through Priority then Everything else,
   `1`–`4` pick, `Enter` confirms, `p`/`z` park/defer.
 
-### 5.2 Ultrawide (≥ 2200): one right rail, Inbox | Feed
+### 5.2 Right rail: Inbox | Feed tabs with an Artifacts link
 
-At ultra the App shell has one docked right rail, `440–480px`, beside the
-Sessions canvas. The rail has two tabs. **Inbox is the default tab when open
-asks exist; otherwise Feed.** The tab choice is remembered. There is never a
-second rail: the Feed does not dock beside the Inbox.
+The App shell has one right rail, `440–480px` wide beside the Sessions canvas
+(`shell/InboxRail.tsx`). At `1600px` and wider it docks as a column when open;
+below `1600px` it is a dismissible overlay over the main view. It starts
+closed below the ultrawide tier (`≥ 2200px`); at ultrawide it starts docked
+open unless the stored prefs closed or unpinned it. `⌘I` toggles it.
+
+The header strip is a tablist of two tabs, **Inbox** and **Feed**, with an
+**Artifacts** link beside it:
 
 ```
-┌────────┬────────────────────────────────────────────────┬───────────────────────────────┐
-│Sidebar │ Sessions / lead-3           OpenCode|agy|Both   │ [ Inbox (6) ] [ Feed ]   ⋮    │
-│        │ ┌─────────────────────┬─────────────────────┐  │ PRIORITY (2)                  │
-│ Home   │ │ slot 0  opencode    │ slot 1  agy         │  │ ● Ship the retry patch  PROD  │
-│ Needs 6│ │ lead-3              │ lead-3              │  │   behind a flag?       · 6h   │
-│ Fleet  │ │                     │                     │  │ ● Cut over the read… blocks 3│
-│ Issues │ ├─────────────────────┼─────────────────────┤  │ EVERYTHING ELSE (3)           │
-│Session │ │ slot 2  worker:a    │ slot 3  worker:b    │  │   Rename the flag?        2h  │
-│        │ │                     │                     │  │   Add a retry to sync?    1h  │
-│        │ │                     │                     │  ├───────────────────────────────┤
-│        │ └─────────────────────┴─────────────────────┘  │ amaryl · PROD · 6h  Red Zone  │
-│        │                                                │ QUESTION                      │
-│        │                                                │ Ship the retry patch behind…  │
-│        │                                                │ ● Ship behind flag            │
-│        │                                                │ ○ Hold   ○ Revert             │
-│        │                                                │ EVIDENCE  PR #412 · run log   │
-│        │                                                │ [Approve ▸] [Discuss]         │
-│        │                                                │ [Not needed] [Defer]          │
-└────────┴────────────────────────────────────────────────┴───────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ [ Inbox (6) ] [ Feed ]   Artifacts        [expand] [close]   │
+├──────────────────────────────────────────────────────────────┤
+│ Inbox tab: unified inbox stacked (list above reading pane)   │
+│ Feed tab:  FeedDrawer embedded                              │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-- **Top list, bottom card.** A vertical `react-resizable-panels` group
-  (default 50/50) persisted under `amaryl.inbox.rail.v1`. Separate from
-  `amaryl.cockpit.slots.v3`, so `paneSlots.ts` and `usePanes` are untouched.
-- The rail width persists in the same key. Sessions keep four slots; the
-  canvas shrinks by the rail width, as it does for the docked Feed today.
-- The Feed tab is the existing `FeedDrawer` content. On the `needs` route at
-  ultra, `isFeedDocked` is replaced by "rail is docked": `feedDock.ts` keeps
-  its breakpoints and stored pin/closed choices; the rail's closed state
-  reuses `amaryl.feed.closed.v1`.
-- Home scopes content cap (`HOME_CONTENT_CAP`) shrinks by the rail width only
-  when the rail is open.
+- **Inbox** (default, remembered under `amaryl.inbox.rail.tab.v1`) renders the
+  same unified inbox as Home in its stacked layout: the same four sections,
+  list above reading pane, same answer writer.
+- **Feed** renders the existing `FeedDrawer` embedded in the rail, never as a
+  second rail, overlay or sheet.
+- **Artifacts** is an `<a href="#/artifacts">` route link, not a tab and not a
+  pane: it owns no panel, is marked `aria-current="page"` while `#/artifacts`
+  is showing, and leaves the Inbox/Feed pane untouched so the rail still works
+  on that route. Below `1600px` following it closes the overlay on the way to
+  the gallery; a docked rail stays open.
+- Rail width persists under `amaryl.inbox.rail.v1` (width only). At ultrawide
+  (`≥ 2200px`) the header's expand toggle widens the docked rail to `720px`
+  for the session only; Esc restores the stored width. Session slots are
+  untouched; the canvas shrinks by the rail width, as it does for a docked
+  column.
 
 ### 5.3 Phone (< 768): list, then detail
 
@@ -239,22 +237,23 @@ when `#/needs/<id>`.
 | Card | `ask_context`, `rec`, `rec_index`, `rec_why`, `owner_label`, `options`, `evidence`, `ask_source` | `GET /api/queue` | Exists |
 | Answered | `WAITING` rows, `delivery` | `GET /api/queue` | Exists |
 
-Display preferences (rail tab, rail width, split) live in localStorage.
+Display preferences (rail tab, rail width) live in localStorage.
 
 ## 7. Build split
 
 **PR 1 — The inbox.**
 Add `wait_since` to `GET /api/queue`; bucket and order in `NeedsView`; the
-short card in `AskView` (preselect `rec_index`, four actions); the
-ultrawide Inbox | Feed rail with persisted tab, width and split; phone row.
+short card in `AskView` (preselect `rec_index`, four actions); the one right
+rail with its remembered Inbox | Feed tab and width, plus the Artifacts route
+link; phone row.
 *Check:* `tests/test_rexapi.py` — a queue with a Red Zone ask, a
 `blocking_active` ask and a plain ask lands in Priority / Priority /
 Everything else, each bucket sorted by `wait_since`, and an owner comment on
 an ask does not change its `wait_since`; `web/tests/feedDock.test.ts` —
-at ultra exactly one rail renders and the Inbox tab is selected when
-`needsCount > 0`, the Feed tab when it is 0; smoke at `1440×900`,
-`2560×1440` and `390×844` shows one rail (or none below ultra), four session
-slots at ultra, and zero horizontal overflow on list and detail.
+exactly one rail renders with its remembered Inbox | Feed tab, the Artifacts
+link beside it, and a phone overlay below `1600px`; smoke at `1440×900`,
+`2560×1440` and `390×844` shows one rail, four session slots at ultra, and
+zero horizontal overflow on list and detail.
 
 **PR 2 (optional) — Shadow decision-model triage.**
 A fast model reads ask text and returns two flags: **priority or fyi**, and
@@ -289,7 +288,7 @@ added to `config.example.toml`.
 
 | SPEC invariant | How this design keeps it |
 |---|---|
-| 1 Beads is the only record | Buckets, order and `wait_since` are computed per poll, never stored. Rail tab/width/split are display preferences in localStorage. |
+| 1 Beads is the only record | Buckets, order and `wait_since` are computed per poll, never stored. Rail tab/width are display preferences in localStorage. |
 | 2 Native Beads fields only | Bucket reads `red_zone`, `ask_kind`, `urgency`, blocked-item metadata; order reads `created_at`. |
 | 3 Owner recommendation attribution | `rec_why` stays labelled with `owner_label`. |
 | 4 No session coupling in core | The rail is App shell layout; `rexapi` and `asks` know nothing about panes. |
