@@ -235,6 +235,14 @@ def test_sniffing_uses_content_not_extension_for_all_v1_kinds(tmp_path: Path) ->
         assert entry["mime"] == want_mime, (want_kind, entry)
         assert entry["sha256"] == hashlib.sha256(data).hexdigest()
 
+    # Leading XML declarations and comments do not hide the real markup kind.
+    prolog_svg = wt_art / "prolog-fixture"
+    prolog_svg.write_text('<?xml version="1.0"?>\n<!-- one --><!-- two -->\n<svg></svg>', encoding="utf-8")
+    prolog_html = wt_art / "prolog-fixture-2"
+    prolog_html.write_text("<!-- one --><!-- two -->\n<!doctype html><p>hi</p>", encoding="utf-8")
+    assert store.ingest(repo="kinds", files=[str(prolog_svg)], title="prolog-svg")["files"][0]["kind"] == "svg"
+    assert store.ingest(repo="kinds", files=[str(prolog_html)], title="prolog-html")["files"][0]["kind"] == "html"
+
 
 def test_magic_byte_mismatch_and_unknown_binary_rejected(tmp_path: Path) -> None:
     cfg, worktrees, _ = _base_cfg(tmp_path)

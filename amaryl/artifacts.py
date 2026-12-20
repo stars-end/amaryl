@@ -81,15 +81,35 @@ _KEY_BASENAMES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 _KEY_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore")
 
 _SVG_START_RE = re.compile(
-    r"^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*"
-    r"(?:<!doctype\s+svg[^>]*>\s*)?<svg(?:\s|>|/)",
-    re.I | re.S,
+    r"^(?:<!doctype\s+svg[^>]*>\s*)?<svg(?:\s|>|/)",
+    re.I,
 )
 _HTML_START_RE = re.compile(
-    r"^\s*(?:<!--.*?-->\s*)*"
-    r"(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<script[\s>]|<div[\s>]|<iframe[\s>]|<form[\s>])",
-    re.I | re.S,
+    r"^(?:<!doctype\s+html\b|<html[\s>]|<head[\s>]|<body[\s>]|<script[\s>]|<div[\s>]|<iframe[\s>]|<form[\s>])",
+    re.I,
 )
+
+
+def _strip_markup_prolog(text: str) -> str:
+    """Strip leading whitespace, XML declarations, and comments in linear time."""
+    i = 0
+    n = len(text)
+    while True:
+        while i < n and text[i].isspace():
+            i += 1
+        if text.startswith("<?xml", i):
+            end = text.find("?>", i + 5)
+            if end == -1:
+                return text[i:]
+            i = end + 2
+            continue
+        if text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            if end == -1:
+                return text[i:]
+            i = end + 3
+            continue
+        return text[i:]
 _DOT_START_RE = re.compile(
     r"^\s*(?:(?://|#|/\*)[^\n]*\n\s*)*(?:strict\s+)?(?:di)?graph\b[^{}\n]*\{",
     re.I | re.S,
@@ -302,9 +322,10 @@ def _sniff_text(data: bytes) -> tuple[str, str]:
     if controls > max(2, len(text) // 50):
         raise ArtifactUnsupported("Unsupported binary content")
     text = text.lstrip("\ufeff")
-    if _SVG_START_RE.match(text):
+    markup = _strip_markup_prolog(text)
+    if _SVG_START_RE.match(markup):
         return "svg", KIND_MIMES["svg"]
-    if _HTML_START_RE.match(text):
+    if _HTML_START_RE.match(markup):
         return "html", KIND_MIMES["html"]
     if _DOT_START_RE.match(text):
         return "dot", KIND_MIMES["dot"]
