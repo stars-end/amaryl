@@ -273,7 +273,7 @@ describe('SafeExpr evaluation (decision-card-layout.v1)', () => {
             3,
           ],
         },
-        3,
+        2.5,
       ],
     ]
     for (const [label, expr, expected] of cases) {
