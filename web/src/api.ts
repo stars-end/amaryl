@@ -171,10 +171,21 @@ async function fetchRetry<T>(url: string, init?: RequestInit): Promise<{ status:
 
 export const UNREACHABLE = 'Amaryl is not answering. It may be restarting.'
 
+/** A failed API read, carrying the HTTP status so callers can treat 404 as empty. */
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 /** A readable message for a failed read: never a raw proxy page. */
-function failure(status: number, detail: string | undefined, what: string): Error {
-  if (TRANSIENT.has(status)) return new Error(UNREACHABLE)
-  return new Error(detail || `${what} (${status})`)
+function failure(status: number, detail: string | undefined, what: string): ApiError {
+  if (TRANSIENT.has(status)) return new ApiError(status, UNREACHABLE)
+  return new ApiError(status, detail || `${what} (${status})`)
 }
 
 export async function getQueue(): Promise<QueueResponse> {

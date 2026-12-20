@@ -10,6 +10,7 @@
  * tokens and every token is rendered as a React text node, never as markup.
  * An invalid guide (shape, patch parse, or `validateGuideAgainstPatch` not ok)
  * renders an alert naming missing, unknown, and duplicate files and no diff.
+ * A 404 from `/api/review` renders a calm "No review loaded" empty state.
  * There are no comment or approve controls.
  */
 import { useState, type KeyboardEvent } from 'react'
@@ -42,6 +43,8 @@ export interface GuidedReviewViewerProps {
   narrow?: boolean
   /** Show the loading state while the fixture is being fetched. */
   loading?: boolean
+  /** The API answered 404: no review has been sent yet. */
+  notFound?: boolean
   /** Show a fetch error instead of a review. */
   error?: string | null
   /** Retry the fetch from the error state. */
@@ -456,6 +459,7 @@ export function GuidedReviewViewer({
   patch,
   narrow,
   loading = false,
+  notFound = false,
   error = null,
   onRetry,
 }: GuidedReviewViewerProps) {
@@ -472,6 +476,23 @@ export function GuidedReviewViewer({
       >
         <div data-testid="review-loading" className="px-4 py-6 text-xs text-muted-foreground">
           Loading review…
+        </div>
+      </div>
+    )
+  }
+
+  if (notFound) {
+    return (
+      <div
+        data-testid="guided-review"
+        className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background text-foreground"
+      >
+        <div
+          data-testid="review-empty-state"
+          role="status"
+          className="mx-auto mt-4 w-full max-w-2xl min-w-0 rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground"
+        >
+          No review loaded. Reviews open here when a session sends one.
         </div>
       </div>
     )

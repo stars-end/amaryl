@@ -187,3 +187,24 @@ describe('GuidedReviewViewer: invalid guide', () => {
     assert.doesNotMatch(badPatch, /data-testid="review-diff"/)
   })
 })
+
+describe('GuidedReviewViewer: fetch states', () => {
+  it('shows the no-review empty state instead of an error alert on 404', () => {
+    const html = render({ guide: null, patch: '', notFound: true })
+    assert.match(html, /data-testid="guided-review"/)
+    assert.match(html, /data-testid="review-empty-state"/)
+    assert.match(html, /No review loaded\. Reviews open here when a session sends one\./)
+    assert.doesNotMatch(html, /role="alert"/)
+    assert.doesNotMatch(html, /data-testid="review-error"/)
+    assert.doesNotMatch(html, /data-testid="review-diff"/)
+    assert.doesNotMatch(html, /data-testid="review-tab-walkthrough"/)
+  })
+
+  it('keeps the error alert for other fetch failures', () => {
+    const html = render({ guide: null, patch: '', error: 'Failed to load review (500)' })
+    assert.match(html, /data-testid="review-error"[^>]*role="alert"/)
+    assert.match(html, /Failed to load review \(500\)/)
+    assert.doesNotMatch(html, /data-testid="review-empty-state"/)
+    assert.doesNotMatch(html, /No review loaded\./)
+  })
+})

@@ -41,4 +41,11 @@ describe('guided review route', () => {
     ) as { routes: string[] }
     assert.ok(manifest.routes.includes('/review'), `manifest routes: ${manifest.routes.join(', ')}`)
   })
+
+  it('keeps #/review reachable by URL but out of the command palette', () => {
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+    assert.doesNotMatch(app, /view:review/)
+    assert.match(app, /route\.name === 'review'/)
+    assert.match(app, /<ReviewView\b/)
+  })
 })

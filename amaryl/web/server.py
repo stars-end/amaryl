@@ -1605,6 +1605,13 @@ def create_app(
                 target_at = time.monotonic()
         return _merge_cf_harness_targets(_merge_agy_targets(target_snapshot))
 
+    @app.get("/api/review")
+    async def api_review(
+        _: CallerIdentity = Depends(require_caller),
+    ) -> dict[str, Any]:
+        """Guided review source placeholder: no session has sent a review yet."""
+        raise HTTPException(status_code=404, detail="No review loaded")
+
     @app.get("/api/review-targets")
     async def api_review_targets(
         _: CallerIdentity = Depends(require_caller),
