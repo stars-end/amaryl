@@ -1,12 +1,22 @@
 name: CodeQL
 
-# Nightly and pushes to main run the full scan across all three languages.
-# Pull requests only trigger when they touch code that changes the security
-# posture (web server/auth/HTTP handlers, deployment, workflows and scripts,
-# the service worker and shell, dependencies and the package build), and then
-# only analyze the languages whose files actually changed. Superseded runs on
-# a PR are cancelled. Covers the same languages as the default setup this
-# replaces (python, javascript-typescript, actions).
+# Every commit on main is analyzed, and none is analyzed twice.
+#
+# Pull requests analyze their head commit, limited to the languages whose files
+# the PR changed. A push to main analyzes the languages the commit changed,
+# minus those a CodeQL pull request run already analyzed for that same commit.
+# The repository merges by rebase, so a merged PR's head commit is the commit
+# that lands on main and its PR analysis already covers it; GitHub shows that
+# analysis on the commit. A commit that reaches main without a PR scan (a
+# direct push, or a change no PR scan was triggered for) is analyzed on push.
+# The nightly schedule and manual dispatches always run the full scan, so a
+# change in a dependency or a CodeQL query pack is still caught within a day.
+#
+# Superseded runs on a PR are cancelled, and a run whose head is no longer the
+# PR's current head exits before the analysis step: pushes a few minutes apart
+# otherwise each complete a full scan before the next one can cancel them.
+# Covers the same languages as the default setup this replaces (python,
+# javascript-typescript, actions).
 on:
   schedule:
     - cron: "27 2 * * *"
@@ -53,47 +63,102 @@ permissions:
   contents: read
 
 jobs:
-  # Pull requests run only the languages whose files changed; every other event
-  # is a full scan. The selected matrix is passed to the analyze job below.
+  # One cheap job decides what the analyze job below does:
+  #   - pull_request: analyze only the languages whose files changed, and only
+  #     if this run is still for the PR's current head.
+  #   - push to main: the languages the commit changed, minus those a CodeQL
+  #     pull request run already analyzed for this same commit.
+  #   - schedule and dispatch: full scan.
+  # The selected matrix is passed to the analyze job below.
   changes:
     name: Detect changed languages
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reading earlier CodeQL runs of the pushed commit (see the push branch
+      # of the selection script below).
+      actions: read
     outputs:
       matrix: ${{ steps.languages.outputs.matrix }}
       run: ${{ steps.languages.outputs.run }}
     steps:
       - uses: actions/checkout@v5
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         with:
           fetch-depth: 0  # the base commit must be resolvable for the diff
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Select the languages to analyze
         id: languages
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" != "pull_request" ]; then
-            echo 'matrix={"include":[{"language":"python","build-mode":"none"},{"language":"javascript-typescript","build-mode":"none"},{"language":"actions","build-mode":"none"}]}' >> "$GITHUB_OUTPUT"
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Fall back to the fork point from main when the base commit is not
-          # reachable (force-push, newly created branch).
-          base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" 2>/dev/null || git merge-base HEAD origin/main)"
+          # Both lookups below fail open: if the API cannot answer, the scan
+          # runs. A lookup error must never be the reason a commit goes
+          # unanalyzed, and the only cost of running is the minutes. gh can
+          # print a partial document before it fails, so its output is only
+          # kept when the whole call succeeds.
+          api() {
+            local out
+            out="$(gh api "$@" 2>/dev/null)" || return 0
+            printf '%s\n' "$out"
+          }
+          # Languages whose files changed since the base. On a schedule or a
+          # manual dispatch every language is scanned; there is no diff then.
           python=false
           javascript=false
           actions=false
-          while IFS= read -r file; do
-            [ -n "$file" ] || continue
-            case "$file" in
-              *.py|pyproject.toml|build_backend/*) python=true ;;
-              *.js|*.mjs|*.cjs|*.jsx|*.ts|*.tsx|web/*|deploy/cloudflare/amaryl-edge/*) javascript=true ;;
-              .github/workflows/*|.github/actions/*) actions=true ;;
-            esac
-          done <<< "$(git diff --no-renames --name-only "$base" HEAD)"
+          if [ "$EVENT" != "schedule" ] && [ "$EVENT" != "workflow_dispatch" ]; then
+            # Fall back to the fork point from main when the base commit is not
+            # reachable (force-push, newly created branch).
+            base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" 2>/dev/null || git merge-base HEAD origin/main)"
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              case "$file" in
+                *.py|pyproject.toml|build_backend/*) python=true ;;
+                *.js|*.mjs|*.cjs|*.jsx|*.ts|*.tsx|web/*|deploy/cloudflare/amaryl-edge/*) javascript=true ;;
+                .github/workflows/*|.github/actions/*) actions=true ;;
+              esac
+            done <<< "$(git diff --no-renames --name-only "$base" HEAD)"
+          else
+            python=true; javascript=true; actions=true
+          fi
+
+          if [ "$EVENT" = "pull_request" ]; then
+            # A newer push makes this run redundant: the newer run analyzes the
+            # newer head and supersedes this result. Concurrency cancellation
+            # alone does not catch it, because a scan finishes in less time
+            # than it takes the author to push again.
+            current="$(api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)"
+            if [ -n "$current" ] && [ "$current" != "$PR_HEAD" ]; then
+              echo "::notice::Pull request head moved on to ${current:0:8}; skipping the scan of ${PR_HEAD:0:8}."
+              python=false; javascript=false; actions=false
+            fi
+          elif [ "$EVENT" = "push" ]; then
+            # Pull requests are merged by rebase, so a commit that a CodeQL pull
+            # request run already analyzed needs no second analysis of the same
+            # tree. Only the languages that run covered are dropped; the rest,
+            # and every commit that reached main without a pull request scan
+            # (direct push, or a change no scan was triggered for), are analyzed
+            # here. A run whose analyze jobs were skipped also reports success,
+            # so look for successful analyze jobs, not a successful run.
+            done="$(for id in $(api --paginate "repos/$REPO/actions/workflows/codeql.yml/runs?head_sha=$SHA&event=pull_request&per_page=100" --jq '.workflow_runs[].id'); do
+              api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+                --jq '.jobs[] | select(.conclusion == "success") | .name | select(startswith("CodeQL (")) | ltrimstr("CodeQL (") | rtrimstr(")")'
+            done | sort -u | tr '\n' ' ')"
+            echo "Languages already analyzed on the pull request for ${SHA:0:8}: ${done:-none}"
+            case " $done " in *" python "*) python=false ;; esac
+            case " $done " in *" javascript-typescript "*) javascript=false ;; esac
+            case " $done " in *" actions "*) actions=false ;; esac
+          fi
+
           include=""
           add() {
             [ -z "$include" ] || include="$include,"
@@ -103,8 +168,7 @@ jobs:
           if [ "$javascript" = true ]; then add javascript-typescript; fi
           if [ "$actions" = true ]; then add actions; fi
           if [ -z "$include" ]; then
-            # Nothing in the CodeQL languages changed (e.g. shell/systemd only):
-            # keep a valid matrix but skip the analyze job.
+            # Nothing left to analyze: keep a valid matrix but skip the analyze job.
             echo "run=false" >> "$GITHUB_OUTPUT"
             include='{"language":"python","build-mode":"none"}'
           else
