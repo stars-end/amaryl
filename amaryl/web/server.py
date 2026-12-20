@@ -3045,6 +3045,28 @@ def create_app(
             raise _artifact_http_exc(exc) from exc
         return _artifact_json(descriptor)
 
+    @app.get("/api/artifacts/{artifact_id}/frames/{frame_file}")
+    async def api_artifact_frame_read(
+        artifact_id: str,
+        frame_file: str,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        try:
+            data = artifact_store.read_frame(artifact_id, frame_file)
+        except ArtifactError as exc:
+            raise _artifact_http_exc(exc) from exc
+        return Response(
+            content=data,
+            headers={
+                "Content-Type": "image/png",
+                "Content-Length": str(len(data)),
+                "Content-Disposition": f'inline; filename="{frame_file}"',
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+                "Cache-Control": "private, no-store",
+                **ARTIFACT_SECURITY_HEADERS,
+            },
+        )
+
     index_html = dist / "index.html"
     bundle_missing_html: str | None = None
 

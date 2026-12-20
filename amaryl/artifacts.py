@@ -82,6 +82,7 @@ RETENTION_DAYS = 30
 RETENTION_MAX_PER_REPO = 50
 
 ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+_FRAME_FILE_RE = re.compile(r"^[0-9a-f]{64}\.png$")
 _STATUS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 # The private-key marker is assembled from fragments so this source file never
@@ -1162,6 +1163,53 @@ class ArtifactStore:
         except OSError as exc:
             raise ArtifactError("Artifact frame could not be stored") from exc
         return {"frameFile": frame_file, "sha256": sha256, "bytes": len(raw)}
+
+    def read_frame(self, artifact_id: str, frame_file: str) -> bytes:
+        """Read one stored paused-frame PNG beside an artifact.
+
+        The name must be exactly 64 lowercase hex characters + ``.png``; the
+        path must stay inside this artifact's own ``frames`` directory, with no
+        symlinks on the frame or the directory, and the bytes must match the
+        sha256 the name encodes.
+        """
+        if not isinstance(frame_file, str) or not frame_file:
+            raise ArtifactBadRequest("Artifact frame name is required")
+        if ".." in frame_file or "/" in frame_file or "\\" in frame_file or "\x00" in frame_file:
+            raise ArtifactForbidden("Invalid artifact frame name")
+        if not _FRAME_FILE_RE.fullmatch(frame_file):
+            raise ArtifactForbidden("Invalid artifact frame name")
+        artifact_dir, _manifest = self._artifact_dir(artifact_id)
+        real_store = Path(os.path.realpath(self.store_dir))
+        real_artifact = Path(os.path.realpath(artifact_dir))
+        if not _is_within(real_artifact, real_store) or real_artifact == real_store:
+            raise ArtifactForbidden("Artifact directory escapes the store")
+        frames_dir = artifact_dir / "frames"
+        if frames_dir.is_symlink():
+            raise ArtifactForbidden("Artifact frame path is not a directory")
+        if not frames_dir.is_dir():
+            raise ArtifactNotFound("Artifact frame not found")
+        real_frames = Path(os.path.realpath(frames_dir))
+        if not _is_within(real_frames, real_artifact) or real_frames == real_artifact:
+            raise ArtifactForbidden("Artifact frame path escapes its artifact")
+        target = frames_dir / frame_file
+        if target.is_symlink():
+            raise ArtifactForbidden("Artifact frame path is not a regular file")
+        if not target.is_file():
+            raise ArtifactNotFound("Artifact frame not found")
+        real_target = Path(os.path.realpath(target))
+        if not _is_within(real_target, real_frames):
+            raise ArtifactForbidden("Artifact frame escapes its artifact")
+        try:
+            data = target.read_bytes()
+        except OSError as exc:
+            raise ArtifactNotFound("Artifact frame not found") from exc
+        if (
+            len(data) > MAX_FRAME_BYTES
+            or not data.startswith(b"\x89PNG\r\n\x1a\n")
+            or hashlib.sha256(data).hexdigest() + ".png" != frame_file
+        ):
+            raise ArtifactError("Stored artifact frame failed its integrity check", status_code=500)
+        return data
 
     # --- retention ---------------------------------------------------------
 
