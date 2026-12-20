@@ -101,6 +101,56 @@ function recordRequests(page) {
   return { seen, stop: () => page.off('request', onRequest) }
 }
 
+/**
+ * The composer after a Pick, read so a PNG of it can be trusted to show "drafted, not
+ * sent": the draft is in the box and the whole of it is painted (not scrolled out), a
+ * Send control is on screen and enabled (so sending is still the founder's to do), and the
+ * draft has not been posted into the transcript as a message.
+ */
+const draftedNotSent = (page, draft) =>
+  page.evaluate(
+    ({ draft }) => {
+      const area = document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : document.querySelector('textarea')
+      if (!area) return { area: false }
+      const r = area.getBoundingClientRect()
+      // The composer's Send: named by its label, its tooltip or its text, any one of them.
+      const named = (b) => [b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent.trim()].some((s) => s && /^(send|submit)\b/i.test(s))
+      const sends = [...document.querySelectorAll('button')].filter(named)
+      const head = draft.slice(0, 40)
+      // The draft's own textarea holds the text; count the other places it appears.
+      const elsewhere = [...document.querySelectorAll('body *')]
+        .filter((el) => el.children.length === 0 && el !== area && (el.textContent || '').includes(head))
+        .map((el) => el.tagName.toLowerCase() + (el.getAttribute('data-testid') ? `[${el.getAttribute('data-testid')}]` : ''))
+      return {
+        area: true,
+        holds: area.value === draft,
+        painted: area.scrollTop === 0 && area.scrollHeight <= area.clientHeight + 1,
+        composer: { x: r.x, y: r.y, width: r.width, height: r.height },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        sendEnabled: sends.some((b) => !b.disabled && b.getClientRects().length > 0),
+        elsewhere,
+      }
+    },
+    { draft },
+  )
+
+const checkDraftedNotSent = (label, f) => {
+  if (!f.area) fail(`${label}: no composer on screen after Pick`)
+  else if (!f.holds) fail(`${label}: the composer no longer holds the draft`)
+  else if (!f.painted) fail(`${label}: the draft is scrolled out of its box; the PNG would not show it`)
+  else {
+    const c = f.composer
+    if (c.width < 1 || c.height < 1) fail(`${label}: the composer has no box (${JSON.stringify(c)})`)
+    else if (c.x < 0 || c.y < 0 || c.x + c.width > f.viewport.width + 1 || c.y + c.height > f.viewport.height + 1) fail(`${label}: the composer is not whole on screen (${JSON.stringify(c)} in ${JSON.stringify(f.viewport)})`)
+  }
+  if (!f.sendEnabled) fail(`${label}: no enabled Send control is on screen, so the shot cannot read as "not sent yet"`)
+  if (f.elsewhere.length) fail(`${label}: the draft is on the page outside the composer, as if posted (${f.elsewhere.slice(0, 3).join(', ')})`)
+  if (f.area && f.holds && f.painted && f.sendEnabled && !f.elsewhere.length) {
+    const c = f.composer
+    log(`${label}: drafted and not sent: the whole draft is in the composer (${Math.round(c.width)}x${Math.round(c.height)}), Send is enabled and unpressed, nothing posted`)
+  }
+}
+
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `artifacts-carousel-${name}.png`) }) : Promise.resolve())
 
@@ -556,24 +606,11 @@ const frameFacts = (page) =>
   // The carousel is gone with the gallery: the founder is looking at the draft.
   if ((await page.locator(CAROUSEL).count()) !== 0) fail('pick-1440: the carousel is still over the session after Pick')
 
-  // Drafted, and clearly not sent. The draft is still in the box, and the box is on screen
-  // in the PNG, so what the founder sees is text waiting for Send.
-  const afterPick = await page.evaluate(() => {
-    const areas = [...document.querySelectorAll('textarea')]
-    const area = (document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null) ?? areas[0] ?? null
-    const r = area?.getBoundingClientRect()
-    return {
-      draft: area?.value ?? null,
-      composer: r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null,
-      viewport: { width: window.innerWidth, height: window.innerHeight },
-    }
-  })
-  if (afterPick.draft !== draft) fail(`pick-1440: the draft changed before Send (${JSON.stringify(afterPick.draft)})`)
-  const c = afterPick.composer
-  if (!c) fail('pick-1440: no composer box on screen after Pick')
-  else if (c.width < 1 || c.height < 1) fail(`pick-1440: the composer has no box (${JSON.stringify(c)})`)
-  else if (c.x < 0 || c.y < 0 || c.x + c.width > afterPick.viewport.width + 1 || c.y + c.height > afterPick.viewport.height + 1) fail(`pick-1440: the composer is not whole on screen (${JSON.stringify(c)} in ${JSON.stringify(afterPick.viewport)})`)
-  else log(`pick-1440: the composer is whole on screen, ${Math.round(c.width)}x${Math.round(c.height)}, with the draft in it`)
+  // Drafted, and clearly not sent, in the PNG: the draft whole in the composer, Send still
+  // the founder's to press, and nothing posted. (Checked again right before the shot, so
+  // the image and the facts are of the same moment.)
+  await page.waitForTimeout(400)
+  checkDraftedNotSent('pick-1440', await draftedNotSent(page, draft))
   await shot(page, 'pick-1440x900')
 
   requests.stop()
@@ -608,6 +645,9 @@ const frameFacts = (page) =>
   if (!draft.includes('(lumen-park)')) fail(`pick-390: the composer does not hold a lumen-park draft ("${draft}")`)
   else log(`pick-390: the owning session's composer holds the draft: ${JSON.stringify(draft)}`)
   if ((await page.locator(CAROUSEL).count()) !== 0) fail('pick-390: the carousel is still over the session after Pick')
+  // Drafted and clearly not sent, as on the desktop, for the PNG.
+  await page.waitForTimeout(400)
+  checkDraftedNotSent('pick-390', await draftedNotSent(page, draft))
   await shot(page, 'pick-390x844')
 
   requests.stop()
