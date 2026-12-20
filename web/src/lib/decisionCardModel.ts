@@ -13,16 +13,21 @@ export function hasUnsentNote(note: string, baseline = ''): boolean {
 
 /**
  * Whether a pending ask switch or other card action must ask before dropping
- * an unsent note. Submit and explicit discard never prompt.
+ * unsaved work. Submit and explicit discard never prompt.
+ *
+ * `unsaved` covers work other than the note that would be lost the same way:
+ * a binding draft edited away from its artifact defaults (Group C). It rides
+ * the one leave guard, so the founder is asked once, not once per kind.
  */
 export function shouldGuardUnsentNote(opts: {
   note: string
   baseline?: string
   submitting?: boolean
+  unsaved?: boolean
   intent: 'submit' | 'switch_ask' | 'other_action'
 }): boolean {
   if (opts.intent === 'submit' || opts.submitting) return false
-  return hasUnsentNote(opts.note, opts.baseline || '')
+  return opts.unsaved === true || hasUnsentNote(opts.note, opts.baseline || '')
 }
 
 export interface ContextPill {

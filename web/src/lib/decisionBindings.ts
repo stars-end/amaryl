@@ -1,6 +1,7 @@
 import type {
   DecisionApprovalMatrixArtifact,
   DecisionApprovalItem,
+  DecisionArtifact,
   DecisionDerivedFormat,
   DecisionDerivedSpec,
   DecisionParamPickerArtifact,
@@ -163,6 +164,112 @@ export function answerBodyForCard({
     return buildAnswerBody(option, bindings, note)
   }
   return fallbackBody
+}
+
+/** The Group C artifacts: the ones that can hold a founder-edited draft. */
+export type BindingArtifact = DecisionParamPickerArtifact | DecisionApprovalMatrixArtifact
+
+export function bindingArtifacts(view: { artifacts?: readonly unknown[] } | null | undefined): BindingArtifact[] {
+  const artifacts = Array.isArray(view?.artifacts) ? (view.artifacts as DecisionArtifact[]) : []
+  return artifacts.filter(
+    (artifact): artifact is BindingArtifact =>
+      artifact?.kind === 'param_picker' || artifact?.kind === 'approval_matrix',
+  )
+}
+
+/**
+ * One binding draft per card, keyed by artifact id and seeded from the artifact defaults.
+ * Each entry is that artifact's own controlled value map: its params, or its approval states.
+ * Which of the two an entry is follows from its artifact's `kind`, so entries are only
+ * ever read back through `bindingDraftByKind`, never directly.
+ */
+export type BindingDraft = Record<string, ParamPickerValue | ApprovalMatrixValue>
+
+/** The draft split per kind, for the blocks' `paramValues` / `approvalValues`. */
+export interface BindingDraftByKind {
+  params: Record<string, ParamPickerValue>
+  approvals: Record<string, ApprovalMatrixValue>
+}
+
+/**
+ * Split a draft into its two kinds. This is the one place an entry is narrowed to its
+ * kind: it is sound because the draft is seeded from the artifact's own defaults and
+ * only that artifact's block ever writes its entry.
+ */
+export function bindingDraftByKind(draft: BindingDraft, artifacts: readonly BindingArtifact[]): BindingDraftByKind {
+  const params: Record<string, ParamPickerValue> = {}
+  const approvals: Record<string, ApprovalMatrixValue> = {}
+  for (const artifact of artifacts) {
+    const scoped = draft[artifact.id]
+    if (!scoped) continue
+    if (artifact.kind === 'param_picker') params[artifact.id] = scoped as ParamPickerValue
+    else approvals[artifact.id] = scoped as ApprovalMatrixValue
+  }
+  return { params, approvals }
+}
+
+/**
+ * The draft a card opens with: every Group C artifact's declared defaults.
+ * A card without Group C artifacts has an empty draft.
+ */
+export function defaultBindingDraft(view: { artifacts?: readonly unknown[] } | null | undefined): BindingDraft {
+  const draft: BindingDraft = {}
+  for (const artifact of bindingArtifacts(view)) {
+    draft[artifact.id] =
+      artifact.kind === 'param_picker' ? defaultParamValues(artifact) : defaultApprovalValues(artifact)
+  }
+  return draft
+}
+
+/** A binding option matches its `bind_options` literally, exactly as answerBodyForCard does. */
+function bindsOption(artifact: BindingArtifact, option: string): boolean {
+  return Array.isArray(artifact.bind_options) && artifact.bind_options.includes(option)
+}
+
+/** The Group C artifacts that bind `option` (their `bind_options` name it literally). */
+export function bindingArtifactsForOption(
+  view: { artifacts?: readonly unknown[] } | null | undefined,
+  option: string,
+): BindingArtifact[] {
+  return bindingArtifacts(view).filter((artifact) => bindsOption(artifact, option))
+}
+
+/** The signed bindings of one option: its bound keys and values, in one flat map. */
+export type BindingPayload = Record<string, DecisionParamValue | DecisionApprovalState>
+
+/**
+ * The exact payload that will be signed for `option`: the draft of the Group C artifact
+ * that binds it, as one flat `key → value` map. That is the shape `answerBodyForCard` and
+ * `parseBindingsPayload` speak: the answer body carries the artifact's own keys, never an
+ * artifact id. The validator keeps at most one interactive binding artifact per card, so
+ * there is never a second artifact to merge with or a key to collide with. Null when no
+ * artifact binds the option, so the card keeps its existing answer body byte-for-byte.
+ */
+export function bindingPayloadForOption(
+  view: { artifacts?: readonly unknown[] } | null | undefined,
+  option: string,
+  draft: BindingDraft | null | undefined,
+): BindingPayload | null {
+  const bound = bindingArtifactsForOption(view, option)
+  if (bound.length === 0) return null
+  const payload: BindingPayload = {}
+  for (const artifact of bound) {
+    const scoped = draft?.[artifact.id]
+    if (scoped) Object.assign(payload, scoped)
+  }
+  return payload
+}
+
+/** True when any artifact's draft differs from the defaults the card opened with. */
+export function bindingDraftIsDirty(
+  draft: BindingDraft | null | undefined,
+  defaults: BindingDraft | null | undefined,
+): boolean {
+  if (!draft || !defaults) return false
+  for (const [artifactId, seeds] of Object.entries(defaults)) {
+    if (JSON.stringify(draft[artifactId]) !== JSON.stringify(seeds)) return true
+  }
+  return false
 }
 
 export interface DerivedComputation {

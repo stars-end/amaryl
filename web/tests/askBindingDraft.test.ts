@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { parseHTML } from 'linkedom'
 import { loadTsx } from './helpers/loadTsx.ts'
 import { answerBodyForCard } from '../src/lib/decisionBindings.ts'
-import { parseBindingsPayload } from '../src/lib/decisionLayout.ts'
+import { formatBindingsPayload, parseBindingsPayload } from '../src/lib/decisionLayout.ts'
 
 // A minimal browser-like DOM for the real card. node:test runs each file in its
 // own process, so these globals stay local to this file.
@@ -46,6 +46,10 @@ const globals: Record<string, unknown> = {
   cancelAnimationFrame: win.cancelAnimationFrame,
   MutationObserver: win.MutationObserver,
   CustomEvent: win.CustomEvent,
+  // Radix's dialog focus scope walks the dialog with
+  // `document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT, …)`. linkedom implements the
+  // walker but does not expose the NodeFilter constants; these are their DOM values.
+  NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3, FILTER_REJECT: 2 },
 }
 for (const [key, value] of Object.entries(globals)) {
   if (value !== undefined) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
@@ -92,7 +96,9 @@ const { AskView } = (await loadTsx('src/components/AskView.tsx')) as { AskView: 
 
 const ISSUE_ID = 'fx-gate-bind'
 
-// One Group C artifact of each kind. The card must hold a draft per artifact id.
+// The validator keeps at most ONE interactive binding artifact per card, so a real
+// card carries either a param picker or an approval matrix. The default card here has
+// the picker; the tests that exercise the matrix pass it explicitly.
 const pickerArtifact = {
   id: 'pick',
   kind: 'param_picker',
@@ -116,6 +122,8 @@ const approvalArtifact = {
 
 const DEFAULT_PICK = { amount: 180, dry_run: false }
 const DEFAULT_APPR = { security: 'approve', ops: 'hold' }
+const PICKER_VIEW = () => decisionView([pickerArtifact])
+const MATRIX_VIEW = () => decisionView([approvalArtifact])
 
 function gateItem(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -158,7 +166,7 @@ interface Mounted {
 
 const mounted: Array<{ handle: Mounted; root: { unmount: () => void } }> = []
 
-async function mountCard(props: Props = {}, view = decisionView([pickerArtifact, approvalArtifact])): Promise<Mounted> {
+async function mountCard(props: Props = {}, view = PICKER_VIEW()): Promise<Mounted> {
   const container = doc.createElement('div')
   doc.body.appendChild(container)
   const root = createRoot(container)
@@ -222,7 +230,7 @@ async function confirmDiscard(handle: Mounted): Promise<void> {
   const discard = (Array.from(dialog.querySelectorAll('button')) as any[]).find((b) =>
     (b.textContent || '').includes('Discard'),
   )
-  assert.ok(discard, 'the guard offers a discard button')
+  assert.equal(discard !== undefined, true, 'the guard offers a discard button')
   await click(discard)
 }
 
@@ -239,7 +247,7 @@ afterEach(async () => {
 })
 
 async function click(el: any): Promise<void> {
-  assert.ok(el, 'expected an element to click')
+  assert.equal(el !== null && el !== undefined, true, 'expected an element to click')
   await act(async () => {
     el.dispatchEvent(new win.Event('click', { bubbles: true }))
   })
@@ -253,7 +261,7 @@ async function selectOption(container: HTMLElement, label: string): Promise<void
 }
 
 async function setInputValue(el: any, proto: any, value: string, event: string): Promise<void> {
-  assert.ok(el, `expected an input to set to ${JSON.stringify(value)}`)
+  assert.equal(el !== null && el !== undefined, true, `expected an input to set to ${JSON.stringify(value)}`)
   const setter = Object.getOwnPropertyDescriptor(proto.prototype, 'value')?.set
   if (setter) setter.call(el, value)
   else el.setAttribute('value', value)
@@ -264,12 +272,17 @@ async function setInputValue(el: any, proto: any, value: string, event: string):
 
 const setAmount = (container: HTMLElement, value: string) =>
   setInputValue(container.querySelector('[data-testid="decision-param-input-amount"]'), win.HTMLInputElement, value, 'input')
+
+/** Toggle one approval row (approve <-> hold). */
+const toggleApproval = (container: HTMLElement, key: string) =>
+  click(container.querySelector(`[data-testid="decision-approval-toggle-${key}"]`))
+
 const setNote = (container: HTMLElement, value: string) =>
   setInputValue(container.querySelector('textarea'), win.HTMLTextAreaElement, value, 'input')
 
 async function submit(container: HTMLElement): Promise<void> {
   const form = container.querySelector('form')
-  assert.ok(form, 'expected the decision form')
+  assert.equal(form !== null, true, 'expected the decision form')
   await act(async () => {
     form.dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }))
   })
@@ -277,30 +290,48 @@ async function submit(container: HTMLElement): Promise<void> {
 
 function dialogOf(testId: string): any {
   const dialog = doc.querySelector(`[data-testid="${testId}"]`)
-  assert.ok(dialog, `expected the ${testId} dialog`)
+  assert.equal(dialog !== null, true, `expected the ${testId} dialog`)
   return dialog
 }
 
+/** The canonical payload a preview element carries, or null if there is no preview. */
 function previewPayload(el: any): string | null {
-  assert.ok(el, 'expected a binding preview')
-  return el.getAttribute('data-bindings')
+  return el ? el.getAttribute('data-bindings') : null
 }
 
 const barPreview = (container: HTMLElement) =>
   container.querySelector('[data-testid="ask-actions"] [data-testid="ask-bindings-preview"]')
 
+/**
+ * Whether the commitment bar shows a binding preview. Always assert on this boolean, never
+ * on the element: an element that reaches an assertion failure is printed by inspecting its
+ * cyclic parent/child links, which never terminates under linkedom.
+ */
+const barHasPreview = (container: HTMLElement) => barPreview(container) !== null
+
+const attr = (container: HTMLElement, testId: string, name: string): string | null =>
+  container.querySelector(`[data-testid="${testId}"]`)?.getAttribute(name) ?? null
+
+const RED_ZONE = { red_zone: 'Production budget' }
+
 describe('binding draft: seeded from artifact defaults', () => {
-  it('hands every Group C artifact a defaults-seeded draft so its block is interactive', async () => {
+  it('hands a param picker a defaults-seeded draft so its block is interactive', async () => {
     const { container } = await mountCard()
     // Interactive, not the display-only passthrough a block renders without a handler.
     assert.equal(container.querySelectorAll('[data-testid="decision-artifact-passthrough"]').length, 0)
     assert.equal(container.querySelectorAll('[data-testid="decision-param-picker"]').length, 1)
+    // Seeded from defaultParamValues.
+    assert.equal(attr(container, 'decision-param-input-amount', 'value'), '180')
+    assert.equal(attr(container, 'decision-param-switch-dry_run', 'aria-checked'), 'false')
+  })
+
+  it('hands an approval matrix a defaults-seeded draft so its block is interactive', async () => {
+    const { container } = await mountCard({}, MATRIX_VIEW())
+    assert.equal(container.querySelectorAll('[data-testid="decision-artifact-passthrough"]').length, 0)
     assert.equal(container.querySelectorAll('[data-testid="decision-approval-matrix"]').length, 1)
-    // Seeded from defaultParamValues / defaultApprovalValues.
-    assert.equal(container.querySelector('[data-testid="decision-param-input-amount"]')?.getAttribute('value'), '180')
-    assert.equal(container.querySelector('[data-testid="decision-param-switch-dry_run"]')?.getAttribute('aria-checked'), 'false')
-    assert.equal(container.querySelector('[data-testid="decision-approval-row-security"]')?.getAttribute('data-approval-state'), 'approve')
-    assert.equal(container.querySelector('[data-testid="decision-approval-row-ops"]')?.getAttribute('data-approval-state'), 'hold')
+    // Seeded from defaultApprovalValues.
+    assert.equal(attr(container, 'decision-approval-row-security', 'data-approval-state'), 'approve')
+    assert.equal(attr(container, 'decision-approval-row-ops', 'data-approval-state'), 'hold')
   })
 
   it('makes zero network calls while the draft is edited', async () => {
@@ -313,7 +344,7 @@ describe('binding draft: seeded from artifact defaults', () => {
     try {
       const { container } = await mountCard()
       await setAmount(container, '240')
-      await click(container.querySelector('[data-testid="decision-approval-toggle-ops"]'))
+      await click(container.querySelector('[data-testid="decision-param-switch-dry_run"]'))
       assert.equal(fetches, 0)
     } finally {
       globalThis.fetch = original
@@ -324,25 +355,33 @@ describe('binding draft: seeded from artifact defaults', () => {
     // Two AskView instances, as App mounts them: one for the main surface, one for the rail.
     const home = await mountCard()
     const rail = await mountCard()
-    await click(home.container.querySelector('[data-testid="decision-approval-toggle-ops"]'))
-    assert.equal(home.container.querySelector('[data-testid="decision-approval-row-ops"]')?.getAttribute('data-approval-state'), 'approve')
-    assert.equal(rail.container.querySelector('[data-testid="decision-approval-row-ops"]')?.getAttribute('data-approval-state'), 'hold')
+    await setAmount(home.container, '240')
+    assert.equal(attr(home.container, 'decision-param-input-amount', 'value'), '240')
+    assert.equal(attr(rail.container, 'decision-param-input-amount', 'value'), '180')
   })
 
   it('resets an edited draft when the selected item changes', async () => {
     const { container, rerender } = await mountCard()
-    await click(container.querySelector('[data-testid="decision-approval-toggle-ops"]'))
     await setAmount(container, '240')
-    await rerender({ item: gateItem({ id: 'fx-gate-next' }), detail: detailFor(decisionView([pickerArtifact, approvalArtifact]), 'fx-gate-next') })
-    assert.equal(container.querySelector('[data-testid="decision-approval-row-ops"]')?.getAttribute('data-approval-state'), 'hold')
-    assert.equal(container.querySelector('[data-testid="decision-param-input-amount"]')?.getAttribute('value'), '180')
+    assert.equal(attr(container, 'decision-param-input-amount', 'value'), '240')
+    await rerender({ item: gateItem({ id: 'fx-gate-next' }), detail: detailFor(PICKER_VIEW(), 'fx-gate-next') })
+    assert.equal(attr(container, 'decision-param-input-amount', 'value'), '180')
+  })
+
+  it('keeps an edited draft through a queue push that re-renders the same view', async () => {
+    // A refreshed queue row delivers a fresh `detail` object for the same ask: the
+    // founder's edits must survive it.
+    const { container, rerender } = await mountCard()
+    await setAmount(container, '240')
+    await rerender({ item: gateItem({ updated_at: '2026-12-20T10:05:00Z' }), detail: detailFor(PICKER_VIEW()) })
+    assert.equal(attr(container, 'decision-param-input-amount', 'value'), '240')
   })
 
   it('falls back to display-only blocks on an answered gate', async () => {
     const { container, rerender } = await mountCard()
     await rerender({ item: gateItem({ needs_you: false, section: 'WAITING' }) })
     assert.equal(container.querySelectorAll('[data-testid="decision-param-picker"]').length, 0)
-    assert.equal(container.querySelectorAll('[data-testid="decision-artifact-passthrough"]').length, 2)
+    assert.equal(container.querySelectorAll('[data-testid="decision-artifact-passthrough"]').length, 1)
   })
 
   it('renders nothing binding-related on a card without a Group C artifact', async () => {
@@ -356,7 +395,6 @@ describe('binding draft: the submitted body', () => {
   it('submits answerBodyForCard with the card draft for a bound option', async () => {
     const { container, answers } = await mountCard()
     await setAmount(container, '240')
-    await click(container.querySelector('[data-testid="decision-approval-toggle-ops"]'))
     await selectOption(container, 'Run once')
     await submit(container)
     assert.equal(answers.length, 1)
@@ -371,21 +409,44 @@ describe('binding draft: the submitted body', () => {
         fallbackBody: 'Run once',
       }),
     )
+    // The payload is the artifact's own keys, flat: what parseBindingsPayload reads back.
     assert.equal(answers[0].body, 'Run once\n[bindings]\n{"amount":240,"dry_run":false}\n[/bindings]')
     assert.deepEqual(parseBindingsPayload(answers[0].body), { amount: 240, dry_run: false })
     // The write path is unchanged: the same arguments the plain card always passed.
     assert.deepEqual(answers[0].opts, { expectedUpdatedAt: '2026-12-20T10:00:00Z', force: false })
   })
 
+  it('submits the approval matrix draft, flat, for the option it binds', async () => {
+    const { container, answers } = await mountCard({}, MATRIX_VIEW())
+    await toggleApproval(container, 'ops')
+    await selectOption(container, 'Approve')
+    await submit(container)
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0].body, 'Approve\n[bindings]\n{"ops":"approve","security":"approve"}\n[/bindings]')
+    assert.deepEqual(parseBindingsPayload(answers[0].body), { security: 'approve', ops: 'approve' })
+  })
+
   it('submits the existing body byte-for-byte for a non-bound option, even with an edited draft', async () => {
     const { container, answers } = await mountCard()
     await setAmount(container, '240')
-    await click(container.querySelector('[data-testid="decision-approval-toggle-ops"]'))
     await selectOption(container, 'Something else')
     await setNote(container, 'Ship it next week')
     await submit(container)
     assert.equal(answers.length, 1)
-    assert.equal(answers[0].body, 'Something else: Ship it next week')
+    // A free answer has no decision line, so its body is the bare note, as it always was.
+    assert.equal(answers[0].body, 'Ship it next week')
+  })
+
+  it('submits the existing body byte-for-byte for a card option no artifact binds', async () => {
+    // The picker binds "Run once" and "Defer" only: a third card option stays unbound,
+    // and the edited draft must not leak into its body.
+    const { container, answers } = await mountCard({ item: gateItem({ options: ['Run once', 'Defer', 'Ship Friday'] }) })
+    await setAmount(container, '240')
+    await selectOption(container, 'Ship Friday')
+    await setNote(container, 'after the freeze')
+    await submit(container)
+    assert.equal(answers[0]?.body, 'Ship Friday: after the freeze')
+    assert.equal(barHasPreview(container), false)
   })
 
   it('keeps the founder-comment trailer and the note on a bound comment ask', async () => {
@@ -405,12 +466,25 @@ describe('binding draft: the submitted body', () => {
     )
   })
 
+  it('keeps the founder-comment trailer on a bound comment ask with no note', async () => {
+    const item = gateItem({
+      ask_source: 'comment',
+      ask_comment: { id: 'c-12345678-abcdef01', text: 'Cut the release budget?', author: 'lead:orchid' },
+      options: ['Run once', 'Defer'],
+    })
+    const { container, answers } = await mountCard({ item })
+    await selectOption(container, 'Run once')
+    await submit(container)
+    assert.equal(answers[0]?.body, 'Run once\n[bindings]\n{"amount":180,"dry_run":false}\n[/bindings]\n\n(Answers founder ask comment c-123456.)')
+  })
+
   it('never sends bindings for "Need more information"', async () => {
     const { container, answers, asked } = await mountCard({
       onAskQuestion: async (id: string, body: string) => {
         asked.push([id, body])
       },
     })
+    await setAmount(container, '240')
     await selectOption(container, 'Need more information')
     await setNote(container, 'Which region?')
     await submit(container)
@@ -420,7 +494,7 @@ describe('binding draft: the submitted body', () => {
   })
 
   it('sends a bound option only after the passkey confirm dialog', async () => {
-    const { container, answers } = await mountCard({ item: gateItem({ red_zone: 'Production budget' }) })
+    const { container, answers } = await mountCard({ item: gateItem(RED_ZONE) })
     await selectOption(container, 'Run once')
     await submit(container)
     assert.equal(answers.length, 0, 'a consequential answer waits for the confirm dialog')
@@ -434,61 +508,124 @@ describe('binding draft: the submitted body', () => {
 })
 
 describe('binding preview', () => {
-  it('is absent before a choice and for a non-bound option', async () => {
+  it('is shown for the preselected recommendation, because that is what Send will sign', async () => {
+    // Design §4: the card opens on the owner's recommendation. The founder sees what the
+    // default answer signs before touching anything.
     const { container } = await mountCard()
-    assert.equal(barPreview(container), null)
+    assert.equal(barHasPreview(container), true)
+    assert.equal(previewPayload(barPreview(container)), formatBindingsPayload(DEFAULT_PICK))
+  })
+
+  it('is absent until a bound option is chosen, and for a non-bound option', async () => {
+    // No recommendation: nothing is chosen when the card opens.
+    const { container } = await mountCard({ item: gateItem({ rec_index: -1 }) })
+    assert.equal(barHasPreview(container), false)
     await selectOption(container, 'Something else')
-    assert.equal(barPreview(container), null)
+    assert.equal(barHasPreview(container), false)
     assert.equal(doc.querySelectorAll('[data-testid="ask-bindings-preview"]').length, 0)
   })
 
-  for (const [label, option, payload] of [
-    ['param picker', 'Run once', DEFAULT_PICK],
-    ['approval matrix', 'Approve', DEFAULT_APPR],
+  it('leaves when the founder moves to a non-bound option', async () => {
+    const { container } = await mountCard()
+    assert.equal(barHasPreview(container), true)
+    await selectOption(container, 'Something else')
+    assert.equal(barHasPreview(container), false)
+    await selectOption(container, 'Defer')
+    assert.equal(barHasPreview(container), true, '"Defer" is bound by the picker too')
+  })
+
+  for (const [label, option, payload, view] of [
+    ['param picker', 'Run once', DEFAULT_PICK, PICKER_VIEW],
+    ['approval matrix', 'Approve', DEFAULT_APPR, MATRIX_VIEW],
   ] as const) {
     it(`previews the exact ${label} payload in the bar and in the passkey dialog`, async () => {
-      const { container, answers } = await mountCard({ item: gateItem({ red_zone: 'Production budget' }) })
+      const { container, answers } = await mountCard({ item: gateItem(RED_ZONE) }, view())
       await selectOption(container, option)
-      assert.equal(previewPayload(barPreview(container)), JSON.stringify(payload))
+      // Canonical JSON (keys sorted): the very line buildAnswerBody embeds in the body.
+      const canonical = formatBindingsPayload(payload)
+      assert.equal(previewPayload(barPreview(container)), canonical)
       assert.equal(doc.querySelectorAll('[data-testid="ask-bindings-preview"]').length, 1, 'only the bar previews until the dialog opens')
       await submit(container)
       const dialog = dialogOf('ask-confirm-dialog')
-      assert.equal(previewPayload(dialog.querySelector('[data-testid="ask-bindings-preview"]')), JSON.stringify(payload))
+      assert.equal(previewPayload(dialog.querySelector('[data-testid="ask-bindings-preview"]')), canonical)
+      // The dialog's recorded body carries the same [bindings] line the preview shows.
+      assert.ok(dialog.textContent.includes(`[bindings]\n${canonical}\n[/bindings]`))
       assert.equal(answers.length, 0)
     })
   }
 
   it('follows the draft into the bar and the dialog, and signs what it previewed', async () => {
-    const { container, answers } = await mountCard({ item: gateItem({ red_zone: 'Production budget' }) })
+    const { container, answers } = await mountCard({ item: gateItem(RED_ZONE) })
     await selectOption(container, 'Run once')
-    assert.equal(previewPayload(barPreview(container)), JSON.stringify(DEFAULT_PICK))
+    assert.equal(previewPayload(barPreview(container)), formatBindingsPayload(DEFAULT_PICK))
     await setAmount(container, '320')
-    assert.equal(previewPayload(barPreview(container)), JSON.stringify({ amount: 320, dry_run: false }))
+    assert.equal(previewPayload(barPreview(container)), formatBindingsPayload({ amount: 320, dry_run: false }))
     // The dialog reads the live draft when it opens; it never shows a stale snapshot.
     await submit(container)
     const dialog = dialogOf('ask-confirm-dialog')
-    assert.equal(previewPayload(dialog.querySelector('[data-testid="ask-bindings-preview"]')), JSON.stringify({ amount: 320, dry_run: false }))
+    assert.equal(previewPayload(dialog.querySelector('[data-testid="ask-bindings-preview"]')), formatBindingsPayload({ amount: 320, dry_run: false }))
+    // The preview is the body's own [bindings] line, byte for byte.
+    assert.ok(dialog.textContent.includes('[bindings]\n{"amount":320,"dry_run":false}\n[/bindings]'))
     await click(dialog.querySelector('[data-testid="ask-confirm-send"]'))
     assert.equal(answers[0].body, 'Run once\n[bindings]\n{"amount":320,"dry_run":false}\n[/bindings]')
   })
 
-  it('previews only the artifact that binds the selected option', async () => {
-    // "Approve" is bound by the approval matrix alone: the picker draft must not be signed with it.
-    const { container, answers } = await mountCard()
+  it('lists every bound key and value as readable text, in the same order as the payload', async () => {
+    // The attribute is the contract for machines; the founder reads the rows. A row must
+    // never be blank, quoted or nested: the payload is flat key -> value. String values
+    // (approval states, enum params) are where a mis-read payload shows, so use them.
+    const { container } = await mountCard({}, MATRIX_VIEW())
+    await toggleApproval(container, 'ops')
     await selectOption(container, 'Approve')
-    await submit(container)
-    assert.equal(answers.length, 1)
-    assert.equal(answers[0].body, 'Approve\n[bindings]\n{"ops":"hold","security":"approve"}\n[/bindings]')
-    assert.deepEqual(parseBindingsPayload(answers[0].body), DEFAULT_APPR)
+    const bar = barPreview(container)
+    assert.equal(bar !== null, true, 'the bar previews a bound option')
+    const terms = Array.from(bar.querySelectorAll('dt')).map((dt: any) => dt.textContent)
+    const values = Array.from(bar.querySelectorAll('dd')).map((dd: any) => dd.textContent)
+    assert.deepEqual(terms, ['ops', 'security'])
+    assert.deepEqual(values, ['approve', 'approve'])
+    // The rows are the payload: same pairs, same order.
+    assert.deepEqual(
+      terms.map((term: string, i: number) => [term, values[i]]),
+      Object.entries(JSON.parse(bar.getAttribute('data-bindings'))).map(([k, v]) => [k, String(v)]),
+    )
   })
 
-  it('signs both artifacts when both bind the selected option', async () => {
-    const picker = { ...pickerArtifact, bind_options: ['Approve'] }
-    const { container, answers } = await mountCard({}, decisionView([picker, approvalArtifact]))
+  it('orders its rows exactly as the signed [bindings] line, even for integer-like keys', async () => {
+    // A param key is plain text, so "9" is legal. JavaScript writes integer-like object
+    // keys first whatever a sort says, so the signed line puts "9" before "amount". The
+    // rows must follow the signed line, not a second sort.
+    // Two integer-like keys plus a text key: a plain sort gives ["10","9","amount"],
+    // the signed line gives ["9","10","amount"] (numeric order first).
+    const numericKey = {
+      id: 'nk',
+      kind: 'param_picker',
+      title: 'Limits',
+      bind_options: ['Run once'],
+      params: [
+        { key: 'amount', label: 'Amount', type: 'int', min: 0, max: 500, step: 10, default: 180 },
+        { key: '9', label: 'Retries', type: 'int', min: 0, max: 9, step: 1, default: 3 },
+        { key: '10', label: 'Spares', type: 'int', min: 0, max: 9, step: 1, default: 1 },
+      ],
+    }
+    const { container } = await mountCard({}, decisionView([numericKey]))
+    assert.equal(barHasPreview(container), true)
+    const bar = barPreview(container)
+    const signedOrder = [...bar.getAttribute('data-bindings').matchAll(/"([^"]*)":/g)].map((m: any) => m[1])
+    assert.deepEqual(signedOrder, ['9', '10', 'amount'])
+    assert.deepEqual(
+      Array.from(bar.querySelectorAll('dt')).map((dt: any) => dt.textContent),
+      signedOrder,
+      'the rows read top to bottom in the signed line\'s own order',
+    )
+  })
+
+  it('previews the payload with sorted keys, exactly as it is signed', async () => {
+    const { container } = await mountCard({ item: gateItem(RED_ZONE) }, MATRIX_VIEW())
     await selectOption(container, 'Approve')
-    assert.equal(previewPayload(barPreview(container)), JSON.stringify({ pick: DEFAULT_PICK, appr: DEFAULT_APPR }))
+    // Canonical JSON: keys sorted, no spaces. The dialog's body line and the preview agree.
+    assert.equal(previewPayload(barPreview(container)), '{"ops":"hold","security":"approve"}')
     await submit(container)
-    assert.deepEqual(parseBindingsPayload(answers[0].body), { pick: DEFAULT_PICK, appr: DEFAULT_APPR })
+    assert.ok(dialogOf('ask-confirm-dialog').textContent.includes('[bindings]\n{"ops":"hold","security":"approve"}\n[/bindings]'))
   })
 })
 
@@ -506,8 +643,32 @@ describe('binding draft: the unsaved guard', () => {
     await setAmount(handle.container, '240')
     await guardedAction(handle, 'switched')
     assert.deepEqual(handle.actions, [], 'the leave is held until the founder decides')
-    const guard = dialogOf('ask-note-guard')
-    assert.match(guard.textContent, /unsaved/i)
+    assert.match(dialogOf('ask-note-guard').textContent, /unsaved/i)
+  })
+
+  it('guards an edited approval draft too', async () => {
+    const handle = await mountCard({}, MATRIX_VIEW())
+    await toggleApproval(handle.container, 'ops')
+    await guardedAction(handle, 'switched')
+    assert.deepEqual(handle.actions, [])
+    assert.ok(doc.querySelector('[data-testid="ask-note-guard"]'), 'a dirty draft opens the same leave guard')
+  })
+
+  it('words the guard for a draft-only leave, and keeps "Discard note and continue" for a note', async () => {
+    const draftOnly = await mountCard()
+    await setAmount(draftOnly.container, '240')
+    await guardedAction(draftOnly, 'switched')
+    const draftDialog = dialogOf('ask-note-guard')
+    assert.match(draftDialog.textContent, /unsaved answer settings/i)
+    assert.doesNotMatch(draftDialog.textContent, /unsent note/i, 'there is no note to speak of')
+    await confirmDiscard(draftOnly)
+
+    const withNote = await mountCard()
+    await setNote(withNote.container, 'a note')
+    await guardedAction(withNote, 'switched')
+    const noteDialog = dialogOf('ask-note-guard')
+    assert.match(noteDialog.textContent, /unsent note/i)
+    assert.match(noteDialog.textContent, /Discard note and continue/)
   })
 
   it('"Keep editing" keeps the draft and the card where they are', async () => {
@@ -520,21 +681,19 @@ describe('binding draft: the unsaved guard', () => {
     await click(keep)
     assert.equal(doc.querySelector('[data-testid="ask-note-guard"]'), null)
     assert.deepEqual(handle.actions, [])
-    assert.equal(handle.container.querySelector('[data-testid="decision-param-input-amount"]')?.getAttribute('value'), '240')
+    assert.equal(attr(handle.container, 'decision-param-input-amount', 'value'), '240')
   })
 
   it('"Discard" resets the draft to its defaults and lets the leave proceed', async () => {
     const handle = await mountCard()
     await setAmount(handle.container, '240')
-    await click(handle.container.querySelector('[data-testid="decision-approval-toggle-ops"]'))
     await setNote(handle.container, 'a note too')
     await guardedAction(handle, 'switched')
     await confirmDiscard(handle)
     assert.deepEqual(handle.actions, ['switched'])
     assert.equal(doc.querySelector('[data-testid="ask-note-guard"]'), null)
-    assert.equal(handle.container.querySelector('[data-testid="decision-param-input-amount"]')?.getAttribute('value'), '180')
-    assert.equal(handle.container.querySelector('[data-testid="decision-approval-row-ops"]')?.getAttribute('data-approval-state'), 'hold')
-    assert.equal(handle.container.querySelector('textarea')?.getAttribute('value') ?? handle.container.querySelector('textarea')?.value, '')
+    assert.equal(attr(handle.container, 'decision-param-input-amount', 'value'), '180')
+    assert.equal(handle.container.querySelector('textarea')?.value, '')
   })
 
   it('does not guard a draft that was edited and then returned to its defaults', async () => {
@@ -545,11 +704,11 @@ describe('binding draft: the unsaved guard', () => {
     assert.deepEqual(handle.actions, ['switched'])
   })
 
-  it('guards an edited draft with no note at all (the note guard alone would let it through)', async () => {
+  it('does not guard a draft-only leave while the card is submitting', async () => {
     const handle = await mountCard()
-    await click(handle.container.querySelector('[data-testid="decision-approval-toggle-ops"]'))
+    await setAmount(handle.container, '240')
+    await handle.rerender({ submitting: true })
     await guardedAction(handle, 'switched')
-    assert.deepEqual(handle.actions, [])
-    assert.ok(doc.querySelector('[data-testid="ask-note-guard"]'), 'a dirty draft opens the same leave guard')
+    assert.deepEqual(handle.actions, ['switched'])
   })
 })

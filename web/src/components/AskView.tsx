@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -49,6 +49,7 @@ import {
   cardRevision,
   evaluateLastView,
   evidenceItemsFor,
+  hasUnsentNote,
   optionDetailFor,
   ownerThread,
   rememberLastViewedRevision,
@@ -75,6 +76,20 @@ import {
   ScreenshotCompareBlock,
 } from './decision-blocks/DecisionBlocks'
 import { DecisionArtifactView } from './decision-blocks/DecisionArtifactView'
+import {
+  answerBodyForCard,
+  bindingArtifacts,
+  bindingArtifactsForOption,
+  bindingDraftByKind,
+  bindingDraftIsDirty,
+  bindingPayloadForOption,
+  defaultBindingDraft,
+  type ApprovalMatrixValue,
+  type BindingDraft,
+  type BindingPayload,
+  type ParamPickerValue,
+} from '../lib/decisionBindings'
+import { formatBindingsPayload } from '../lib/decisionLayout'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -336,33 +351,89 @@ function buildChoices(ask: AskFields): Choice[] {
   ]
 }
 
+/** The decision itself: the option label, or Approve / Decline. Empty for a free answer. */
+function answerHead(choice: Choice): string {
+  switch (choice.kind) {
+    case 'option':
+      return choice.label
+    case 'approve':
+      return 'Approve'
+    case 'decline':
+      return 'Decline'
+    default:
+      return ''
+  }
+}
+
+/** The note as the answer words it: `<decision>: <note>`, or the bare note when there is no decision. */
+function answerNote(choice: Choice, note: string): string {
+  const text = note.trim()
+  const head = answerHead(choice)
+  return head && text ? `${head}: ${text}` : head || text
+}
+
+/** For a prose ask, the line naming the founder comment the answer replies to; else empty. */
+function answerTrailer(ask: AskFields): string {
+  if (ask.ask_source === 'comment' && ask.ask_comment?.id) {
+    return `(Answers founder ask comment ${ask.ask_comment.id.slice(0, 8)}.)`
+  }
+  return ''
+}
+
 /** The exact text written to Beads. It names the decision and, for a prose ask, the comment it answers.
  * "Need more information" never reaches it: that reply is a question comment (see onAskQuestion). */
 function composeAnswer(choice: Choice, note: string, ask: AskFields): string {
-  const text = note.trim()
-  let head: string
-  switch (choice.kind) {
-    case 'option':
-      head = choice.label
-      break
-    case 'approve':
-      head = 'Approve'
-      break
-    case 'decline':
-      head = 'Decline'
-      break
-    default:
-      head = ''
-  }
-  const parts = [head && text ? `${head}: ${text}` : head || text]
-  if (ask.ask_source === 'comment' && ask.ask_comment?.id) {
-    parts.push(`(Answers founder ask comment ${ask.ask_comment.id.slice(0, 8)}.)`)
-  }
-  return parts.filter(Boolean).join('\n')
+  return [answerNote(choice, note), answerTrailer(ask)].filter(Boolean).join('\n')
+}
+
+/**
+ * What a bound option signs after its [bindings] block, in place of the plain body's
+ * `decision: note` line: the note, and for a prose ask the comment trailer on its own
+ * line. `buildAnswerBody` already writes the decision as the body's first line and puts
+ * this after a blank line, so a bound body keeps the note and the trailer a plain body
+ * would have carried.
+ */
+function boundAnswerTail(note: string, ask: AskFields): string {
+  return [note.trim(), answerTrailer(ask)].filter(Boolean).join('\n')
 }
 
 function needsNote(choice: Choice | null): boolean {
   return choice?.kind === 'other' || choice?.kind === 'info'
+}
+
+/**
+ * The exact bindings a bound option will sign, as the answer body will carry them. The
+ * canonical payload is `formatBindingsPayload` output, the very string `buildAnswerBody`
+ * embeds between its `[bindings]` lines, so the preview cannot drift from the signature.
+ * Rendered in the commitment bar and in the passkey confirm dialog; the dialog is modal,
+ * so the draft it reads is the draft that will be signed.
+ */
+function BindingPreview({ bindings, className }: { bindings: BindingPayload; className?: string }) {
+  const payload = formatBindingsPayload(bindings)
+  // The rows follow the canonical payload's own key order, read back from that string
+  // rather than sorted a second time: for an integer-like key ("9") JavaScript writes
+  // object keys in numeric order whatever the sort said, so a second sort could disagree
+  // with the line that is actually signed.
+  const entries = Object.entries(JSON.parse(payload) as Record<string, unknown>)
+  return (
+    <div
+      data-testid="ask-bindings-preview"
+      data-bindings={payload}
+      className={cn('min-w-0 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs', className)}
+    >
+      <div className="text-[11px] font-medium text-muted-foreground">Will be signed with this answer</div>
+      <dl className="m-0 mt-1 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+        {entries.map(([key, value]) => (
+          <Fragment key={key}>
+            <dt className="font-mono text-[11px] break-words text-muted-foreground">{key}</dt>
+            <dd className="m-0 min-w-0 font-mono text-[11px] break-words text-foreground">
+              {typeof value === 'string' ? value : String(value)}
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+    </div>
+  )
 }
 
 export function AskView({
@@ -402,9 +473,24 @@ export function AskView({
   const [notNeeded, setNotNeeded] = useState<'idle' | 'busy' | 'done'>('idle')
   const [noteGuardOpen, setNoteGuardOpen] = useState(false)
   const [changedSinceLastView, setChangedSinceLastView] = useState<LastViewChange | null>(null)
+  // Group C binding draft, one map per artifact id. It is the card's own (the Home
+  // card and the rail card never share it) and is seeded from the artifact defaults
+  // whenever the selected item changes, so a draft never leaks across asks.
+  const [bindingDraft, setBindingDraft] = useState<BindingDraft>({})
+  const bindingDefaultsRef = useRef<BindingDraft>({})
+  // A block reports its own artifact id with its full next value map; the rest of the
+  // draft is left exactly as it is. One setter per kind, typed as the blocks emit them.
+  const setParamDraft = useCallback(
+    (artifactId: string, next: ParamPickerValue) => setBindingDraft((prev) => ({ ...prev, [artifactId]: next })),
+    [],
+  )
+  const setApprovalDraft = useCallback(
+    (artifactId: string, next: ApprovalMatrixValue) => setBindingDraft((prev) => ({ ...prev, [artifactId]: next })),
+    [],
+  )
   const baselineNoteRef = useRef('')
   const pendingNoteActionRef = useRef<(() => void) | null>(null)
-  const guardStateRef = useRef({ note: '', baseline: '', submitting: false })
+  const guardStateRef = useRef({ note: '', baseline: '', submitting: false, unsaved: false })
   const runGuardedRef = useRef<(proceed: () => void, intent?: 'switch_ask' | 'other_action') => void>(() => {})
   const lastViewRef = useRef<{ issueId: string; updatedAt: string } | null>(null)
   // Set right after our own "Need more information" write, until the row's new revision has
@@ -440,6 +526,24 @@ export function AskView({
     return (detailMatches && detail?.ask) || item
   }, [item, detail, detailMatches])
   const choices = useMemo(() => buildChoices(ask), [ask])
+  // The card's Decision Artifact view: only the detail matching the selected item's.
+  // Its identity changes only when `detail` does, so it is a sound memo dependency.
+  const decisionView = detailMatches ? (detail?.decision_view ?? null) : null
+  // Which Group C artifacts the card shows. The queue row carries no artifacts, so the
+  // view lands on a later detail fetch.
+  const bindingArtifactList = useMemo(() => bindingArtifacts(decisionView), [decisionView])
+  // The draft split per kind for the blocks: each map holds only that kind's artifacts,
+  // so an approval matrix can never be handed a param picker's values (or the reverse).
+  const { params: paramDraft, approvals: approvalDraft } = useMemo(
+    () => bindingDraftByKind(bindingDraft, bindingArtifactList),
+    [bindingDraft, bindingArtifactList],
+  )
+  // The draft and the defaults it is measured against are re-seeded together for each
+  // card (see the seeding effect), so this only needs to recompute when the draft moves.
+  const bindingDirty = useMemo(
+    () => bindingDraftIsDirty(bindingDraft, bindingDefaultsRef.current),
+    [bindingDraft, bindingArtifactList],
+  )
   const recChoiceKey =
     ask.options && ask.rec_index != null && ask.rec_index >= 0 && ask.rec_index < ask.options.length
       ? `opt:${ask.rec_index}`
@@ -493,6 +597,22 @@ export function AskView({
     })
   }, [item?.id, detailMatches, detailRevision])
 
+  // Seed the binding draft from the artifact defaults whenever the card shows a
+  // different set of Group C artifacts: another ask, or the view landing after the
+  // queue row. Keyed on the ask plus the artifact ids, never on the view object, so a
+  // queue push re-rendering the same view keeps what the founder already edited, while
+  // two asks whose artifacts merely share an id never share a draft.
+  const bindingSeedKey = item?.id ? `${item.id}\n${bindingArtifactList.map((artifact) => artifact.id).join('\n')}` : ''
+  useEffect(() => {
+    // No Group C artifacts to draft for (a plain card, or the view has not landed yet):
+    // nothing is dirty and nothing from the previous card may linger.
+    const defaults = bindingArtifactList.length > 0 ? defaultBindingDraft(decisionView) : {}
+    // The draft and the defaults it is compared against move together, so "dirty" is
+    // never evaluated between two different cards.
+    bindingDefaultsRef.current = defaults
+    setBindingDraft(defaults)
+  }, [bindingSeedKey])
+
   // Our own "Need more information" write moves the row's revision (`updated_at#count`). While
   // a write is armed (`ownWrite`, set before the POST), adopt the first live revision that
   // differs from the one the write was composed against, once, as the baseline and as the
@@ -541,6 +661,7 @@ export function AskView({
     note,
     baseline: baselineNoteRef.current,
     submitting: Boolean(submitting),
+    unsaved: bindingDirty,
   }
   runGuardedRef.current = (proceed, intent = 'other_action') => {
     const current = guardStateRef.current
@@ -549,14 +670,17 @@ export function AskView({
         note: current.note,
         baseline: current.baseline,
         submitting: current.submitting,
+        unsaved: current.unsaved,
         intent,
       })
     ) {
       pendingNoteActionRef.current = () => {
         // Clear synchronously so a guarded onSelectAsk/openAsk call does not prompt twice.
-        guardStateRef.current = { ...guardStateRef.current, note: '' }
+        guardStateRef.current = { ...guardStateRef.current, note: '', unsaved: false }
         baselineNoteRef.current = ''
         setNote('')
+        // The binding draft goes back to the artifact defaults it was seeded from.
+        setBindingDraft(bindingDefaultsRef.current)
         proceed()
       }
       setNoteGuardOpen(true)
@@ -637,6 +761,9 @@ export function AskView({
   const contextPills = buildContextPills(ask.decision_context)
   const hasBeforeAfter = Boolean((ask.ask_before || '').trim() || (ask.ask_after || '').trim())
   const isWaiting = !item.needs_you && item.section === 'WAITING'
+  // What the leave guard would drop: a typed note, an edited binding draft, or both. The
+  // dialog words itself from the same facts the guard decides on.
+  const unsentNote = hasUnsentNote(note, baselineNoteRef.current)
   // PR B visual blocks: each is null/empty when the ask carries no data for it.
   const screenshots = screenshotCompareFor(evidenceItems)
   const mermaidCode = mermaidEvidenceFor(evidenceItems)
@@ -665,7 +792,26 @@ export function AskView({
 
   // "Need more information" is a non-consuming reply (onAskQuestion), never an answer body.
   const isQuestion = choice?.kind === 'info'
-  const body = choice && !isQuestion ? composeAnswer(choice, note, ask) : ''
+  // The Group C artifacts that bind this option, and the payload they will sign: the draft
+  // of each, keyed by artifact id. One pair feeds the body, the commitment-bar preview and
+  // the passkey dialog, so none of them can disagree with what is signed.
+  const boundArtifacts = choice && !isQuestion ? bindingArtifactsForOption(decisionView, choice.label) : []
+  const bindingsToSign = choice ? bindingPayloadForOption(decisionView, choice.label, bindingDraft) : null
+  const isBoundOption = boundArtifacts.length > 0
+  // A bound option's body is built from the exact bindings; any other option keeps the
+  // composed body byte-for-byte. answerBodyForCard stays the one authority on "bound": it
+  // is handed the card's own bind_options, the same list that chose `boundArtifacts`.
+  const fallbackBody = choice && !isQuestion ? composeAnswer(choice, note, ask) : ''
+  const body =
+    choice && !isQuestion
+      ? answerBodyForCard({
+          option: choice.label,
+          bindOptions: boundArtifacts.flatMap((artifact) => artifact.bind_options ?? []),
+          bindings: bindingsToSign,
+          note: boundAnswerTail(note, ask),
+          fallbackBody,
+        })
+      : ''
   const approvalWithNote =
     note.trim().length > 0 && Boolean(choice && (choice.kind === 'option' || choice.kind === 'approve' || choice.kind === 'decline'))
   const approveLabel = submitting
@@ -1322,7 +1468,19 @@ export function AskView({
           )}
 
           {detailMatches && detail?.decision_view && (
-            <DecisionArtifactView view={detail.decision_view} provenance={provenance} />
+            <DecisionArtifactView
+              view={detail.decision_view}
+              provenance={provenance}
+              // The card owns the Group C draft (seeded from the artifact defaults) so the
+              // blocks are interactive while the founder can still answer; an answered gate
+              // has nothing left to bind, so its blocks fall back to display-only. The
+              // per-kind maps are keyed by artifact id, so each block reads exactly its own
+              // draft entry and nothing is ever mistaken for another artifact's values.
+              paramValues={!isWaiting ? paramDraft : undefined}
+              onParamChange={!isWaiting ? setParamDraft : undefined}
+              approvalValues={!isWaiting ? approvalDraft : undefined}
+              onApprovalChange={!isWaiting ? setApprovalDraft : undefined}
+            />
           )}
 
           {isWaiting && (
@@ -1422,6 +1580,7 @@ export function AskView({
                 </div>
 
                 <div data-testid="ask-actions" className="flex flex-col gap-2 border-t border-border pt-3 max-sm:sticky max-sm:bottom-0 max-sm:z-10 max-sm:-mx-1 max-sm:rounded-lg max-sm:bg-card max-sm:px-1 max-sm:pb-1">
+                  {isBoundOption && bindingsToSign && <BindingPreview bindings={bindingsToSign} />}
                   <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2">
                     {ask.ask_source !== 'none' && (
                       <Button
@@ -1507,7 +1666,7 @@ export function AskView({
       </div>
 
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <DialogContent>
+        <DialogContent data-testid="ask-confirm-dialog">
           <DialogHeader>
             <DialogTitle>
               {ask.red_zone ? 'Confirm Red Zone decision' : 'Confirm approval decision'}
@@ -1534,6 +1693,8 @@ export function AskView({
               <pre className="mt-1 whitespace-pre-wrap rounded-md border border-border bg-muted px-3 py-2 font-sans text-sm text-foreground">
                 {body}
               </pre>
+              {/* The same value the body above was built from: what the passkey will sign. */}
+              {isBoundOption && bindingsToSign && <BindingPreview bindings={bindingsToSign} className="mt-2" />}
             </div>
             {ask.red_zone && (
               <p className="flex items-start gap-2 text-xs text-muted-foreground">
@@ -1552,6 +1713,7 @@ export function AskView({
             </Button>
             <Button
               type="button"
+              data-testid="ask-confirm-send"
               onClick={() => void send(false)}
               disabled={submitting}
               className="border-[var(--attn-border)] bg-[var(--color-attn)] text-background hover:bg-[var(--color-attn)]/90"
@@ -1574,7 +1736,9 @@ export function AskView({
       >
         <DialogContent data-testid="ask-note-guard">
           <DialogHeader>
-            <DialogTitle>You have an unsent note</DialogTitle>
+            <DialogTitle>
+              {unsentNote ? 'You have an unsent note' : 'You have unsaved answer settings'}
+            </DialogTitle>
             <DialogDescription>
               {item.id}
               {beadTitle ? ` · ${beadTitle}` : ''}
@@ -1582,11 +1746,15 @@ export function AskView({
           </DialogHeader>
           <div className="space-y-2.5 text-[13px]">
             <p className="text-foreground">
-              Switching asks or taking another action will discard the note you typed but have not sent.
+              {unsentNote
+                ? 'Switching asks or taking another action will discard the note you typed but have not sent.'
+                : 'Switching asks or taking another action will reset the answer settings you changed back to their defaults.'}
             </p>
-            <p className="rounded-md border border-border bg-muted px-3 py-2 break-words text-xs text-muted-foreground">
-              {note.trim()}
-            </p>
+            {unsentNote && (
+              <p className="rounded-md border border-border bg-muted px-3 py-2 break-words text-xs text-muted-foreground">
+                {note.trim()}
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button
@@ -1609,7 +1777,7 @@ export function AskView({
                 pending?.()
               }}
             >
-              Discard note and continue
+              {unsentNote ? 'Discard note and continue' : 'Discard changes and continue'}
             </Button>
           </DialogFooter>
         </DialogContent>
