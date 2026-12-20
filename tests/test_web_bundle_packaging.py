@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from fastapi.testclient import TestClient
@@ -270,6 +271,126 @@ def test_build_web_check_script(tmp_path: Path) -> None:
     else:
         # The refusal names what is missing and how to build it.
         assert missing.returncode == 1 and "npm run build" in missing.stderr, missing.stderr
+
+
+def _load_build_web() -> ModuleType:
+    """`scripts/build_web.py` as a module, its globals free to point at a scratch checkout."""
+    spec = importlib.util.spec_from_file_location(
+        "amaryl_build_web_under_test", REPO / "scripts" / "build_web.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _FakeSubprocess:
+    """Stands where build_web.py calls subprocess.run, with the npm behaviour that matters.
+
+    `npm ci` deletes node_modules and creates it anew, exactly like the real one, so a
+    stamp written there before it ran would not survive; `npm run build` writes a
+    stamped bundle. Every command is recorded in `calls`."""
+
+    def __init__(self, web: Path, dist: Path) -> None:
+        self.web = web
+        self.dist = dist
+        self.calls: list[list[str]] = []
+        self.ci_fails = False
+
+    def run(self, cmd: list[str], *, cwd: Path, check: bool) -> None:
+        assert Path(cwd) == self.web and check is True, (cmd, cwd, check)
+        self.calls.append(cmd)
+        if cmd == ["npm", "ci"]:
+            if self.ci_fails:
+                raise subprocess.CalledProcessError(1, cmd)
+            shutil.rmtree(self.web / "node_modules", ignore_errors=True)
+            (self.web / "node_modules").mkdir(parents=True)
+            return
+        assert cmd == ["npm", "run", "build"], cmd
+        self.dist.mkdir(parents=True, exist_ok=True)
+        (self.dist / "assets").mkdir(exist_ok=True)
+        (self.dist / "index.html").write_text(
+            '<meta name="amaryl-build" content="cafe1234" /><script type="module" src="/assets/index-cafe1234.js"></script>',
+            encoding="utf-8",
+        )
+        (self.dist / "assets" / "index-cafe1234.js").write_text("console.log(1)", encoding="utf-8")
+        (self.dist / "sw.js").write_text("const CACHE = 'amaryl-shell-cafe1234';", encoding="utf-8")
+
+
+def _build_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, _FakeSubprocess]:
+    """build_web.py pointed at a scratch checkout holding only `web/package-lock.json`:
+    no node_modules, npm on PATH, subprocess.run replaced by `_FakeSubprocess`."""
+    build_web = _load_build_web()
+    root = tmp_path / "checkout"
+    web = root / "web"
+    web.mkdir(parents=True)
+    (web / "package-lock.json").write_text('{"lockfileVersion": 3, "packages": {}}\n', encoding="utf-8")
+    dist = root / "amaryl" / "web_dist"
+    fake = _FakeSubprocess(web, dist)
+    monkeypatch.setattr(build_web, "ROOT", root)
+    monkeypatch.setattr(build_web, "WEB", web)
+    monkeypatch.setattr(build_web, "DIST", dist)
+    monkeypatch.setattr(build_web, "_has_npm", lambda: True)
+    monkeypatch.setattr(build_web, "subprocess", fake)
+    monkeypatch.setattr(sys, "path", list(sys.path))  # build() puts ROOT on it
+    return build_web, fake
+
+
+def _npm_commands(build_web: ModuleType, fake: _FakeSubprocess, **build: bool) -> list[list[str]]:
+    """Run one build and return exactly the commands it ran through npm."""
+    fake.calls.clear()
+    build_web.build(**build)
+    return fake.calls
+
+
+def test_build_web_installs_dependencies_when_node_modules_is_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    build_web, fake = _build_web(tmp_path, monkeypatch)
+    assert _npm_commands(build_web, fake) == [["npm", "ci"], ["npm", "run", "build"]]
+
+
+def test_build_web_skips_npm_ci_while_the_lockfile_is_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    build_web, fake = _build_web(tmp_path, monkeypatch)
+    _npm_commands(build_web, fake)
+    assert _npm_commands(build_web, fake) == [["npm", "run", "build"]]
+    # --force-ci stays the explicit way to reinstall anyway.
+    assert _npm_commands(build_web, fake, force_ci=True) == [["npm", "ci"], ["npm", "run", "build"]]
+
+
+def test_build_web_reinstalls_when_the_lockfile_changed_since_the_last_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deploy pulls a commit that added a dependency: web/package-lock.json changed,
+    but web/node_modules (installed from the old lockfile) is still there. The build
+    used to skip `npm ci` whenever that directory existed and then fail on the missing
+    module, so every dependency add needed a manual `npm ci` on the deploy host."""
+    build_web, fake = _build_web(tmp_path, monkeypatch)
+    _npm_commands(build_web, fake)
+    (build_web.WEB / "package-lock.json").write_text(
+        '{"lockfileVersion": 3, "packages": {"node_modules/new": {}}}\n', encoding="utf-8"
+    )
+    assert _npm_commands(build_web, fake) == [["npm", "ci"], ["npm", "run", "build"]]
+    # …once: the fresh install is now known to match the new lockfile.
+    assert _npm_commands(build_web, fake) == [["npm", "run", "build"]]
+
+
+def test_build_web_reinstalls_node_modules_it_cannot_vouch_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """node_modules that no stamped install produced (a deploy host set up before the
+    stamp existed, or a hand-run `npm ci`) may be behind the lockfile: reinstall once,
+    then trust the install the script made itself."""
+    build_web, fake = _build_web(tmp_path, monkeypatch)
+    (build_web.WEB / "node_modules" / "@radix-ui").mkdir(parents=True)
+    assert _npm_commands(build_web, fake) == [["npm", "ci"], ["npm", "run", "build"]]
+    assert _npm_commands(build_web, fake) == [["npm", "run", "build"]]
+
+
+def test_build_web_retries_a_failed_npm_ci_on_the_next_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed `npm ci` must leave nothing behind that says node_modules is current."""
+    build_web, fake = _build_web(tmp_path, monkeypatch)
+    fake.ci_fails = True
+    with pytest.raises(subprocess.CalledProcessError):
+        build_web.build()
+    fake.ci_fails = False
+    assert _npm_commands(build_web, fake) == [["npm", "ci"], ["npm", "run", "build"]]
 
 
 def _tool_path() -> str:
