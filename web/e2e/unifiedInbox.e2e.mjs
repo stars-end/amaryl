@@ -796,12 +796,21 @@ const reportErrors = (label, errors) => {
         })
       })
       const note = 'fixture lag is fine'
+      const promptPosted = page
+        .waitForResponse(
+          (r) => r.request().method() === 'POST' && r.url().includes('/api/opencode/sessions/ses_lumen_park/prompt'),
+          { timeout: 5000 },
+        )
+        .catch(() => null)
       await noteBox.fill(note)
       await choiceButtons.nth(1).click()
       const answered = choices.locator('[data-testid="widget-choice-answered"]')
       await answered.waitFor({ state: 'visible', timeout: 5000 })
+      const promptResponse = await promptPosted
 
-      if (sentPrompts.length !== 1) {
+      if (!promptResponse) {
+        fail('artifact pane: the prompt request never reached the owning session')
+      } else if (sentPrompts.length !== 1) {
         fail(`artifact pane: expected one prompt write, got ${sentPrompts.length}`)
       } else if (sentPrompts[0].text !== `Wait for primary: ${note}`) {
         fail(`artifact pane: prompt text was ${JSON.stringify(sentPrompts[0].text)}`)
