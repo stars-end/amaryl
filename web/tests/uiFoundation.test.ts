@@ -29,6 +29,7 @@ const EXPECTED_UI_PRIMITIVES = [
   'select.tsx',
   'separator.tsx',
   'sheet.tsx',
+  'slider.tsx',
   'switch.tsx',
   'table.tsx',
   'tabs.tsx',
@@ -147,7 +148,7 @@ describe('Obsidian-plum semantic tokens and Tailwind v4 wiring', () => {
 })
 
 describe('Token discipline & anti-slop guard for components/ui/*', () => {
-  it('ships all 23 expected primitives and enforces zero raw gray/hex/dark:/ring-offset/rounded-xl+ classes', () => {
+  it('ships all 24 expected primitives and enforces zero raw gray/hex/dark:/ring-offset/rounded-xl+ classes', () => {
     const actualFiles = readdirSync(UI_DIR)
       .filter((name) => name.endsWith('.tsx'))
       .sort()

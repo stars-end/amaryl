@@ -1,5 +1,5 @@
 /**
- * Read-only Decision Artifact v1 renderer for the Ask card.
+ * Decision Artifact v1 renderer for the Ask card.
  *
  * The server validates + locally hydrates `decision_view` (layout, artifacts,
  * resolved_live, warnings). This component re-validates the layout defensively
@@ -8,13 +8,27 @@
  * for inline table/compare/diagram/gallery artifacts, and shows explicit
  * `Live · <as_of>` or `Unavailable` chrome for live refs.
  *
- * Invariant: this view never writes to Beads. Group C shapes (param_picker,
- * approval_matrix) are passed through as display-only text until the next
- * milestone; nothing here renders a gate action or form control.
+ * Group C blocks (param_picker, approval_matrix) are controlled components:
+ * the parent owns `value` and receives the full next map through `onChange`.
+ * Without a handler they stay display-only. Invariant: this view never renders
+ * a gate submit action, never writes to Beads, and never calls `/api/answer`;
+ * derived SafeExpr values recompute locally from hydrated live snapshots.
  */
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import { Input } from '@/components/ui/input'
+import { Slider } from '@/components/ui/slider'
+import { Switch } from '@/components/ui/switch'
 import { bindDecisionLayout, type DecisionGridRowNode, type DecisionLayoutNode } from '../../lib/decisionLayout'
+import {
+  computeDerivedValues,
+  nextApprovalValues,
+  nextParamValues,
+  resolveApprovalValues,
+  resolveParamValues,
+  type ApprovalMatrixValue,
+  type ParamPickerValue,
+} from '../../lib/decisionBindings'
 import { WidgetView } from '../../inbox/WidgetView'
 import type {
   DecisionArtifact,
@@ -29,10 +43,49 @@ import type {
   WidgetV1,
 } from '../../types'
 
+export interface ParamPickerBlockProps {
+  artifact: DecisionParamPickerArtifact
+  /** Controlled param values keyed by `param.key`; defaults fill omitted keys. */
+  value?: ParamPickerValue | Record<string, unknown> | null
+  /** Parent updates state; without this handler (or with readOnly) the block stays display-only. */
+  onChange?: (next: ParamPickerValue) => void
+  /** Already-hydrated live snapshots keyed by live artifact id (for SafeExpr `live_ref`). */
+  liveData?: Record<string, unknown> | null
+  readOnly?: boolean
+  className?: string
+}
+
+export interface ApprovalMatrixBlockProps {
+  artifact: DecisionApprovalMatrixArtifact
+  /** Controlled per-row states keyed by `item.key`; defaults fill omitted keys. */
+  value?: ApprovalMatrixValue | Record<string, unknown> | null
+  /** Parent updates state; without this handler (or with readOnly) the block stays display-only. */
+  onChange?: (next: ApprovalMatrixValue) => void
+  readOnly?: boolean
+  className?: string
+}
+
 export interface DecisionArtifactViewProps {
   view?: DecisionView | null
   /** `per <owner> · <age>` shown under inline artifacts. */
   provenance?: string
+  /**
+   * Controlled Group C binding values. Either keyed by artifact id
+   * (`{ [artifactId]: values }`) or, when the card has one Group C artifact,
+   * the values for that artifact directly.
+   */
+  value?: Record<string, unknown> | null
+  /** Alias for `value` (artifact-keyed map). */
+  values?: Record<string, unknown> | null
+  onChange?: (artifactId: string, next: Record<string, unknown>) => void
+  /** Per-kind controlled maps keyed by artifact id (take precedence over `value`). */
+  paramValues?: Record<string, ParamPickerValue> | null
+  onParamChange?: (artifactId: string, next: ParamPickerValue) => void
+  approvalValues?: Record<string, ApprovalMatrixValue> | null
+  onApprovalChange?: (artifactId: string, next: ApprovalMatrixValue) => void
+  /** Optional extra live snapshots merged over `view.resolved_live` for derived `live_ref`s. */
+  liveData?: Record<string, unknown> | null
+  readOnly?: boolean
 }
 
 function formatValue(value: unknown): string {
@@ -372,20 +425,9 @@ function LiveArtifactBlock({
 }
 
 function PassthroughArtifact({ artifact }: { artifact: DecisionParamPickerArtifact | DecisionApprovalMatrixArtifact }) {
-  const bindOptions = artifact.bind_options ?? []
   return (
     <div data-testid="decision-artifact-passthrough" className="flex min-w-0 flex-col gap-2">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">
-          {artifact.title}
-        </h3>
-        <span className="rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10.5px] text-muted-foreground">
-          Display only · controls next milestone
-        </span>
-      </div>
-      {bindOptions.length > 0 && (
-        <div className="text-[11px] text-muted-foreground">Binds options · {bindOptions.join(' · ')}</div>
-      )}
+      <BindingHeader artifact={artifact} interactive={false} />
       {artifact.kind === 'param_picker' ? (
         <div className="flex min-w-0 flex-col gap-2">
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
@@ -454,20 +496,293 @@ function PassthroughArtifact({ artifact }: { artifact: DecisionParamPickerArtifa
   )
 }
 
+function BindingHeader({
+  artifact,
+  interactive = true,
+}: {
+  artifact: DecisionParamPickerArtifact | DecisionApprovalMatrixArtifact
+  interactive?: boolean
+}) {
+  const bindOptions = artifact.bind_options ?? []
+  return (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">
+          {artifact.title}
+        </h3>
+        <span className="rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10.5px] text-muted-foreground">
+          {interactive ? 'Local binding · no write' : 'Display only · controls next milestone'}
+        </span>
+      </div>
+      {bindOptions.length > 0 && (
+        <div className="text-[11px] text-muted-foreground">Binds options · {bindOptions.join(' · ')}</div>
+      )}
+    </>
+  )
+}
+
+function clampSliderValue(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min
+  return Math.max(min, Math.min(max, value))
+}
+
+/**
+ * Interactive, controlled parameter picker. Values come from the parent and
+ * every edit emits the full next map; derived SafeExpr values (including
+ * already-hydrated `live_ref`s) recompute locally. No network calls, no submit
+ * authority, and display-only passthrough when `onChange` is absent/readOnly.
+ */
+export function ParamPickerBlock({
+  artifact,
+  value,
+  onChange,
+  liveData,
+  readOnly,
+  className,
+}: ParamPickerBlockProps) {
+  if (typeof onChange !== 'function' || readOnly) {
+    return <PassthroughArtifact artifact={artifact} />
+  }
+  const values = resolveParamValues(artifact, value)
+  const derived = computeDerivedValues(artifact, values, liveData)
+  const emit = (key: string, raw: unknown): void => {
+    const next = nextParamValues(artifact, values, key, raw)
+    if (next) onChange(next)
+  }
+
+  return (
+    <div
+      data-testid="decision-param-picker"
+      data-binding-kind="param_picker"
+      className={cn('flex min-w-0 flex-col gap-2', className)}
+    >
+      <BindingHeader artifact={artifact} />
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {artifact.params.map((param) => {
+          const current = values[param.key]
+          const numeric = param.type === 'int' || param.type === 'number'
+          const numericValue = typeof current === 'number'
+            ? current
+            : typeof current === 'boolean'
+              ? (current ? 1 : 0)
+              : Number(current)
+          const min = param.min
+          const max = param.max
+          const useSlider = numeric && typeof min === 'number' && typeof max === 'number' && max > min
+          const step = param.step !== undefined ? param.step : 1
+          return (
+            <li
+              key={param.key}
+              data-testid={`decision-param-${param.key}`}
+              data-param-key={param.key}
+              data-param-type={param.type}
+              className="min-w-0 rounded-md border border-border bg-card px-2.5 py-1.5"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="text-[12px] font-medium text-foreground">{param.label}</span>
+                <span className="font-mono text-[10.5px] text-muted-foreground">{param.key}</span>
+                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{param.type}</span>
+                {param.unit && <span className="text-[10.5px] text-muted-foreground">{param.unit}</span>}
+              </div>
+              <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-2">
+                {useSlider && (
+                  <Slider
+                    className="min-w-[140px] flex-1"
+                    min={min}
+                    max={max}
+                    step={step}
+                    value={[clampSliderValue(numericValue, min, max)]}
+                    onValueChange={(nextValues) => {
+                      const next = nextValues[0]
+                      if (typeof next === 'number') emit(param.key, next)
+                    }}
+                    aria-label={param.label}
+                    thumbProps={{
+                      'data-testid': `decision-param-slider-${param.key}`,
+                      'aria-label': param.label,
+                      'aria-valuetext': `${formatValue(current)}${param.unit ? ` ${param.unit}` : ''}`,
+                    }}
+                  />
+                )}
+                {numeric && (
+                  <Input
+                    type="number"
+                    className="w-24 shrink-0"
+                    min={min}
+                    max={max}
+                    step={param.type === 'int' ? step : param.step ?? 'any'}
+                    value={formatValue(current)}
+                    onChange={(event) => emit(param.key, event.target.value)}
+                    aria-label={param.label}
+                    data-testid={`decision-param-input-${param.key}`}
+                  />
+                )}
+                {param.type === 'bool' && (
+                  <Switch
+                    checked={Boolean(current)}
+                    onCheckedChange={(checked) => emit(param.key, checked === true)}
+                    aria-label={param.label}
+                    data-testid={`decision-param-switch-${param.key}`}
+                  />
+                )}
+                {param.type === 'enum' && (
+                  <select
+                    className="h-7 min-w-36 rounded-md border border-input bg-muted px-2 py-1 text-[12px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    value={typeof current === 'string' ? current : ''}
+                    onChange={(event) => emit(param.key, event.target.value)}
+                    aria-label={param.label}
+                    data-testid={`decision-param-select-${param.key}`}
+                  >
+                    {(param.choices ?? []).map((choice) => (
+                      <option key={choice} value={choice}>
+                        {choice}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="mt-1 flex min-w-0 flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground">
+                <span>default {formatValue(param.default)}</span>
+                {param.choices && param.choices.length > 0 && <span>choices · {param.choices.join(' / ')}</span>}
+                {param.min !== undefined && <span>min {formatValue(param.min)}</span>}
+                {param.max !== undefined && <span>max {formatValue(param.max)}</span>}
+                {param.step !== undefined && <span>step {formatValue(param.step)}</span>}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+      {derived.length > 0 && (
+        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+          {derived.map((item) => (
+            <li
+              key={item.key}
+              data-testid="decision-derived"
+              data-derived-key={item.key}
+              data-derived-value={item.value === null ? '' : String(item.value)}
+              data-derived-warning={item.warning ?? undefined}
+              className="min-w-0 rounded-md border border-dashed border-border bg-muted/20 px-2.5 py-1.5"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="text-[12px] font-medium text-foreground">{item.label}</span>
+                <span className="font-mono text-[10.5px] text-muted-foreground">{item.key}</span>
+                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{item.format}</span>
+                <span
+                  data-testid={`decision-derived-value-${item.key}`}
+                  className="ml-auto font-mono text-[12.5px] font-semibold text-foreground tabular-nums"
+                >
+                  {item.text}
+                </span>
+              </div>
+              <div className="mt-1 flex min-w-0 flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground">
+                {item.warning && (
+                  <span className="text-destructive" data-testid={`decision-derived-warning-${item.key}`}>
+                    {item.warning === 'above' ? 'above warning threshold' : 'below warning threshold'}
+                  </span>
+                )}
+                {item.spec.warn_above !== undefined && <span>warn above {formatValue(item.spec.warn_above)}</span>}
+                {item.spec.warn_below !== undefined && <span>warn below {formatValue(item.spec.warn_below)}</span>}
+                <span className="break-all font-mono text-[10.5px]">expr · {formatValue(item.spec.expr)}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Interactive, controlled approval matrix with one local toggle per row.
+ * It only emits the next row map to the parent; it never renders a submit
+ * action or writes to the server.
+ */
+export function ApprovalMatrixBlock({
+  artifact,
+  value,
+  onChange,
+  readOnly,
+  className,
+}: ApprovalMatrixBlockProps) {
+  if (typeof onChange !== 'function' || readOnly) {
+    return <PassthroughArtifact artifact={artifact} />
+  }
+  const values = resolveApprovalValues(artifact, value)
+  const emit = (key: string, checked: boolean): void => {
+    const next = nextApprovalValues(artifact, values, key, checked ? 'approve' : 'hold')
+    if (next) onChange(next)
+  }
+
+  return (
+    <div
+      data-testid="decision-approval-matrix"
+      data-binding-kind="approval_matrix"
+      className={cn('flex min-w-0 flex-col gap-2', className)}
+    >
+      <BindingHeader artifact={artifact} />
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {artifact.items.map((item) => {
+          const state = values[item.key]
+          const checked = state === 'approve'
+          return (
+            <li
+              key={item.key}
+              data-testid={`decision-approval-row-${item.key}`}
+              data-item-key={item.key}
+              data-approval-state={state}
+              className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="text-[12px] font-medium text-foreground">{item.label}</span>
+                  <span className="font-mono text-[10.5px] text-muted-foreground">{item.key}</span>
+                </div>
+                {item.detail && <span className="text-[11.5px] text-muted-foreground">{item.detail}</span>}
+              </div>
+              <span
+                data-testid={`decision-approval-state-${item.key}`}
+                className="font-mono text-[10.5px] text-muted-foreground"
+              >
+                {state}
+              </span>
+              <Switch
+                checked={checked}
+                onCheckedChange={(next) => emit(item.key, next === true)}
+                aria-label={item.label}
+                data-testid={`decision-approval-toggle-${item.key}`}
+              />
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
 function ArtifactBody({
   artifact,
   view,
   provenance,
   span2,
+  value,
+  onChange,
+  liveData,
+  readOnly,
 }: {
   artifact: DecisionArtifact
   view: DecisionView
   provenance?: string
   span2?: boolean
+  value?: Record<string, unknown>
+  onChange?: (next: Record<string, unknown>) => void
+  liveData?: Record<string, unknown> | null
+  readOnly?: boolean
 }) {
   const widget = asWidget(artifact)
   const live = artifact.kind.startsWith('live_')
   const showProvenance = !live && Boolean(provenance)
+  const baseLive = (view.resolved_live as unknown as Record<string, unknown> | undefined) ?? {}
+  const resolvedLive = liveData ? { ...baseLive, ...liveData } : baseLive
   return (
     <div
       data-testid="decision-artifact"
@@ -485,8 +800,22 @@ function ArtifactBody({
           result={view.resolved_live ? view.resolved_live[artifact.id] : undefined}
         />
       )}
-      {!widget && !live && (artifact.kind === 'param_picker' || artifact.kind === 'approval_matrix') && (
-        <PassthroughArtifact artifact={artifact} />
+      {!widget && !live && artifact.kind === 'param_picker' && (
+        <ParamPickerBlock
+          artifact={artifact}
+          value={value}
+          onChange={onChange as ((next: ParamPickerValue) => void) | undefined}
+          liveData={resolvedLive}
+          readOnly={readOnly}
+        />
+      )}
+      {!widget && !live && artifact.kind === 'approval_matrix' && (
+        <ApprovalMatrixBlock
+          artifact={artifact}
+          value={value}
+          onChange={onChange as ((next: ApprovalMatrixValue) => void) | undefined}
+          readOnly={readOnly}
+        />
       )}
       {!widget && !live && artifact.kind !== 'param_picker' && artifact.kind !== 'approval_matrix' && (
         <div data-testid="decision-artifact-passthrough" className="text-[12px] text-muted-foreground">
@@ -529,7 +858,19 @@ function GridRow({
   )
 }
 
-export function DecisionArtifactView({ view, provenance }: DecisionArtifactViewProps) {
+export function DecisionArtifactView({
+  view,
+  provenance,
+  value,
+  values,
+  onChange,
+  paramValues,
+  onParamChange,
+  approvalValues,
+  onApprovalChange,
+  liveData,
+  readOnly,
+}: DecisionArtifactViewProps) {
   if (!view || !Array.isArray(view.artifacts) || view.artifacts.length === 0) {
     const warnings = view && Array.isArray(view.warnings) ? view.warnings : []
     if (warnings.length === 0) return null
@@ -569,12 +910,68 @@ export function DecisionArtifactView({ view, provenance }: DecisionArtifactViewP
   }
   if (rootId) collectRefs(rootId)
 
+  const sharedValues = values ?? value
+  const bindingValueFor = (artifactId: string): Record<string, unknown> | undefined => {
+    if (sharedValues && typeof sharedValues === 'object') {
+      const scoped = sharedValues[artifactId]
+      if (scoped && typeof scoped === 'object' && !Array.isArray(scoped)) {
+        return scoped as Record<string, unknown>
+      }
+      // A single Group C artifact may be controlled with its values directly.
+      return sharedValues as Record<string, unknown>
+    }
+    return undefined
+  }
+  const paramValueFor = (artifactId: string, kind: string): Record<string, unknown> | undefined => {
+    const scoped = paramValues && typeof paramValues === 'object' ? paramValues[artifactId] : undefined
+    if (scoped) return scoped as Record<string, unknown>
+    if (kind === 'param_picker') return bindingValueFor(artifactId)
+    return undefined
+  }
+  const approvalValueFor = (artifactId: string, kind: string): Record<string, unknown> | undefined => {
+    const scoped = approvalValues && typeof approvalValues === 'object' ? approvalValues[artifactId] : undefined
+    if (scoped) return scoped as Record<string, unknown>
+    if (kind === 'approval_matrix') return bindingValueFor(artifactId)
+    return undefined
+  }
+  const bindingHandlerFor = (
+    artifactId: string,
+    kind: string,
+  ): ((next: Record<string, unknown>) => void) | undefined => {
+    if (kind === 'param_picker' && onParamChange) {
+      return (next) => onParamChange(artifactId, next as ParamPickerValue)
+    }
+    if (kind === 'approval_matrix' && onApprovalChange) {
+      return (next) => onApprovalChange(artifactId, next as ApprovalMatrixValue)
+    }
+    if (onChange) return (next) => onChange(artifactId, next)
+    return undefined
+  }
+
   const renderArtifactById = (artifactId: string, span2?: boolean): ReactNode => {
     const artifact = byId.get(artifactId)
     // Keep artifact containers keyed by node wrapper; missing artifact ids render nothing.
-    return artifact ? (
-      <ArtifactBody artifact={artifact} view={view} provenance={provenance} span2={span2} />
-    ) : null
+    if (!artifact) return null
+    const valueFor = artifact.kind === 'param_picker'
+      ? paramValueFor(artifactId, artifact.kind)
+      : artifact.kind === 'approval_matrix'
+        ? approvalValueFor(artifactId, artifact.kind)
+        : undefined
+    const handler = artifact.kind === 'param_picker' || artifact.kind === 'approval_matrix'
+      ? bindingHandlerFor(artifactId, artifact.kind)
+      : undefined
+    return (
+      <ArtifactBody
+        artifact={artifact}
+        view={view}
+        provenance={provenance}
+        span2={span2}
+        value={valueFor}
+        onChange={handler}
+        liveData={liveData}
+        readOnly={readOnly}
+      />
+    )
   }
 
   const renderNode = (nodeId: string): ReactNode => {

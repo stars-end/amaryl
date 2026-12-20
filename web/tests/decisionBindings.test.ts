@@ -19,6 +19,17 @@ const globals: Record<string, unknown> = {
   HTMLCollection: win.HTMLCollection,
   DocumentFragment: win.DocumentFragment,
   Event: win.Event,
+  EventTarget: win.EventTarget,
+  MessageEvent: win.MessageEvent,
+  HTMLFormElement: win.HTMLFormElement,
+  HTMLInputElement: win.HTMLInputElement,
+  HTMLButtonElement: win.HTMLButtonElement,
+  HTMLSelectElement: win.HTMLSelectElement,
+  HTMLTextAreaElement: win.HTMLTextAreaElement,
+  HTMLDivElement: win.HTMLDivElement,
+  HTMLSpanElement: win.HTMLSpanElement,
+  HTMLImageElement: win.HTMLImageElement,
+  HTMLAnchorElement: win.HTMLAnchorElement,
   navigator: win.navigator,
   getComputedStyle: win.getComputedStyle,
   requestAnimationFrame: win.requestAnimationFrame,
@@ -41,6 +52,9 @@ Object.defineProperty(globalThis, 'history', {
 })
 Object.defineProperty(globalThis, 'screen', { value: { width: 1024, height: 768 }, configurable: true, writable: true })
 Object.defineProperty(globalThis, 'window', { value: globalThis, configurable: true, writable: true })
+// React's ChangeEventPlugin probes `oninput` on `document`; linkedom leaves it undefined.
+if (!('oninput' in doc)) doc.oninput = null
+if (!('onchange' in doc)) doc.onchange = null
 if (!(globalThis as any).addEventListener) (globalThis as any).addEventListener = () => {}
 if (!(globalThis as any).removeEventListener) (globalThis as any).removeEventListener = () => {}
 if (!(globalThis as any).dispatchEvent) (globalThis as any).dispatchEvent = () => true
@@ -75,7 +89,7 @@ const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { act } = React
 
-const { ParamPickerBlock, ApprovalMatrixBlock } = (await loadTsx(
+const { ParamPickerBlock, ApprovalMatrixBlock, DecisionArtifactView } = (await loadTsx(
   'src/components/decision-blocks/DecisionArtifactView.tsx',
 )) as Record<string, (p: any) => any>
 
@@ -256,7 +270,9 @@ describe('ParamPickerBlock controlled interactions', () => {
 
     const select = container.querySelector('[data-testid="decision-param-select-mode"]')
     assert.ok(select, 'expected a select for an enum param')
-    select.value = 'fast'
+    const fastOption = select.querySelector('option[value="fast"]')
+    assert.ok(fastOption, 'expected the enum choice option')
+    fastOption.selected = true
     await act(async () => {
       dispatch(select, 'change')
     })
@@ -264,7 +280,9 @@ describe('ParamPickerBlock controlled interactions', () => {
 
     const numberInput = container.querySelector('[data-testid="decision-param-input-ratio"]')
     assert.ok(numberInput, 'expected a number input for an unbounded number param')
-    numberInput.value = '3.5'
+    const inputSetter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set
+    if (inputSetter) inputSetter.call(numberInput, '3.5')
+    else numberInput.setAttribute('value', '3.5')
     await act(async () => {
       dispatch(numberInput, 'input')
     })
@@ -298,6 +316,52 @@ describe('ApprovalMatrixBlock controlled interactions', () => {
     assert.deepEqual(changes[changes.length - 1], { security: 'approve', ops: 'approve' })
     assert.equal(container.querySelector('[data-testid="decision-approval-toggle-ops"]')?.getAttribute('aria-checked'), 'true')
     assert.match(container.textContent, /Ops/)
+  })
+})
+
+describe('DecisionArtifactView binding wiring', () => {
+  it('wires controlled value/onChange and view.resolved_live into both blocks', async () => {
+    const view = {
+      layout: null,
+      warnings: [],
+      resolved_live: liveData,
+      artifacts: [
+        { id: 'quota_left', kind: 'live_quota', title: 'Quota', providers: ['claude'] },
+        pickerArtifact,
+        matrixArtifact,
+      ],
+    }
+    const changes: Array<[string, Record<string, unknown>]> = []
+    function Harness() {
+      const [value, setValue] = React.useState<Record<string, unknown>>({ pick: { amount: 180 } })
+      return React.createElement(DecisionArtifactView, {
+        view,
+        value,
+        onChange: (artifactId: string, next: Record<string, unknown>) => {
+          changes.push([artifactId, next])
+          setValue({ ...value, [artifactId]: next })
+        },
+      })
+    }
+    const { container } = await mount(React.createElement(Harness))
+    assert.match(container.textContent, /\$200\.00/)
+
+    const slider = container.querySelector('[data-testid="decision-param-slider-amount"]')
+    assert.ok(slider)
+    await act(async () => {
+      dispatch(slider, 'keydown', { key: 'ArrowRight' })
+    })
+    assert.equal(changes[changes.length - 1][0], 'pick')
+    assert.equal(changes[changes.length - 1][1].amount, 190)
+    assert.match(container.textContent, /\$210\.00/)
+
+    const toggle = container.querySelector('[data-testid="decision-approval-toggle-security"]')
+    assert.ok(toggle)
+    await act(async () => {
+      toggle.dispatchEvent(new win.Event('click', { bubbles: true }))
+    })
+    assert.equal(changes[changes.length - 1][0], 'appr')
+    assert.deepEqual(changes[changes.length - 1][1], { security: 'hold', ops: 'hold' })
   })
 })
 
