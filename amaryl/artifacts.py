@@ -34,6 +34,9 @@ ARTIFACT_KINDS: tuple[str, ...] = (
     "jpeg",
     "webp",
     "gif",
+    "mp4",
+    "webm",
+    "mov",
     "md",
     "txt",
     "html",
@@ -43,6 +46,7 @@ ARTIFACT_KINDS: tuple[str, ...] = (
     "diagramjson",
 )
 IMAGE_KINDS = frozenset({"png", "jpeg", "webp", "gif"})
+VIDEO_KINDS = frozenset({"mp4", "webm", "mov"})
 TEXT_KINDS = frozenset({"md", "txt", "html", "mmd", "dot", "svg", "diagramjson"})
 # SVG and HTML are never served as executable documents: they go out as
 # text/plain + attachment + CSP sandbox.
@@ -53,6 +57,9 @@ KIND_MIMES: dict[str, str] = {
     "jpeg": "image/jpeg",
     "webp": "image/webp",
     "gif": "image/gif",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "mov": "video/quicktime",
     "md": "text/markdown",
     "txt": "text/plain",
     "html": "text/html",
@@ -65,6 +72,8 @@ KIND_MIMES: dict[str, str] = {
 MAX_TEXT_BYTES = 512 * 1024
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 50_000_000
+MAX_VIDEO_BYTES = 100 * 1024 * 1024
+MAX_FRAME_BYTES = 2 * 1024 * 1024
 MAX_ARTIFACT_TOTAL_BYTES = 150 * 1024 * 1024
 MAX_FILES_PER_ARTIFACT = 256
 MAX_WIDGETS = 64
@@ -165,6 +174,10 @@ class ArtifactUnsupported(ArtifactError):
     status_code = 415
 
 
+class ArtifactRangeNotSatisfiable(ArtifactError):
+    status_code = 416
+
+
 def _now_utc(clock: Callable[[], datetime] | None = None) -> datetime:
     dt = clock() if clock is not None else datetime.now(timezone.utc)
     if dt.tzinfo is None:
@@ -229,6 +242,111 @@ def _sniff_image(data: bytes) -> tuple[str, str] | None:
         return "gif", KIND_MIMES["gif"]
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp", KIND_MIMES["webp"]
+    return None
+
+
+_MP4_BRANDS = frozenset(
+    {
+        b"isom",
+        b"iso2",
+        b"iso3",
+        b"iso4",
+        b"iso5",
+        b"iso6",
+        b"iso7",
+        b"iso8",
+        b"mp41",
+        b"mp42",
+        b"mp71",
+        b"avc1",
+        b"dash",
+        b"msnv",
+        b"M4V ",
+        b"m4v ",
+        b"F4V ",
+        b"f4v ",
+        b"3gp4",
+        b"3gp5",
+        b"3gp6",
+        b"3g2a",
+    }
+)
+_MOV_BRANDS = frozenset({b"qt  "})
+_ISO_MEDIA_ATOMS = frozenset({b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"})
+
+
+def _read_ebml_vint(data: bytes, pos: int, *, keep_marker: bool) -> tuple[int, int] | None:
+    if pos < 0 or pos >= len(data):
+        return None
+    first = data[pos]
+    if first == 0:
+        return None
+    mask = 0x80
+    length = 1
+    while length <= 8 and not (first & mask):
+        mask >>= 1
+        length += 1
+    if length > 8 or pos + length > len(data):
+        return None
+    if keep_marker:
+        value = int.from_bytes(data[pos : pos + length], "big")
+    else:
+        value = first & (mask - 1)
+        for offset in range(1, length):
+            value = (value << 8) | data[pos + offset]
+    return value, pos + length
+
+
+def _ebml_doc_type(data: bytes) -> bytes | None:
+    if not data.startswith(b"\x1a\x45\xdf\xa3"):
+        return None
+    size = _read_ebml_vint(data, 4, keep_marker=False)
+    if size is None:
+        return None
+    header_size, pos = size
+    if header_size <= 0 or header_size > 4096 or pos + header_size > len(data):
+        return None
+    end = pos + header_size
+    while pos < end:
+        id_v = _read_ebml_vint(data, pos, keep_marker=True)
+        if id_v is None:
+            return None
+        elem_id, pos = id_v
+        size_v = _read_ebml_vint(data, pos, keep_marker=False)
+        if size_v is None:
+            return None
+        elem_size, pos = size_v
+        if pos + elem_size > len(data):
+            return None
+        if elem_id == 0x4282:
+            return data[pos : pos + elem_size]
+        pos += elem_size
+    return None
+
+
+def _sniff_video(data: bytes) -> tuple[str, str] | None:
+    """Detect MP4, MOV (ISO BMFF) and WebM (EBML DocType) from content bytes."""
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        major = data[8:12]
+        if major in _MOV_BRANDS:
+            return "mov", KIND_MIMES["mov"]
+        if major in _MP4_BRANDS:
+            return "mp4", KIND_MIMES["mp4"]
+        box_size = int.from_bytes(data[:4], "big")
+        if 16 <= box_size <= len(data):
+            for offset in range(16, box_size - 3, 4):
+                brand = data[offset : offset + 4]
+                if brand in _MOV_BRANDS:
+                    return "mov", KIND_MIMES["mov"]
+                if brand in _MP4_BRANDS:
+                    return "mp4", KIND_MIMES["mp4"]
+        return None
+    if len(data) >= 8 and data[4:8] in _ISO_MEDIA_ATOMS:
+        if int.from_bytes(data[:4], "big") >= 8:
+            return "mov", KIND_MIMES["mov"]
+        return None
+    if data.startswith(b"\x1a\x45\xdf\xa3") and _ebml_doc_type(data) == b"webm":
+        return "webm", KIND_MIMES["webm"]
     return None
 
 
@@ -365,6 +483,9 @@ def sniff_content(data: bytes) -> tuple[str, str]:
     image = _sniff_image(data)
     if image is not None:
         return image
+    video = _sniff_video(data)
+    if video is not None:
+        return video
     return _sniff_text(data)
 
 
@@ -550,7 +671,7 @@ class ArtifactStore:
             lst = os.lstat(path)
         except OSError as exc:
             raise ArtifactNotFound("Source file is not readable") from exc
-        if lst.st_size > MAX_IMAGE_BYTES:
+        if lst.st_size > MAX_VIDEO_BYTES:
             raise ArtifactTooLarge("File exceeds the maximum ingest size")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         try:
@@ -565,6 +686,7 @@ class ArtifactStore:
                 fd = -1
                 head = handle.read(min(fst.st_size, 65536))
                 image = _sniff_image(head)
+                video = None if image is not None else _sniff_video(head)
                 if image is not None:
                     if fst.st_size > MAX_IMAGE_BYTES:
                         raise ArtifactTooLarge("Image exceeds the 10 MB cap")
@@ -577,6 +699,15 @@ class ArtifactStore:
                     width, height = image_dimensions(kind, data)
                     if width * height > MAX_IMAGE_PIXELS:
                         raise ArtifactTooLarge("Image exceeds the 50 MP cap")
+                elif video is not None:
+                    if fst.st_size > MAX_VIDEO_BYTES:
+                        raise ArtifactTooLarge("Video exceeds the 100 MB cap")
+                    data = head + handle.read(MAX_VIDEO_BYTES + 1 - len(head))
+                    if len(data) > MAX_VIDEO_BYTES:
+                        raise ArtifactTooLarge("Video exceeds the 100 MB cap")
+                    if _PRIVATE_KEY_RE.search(head):
+                        raise ArtifactForbidden("Private key material cannot be ingested")
+                    kind, mime = video
                 else:
                     if fst.st_size > MAX_TEXT_BYTES:
                         raise ArtifactTooLarge("Text artifact exceeds the 512 KB cap")
@@ -955,6 +1086,83 @@ class ArtifactStore:
             raise ArtifactError("Stored artifact failed its integrity check", status_code=500)
         return manifest, entry, data
 
+    def store_frame(
+        self,
+        artifact_id: str,
+        data: bytes,
+        *,
+        content_type: str = "image/png",
+    ) -> dict[str, Any]:
+        """Store a paused-frame PNG beside one artifact, content-addressed by sha256.
+
+        Accepts only image/png whose bytes carry the PNG signature, caps the body at
+        2 MB, writes under ``<artifact>/frames/<sha256>.png`` only, and is idempotent:
+        the same bytes return the same descriptor without rewriting the file.
+        """
+        media_type = content_type.split(";", 1)[0].strip().lower() if isinstance(content_type, str) else ""
+        if media_type != "image/png":
+            raise ArtifactUnsupported("Frame uploads must be image/png")
+        if not isinstance(data, (bytes, bytearray)):
+            raise ArtifactBadRequest("Frame body must be bytes")
+        raw = bytes(data)
+        if len(raw) > MAX_FRAME_BYTES:
+            raise ArtifactTooLarge("Frame exceeds the 2 MB cap")
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ArtifactUnsupported("Frame is not a PNG image")
+
+        artifact_dir, _manifest = self._artifact_dir(artifact_id)
+        real_store = Path(os.path.realpath(self.store_dir))
+        real_artifact = Path(os.path.realpath(artifact_dir))
+        if not _is_within(real_artifact, real_store) or real_artifact == real_store:
+            raise ArtifactForbidden("Artifact directory escapes the store")
+        frames_dir = artifact_dir / "frames"
+        if frames_dir.is_symlink():
+            raise ArtifactForbidden("Artifact frame path is not a directory")
+        try:
+            frames_dir.mkdir(mode=0o755, exist_ok=True)
+        except OSError as exc:
+            raise ArtifactError("Artifact frame directory cannot be created") from exc
+        if not frames_dir.is_dir():
+            raise ArtifactError("Artifact frame path is not a directory")
+        real_frames = Path(os.path.realpath(frames_dir))
+        if not _is_within(real_frames, real_artifact) or real_frames == real_artifact:
+            raise ArtifactForbidden("Artifact frame path escapes its artifact")
+
+        sha256 = hashlib.sha256(raw).hexdigest()
+        frame_file = f"{sha256}.png"
+        target = frames_dir / frame_file
+        if target.is_symlink():
+            raise ArtifactForbidden("Artifact frame path is not a regular file")
+        if os.path.lexists(target):
+            if not target.is_file():
+                raise ArtifactError("Artifact frame store entry is invalid")
+            real_target = Path(os.path.realpath(target))
+            if not _is_within(real_target, real_frames):
+                raise ArtifactForbidden("Artifact frame escapes its artifact")
+            try:
+                existing = target.read_bytes()
+            except OSError as exc:
+                raise ArtifactError("Artifact frame store entry is unreadable") from exc
+            if existing != raw:
+                raise ArtifactError("Artifact frame store entry is corrupt", status_code=500)
+            return {"frameFile": frame_file, "sha256": sha256, "bytes": len(raw)}
+
+        real_target = Path(os.path.realpath(target))
+        if not _is_within(real_target, real_frames):
+            raise ArtifactForbidden("Artifact frame escapes its artifact")
+        try:
+            self._write_readonly(target, raw)
+        except FileExistsError:
+            try:
+                existing = target.read_bytes()
+            except OSError as exc:
+                raise ArtifactError("Artifact frame store entry is unreadable") from exc
+            if existing != raw:
+                raise ArtifactError("Artifact frame store entry is corrupt", status_code=500)
+        except OSError as exc:
+            raise ArtifactError("Artifact frame could not be stored") from exc
+        return {"frameFile": frame_file, "sha256": sha256, "bytes": len(raw)}
+
     # --- retention ---------------------------------------------------------
 
     def prune(self, *, repo: str | None = None, now: datetime | None = None) -> list[str]:
@@ -1051,6 +1259,45 @@ class ArtifactStore:
             return False
 
 
+def resolve_byte_range(value: str | None, total: int) -> tuple[int, int] | None:
+    """Resolve one HTTP Range header against a file of ``total`` bytes.
+
+    Returns an inclusive (start, end) span, None when no Range header was sent,
+    and raises ``ArtifactRangeNotSatisfiable`` for malformed or unsatisfiable ranges.
+    """
+    if value is None or not value.strip():
+        return None
+    header = value.strip()
+    unit, sep, spec = header.partition("=")
+    if not sep or unit.strip().lower() != "bytes":
+        raise ArtifactRangeNotSatisfiable("Invalid Range header")
+    spec = spec.strip()
+    if not spec or "," in spec or "-" not in spec:
+        raise ArtifactRangeNotSatisfiable("Invalid Range header")
+    start_s, _, end_s = spec.partition("-")
+    if total <= 0:
+        raise ArtifactRangeNotSatisfiable("Requested range not satisfiable")
+    if start_s == "":
+        if not end_s.isdigit():
+            raise ArtifactRangeNotSatisfiable("Invalid Range header")
+        suffix = int(end_s)
+        if suffix <= 0:
+            raise ArtifactRangeNotSatisfiable("Requested range not satisfiable")
+        return max(0, total - suffix), total - 1
+    if not start_s.isdigit():
+        raise ArtifactRangeNotSatisfiable("Invalid Range header")
+    start = int(start_s)
+    if end_s == "":
+        end = total - 1
+    else:
+        if not end_s.isdigit():
+            raise ArtifactRangeNotSatisfiable("Invalid Range header")
+        end = int(end_s)
+    if start >= total or end < start:
+        raise ArtifactRangeNotSatisfiable("Requested range not satisfiable")
+    return start, min(end, total - 1)
+
+
 def serving_content(entry: dict[str, Any]) -> tuple[str, dict[str, str]]:
     """Return the safe Content-Type and per-kind response headers for a stored file."""
     kind = str(entry.get("kind") or "")
@@ -1058,7 +1305,7 @@ def serving_content(entry: dict[str, Any]) -> tuple[str, dict[str, str]]:
     ascii_name = name.encode("ascii", "replace").decode("ascii")
     ascii_name = ascii_name.replace('"', "'").replace("\r", "").replace("\n", "")
     quoted = quote(name, safe="")
-    if kind in IMAGE_KINDS:
+    if kind in IMAGE_KINDS or kind in VIDEO_KINDS:
         content_type = KIND_MIMES.get(kind, "application/octet-stream")
         disposition = f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{quoted}'
     elif kind in DOCUMENT_KINDS:

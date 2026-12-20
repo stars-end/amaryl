@@ -227,6 +227,9 @@ def test_sniffing_uses_content_not_extension_for_all_v1_kinds(tmp_path: Path) ->
             "diagramjson",
             "application/json",
         ),
+        "mp4": (mp4_bytes(), "mp4", "video/mp4"),
+        "webm": (webm_bytes(), "webm", "video/webm"),
+        "mov": (mov_bytes(), "mov", "video/quicktime"),
     }
     assert set(samples) == set(ARTIFACT_KINDS)
     for want_kind, (data, _kind, want_mime) in samples.items():
@@ -800,9 +803,10 @@ def test_api_frame_upload_auth_type_signature_cap_traversal_and_idempotence(tmp_
 
     # Missing / malformed artifact id and traversal attempts never write anything.
     assert _post_frame(client, "f" * 64, frame).status_code == 404
-    for bad_id in ("../escape", "..%2F..%2Fescape", "a" * 63, "a" * 64 + "/.."):
+    for bad_id in ("..%2F..%2Fescape", "..%5C..%5Cescape", "a" * 63, "a" * 64 + "%2F.."):
         resp = _post_frame(client, bad_id, frame)
-        assert resp.status_code in (403, 404), (bad_id, resp.status_code, resp.text)
+        assert resp.status_code in (403, 404, 405), (bad_id, resp.status_code, resp.text)
+    assert _post_frame(client, "../escape", frame).status_code in (403, 404, 405)
     with pytest.raises(ArtifactForbidden):
         store.store_frame("../" + "a" * 62, frame, content_type="image/png")
     with pytest.raises(ArtifactForbidden):

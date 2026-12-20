@@ -35,7 +35,15 @@ from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
 from ..asks import detail_ask
 from ..asks import question_comment_body
-from ..artifacts import ARTIFACT_SECURITY_HEADERS, ArtifactError, ArtifactStore, serving_content
+from ..artifacts import (
+    ARTIFACT_SECURITY_HEADERS,
+    MAX_FRAME_BYTES,
+    ArtifactError,
+    ArtifactRangeNotSatisfiable,
+    ArtifactStore,
+    resolve_byte_range,
+    serving_content,
+)
 from ..backend import (
     _run_bd,
     default_repo_for_issue,
@@ -209,7 +217,13 @@ class _SseSafeGZipMiddleware:
             return
         path = str(scope.get("path") or "")
         accept = Headers(scope=scope).get("accept", "").lower()
-        if "text/event-stream" in accept or path.endswith("/events") or path.endswith("/event"):
+        if (
+            "text/event-stream" in accept
+            or path.endswith("/events")
+            or path.endswith("/event")
+            or path == "/api/artifacts"
+            or path.startswith("/api/artifacts/")
+        ):
             await self.app(scope, receive, send)
             return
         await self._gzip(scope, receive, send)
@@ -2956,6 +2970,7 @@ def create_app(
     @app.get("/api/artifacts/{artifact_id}/files/{file_name}")
     @app.get("/api/artifacts/{artifact_id}/file/{file_name}")
     async def api_artifact_file(
+        request: Request,
         artifact_id: str,
         file_name: str,
         _: CallerIdentity = Depends(require_caller),
@@ -2965,14 +2980,70 @@ def create_app(
         except ArtifactError as exc:
             raise _artifact_http_exc(exc) from exc
         content_type, headers = serving_content(entry)
+        total = len(data)
+        base_headers = {
+            "Content-Type": content_type,
+            "Cache-Control": "private, no-store",
+            "Accept-Ranges": "bytes",
+            **headers,
+        }
+        try:
+            span = resolve_byte_range(request.headers.get("range"), total)
+        except ArtifactRangeNotSatisfiable as exc:
+            return Response(
+                status_code=416,
+                content=b"",
+                headers={**base_headers, "Content-Range": f"bytes */{total}"},
+            )
+        if span is None:
+            return Response(
+                content=data,
+                headers={**base_headers, "Content-Length": str(total)},
+            )
+        start, end = span
+        chunk = data[start : end + 1]
         return Response(
-            content=data,
+            content=chunk,
+            status_code=206,
             headers={
-                "Content-Type": content_type,
-                "Cache-Control": "private, no-store",
-                **headers,
+                **base_headers,
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
             },
         )
+
+    @app.post("/api/artifacts/{artifact_id}/frames")
+    async def api_artifact_frame_upload(
+        request: Request,
+        artifact_id: str,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        content_type = request.headers.get("content-type", "")
+        if content_type.split(";", 1)[0].strip().lower() != "image/png":
+            exc = ArtifactError("Frame uploads must be image/png", status_code=415)
+            raise _artifact_http_exc(exc)
+        chunks: list[bytes] = []
+        size = 0
+        try:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > MAX_FRAME_BYTES:
+                    exc = ArtifactError("Frame exceeds the 2 MB cap", status_code=413)
+                    raise _artifact_http_exc(exc)
+                chunks.append(chunk)
+        except ArtifactError:
+            raise
+        try:
+            descriptor = artifact_store.store_frame(
+                artifact_id,
+                b"".join(chunks),
+                content_type=content_type,
+            )
+        except ArtifactError as exc:
+            raise _artifact_http_exc(exc) from exc
+        return _artifact_json(descriptor)
 
     index_html = dist / "index.html"
     bundle_missing_html: str | None = None
