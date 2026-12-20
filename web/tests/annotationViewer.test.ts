@@ -51,6 +51,9 @@ describe('ArtifactsView: the Interact | Annotate toggle', () => {
     ['Markdown', 'spec.md', 'md', true],
     ['text', 'notes.txt', 'txt', true],
     ['HTML', 'page.html', 'html', true],
+    ['MP4 video', 'clip.mp4', 'mp4', true],
+    ['WebM video', 'clip.webm', 'webm', true],
+    ['MOV video', 'clip.mov', 'mov', true],
     ['GIF (out of scope)', 'anim.gif', 'gif', false],
   ]
   for (const [label, name, kind, shown] of cases) {
@@ -266,5 +269,94 @@ describe('Annotate mode source: no send and no store write', () => {
     assert.ok(statusAt >= 0 && frameAt > statusAt, 'the HTML status strip precedes the frame')
     assert.ok(overlayAt > frameAt, 'the HTML box overlay follows the frame inside its wrapper')
     assert.match(annotatorSource.slice(statusAt, frameAt), /artifact-annotate-html-frame/, 'the overlay wrapper wraps the frame')
+  })
+})
+
+describe('Video artifacts in the viewer and annotator', () => {
+  const videoItem = manifest({
+    id: hex('ef56'),
+    title: 'Walkthrough clip',
+    files: [file('walkthrough.webm', 'webm', 'video/webm')],
+  })
+
+  it('renders a plain <video controls> in the viewer for video kinds', () => {
+    const html = renderView({ ...baseView, artifacts: [videoItem], selectedId: videoItem.id })
+    const video = /<video\b[^>]*data-testid="artifact-viewer-video"[^>]*>/.exec(html)?.[0] || ''
+    assert.ok(video, 'the viewer renders a video element')
+    assert.match(video, /\scontrols=""/)
+    assert.equal(attr(video, 'src'), `/api/artifacts/${videoItem.id}/files/walkthrough.webm`)
+    assert.match(video, /\spreload="metadata"/)
+    assert.doesNotMatch(html, /data-testid="artifact-viewer-text"/, 'a video is never read as text')
+  })
+
+  it('offers Interact | Annotate for a video and renders the video annotator surface', () => {
+    const html = renderView({ ...baseView, artifacts: [videoItem], selectedId: videoItem.id })
+    assert.match(html, /data-testid="artifact-viewer-mode-annotate"/)
+    const annotatorHtml = renderAnnotator({
+      manifest: videoItem,
+      file: videoItem.files[0],
+      text: null,
+      textLoading: false,
+      textError: null,
+      annotations: [],
+      onAddAnnotation: noop,
+      onCommentChange: noop,
+      onDeleteAnnotation: noop,
+      onSendDraft: noop,
+      canSend: false,
+      sendNote: null,
+    })
+    assert.match(annotatorHtml, /data-testid="artifact-annotate-video-stage"/)
+    const video = /<video\b[^>]*data-testid="artifact-annotate-video"[^>]*>/.exec(annotatorHtml)?.[0] || ''
+    assert.ok(video, 'the annotator shows the video it captures frames from')
+    assert.match(video, /\scontrols=""/)
+    assert.equal(attr(video, 'src'), `/api/artifacts/${videoItem.id}/files/walkthrough.webm`)
+    assert.match(annotatorHtml, /data-testid="annotations-add-frame"/)
+    assert.match(annotatorHtml, /Pause the video to comment on a frame/)
+  })
+
+  it('lists a video_frame annotation with its time and frame file', () => {
+    const frameFile = `${'c'.repeat(64)}.png`
+    const html = renderAnnotator({
+      manifest: videoItem,
+      file: videoItem.files[0],
+      text: null,
+      textLoading: false,
+      textError: null,
+      annotations: [
+        {
+          id: 'ann-1',
+          kind: 'video_frame',
+          target: { timeSec: 0.5, frameFile },
+          comment: 'Button overlaps the caption',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+      ],
+      onAddAnnotation: noop,
+      onCommentChange: noop,
+      onDeleteAnnotation: noop,
+      onSendDraft: noop,
+      canSend: true,
+      sendNote: null,
+    })
+    assert.match(html, /data-testid="annotation-item"[^>]*data-kind="video_frame"/)
+    assert.match(html, /data-testid="annotation-summary"[^>]*>video_frame 0\.5s [0-9a-f]{64}\.png</)
+    assert.match(html, /data-testid="annotation-comment-input"[^>]*>Button overlaps the caption<\/textarea>/)
+  })
+
+  it('captures the paused frame through a canvas and uploads it through the api helper only', () => {
+    const annotatorSource = readFileSync(new URL('../src/components/artifacts/ArtifactAnnotator.tsx', import.meta.url), 'utf8')
+    const apiSource = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
+    assert.match(annotatorSource, /uploadArtifactFrame/)
+    assert.match(annotatorSource, /drawImage\(/)
+    assert.match(annotatorSource, /toBlob\(/)
+    assert.match(annotatorSource, /'image\/png'/)
+    assert.match(annotatorSource, /kind:\s*'video_frame'/)
+    assert.match(annotatorSource, /timeSec/)
+    assert.match(annotatorSource, /frameFile/)
+    // The endpoint contract lives in api.ts: POST /api/artifacts/<id>/frames with image/png.
+    assert.match(apiSource, /\/api\/artifacts\/\$\{encodeURIComponent\(artifactId\)\}\/frames/)
+    assert.match(apiSource, /'image\/png'/)
+    assert.match(apiSource, /method:\s*'POST'/)
   })
 })

@@ -605,3 +605,243 @@ def test_api_ingest_response_and_retention_keep_sources(tmp_path: Path) -> None:
     assert removed == [mid]
     assert src.is_file()
     assert client.get(f"/api/artifacts/{mid}").status_code == 404
+
+
+# --- Video artifacts (V2a): sniffing, 100 MB cap, Range serving ------------
+
+
+def mp4_bytes(extra: bytes = b"") -> bytes:
+    # ISO BMFF ftyp box: size(4) + 'ftyp' + major brand 'isom' + minor version + compatible brands.
+    body = b"ftyp" + b"isom" + b"\x00\x00\x02\x00" + b"isomiso2avc1mp41"
+    return struct.pack(">I", len(body) + 4) + body + extra
+
+
+def mov_bytes(extra: bytes = b"") -> bytes:
+    body = b"ftyp" + b"qt  " + b"\x00\x00\x00\x00" + b"qt  "
+    return struct.pack(">I", len(body) + 4) + body + extra
+
+
+def webm_bytes(extra: bytes = b"") -> bytes:
+    # EBML header with DocType 'webm' (as written by libwebm/ffmpeg).
+    header = (
+        b"\x1a\x45\xdf\xa3\x9f"
+        b"\x42\x86\x81\x01"
+        b"\x42\xf7\x81\x01"
+        b"\x42\xf2\x81\x04"
+        b"\x42\xf3\x81\x08"
+        b"\x42\x82\x84webm"
+        b"\x42\x87\x81\x02"
+        b"\x42\x85\x81\x02"
+    )
+    return header + extra
+
+
+def test_video_kinds_are_sniffed_by_content_and_admit_over_10mb_up_to_100mb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, worktrees, _ = _base_cfg(tmp_path)
+    wt_art = worktrees / "wt-1" / ".amaryl-artifacts"
+    store = ArtifactStore(cfg)
+
+    assert {"mp4", "webm", "mov"} <= set(ARTIFACT_KINDS)
+    assert artifacts_mod.MAX_VIDEO_BYTES == 100 * 1024 * 1024
+
+    samples = {
+        "mp4": (mp4_bytes(b"\x00" * 64), "video/mp4"),
+        "mov": (mov_bytes(b"\x00" * 64), "video/quicktime"),
+        "webm": (webm_bytes(b"\x00" * 64), "video/webm"),
+    }
+    for want_kind, (data, want_mime) in samples.items():
+        # Misleading extension: content decides.
+        path = wt_art / f"clip-{want_kind}.txt"
+        path.write_bytes(data)
+        m = store.ingest(repo="video", files=[str(path)], title=want_kind)
+        entry = m["files"][0]
+        assert entry["kind"] == want_kind, (want_kind, entry)
+        assert entry["mime"] == want_mime, (want_kind, entry)
+        assert entry["bytes"] == len(data)
+        assert entry["sha256"] == hashlib.sha256(data).hexdigest()
+
+    # A video larger than the 10 MB image cap still ingests (cap is 100 MB).
+    large = mp4_bytes(b"\x00" * (artifacts_mod.MAX_IMAGE_BYTES + 1024))
+    assert len(large) > artifacts_mod.MAX_IMAGE_BYTES
+    large_path = wt_art / "large.mp4"
+    large_path.write_bytes(large)
+    big_manifest = store.ingest(repo="video", files=[str(large_path)], title="large")
+    assert big_manifest["files"][0]["kind"] == "mp4"
+    assert big_manifest["files"][0]["bytes"] == len(large)
+
+    # Over the (monkeypatched) video cap is rejected with 413.
+    monkeypatch.setattr(artifacts_mod, "MAX_VIDEO_BYTES", 128)
+    over = wt_art / "over.webm"
+    over.write_bytes(webm_bytes(b"\x00" * 200))
+    with pytest.raises(ArtifactTooLarge):
+        store.ingest(repo="video", files=[str(over)], title="over")
+
+
+def test_api_video_range_serving_and_security_headers(tmp_path: Path) -> None:
+    app, _cfg, worktrees, _ = _demo_app(tmp_path)
+    wt_art = worktrees / "wt-1" / ".amaryl-artifacts"
+    client = TestClient(app)
+    data = webm_bytes(bytes(range(256)) * 4)
+    src = wt_art / "demo.webm"
+    src.write_bytes(data)
+    r = _post_ingest(client, str(src), repo="video-repo")
+    assert r.status_code == 200, r.text
+    manifest = r.json()
+    mid = manifest["id"]
+    url = f"/api/artifacts/{mid}/files/demo.webm"
+
+    full = client.get(url)
+    assert full.status_code == 200
+    assert full.content == data
+    assert full.headers["content-type"].split(";")[0] == "video/webm"
+    assert full.headers["accept-ranges"] == "bytes"
+    assert full.headers["content-length"] == str(len(data))
+    assert full.headers["content-disposition"].startswith("inline")
+    assert full.headers["referrer-policy"] == "no-referrer"
+    assert full.headers["x-content-type-options"] == "nosniff"
+
+    head = client.get(url, headers={"range": "bytes=0-9"})
+    assert head.status_code == 206
+    assert head.content == data[:10]
+    assert head.headers["content-range"] == f"bytes 0-9/{len(data)}"
+    assert head.headers["content-length"] == "10"
+    assert head.headers["accept-ranges"] == "bytes"
+
+    open_ended = client.get(url, headers={"range": "bytes=100-"})
+    assert open_ended.status_code == 206
+    assert open_ended.content == data[100:]
+    assert open_ended.headers["content-range"] == f"bytes 100-{len(data) - 1}/{len(data)}"
+
+    suffix = client.get(url, headers={"range": "bytes=-16"})
+    assert suffix.status_code == 206
+    assert suffix.content == data[-16:]
+    assert suffix.headers["content-range"] == f"bytes {len(data) - 16}-{len(data) - 1}/{len(data)}"
+
+    for bad in ("bytes=999999-", "bytes=5-3", "items=0-1", "bytes=0-1,2-3"):
+        invalid = client.get(url, headers={"range": bad})
+        assert invalid.status_code == 416, (bad, invalid.status_code)
+        assert invalid.headers["content-range"] == f"bytes */{len(data)}"
+        assert invalid.headers["referrer-policy"] == "no-referrer"
+        assert invalid.headers["x-content-type-options"] == "nosniff"
+
+
+# --- Paused-frame PNG endpoint (V2a) ---------------------------------------
+
+
+def _post_frame(client: TestClient, artifact_id: str, data: bytes, content_type: str | None = "image/png"):
+    headers = {} if content_type is None else {"content-type": content_type}
+    return client.post(f"/api/artifacts/{artifact_id}/frames", content=data, headers=headers)
+
+
+def test_api_frame_upload_auth_type_signature_cap_traversal_and_idempotence(tmp_path: Path) -> None:
+    app, cfg, worktrees, _ = _demo_app(tmp_path)
+    wt_art = worktrees / "wt-1" / ".amaryl-artifacts"
+    client = TestClient(app)
+    src = wt_art / "clip.webm"
+    src.write_bytes(webm_bytes(b"\x00" * 32))
+    manifest = _post_ingest(client, str(src), repo="video-repo").json()
+    mid = manifest["id"]
+    store: ArtifactStore = app.state.artifact_store
+    artifact_dir = cfg.state_dir / "artifacts" / "video-repo" / mid
+
+    frame = png_bytes(2, 2)
+    frame_sha = hashlib.sha256(frame).hexdigest()
+    first = _post_frame(client, mid, frame)
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert set(body) == {"frameFile", "sha256", "bytes"}
+    assert body == {"frameFile": f"{frame_sha}.png", "sha256": frame_sha, "bytes": len(frame)}
+    assert first.headers["referrer-policy"] == "no-referrer"
+    assert first.headers["x-content-type-options"] == "nosniff"
+    stored = artifact_dir / "frames" / f"{frame_sha}.png"
+    assert stored.is_file()
+    assert stored.read_bytes() == frame
+    assert not stored.is_symlink()
+    # The manifest is immutable: the frame lives beside it, not inside it.
+    assert store.get(mid) == manifest
+
+    # Repeat upload is idempotent and returns the same descriptor.
+    repeat = _post_frame(client, mid, frame)
+    assert repeat.status_code == 200
+    assert repeat.json() == body
+    assert sorted(p.name for p in (artifact_dir / "frames").iterdir()) == [f"{frame_sha}.png"]
+
+    # A different frame gets its own sha256-named file under the same artifact.
+    other = png_bytes(3, 1)
+    other_sha = hashlib.sha256(other).hexdigest()
+    second = _post_frame(client, mid, other)
+    assert second.status_code == 200
+    assert second.json()["frameFile"] == f"{other_sha}.png"
+    assert (artifact_dir / "frames" / f"{other_sha}.png").read_bytes() == other
+
+    # Only image/png is accepted (missing or other type -> 415).
+    for bad_type in ("image/jpeg", "application/octet-stream", "image/pngx", None):
+        resp = _post_frame(client, mid, frame, content_type=bad_type)
+        assert resp.status_code == 415, (bad_type, resp.status_code, resp.text)
+        assert resp.headers["referrer-policy"] == "no-referrer"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    # Wrong signature with the right content-type -> 415.
+    for bad_sig in (b"not a png", b"\xff\xd8\xff\xe0" + b"\x00" * 16, b""):
+        resp = _post_frame(client, mid, bad_sig)
+        assert resp.status_code == 415, (bad_sig, resp.status_code, resp.text)
+
+    # Oversized input -> 413, and nothing is written.
+    assert artifacts_mod.MAX_FRAME_BYTES == 2 * 1024 * 1024
+    too_big = b"\x89PNG\r\n\x1a\n" + b"\x00" * artifacts_mod.MAX_FRAME_BYTES
+    resp = _post_frame(client, mid, too_big)
+    assert resp.status_code == 413
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert sorted(p.name for p in (artifact_dir / "frames").iterdir()) == sorted(
+        [f"{frame_sha}.png", f"{other_sha}.png"]
+    )
+
+    # Missing / malformed artifact id and traversal attempts never write anything.
+    assert _post_frame(client, "f" * 64, frame).status_code == 404
+    for bad_id in ("../escape", "..%2F..%2Fescape", "a" * 63, "a" * 64 + "/.."):
+        resp = _post_frame(client, bad_id, frame)
+        assert resp.status_code in (403, 404), (bad_id, resp.status_code, resp.text)
+    with pytest.raises(ArtifactForbidden):
+        store.store_frame("../" + "a" * 62, frame, content_type="image/png")
+    with pytest.raises(ArtifactForbidden):
+        store.store_frame("a" * 32 + "/" + "a" * 31, frame, content_type="image/png")
+    with pytest.raises(Exception):
+        store.store_frame("f" * 64, frame, content_type="image/png")
+
+    # Frames only exist under this artifact id; no file appeared elsewhere in the store.
+    frames_dirs = list((cfg.state_dir / "artifacts").rglob("frames"))
+    assert frames_dirs == [artifact_dir / "frames"]
+    assert sorted(p.name for p in artifact_dir.iterdir()) == ["files", "frames", "manifest.json"]
+
+
+def test_api_frame_upload_requires_same_auth_as_artifacts(tmp_path: Path) -> None:
+    cfg, _, _ = _base_cfg(tmp_path, demo=False)
+    cfg.web_allowed_node_keys = ["nodekey:fixture"]
+
+    def fake_whois(ip: str) -> dict[str, Any]:
+        if ip != "198.51.100.10":
+            raise PermissionError("unknown peer")
+        return {"Node": {"Key": "nodekey:fixture"}, "UserProfile": {"LoginName": "founder"}}
+
+    app = create_app(cfg, unsafe_demo_auth=False, whois_fn=fake_whois, start_poller=False)
+    client = TestClient(app)
+    aid = "a" * 64
+    resp = client.post(f"/api/artifacts/{aid}/frames", content=png_bytes(), headers={"content-type": "image/png"})
+    assert resp.status_code in (401, 403)
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+    cfg2, _, _ = _base_cfg(tmp_path, demo=False)
+    cfg2.web_local_only = True
+    cfg2.web_local_token = "fixture-local-token"
+    c2 = TestClient(create_app(cfg2, unsafe_demo_auth=False, start_poller=False))
+    no_auth = c2.post(f"/api/artifacts/{aid}/frames", content=png_bytes(), headers={"content-type": "image/png"})
+    assert no_auth.status_code == 403
+    authed = c2.post(
+        f"/api/artifacts/{aid}/frames",
+        content=png_bytes(),
+        headers={"content-type": "image/png", "authorization": "Bearer fixture-local-token"},
+    )
+    assert authed.status_code == 404  # authenticated, artifact absent

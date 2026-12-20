@@ -16,6 +16,7 @@ import {
   buildArtifactsGallery,
   galleryRepoOptions,
   gallerySummary,
+  isViewableFile,
   normalizeRepoFilter,
   primaryArtifactFile,
   viewerFile,
@@ -314,5 +315,35 @@ describe('ARTIFACT_ID_RE', () => {
     assert.doesNotMatch(hex('ab12') + '0', ARTIFACT_ID_RE)
     assert.doesNotMatch(`${hex('ab12')}/files/x`, ARTIFACT_ID_RE)
     assert.doesNotMatch('ABCD'.repeat(16), ARTIFACT_ID_RE)
+  })
+})
+
+describe('video artifacts', () => {
+  const videoFile = (name: string, kind: string) => ({
+    name,
+    path: `files/${name}`,
+    kind,
+    mime: kind === 'webm' ? 'video/webm' : kind === 'mov' ? 'video/quicktime' : 'video/mp4',
+    bytes: 1234,
+    sha256: name,
+  })
+
+  it('advertises the three video kinds and labels them Video', () => {
+    for (const kind of ['mp4', 'webm', 'mov']) {
+      assert.ok((ARTIFACT_KINDS as readonly string[]).includes(kind), kind)
+      assert.equal(artifactKindLabel(kind), 'Video')
+    }
+  })
+
+  it('treats mp4, webm and mov as viewable files and opens them after images', () => {
+    for (const kind of ['mp4', 'webm', 'mov']) {
+      const item = manifest({ files: [videoFile(`clip.${kind}`, kind)] })
+      assert.equal(isViewableFile(item.files[0]), true)
+      assert.equal(primaryArtifactFile(item)?.name, `clip.${kind}`)
+    }
+    const shot = png('shot.png')
+    const clip = videoFile('clip.webm', 'webm')
+    assert.equal(primaryArtifactFile(manifest({ files: [clip, shot] }))?.name, 'shot.png')
+    assert.equal(primaryArtifactFile(manifest({ files: [clip, shot] }))?.kind, 'png')
   })
 })

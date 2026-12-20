@@ -61,6 +61,15 @@ const html = (): Annotation => ({
   createdAt: '2026-12-20T10:03:00Z',
 })
 
+const frameFile = `${'b'.repeat(64)}.png`
+const video = (): Annotation => ({
+  id: 'a5',
+  kind: 'video_frame',
+  target: { timeSec: 1.25, frameFile },
+  comment: 'This frame flickers',
+  createdAt: '2026-12-20T10:04:00Z',
+})
+
 const payload = (annotations: Annotation[] = [pin()], over: Partial<AnnotationPayload> = {}): AnnotationPayload => ({
   artifact_id: ID,
   revision: REV,
@@ -70,7 +79,7 @@ const payload = (annotations: Annotation[] = [pin()], over: Partial<AnnotationPa
 
 describe('validateAnnotationsPayload: valid shapes', () => {
   it('accepts a payload carrying each annotation kind and preserves every field', () => {
-    const value = payload([pin(), box(), md(), html()])
+    const value = payload([pin(), box(), md(), html(), video()])
     assert.deepEqual(validateAnnotationsPayload(value), value)
     assert.deepEqual(parseAnnotationsPayload(value), value)
   })
@@ -422,12 +431,19 @@ describe('annotations round-trip (fast-check property)', () => {
     .map(([startOffset, span, quote]) => ({ startOffset, endOffset: startOffset + span, quote }))
   const htmlArb = fc
     .record({ selector: nonBlankArb, outerText: fc.string({ maxLength: 60 }), box: boxArb })
+  const videoArb = fc
+    .tuple(
+      fc.oneof(fc.constant(0), fc.integer({ min: 1, max: 10_000_000 }).map((ms) => ms / 1000)),
+      hexArb.map((hex) => `${hex}.png`),
+    )
+    .map(([timeSec, frameFile]) => ({ timeSec, frameFile }))
   const isoArb = fc.integer({ min: 0, max: 4102444800000 }).map((ms) => new Date(ms).toISOString())
   const bodyArb = fc.oneof(
     fc.record({ kind: fc.constant('image_pin' as const), target: pinArb }),
     fc.record({ kind: fc.constant('image_box' as const), target: boxArb }),
     fc.record({ kind: fc.constant('md_highlight' as const), target: mdArb }),
     fc.record({ kind: fc.constant('html_element' as const), target: htmlArb }),
+    fc.record({ kind: fc.constant('video_frame' as const), target: videoArb }),
   )
   const annotationArb = bodyArb.chain(({ kind, target }) =>
     fc.record({
@@ -490,5 +506,89 @@ describe('App onSendAnnotations path', () => {
     assert.match(picker, /queueArtifactDraft/)
     const sender = sliceCallback('onSendAnnotations')
     assert.match(sender, /queueArtifactDraft/)
+  })
+})
+
+describe('video_frame annotations', () => {
+  it('accepts a finite non-negative timeSec and a 64-hex .png frameFile, and round-trips the draft', () => {
+    const value = payload([video()])
+    assert.deepEqual(validateAnnotation(video()), video())
+    assert.deepEqual(validateAnnotationsPayload(value), value)
+    const draft = serializeAnnotationsDraft(value, 'Clip title')
+    assert.match(draft, new RegExp(`^- \\*\\*video_frame\\*\\* 1\\.25s ${frameFile}: This frame flickers$`, 'm'))
+    assert.deepEqual(parseAnnotationsDraft(draft), value)
+    assert.deepEqual(JSON.parse(canonicalAnnotationsJson(value)).annotations[0].target, { frameFile, timeSec: 1.25 })
+  })
+
+  it('accepts timeSec 0 and rejects negative, non-finite or non-numeric timeSec', () => {
+    assert.deepEqual(validateAnnotation({ ...video(), target: { timeSec: 0, frameFile } }).target, { timeSec: 0, frameFile })
+    for (const timeSec of [
+      -0.001,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      '1.25',
+      null,
+      undefined,
+      true,
+    ]) {
+      assert.throws(
+        () => validateAnnotation({ ...video(), target: { timeSec, frameFile } }),
+        AnnotationValidationError,
+        String(timeSec),
+      )
+      assert.equal(parseAnnotationsPayload(payload([{ ...video(), target: { timeSec, frameFile } } as never])), null, String(timeSec))
+    }
+  })
+
+  it('rejects frameFile names that are not exactly 64 lowercase hex + .png', () => {
+    for (const bad of [
+      '',
+      'b'.repeat(64),
+      `${'b'.repeat(64)}.jpg`,
+      `${'b'.repeat(64)}.png.png`,
+      `${'b'.repeat(63)}.png`,
+      `${'b'.repeat(65)}.png`,
+      `${'B'.repeat(64)}.png`,
+      `${'g'.repeat(64)}.png`,
+      `../${'b'.repeat(61)}.png`,
+      `${'b'.repeat(32)}/${'b'.repeat(31)}.png`,
+      `${'b'.repeat(32)}\\${'b'.repeat(31)}.png`,
+      `${'b'.repeat(64)}.png `,
+      ` ${'b'.repeat(64)}.png`,
+      123,
+      null,
+      undefined,
+    ]) {
+      assert.throws(
+        () => validateAnnotation({ ...video(), target: { timeSec: 1, frameFile: bad } }),
+        AnnotationValidationError,
+        String(bad),
+      )
+      assert.equal(parseAnnotationsPayload(payload([{ ...video(), target: { timeSec: 1, frameFile: bad } } as never])), null, String(bad))
+    }
+  })
+
+  it('rejects missing, extra, symbol and __proto__ keys on a video_frame target', () => {
+    const badTargets: unknown[] = [
+      { timeSec: 1 },
+      { frameFile },
+      { timeSec: 1, frameFile, extra: true },
+      [1, frameFile],
+      'nope',
+      null,
+      JSON.parse(`{"timeSec":1,"frameFile":${JSON.stringify(frameFile)},"__proto__":{"polluted":true}}`),
+    ]
+    for (const target of badTargets) {
+      assert.throws(() => validateAnnotation({ ...video(), target }), AnnotationValidationError, JSON.stringify(target))
+    }
+    const symbolTarget: Record<PropertyKey, unknown> = { timeSec: 1, frameFile }
+    symbolTarget[Symbol('x')] = true
+    assert.throws(() => validateAnnotation({ ...video(), target: symbolTarget }), AnnotationValidationError)
+  })
+
+  it('rejects an unknown video_frame with a kind mismatch', () => {
+    assert.throws(() => validateAnnotation({ ...video(), kind: 'video_comment' }), AnnotationValidationError)
   })
 })
