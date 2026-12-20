@@ -1,0 +1,236 @@
+/**
+ * Session widget rendering (protocol v1) in the inbox reading pane.
+ *
+ * The four non-choice kinds render from the published schema examples, and
+ * hostile payloads (script markup, javascript:/data: URLs, oversized widgets)
+ * stay inert: nothing executes, unsafe images are dropped, and oversized
+ * payloads fall back to inert text instead of rendering.
+ */
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { loadTsx } from './helpers/loadTsx.ts'
+
+const { WidgetView } = (await loadTsx('src/inbox/WidgetView.tsx')) as {
+  WidgetView: (p: { widget: unknown }) => unknown
+}
+const { UnifiedInboxPane } = (await loadTsx('src/inbox/UnifiedInboxPane.tsx')) as {
+  UnifiedInboxPane: (p: never) => unknown
+}
+
+const examples = JSON.parse(
+  readFileSync(new URL('../../amaryl/schemas/amaryl-widget-v1.examples.json', import.meta.url), 'utf8'),
+) as Record<string, Record<string, unknown>>
+
+function renderWidget(widget: unknown): string {
+  return renderToStaticMarkup(createElement(WidgetView as never, { widget } as never))
+}
+
+function renderReadingPane(widgets: unknown[]): string {
+  const item = {
+    kind: 'artifact',
+    key: 'artifact:repo-one:oc:m1',
+    targetName: 'repo-one:oc',
+    sessionId: 'ses-1',
+    harness: 'opencode',
+    repo: 'repo-one',
+    label: 'repo-one lead',
+    messageId: 'm1',
+    messageAt: '2026-06-01T12:00:00Z',
+    text: 'Here are the widgets.',
+    widgets: widgets.map((widget, index) => ({ index, widget })),
+    rejections: [],
+  }
+  const selected = { kind: 'artifact', key: item.key, item }
+  return renderToStaticMarkup(
+    createElement(UnifiedInboxPane as never, {
+      selected,
+      isNarrow: false,
+      ask: null,
+      onBack: () => {},
+      onOpenSession: () => {},
+      onDetail: () => {},
+    } as never),
+  )
+}
+
+describe('inbox widget rendering from the published schema examples', () => {
+  it('renders the table, compare, diagram and gallery examples in the reading pane', () => {
+    const html = renderReadingPane([examples.table, examples.compare, examples.diagram, examples.gallery])
+    assert.match(html, /data-testid="inbox-reading-pane"/)
+    assert.match(html, /data-testid="artifact-pane"/)
+    assert.match(html, /data-testid="widget-table"/)
+    assert.match(html, /data-testid="widget-compare"/)
+    assert.match(html, /data-testid="widget-diagram"/)
+    assert.match(html, /data-testid="widget-gallery"/)
+
+    assert.match(html, /Test runs/)
+    assert.match(html, /unit/)
+    assert.match(html, /140\.5/)
+    assert.match(html, /Before and after the index/)
+    assert.match(html, /1\.2s/)
+    assert.match(html, /410000/)
+    assert.match(html, /Answer flow/)
+    assert.match(html, /Screenshots/)
+    assert.match(html, /https:\/\/example\.com\/screens\/before\.png/)
+    assert.doesNotMatch(html, /ask-approve/)
+  })
+
+  it('table renders sortable columns inside a vertical scroll container', () => {
+    const html = renderWidget(examples.table)
+    assert.match(html, /data-testid="widget-table"/)
+    assert.match(html, /data-testid="widget-table-scroll"/)
+    assert.match(html, /overflow-auto/)
+    assert.match(html, /max-h-/)
+    assert.match(html, /aria-label="Sort by Suite"/)
+    assert.match(html, /aria-label="Sort by Seconds"/)
+    assert.match(html, /aria-label="Sort by Result"/)
+    assert.equal((html.match(/data-testid="widget-table-sort"/g) || []).length, 3)
+    assert.match(html, /pass/)
+    assert.match(html, /skipped/)
+    assert.match(html, /—/)
+  })
+
+  it('compare renders both columns and rows without interactive controls', () => {
+    const html = renderWidget(examples.compare)
+    assert.match(html, /data-testid="widget-compare"/)
+    assert.match(html, /Before and after the index/)
+    assert.match(html, /p95 query/)
+    assert.match(html, /1\.2s/)
+    assert.match(html, /0\.4s/)
+    assert.match(html, /410000/)
+    assert.match(html, /unchanged/)
+    assert.doesNotMatch(html, /<(?:button|a|input|select|textarea)\b/)
+  })
+
+  it('diagram renders its title and source was not injected as markup before rendering', () => {
+    const html = renderWidget(examples.diagram)
+    assert.match(html, /data-testid="widget-diagram"/)
+    assert.match(html, /Answer flow/)
+    assert.match(html, /Rendering diagram/)
+    assert.doesNotMatch(html, /graph LR/)
+    assert.doesNotMatch(html, /<script/i)
+  })
+
+  it('gallery renders lazy no-referrer images with lightbox controls', () => {
+    const html = renderWidget(examples.gallery)
+    assert.match(html, /data-testid="widget-gallery"/)
+    assert.match(html, /Screenshots/)
+    assert.equal((html.match(/data-testid="widget-gallery-item"/g) || []).length, 2)
+    assert.match(html, /https:\/\/example\.com\/screens\/before\.png/)
+    assert.match(html, /https:\/\/example\.com\/screens\/after\.png/)
+    assert.match(html, /loading="lazy"/)
+    assert.match(html, /referrerpolicy="no-referrer"/i)
+    assert.match(html, /data-testid="widget-gallery-open"/)
+    assert.match(html, /aria-label="Open image: Before"/)
+    assert.match(html, /aria-label="Open image: After"/)
+  })
+})
+
+describe('inbox widgets keep hostile payloads inert', () => {
+  it('renders script tags and event handlers as escaped text, never as markup', () => {
+    const cases = [
+      {
+        kind: 'table',
+        title: '<script>alert(1)</script>',
+        columns: [{ label: 'Name' }, { label: 'Value' }],
+        rows: [['<img src=x onerror=alert(1)>', '<script>alert(2)</script>']],
+      },
+      {
+        kind: 'compare',
+        title: '<script>alert(3)</script>',
+        columns: [{ label: 'Before' }, { label: 'After' }],
+        rows: [{ label: 'row', left: '<img src=x onerror=alert(4)>', right: '<b>bold</b>' }],
+      },
+      {
+        kind: 'gallery',
+        title: '<script>alert(5)</script>',
+        items: [{ src: 'https://example.com/ok.png', caption: '<img src=x onerror=alert(6)>' }],
+      },
+    ]
+    for (const widget of cases) {
+      const html = renderWidget(widget)
+      assert.doesNotMatch(html, /<script/i)
+      assert.doesNotMatch(html, /<img[^>]*onerror/i)
+      assert.doesNotMatch(html, /<b>bold<\/b>/)
+      assert.doesNotMatch(html, /<[a-z][^>]*\sonerror\s*=/i)
+      assert.doesNotMatch(html, /<[a-z][^>]*\sonload\s*=/i)
+      assert.match(html, /&lt;script&gt;/)
+    }
+  })
+
+  it('never emits links for javascript: payloads in cells', () => {
+    const html = renderWidget({
+      kind: 'table',
+      columns: [{ label: 'Link' }],
+      rows: [['javascript:alert(1)'], ['<a href="javascript:alert(2)">click</a>']],
+    })
+    assert.doesNotMatch(html, /<[a-z][^>]*\shref\s*=/i)
+    assert.doesNotMatch(html, /<a\b/i)
+    assert.match(html, /&lt;a href=&quot;javascript:alert\(2\)&quot;&gt;click&lt;\/a&gt;/)
+  })
+
+  it('drops javascript: and data: gallery images and keeps only https sources', () => {
+    const html = renderWidget({
+      kind: 'gallery',
+      title: 'Mixed',
+      items: [
+        { src: 'javascript:alert(1)', caption: 'script' },
+        { src: 'data:image/svg+xml,<svg onload=alert(1)>', caption: 'inline' },
+        { src: 'data:image/png;base64,AAAA', caption: 'raster' },
+        { src: 'https://example.com/ok.png', caption: 'ok' },
+      ],
+    })
+    assert.match(html, /https:\/\/example\.com\/ok\.png/)
+    assert.doesNotMatch(html, /javascript:/i)
+    assert.doesNotMatch(html, /data:image/i)
+    assert.doesNotMatch(html, /Open image: script/)
+    assert.doesNotMatch(html, /Open image: inline/)
+    assert.doesNotMatch(html, /Open image: raster/)
+    assert.match(html, /Open image: ok/)
+  })
+
+  it('hostile diagram source falls back to inert source text instead of rendering', () => {
+    const source = 'graph LR\n  A --> B\n  click A "javascript:alert(1)"'
+    const html = renderWidget({ kind: 'diagram', title: 'Hostile', source })
+    assert.match(html, /data-testid="widget-diagram-fallback"/)
+    assert.doesNotMatch(html, /widget-diagram-svg/)
+    assert.doesNotMatch(html, /<script/i)
+    assert.match(html, /click A &quot;javascript:alert\(1\)&quot;/)
+  })
+
+  it('oversized table, compare, gallery and diagram payloads show a safe fallback', () => {
+    const oversizedTable = renderWidget({
+      kind: 'table',
+      columns: [{ label: 'n' }],
+      rows: Array.from({ length: 51 }, (_, i) => [i]),
+    })
+    assert.match(oversizedTable, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(oversizedTable, /widget-table/)
+
+    const oversizedCompare = renderWidget({
+      kind: 'compare',
+      columns: [{ label: 'Before' }, { label: 'After' }],
+      rows: Array.from({ length: 51 }, (_, i) => ({ label: `row ${i}`, left: i, right: i + 1 })),
+    })
+    assert.match(oversizedCompare, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(oversizedCompare, /widget-compare/)
+
+    const oversizedGallery = renderWidget({
+      kind: 'gallery',
+      items: Array.from({ length: 13 }, (_, i) => ({ src: `https://example.com/${i}.png` })),
+    })
+    assert.match(oversizedGallery, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(oversizedGallery, /widget-gallery/)
+
+    const oversizedDiagram = renderWidget({
+      kind: 'diagram',
+      source: 'graph LR\n' + Array.from({ length: 1200 }, (_, i) => `  N${i} --> N${i + 1}`).join('\n'),
+    })
+    assert.match(oversizedDiagram, /data-testid="widget-(?:diagram-)?fallback"/)
+    assert.doesNotMatch(oversizedDiagram, /widget-diagram-svg/)
+    assert.doesNotMatch(oversizedDiagram, /<script/i)
+  })
+})
