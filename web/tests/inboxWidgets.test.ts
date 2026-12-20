@@ -9,6 +9,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { parseHTML } from 'linkedom'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { loadTsx } from './helpers/loadTsx.ts'
@@ -152,11 +153,14 @@ describe('inbox widgets keep hostile payloads inert', () => {
     ]
     for (const widget of cases) {
       const html = renderWidget(widget)
-      assert.doesNotMatch(html, /<script/i)
-      assert.doesNotMatch(html, /<img[^>]*onerror/i)
-      assert.doesNotMatch(html, /<b>bold<\/b>/)
-      assert.doesNotMatch(html, /<[a-z][^>]*\sonerror\s*=/i)
-      assert.doesNotMatch(html, /<[a-z][^>]*\sonload\s*=/i)
+      const { document } = parseHTML(`<html><body>${html}</body></html>`)
+      assert.equal(document.querySelectorAll('script').length, 0)
+      assert.equal(document.querySelectorAll('b').length, 0)
+      for (const el of Array.from(document.querySelectorAll('*'))) {
+        for (const attr of Array.from(el.attributes)) {
+          assert.ok(!/^on/i.test(attr.name), `${el.tagName} must not carry ${attr.name}`)
+        }
+      }
       assert.match(html, /&lt;script&gt;/)
     }
   })

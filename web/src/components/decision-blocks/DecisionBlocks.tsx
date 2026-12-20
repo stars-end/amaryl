@@ -1,8 +1,8 @@
 import { memo, useEffect, useId, useState } from 'react'
-import { ChevronDown, GitPullRequest, Maximize2, ShieldAlert, Workflow, X } from 'lucide-react'
+import { ChevronDown, GitPullRequest, Maximize2, ShieldAlert, Workflow } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { ImageLightbox } from '@/components/ImageLightbox'
 import { cn } from '@/lib/utils'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
 import {
@@ -58,6 +58,14 @@ export const ScreenshotCompareBlock = memo(function ScreenshotCompareBlock({
 }) {
   const [lightbox, setLightbox] = useState<'before' | 'after' | null>(null)
   const open = lightbox ? compare[lightbox] : null
+  const lightboxImage = open
+    ? {
+        src: open.src,
+        alt: `${lightbox === 'before' ? 'Before' : 'After'} screenshot`,
+        title: `${lightbox === 'before' ? 'Before' : 'After'} screenshot`,
+        caption: open.caption,
+      }
+    : null
   const shot = (key: 'before' | 'after') => {
     const s = compare[key]
     return (
@@ -97,43 +105,13 @@ export const ScreenshotCompareBlock = memo(function ScreenshotCompareBlock({
         {shot('before')}
         {shot('after')}
       </div>
-      <Dialog open={open !== null} onOpenChange={(o) => !o && setLightbox(null)}>
-        <DialogContent
-          showCloseButton={false}
-          data-testid="ask-screenshot-lightbox"
-          className="max-w-[min(1200px,calc(100vw-2rem))] sm:max-w-[min(1200px,calc(100vw-2rem))] p-0 overflow-hidden"
-        >
-          {open && (
-            <>
-              <DialogTitle className="sr-only">
-                {lightbox === 'before' ? 'Before' : 'After'} screenshot
-              </DialogTitle>
-              <div className="relative max-h-[85vh] overflow-auto bg-muted">
-                <img
-                  src={open.src}
-                  alt={`${lightbox === 'before' ? 'Before' : 'After'} screenshot`}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={imgFallback('lightbox')}
-                  className="mx-auto block max-h-[85vh] w-auto max-w-full object-contain"
-                />
-              </div>
-              {open.caption && (
-                <p className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground">{open.caption}</p>
-              )}
-              <button
-                type="button"
-                onClick={() => setLightbox(null)}
-                aria-label="Close screenshot"
-                className="absolute top-2.5 right-2.5 inline-flex size-8 cursor-pointer items-center justify-center rounded-md border border-border bg-background/90 text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <X className="size-4" />
-              </button>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      <ImageLightbox
+        open={lightboxImage}
+        onClose={() => setLightbox(null)}
+        testId="ask-screenshot-lightbox"
+        closeLabel="Close screenshot"
+        fallback="lightbox"
+      />
     </div>
   )
 })

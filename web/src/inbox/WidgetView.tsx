@@ -16,14 +16,111 @@
  * even though the server only admits https URLs.
  */
 import { useEffect, useId, useMemo, useState } from 'react'
-import { Workflow } from 'lucide-react'
+import { Maximize2, Workflow } from 'lucide-react'
+import { ImageLightbox } from '@/components/ImageLightbox'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
 import { isSafeImageSrc } from '@/components/chat-blocks/schema'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import type { WidgetV1 } from '../types'
 
-const MAX_DIAGRAM_CHARS = 32_000
+const MAX_DIAGRAM_CHARS = 8_000
+const MAX_WIDGET_CHARS = 32_000
+const MAX_TITLE_CHARS = 120
+const MAX_TEXT_CHARS = 500
+const MAX_URL_CHARS = 2_000
+const MAX_ROWS = 50
+const MAX_COLS = 8
+const MAX_GALLERY_ITEMS = 12
+
+/** Server-side rules mirrored defensively: hostile payloads reaching the client stay inert. */
+type UnknownRecord = Record<string, unknown>
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isText(value: unknown, maxChars = MAX_TEXT_CHARS): value is string {
+  return typeof value === 'string' && value.length <= maxChars
+}
+
+function isCell(value: unknown): boolean {
+  if (value === null || typeof value === 'boolean') return true
+  if (typeof value === 'number') return Number.isFinite(value)
+  return isText(value)
+}
+
+function widgetFits(widget: unknown): boolean {
+  if (!isRecord(widget)) return false
+  if (widget.title !== undefined && !isText(widget.title, MAX_TITLE_CHARS)) return false
+  try {
+    const json = JSON.stringify(widget)
+    return typeof json === 'string' && json.length <= MAX_WIDGET_CHARS
+  } catch {
+    return false
+  }
+}
+
+function columnsFit(columns: unknown, minCols: number): columns is Array<{ label: string; align?: 'left' | 'center' | 'right' }> {
+  if (!Array.isArray(columns) || columns.length < minCols || columns.length > MAX_COLS) return false
+  return columns.every(
+    (col) =>
+      isRecord(col) &&
+      isText(col.label) &&
+      (col.align === undefined || col.align === 'left' || col.align === 'center' || col.align === 'right'),
+  )
+}
+
+function tableFits(widget: Extract<WidgetV1, { kind: 'table' }>): boolean {
+  if (!widgetFits(widget) || !columnsFit(widget.columns, 1)) return false
+  if (!Array.isArray(widget.rows) || widget.rows.length < 1 || widget.rows.length > MAX_ROWS) return false
+  return widget.rows.every(
+    (row) => Array.isArray(row) && row.length === widget.columns.length && row.every(isCell),
+  )
+}
+
+function compareFits(widget: Extract<WidgetV1, { kind: 'compare' }>): boolean {
+  if (!widgetFits(widget) || !columnsFit(widget.columns, 2)) return false
+  if (!Array.isArray(widget.rows) || widget.rows.length < 1 || widget.rows.length > MAX_ROWS) return false
+  return widget.rows.every((row) => {
+    if (Array.isArray(row)) return row.length === widget.columns.length && row.every(isCell)
+    if (!isRecord(row)) return false
+    return isText(row.label) && isCell(row.left) && isCell(row.right)
+  })
+}
+
+function galleryFits(widget: Extract<WidgetV1, { kind: 'gallery' }>): boolean {
+  if (!widgetFits(widget)) return false
+  if (!Array.isArray(widget.items) || widget.items.length < 1 || widget.items.length > MAX_GALLERY_ITEMS) return false
+  return widget.items.every(
+    (item) =>
+      isRecord(item) &&
+      typeof item.src === 'string' &&
+      item.src.length <= MAX_URL_CHARS &&
+      (item.caption === undefined || isText(item.caption)),
+  )
+}
+
+function diagramFits(widget: Extract<WidgetV1, { kind: 'diagram' }>): boolean {
+  if (!widgetFits(widget)) return false
+  return typeof widget.source === 'string' && widget.source.length > 0 && widget.source.length <= MAX_DIAGRAM_CHARS
+}
+
+function WidgetFallback({ kind }: { kind: Exclude<WidgetV1['kind'], 'choices'> }) {
+  return (
+    <div
+      data-testid="widget-fallback"
+      data-widget-kind={kind}
+      role="note"
+      className="rounded-md border border-border bg-muted/60 px-3 py-2.5 text-[12px] text-muted-foreground"
+    >
+      This widget is too large or malformed to display safely.
+    </div>
+  )
+}
+
+/** Diagram source is plain Mermaid text: no markup, script/data URLs or click/callback bindings. */
+const UNSAFE_DIAGRAM_SOURCE_RE = /<\s*\/?\s*[a-zA-Z!?]|&#?\w+;|javascript\s*:|\bdata\s*:|^\s*(?:click|callback)\b/im
 
 /** Gallery images are https only, as the server enforces; anything else is dropped. */
 function isHttpsImage(raw: unknown): raw is string {
@@ -64,10 +161,10 @@ export function WidgetDiagram({ source }: { source: string }) {
   const renderId = `amaryl-widget-mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const [svg, setSvg] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
-  const tooLong = source.length > MAX_DIAGRAM_CHARS
+  const blocked = source.length > MAX_DIAGRAM_CHARS || UNSAFE_DIAGRAM_SOURCE_RE.test(source)
 
   useEffect(() => {
-    if (tooLong) return
+    if (blocked) return
     let cancelled = false
     setFailed(false)
     setSvg(null)
@@ -85,9 +182,9 @@ export function WidgetDiagram({ source }: { source: string }) {
     return () => {
       cancelled = true
     }
-  }, [source, renderId, tooLong])
+  }, [source, renderId, blocked])
 
-  if (failed || tooLong) {
+  if (failed || blocked) {
     return (
       <pre
         data-testid="widget-diagram-fallback"
@@ -250,7 +347,8 @@ function sortKey(value: string | number | boolean | null | undefined): [number, 
 }
 
 function TableWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'table' }> }) {
-  const sortable = Boolean(widget.sortable)
+  // Session widgets carry no sortable flag and are always sortable; a decision artifact may opt out.
+  const sortable = widget.sortable !== false
   const [sortCol, setSortCol] = useState<number | null>(null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   const rows = useMemo(() => {
@@ -276,7 +374,10 @@ function TableWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'table' }> 
   return (
     <div data-testid="widget-table" data-widget-kind="table" className="flex min-w-0 flex-col gap-2">
       <WidgetTitle title={widget.title} kind="table" />
-      <div className="min-w-0 overflow-x-auto rounded-lg border border-border bg-card">
+      <div
+        data-testid="widget-table-scroll"
+        className="min-w-0 max-h-80 overflow-auto rounded-lg border border-border bg-card"
+      >
         <Table className="text-[12.5px]">
           <TableHeader>
             <TableRow className="bg-muted/50 hover:bg-muted/50">
@@ -329,10 +430,37 @@ function GalleryWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'gallery'
   const hasAfter = items.some((item) => item.role === 'after')
   const scrub = Boolean(widget.compare_slider) && hasBefore && hasAfter
   const [role, setRole] = useState<'before' | 'after'>('before')
+  const [lightbox, setLightbox] = useState<{ src: string; caption?: string } | null>(null)
   const active = scrub
     ? items.filter((item) => item.role === role)
     : items
   const shown = scrub && active.length === 0 ? items.filter((item) => item.role === (role === 'before' ? 'after' : 'before')) : active
+  const renderItem = (item: { src: string; caption?: string }, i: number) => (
+    <li key={`${item.src}-${i}`} className="flex min-w-0 flex-col gap-1" data-testid="widget-gallery-item">
+      <button
+        type="button"
+        data-testid="widget-gallery-open"
+        aria-label={`Open image${item.caption ? `: ${item.caption}` : ''}`}
+        onClick={() => setLightbox({ src: item.src, caption: item.caption })}
+        className="group relative block w-full cursor-pointer overflow-hidden rounded-md border border-border bg-muted p-0 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <img
+          src={item.src}
+          alt={item.caption || ''}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          className="block aspect-video w-full object-cover"
+        />
+        <span
+          aria-hidden
+          className="absolute top-1.5 right-1.5 inline-flex size-6 items-center justify-center rounded-md border border-border/60 bg-background/85 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+        >
+          <Maximize2 className="size-3.5" />
+        </span>
+      </button>
+      {item.caption && <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{item.caption}</span>}
+    </li>
+  )
   return (
     <div data-testid="widget-gallery" data-widget-kind="gallery" className="flex min-w-0 flex-col gap-2">
       <WidgetTitle title={widget.title} kind="gallery" />
@@ -363,36 +491,28 @@ function GalleryWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'gallery'
       {items.length === 0 ? (
         <p className="m-0 text-[12px] text-muted-foreground">No displayable images.</p>
       ) : scrub ? (
-        <ul className="m-0 grid list-none grid-cols-1 gap-2 p-0">
-          {shown.map((item, i) => (
-            <li key={`${item.src}-${i}`} className="flex min-w-0 flex-col gap-1" data-testid="widget-gallery-item">
-              <img
-                src={item.src}
-                alt={item.caption || ''}
-                loading="lazy"
-                referrerPolicy="no-referrer"
-                className="block aspect-video w-full rounded-md border border-border bg-muted object-cover"
-              />
-              {item.caption && <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{item.caption}</span>}
-            </li>
-          ))}
-        </ul>
+        <ul className="m-0 grid list-none grid-cols-1 gap-2 p-0">{shown.map(renderItem)}</ul>
       ) : (
         <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2 p-0">
-          {items.map((item, i) => (
-            <li key={`${item.src}-${i}`} className="flex min-w-0 flex-col gap-1" data-testid="widget-gallery-item">
-              <img
-                src={item.src}
-                alt={item.caption || ''}
-                loading="lazy"
-                referrerPolicy="no-referrer"
-                className="block aspect-video w-full rounded-md border border-border bg-muted object-cover"
-              />
-              {item.caption && <span className="min-w-0 break-words text-[11.5px] leading-4 text-muted-foreground">{item.caption}</span>}
-            </li>
-          ))}
+          {items.map(renderItem)}
         </ul>
       )}
+      <ImageLightbox
+        open={
+          lightbox
+            ? {
+                src: lightbox.src,
+                alt: lightbox.caption || 'Gallery image',
+                title: lightbox.caption || 'Gallery image',
+                caption: lightbox.caption,
+              }
+            : null
+        }
+        onClose={() => setLightbox(null)}
+        testId="widget-gallery-lightbox"
+        closeLabel="Close image"
+        fallback="gallery-lightbox"
+      />
     </div>
   )
 }
@@ -415,13 +535,13 @@ export function WidgetView({ widget }: { widget: WidgetV1 }) {
     case 'choices':
       return <ChoicesWidget widget={widget} />
     case 'compare':
-      return <CompareWidget widget={widget} />
+      return compareFits(widget) ? <CompareWidget widget={widget} /> : <WidgetFallback kind="compare" />
     case 'table':
-      return <TableWidget widget={widget} />
+      return tableFits(widget) ? <TableWidget widget={widget} /> : <WidgetFallback kind="table" />
     case 'diagram':
-      return <DiagramWidget widget={widget} />
+      return diagramFits(widget) ? <DiagramWidget widget={widget} /> : <WidgetFallback kind="diagram" />
     case 'gallery':
-      return <GalleryWidget widget={widget} />
+      return galleryFits(widget) ? <GalleryWidget widget={widget} /> : <WidgetFallback kind="gallery" />
     default:
       return null
   }
