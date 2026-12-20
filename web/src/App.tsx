@@ -30,10 +30,11 @@ import { SessionCanvas } from './sessions/SessionCanvas'
 import { usePanes } from './sessions/usePanes'
 import { Palette, type PaletteItem } from './shell/Palette'
 import { Emblem } from './shell/Emblem'
-import { splitFeedAlerts } from './shell/feedNoiseModel'
+import { buildFeedQuotaAlerts, splitFeedAlerts, type QuotaAlert } from './shell/feedNoiseModel'
 import { PushNotificationBell } from './shell/PushNotificationControl'
 import { RefreshButton } from './shell/RefreshButton'
 import { buildSignalFeed } from './shell/feedModel'
+import { FeedDrawer } from './shell/FeedDrawer'
 import { Sidebar } from './shell/Sidebar'
 import { SettingsDialog } from './shell/SettingsDialog'
 import { buildSidebarRailModel, normalizeSidebarConfig } from './shell/sidebarRailModel'
@@ -91,17 +92,23 @@ import {
   loadFeedAutoHide,
   loadFeedPrefs,
   loadRailPrefs,
+  loadRailTab,
   RAIL_EXPAND_QUERY,
   RAIL_OVERLAY_QUERY,
   saveFeedAutoHide,
   saveFeedClosed,
   saveFeedPinned,
   saveRailPrefs,
+  saveRailTab,
   ULTRA_QUERY,
   WIDE_QUERY,
   type RailPrefs,
+  type RailTab,
 } from './lib/feedDock'
 import { InboxRail } from './shell/InboxRail'
+import { ArtifactsView } from './views/ArtifactsView'
+import { listArtifacts } from './api'
+import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
 import { formatPT, setDisplayTimeZone } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
@@ -112,6 +119,7 @@ const SIDEBAR_KEY = 'amaryl.sidebar.collapsed'
 const AGY_SETTLED_KEY = 'amaryl.agy.settled.v1'
 const AGY_SNOOZED_KEY = 'amaryl.agy.snoozed.v1'
 const MUTED_LEADS_KEY = 'amaryl.leads.muted.v1'
+const DISMISSED_FEED_KEY = 'amaryl.feed.dismissed.v1'
 
 function loadStringSet(key: string): Set<string> {
   try {
@@ -213,6 +221,8 @@ export function App() {
   const evalsWindowRef = useRef<EvalsWindow>('7d')
   evalsWindowRef.current = evalsWindow
   const [evals, setEvals] = useState<EvalsResponse | null>(null)
+  // Low-quota banners for the rail's Feed pane, derived when the rail opens (below).
+  const [quotaAlerts, setQuotaAlerts] = useState<QuotaAlert[]>([])
   const [evalsLoading, setEvalsLoading] = useState(false)
   const [evalsRefreshing, setEvalsRefreshing] = useState(false)
   const [evalsError, setEvalsError] = useState<string | null>(null)
@@ -302,6 +312,7 @@ export function App() {
   const [settledAgy, setSettledAgy] = useState<Set<string>>(() => loadStringSet(AGY_SETTLED_KEY))
   const [snoozedAgy, setSnoozedAgy] = useState<Record<string, number>>(() => loadNumberMap(AGY_SNOOZED_KEY))
   const [mutedLeads, setMutedLeads] = useState<Set<string>>(() => loadStringSet(MUTED_LEADS_KEY))
+  const [dismissedFeed, setDismissedFeed] = useState<Set<string>>(() => loadStringSet(DISMISSED_FEED_KEY))
   const [healthSidebar, setHealthSidebar] = useState<SidebarConfig | null>(null)
 
   const passkey = (queue?.auth_mode || 'webauthn') === 'webauthn'
@@ -925,6 +936,43 @@ export function App() {
     saveFeedAutoHide(next)
   }, [])
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
+  // The rail's remembered pane, Inbox or Feed. Artifacts is not a pane but a route, so it
+  // is never the stored tab; the strip marks it selected while #/artifacts is showing.
+  const [railPane, setRailPane] = useState<RailTab>(() => loadRailTab())
+  const railTab: RailTab = route.name === 'artifacts' ? 'artifacts' : railPane
+  const updateRailPane = useCallback((next: RailTab) => {
+    if (next === 'artifacts') return
+    setRailPane(next)
+    saveRailTab(next)
+  }, [])
+  // The #/artifacts gallery reads the whole listing once, whatever the repo filter: the
+  // filter is applied client-side, so the repo choices cover every repository and moving
+  // between them never refetches. The entries are untrusted; the view's model parses them.
+  const [artifacts, setArtifacts] = useState<ArtifactManifest[]>([])
+  const [artifactsLoading, setArtifactsLoading] = useState(false)
+  const [artifactsError, setArtifactsError] = useState<string | null>(null)
+  const artifactsReqSeqRef = useRef(0)
+  const refreshArtifacts = useCallback(async () => {
+    const seq = ++artifactsReqSeqRef.current
+    setArtifactsLoading(true)
+    try {
+      const listing = await listArtifacts()
+      if (seq !== artifactsReqSeqRef.current) return
+      setArtifacts(listing)
+      setArtifactsError(null)
+    } catch (err) {
+      if (seq !== artifactsReqSeqRef.current) return
+      // A failed read keeps whatever was listed before; the view shows the error instead
+      // of those rows until the next read succeeds.
+      setArtifactsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (seq === artifactsReqSeqRef.current) setArtifactsLoading(false)
+    }
+  }, [])
+  const onArtifactsRoute = route.name === 'artifacts'
+  useEffect(() => {
+    if (onArtifactsRoute) void refreshArtifacts()
+  }, [onArtifactsRoute, refreshArtifacts])
   // The header's expand toggle holds the docked rail at ~720px for the session only:
   // never stored (a reload starts docked) and never written into the docked width
   // preference, so Esc restores the founder's own width.
@@ -950,6 +998,8 @@ export function App() {
   const railDocked = !isRailOverlayWidth && feedOpen
   const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
+  // The FeedDrawer opens itself only while its tab is the one showing.
+  const tabShowsFeed = railOpen && railTab === 'feed'
   // The toggle is offered in the ultrawide tier alone, where the main view keeps room
   // beside the expanded rail. The choice itself is kept: shrinking the window out of the
   // tier collapses the rail back to its docked width on its own, and widening it again
@@ -991,6 +1041,16 @@ export function App() {
     if (!isRailOverlayWidth) saveFeedClosed(feedOpen)
     setFeedOpen(!feedOpen)
   }, [feedOpen, isRailOverlayWidth])
+  // Derive conditional low-quota alerts for the rail's Feed pane. Only active
+  // primary/overflow lanes earn a Feed banner; idle providers stay in Fleet -> Usage.
+  useEffect(() => {
+    if (!feedOpen) return
+    if (!usage) {
+      void refreshUsage(false)
+      return
+    }
+    setQuotaAlerts(buildFeedQuotaAlerts(usage))
+  }, [feedOpen, usage, refreshUsage])
   const [overdue, setOverdue] = useState<TelemetryOverdueRoute[]>([])
   const triageCount = (board?.triage || []).filter((t) => t.triage_kind === 'blocked' || t.triage_kind === 'stalled').length
   const telemetry = useUiTelemetry({
@@ -1242,6 +1302,37 @@ export function App() {
       })
     },
     [scopes?.products, board?.leads, openDiscussion],
+  )
+  const discussBlockerAgy = useCallback(
+    (al: SoftAlert) => {
+      const repo = resolveRepoShortNameForItem({
+        repo: al.repo,
+        beadId: al.bead,
+        products: scopes?.products,
+        leads: board?.leads,
+      })
+      openDiscussion({
+        role: 'agy',
+        repo,
+        chips: [blockerToContextChip(al, repo)],
+      })
+    },
+    [scopes?.products, board?.leads, openDiscussion],
+  )
+  const dismissFeedItems = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return
+      const prev = new Set(dismissedFeed)
+      const next = new Set(dismissedFeed)
+      for (const id of ids) next.add(id)
+      setDismissedFeed(next)
+      saveStringSet(DISMISSED_FEED_KEY, next)
+      showToast(`Dismissed ${ids.length} feed ${ids.length === 1 ? 'item' : 'items'}`, () => {
+        setDismissedFeed(prev)
+        saveStringSet(DISMISSED_FEED_KEY, prev)
+      })
+    },
+    [dismissedFeed, showToast],
   )
 
   const composerBridge = useMemo<ComposerContextBridge>(
@@ -1772,6 +1863,8 @@ export function App() {
           else if (routeTabRef.current !== 'usage') tasks.push(refreshFleet(true))
         }
 
+        if (routeNameRef.current === 'artifacts') tasks.push(refreshArtifacts())
+
         if (routeNameRef.current === 'session') {
           for (const refreshPane of activeRefreshersRef.current) {
             tasks.push(refreshPane().catch(() => {}))
@@ -1792,6 +1885,7 @@ export function App() {
       refreshSessions,
       refreshFleet,
       refreshEvals,
+      refreshArtifacts,
       selectedItem?.id,
     ],
   )
@@ -2826,6 +2920,20 @@ export function App() {
         onSettings={openSettings}
       />
     )
+  else if (route.name === 'artifacts')
+    view = (
+      <ArtifactsView
+        artifacts={artifacts}
+        repo={normalizeRepoFilter(route.repo)}
+        selectedId={route.artifactId ?? null}
+        loading={artifactsLoading}
+        error={artifactsError}
+        narrow={isPhone}
+        onRepoChange={(repo) => navigate({ name: 'artifacts', ...(repo ? { repo } : {}), ...(route.artifactId ? { artifactId: route.artifactId } : {}) })}
+        onSelect={(id) => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}), ...(id ? { artifactId: id } : {}) })}
+        onClose={() => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}) })}
+      />
+    )
 
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
 
@@ -2976,6 +3084,41 @@ export function App() {
       {railOpen && (
         <InboxRail
           overlay={railOverlay}
+          tab={railTab}
+          onTabChange={updateRailPane}
+          onOpenArtifacts={() => navigate({ name: 'artifacts' })}
+          needsCount={needs.length}
+          feed={
+            <FeedDrawer
+              open={tabShowsFeed}
+              pinned
+              docked={railDocked}
+              embedded
+              passkey={passkey}
+              needs={needs}
+              alerts={alerts}
+              waiting={waiting}
+              holds={board?.review_holds ?? []}
+              recent={recentFeed}
+              quotaAlerts={quotaAlerts}
+              products={scopes?.products}
+              leads={board?.leads}
+              notificationsEnabled={notifications.browserEnabled}
+              chimeEnabled={notifications.chimeEnabled}
+              onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
+              onToggleChime={notifications.toggleChime}
+              onClose={closeFeed}
+              onTogglePin={unpinInboxRail}
+              onSubmitAnswer={answer}
+              onResolveAlert={handleResolveAlert}
+              onDiscussDecisionAgy={discussDecisionAgy}
+              onDiscussAlertAgy={discussBlockerAgy}
+              onDismissFeedItems={dismissFeedItems}
+              onOpenAsk={openAsk}
+              onOpenSession={(t) => openSession(t)}
+              onOpenDetail={setDetailId}
+            />
+          }
           autoHide={feedAutoHide}
           prefs={railPrefs}
           expanded={railExpanded}

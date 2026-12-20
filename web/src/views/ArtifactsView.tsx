@@ -15,9 +15,11 @@
  * On a phone (or whenever `narrow` is set) the list and the viewer are one screen at
  * a time; otherwise the viewer sits beside the list.
  */
+import { useEffect, useState } from 'react'
 import { ArrowLeft, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { getArtifactFile } from '../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import {
   artifactKindLabel,
@@ -31,6 +33,9 @@ import {
   type ArtifactManifest,
 } from '@/lib/artifactsGallery'
 
+/** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
+const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
+
 export interface ArtifactsViewProps {
   /** The whole `/api/artifacts` listing. Filtered here, so the repo choices cover every repository. */
   artifacts: ArtifactManifest[]
@@ -42,16 +47,15 @@ export interface ArtifactsViewProps {
   loading?: boolean
   /** Why the listing could not be read, when it could not. */
   error?: string | null
-  /** The open text file's bytes as text; the host fetches it, this view only renders it. */
-  text?: string | null
-  /** True while that text is being fetched. */
-  textLoading?: boolean
+  /**
+   * Shows this text for the open text file instead of reading it from the store. For
+   * rendering the view without a store (a static render); the app never passes it.
+   */
+  text?: string
   /** One screen at a time: the list, or the viewer. */
   narrow?: boolean
   onRepoChange: (repo: string | null) => void
   onSelect: (id: string | null) => void
-  /** Opens one of the artifact's files; the name is this artifact's own. */
-  onOpenFile?: (fileName: string) => void
   onClose: () => void
 }
 
@@ -151,13 +155,45 @@ function ViewerFileList({ manifest, file, onOpenFile }: { manifest: ArtifactMani
   )
 }
 
+/**
+ * The open text file's bytes as text. Only text kinds are ever read here: HTML is read
+ * by `SandboxedArtifactFrame` alone and an image is never read as text.
+ */
+function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile | null, override?: string): { text: string | null; loading: boolean } {
+  const artifactId = manifest?.id ?? null
+  const fileName = file?.name ?? null
+  // Only a text kind is ever read here: HTML is read by SandboxedArtifactFrame alone
+  // and an image is never read as text.
+  const isText = file !== null && file.kind !== 'html' && !IMAGE_FILE_KINDS.has(file.kind)
+  const [state, setState] = useState<{ key: string; text: string | null; loading: boolean }>({ key: '', text: null, loading: false })
+  const key = artifactId && fileName ? `${artifactId}/${fileName}` : ''
+  useEffect(() => {
+    if (!key || !isText || !artifactId || !fileName) return
+    let active = true
+    setState({ key, text: null, loading: true })
+    getArtifactFile(artifactId, fileName)
+      .then((text) => {
+        if (active) setState({ key, text, loading: false })
+      })
+      .catch(() => {
+        if (active) setState({ key, text: null, loading: false })
+      })
+    return () => {
+      active = false
+    }
+  }, [key, isText, artifactId, fileName])
+  if (override !== undefined) return { text: override, loading: false }
+  if (!key || !isText) return { text: null, loading: false }
+  return { text: state.key === key ? state.text : null, loading: state.key !== key || state.loading }
+}
+
 /** How one file is shown. Decided by the sniffed kind alone. */
 function ViewerBody({ manifest, file, text, textLoading }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean }) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
     return <SandboxedArtifactFrame artifactId={manifest.id} fileName={file.name} title={manifest.title} className="min-h-0 flex-1" />
   }
-  if (file.kind === 'png' || file.kind === 'jpeg' || file.kind === 'webp' || file.kind === 'gif') {
+  if (IMAGE_FILE_KINDS.has(file.kind)) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted p-3">
         <img
@@ -187,19 +223,27 @@ export function ArtifactsView({
   selectedId,
   loading = false,
   error = null,
-  text = null,
-  textLoading = false,
+  text,
   narrow = false,
   onRepoChange,
   onSelect,
-  onOpenFile,
   onClose,
 }: ArtifactsViewProps) {
   const gallery = buildArtifactsGallery(artifacts, { repo, selectedId })
   const selected = gallery.selected
-  const file = selected ? viewerFile(selected.manifest, null) : null
+  // Which of the open artifact's files is showing. It is the primary file until the
+  // founder picks another, and it resets with every new artifact: a choice made in one
+  // must not carry into the next, where that name may not exist. Keying the choice on the
+  // artifact makes that so without an effect.
+  const [picked, setPicked] = useState<{ artifactId: string; fileName: string } | null>(null)
+  const pickedForThis = selected && picked?.artifactId === selected.manifest.id ? viewerFile(selected.manifest, picked.fileName) : null
+  const file = selected ? (pickedForThis ?? viewerFile(selected.manifest, null)) : null
   const showList = !narrow || !selected
   const showViewer = Boolean(selected)
+  const { text: fileText, loading: textLoading } = useArtifactText(selected?.manifest ?? null, file, text)
+  const onOpenFile = (fileName: string) => {
+    if (selected) setPicked({ artifactId: selected.manifest.id, fileName })
+  }
 
   return (
     <div
@@ -270,7 +314,7 @@ export function ArtifactsView({
           {file ? (
             <>
               <ViewerFileList manifest={selected.manifest} file={file} onOpenFile={onOpenFile} />
-              <ViewerBody manifest={selected.manifest} file={file} text={text} textLoading={textLoading} />
+              <ViewerBody manifest={selected.manifest} file={file} text={fileText} textLoading={textLoading} />
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-viewer-nothing">
