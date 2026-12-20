@@ -972,6 +972,7 @@ def test_summary_json_fallback_missing_stale_corrupt_schema_and_window(tmp_path:
     snap_stale = build_evals_snapshot(cfg, window="7d", now=NOW)
     assert snap_stale["sources"]["summary"]["used"] is False
     assert snap_stale["sources"]["summary"]["fallback_reason"] == "stale"
+    assert ("summary", "stale") in {(b["source"], b["reason"]) for b in snap_stale["coverage_banners"]}
     assert snap_stale["workers"][0]["model"] == "provider-a/ledger-model"
 
     # 3. Fresh summary.json (summary mtime >= ledger mtime) -> consumes summary.json
@@ -1477,8 +1478,16 @@ def test_projection_v2_finalized_and_legacy_mixed_payload_keeps_known_facts(tmp_
     assert snap["summary"]["worker_first_pass_pct"] == 87.5  # 7/8 known, 1 pending excluded
     assert snap["summary"]["first_pass_pending"] == 1
     assert snap["weekly_report"] is None
-    assert ("weekly_report", "missing_section") in {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
-    assert ("first_pass", "pending") in {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
+    assert snap["founder_questions"] == []
+    assert snap["behavioral_findings"] is None
+    assert snap["pairing"] is None
+    assert snap["coverage"] is None
+    banner_pairs = {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
+    # Absent optional projection sections render nothing: no placeholder banners.
+    for section in ("weekly_report", "founder_questions", "behavioral_findings", "pairing", "coverage"):
+        assert (section, "missing_section") not in banner_pairs
+    # Genuine active-source warnings still surface.
+    assert ("first_pass", "pending") in banner_pairs
 
 
 def test_ledger_v2_rows_never_derive_first_pass_without_evidence(tmp_path: Path) -> None:

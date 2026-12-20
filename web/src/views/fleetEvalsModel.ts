@@ -445,47 +445,7 @@ export function deriveFounderQueue(data: EvalsResponse | null | undefined): Foun
   }
 }
 
-const UNPRODUCED_SECTION_ORDER = [
-  'weekly_report',
-  'founder_questions',
-  'behavioral_findings',
-  'pairing',
-  'coverage',
-] as const
-
-const UNPRODUCED_SECTION_LABELS: Record<string, string> = {
-  weekly_report: 'weekly report',
-  founder_questions: 'founder questions',
-  behavioral_findings: 'behavioral findings',
-  pairing: 'pairing',
-  coverage: 'coverage',
-}
-
-export function unproducedSectionLabel(section: string): string {
-  return UNPRODUCED_SECTION_LABELS[section] ?? section.replace(/_/g, ' ')
-}
-
-/** Optional projection sections the producer has not emitted yet: collapsed into one muted line. */
-export function deriveUnproducedSections(data: EvalsResponse | null | undefined): string[] {
-  if (!data) return []
-  const found = new Set<string>()
-  for (const banner of data.coverage_banners ?? []) {
-    if (banner.reason === 'missing_section') found.add(banner.source)
-  }
-  if (!data.weekly_report) found.add('weekly_report')
-  const founderQuestions = data.founder_questions ?? data.weekly_report?.founder_questions ?? []
-  const founderDeferred =
-    data.founder_questions_deferred_count ?? data.weekly_report?.founder_questions_deferred_count ?? 0
-  if (founderQuestions.length === 0 && founderDeferred === 0) found.add('founder_questions')
-  if (!data.behavioral_findings) found.add('behavioral_findings')
-  if (!data.pairing || data.pairing.available === false) found.add('pairing')
-  if (!data.coverage) found.add('coverage')
-  const ordered = UNPRODUCED_SECTION_ORDER.filter((section) => found.has(section))
-  const extras = [...found].filter((section) => !(UNPRODUCED_SECTION_ORDER as readonly string[]).includes(section))
-  return [...ordered, ...extras]
-}
-
-/** Genuine coverage/data-quality errors: missing optional sections are collapsed separately. */
+/** Genuine coverage/data-quality errors; legacy missing-section placeholders are ignored. */
 export function deriveCoverageBanners(data: EvalsResponse | null | undefined): EvalsCoverageBanner[] {
   if (!data) return []
   if (data.coverage_banners && data.coverage_banners.length > 0) {

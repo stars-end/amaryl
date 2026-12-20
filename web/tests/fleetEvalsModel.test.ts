@@ -12,7 +12,6 @@ import {
   computeEvalsVerdict,
   deriveCoverageBanners,
   deriveFounderQueue,
-  deriveUnproducedSections,
   errorRateTone,
   filterTelemetryRows,
   firstPassTone,
@@ -32,7 +31,6 @@ import {
   summarizeTabBadge,
   tpsTone,
   ttftTone,
-  unproducedSectionLabel,
 } from '../src/views/fleetEvalsModel.ts'
 
 describe('Fleet Model Evals hash routing (#/fleet?tab=evals)', () => {
@@ -479,7 +477,7 @@ describe('Fleet Model Evals versioned projection: weekly report, question queue,
 
     assert.deepEqual(behavioralUnavailableSources(data.behavioral_findings), ['transcripts'])
 
-    // Missing optional sections are collapsed into the muted unproduced list, never amber banners.
+    // Absent optional sections never produce banners.
     const derived = deriveCoverageBanners(projectionResponse({ coverage_banners: undefined, weekly_report: null }))
     assert.equal(derived.some((b) => b.source === 'weekly_report'), false)
     assert.equal(derived.some((b) => b.source === 'first_pass' && b.reason === 'pending'), true)
@@ -488,21 +486,16 @@ describe('Fleet Model Evals versioned projection: weekly report, question queue,
     const legacyBanners = deriveCoverageBanners(legacy)
     assert.equal(legacyBanners.some((b) => b.source === 'behavioral_findings'), false)
     assert.equal(legacyBanners.some((b) => b.source === 'pairing'), false)
-    const legacyUnproduced = deriveUnproducedSections(legacy)
-    assert.equal(legacyUnproduced.includes('behavioral_findings'), true)
-    assert.equal(legacyUnproduced.includes('pairing'), true)
-    assert.equal(legacyUnproduced.includes('coverage'), true)
 
-    // A pairing object with no produced roles is still an unproduced section, not a dead card.
+    // A pairing object with no produced roles yields no card and no banner.
     const pairingUnavailable = projectionResponse({
       coverage_banners: undefined,
       pairing: { available: false, roles: [] },
     })
-    assert.equal(deriveUnproducedSections(pairingUnavailable).includes('pairing'), true)
     assert.equal(deriveCoverageBanners(pairingUnavailable).some((b) => b.source === 'pairing'), false)
   })
 
-  it('collapses all five unproduced optional sections into one muted status line', () => {
+  it('ignores legacy missing-section banners and keeps stale summary warnings', () => {
     const missing = ['weekly_report', 'founder_questions', 'behavioral_findings', 'pairing', 'coverage']
     const data = projectionResponse({
       weekly_report: null,
@@ -517,11 +510,24 @@ describe('Fleet Model Evals versioned projection: weekly report, question queue,
         detail: `Projection section '${source}' not provided by the producer.`,
       })),
     })
-    assert.deepEqual(deriveUnproducedSections(data), missing)
     assert.deepEqual(deriveCoverageBanners(data), [])
-    assert.deepEqual(
-      missing.map(unproducedSectionLabel),
-      ['weekly report', 'founder questions', 'behavioral findings', 'pairing', 'coverage'],
+
+    const stale = projectionResponse({
+      coverage_banners: undefined,
+      sources: {
+        ...projectionResponse().sources,
+        summary: {
+          configured: true,
+          used: false,
+          path: '.agent-scratch/summary.json',
+          schema_version: 2,
+          fallback_reason: 'stale',
+        },
+      },
+    })
+    assert.equal(
+      deriveCoverageBanners(stale).some((b) => b.source === 'summary' && b.reason === 'stale'),
+      true,
     )
   })
 
@@ -555,9 +561,14 @@ describe('Fleet Model Evals versioned projection: weekly report, question queue,
     assert.match(view, /formatMetricValue/)
     assert.match(view, /deriveFounderQueue/)
     assert.match(view, /deriveCoverageBanners/)
-    assert.match(view, /deriveUnproducedSections/)
-    assert.match(view, /evals-unproduced-sections/)
     assert.match(view, /text-muted-foreground/)
+    // Absent optional sections render nothing; no "not yet produced" placeholder copy remains.
+    assert.doesNotMatch(view, /not yet produced/i)
+    assert.doesNotMatch(view, /evals-unproduced-sections/)
+    assert.doesNotMatch(view, /deriveUnproducedSections/)
+    assert.doesNotMatch(view, /No fleet-weekly-report\/v1 source yet/)
+    assert.doesNotMatch(view, /No host-local behavioral scan summary yet/)
+    assert.doesNotMatch(view, /No paired session telemetry yet/)
     // No hex colors anywhere in the view.
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(view), false)
   })

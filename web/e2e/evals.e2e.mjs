@@ -4,11 +4,13 @@
  *
  *   node e2e/evals.e2e.mjs     (env: FIXTURE_URL, EVALS_SHOTS_DIR)
  *
- * For each viewport (3440x1440, 1440x900, 390x844) and both states:
- *   (a) unproduced optional projection sections -> exactly one muted line, no dead
- *       cards, no amber coverage banner;
- *   (b) genuine error + unproduced sections -> the genuine amber banner stays
- *       visible alongside the muted line, and the dead cards stay hidden.
+ * For each viewport (3440x1440, 1440x900, 390x844) and every state:
+ *   (a) absent optional projection sections -> nothing rendered for them: no
+ *       placeholder cards, no "not yet produced" text, no amber banner;
+ *   (b) genuine error -> the amber coverage banner stays visible and no
+ *       placeholder cards render;
+ *   (c) stale active section -> the stale warning stays visible and no
+ *       placeholder cards render.
  * Asserts zero horizontal overflow at every size/state, and writes PNGs to
  * EVALS_SHOTS_DIR for lead review (CI artifact, never committed).
  */
@@ -34,12 +36,13 @@ const VIEWPORTS = [
 ]
 
 const MISSING = ['weekly_report', 'founder_questions', 'behavioral_findings', 'pairing', 'coverage']
-const MISSING_LABELS = ['weekly report', 'founder questions', 'behavioral findings', 'pairing', 'coverage']
 
 const browser = await chromium.launch()
 const errors = []
 
 const base = await (await fetch(`${BASE}/api/evals?window=7d`)).json()
+// Simulate an older producer that still emits placeholder missing_section banners:
+// the view must ignore them rather than render placeholder chrome.
 const missingBanners = MISSING.map((source) => ({
   source,
   reason: 'missing_section',
@@ -63,9 +66,17 @@ const genuinePayload = {
     ...missingBanners,
   ],
 }
+const stalePayload = {
+  ...unproducedPayload,
+  coverage_banners: [
+    { source: 'summary', reason: 'stale', detail: 'summary.json not used (stale); falling back to the raw ledger.' },
+    ...missingBanners,
+  ],
+}
 const STATES = [
   { key: 'unproduced', payload: unproducedPayload },
   { key: 'genuine-error', payload: genuinePayload },
+  { key: 'stale-summary', payload: stalePayload },
 ]
 
 async function openEvals(viewport, payload) {
@@ -80,7 +91,6 @@ async function openEvals(viewport, payload) {
   )
   await page.goto(`${BASE}/#/fleet?tab=evals`)
   await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).waitFor({ state: 'visible', timeout: 8000 })
-  await page.locator('[data-testid="evals-unproduced-sections"]').waitFor({ state: 'visible', timeout: 5000 })
   await page.waitForTimeout(250)
   return { ctx, page }
 }
@@ -90,19 +100,16 @@ for (const { width, height, tag } of VIEWPORTS) {
     const { ctx, page } = await openEvals({ width, height }, state.payload)
     try {
       const unproduced = page.locator('[data-testid="evals-unproduced-sections"]')
-      const unproducedCount = await unproduced.count()
-      if (unproducedCount !== 1) fail(`${tag} ${state.key}: expected one muted unproduced line, got ${unproducedCount}`)
-      const unproducedText = (await unproduced.innerText()).toLowerCase()
-      for (const label of MISSING_LABELS) {
-        if (!unproducedText.includes(label)) fail(`${tag} ${state.key}: unproduced line missing '${label}'`)
+      if ((await unproduced.count()) !== 0) {
+        fail(`${tag} ${state.key}: placeholder line should not render`)
       }
-      const unproducedClass = (await unproduced.getAttribute('class')) || ''
-      if (!/text-muted-foreground/.test(unproducedClass)) {
-        fail(`${tag} ${state.key}: unproduced line should be muted, got class ${unproducedClass}`)
+      const bodyText = (await page.locator('body').innerText()).toLowerCase()
+      if (bodyText.includes('not yet produced')) {
+        fail(`${tag} ${state.key}: page still contains 'not yet produced' placeholder text`)
       }
       for (const deadCard of ['evals-weekly-report', 'evals-behavioral-findings', 'evals-pairing']) {
         if ((await page.locator(`[data-testid="${deadCard}"]`).count()) !== 0) {
-          fail(`${tag} ${state.key}: unproduced card ${deadCard} should not render`)
+          fail(`${tag} ${state.key}: absent optional card ${deadCard} should not render`)
         }
       }
 
@@ -110,18 +117,22 @@ for (const { width, height, tag } of VIEWPORTS) {
       const bannerCount = await banners.count()
       if (state.key === 'unproduced') {
         if (bannerCount !== 0) fail(`${tag} unproduced: amber coverage banner should not render`)
-        else log(`${tag} unproduced: one muted line, no dead cards, no amber banner`)
+        else log(`${tag} unproduced: no placeholder chrome, no dead cards, no amber banner`)
       } else {
-        if (bannerCount !== 1) fail(`${tag} genuine-error: expected the amber coverage banner, got ${bannerCount}`)
-        else if (!(await banners.isVisible())) fail(`${tag} genuine-error: amber coverage banner not visible`)
+        if (bannerCount !== 1) fail(`${tag} ${state.key}: expected the amber coverage banner, got ${bannerCount}`)
+        else if (!(await banners.isVisible())) fail(`${tag} ${state.key}: amber coverage banner not visible`)
         const genuineItems = await page.locator('[data-testid="evals-coverage-banner"]').count()
-        if (genuineItems !== 1) fail(`${tag} genuine-error: expected only the genuine banner item, got ${genuineItems}`)
+        if (genuineItems !== 1) fail(`${tag} ${state.key}: expected only the genuine banner item, got ${genuineItems}`)
         const bannerText = bannerCount ? await banners.innerText() : ''
-        if (!/No eval ledger file found/.test(bannerText)) {
-          fail(`${tag} genuine-error: genuine error text missing: ${bannerText}`)
+        if (state.key === 'genuine-error') {
+          if (!/No eval ledger file found/.test(bannerText)) {
+            fail(`${tag} genuine-error: genuine error text missing: ${bannerText}`)
+          } else log(`${tag} genuine-error: genuine amber banner visible, no placeholder chrome`)
+        } else {
+          if (!/summary\.json not used \(stale\)/.test(bannerText)) {
+            fail(`${tag} stale-summary: stale warning text missing: ${bannerText}`)
+          } else log(`${tag} stale-summary: stale warning visible, no placeholder chrome`)
         }
-        if (!(await unproduced.isVisible())) fail(`${tag} genuine-error: muted line should stay visible alongside banner`)
-        else log(`${tag} genuine-error: genuine amber banner + muted line visible`)
       }
 
       const overflow = await page.evaluate(() => {

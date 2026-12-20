@@ -2525,7 +2525,7 @@ def _parse_coverage(raw: Any) -> dict[str, Any] | None:
 
 
 def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> dict[str, Any]:
-    """Collect optional versioned-projection sections; every missing section is reported."""
+    """Collect optional versioned-projection sections; absent sections stay absent without warning."""
     coverage_raw = payload.get("coverage")
     if coverage_raw is None and any(k in payload for k in ("repos_declared", "repos_covered", "repos")):
         # Tolerate producers that hoist the projection fields to the top level.
@@ -2568,15 +2568,6 @@ def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> di
                 "scanned": _opt_int(src.get("scanned")),
                 "reason": _clean_str(src.get("reason")) or None,
             })
-    missing = [
-        name for name, present in (
-            ("weekly_report", weekly is not None),
-            ("founder_questions", (founder_questions if founder_questions is not None else (weekly or {}).get("founder_questions")) is not None),
-            ("behavioral_findings", findings is not None),
-            ("pairing", pairing is not None),
-            ("coverage", coverage is not None),
-        ) if not present
-    ]
     warnings = [w for w in (_clean_str(x) for x in _clean_list(payload.get("warnings"))) if w]
     return {
         "window": window,
@@ -2588,7 +2579,6 @@ def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> di
         "pairing": pairing,
         "coverage": coverage,
         "sources": sources,
-        "missing_sections": missing,
         "warnings": warnings,
     }
 
@@ -3281,12 +3271,6 @@ def build_evals_snapshot(
             "source": "summary",
             "reason": "missing",
             "detail": "summary.json missing; using the raw ledger (legacy 0-default semantics).",
-        })
-    for name in sections["missing_sections"]:
-        coverage_banners.append({
-            "source": name,
-            "reason": "missing_section",
-            "detail": f"Projection section '{name}' not provided by the producer.",
         })
     for src in sections["sources"]:
         if src.get("available") is False or src.get("scanned") == 0:

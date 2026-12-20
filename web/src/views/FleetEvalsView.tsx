@@ -37,7 +37,6 @@ import {
   computeEvalsVerdict,
   deriveCoverageBanners,
   deriveFounderQueue,
-  deriveUnproducedSections,
   errorRateTone,
   formatMetricValue,
   formatPairingRole,
@@ -56,7 +55,6 @@ import {
   formatUsd,
   resolveCanarySummary,
   roleBadgeLabels,
-  unproducedSectionLabel,
   type EvalTone,
 } from './fleetEvalsModel'
 
@@ -124,7 +122,6 @@ export function FleetEvalsView({
     [leads],
   )
   const coverageBanners = useMemo(() => deriveCoverageBanners(data), [data])
-  const unproducedSections = useMemo(() => deriveUnproducedSections(data), [data])
   const founderQueue = useMemo(() => deriveFounderQueue(data), [data])
   const weeklyReport = data?.weekly_report ?? null
   const behavioral = data?.behavioral_findings ?? null
@@ -434,16 +431,6 @@ export function FleetEvalsView({
               ))}
             </ul>
           </div>
-        )}
-
-        {/* Unproduced optional projection sections collapse into one muted status line */}
-        {unproducedSections.length > 0 && (
-          <p
-            data-testid="evals-unproduced-sections"
-            className="text-[11px] leading-4 text-muted-foreground"
-          >
-            Not yet produced by the eval producer: {unproducedSections.map(unproducedSectionLabel).join(' · ')}.
-          </p>
         )}
 
         {/* Top KPI strip */}
@@ -798,11 +785,7 @@ export function FleetEvalsView({
             )}
           </CardHeader>
           <CardContent className="flex flex-col gap-3 p-3.5">
-            {!weeklyReport ? (
-              <p className="text-xs text-muted-foreground">
-                No fleet-weekly-report/v1 source yet. The producer has not emitted the weekly 6-question report, so every question is shown as missing rather than zero.
-              </p>
-            ) : (
+            {weeklyReport && (
               <>
                 <div>
                   <div className="mb-1.5 text-[11px] uppercase tracking-wide text-muted-foreground">
@@ -923,61 +906,51 @@ export function FleetEvalsView({
                 inspect-scout · content-free
               </Badge>
             </div>
-            {behavioral && (
-              <Badge variant={behavioral.complete ? 'live' : 'attn'}>
-                {behavioral.complete ? 'complete' : 'incomplete'}
-              </Badge>
-            )}
+            <Badge variant={behavioral.complete ? 'live' : 'attn'}>
+              {behavioral.complete ? 'complete' : 'incomplete'}
+            </Badge>
           </CardHeader>
           <CardContent className="flex flex-col gap-2 p-3.5">
-            {!behavioral ? (
-              <p className="text-xs text-muted-foreground">
-                No host-local behavioral scan summary yet; findings are never fabricated as zero.
-              </p>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <Badge variant="secondary">{behavioral.transcripts} transcripts</Badge>
-                  <Badge variant="secondary">{behavioral.findings_total} scanned rows</Badge>
-                  <Badge variant={behavioral.findings_flagged > 0 ? 'attn' : 'outline'}>
-                    {behavioral.findings_flagged} flagged
-                  </Badge>
-                  {behavioralMissingSources.length > 0 && (
-                    <span>unavailable sources: {behavioralMissingSources.join(', ')}</span>
-                  )}
-                </div>
-                {behavioral.by_scanner.length > 0 && (
-                  <div className="overflow-x-auto">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Scanner</TableHead>
-                          <TableHead>Polarity</TableHead>
-                          <TableHead className="text-right">Flagged</TableHead>
-                          <TableHead className="text-right">Scanned</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {behavioral.by_scanner.map((sc) => (
-                          <TableRow key={sc.scanner}>
-                            <TableCell className="font-mono text-xs text-foreground">{sc.scanner}</TableCell>
-                            <TableCell className="font-mono text-[11px] text-muted-foreground">{sc.polarity}</TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">{sc.flagged}</TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">{sc.scanned}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                )}
-                {behavioral.warnings.length > 0 && (
-                  <ul className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                    {behavioral.warnings.map((w, i) => (
-                      <li key={`${i}:${w}`}>warning: {w}</li>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+              <Badge variant="secondary">{behavioral.transcripts} transcripts</Badge>
+              <Badge variant="secondary">{behavioral.findings_total} scanned rows</Badge>
+              <Badge variant={behavioral.findings_flagged > 0 ? 'attn' : 'outline'}>
+                {behavioral.findings_flagged} flagged
+              </Badge>
+              {behavioralMissingSources.length > 0 && (
+                <span>unavailable sources: {behavioralMissingSources.join(', ')}</span>
+              )}
+            </div>
+            {behavioral.by_scanner.length > 0 && (
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Scanner</TableHead>
+                      <TableHead>Polarity</TableHead>
+                      <TableHead className="text-right">Flagged</TableHead>
+                      <TableHead className="text-right">Scanned</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {behavioral.by_scanner.map((sc) => (
+                      <TableRow key={sc.scanner}>
+                        <TableCell className="font-mono text-xs text-foreground">{sc.scanner}</TableCell>
+                        <TableCell className="font-mono text-[11px] text-muted-foreground">{sc.polarity}</TableCell>
+                        <TableCell className="text-right font-mono text-xs tabular-nums">{sc.flagged}</TableCell>
+                        <TableCell className="text-right font-mono text-xs tabular-nums">{sc.scanned}</TableCell>
+                      </TableRow>
                     ))}
-                  </ul>
-                )}
-              </>
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+            {behavioral.warnings.length > 0 && (
+              <ul className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+                {behavioral.warnings.map((w, i) => (
+                  <li key={`${i}:${w}`}>warning: {w}</li>
+                ))}
+              </ul>
             )}
           </CardContent>
         </Card>
@@ -1000,48 +973,42 @@ export function FleetEvalsView({
             {pairing?.window && <Badge variant="secondary">{pairing.window}</Badge>}
           </CardHeader>
           <CardContent className="p-3.5">
-            {!pairing || !pairing.available ? (
-              <p className="text-xs text-muted-foreground">
-                No paired session telemetry yet. Turns and wall-clock time stay unknown until the lead, agy, and worker session streams report them.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Harness Role</TableHead>
-                      <TableHead className="text-right">Sessions</TableHead>
-                      <TableHead className="text-right">Turns</TableHead>
-                      <TableHead className="text-right">Time</TableHead>
+            <div className="flex flex-col gap-2">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Harness Role</TableHead>
+                    <TableHead className="text-right">Sessions</TableHead>
+                    <TableHead className="text-right">Turns</TableHead>
+                    <TableHead className="text-right">Time</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {([['lead', pairingLead], ['agy', pairingAgy], ['worker', pairingWorker]] as const).map(([role, entry]) => (
+                    <TableRow key={role}>
+                      <TableCell className="font-mono text-xs text-foreground">{role}</TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {formatTurns(entry?.sessions ?? null)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {formatTurns(entry?.turns_total ?? null)}
+                        {entry && entry.unknown_event_count ? (
+                          <span className="ml-1 text-[10px] text-muted-foreground">
+                            unknown for {entry.unknown_event_count}
+                          </span>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {formatDurationCompact(entry?.duration_s_total ?? null)}
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {([['lead', pairingLead], ['agy', pairingAgy], ['worker', pairingWorker]] as const).map(([role, entry]) => (
-                      <TableRow key={role}>
-                        <TableCell className="font-mono text-xs text-foreground">{role}</TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums">
-                          {formatTurns(entry?.sessions ?? null)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums">
-                          {formatTurns(entry?.turns_total ?? null)}
-                          {entry && entry.unknown_event_count ? (
-                            <span className="ml-1 text-[10px] text-muted-foreground">
-                              unknown for {entry.unknown_event_count}
-                            </span>
-                          ) : null}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums">
-                          {formatDurationCompact(entry?.duration_s_total ?? null)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-                <p className="text-[11px] text-muted-foreground">
-                  {formatPairingRole(pairingLead)} · {formatPairingRole(pairingAgy)} · {formatPairingRole(pairingWorker)} · paired orchestration efficiency is measured in turns and wall-clock time, not dollars.
-                </p>
-              </div>
-            )}
+                  ))}
+                </TableBody>
+              </Table>
+              <p className="text-[11px] text-muted-foreground">
+                {formatPairingRole(pairingLead)} · {formatPairingRole(pairingAgy)} · {formatPairingRole(pairingWorker)} · paired orchestration efficiency is measured in turns and wall-clock time, not dollars.
+              </p>
+            </div>
           </CardContent>
         </Card>
 

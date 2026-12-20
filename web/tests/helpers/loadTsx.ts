@@ -23,7 +23,7 @@ export async function loadTsx(relPathFromWeb: string): Promise<Record<string, un
       outfile: out,
       logLevel: 'silent',
       alias: { '@': path.join(web, 'src') },
-      external: ['react', 'react-dom', 'react/jsx-runtime', 'lucide-react', '@radix-ui/*', 'mermaid'],
+      external: ['react', 'react-dom', 'react/jsx-runtime', 'lucide-react', '@radix-ui/*', 'mermaid', 'recharts'],
       tsconfigRaw: '{}',
     })
     return (await import(pathToFileURL(out).href)) as Record<string, unknown>

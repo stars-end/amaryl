@@ -2872,8 +2872,8 @@ async function checkModelEvalsFlow(browser) {
   await roleGroup.getByRole('radio', { name: 'All' }).click()
   await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).waitFor({ state: 'visible', timeout: 5000 })
 
-  // Unproduced optional projection sections collapse into ONE muted status line:
-  // no three dead empty cards and no giant amber missing-section banner.
+  // Absent optional projection sections render nothing: no placeholder line, no dead
+  // cards, and no amber missing-section banner.
   const basePayload = await page.evaluate(async () => (await fetch('/api/evals?window=7d')).json())
   const missingSections = ['weekly_report', 'founder_questions', 'behavioral_findings', 'pairing', 'coverage']
   const missingBanners = missingSections.map((source) => ({
@@ -2895,47 +2895,52 @@ async function checkModelEvalsFlow(browser) {
   await page.route('**/api/evals*', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(strippedPayload) }),
   )
-  await page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '14d' }).click()
-  await page.locator('[data-testid="evals-unproduced-sections"]').waitFor({ state: 'visible', timeout: 5000 })
-  const unproducedCount = await page.locator('[data-testid="evals-unproduced-sections"]').count()
-  if (unproducedCount !== 1) fail(`model-evals: expected one muted unproduced line, got ${unproducedCount}`)
-  const unproducedText = await page.locator('[data-testid="evals-unproduced-sections"]').innerText()
-  for (const label of ['weekly report', 'founder questions', 'behavioral findings', 'pairing', 'coverage']) {
-    if (!unproducedText.toLowerCase().includes(label)) fail(`model-evals: unproduced line missing '${label}': ${unproducedText}`)
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/api/evals') && r.ok(), { timeout: 5000 }),
+    page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '14d' }).click(),
+  ])
+  await page.locator('[data-testid="evals-weekly-report"]').waitFor({ state: 'detached', timeout: 5000 })
+  if ((await page.locator('[data-testid="evals-unproduced-sections"]').count()) !== 0) {
+    fail('model-evals: placeholder line should not render for absent optional sections')
+  }
+  if ((await page.locator('body').innerText()).toLowerCase().includes('not yet produced')) {
+    fail("model-evals: page still contains 'not yet produced' placeholder text")
   }
   for (const deadCard of ['evals-weekly-report', 'evals-behavioral-findings', 'evals-pairing']) {
     if ((await page.locator(`[data-testid="${deadCard}"]`).count()) !== 0) {
-      fail(`model-evals: unproduced card ${deadCard} should not render`)
+      fail(`model-evals: absent optional card ${deadCard} should not render`)
     }
   }
   if ((await page.locator('[data-testid="evals-coverage-banners"]').count()) !== 0) {
     fail('model-evals: missing optional sections should not render the amber coverage banner')
   }
-  const unproducedClass = await page.locator('[data-testid="evals-unproduced-sections"]').getAttribute('class')
-  if (!/text-muted-foreground/.test(unproducedClass || '')) {
-    fail(`model-evals: unproduced line should be muted, got class ${unproducedClass}`)
-  }
 
-  // Genuine canary/data errors still surface in the amber coverage banner alongside the muted line.
-  const genuinePayload = {
+  // Genuine stale active-source warnings still surface in the amber coverage banner.
+  const stalePayload = {
     ...strippedPayload,
     coverage_banners: [
-      { source: 'ledger', reason: 'not_configured', detail: 'No eval ledger file found.' },
+      { source: 'summary', reason: 'stale', detail: 'summary.json not used (stale); falling back to the raw ledger.' },
       ...missingBanners,
     ],
   }
   await page.unroute('**/api/evals*')
   await page.route('**/api/evals*', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(genuinePayload) }),
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stalePayload) }),
   )
-  await page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '30d' }).click()
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/api/evals') && r.ok(), { timeout: 5000 }),
+    page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '30d' }).click(),
+  ])
+  await page.locator('[data-testid="evals-weekly-report"]').waitFor({ state: 'detached', timeout: 5000 })
   await page.locator('[data-testid="evals-coverage-banners"]').waitFor({ state: 'visible', timeout: 5000 })
-  const genuineBanners = await page.locator('[data-testid="evals-coverage-banner"]').count()
-  if (genuineBanners !== 1) fail(`model-evals: expected only genuine coverage banner, got ${genuineBanners}`)
-  const genuineText = await page.locator('[data-testid="evals-coverage-banners"]').innerText()
-  if (!/No eval ledger file found/.test(genuineText)) fail(`model-evals: genuine banner text missing: ${genuineText}`)
-  if (!(await page.locator('[data-testid="evals-unproduced-sections"]').isVisible())) {
-    fail('model-evals: muted unproduced line should remain visible alongside genuine banners')
+  const staleBanners = await page.locator('[data-testid="evals-coverage-banner"]').count()
+  if (staleBanners !== 1) fail(`model-evals: expected only genuine stale banner, got ${staleBanners}`)
+  const staleText = await page.locator('[data-testid="evals-coverage-banners"]').innerText()
+  if (!/summary\.json not used \(stale\)/.test(staleText)) {
+    fail(`model-evals: stale banner text missing: ${staleText}`)
+  }
+  if ((await page.locator('[data-testid="evals-unproduced-sections"]').count()) !== 0) {
+    fail('model-evals: placeholder line should not render alongside genuine banners')
   }
   await ctx.close()
 }
