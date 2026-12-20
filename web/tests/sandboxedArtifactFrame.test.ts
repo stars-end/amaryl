@@ -66,9 +66,11 @@ describe('SandboxedArtifactFrame', () => {
     assert.match(pill, /bg-popover/)
     assert.match(pill, /border-\[var\(--line-strong\)\]/)
     assert.match(pill, /shadow-\[var\(--shadow-popover\)\]/)
-    const text = inside.replace(/<[^>]+>/g, '').replace(/<!--.*?-->/g, '')
-    assert.match(text, /Click to interact/)
-    assert.match(text, /←\/→ step · Esc close/)
+    // Each phrase is its own text node in the static markup, so the shield's own HTML is
+    // asserted as rendered. Nothing here is sanitized or re-parsed: this is a string a
+    // test built from a component it just rendered, not a trust boundary.
+    assert.ok(inside.includes('Click to interact'))
+    assert.ok(inside.includes('←/→ step · Esc close'))
     // Without the shield there is no pill: the gallery viewer's prototype is simply clicked.
     assert.doesNotMatch(render({ artifactId: 'a'.repeat(64), fileName: 'prototype.html' }), /artifact-frame-shield-pill/)
   })
