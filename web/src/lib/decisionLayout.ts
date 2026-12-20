@@ -393,11 +393,17 @@ export function evalSafeExpr(
 }
 
 function canonicalizeJson(value: unknown): unknown {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new RangeError(`Cannot serialize non-finite number in bindings payload: ${String(value)}`)
+  }
   if (Array.isArray(value)) return value.map(canonicalizeJson)
   if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
     const record = value as Record<string, unknown>
     for (const key of Object.keys(record).sort()) {
+      if (key === '__proto__') {
+        throw new TypeError('Cannot serialize "__proto__" key in bindings payload')
+      }
       out[key] = canonicalizeJson(record[key])
     }
     return out

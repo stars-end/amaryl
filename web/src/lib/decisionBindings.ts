@@ -6,7 +6,7 @@ import type {
   DecisionParamPickerArtifact,
   DecisionParamSpec,
 } from '../types.ts'
-import { evalSafeExpr } from './decisionLayout.ts'
+import { buildAnswerBody, evalSafeExpr } from './decisionLayout.ts'
 
 /**
  * Controlled values for the Group C binding blocks.
@@ -137,6 +137,32 @@ export function nextApprovalValues(
   if (!item) return null
   const next = state === 'approve' ? 'approve' : 'hold'
   return { ...resolveApprovalValues(artifact, value), [key]: next }
+}
+
+export interface AnswerBodyForCardInput {
+  option: string
+  bindOptions?: readonly string[] | null
+  bindings: Record<string, unknown> | null
+  note?: string | null
+  fallbackBody: string
+}
+
+/**
+ * Decide the answer body for one card option: bindings attach only when the
+ * selected `option` literally matches an entry in `bindOptions`; otherwise the
+ * caller's existing body is returned byte-for-byte.
+ */
+export function answerBodyForCard({
+  option,
+  bindOptions,
+  bindings,
+  note,
+  fallbackBody,
+}: AnswerBodyForCardInput): string {
+  if (Array.isArray(bindOptions) && bindOptions.includes(option)) {
+    return buildAnswerBody(option, bindings, note)
+  }
+  return fallbackBody
 }
 
 export interface DerivedComputation {
