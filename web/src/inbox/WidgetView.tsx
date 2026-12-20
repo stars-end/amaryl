@@ -6,14 +6,17 @@
  * and parsed it (amaryl/widgets.py) and attached it to the assistant message;
  * the client never parses widget fences itself.
  *
- * Invariant (SPEC.md, session widgets): a widget is DISPLAY ONLY. It renders
- * nothing interactive: no button, link or input, so a `choices` widget cannot be
- * mistaken for an action and can never write to Beads. Replying to one is a
- * normal message to the owning session, sent from the session itself.
+ * Invariant (SPEC.md, session widgets): a widget is DISPLAY ONLY. It never
+ * resolves a gate or writes to Beads: choices render as plain list items and
+ * only local view controls (table sort, gallery lightbox/scrub) are clickable.
+ * Replying to one is a normal message to the owning session, sent from the
+ * session itself.
  *
  * Every string is rendered as text (React escapes it); diagram SVG is rendered
  * by Mermaid in strict mode and sanitized; gallery images are re-checked here
- * even though the server only admits https URLs.
+ * even though the server only admits https URLs. The client repeats the
+ * server's shape and size limits defensively so a hostile or malformed payload
+ * reaching the browser falls back to inert text instead of rendering.
  */
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Maximize2, Workflow } from 'lucide-react'
@@ -122,6 +125,12 @@ function WidgetFallback({ kind }: { kind: Exclude<WidgetV1['kind'], 'choices'> }
 /** Diagram source is plain Mermaid text: no markup, script/data URLs or click/callback bindings. */
 const UNSAFE_DIAGRAM_SOURCE_RE = /<\s*\/?\s*[a-zA-Z!?]|&#?\w+;|javascript\s*:|\bdata\s*:|^\s*(?:click|callback)\b/im
 
+function unsafeDiagramSource(source: string): boolean {
+  if (source.length > MAX_DIAGRAM_CHARS) return true
+  if (UNSAFE_DIAGRAM_SOURCE_RE.test(source)) return true
+  return /\bscript\b/i.test(source) && /[<>{}()`]/.test(source)
+}
+
 /** Gallery images are https only, as the server enforces; anything else is dropped. */
 function isHttpsImage(raw: unknown): raw is string {
   if (!isSafeImageSrc(raw)) return false
@@ -161,7 +170,7 @@ export function WidgetDiagram({ source }: { source: string }) {
   const renderId = `amaryl-widget-mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const [svg, setSvg] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
-  const blocked = source.length > MAX_DIAGRAM_CHARS || UNSAFE_DIAGRAM_SOURCE_RE.test(source)
+  const blocked = unsafeDiagramSource(source)
 
   useEffect(() => {
     if (blocked) return

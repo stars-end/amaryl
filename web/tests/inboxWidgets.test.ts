@@ -94,6 +94,16 @@ describe('inbox widget rendering from the published schema examples', () => {
     assert.match(html, /—/)
   })
 
+  it('honours an explicit sortable: false opt-out while keeping the source row order', () => {
+    const html = renderWidget({ ...examples.table, sortable: false })
+    assert.match(html, /data-testid="widget-table"/)
+    assert.doesNotMatch(html, /widget-table-sort/)
+    const unitAt = html.indexOf('unit')
+    const e2eAt = html.indexOf('e2e')
+    const smokeAt = html.indexOf('smoke')
+    assert.ok(unitAt >= 0 && unitAt < e2eAt && e2eAt < smokeAt)
+  })
+
   it('compare renders both columns and rows without interactive controls', () => {
     const html = renderWidget(examples.compare)
     assert.match(html, /data-testid="widget-compare"/)
@@ -197,12 +207,23 @@ describe('inbox widgets keep hostile payloads inert', () => {
   })
 
   it('hostile diagram source falls back to inert source text instead of rendering', () => {
-    const source = 'graph LR\n  A --> B\n  click A "javascript:alert(1)"'
-    const html = renderWidget({ kind: 'diagram', title: 'Hostile', source })
-    assert.match(html, /data-testid="widget-diagram-fallback"/)
-    assert.doesNotMatch(html, /widget-diagram-svg/)
-    assert.doesNotMatch(html, /<script/i)
-    assert.match(html, /click A &quot;javascript:alert\(1\)&quot;/)
+    for (const source of [
+      'graph LR\n  A --> B\n  click A "javascript:alert(1)"',
+      'graph LR\n  A["<script>alert(1)</script>"]',
+      'graph LR\n  A["data:text/html,<script>alert(1)</script>"]',
+      'graph LR\n  A["script()"]',
+    ]) {
+      const html = renderWidget({ kind: 'diagram', title: 'Hostile', source })
+      assert.match(html, /data-testid="widget-diagram-fallback"/)
+      assert.doesNotMatch(html, /widget-diagram-svg/)
+      assert.doesNotMatch(html, /<script/i)
+    }
+    const clickHtml = renderWidget({
+      kind: 'diagram',
+      title: 'Hostile',
+      source: 'graph LR\n  A --> B\n  click A "javascript:alert(1)"',
+    })
+    assert.match(clickHtml, /click A &quot;javascript:alert\(1\)&quot;/)
   })
 
   it('oversized table, compare, gallery and diagram payloads show a safe fallback', () => {
@@ -236,5 +257,25 @@ describe('inbox widgets keep hostile payloads inert', () => {
     assert.match(oversizedDiagram, /data-testid="widget-(?:diagram-)?fallback"/)
     assert.doesNotMatch(oversizedDiagram, /widget-diagram-svg/)
     assert.doesNotMatch(oversizedDiagram, /<script/i)
+
+    const oversizedCell = renderWidget({
+      kind: 'table',
+      columns: [{ label: 'n' }],
+      rows: [['x'.repeat(501)]],
+    })
+    assert.match(oversizedCell, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(oversizedCell, /widget-table/)
+
+    const oversizedBody = renderWidget({
+      kind: 'compare',
+      columns: [{ label: 'Before' }, { label: 'After' }],
+      rows: Array.from({ length: 40 }, (_, i) => ({
+        label: `row ${i}`,
+        left: 'x'.repeat(490),
+        right: 'y'.repeat(490),
+      })),
+    })
+    assert.match(oversizedBody, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(oversizedBody, /widget-compare/)
   })
 })
