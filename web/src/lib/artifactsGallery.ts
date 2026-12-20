@@ -17,6 +17,9 @@ export const ARTIFACT_KINDS = [
   'jpeg',
   'webp',
   'gif',
+  'mp4',
+  'webm',
+  'mov',
   'md',
   'txt',
   'html',
@@ -28,6 +31,7 @@ export const ARTIFACT_KINDS = [
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
 
 const IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
+const VIDEO_KINDS: ReadonlySet<string> = new Set(['mp4', 'webm', 'mov'])
 /** Kinds this viewer can open on their own, and how. */
 const HTML_KINDS: ReadonlySet<string> = new Set(['html'])
 const TEXT_KINDS: ReadonlySet<string> = new Set(['md', 'txt', 'mmd', 'dot', 'svg', 'diagramjson'])
@@ -149,21 +153,27 @@ export function normalizeRepoFilter(raw: string | null | undefined): string | nu
   return REPO_SLUG_RE.test(text) ? text : null
 }
 
-/** True when this file is one the viewer can open: an image, HTML, or text, with a name that cannot escape the store. */
+/** True when this file is one the viewer can open: an image, video, HTML, or text, with a name that cannot escape the store. */
 export function isViewableFile(file: ArtifactFile): boolean {
   if (!validFileName(file.name)) return false
-  return IMAGE_KINDS.has(file.kind) || HTML_KINDS.has(file.kind) || TEXT_KINDS.has(file.kind)
+  return IMAGE_KINDS.has(file.kind) || VIDEO_KINDS.has(file.kind) || HTML_KINDS.has(file.kind) || TEXT_KINDS.has(file.kind)
 }
 
 /**
  * The file the viewer opens first: the one HTML prototype if there is one, else
- * the first image, else the first text file. Files the viewer cannot open are never
- * chosen, however early they sit. Checks the name again here, at the point a file is
- * about to become a request, so no caller order can skip it.
+ * the first image, else the first video, else the first text file. Files the viewer
+ * cannot open are never chosen, however early they sit. Checks the name again here,
+ * at the point a file is about to become a request, so no caller order can skip it.
  */
 export function primaryArtifactFile(manifest: Pick<ArtifactManifest, 'files'>): ArtifactFile | null {
   const viewable = manifest.files.filter(isViewableFile)
-  return viewable.find((f) => HTML_KINDS.has(f.kind)) ?? viewable.find((f) => IMAGE_KINDS.has(f.kind)) ?? viewable[0] ?? null
+  return (
+    viewable.find((f) => HTML_KINDS.has(f.kind)) ??
+    viewable.find((f) => IMAGE_KINDS.has(f.kind)) ??
+    viewable.find((f) => VIDEO_KINDS.has(f.kind)) ??
+    viewable[0] ??
+    null
+  )
 }
 
 /**
@@ -229,6 +239,7 @@ export function galleryRepoOptions(all: readonly ArtifactManifest[]): GalleryRep
 export function artifactKindLabel(kind: string): string {
   if (HTML_KINDS.has(kind)) return 'Prototype'
   if (IMAGE_KINDS.has(kind)) return 'Screenshot'
+  if (VIDEO_KINDS.has(kind)) return 'Video'
   if (kind === 'md') return 'Spec'
   if (kind === 'txt') return 'Text'
   if (kind === 'mmd' || kind === 'dot' || kind === 'svg' || kind === DIAGRAM_JSON_KIND) return 'Diagram'

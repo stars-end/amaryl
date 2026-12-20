@@ -33,6 +33,8 @@ import { buildArtifactCarousel, pickDraftFileName, stepFrom } from '@/lib/artifa
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
+/** The video kinds the store sniffs; shown as a plain `<video controls>` and never read as text. */
+const VIDEO_FILE_KINDS: ReadonlySet<string> = new Set(['mp4', 'webm', 'mov'])
 
 /** The same-origin source of one stored file: opaque id, validated name, nothing else. */
 function artifactFileSrc(artifactId: string, file: ArtifactFile): string {
@@ -46,7 +48,7 @@ function artifactFileSrc(artifactId: string, file: ArtifactFile): string {
  */
 function useArtifactText(artifactId: string | null, file: ArtifactFile | null, override?: string) {
   const fileName = file?.name ?? null
-  const isText = file !== null && file.kind !== 'html' && !IMAGE_FILE_KINDS.has(file.kind)
+  const isText = file !== null && file.kind !== 'html' && !IMAGE_FILE_KINDS.has(file.kind) && !VIDEO_FILE_KINDS.has(file.kind)
   type FileState = { key: string; text: string | null; loading: boolean; error: string | null }
   const [state, setState] = useState<FileState>({ key: '', text: null, loading: false, error: null })
   const key = artifactId && fileName ? `${artifactId}/${fileName}` : ''
@@ -121,6 +123,22 @@ function CarouselBody({ manifest, file, text, textLoading, textError, interactin
         onExport={onSendDiagramDraft}
         errorTestId="artifact-carousel-error"
       />
+    )
+  }
+  if (VIDEO_FILE_KINDS.has(file.kind)) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted p-3">
+        <video
+          src={artifactFileSrc(manifest.id, file)}
+          controls
+          preload="metadata"
+          playsInline
+          title={file.name}
+          data-testid="artifact-carousel-video"
+          data-file={file.name}
+          className="max-h-full max-w-full bg-black object-contain"
+        />
+      </div>
     )
   }
   if (textError) {

@@ -52,6 +52,8 @@ import type { DiagramJson } from '@/lib/diagramJson'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
+/** The video kinds the store sniffs; shown as a plain `<video controls>` and never read as text. */
+const VIDEO_FILE_KINDS: ReadonlySet<string> = new Set(['mp4', 'webm', 'mov'])
 
 export interface ArtifactsViewProps {
   /** The whole `/api/artifacts` listing. Filtered here, so the repo choices cover every repository. */
@@ -228,7 +230,7 @@ function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile |
   const fileName = file?.name ?? null
   // Only a text kind is ever read here: HTML is read by SandboxedArtifactFrame alone
   // and an image is never read as text.
-  const isText = file !== null && file.kind !== 'html' && !IMAGE_FILE_KINDS.has(file.kind)
+  const isText = file !== null && file.kind !== 'html' && !IMAGE_FILE_KINDS.has(file.kind) && !VIDEO_FILE_KINDS.has(file.kind)
   type FileState = { key: string; text: string | null; loading: boolean; error: string | null }
   const [state, setState] = useState<FileState>({ key: '', text: null, loading: false, error: null })
   const key = artifactId && fileName ? `${artifactId}/${fileName}` : ''
@@ -304,6 +306,22 @@ function ViewerBody({
       />
     )
   }
+  if (VIDEO_FILE_KINDS.has(file.kind)) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted p-3">
+        <video
+          src={artifactFileSrc(manifest.id, file)}
+          controls
+          preload="metadata"
+          playsInline
+          title={file.name}
+          data-testid="artifact-viewer-video"
+          data-file={file.name}
+          className="max-h-full max-w-full bg-black object-contain"
+        />
+      </div>
+    )
+  }
   if (textError) {
     return (
       <div className="m-3 self-start rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground" role="alert" data-testid="artifact-viewer-error">
@@ -374,7 +392,9 @@ export function ArtifactsView({
             ? { id, kind: 'image_box', target: draft.target, comment: '', createdAt }
             : draft.kind === 'md_highlight'
               ? { id, kind: 'md_highlight', target: draft.target, comment: '', createdAt }
-              : { id, kind: 'html_element', target: draft.target, comment: '', createdAt }
+              : draft.kind === 'video_frame'
+                ? { id, kind: 'video_frame', target: draft.target, comment: '', createdAt }
+                : { id, kind: 'html_element', target: draft.target, comment: '', createdAt }
       return {
         ...state,
         active: true,

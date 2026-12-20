@@ -11,6 +11,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ARTIFACT_ID_RE,
+  ARTIFACT_KINDS,
   artifactFileLabel,
   artifactKindLabel,
   buildArtifactsGallery,

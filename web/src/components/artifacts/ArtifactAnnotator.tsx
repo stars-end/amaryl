@@ -10,7 +10,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { Annotation, HtmlElementTarget, ImageBoxTarget, ImagePinTarget, MarkdownHighlightTarget } from '@/lib/annotations'
+import type {
+  Annotation,
+  HtmlElementTarget,
+  ImageBoxTarget,
+  ImagePinTarget,
+  MarkdownHighlightTarget,
+  VideoFrameTarget,
+} from '@/lib/annotations'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import {
   fittedImageRect,
@@ -22,12 +29,14 @@ import {
   type Rect,
 } from '@/lib/annotationGeometry'
 import type { ArtifactFile, ArtifactManifest } from '@/lib/artifactsGallery'
+import { uploadArtifactFrame } from '../../api'
 
 export type AnnotationDraft =
   | { kind: 'image_pin'; target: ImagePinTarget }
   | { kind: 'image_box'; target: ImageBoxTarget }
   | { kind: 'md_highlight'; target: MarkdownHighlightTarget }
   | { kind: 'html_element'; target: HtmlElementTarget }
+  | { kind: 'video_frame'; target: VideoFrameTarget }
 
 export interface ArtifactAnnotatorProps {
   manifest: ArtifactManifest
@@ -45,6 +54,7 @@ export interface ArtifactAnnotatorProps {
 }
 
 const IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp'])
+const VIDEO_KINDS: ReadonlySet<string> = new Set(['mp4', 'webm', 'mov'])
 const DRAG_THRESHOLD = 4
 const KEYBOARD_BOX = 0.2
 
@@ -54,6 +64,10 @@ function fileSrc(manifest: ArtifactManifest, file: ArtifactFile): string {
 
 function formatCoord(value: number): string {
   return String(Number(value.toFixed(4)))
+}
+
+function formatTime(value: number): string {
+  return `${String(Number(value.toFixed(3)))}s`
 }
 
 function annotationLabel(annotation: Annotation): string {
@@ -72,6 +86,8 @@ function annotationLabel(annotation: Annotation): string {
     }
     case 'html_element':
       return `html_element ${annotation.target.selector}`
+    case 'video_frame':
+      return `video_frame ${formatTime(annotation.target.timeSec)} ${annotation.target.frameFile}`
   }
 }
 
@@ -556,6 +572,133 @@ function TextAnnotationWorkspace({
   )
 }
 
+function VideoAnnotationWorkspace({
+  manifest,
+  file,
+  annotations,
+  onAddAnnotation,
+  onCommentChange,
+  onDeleteAnnotation,
+  onSendDraft,
+  canSend,
+  sendNote,
+}: Omit<ArtifactAnnotatorProps, 'text' | 'textLoading' | 'textError'>) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const [paused, setPaused] = useState(true)
+  const [ready, setReady] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [captureNote, setCaptureNote] = useState<string | null>(null)
+  const src = fileSrc(manifest, file)
+
+  const captureFrame = () => {
+    const video = videoRef.current
+    if (!video || uploading || !video.paused) return
+    const width = video.videoWidth
+    const height = video.videoHeight
+    if (!width || !height) {
+      setCaptureNote('The video frame is not ready yet.')
+      return
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) {
+      setCaptureNote('Could not draw the video frame.')
+      return
+    }
+    context.drawImage(video, 0, 0, width, height)
+    const timeSec = Number.isFinite(video.currentTime) && video.currentTime >= 0 ? video.currentTime : 0
+    setUploading(true)
+    setCaptureNote(null)
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setUploading(false)
+        setCaptureNote('Could not encode the video frame as PNG.')
+        return
+      }
+      uploadArtifactFrame(manifest.id, blob)
+        .then((descriptor) => {
+          onAddAnnotation({ kind: 'video_frame', target: { timeSec, frameFile: descriptor.frameFile } })
+        })
+        .catch((err: unknown) => {
+          setCaptureNote(err instanceof Error ? err.message : String(err))
+        })
+        .finally(() => {
+          setUploading(false)
+        })
+    }, 'image/png')
+  }
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row" data-testid="artifact-annotator">
+      <div
+        className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto bg-muted p-3"
+        data-testid="artifact-annotate-video-stage"
+      >
+        <video
+          ref={videoRef}
+          src={src}
+          controls
+          preload="metadata"
+          playsInline
+          title={file.name}
+          data-testid="artifact-annotate-video"
+          data-file={file.name}
+          onLoadedMetadata={() => setReady(true)}
+          onCanPlay={() => setReady(true)}
+          onPlay={() => setPaused(false)}
+          onPause={() => setPaused(true)}
+          className="max-h-full max-w-full bg-black object-contain"
+        />
+        <p
+          className="m-0 text-center text-[11px] text-muted-foreground"
+          role="status"
+          data-testid="artifact-annotate-video-status"
+        >
+          {paused ? 'Paused — add a comment on this frame.' : 'Playing — pause the video to comment on a frame.'}
+        </p>
+        {captureNote && (
+          <div
+            className="max-w-full rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground"
+            role="alert"
+            data-testid="artifact-annotate-video-error"
+          >
+            {captureNote}
+          </div>
+        )}
+      </div>
+      <AnnotationPanel
+        annotations={annotations}
+        onCommentChange={onCommentChange}
+        onDeleteAnnotation={onDeleteAnnotation}
+        onSendDraft={onSendDraft}
+        canSend={canSend}
+        sendNote={sendNote}
+        action={
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="h-6 px-2 text-[11px] max-sm:h-8"
+            data-testid="annotations-add-frame"
+            disabled={!paused || !ready || uploading}
+            title={
+              paused
+                ? 'Upload the paused frame and add a comment anchored to it.'
+                : 'Pause the video to comment on a frame.'
+            }
+            onClick={captureFrame}
+          >
+            {uploading ? 'Capturing…' : 'Comment on frame'}
+          </Button>
+        }
+        help="Pause the video to comment on a frame. The paused frame is uploaded and attached to your comment."
+      />
+    </div>
+  )
+}
+
 function HtmlAnnotationWorkspace({
   manifest,
   file,
@@ -779,6 +922,21 @@ export function ArtifactAnnotator(props: ArtifactAnnotatorProps) {
   if (IMAGE_KINDS.has(props.file.kind)) {
     return (
       <ImageAnnotationWorkspace
+        manifest={props.manifest}
+        file={props.file}
+        annotations={props.annotations}
+        onAddAnnotation={props.onAddAnnotation}
+        onCommentChange={props.onCommentChange}
+        onDeleteAnnotation={props.onDeleteAnnotation}
+        onSendDraft={props.onSendDraft}
+        canSend={props.canSend}
+        sendNote={props.sendNote}
+      />
+    )
+  }
+  if (VIDEO_KINDS.has(props.file.kind)) {
+    return (
+      <VideoAnnotationWorkspace
         manifest={props.manifest}
         file={props.file}
         annotations={props.annotations}

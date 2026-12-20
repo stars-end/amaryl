@@ -17,8 +17,8 @@
  */
 import { ARTIFACT_ID_RE } from './artifactsGallery.ts'
 
-/** The four annotation kinds a viewer can produce. */
-export const ANNOTATION_KINDS = ['image_pin', 'image_box', 'md_highlight', 'html_element'] as const
+/** The annotation kinds a viewer can produce. */
+export const ANNOTATION_KINDS = ['image_pin', 'image_box', 'md_highlight', 'html_element', 'video_frame'] as const
 export type AnnotationKind = (typeof ANNOTATION_KINDS)[number]
 
 /** The fenced code block's info string. */
@@ -55,7 +55,18 @@ export interface HtmlElementTarget {
   box: NormalizedBox
 }
 
-export type AnnotationTarget = ImagePinTarget | ImageBoxTarget | MarkdownHighlightTarget | HtmlElementTarget
+/** A paused video frame: its playback time and the sha256-named PNG stored beside the artifact. */
+export interface VideoFrameTarget {
+  timeSec: number
+  frameFile: string
+}
+
+export type AnnotationTarget =
+  | ImagePinTarget
+  | ImageBoxTarget
+  | MarkdownHighlightTarget
+  | HtmlElementTarget
+  | VideoFrameTarget
 
 interface AnnotationBase {
   id: string
@@ -68,6 +79,7 @@ export type Annotation =
   | (AnnotationBase & { kind: 'image_box'; target: ImageBoxTarget })
   | (AnnotationBase & { kind: 'md_highlight'; target: MarkdownHighlightTarget })
   | (AnnotationBase & { kind: 'html_element'; target: HtmlElementTarget })
+  | (AnnotationBase & { kind: 'video_frame'; target: VideoFrameTarget })
 
 /** The full payload sent to a session: which artifact revision, and what feedback. */
 export interface AnnotationPayload {
@@ -97,6 +109,10 @@ const PIN_KEYS = ['x', 'y'] as const
 const BOX_KEYS = ['x', 'y', 'w', 'h'] as const
 const MD_KEYS = ['startOffset', 'endOffset', 'quote'] as const
 const HTML_KEYS = ['selector', 'outerText', 'box'] as const
+const VIDEO_KEYS = ['timeSec', 'frameFile'] as const
+
+/** The paused-frame PNG's stored name: sha256 (64 lowercase hex) + `.png`. */
+const FRAME_FILE_RE = /^[0-9a-f]{64}\.png$/
 
 const own = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key)
 
@@ -192,6 +208,21 @@ function validateHtmlTarget(value: unknown, path: string): HtmlElementTarget {
   }
 }
 
+function validateVideoFrameTarget(value: unknown, path: string): VideoFrameTarget {
+  const record = exactRecord(value, path, VIDEO_KEYS)
+  if (typeof record.timeSec !== 'number' || !Number.isFinite(record.timeSec)) {
+    fail(`${path}.timeSec`, 'must be a finite number')
+  }
+  if (record.timeSec < 0) fail(`${path}.timeSec`, 'must be greater than or equal to 0')
+  if (typeof record.frameFile !== 'string' || !FRAME_FILE_RE.test(record.frameFile)) {
+    fail(`${path}.frameFile`, 'must be 64 lowercase hex characters followed by .png')
+  }
+  return {
+    timeSec: Object.is(record.timeSec, -0) ? 0 : record.timeSec,
+    frameFile: record.frameFile,
+  }
+}
+
 function validateAnnotationAt(value: unknown, path: string): Annotation {
   const record = exactRecord(value, path, ANNOTATION_KEYS)
   if (typeof record.id !== 'string' || record.id.trim().length === 0) fail(`${path}.id`, 'must be a non-empty string')
@@ -215,6 +246,8 @@ function validateAnnotationAt(value: unknown, path: string): Annotation {
       return { ...base, kind: 'md_highlight', target: validateMdTarget(record.target, targetPath) }
     case 'html_element':
       return { ...base, kind: 'html_element', target: validateHtmlTarget(record.target, targetPath) }
+    case 'video_frame':
+      return { ...base, kind: 'video_frame', target: validateVideoFrameTarget(record.target, targetPath) }
   }
 }
 
@@ -298,6 +331,11 @@ function displayCoordinate(value: number): string {
   return String(Number(value.toFixed(4)))
 }
 
+/** Round a frame time to milliseconds for the human-readable line only; JSON keeps full precision. */
+function displayTime(value: number): string {
+  return `${String(Number(value.toFixed(3)))}s`
+}
+
 function annotationLine(annotation: Annotation): string {
   const comment = oneLine(annotation.comment)
   switch (annotation.kind) {
@@ -316,6 +354,10 @@ function annotationLine(annotation: Annotation): string {
     case 'html_element': {
       const { selector, outerText } = annotation.target
       return `- **html_element** ${JSON.stringify(oneLine(selector))} ${JSON.stringify(oneLine(outerText))}: ${comment}`
+    }
+    case 'video_frame': {
+      const { timeSec, frameFile } = annotation.target
+      return `- **video_frame** ${displayTime(timeSec)} ${frameFile}: ${comment}`
     }
   }
 }

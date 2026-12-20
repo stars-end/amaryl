@@ -1164,6 +1164,65 @@ export async function listArtifacts(repo?: string | null): Promise<ArtifactManif
   return Array.isArray(listing) ? (listing as ArtifactManifest[]) : []
 }
 
+export interface ArtifactFrameDescriptor {
+  /** The stored PNG's name beside the artifact: `<sha256>.png`. */
+  frameFile: string
+  sha256: string
+  bytes: number
+}
+
+const FRAME_FILE_RE = /^[0-9a-f]{64}\.png$/
+const HEX64_RE = /^[0-9a-f]{64}$/
+
+/**
+ * Store a paused video frame PNG beside its artifact:
+ * `POST /api/artifacts/<id>/frames` with `Content-Type: image/png`. The server
+ * validates the PNG signature, caps the body at 2 MB and names the file by its
+ * sha256; repeating the same bytes is idempotent.
+ */
+export async function uploadArtifactFrame(artifactId: string, png: Blob): Promise<ArtifactFrameDescriptor> {
+  const url = `/api/artifacts/${encodeURIComponent(artifactId)}/frames`
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'image/png', Accept: 'application/json' },
+      body: png,
+    })
+  } catch {
+    throw new Error(UNREACHABLE)
+  }
+  observeServerBuildHeader(res.headers.get('X-Amaryl-Build'))
+  let data: unknown = null
+  try {
+    data = await res.json()
+  } catch {
+    data = null
+  }
+  if (!res.ok) {
+    const detail =
+      data && typeof data === 'object' && !Array.isArray(data) && typeof (data as { detail?: unknown }).detail === 'string'
+        ? (data as { detail: string }).detail
+        : undefined
+    throw failure(res.status, detail, 'Failed to store the video frame')
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid frame response')
+  const record = data as Record<string, unknown>
+  if (
+    typeof record.frameFile !== 'string' ||
+    !FRAME_FILE_RE.test(record.frameFile) ||
+    typeof record.sha256 !== 'string' ||
+    !HEX64_RE.test(record.sha256) ||
+    typeof record.bytes !== 'number' ||
+    !Number.isFinite(record.bytes) ||
+    record.bytes < 0
+  ) {
+    throw new Error('Invalid frame response')
+  }
+  return { frameFile: record.frameFile, sha256: record.sha256, bytes: record.bytes }
+}
+
 export async function getArtifactFile(artifactId: string, fileName: string): Promise<string> {
   const url = `/api/artifacts/${encodeURIComponent(artifactId)}/files/${encodeURIComponent(fileName)}`
   let res: Response
