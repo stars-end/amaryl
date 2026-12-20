@@ -105,18 +105,25 @@ const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElem
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `artifacts-carousel-${name}.png`) }) : Promise.resolve())
 
 /**
- * What is actually painted of a control, so "it is on the page" can never pass for
- * "the founder can see it": its box inside the viewport, that it shows its own ink (not
- * transparent text over a transparent ground), and that a click at its centre lands on
- * it: on the control, on something inside it (an icon), or on its own ancestor, which is
- * where a display-only pill inside a button hands its click. Anything else on top
- * (a scrim, another control, the page's own chrome) is a cover.
+ * How opaque a CSS colour paints, whatever syntax it was written in: paint it on a pixel
+ * and read the alpha. (A regex on the string would miss `oklab(... / 0.9)`, which is how
+ * the browser reports a 90% ground.) Defined inside each `evaluate`: Playwright takes a
+ * function, and nothing beside it.
  */
 const paintOf = (locator) =>
   locator.evaluate((el) => {
+    const alphaOf = (color) => {
+      const c = document.createElement('canvas')
+      c.width = c.height = 1
+      const g = c.getContext('2d')
+      g.fillStyle = color
+      g.fillRect(0, 0, 1, 1)
+      return g.getImageData(0, 0, 1, 1).data[3]
+    }
     const r = el.getBoundingClientRect()
     const s = getComputedStyle(el)
-    const opaque = (c) => c && c !== 'transparent' && !/^rgba\(.*, 0\)$/.test(c)
+    // What a click at the centre lands on: the control, something inside it (an icon), or
+    // its own ancestor, which is where a display-only pill inside a button hands its click.
     const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
     return {
       x: r.x,
@@ -124,9 +131,48 @@ const paintOf = (locator) =>
       width: r.width,
       height: r.height,
       inside: r.x >= 0 && r.y >= 0 && r.right <= window.innerWidth + 0.5 && r.bottom <= window.innerHeight + 0.5,
-      ink: s.visibility !== 'hidden' && s.opacity !== '0' && opaque(s.color),
+      ink: s.visibility !== 'hidden' && s.opacity !== '0' && alphaOf(s.color) > 127,
       onTop: hit !== null && (el === hit || el.contains(hit) || hit.contains(el)),
       landedOn: hit ? `${hit.tagName.toLowerCase()}${hit.getAttribute('data-testid') ? `[${hit.getAttribute('data-testid')}]` : ''}` : 'nothing',
+    }
+  })
+
+/**
+ * A control's own paint, as alphas 0..255: its ground, its border and its ink, and whether
+ * any of its box shadows is a real one. Tailwind lists its empty shadow slots first, so
+ * the question is whether any layer is more than "transparent, nothing".
+ */
+const paintOfFill = (locator) =>
+  locator.evaluate((el) => {
+    const alphaOf = (color) => {
+      const c = document.createElement('canvas')
+      c.width = c.height = 1
+      const g = c.getContext('2d')
+      g.fillStyle = color
+      g.fillRect(0, 0, 1, 1)
+      return g.getImageData(0, 0, 1, 1).data[3]
+    }
+    const c = getComputedStyle(el)
+    // One shadow layer is its colour and four lengths ("0px 8px 24px 0px"), in either order;
+    // it is empty when every length is 0 or the colour is clear. (Tailwind lists its empty
+    // slots first, so "any" is the question.)
+    const realShadow = c.boxShadow
+      .split(/,(?![^(]*\))/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .some((layer) => {
+        const lengths = [...layer.matchAll(/(-?[\d.]+)px/g)].map((m) => parseFloat(m[1]))
+        const color = layer.replace(/-?[\d.]+px/g, '').trim()
+        return lengths.some((v) => v !== 0) && alphaOf(color) > 0
+      })
+    return {
+      ground: alphaOf(c.backgroundColor),
+      groundText: c.backgroundColor,
+      border: c.borderTopWidth,
+      borderInk: alphaOf(c.borderTopColor),
+      ink: alphaOf(c.color),
+      shadow: realShadow,
+      shadowText: c.boxShadow,
     }
   })
 
@@ -177,6 +223,9 @@ const checkHeaderFits = async (label, page) => {
 
 /** The shield must be seen before it is understood: the header's Interact, and the pill on the shield. */
 async function checkShieldIsAnnounced(label, page) {
+  // Pick shares the bar with Interact: it must still be seen whole and take its click.
+  if ((await page.locator(PICK).count()) === 1) visibleControl(label, 'Pick button', await paintOf(page.locator(PICK)))
+  else fail(`${label}: no Pick button in the carousel header`)
   const interact = page.locator(INTERACT)
   if ((await interact.count()) !== 1) {
     fail(`${label}: no Interact button in the carousel header`)
@@ -191,10 +240,50 @@ async function checkShieldIsAnnounced(label, page) {
   if ((await page.locator(SHIELD_PILL).count()) !== 1) {
     fail(`${label}: the shield has no pill on it`)
   } else {
-    const text = (await page.locator(SHIELD_PILL).innerText()).replace(/\s+/g, ' ').trim()
+    const pill = page.locator(SHIELD_PILL)
+    const text = (await pill.innerText()).replace(/\s+/g, ' ').trim()
     if (!text.includes('Click to interact')) fail(`${label}: the shield's pill reads "${text}", expected it to say "Click to interact"`)
-    visibleControl(label, 'shield pill', await paintOf(page.locator(SHIELD_PILL)))
+    if (!text.includes('step') || !text.includes('Esc')) fail(`${label}: the shield's pill does not say what the keys do ("${text}")`)
+    const p = await paintOf(pill)
+    visibleControl(label, 'shield pill', p)
+    // Its words are not cut off, and it is its own solid chip, not writing floating on the prototype.
+    const fill = await paintOfFill(pill)
+    const cut = await pill.evaluate((el) => [...el.querySelectorAll('span')].some((c) => c.scrollWidth > c.clientWidth + 1))
+    if (fill.ground < 250) fail(`${label}: the shield's pill has no solid ground of its own (${fill.groundText})`)
+    else if (fill.borderInk < 127) fail(`${label}: the shield's pill has no visible border`)
+    else if (cut) fail(`${label}: the shield's pill cuts off its own words`)
+    else log(`${label}: the shield's pill is a solid chip with a border, its words whole`)
   }
+}
+
+/** A ground of its own, a visible border, a real shadow: a button that sits over whatever the artifact paints. */
+async function checkRoundStepButtons(label, page) {
+  for (const name of ['prev', 'next']) {
+    const b = page.locator(`${CAROUSEL} [data-testid="artifact-carousel-${name}"]`)
+    if ((await b.count()) !== 1) {
+      fail(`${label}: no ${name} button`)
+      continue
+    }
+    const f = await paintOfFill(b)
+    const where = `${label}: the ${name} button`
+    if (f.ground < 250) fail(`${where} is not solid (${f.groundText}); it must be, to stand out over an artifact`)
+    else if (f.border === '0px' || f.borderInk < 127) fail(`${where} has no visible border (${f.border})`)
+    else if (!f.shadow) fail(`${where} casts no shadow (${f.shadowText})`)
+    else if (f.ink < 127) fail(`${where} has no ink`)
+    else log(`${where} is solid, with a ${f.border} border and a shadow`)
+  }
+}
+
+/** The header's \"repo · age\": shown where there is room (desktop), off on a phone. */
+async function checkMetaShown(label, page, shown) {
+  const meta = page.locator(`${CAROUSEL} [data-testid="artifact-carousel-meta"]`)
+  if ((await meta.count()) !== 1) {
+    fail(`${label}: no repo · age in the header`)
+    return
+  }
+  const is = await meta.isVisible()
+  if (is !== shown) fail(`${label}: repo · age is ${is ? 'shown' : 'hidden'}, expected ${shown ? 'shown' : 'hidden'}`)
+  else log(`${label}: repo · age is ${is ? 'shown' : 'off on the phone'}, as it should be`)
 }
 
 async function resetGallery() {
@@ -291,6 +380,8 @@ const frameFacts = (page) =>
   // before it is understood: the header offers Interact beside Pick, and the shield itself
   // says what it is, in something painted. Both are real, visible, unobscured controls.
   await checkShieldIsAnnounced('carousel-1440', page)
+  await checkRoundStepButtons('carousel-1440', page)
+  await checkMetaShown('carousel-1440', page, true)
   await shot(page, 'shielded-1440x900@2x')
 
   // Interact: the shield is down, the prototype's own button takes a click inside the frame,
@@ -545,9 +636,12 @@ const frameFacts = (page) =>
   if (!box || box.width < 389 || box.height < 843) fail(`carousel-390: the carousel is not the whole window (${JSON.stringify(box)})`)
   if (!(await noHorizontalOverflow(page))) fail('carousel-390: horizontal overflow')
   else log('carousel-390: the carousel covers the whole phone screen, no overflow')
-  // The header must not crowd: Interact and Pick are both there, on one row, each seen whole.
+  // The header must not crowd: Interact and Pick are both there, on one row, each seen whole,
+  // and "repo · age" makes room by being off.
   await checkShieldIsAnnounced('carousel-390', page)
   await checkHeaderFits('carousel-390', page)
+  await checkRoundStepButtons('carousel-390', page)
+  await checkMetaShown('carousel-390', page, false)
   await shot(page, '390x844')
   await ctx.close()
 }
