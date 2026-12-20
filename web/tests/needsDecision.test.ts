@@ -206,7 +206,14 @@ describe('card revision (bd comments add does not bump updated_at)', () => {
     fc.assert(
       fc.property(fc.string(), fc.string(), fc.string(), (captured, from, live) => {
         const armed = staleBaselineForOwnWrite(captured, { from }, live)
-        assert.equal(detectStaleRevision({ capturedUpdatedAt: armed, liveUpdatedAt: live }).stale, false)
+        // Once the push has landed (live differs from what the write was composed
+        // against), the armed frame compares against live and is never stale on the
+        // revision alone. Before it lands, the baseline is still the captured revision.
+        if (live.trim() && live.trim() !== from.trim()) {
+          assert.equal(detectStaleRevision({ capturedUpdatedAt: armed, liveUpdatedAt: live }).stale, false)
+        } else {
+          assert.equal(armed, captured.trim())
+        }
         assert.equal(staleBaselineForOwnWrite(captured, null, live), captured.trim())
         assert.equal(staleBaselineForOwnWrite(captured, undefined, live), captured.trim())
       }),
