@@ -241,8 +241,17 @@ const frameFacts = (page) =>
   await page.locator(ROW, { hasText: 'Pricing spec' }).click()
   const text = page.locator('[data-testid="artifact-viewer-text"]')
   await text.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('viewer-1440: the spec did not render as text'))
+  // The text pane renders immediately with a loading state while the file read resolves; wait for the
+  // fetched text instead of racing it.
+  await page
+    .waitForFunction(
+      () => (document.querySelector('[data-testid="artifact-viewer-text"]')?.textContent || '').includes('One price per product'),
+      null,
+      { timeout: 5000 },
+    )
+    .catch(() => {})
   const specText = await text.innerText().catch(() => '')
-  if (!specText.includes('One price per product')) fail('viewer-1440: the spec\'s text is missing')
+  if (!specText.includes('One price per product')) fail(`viewer-1440: the spec's text is missing (${JSON.stringify(specText)})`)
   else if ((await page.locator('iframe').count()) !== 0) fail('viewer-1440: a spec rendered a frame')
   else log('viewer-1440: a spec is text')
 
