@@ -408,7 +408,15 @@ function needsNote(choice: Choice | null): boolean {
  * Rendered in the commitment bar and in the passkey confirm dialog; the dialog is modal,
  * so the draft it reads is the draft that will be signed.
  */
-function BindingPreview({ bindings, className }: { bindings: BindingPayload; className?: string }) {
+function BindingPreview({
+  bindings,
+  className,
+  listClassName,
+}: {
+  bindings: BindingPayload
+  className?: string
+  listClassName?: string
+}) {
   const payload = formatBindingsPayload(bindings)
   // The rows follow the canonical payload's own key order, read back from that string
   // rather than sorted a second time: for an integer-like key ("9") JavaScript writes
@@ -422,7 +430,12 @@ function BindingPreview({ bindings, className }: { bindings: BindingPayload; cla
       className={cn('min-w-0 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs', className)}
     >
       <div className="text-[11px] font-medium text-muted-foreground">Will be signed with this answer</div>
-      <dl className="m-0 mt-1 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+      <dl
+        className={cn(
+          'm-0 mt-1 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5',
+          listClassName,
+        )}
+      >
         {entries.map(([key, value]) => (
           <Fragment key={key}>
             <dt className="font-mono text-[11px] break-words text-muted-foreground">{key}</dt>
@@ -764,6 +777,7 @@ export function AskView({
   // What the leave guard would drop: a typed note, an edited binding draft, or both. The
   // dialog words itself from the same facts the guard decides on.
   const unsentNote = hasUnsentNote(note, baselineNoteRef.current)
+  const unsentBoth = unsentNote && bindingDirty
   // PR B visual blocks: each is null/empty when the ask carries no data for it.
   const screenshots = screenshotCompareFor(evidenceItems)
   const mermaidCode = mermaidEvidenceFor(evidenceItems)
@@ -1580,7 +1594,12 @@ export function AskView({
                 </div>
 
                 <div data-testid="ask-actions" className="flex flex-col gap-2 border-t border-border pt-3 max-sm:sticky max-sm:bottom-0 max-sm:z-10 max-sm:-mx-1 max-sm:rounded-lg max-sm:bg-card max-sm:px-1 max-sm:pb-1">
-                  {isBoundOption && bindingsToSign && <BindingPreview bindings={bindingsToSign} />}
+                  {isBoundOption && bindingsToSign && (
+                    <BindingPreview
+                      bindings={bindingsToSign}
+                      listClassName="max-md:max-h-24 max-md:overflow-y-auto"
+                    />
+                  )}
                   <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2">
                     {ask.ask_source !== 'none' && (
                       <Button
@@ -1737,7 +1756,11 @@ export function AskView({
         <DialogContent data-testid="ask-note-guard">
           <DialogHeader>
             <DialogTitle>
-              {unsentNote ? 'You have an unsent note' : 'You have unsaved answer settings'}
+              {unsentBoth
+                ? 'You have an unsent note and unsaved answer settings'
+                : unsentNote
+                  ? 'You have an unsent note'
+                  : 'You have unsaved answer settings'}
             </DialogTitle>
             <DialogDescription>
               {item.id}
@@ -1746,9 +1769,11 @@ export function AskView({
           </DialogHeader>
           <div className="space-y-2.5 text-[13px]">
             <p className="text-foreground">
-              {unsentNote
-                ? 'Switching asks or taking another action will discard the note you typed but have not sent.'
-                : 'Switching asks or taking another action will reset the answer settings you changed back to their defaults.'}
+              {unsentBoth
+                ? 'Switching asks or taking another action will discard the note you typed but have not sent and reset the binding edits in your answer settings back to their defaults.'
+                : unsentNote
+                  ? 'Switching asks or taking another action will discard the note you typed but have not sent.'
+                  : 'Switching asks or taking another action will reset the answer settings you changed back to their defaults.'}
             </p>
             {unsentNote && (
               <p className="rounded-md border border-border bg-muted px-3 py-2 break-words text-xs text-muted-foreground">

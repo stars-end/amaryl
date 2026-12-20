@@ -671,6 +671,32 @@ describe('binding draft: the unsaved guard', () => {
     assert.match(noteDialog.textContent, /Discard note and continue/)
   })
 
+  it('names both the note and the binding edits when both are unsaved', async () => {
+    const handle = await mountCard()
+    await setAmount(handle.container, '240')
+    await setNote(handle.container, 'a note with draft')
+    await guardedAction(handle, 'switched')
+    assert.deepEqual(handle.actions, [], 'the leave is held until the founder decides')
+    const dialog = dialogOf('ask-note-guard')
+    const title = dialog.querySelector('[data-slot="dialog-title"]')?.textContent || ''
+    assert.match(title, /unsent note/i)
+    assert.match(title, /unsaved answer settings/i)
+    assert.match(dialog.textContent || '', /binding edits/i, 'the description names the binding edits being reset')
+  })
+
+  it('caps the bar preview list on phone and leaves the passkey dialog list uncapped', async () => {
+    const { container } = await mountCard({ item: gateItem(RED_ZONE) })
+    await selectOption(container, 'Run once')
+    const barDl = barPreview(container)?.querySelector('dl') as any
+    assert.ok(barDl, 'the bar carries a binding preview list')
+    assert.match(barDl.getAttribute('class') || '', /\bmax-md:max-h-24\b/)
+    assert.match(barDl.getAttribute('class') || '', /\bmax-md:overflow-y-auto\b/)
+    await submit(container)
+    const dialogDl = dialogOf('ask-confirm-dialog').querySelector('[data-testid="ask-bindings-preview"] dl') as any
+    assert.ok(dialogDl, 'the passkey dialog carries a binding preview list')
+    assert.doesNotMatch(dialogDl.getAttribute('class') || '', /\bmax-h-/)
+  })
+
   it('"Keep editing" keeps the draft and the card where they are', async () => {
     const handle = await mountCard()
     await setAmount(handle.container, '240')
