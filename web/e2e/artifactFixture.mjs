@@ -62,8 +62,32 @@ export const ARTIFACT_FIXTURE_MD = Buffer.from(
 `,
 )
 
-/** Synthetic configured worktree roots, by file name, for the gallery's two text fixtures. */
+/**
+ * Synthetic HTML fixture for the HTML annotation e2e: a small checkout panel
+ * with unique ids so the shim's selector and the asserted draft are exact.
+ * Its script marks only its own document on click, so a pick can prove the
+ * shim swallowed the artifact's click handler.
+ */
+export const ARTIFACT_ANNOTATE_HTML = Buffer.from(
+  [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8"><title>Annotate panel</title>',
+    '<style>body{font-family:sans-serif;padding:24px}button{padding:8px 16px}</style></head>',
+    '<body>',
+    '<h1 id="heading">Checkout panel</h1>',
+    '<p id="copy">Free returns within 30 days.</p>',
+    '<button id="pay">Pay now</button>',
+    "<script>document.getElementById('pay').addEventListener('click', () => { document.body.dataset.paid = 'yes' })</" + 'script>',
+    '</body></html>',
+    '',
+  ].join('\n'),
+)
+
+export const ARTIFACT_ANNOTATE_HTML_PATH = 'worktrees/lumen-park/.amaryl-artifacts/annotate-panel.html'
+
+/** Synthetic configured worktree roots, by file name, for the gallery's text fixtures. */
 export const ARTIFACT_FIXTURE_TEXT_PATHS = {
   'checkout-flow.html': { path: 'worktrees/harbor-lane/.amaryl-artifacts/checkout-flow.html', body: ARTIFACT_FIXTURE_HTML, kind: 'html', mime: 'text/html' },
   'pricing-spec.md': { path: 'worktrees/lumen-park/.amaryl-artifacts/pricing-spec.md', body: ARTIFACT_FIXTURE_MD, kind: 'md', mime: 'text/markdown' },
+  'annotate-panel.html': { path: ARTIFACT_ANNOTATE_HTML_PATH, body: ARTIFACT_ANNOTATE_HTML, kind: 'html', mime: 'text/html' },
 }

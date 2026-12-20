@@ -20,6 +20,11 @@
  *   5. review PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into
  *      SHOTS_DIR (`artifacts-annotate-*.png`), with no overflow and a header
  *      that holds one row on the phone.
+ *   6. an HTML prototype's Annotate mode drives the parent-owned srcDoc shim:
+ *      the sandbox stays `allow-scripts` only, a click picks an element and
+ *      drafts an exact html_element payload, and forged postMessages (from
+ *      window.top, from a second iframe, or a bad shape from the frame itself)
+ *      create no annotation.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which
  * seeds the gallery with made-up repositories and artifacts only: no real
@@ -30,6 +35,7 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import {
   ARTIFACT_ANNOTATE_FIXTURE_PATH,
+  ARTIFACT_ANNOTATE_HTML_PATH,
   ARTIFACT_FIXTURE_MD,
 } from './artifactFixture.mjs'
 
@@ -56,8 +62,11 @@ const OVERLAY = '[data-testid="artifact-annotate-overlay"]'
 const MODE_ANNOTATE = '[data-testid="artifact-viewer-mode-annotate"]'
 const MODE_INTERACT = '[data-testid="artifact-viewer-mode-interact"]'
 const SEND = '[data-testid="annotations-send-draft"]'
+const FRAME = '[data-testid="sandboxed-artifact-frame"] iframe'
+const HTML_STAGE = '[data-testid="artifact-annotate-html-stage"]'
 const ANNOTATE_TITLE = 'Annotate dashboard'
 const PRICING_TITLE = 'Pricing spec'
+const HTML_ANNOTATE_TITLE = 'Annotate prototype'
 
 async function newPage(viewport, deviceScaleFactor = 1) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor })
@@ -101,15 +110,32 @@ async function resetAndSeed() {
     return null
   }
   const annotate = await ingest.json()
+  const htmlIngest = await fetch(`${BASE}/api/artifacts`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      repo: 'lumen-park',
+      title: HTML_ANNOTATE_TITLE,
+      ownerTarget: 'lumen-park:oc',
+      ownerHarness: 'opencode',
+      files: [ARTIFACT_ANNOTATE_HTML_PATH],
+    }),
+  })
+  if (!htmlIngest.ok) {
+    fail(`fixture: annotation HTML ingest answered ${htmlIngest.status} (${await htmlIngest.text()})`)
+    return null
+  }
+  const htmlArtifact = await htmlIngest.json()
   const listing = await (await fetch(`${BASE}/api/artifacts`)).json()
   const pricing = (listing.artifacts || []).find((a) => a.title === PRICING_TITLE)
-  if (!annotate?.id || !annotate?.files?.[0] || !pricing) {
+  if (!annotate?.id || !annotate?.files?.[0] || !htmlArtifact?.id || !htmlArtifact?.files?.[0] || !pricing) {
     fail('fixture: seeded manifests are missing')
     return null
   }
   return {
     annotate: { manifest: annotate, sha256: annotate.files[0].sha256 },
     pricing: { manifest: pricing, sha256: pricing.files.find((f) => f.name === 'pricing-spec.md')?.sha256 ?? '' },
+    html: { manifest: htmlArtifact, sha256: htmlArtifact.files[0].sha256 },
   }
 }
 
@@ -350,6 +376,10 @@ function annotationLine(annotation) {
     const { x, y, w, h } = annotation.target
     return `- **image_box** (${displayCoordinate(x)}, ${displayCoordinate(y)}, ${displayCoordinate(w)}, ${displayCoordinate(h)}): ${comment}`
   }
+  if (annotation.kind === 'html_element') {
+    const { selector, outerText } = annotation.target
+    return `- **html_element** ${JSON.stringify(oneLine(selector))} ${JSON.stringify(oneLine(outerText))}: ${comment}`
+  }
   const { startOffset, endOffset, quote } = annotation.target
   return `- **md_highlight** ${startOffset}–${endOffset} ${JSON.stringify(oneLine(quote))}: ${comment}`
 }
@@ -401,6 +431,74 @@ async function sendToDraft(page, expected, label) {
 async function fillComment(page, index, comment) {
   const input = page.locator('[data-testid="annotation-item"]').nth(index).locator('[data-testid="annotation-comment-input"]')
   await input.fill(comment)
+}
+
+/** The sandboxed artifact frame's document handle, once its fixture is visible. */
+async function artifactFrame(page, selector = '#pay') {
+  await page.locator(FRAME).waitFor({ state: 'attached', timeout: 8000 })
+  await page.frameLocator(FRAME).locator(selector).waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+  const handle = await page.locator(FRAME).elementHandle()
+  const frame = handle ? await handle.contentFrame() : null
+  if (!frame) fail(`html: the sandboxed frame is not reachable`)
+  return frame
+}
+
+/**
+ * Measure one element inside the sandboxed frame exactly as the shim does:
+ * its clipped rect normalized to the frame viewport on the 1e-4 grid.
+ */
+async function measureHtmlElement(page, selector) {
+  const frame = await artifactFrame(page, selector)
+  if (!frame) return null
+  return frame.evaluate((sel) => {
+    const el = document.querySelector(sel)
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0
+    if (vw <= 0 || vh <= 0 || r.width <= 0 || r.height <= 0) return null
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) return null
+    const GRID = 10000
+    const gx = (v) => Math.round((v <= 0 ? 0 : v >= vw ? 1 : v / vw) * GRID)
+    const gy = (v) => Math.round((v <= 0 ? 0 : v >= vh ? 1 : v / vh) * GRID)
+    let l = gx(r.left)
+    let rr = gx(r.right)
+    let t = gy(r.top)
+    let b = gy(r.bottom)
+    if (rr <= l) rr = Math.min(GRID, l + 1)
+    if (rr <= l) l = Math.max(0, rr - 1)
+    if (b <= t) b = Math.min(GRID, t + 1)
+    if (b <= t) t = Math.max(0, b - 1)
+    if (rr <= l || b <= t) return null
+    return {
+      box: { x: l / GRID, y: t / GRID, w: (rr - l) / GRID, h: (b - t) / GRID },
+      outerText: String(el.outerText != null ? el.outerText : el.textContent || '').slice(0, 200),
+      rect: { x: r.left, y: r.top, width: r.width, height: r.height },
+    }
+  }, selector)
+}
+
+const annotationCount = (page) => page.locator('[data-testid="annotation-item"]').count()
+
+/** A second sandboxed iframe in the host page posts a valid-looking pick to the parent. */
+async function forgeFromSecondIframe(page) {
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const forged = document.createElement('iframe')
+        forged.setAttribute('sandbox', 'allow-scripts')
+        forged.setAttribute('title', 'forged second frame')
+        forged.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:10px;height:10px'
+        forged.srcdoc =
+          '<!doctype html><script>parent.postMessage({type:"amaryl-annotate-pick",selector:"#forged-second",outerText:"Forged second",box:{x:0,y:0,w:0.25,h:0.25}},"*")</' +
+          'script>'
+        document.body.appendChild(forged)
+        setTimeout(() => {
+          forged.remove()
+          resolve()
+        }, 500)
+      }),
+  )
 }
 
 // ---- 1–2. Image: pin, box, delete, comments, exact draft, no POST (1440x900, dpr 2) ----
@@ -764,6 +862,161 @@ async function fillComment(page, index, comment) {
   await assertFullyOnScreen(page, '[data-testid="artifact-viewer-md-highlight"]', 'annotate-390-text')
   await assertFullyOnScreen(page, '[data-testid="annotation-item"] [data-testid="annotation-comment-input"]', 'annotate-390-text')
   await shot(page, 'text-390x844')
+  await ctx.close()
+}
+
+// ---- 6. HTML: shim toggle, strict source/shape validation, element pick, exact draft, no POST ----
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 2)
+  const seeded = await resetAndSeed()
+  await openGallery(page)
+  await openAnnotatable(page, HTML_ANNOTATE_TITLE)
+  await page.locator(FRAME).waitFor({ state: 'visible', timeout: 8000 })
+  await page.frameLocator(FRAME).locator('#pay').waitFor({ state: 'visible', timeout: 8000 })
+  const frameFacts = await page.evaluate(() => {
+    const f = document.querySelector('[data-testid="sandboxed-artifact-frame"] iframe')
+    return { sandbox: f?.getAttribute('sandbox') ?? null, srcdoc: f?.getAttribute('srcdoc') ?? '', hasSrc: Boolean(f?.hasAttribute('src')) }
+  })
+  if (frameFacts.sandbox !== 'allow-scripts') fail(`html-1440: frame sandbox is "${frameFacts.sandbox}", expected allow-scripts alone`)
+  else if (frameFacts.hasSrc) fail('html-1440: HTML artifact frame has a fetchable src')
+  else if (!(frameFacts.srcdoc.indexOf('Content-Security-Policy') >= 0 && frameFacts.srcdoc.indexOf('Content-Security-Policy') < frameFacts.srcdoc.indexOf('data-amaryl-annotate-shim') && frameFacts.srcdoc.indexOf('data-amaryl-annotate-shim') < frameFacts.srcdoc.indexOf('<title>Annotate panel</title>'))) {
+    fail('html-1440: the shim is not after the CSP and before the artifact markup')
+  } else {
+    log('html-1440: the prototype is sandbox="allow-scripts", srcDoc only, with the shim after the CSP and before the artifact')
+  }
+  await openAnnotate(page)
+  await page.locator(HTML_STAGE).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-1440: Annotate did not mount the HTML annotation surface'))
+  await page.frameLocator(FRAME).locator('#pay').waitFor({ state: 'visible', timeout: 8000 })
+  await page.waitForTimeout(300)
+  if ((await annotationCount(page)) !== 0) fail('html-1440: an annotation exists before any pick')
+
+  // Forged messages: top window, a second iframe, and bad shapes from the real frame.
+  await page.evaluate(() =>
+    window.postMessage(
+      { type: 'amaryl-annotate-pick', selector: '#forged-top', outerText: 'Forged top', box: { x: 0, y: 0, w: 0.5, h: 0.5 } },
+      '*',
+    ),
+  )
+  await page.waitForTimeout(200)
+  if ((await annotationCount(page)) !== 0) fail('html-1440: a forged postMessage from window.top created an annotation')
+  await forgeFromSecondIframe(page)
+  await page.waitForTimeout(200)
+  if ((await annotationCount(page)) !== 0) fail('html-1440: a forged postMessage from a second iframe created an annotation')
+  const frame = await artifactFrame(page)
+  if (frame) {
+    const badPayloads = [
+      { type: 'amaryl-annotate-pick', selector: '#forged-extra', outerText: 'x', box: { x: 0, y: 0, w: 0.2, h: 0.2 }, extra: true },
+      { type: 'amaryl-annotate-pick', selector: '#forged-range', outerText: 'x', box: { x: 1.2, y: 0, w: 0.2, h: 0.2 } },
+      { type: 'amaryl-annotate-pick', selector: '#forged-long', outerText: 'x'.repeat(201), box: { x: 0, y: 0, w: 0.2, h: 0.2 } },
+      { type: 'amaryl-annotate-pick', selector: '<script>alert(1)</script>', outerText: 'x', box: { x: 0, y: 0, w: 0.2, h: 0.2 } },
+      { type: 'amaryl-annotate-pick', selector: '#forged-nan', outerText: 'x', box: { x: Number.NaN, y: 0, w: 0.2, h: 0.2 } },
+    ]
+    for (const payload of badPayloads) {
+      await frame.evaluate((p) => parent.postMessage(p, '*'), payload)
+    }
+  }
+  await page.waitForTimeout(300)
+  if ((await annotationCount(page)) !== 0) {
+    fail('html-1440: a bad-shape postMessage from the frame itself created an annotation')
+  } else {
+    log('html-1440: forged messages (window.top, a second iframe, bad shapes from the frame) created no annotation')
+  }
+
+  // A real click on the prototype's button becomes an html_element annotation.
+  const measured = await measureHtmlElement(page, '#pay')
+  if (!measured) {
+    fail('html-1440: could not measure the prototype button for the expected draft')
+  } else {
+    if (measured.outerText !== 'Pay now') fail(`html-1440: fixture button outerText is ${JSON.stringify(measured.outerText)}`)
+    // Hovering outlines the element inside the frame.
+    const frameBox = await page.locator(FRAME).boundingBox()
+    if (frameBox) {
+      await page.mouse.move(
+        frameBox.x + measured.rect.x + measured.rect.width / 2,
+        frameBox.y + measured.rect.y + measured.rect.height / 2,
+      )
+      await page.waitForTimeout(120)
+      const outline = await frame.evaluate(() => {
+        const o = document.querySelector('[data-amaryl-annotate-outline]')
+        return o ? getComputedStyle(o).display : null
+      })
+      if (outline === 'block') log('html-1440: hovering an element outlines it inside the frame')
+      else fail(`html-1440: hovering the element drew no outline (${outline})`)
+    }
+    await page.frameLocator(FRAME).locator('#pay').click()
+    await page.locator('[data-testid="annotation-item"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-1440: clicking an element added no html_element annotation'))
+    await page
+      .waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'annotation-comment-input', null, { timeout: 3000 })
+      .then(() => log('html-1440: the element pick opens and focuses its comment field'))
+      .catch(() => fail('html-1440: the element pick did not focus a comment field'))
+    const swallowed = await frame.evaluate(() => document.body.dataset.paid ?? null)
+    if (swallowed === 'yes') fail('html-1440: the shim did not swallow the artifact click handler')
+    else log('html-1440: the shim swallowed the click before the artifact handler')
+    const items = await collectAnnotations(page)
+    if (items.length !== 1 || items[0].kind !== 'html_element') {
+      fail(`html-1440: unexpected annotation list ${JSON.stringify(items)}`)
+    } else if ((await page.locator('[data-testid="annotation-summary"]').first().innerText().catch(() => '')) !== 'html_element #pay') {
+      fail('html-1440: the annotation summary is not html_element #pay')
+    } else {
+      log('html-1440: the click became an html_element annotation anchored at #pay')
+    }
+    await fillComment(page, 0, 'Make this the primary action')
+    if (await page.locator(SEND).isDisabled()) fail('html-1440: Send to draft is disabled after the element has a comment')
+    else log('html-1440: Send to draft enables once the element annotation has a comment')
+    const payloadAnnotations = [
+      {
+        id: items[0].id,
+        kind: 'html_element',
+        target: { selector: '#pay', outerText: measured.outerText, box: measured.box },
+        comment: 'Make this the primary action',
+        createdAt: items[0].createdAt,
+      },
+    ]
+    const expected = expectedDraft(seeded.html.manifest, seeded.html.sha256, payloadAnnotations)
+    await shot(page, 'html-1440x900')
+    await sendToDraft(page, expected, 'html-1440')
+    await shot(page, 'draft-html-1440x900')
+    if (!(await noHorizontalOverflow(page))) fail('html-1440: horizontal overflow')
+    else log('html-1440: no horizontal overflow')
+  }
+  await ctx.close()
+}
+
+// ---- 7. HTML annotate at 3440x1440 (dpr 1): pick, comment, PNG ----
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 }, 1)
+  await resetAndSeed()
+  await openGallery(page)
+  await openAnnotatable(page, HTML_ANNOTATE_TITLE)
+  await openAnnotate(page)
+  await page.locator(HTML_STAGE).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-3440: no HTML annotation surface'))
+  await page.frameLocator(FRAME).locator('#copy').waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('html-3440: the prototype did not load'))
+  await page.waitForTimeout(300)
+  await page.frameLocator(FRAME).locator('#copy').click()
+  await page.locator('[data-testid="annotation-item"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-3440: clicking the copy added no html_element annotation'))
+  await fillComment(page, 0, 'Mention the shipping cost')
+  if (!(await noHorizontalOverflow(page))) fail('html-3440: horizontal overflow')
+  else log('html-3440: no horizontal overflow')
+  await shot(page, 'html-3440x1440')
+  await ctx.close()
+}
+
+// ---- 8. Phone 390x844: HTML element annotate, comment card and PNG ----
+{
+  const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await resetAndSeed()
+  await openGallery(page)
+  await openAnnotatable(page, HTML_ANNOTATE_TITLE)
+  await openAnnotate(page)
+  await page.locator(HTML_STAGE).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-390: no HTML annotation surface'))
+  await page.frameLocator(FRAME).locator('#heading').waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('html-390: the prototype did not load on the phone'))
+  await page.waitForTimeout(300)
+  await page.frameLocator(FRAME).locator('#heading').click()
+  await page.locator('[data-testid="annotation-item"]').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('html-390: tapping the heading added no html_element annotation'))
+  await fillComment(page, 0, 'Phone element note')
+  if (!(await noHorizontalOverflow(page))) fail('html-390: horizontal overflow')
+  else log('html-390: the phone HTML annotate surface has no horizontal overflow')
+  await shot(page, 'html-390x844')
   await ctx.close()
 }
 
