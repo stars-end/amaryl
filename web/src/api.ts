@@ -35,6 +35,7 @@ import type {
 import type { SpeedWindow } from './views/fleetSpeedModel'
 import { buildBeadActionCanonicalPayload } from './hooks/beadActionModel.ts'
 import { NOT_NEEDED_LABEL, type NotNeededResult } from './lib/notNeededModel.ts'
+import type { ArtifactManifest } from './lib/artifactsGallery.ts'
 
 export { buildBeadActionCanonicalPayload }
 
@@ -148,7 +149,9 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<{ status: 
 // passkey challenges wait that out quietly instead of showing an error for a blip.
 const TRANSIENT = new Set([502, 503, 504])
 const RETRY_BUDGET_MS = 8000
-const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+// The bare global, not `window.setTimeout`: identical in the browser, and it keeps a
+// retried read from throwing a raw ReferenceError wherever there is no `window`.
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function fetchRetry<T>(url: string, init?: RequestInit): Promise<{ status: number; data: T }> {
   const start = Date.now()
@@ -1142,6 +1145,23 @@ export async function replyOpenCodePermission(
   )
   if (status >= 400) throw failure(status, data.detail, 'Failed to submit permission decision')
   return data
+}
+
+/**
+ * One page of the artifact listing: `GET /api/artifacts[?repo=<slug>]`, every
+ * repository when no repo is given. The entries are the server's manifests and are
+ * still untrusted; `buildArtifactsGallery` decides what may render.
+ */
+export async function listArtifacts(repo?: string | null): Promise<ArtifactManifest[]> {
+  const slug = (repo || '').trim()
+  const query = slug ? `?${new URLSearchParams({ repo: slug })}` : ''
+  // Like every other read: a 502/503 during a deploy restart is waited out quietly.
+  const { status, data } = await fetchRetry<{ artifacts?: unknown } & { detail?: string }>(`/api/artifacts${query}`, {
+    cache: 'no-store',
+  })
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load artifacts')
+  const listing: unknown = Array.isArray(data) ? data : data?.artifacts
+  return Array.isArray(listing) ? (listing as ArtifactManifest[]) : []
 }
 
 export async function getArtifactFile(artifactId: string, fileName: string): Promise<string> {

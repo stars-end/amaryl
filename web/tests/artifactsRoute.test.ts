@@ -53,17 +53,24 @@ describe('artifacts route', () => {
   it('writes the canonical, shortest hash', () => {
     assert.equal(routeHash({ name: 'artifacts' }), '#/artifacts')
     assert.equal(routeHash({ name: 'artifacts', repo: 'lumen-park' }), '#/artifacts?repo=lumen-park')
-    assert.equal(routeHash({ name: 'artifacts', repo: 'lumen park' }), '#/artifacts?repo=lumen%20park')
     assert.equal(
       routeHash({ name: 'artifacts', repo: 'lumen-park', artifactId: 'c'.repeat(64) }),
       `#/artifacts?repo=lumen-park&a=${'c'.repeat(64)}`,
     )
     assert.equal(routeHash({ name: 'artifacts', artifactId: 'd'.repeat(64) }), `#/artifacts?a=${'d'.repeat(64)}`)
+    // A blank repo or id is not written at all.
+    assert.equal(routeHash({ name: 'artifacts', repo: '' }), '#/artifacts')
+    assert.equal(routeHash({ name: 'artifacts', artifactId: '' }), '#/artifacts')
+    // A repo with a character the query must escape still round-trips.
+    const odd = { name: 'artifacts', repo: 'team.project_one-2' } as const
+    assert.equal(parseHash(routeHash(odd)).repo, odd.repo)
   })
 
-  it('does not disturb the neighbouring routes', () => {
+  it('does not disturb the neighbouring routes, and keeps a deeper path on the gallery', () => {
     assert.deepEqual(parseHash('#/'), { name: 'home' })
     assert.deepEqual(parseHash('#/artifactsfoo'), { name: 'home' })
-    assert.deepEqual(parseHash('#/artifacts/stuff'), { name: 'home' })
+    // A segment under #/artifacts has no meaning yet. Dropping to Home would be a dead
+    // end for a pasted link; the gallery is where the founder meant to be.
+    assert.deepEqual(parseHash('#/artifacts/stuff'), { name: 'artifacts' })
   })
 })

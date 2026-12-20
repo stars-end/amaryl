@@ -1,5 +1,6 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { Maximize2, Minimize2, PinOff, X } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import {
@@ -9,6 +10,7 @@ import {
   clampRailWidth,
   railRenderWidth,
   type RailPrefs,
+  type RailTab,
 } from '../lib/feedDock'
 import type { SoftAlert } from '../types'
 import type { HomeInboxData, HomeInboxSelection } from '../inbox/inboxUnifiedModel'
@@ -17,6 +19,14 @@ import { UnifiedInboxView, type InboxWidgetChoiceHandler } from '../inbox/Unifie
 interface Props {
   /** Under 1600px the rail is a dismissible overlay rather than a docked column. */
   overlay?: boolean
+  /** The header's selected tab: Inbox, Artifacts (a hand-off) or Feed. */
+  tab: RailTab
+  /** The feed the Feed tab shows; every prop below it belongs to that tab alone. */
+  feed: ReactNode
+  onOpenArtifacts: () => void
+  /** Open asks, for the Inbox tab's badge. */
+  needsCount?: number
+  onTabChange: (tab: RailTab) => void
   /** Overlay only: close on a pointer press outside the rail. */
   autoHide?: boolean
   prefs: RailPrefs
@@ -49,11 +59,22 @@ interface Props {
   onTogglePin: () => void
 }
 
+const tabClass =
+  'inline-flex min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
+const tabActiveClass = 'bg-accent text-foreground'
+const tabIdleClass = 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+
 /**
- * The one right rail: the unified inbox list above its reading pane, 440-480px
- * wide, or ~720px while the header's expand toggle holds it open for the
- * session. Width lives under `amaryl.inbox.rail.v1`, separate from the Sessions
- * slots key. Docked at 1600px and above; a dismissible overlay below.
+ * The one right rail. Its header is a tab strip, Inbox | Artifacts | Feed:
+ * - Inbox: the unified inbox, list above its reading pane, 440-480px wide, or
+ *   ~720px while the header's expand toggle holds it open for the session.
+ * - Artifacts: a hand-off to `#/artifacts`. A rail this wide has no room for a
+ *   gallery and its viewer, so the tab navigates rather than showing a pane.
+ * - Feed: the `FeedDrawer` `App` builds, mounted embedded while this tab is selected.
+ *
+ * Width lives under `amaryl.inbox.rail.v1` and the tab under
+ * `amaryl.inbox.rail.tab.v1`, each separate from the Sessions slots key. Docked at
+ * 1600px and above; a dismissible overlay below.
  *
  * Stacked, the list carries no Home title bar: the rail's own header and the view
  * beside it already have the Feed toggle, the bell and Settings. So the rail takes
@@ -61,6 +82,11 @@ interface Props {
  */
 export function InboxRail({
   overlay = false,
+  tab,
+  feed,
+  onOpenArtifacts,
+  needsCount = 0,
+  onTabChange,
   autoHide = true,
   prefs,
   expanded = false,
@@ -123,6 +149,9 @@ export function InboxRail({
     drag.current = null
     e.currentTarget.releasePointerCapture?.(e.pointerId)
   }
+  const onSelectTab = (next: RailTab) => {
+    if (next !== tab) onTabChange(next)
+  }
 
   return (
     <aside
@@ -137,6 +166,7 @@ export function InboxRail({
       data-overlay={overlay ? 'true' : undefined}
       data-expanded={isExpanded ? 'true' : undefined}
       data-rail-key={INBOX_RAIL_KEY}
+      data-tab={tab}
       aria-label="Decisions and recent activity"
     >
       <div
@@ -158,7 +188,49 @@ export function InboxRail({
         onPointerCancel={endResize}
       />
 
-      <header className="flex h-9 shrink-0 items-center justify-end gap-0.5 border-b border-border px-2.5">
+      <header className="flex h-9 shrink-0 items-center gap-1 border-b border-border pl-2 pr-2.5">
+        <div role="tablist" aria-label="Right rail" className="flex min-w-0 flex-1 items-center gap-0.5">
+          <button
+            type="button"
+            role="tab"
+            aria-label="Inbox"
+            aria-selected={tab === 'inbox'}
+            data-testid="inbox-rail-tab-inbox"
+            onClick={() => onSelectTab('inbox')}
+            className={cn(tabClass, tab === 'inbox' ? tabActiveClass : tabIdleClass)}
+          >
+            <span>Inbox</span>
+            {needsCount > 0 && (
+              <Badge variant="risk" className="px-1 py-0 text-[10px]" aria-hidden>
+                {needsCount}
+              </Badge>
+            )}
+          </button>
+          {/* Artifacts is a route, not a pane: a 440-480px rail has no room for a gallery and
+              its viewer, so the tab hands off to #/artifacts and owns no panel here. */}
+          <button
+            type="button"
+            role="tab"
+            aria-label="Artifacts"
+            aria-selected={tab === 'artifacts'}
+            data-testid="inbox-rail-tab-artifacts"
+            onClick={onOpenArtifacts}
+            className={cn(tabClass, tab === 'artifacts' ? tabActiveClass : tabIdleClass)}
+          >
+            <span>Artifacts</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-label="Feed"
+            aria-selected={tab === 'feed'}
+            data-testid="inbox-rail-tab-feed"
+            onClick={() => onSelectTab('feed')}
+            className={cn(tabClass, tab === 'feed' ? tabActiveClass : tabIdleClass)}
+          >
+            <span>Feed</span>
+          </button>
+        </div>
         {!overlay && (
           <Button
             type="button"
@@ -201,25 +273,33 @@ export function InboxRail({
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <UnifiedInboxView
-          layout="stacked"
-          isNarrow={false}
-          data={data}
-          selected={selected}
-          ask={ask}
-          timeZone={timeZone}
-          refreshingBriefs={refreshingBriefs}
-          briefRefreshErrors={briefRefreshErrors}
-          repoHues={repoHues}
-          onSelect={onSelect}
-          onBack={onBack}
-          onOpenSession={onOpenSession}
-          onDetail={onDetail}
-          onRefreshBrief={onRefreshBrief}
-          onResolveAlert={onResolveAlert}
-          onDiscussAlertAgy={onDiscussAlertAgy}
-          onWidgetChoice={onWidgetChoice}
-        />
+        {tab === 'inbox' ? (
+          <div role="tabpanel" id="inbox-rail-panel-inbox" aria-labelledby="inbox-rail-tab-inbox" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <UnifiedInboxView
+              layout="stacked"
+              isNarrow={false}
+              data={data}
+              selected={selected}
+              ask={ask}
+              timeZone={timeZone}
+              refreshingBriefs={refreshingBriefs}
+              briefRefreshErrors={briefRefreshErrors}
+              repoHues={repoHues}
+              onSelect={onSelect}
+              onBack={onBack}
+              onOpenSession={onOpenSession}
+              onDetail={onDetail}
+              onRefreshBrief={onRefreshBrief}
+              onResolveAlert={onResolveAlert}
+              onDiscussAlertAgy={onDiscussAlertAgy}
+              onWidgetChoice={onWidgetChoice}
+            />
+          </div>
+        ) : (
+          <div role="tabpanel" id="inbox-rail-panel-feed" aria-labelledby="inbox-rail-tab-feed" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {feed}
+          </div>
+        )}
       </div>
 
       <span className="sr-only" data-testid="inbox-rail-bounds">

@@ -73,13 +73,11 @@ describe('buildArtifactsGallery', () => {
     )
   })
 
-  it('filters by repo, and only lists the repos that really have artifacts', () => {
-    const g = buildArtifactsGallery(
-      [manifest({ id: hex('aa'), repo: 'lumen-park' }), manifest({ id: hex('bb'), repo: 'harbor-lane' })],
-      { repo: 'harbor-lane' },
-    )
+  it('filters by repo, and the repo choices still cover every repository', () => {
+    const listing = [manifest({ id: hex('aa'), repo: 'lumen-park' }), manifest({ id: hex('bb'), repo: 'harbor-lane' })]
+    const g = buildArtifactsGallery(listing, { repo: 'harbor-lane' })
     assert.deepEqual(g.rows.map((r) => r.manifest.repo), ['harbor-lane'])
-    assert.deepEqual(galleryRepoOptions(g.rows).map((o) => o.repo), ['harbor-lane'])
+    assert.deepEqual(galleryRepoOptions(g.all).map((o) => o.repo), ['', 'harbor-lane', 'lumen-park'])
   })
 
   it('offers every repo, sorted, with a count, when no filter is set', () => {
@@ -91,11 +89,29 @@ describe('buildArtifactsGallery', () => {
       ],
       { repo: null },
     )
-    assert.deepEqual(galleryRepoOptions(g.rows), [
+    assert.deepEqual(galleryRepoOptions(g.all), [
+      { repo: '', count: 3 },
       { repo: 'lumen-park', count: 2 },
       { repo: 'zeta-line', count: 1 },
     ])
     assert.equal(g.total, 3)
+  })
+
+  it('offers the same repo choices while a filter is active, so one repo leads to the next', () => {
+    // The options come from the whole listing, never from the rows a filter left behind:
+    // otherwise filtering to one repository would hide every other one for good.
+    const listing = [
+      manifest({ id: hex('aa'), repo: 'lumen-park' }),
+      manifest({ id: hex('bb'), repo: 'lumen-park' }),
+      manifest({ id: hex('cc'), repo: 'harbor-lane' }),
+    ]
+    const g = buildArtifactsGallery(listing, { repo: 'lumen-park' })
+    assert.equal(g.rows.length, 2)
+    assert.deepEqual(galleryRepoOptions(g.all), [
+      { repo: '', count: 3 },
+      { repo: 'harbor-lane', count: 1 },
+      { repo: 'lumen-park', count: 2 },
+    ])
   })
 
   it('counts across repos as `total`, so a filtered list can say "3 of 5"', () => {
@@ -125,8 +141,9 @@ describe('buildArtifactsGallery', () => {
       manifest({ repo: '' }),
       manifest({ title: undefined as unknown as string }),
       manifest({ createdAt: 123 as unknown as string }),
+      // A `files` that is not an array is a malformed manifest. (An empty array is not:
+      // that is a real artifact with nothing to show, kept below.)
       manifest({ files: 'checkout.html' }),
-      manifest({ files: [null, 7, { name: 'x' }] }),
     ]
     const g = buildArtifactsGallery([bad[0], good, ...bad.slice(1)] as unknown[], { repo: null })
     assert.equal(g.rows.length, 1)
@@ -137,6 +154,17 @@ describe('buildArtifactsGallery', () => {
     const g = buildArtifactsGallery([manifest({ files: [] })], { repo: null })
     assert.equal(g.rows.length, 1)
     assert.equal(primaryArtifactFile(g.rows[0].manifest), null)
+  })
+
+  it('admits each file on its own, so one bad file never costs the whole artifact', () => {
+    const m = manifest({ files: [null, 7, { name: 'x' }, png('ok.png')] })
+    const g = buildArtifactsGallery([m], { repo: null })
+    assert.equal(g.rows.length, 1)
+    // `null`, `7` are not files and go; a bare name and the png are files and stay.
+    assert.deepEqual(
+      g.rows[0].manifest.files.map((f) => f.name),
+      ['x', 'ok.png'],
+    )
   })
 
   it('keeps the manifests it was given untouched', () => {
@@ -188,12 +216,14 @@ describe('primaryArtifactFile', () => {
     assert.equal(primaryArtifactFile(manifest({ files: [second, first] }))?.name, 'two.png')
   })
 
-  it('refuses a file whose name could escape the store', () => {
+  it('refuses a file whose name could escape the store, wherever the manifest came from', () => {
+    // The guard sits where a file becomes a request, not only at parse time: a manifest
+    // handed straight to the picker is checked all the same.
     const evil = (name: string) => ({ name, path: 'files/x', kind: 'png', mime: 'image/png', bytes: 1, sha256: 'x' })
-    assert.equal(primaryArtifactFile(manifest({ files: [evil('../secret.png')] })), null)
-    assert.equal(primaryArtifactFile(manifest({ files: [evil('a/b.png')] })), null)
-    assert.equal(primaryArtifactFile(manifest({ files: [evil('..\\b.png')] })), null)
-    assert.equal(primaryArtifactFile(manifest({ files: [evil('')] })), null)
+    for (const name of ['../secret.png', 'a/b.png', '..\\b.png', '', '.', '..']) {
+      assert.equal(primaryArtifactFile(manifest({ files: [evil(name)] })), null, `must refuse ${JSON.stringify(name)}`)
+      assert.equal(viewerFile(manifest({ files: [evil(name)] }), name), null, `viewerFile must refuse ${JSON.stringify(name)}`)
+    }
     assert.equal(primaryArtifactFile(manifest({ files: [evil('c.png')] }))?.name, 'c.png')
   })
 
@@ -216,13 +246,21 @@ describe('viewerFile', () => {
 
   it('finds a file by the name the user picked, only within this manifest', () => {
     assert.equal(viewerFile(m(), 'shot.png')?.name, 'shot.png')
-    assert.equal(viewerFile(m(), 'nope.png'), null)
+    assert.equal(viewerFile(m(), 'n.md')?.name, 'n.md')
   })
 
-  it('finds the file the route names, falling back to the primary', () => {
+  it('falls back to the primary when the picked name is not this artifact\'s', () => {
+    // A stale or foreign name must not blank the viewer: the route already names the
+    // artifact, so it opens on the file it can show.
     assert.equal(viewerFile(m(), null)?.name, 'p.html')
     assert.equal(viewerFile(m(), undefined)?.name, 'p.html')
+    assert.equal(viewerFile(m(), 'nope.png')?.name, 'p.html')
     assert.equal(viewerFile(manifest({ files: [] }), null), null)
+  })
+
+  it('does not open a file the viewer cannot show, even when it is the one picked', () => {
+    // An unknown kind stays reachable in the file list but never becomes the shown file.
+    assert.equal(viewerFile(m(), 'w.bin')?.name, 'p.html')
   })
 })
 
@@ -242,24 +280,30 @@ describe('labels', () => {
   })
 
   it('labels a file by kind and a readable size', () => {
-    assert.equal(artifactFileLabel(png('shot.png')), 'Screenshot')
+    const notes = { name: 'n.md', path: 'files/n', kind: 'md', mime: 'text/markdown', bytes: 4096, sha256: 'n' }
+    assert.equal(artifactFileLabel(png('shot.png')), 'Screenshot · 90 B')
     assert.equal(artifactFileLabel({ ...png('shot.png'), bytes: 2048 }), 'Screenshot · 2.0 KB')
     assert.equal(artifactFileLabel({ ...notes, bytes: 3_500_000 }), 'Spec · 3.3 MB')
-    assert.equal(artifactFileLabel({ name: 'w.bin', path: 'files/w', kind: 'bin', mime: '', bytes: 0, sha256: 'w' }), 'File · 0 B')
+    // A zero-byte file says its kind and skips the size, rather than "0 B".
+    assert.equal(artifactFileLabel({ name: 'w.bin', path: 'files/w', kind: 'bin', mime: '', bytes: 0, sha256: 'w' }), 'File')
   })
 
-  it('summarises a row: kinds, file count and a relative age', () => {
+  it('summarises a row: kind, then files and age as they grow', () => {
     const now = Date.parse('2026-06-01T13:00:00Z')
-    const single = manifest({ createdAt: '2026-06-01T12:00:00Z' })
-    assert.equal(gallerySummary(single, now), '1h')
+    const proto = { name: 'p.html', path: 'files/p', kind: 'html', mime: 'text/html', bytes: 1, sha256: 'p' }
+    // One file: just what it is, and how old.
+    assert.equal(gallerySummary(manifest({ createdAt: '2026-06-01T12:00:00Z' }), now), 'Prototype · 1h')
+    // Several files: every kind once, then the count.
     const multi = manifest({ createdAt: '2026-06-01T12:00:00Z', files: [png('a.png'), png('b.png'), proto] })
     assert.equal(gallerySummary(multi, now), 'Screenshot, Prototype · 3 files · 1h')
     const kinds = manifest({ files: [png('a.png'), png('b.png')] })
     assert.equal(gallerySummary(kinds, now), 'Screenshot · 2 files · 1h')
+    // Nothing to show yet still reads as a row.
+    assert.equal(gallerySummary(manifest({ files: [] }), now), 'No files · 1h')
   })
 
-  it('says nothing for a time it cannot read', () => {
-    assert.equal(gallerySummary(manifest({ createdAt: 'not a date' }), Date.now()), '')
+  it('omits the age of a time it cannot read', () => {
+    assert.equal(gallerySummary(manifest({ createdAt: 'not a date' }), Date.now()), 'Prototype')
   })
 })
 

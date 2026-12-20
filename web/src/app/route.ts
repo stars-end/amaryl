@@ -9,6 +9,8 @@ export type Route =
   | { name: 'fleet'; tab?: FleetTab }
   /** `track` is a `<repo>:<track_id>` key: Issues scoped to that track's issues (the All filter). */
   | { name: 'issues'; filter?: IssuesFilter; track?: string }
+  /** `repo` narrows the gallery to one repository; `artifactId` is the open artifact (`a`). */
+  | { name: 'artifacts'; repo?: string; artifactId?: string }
   | { name: 'session'; target?: string }
 
 export type RouteName = Route['name']
@@ -53,6 +55,17 @@ export function parseHash(hash: string): Route {
     }
     case 's':
       return parts[1] ? { name: 'session', target: parts.slice(1).join('/') } : { name: 'session' }
+    case 'artifacts': {
+      // The bare path lists every repo. Blank params read as absent, so `?repo=` is not a
+      // filter for a repository named "" (which the server would refuse).
+      const repo = (params.get('repo') || '').trim()
+      const artifactId = (params.get('a') || '').trim()
+      return {
+        name: 'artifacts',
+        ...(repo ? { repo } : {}),
+        ...(artifactId ? { artifactId } : {}),
+      }
+    }
     default:
       return { name: 'home' }
   }
@@ -73,6 +86,13 @@ export function routeHash(route: Route): string {
       return '#/issues'
     case 'session':
       return route.target ? `#/s/${encodeURIComponent(route.target)}` : '#/s'
+    case 'artifacts': {
+      const query = new URLSearchParams()
+      if (route.repo) query.set('repo', route.repo)
+      if (route.artifactId) query.set('a', route.artifactId)
+      const search = query.toString()
+      return search ? `#/artifacts?${search}` : '#/artifacts'
+    }
     case 'home':
       return '#/'
   }

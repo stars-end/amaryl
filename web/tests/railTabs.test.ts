@@ -47,13 +47,17 @@ describe('right rail tabs', () => {
     assert.match(rail, /<UnifiedInboxView[\s\S]*?layout="stacked"/)
   })
 
-  it('renders the existing FeedDrawer, embedded, only while the Feed tab is selected', () => {
-    assert.match(rail, /<FeedDrawer\b/)
-    assert.match(rail, /\bembedded\b/)
-    assert.match(rail, /tab === 'feed'/)
+  it('renders a Feed panel, labelled by its tab, that shows the feed only while that tab is selected', () => {
+    // `App` builds the FeedDrawer element and hands it to the rail as one node, so every
+    // Feed prop stays wired in one place; the rail only owns which tab is showing.
+    assert.match(rail, /role="tabpanel" id="inbox-rail-panel-feed" aria-labelledby="inbox-rail-tab-feed"/)
+    assert.match(rail, /tab === 'feed' && \(/)
   })
 
-  it('never renders the legacy standalone FeedDrawer beside the rail', () => {
+  it('mounts the existing FeedDrawer embedded, never as its own overlay or sheet', () => {
+    assert.match(app, /<FeedDrawer\b/)
+    assert.match(app, /\bembedded\b/)
+    // The pre-rail standalone mount is gone for good: the feed lives in the rail.
     assert.doesNotMatch(app, /\{feedDocked && feedNode\(true\)\}/)
     assert.doesNotMatch(app, /feedNode\(false\)/)
     assert.equal((app.match(/<InboxRail\b/g) || []).length, 1)

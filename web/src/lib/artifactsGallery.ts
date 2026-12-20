@@ -1,0 +1,270 @@
+/**
+ * The artifact gallery's pure model: what `#/artifacts` shows for one
+ * `/api/artifacts` listing, per repository.
+ *
+ * A manifest is agent-produced and arrives through the server's store, but the
+ * client still never trusts it. Every entry that is not shaped like a manifest
+ * is dropped here rather than rendered, and a file is only ever named by the
+ * kind the server sniffed from its bytes (never by its extension).
+ */
+
+/** The store's opaque, content-addressed id: exactly 64 lowercase hex characters. */
+export const ARTIFACT_ID_RE = /^[0-9a-f]{64}$/
+
+/** The kinds the store sniffs, with the declared MIME of each. */
+export const ARTIFACT_KINDS = [
+  'png',
+  'jpeg',
+  'webp',
+  'gif',
+  'md',
+  'txt',
+  'html',
+  'mmd',
+  'dot',
+  'svg',
+] as const
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
+
+const IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
+/** Kinds this viewer can open on their own, and how. */
+const HTML_KINDS: ReadonlySet<string> = new Set(['html'])
+const TEXT_KINDS: ReadonlySet<string> = new Set(['md', 'txt', 'mmd', 'dot', 'svg'])
+
+/** The server's repository slug rule (scopes.validate_repo_slug), mirrored so a bad filter never leaves the client. */
+const REPO_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+/**
+ * A stored file's name: no separators, no traversal, no NUL, and not just dots.
+ * The server refuses these too; refusing them here keeps a hostile listing from
+ * ever building a request the store would have to reject.
+ */
+const FILE_NAME_FORBIDDEN_RE = /[\\/\x00]/
+
+export interface ArtifactFile {
+  name: string
+  /** `files/<sha256>` inside the artifact's own directory; never sent by the client. */
+  path: string
+  kind: string
+  mime: string
+  bytes: number
+  sha256: string
+}
+
+/** One entry of `GET /api/artifacts`, the server's manifest. */
+export interface ArtifactManifest {
+  id: string
+  repo: string
+  ownerTarget: string
+  ownerHarness: string
+  title: string
+  createdAt: string
+  status: string
+  files: ArtifactFile[]
+  widgets: unknown[]
+}
+
+export interface GalleryRow {
+  manifest: ArtifactManifest
+  /** The file the viewer opens first, or null when none of the files can be shown. */
+  primary: ArtifactFile | null
+  selected: boolean
+}
+
+export interface ArtifactsGallery {
+  /** The rows this filter shows, newest first. */
+  rows: GalleryRow[]
+  /** Every admitted manifest across all repositories, newest first. */
+  all: ArtifactManifest[]
+  /** `all.length`, so a filtered list can say "3 of 5". */
+  total: number
+  /** The selected row, when the selected id is among the rows this filter shows. */
+  selected: GalleryRow | null
+}
+
+export interface GalleryRepoOption {
+  /** Empty string for "every repository". */
+  repo: string
+  count: number
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function validFileName(name: unknown): name is string {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..') return false
+  if (FILE_NAME_FORBIDDEN_RE.test(name) || name.includes('..')) return false
+  return true
+}
+
+function parseFile(v: unknown): ArtifactFile | null {
+  if (!isRecord(v)) return null
+  if (!validFileName(v.name)) return null
+  const kind = typeof v.kind === 'string' && v.kind ? v.kind : 'file'
+  return {
+    name: v.name,
+    path: typeof v.path === 'string' ? v.path : '',
+    kind,
+    mime: typeof v.mime === 'string' ? v.mime : '',
+    bytes: typeof v.bytes === 'number' && Number.isFinite(v.bytes) && v.bytes >= 0 ? v.bytes : 0,
+    sha256: typeof v.sha256 === 'string' ? v.sha256 : '',
+  }
+}
+
+/**
+ * Read one listing entry as a manifest, or null. A manifest is admitted only when
+ * its id is the store's opaque shape and its required fields have the right types.
+ * `files` must be an array (an empty one is a real artifact with nothing to show);
+ * each file is then admitted on its own.
+ */
+export function parseArtifactManifest(v: unknown): ArtifactManifest | null {
+  if (!isRecord(v)) return null
+  if (typeof v.id !== 'string' || !ARTIFACT_ID_RE.test(v.id)) return null
+  if (typeof v.repo !== 'string' || !v.repo) return null
+  if (typeof v.title !== 'string') return null
+  if (typeof v.createdAt !== 'string') return null
+  if (!Array.isArray(v.files)) return null
+  const files = v.files.map(parseFile).filter((f): f is ArtifactFile => f !== null)
+  return {
+    id: v.id,
+    repo: v.repo,
+    ownerTarget: typeof v.ownerTarget === 'string' ? v.ownerTarget : '',
+    ownerHarness: typeof v.ownerHarness === 'string' ? v.ownerHarness : '',
+    title: v.title,
+    createdAt: v.createdAt,
+    status: typeof v.status === 'string' ? v.status : '',
+    files,
+    widgets: Array.isArray(v.widgets) ? v.widgets : [],
+  }
+}
+
+/** A repository filter as the client keeps it: a trimmed slug, or null for "every repository". */
+export function normalizeRepoFilter(raw: string | null | undefined): string | null {
+  const text = (raw || '').trim()
+  if (!text) return null
+  return REPO_SLUG_RE.test(text) ? text : null
+}
+
+/** True when this file is one the viewer can open: an image, HTML, or text, with a name that cannot escape the store. */
+export function isViewableFile(file: ArtifactFile): boolean {
+  if (!validFileName(file.name)) return false
+  return IMAGE_KINDS.has(file.kind) || HTML_KINDS.has(file.kind) || TEXT_KINDS.has(file.kind)
+}
+
+/**
+ * The file the viewer opens first: the one HTML prototype if there is one, else
+ * the first image, else the first text file. Files the viewer cannot open are never
+ * chosen, however early they sit. Checks the name again here, at the point a file is
+ * about to become a request, so no caller order can skip it.
+ */
+export function primaryArtifactFile(manifest: ArtifactManifest): ArtifactFile | null {
+  const viewable = manifest.files.filter(isViewableFile)
+  return viewable.find((f) => HTML_KINDS.has(f.kind)) ?? viewable.find((f) => IMAGE_KINDS.has(f.kind)) ?? viewable[0] ?? null
+}
+
+/**
+ * The file to show: the one the user picked, when it is this artifact's and can be
+ * opened, else the primary. A name from outside the manifest never resolves.
+ */
+export function viewerFile(manifest: ArtifactManifest, fileName: string | null | undefined): ArtifactFile | null {
+  if (fileName) {
+    const picked = manifest.files.find((f) => f.name === fileName)
+    if (picked && isViewableFile(picked)) return picked
+  }
+  return primaryArtifactFile(manifest)
+}
+
+export function buildArtifactsGallery(
+  listing: ArtifactManifest[] | null | undefined,
+  opts: { repo: string | null; selectedId?: string | null },
+): ArtifactsGallery {
+  const manifests: ArtifactManifest[] = []
+  if (Array.isArray(listing)) {
+    for (const entry of listing) {
+      // The server sends manifests it already validated; parse again all the same, so
+      // nothing reaches a row on the server's word alone.
+      const manifest = parseArtifactManifest(entry)
+      if (manifest) manifests.push(manifest)
+    }
+  }
+  // Newest first, ties by id: the order is the client's and never the server's.
+  manifests.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1))
+  const repo = normalizeRepoFilter(opts.repo)
+  const shown = repo ? manifests.filter((m) => m.repo === repo) : manifests
+  const selectedId = (opts.selectedId || '').trim()
+  const rows: GalleryRow[] = shown.map((manifest) => ({
+    manifest,
+    primary: primaryArtifactFile(manifest),
+    selected: manifest.id === selectedId,
+  }))
+  return {
+    rows,
+    all: manifests,
+    total: manifests.length,
+    selected: rows.find((r) => r.selected) ?? null,
+  }
+}
+
+/**
+ * The repository filter's choices, from the whole listing and not the filtered rows, so
+ * the founder can move from one repository straight to another: "Every repository" with
+ * the total first, then each repository that has artifacts, alphabetical, with its count.
+ */
+export function galleryRepoOptions(all: readonly ArtifactManifest[]): GalleryRepoOption[] {
+  const counts = new Map<string, number>()
+  for (const manifest of all) counts.set(manifest.repo, (counts.get(manifest.repo) || 0) + 1)
+  return [
+    { repo: '', count: all.length },
+    ...[...counts.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([repo, count]) => ({ repo, count })),
+  ]
+}
+
+/** The founder's word for what a file is. */
+export function artifactKindLabel(kind: string): string {
+  if (HTML_KINDS.has(kind)) return 'Prototype'
+  if (IMAGE_KINDS.has(kind)) return 'Screenshot'
+  if (kind === 'md') return 'Spec'
+  if (kind === 'txt') return 'Text'
+  if (kind === 'mmd' || kind === 'dot' || kind === 'svg') return 'Diagram'
+  return 'File'
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** A file's kind and a readable size: `Screenshot · 2.0 KB`. */
+export function artifactFileLabel(file: ArtifactFile): string {
+  const label = artifactKindLabel(file.kind)
+  return file.bytes > 0 ? `${label} · ${formatBytes(file.bytes)}` : label
+}
+
+/** A row's kinds, file count and age: `Screenshot, Prototype · 3 files · 1h`. */
+export function gallerySummary(manifest: ArtifactManifest, nowMs: number = Date.now()): string {
+  const order: string[] = []
+  for (const file of manifest.files) {
+    const label = artifactKindLabel(file.kind)
+    if (!order.includes(label)) order.push(label)
+  }
+  const count = manifest.files.length
+  const head = count > 1 ? `${order.join(', ')} · ${count} files` : order[0] || 'No files'
+  const age = formatRelativeAge(manifest.createdAt, nowMs)
+  return age ? `${head} · ${age}` : head
+}
+
+/** Relative age of an ISO time, '' when it cannot be read. */
+export function formatRelativeAge(iso: string, nowMs: number = Date.now()): string {
+  const parsed = Date.parse(iso)
+  if (!Number.isFinite(parsed)) return ''
+  const sec = Math.max(0, Math.floor((nowMs - parsed) / 1000))
+  if (sec < 60) return 'now'
+  const mins = Math.floor(sec / 60)
+  if (mins < 60) return `${mins}m`
+  const hrs = Math.floor(mins / 60)
+  if (hrs < 48) return `${hrs}h`
+  return `${Math.floor(hrs / 24)}d`
+}

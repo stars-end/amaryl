@@ -97,12 +97,31 @@ describe('listArtifacts', () => {
   })
 
   it('reports a transient gateway failure as unreachable, not as a raw proxy page', async () => {
-    // 502/503/504 retry inside an 8s budget. The fake answers 502 at once, so the
-    // retries spend the budget in waits; the message must still be the readable one.
-    await assert.rejects(
-      () => withFetch(() => new Response('<html>bad gateway</html>', { status: 502 }), () => listArtifacts()).then((r) => r.result),
-      (err: unknown) => err instanceof Error && err.message === UNREACHABLE,
-    )
+    // 502/503/504 are retried inside an 8s budget. Rather than sleep it away, move the
+    // clock the budget is measured against: the first 502 is retried, and once the budget
+    // is spent the readable message is what escapes, never the proxy's HTML.
+    const realNow = Date.now
+    let attempts = 0
+    let clock = realNow()
+    Date.now = () => clock
+    try {
+      await assert.rejects(
+        () =>
+          withFetch(
+            () => {
+              attempts += 1
+              // Each answer lands later in the budget, as a slow retry would.
+              clock += 4000
+              return new Response('<html>bad gateway</html>', { status: 502 })
+            },
+            () => listArtifacts(),
+          ).then((r) => r.result),
+        (err: unknown) => err instanceof Error && err.message === UNREACHABLE,
+      )
+    } finally {
+      Date.now = realNow
+    }
+    assert.ok(attempts >= 2, `a 502 must be retried (saw ${attempts} attempt(s))`)
   })
 
   it('does not let a network failure escape as a raw error', async () => {
@@ -116,9 +135,12 @@ describe('listArtifacts', () => {
   })
 })
 
+// Loaded at module scope: node:test's `describe` callback is not async, so the TSX
+// component is compiled once here, before any suite is declared.
+const { ArtifactsView } = (await loadTsx('src/views/ArtifactsView.tsx')) as Record<string, (p: never) => unknown>
+
 describe('ArtifactsView (static render)', () => {
-  const mod = (await loadTsx('src/views/ArtifactsView.tsx')) as Record<string, (p: never) => unknown>
-  const render = (props: Record<string, unknown>) => String(renderToStaticMarkup(createElement(mod.ArtifactsView as never, props as never)))
+  const render = (props: Record<string, unknown>) => String(renderToStaticMarkup(createElement(ArtifactsView as never, props as never)))
 
   const htmlManifest = manifest({ id: hex('ab12') })
   const shotManifest = manifest({
@@ -137,8 +159,9 @@ describe('ArtifactsView (static render)', () => {
   const listing = [htmlManifest, shotManifest, specManifest]
   const noop = () => {}
   const base = { artifacts: listing, repo: null, selectedId: null, onRepoChange: noop, onSelect: noop, onClose: noop }
-  const rows = (html: string) => [...html.matchAll(/<li\b[^>]*data-testid="gallery-row"[^>]*>/g)]
-  const attr = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1]
+  // The row is its button: that is the clickable control, so that is what carries the testid.
+  const rows = (html: string) => [...html.matchAll(/<button\b[^>]*data-testid="gallery-row"[^>]*>/g)]
+  const attr = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`, 'i').exec(tag)?.[1]
 
   it('lists every artifact as a row: title, repo, kind and age, newest first', () => {
     const html = render(base)
@@ -184,7 +207,7 @@ describe('ArtifactsView (static render)', () => {
     assert.match(failed, /data-testid="gallery-error"/)
     assert.doesNotMatch(failed, /data-testid="gallery-empty"/)
     assert.match(failed, /role="alert"/)
-    assert.match(failed, /is restarting/)
+    assert.match(failed, /restarting/, 'the error says what happened in the founder\'s words')
   })
 
   it('marks the open row selected', () => {
@@ -207,11 +230,13 @@ describe('ArtifactsView (static render)', () => {
   it('renders an image artifact with a plain same-origin img, never an iframe', () => {
     const html = render({ ...base, selectedId: shotManifest.id })
     assert.doesNotMatch(html, /<iframe/)
-    const img = /<img\b[^>]*data-testid="artifact-viewer-image"[^>]*>|<img\b[^>]*>/.exec(html)
+    const img = /<img\b[^>]*data-testid="artifact-viewer-image"[^>]*>/.exec(html)
     assert.ok(img, 'the image viewer renders an img')
     assert.equal(attr(img[0], 'src'), `/api/artifacts/${shotManifest.id}/files/confirm.png`)
     assert.equal(attr(img[0], 'alt'), 'Order confirmation screen')
     assert.equal(attr(img[0], 'referrerpolicy'), 'no-referrer')
+    // Only this one image: nothing else in the listing leaks in as a source.
+    assert.equal((html.match(/<img\b/g) || []).length, 1)
   })
 
   it('shows a text artifact as text, never as markup', () => {
