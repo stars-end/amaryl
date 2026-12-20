@@ -89,10 +89,14 @@ import {
   INBOX_RAIL_MIN_WIDTH,
   RAIL_DOCK_MIN_PX,
   RAIL_EXPAND_QUERY,
+  RAIL_TAB_KEY,
   clampRailWidth,
   loadRailPrefs,
+  loadRailTab,
+  normalizeRailTab,
   railRenderWidth,
   saveRailPrefs,
+  saveRailTab,
 } from '../src/lib/feedDock.ts'
 
 describe('right rail width prefs', () => {
@@ -187,8 +191,8 @@ describe('right rail width prefs', () => {
     assert.doesNotMatch(app, /if \(!railOverlay\) saveFeedClosed/)
     assert.doesNotMatch(app, /if \(railOverlay\) return/)
     // The rail renders the unified inbox stacked: list above pane. Its header carries the
-    // Inbox | Artifacts | Feed tab strip (railTabs.test.ts); the resizable two-panel split
-    // it once had is gone for good.
+    // Inbox | Feed tab strip and the Artifacts link beside it (railTabs.test.ts); the resizable
+    // two-panel split it once had is gone for good.
     assert.match(rail, /INBOX_RAIL_KEY/)
     assert.match(rail, /<UnifiedInboxView[\s\S]*?layout="stacked"/)
     assert.match(rail, /role="tablist"/)
@@ -240,5 +244,48 @@ describe('right rail width prefs', () => {
     assert.match(rail, /const startResize = \(e: ReactPointerEvent<HTMLDivElement>\) => \{\s*if \(isExpanded\) return/)
     assert.match(rail, /aria-disabled=\{isExpanded \|\| undefined\}/)
     assert.match(rail, /!isExpanded && 'cursor-col-resize'/)
+  })
+})
+
+describe('right rail pane prefs', () => {
+  // The pane is Inbox or Feed and nothing else. Artifacts is a route: the rail's link to it
+  // is marked while #/artifacts shows, and the pane stays whatever the founder chose.
+  const store = new Map<string, string>()
+  const fakeStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value)
+    },
+  }
+  const of = (raw: string | null) => ({ getItem: (k: string) => (k === RAIL_TAB_KEY ? raw : null) })
+
+  it('keeps its own storage key, apart from the width pref', () => {
+    assert.equal(RAIL_TAB_KEY, 'amaryl.inbox.rail.tab.v1')
+    assert.notEqual(RAIL_TAB_KEY, INBOX_RAIL_KEY)
+  })
+
+  it('remembers the chosen pane across a reload', () => {
+    store.clear()
+    assert.equal(loadRailTab(fakeStorage), 'inbox', 'no stored choice reads as Inbox')
+    saveRailTab('feed', fakeStorage)
+    assert.equal(store.get(RAIL_TAB_KEY), 'feed')
+    assert.equal(loadRailTab(fakeStorage), 'feed')
+    saveRailTab('inbox', fakeStorage)
+    assert.equal(loadRailTab(fakeStorage), 'inbox')
+    store.clear()
+  })
+
+  it('reads anything that is not a pane as Inbox, so the rail always has a pane to show', () => {
+    // `artifacts` was written by an earlier build of the tab strip. It is a route, not a
+    // pane: left standing it would name a panel the rail does not render.
+    assert.equal(normalizeRailTab('artifacts'), 'inbox')
+    assert.equal(loadRailTab(of('artifacts')), 'inbox')
+    for (const junk of ['', 'nope', 'INBOX', 'feed ', 'null', '[object Object]']) assert.equal(loadRailTab(of(junk)), 'inbox', JSON.stringify(junk))
+    assert.equal(loadRailTab(of(null)), 'inbox')
+    assert.equal(loadRailTab(null), 'inbox', 'no storage at all')
+    const broken = { getItem: () => { throw new Error('denied') } }
+    assert.equal(loadRailTab(broken), 'inbox', 'unreadable storage reads as Inbox')
+    assert.doesNotThrow(() => saveRailTab('inbox', null))
+    assert.doesNotThrow(() => saveRailTab('feed', broken))
   })
 })

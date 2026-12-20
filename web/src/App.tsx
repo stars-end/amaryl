@@ -936,12 +936,12 @@ export function App() {
     saveFeedAutoHide(next)
   }, [])
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => loadRailPrefs())
-  // The rail's remembered pane, Inbox or Feed. Artifacts is not a pane but a route, so it
-  // is never the stored tab; the strip marks it selected while #/artifacts is showing.
+  // The rail's remembered pane, Inbox or Feed. A pane always shows, on every route. Artifacts
+  // is a route, not a pane: the rail's link to it is marked while #/artifacts is showing
+  // (`onArtifactsRoute`, below) and nothing else changes. Pinning the pane to the route here
+  // is what once rendered the rail blank on that route, with tabs that did nothing.
   const [railPane, setRailPane] = useState<RailTab>(() => loadRailTab())
-  const railTab: RailTab = route.name === 'artifacts' ? 'artifacts' : railPane
   const updateRailPane = useCallback((next: RailTab) => {
-    if (next === 'artifacts') return
     setRailPane(next)
     saveRailTab(next)
   }, [])
@@ -999,7 +999,7 @@ export function App() {
   const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
   // The FeedDrawer opens itself only while its tab is the one showing.
-  const tabShowsFeed = railOpen && railTab === 'feed'
+  const tabShowsFeed = railOpen && railPane === 'feed'
   // The toggle is offered in the ultrawide tier alone, where the main view keeps room
   // beside the expanded rail. The choice itself is kept: shrinking the window out of the
   // tier collapses the rail back to its docked width on its own, and widening it again
@@ -3085,9 +3085,10 @@ export function App() {
       {railOpen && (
         <InboxRail
           overlay={railOverlay}
-          tab={railTab}
+          tab={railPane}
           onTabChange={updateRailPane}
           onOpenArtifacts={() => navigate({ name: 'artifacts' })}
+          artifactsCurrent={onArtifactsRoute}
           needsCount={needs.length}
           // The FeedDrawer is built only while its tab is showing. On the Inbox tab there is
           // nothing to mount: building it to return null still ran the component on every

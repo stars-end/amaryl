@@ -1,15 +1,20 @@
 /**
- * The right rail's tab strip: Inbox | Artifacts | Feed.
+ * The right rail's header: the Inbox | Feed tab strip and the Artifacts link beside it.
  *
  * One assertion, shared by every e2e spec that opens the rail, so the contract lives in
- * one place. It replaces the earlier "the rail has no tabs" gates, which held while the
- * rail was a single pane.
+ * one place.
  *
- * - exactly three tabs, in order, each a `role="tab"` button with an accessible name;
- * - exactly one of them selected, with exactly one panel showing, and that panel is the
- *   selected tab's (the Artifacts tab owns no panel: it hands off to #/artifacts).
+ * - one tablist of two tabs, Inbox then Feed, each a `role="tab"` button with an accessible
+ *   name, exactly one of them selected, and exactly one panel showing: the selected tab's own,
+ *   named by that tab;
+ * - after it, the Artifacts link. It is a route, not a pane: a 440-480px rail has no room for
+ *   a gallery and its viewer, so it goes to #/artifacts and owns no panel. It is marked
+ *   current while that route is showing.
+ *
+ * The strip is the same on every route, #/artifacts included: the rail there still shows
+ * its Inbox or Feed pane, and both tabs still switch (the gallery's spec gates that).
  */
-export const RAIL_TAB_ORDER = ['inbox', 'artifacts', 'feed']
+export const RAIL_TAB_ORDER = ['inbox', 'feed']
 
 /**
  * @param {import('playwright').Locator} rail the `[data-testid="inbox-rail"]` element
@@ -19,7 +24,12 @@ export const RAIL_TAB_ORDER = ['inbox', 'artifacts', 'feed']
  * @returns {Promise<boolean>} true when the strip is exactly as specified
  */
 export async function assertRailTabs(rail, tag, fail, log = () => {}) {
-  const tabs = rail.locator('[role="tab"]')
+  const tablist = rail.locator('[role="tablist"]')
+  if ((await tablist.count()) !== 1) {
+    fail(`${tag}: expected one tablist in the rail, found ${await tablist.count()}`)
+    return false
+  }
+  const tabs = tablist.locator('[role="tab"]')
   const count = await tabs.count()
   if (count !== RAIL_TAB_ORDER.length) {
     fail(`${tag}: expected the rail's ${RAIL_TAB_ORDER.length} tabs, found ${count}`)
@@ -36,20 +46,64 @@ export async function assertRailTabs(rail, tag, fail, log = () => {}) {
     fail(`${tag}: expected exactly one selected rail tab, found ${selected.length}`)
     return false
   }
-  const listlists = await rail.locator('[role="tablist"]').count()
-  if (listlists !== 1) {
-    fail(`${tag}: expected one tablist in the rail, found ${listlists}`)
-    return false
-  }
-  // One panel is showing: the selected tab's own. (Artifacts owns none, so on that tab no
-  // panel is expected; the Inbox or Feed tab always has one.)
+  // One panel is showing: the selected tab's own, and its tab is the one naming it.
   const panelFor = { 'inbox-rail-tab-inbox': 'inbox-rail-panel-inbox', 'inbox-rail-tab-feed': 'inbox-rail-panel-feed' }
   const panels = await rail.locator('[role="tabpanel"]').evaluateAll((els) => els.map((el) => el.id))
   const wantPanel = panelFor[selected[0]]
-  if (wantPanel && panels.join(',') !== wantPanel) {
+  if (panels.join(',') !== wantPanel) {
     fail(`${tag}: expected only the selected tab's panel (${wantPanel}), found ${panels.join(', ') || '(none)'}`)
     return false
   }
-  log(`${tag}: rail tabs are Inbox | Artifacts | Feed, one selected, its panel showing`)
+  const labelledBy = await rail.locator(`#${wantPanel}`).getAttribute('aria-labelledby')
+  const tabIds = await tabs.evaluateAll((els) => els.map((el) => el.id))
+  if (labelledBy !== selected[0] || tabIds.join(',') !== testids.join(',')) {
+    fail(`${tag}: the ${wantPanel} panel is labelled by "${labelledBy}", and the tabs have ids ${tabIds.join(', ') || '(none)'}; each tab's id should be its testid`)
+    return false
+  }
+  log(`${tag}: rail tabs are Inbox | Feed, one selected, its panel showing and labelled by it`)
+  return true
+}
+
+/**
+ * The Artifacts link after the tab strip. `current` is whether #/artifacts is showing,
+ * which decides the only thing that may differ: the link's `aria-current="page"`.
+ *
+ * @param {import('playwright').Locator} rail
+ * @param {string} tag
+ * @param {boolean} current
+ * @param {(msg: string) => void} fail
+ * @param {(msg: string) => void} log
+ * @returns {Promise<boolean>}
+ */
+export async function assertRailArtifactsLink(rail, tag, current, fail, log = () => {}) {
+  const links = rail.locator('[data-testid="inbox-rail-artifacts"]')
+  const n = await links.count()
+  if (n !== 1) {
+    fail(`${tag}: expected one Artifacts link in the rail, found ${n}`)
+    return false
+  }
+  const link = links.first()
+  const info = await link.evaluate((el) => ({
+    tag: el.tagName.toLowerCase(),
+    role: el.getAttribute('role'),
+    current: el.getAttribute('aria-current'),
+    selected: el.getAttribute('aria-selected'),
+    inTablist: Boolean(el.closest('[role="tablist"]')),
+    name: el.getAttribute('aria-label') || el.textContent.trim(),
+    tabIndex: el.tabIndex,
+  }))
+  const problems = []
+  if (info.tag !== 'a') problems.push(`it is a <${info.tag}>`)
+  if (info.role === 'tab' || info.inTablist) problems.push('it is a tab; it owns no panel')
+  if (info.selected !== null) problems.push('it carries aria-selected; a link has no selected state')
+  if (info.name !== 'Artifacts') problems.push(`its name is "${info.name}"`)
+  if (info.tabIndex < 0) problems.push('it is not focusable')
+  const wantCurrent = current ? 'page' : null
+  if (info.current !== wantCurrent) problems.push(`aria-current is ${JSON.stringify(info.current)}, expected ${JSON.stringify(wantCurrent)}`)
+  if (problems.length) {
+    fail(`${tag}: the rail's Artifacts link is wrong: ${problems.join('; ')}`)
+    return false
+  }
+  log(`${tag}: Artifacts is a link${current ? ', marked current on #/artifacts' : ' to #/artifacts'}, not a tab`)
   return true
 }

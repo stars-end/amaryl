@@ -8,8 +8,8 @@ export const ULTRA_PX = 2200
 export const WIDE_QUERY = `(min-width: ${WIDE_PX}px)`
 export const ULTRA_QUERY = `(min-width: ${ULTRA_PX}px)`
 
-// Below this width the right rail (Inbox | Artifacts | Feed) is a dismissible overlay instead
-// of a docked column beside the shell. At and above it the rail docks as a column
+// Below this width the right rail (Inbox | Feed, with an Artifacts link) is a dismissible overlay
+// instead of a docked column beside the shell. At and above it the rail docks as a column
 // whenever open (closed by default below ultra; open by default at ultra).
 export const RAIL_DOCK_MIN_PX = 1600
 export const RAIL_OVERLAY_QUERY = `(max-width: ${RAIL_DOCK_MIN_PX - 1}px)`
@@ -165,18 +165,23 @@ export function saveRailPrefs(prefs: RailPrefs, storage: WritableStorage | null 
 }
 
 // ---- Right rail tab ----
-// The rail's header is a tab strip: Inbox | Artifacts | Feed. Inbox is the unified
-// inbox; Artifacts hands off to the #/artifacts route; Feed is the embedded feed.
-// The chosen tab lives under its own key so the width pref above stays width-only.
+// The rail's header is the Inbox | Feed tab strip, with an Artifacts link beside it.
+// The chosen pane lives under its own key so the width pref above stays width-only. Only a
+// pane can be the tab: Artifacts is a route (#/artifacts), so it is never stored here and
+// never a value of this type, and the rail keeps showing its pane on that route.
 export const RAIL_TAB_KEY = 'amaryl.inbox.rail.tab.v1'
-export type RailTab = 'inbox' | 'artifacts' | 'feed'
-const RAIL_TABS: readonly RailTab[] = ['inbox', 'artifacts', 'feed']
+export type RailTab = 'inbox' | 'feed'
+const RAIL_TABS: readonly RailTab[] = ['inbox', 'feed']
 
 export function normalizeRailTab(raw: unknown): RailTab {
   return RAIL_TABS.includes(raw as RailTab) ? (raw as RailTab) : 'inbox'
 }
 
-/** The remembered tab, or Inbox. Unreadable storage reads as Inbox. */
+/**
+ * The remembered pane, or Inbox. Unreadable storage reads as Inbox, and so does anything
+ * that is not a pane: `artifacts` was briefly stored by an earlier build, and a link to a
+ * route has no business choosing which pane the rail opens on.
+ */
 export function loadRailTab(storage: ReadableStorage | null = defaultStorage()): RailTab {
   try {
     return normalizeRailTab(storage?.getItem(RAIL_TAB_KEY))
