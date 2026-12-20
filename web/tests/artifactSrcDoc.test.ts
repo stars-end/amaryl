@@ -1,12 +1,15 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 
+import { installDomGlobals } from './helpers/installDom.ts'
 import {
   ARTIFACT_CSP,
   ARTIFACT_THEME_VAR_NAMES,
   buildArtifactSrcDoc,
   type ArtifactThemeVars,
 } from '../src/lib/artifactSrcDoc.ts'
+
+installDomGlobals()
 
 const THEME: ArtifactThemeVars = {
   '--foreground': 'var(--t1)',
@@ -164,6 +167,61 @@ describe('artifact srcDoc builder', () => {
     assert.equal(/<script/i.test(doc), false)
     assert.equal(doc.includes('</style><script>alert(1)</script>'), false)
     assert.match(doc, /<p>safe<\/p>/)
+  })
+})
+
+describe('artifact srcDoc parsed head structure', () => {
+  function parseDoc(input: string) {
+    return new DOMParser().parseFromString(buildArtifactSrcDoc(input, THEME), 'text/html')
+  }
+
+  function assertCspFirst(input: string) {
+    const parsed = parseDoc(input)
+    const head = parsed.querySelector('head')
+    assert.ok(head, 'parsed document must have a head element')
+    const first = head.firstElementChild
+    assert.ok(first, 'head must have a first element child')
+    assert.equal(first.tagName.toLowerCase(), 'meta')
+    assert.equal(first.getAttribute('http-equiv'), 'Content-Security-Policy')
+    assert.equal(first.getAttribute('content'), ARTIFACT_CSP)
+  }
+
+  const hostileInputs: Array<[string, string]> = [
+    ['unbalanced quote in html attributes', `<html a="><body>x</body></html>`],
+    ['unbalanced quote in body attributes', `<html><body a="><base href="/stolen/"><p>x</p></body></html>`],
+    [
+      'html tag opening a meta tag',
+      `<html <meta http-equiv="Content-Security-Policy" content="default-src *">><head><title>t</title></head><body>x</body></html>`,
+    ],
+    [
+      'comment before html',
+      `<!-- <html a="> --><html><head><title>t</title></head><body>x</body></html>`,
+    ],
+    [
+      'second head element',
+      `<head><title>one</title></head><head><base href="/stolen/"><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>x</body>`,
+    ],
+    [
+      'comment before html plus second head',
+      `<!-- <html a="> --><html b='><head></head><head><meta http-equiv="refresh" content="0;url=/elsewhere"></head><body>x</body></html>`,
+    ],
+  ]
+
+  for (const [name, input] of hostileInputs) {
+    it(`keeps the exact CSP meta as the first element child of head: ${name}`, () => {
+      assertCspFirst(input)
+    })
+  }
+
+  it('never emits raw html or body attributes', () => {
+    const parsed = parseDoc(
+      `<html lang="en" a="><body class="proto" a="><base href="/stolen/"><p>x</p></body></html>`,
+    )
+    assert.equal(parsed.documentElement.hasAttribute('a'), false)
+    assert.equal(parsed.documentElement.hasAttribute('lang'), false)
+    assert.equal(parsed.body?.hasAttribute('a'), false)
+    assert.equal(parsed.body?.hasAttribute('class'), false)
+    assertCspFirst(`<html lang="en" a="><body class="proto" a="><base href="/stolen/"><p>x</p></body></html>`)
   })
 })
 
