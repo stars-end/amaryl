@@ -115,7 +115,7 @@ export function SandboxedArtifactFrame({
               <span
                 aria-hidden="true"
                 data-testid="artifact-frame-shield-pill"
-                className="pointer-events-none absolute bottom-4 left-1/2 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-md border border-[var(--line-strong)] bg-popover px-3 py-1.5 text-[11.5px] text-foreground shadow-[var(--shadow-popover)]"
+                className="pointer-events-none absolute left-1/2 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-md border border-[var(--line-strong)] bg-popover px-3 py-1.5 text-[11.5px] text-foreground shadow-[var(--shadow-popover)] bottom-[calc(env(safe-area-inset-bottom,0px)+16px)]"
               >
                 <span className="font-medium">Click to interact</span>
                 <span aria-hidden="true" className="text-muted-foreground">

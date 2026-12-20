@@ -248,8 +248,8 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
             <h2 id={titleId} className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={current.manifest.title}>
               {current.manifest.title}
             </h2>
-            {/* Off on a phone: the bar has no room for it beside Interact, Pick and the position. */}
-            <span className="hidden shrink-0 text-[11px] text-muted-foreground tabular-nums max-sm:hidden sm:inline" data-testid="artifact-carousel-meta">
+            {/* Below `sm` (a phone) it is off: the bar has no room for it beside Interact, Pick and the position. */}
+            <span className="hidden shrink-0 text-[11px] text-muted-foreground tabular-nums sm:inline" data-testid="artifact-carousel-meta">
               {current.manifest.repo} · {formatRelativeAge(current.manifest.createdAt)}
             </span>
             {multiple && (
