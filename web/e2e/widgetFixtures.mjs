@@ -1,0 +1,135 @@
+/**
+ * Synthetic session-widget payloads for the widgets e2e. Every string is
+ * made up (fixture repos, no host, no path, no session), matching the shape
+ * the server attaches to an assistant message: `{ index, widget }` entries of
+ * the widget protocol v1.
+ *
+ * Shared by widgets.e2e.mjs (which substitutes them for the fixture server's
+ * lead tail through a route) so the spec, the hostile variants and the review
+ * PNGs all render the same payloads.
+ */
+
+const SESSION = 'ses_lumen_park'
+
+/** The tail of the lumen-park lead with every widget kind on its last assistant message. */
+export const ALL_KINDS_TAIL = {
+  session_id: SESSION,
+  server: 'local',
+  title: `${SESSION} lead`,
+  cwd: '/fixtures',
+  state: 'idle',
+  updated_at: '2026-12-20T09:00:00.000Z',
+  permissions: [],
+  has_more: false,
+  cursor: null,
+  messages: [
+    { id: `${SESSION}-m0`, role: 'user', text: 'Plan the replica cut-over and show me the options.', created_at: '2026-12-20T08:00:00.000Z' },
+    {
+      id: `${SESSION}-m1`,
+      role: 'assistant',
+      text: 'Here is everything you asked for, in order.',
+      created_at: '2026-12-20T09:00:00.000Z',
+      widgets: [
+        {
+          index: 0,
+          widget: {
+            kind: 'choices',
+            title: 'Cut over the read replica?',
+            prompt: 'Pick one; your reply goes to the session as a normal message.',
+            options: [
+              { label: 'Cut over to the replica', detail: 'Unblocks both fixture workers' },
+              { label: 'Wait for primary', detail: 'Zero risk, fixture lag stays' },
+            ],
+          },
+        },
+        {
+          index: 1,
+          widget: {
+            kind: 'compare',
+            title: 'Before and after the index',
+            columns: [{ label: 'Before' }, { label: 'After' }],
+            rows: [
+              { label: 'p95 query', left: '1.2s', right: '0.4s' },
+              { label: 'Rows scanned', left: 410000, right: 1200 },
+              { label: 'Cost', left: null, right: 'unchanged' },
+            ],
+          },
+        },
+        {
+          index: 2,
+          widget: {
+            kind: 'table',
+            title: 'Fixture runs',
+            columns: [{ label: 'Run' }, { label: 'Duration' }, { label: 'Status', align: 'right' }],
+            rows: Array.from({ length: 24 }, (_, i) => [`run-${String(i + 1).padStart(2, '0')}`, (i % 5) * 7 + 3, i % 3 === 0 ? 'passed' : 'flaky']),
+          },
+        },
+        {
+          index: 3,
+          widget: {
+            kind: 'diagram',
+            title: 'Cut-over sequence',
+            source: 'sequenceDiagram\n  participant App\n  participant Primary\n  participant Replica\n  App->>Primary: write\n  Primary-->>Replica: replicate\n  App->>Replica: read',
+          },
+        },
+        {
+          index: 4,
+          widget: {
+            kind: 'gallery',
+            title: 'Before and after the dashboard',
+            items: [
+              { src: 'https://example.com/fixture/dashboard-before.png', caption: 'Before: single panel' },
+              { src: 'https://example.com/fixture/dashboard-after.png', caption: 'After: split panels' },
+            ],
+          },
+        },
+      ],
+    },
+  ],
+}
+
+/**
+ * A tail whose widgets carry hostile or oversized payloads. The client repeats
+ * the server's checks, so each one must fall back to inert content: escaped
+ * text, a safe notice, or the raw diagram source, never markup.
+ */
+export const HOSTILE_TAIL = {
+  ...ALL_KINDS_TAIL,
+  messages: [
+    ...ALL_KINDS_TAIL.messages.slice(0, 1),
+    {
+      id: `${SESSION}-m1-hostile`,
+      role: 'assistant',
+      text: 'A hostile payload should never reach the page as markup.',
+      created_at: '2026-12-20T09:00:00.000Z',
+      widgets: [
+        {
+          index: 0,
+          widget: {
+            kind: 'table',
+            title: '<img src=x onerror=alert(1)>',
+            columns: [{ label: '<script>alert(1)</script>' }, { label: 'Value' }],
+            rows: [
+              ['<img src=x onerror=alert(1)>', '<a href="javascript:alert(1)">click</a>'],
+              ['<b>bold</b>', true],
+            ],
+          },
+        },
+        { index: 1, widget: { kind: 'table', title: 'Oversized', columns: [{ label: 'A' }], rows: Array.from({ length: 60 }, () => ['x']) } },
+        { index: 2, widget: { kind: 'diagram', title: 'Scripted', source: 'graph TD\n  A[Start] --> B[End]\n  click A "javascript:alert(1)"' } },
+        {
+          index: 3,
+          widget: {
+            kind: 'gallery',
+            title: 'Unsafe sources',
+            items: [
+              { src: 'javascript:alert(1)', caption: 'dropped' },
+              { src: 'https://example.com/fixture/ok.png', caption: 'kept' },
+            ],
+          },
+        },
+        { index: 4, widget: { kind: 'compare', title: 'Too wide', columns: Array.from({ length: 9 }, (_, i) => ({ label: `C${i}` })), rows: [[1]] } },
+      ],
+    },
+  ],
+}

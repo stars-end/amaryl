@@ -1,0 +1,415 @@
+/**
+ * Binding gate for session widgets in the inbox reading pane (widget protocol v1).
+ *
+ * Runs against the synthetic fixture backend (e2e/fixture-server.mjs) with the
+ * lead tail substituted per page through a route (widgetFixtures.mjs): made-up
+ * repos, payloads and image hosts only, no real session, path or host.
+ *
+ *   node e2e/widgets.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Gates:
+ *   1. 1440x900: the reading pane renders every widget kind of one message,
+ *      choices first: a pick (with a note) sends exactly one prompt to the
+ *      owning session and never touches /api/answer; "Reply again" re-opens
+ *      the choices without sending anything, and a second pick sends one
+ *      follow-up (the first reply stays sent); a failed send restores the
+ *      choices and shows the error;
+ *   2. table: a column header sorts ascending, again descending, and the body
+ *      scrolls inside its own container without widening the page;
+ *   3. gallery: an item opens the lightbox and Escape closes it;
+ *   4. diagram: renders a sanitized Mermaid SVG (or its inert source fallback);
+ *   5. hostile payloads (markup in cells, oversized tables, scriptable diagram
+ *      source, non-https image sources, too-wide compare) fall back to inert
+ *      content: nothing is injected as markup or executed;
+ *   6. zero horizontal overflow at 3440x1440, 1440x900 and 390x844, and the
+ *      review PNGs widget-shots-<width>x<height>.png.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { ALL_KINDS_TAIL, HOSTILE_TAIL } from './widgetFixtures.mjs'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+const SESSION = ALL_KINDS_TAIL.session_id
+const TAIL_PATH = `/api/opencode/sessions/${SESSION}/messages`
+const PROMPT_PATH = `/api/opencode/sessions/${SESSION}/prompt`
+const VIEWPORTS = [
+  { name: '3440x1440', width: 3440, height: 1440 },
+  { name: '1440x900', width: 1440, height: 900 },
+  { name: '390x844', width: 390, height: 844 },
+]
+
+// A real PNG, so the gallery <img> decodes and the lightbox shows an image.
+const PLACEHOLDER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+)
+
+const settle = async (page) => {
+  await page.evaluate(async () => {
+    if (document.fonts?.ready) await document.fonts.ready
+    const animations = document.getAnimations().filter((a) => {
+      const timing = a.effect?.getComputedTiming?.()
+      return timing && Number.isFinite(timing.endTime)
+    })
+    await Promise.all(animations.map((a) => a.finished.catch(() => {})))
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  await page.waitForTimeout(150)
+}
+
+const overflowReport = (page) =>
+  page.evaluate(() => {
+    const root = document.documentElement
+    if (root.scrollWidth > window.innerWidth + 1) return `document scrollWidth ${root.scrollWidth} > ${window.innerWidth}`
+    const pane = document.querySelector('[data-testid="inbox-reading-pane"]')
+    if (!pane) return 'no reading pane'
+    const box = pane.getBoundingClientRect()
+    if (box.right > window.innerWidth + 1 || box.left < -1) {
+      return `reading pane [${box.left.toFixed(0)},${box.right.toFixed(0)}] outside ${window.innerWidth}`
+    }
+    return ''
+  })
+
+const browser = await chromium.launch()
+
+/** One context per viewport with the inbox open and the artifact pane selected. */
+async function openArtifactPane(viewport, tail) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  const errors = []
+  const failedUrls = new Set()
+  // A console "Failed to load resource" line names no URL; remember which request
+  // failed so a gate that asks for a failing status can drop exactly that line.
+  page.on('response', (res) => {
+    if (res.status() >= 400) failedUrls.add(res.url())
+  })
+  page.on('requestfailed', (req) => failedUrls.add(req.url()))
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return
+    const failed = m.location()?.url
+    errors.push(failed && failedUrls.has(failed) ? `console(${failed}): ${m.text()}` : `console: ${m.text()}`)
+  })
+  await ctx.route('https://example.com/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: PLACEHOLDER_PNG }),
+  )
+  await ctx.route(`**${TAIL_PATH}**`, (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(tail) }),
+  )
+  // The prompt POST is signed like the session pane's own prompt; the fixture has
+  // no signer, so demo mode stands in (the same bypass the inbox gate uses).
+  await ctx.route('**/api/auth/challenge', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ challenge_id: 'fixture-challenge', demo_bypass: true }),
+    }),
+  )
+  await page.goto(`${BASE}/#/home`)
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  const row = page.locator('[data-testid="inbox-artifact-row"]').first()
+  await row.waitFor({ state: 'visible', timeout: 10000 })
+  await row.locator('button').click()
+  const pane = page.locator('main.am-main [data-testid="artifact-pane"]')
+  await pane.waitFor({ state: 'visible', timeout: 5000 })
+  await settle(page)
+  return { ctx, page, pane, errors }
+}
+
+const reportErrors = (label, errors) => {
+  for (const e of errors) fail(`${label}: ${e}`)
+}
+
+/** Run one gate: a step that throws (a wait that times out) is a failure, not a crash. */
+async function gate(label, run) {
+  try {
+    await run()
+  } catch (e) {
+    fail(`${label}: ${String(e.message).split('\n')[0]}`)
+  }
+}
+
+/** The prompt write, intercepted: `sent` collects the bodies, `write` decides the reply. */
+function interceptPrompts(ctx) {
+  const sent = []
+  const write = (respond = {}) =>
+    ctx.route(`**${PROMPT_PATH}`, (route) => {
+      sent.push(JSON.parse(route.request().postData() || '{}'))
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }), ...respond })
+    })
+  return { sent, write }
+}
+
+// ---- 1. choices: one prompt per pick, Reply again, failed send restores ------------
+{
+  const { ctx, page, pane, errors } = await openArtifactPane(VIEWPORTS[1], ALL_KINDS_TAIL)
+  let answerWrites = 0
+  page.on('request', (req) => {
+    if (req.method() !== 'GET' && req.url().includes('/api/answer')) answerWrites += 1
+  })
+  try {
+    await gate('kinds', async () => {
+      const kinds = await pane.locator('[data-widget-kind]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
+      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery'])) {
+        fail(`kinds: expected choices, compare, table, diagram, gallery in order, got ${JSON.stringify(kinds)}`)
+      } else {
+        log('reading pane: every widget kind renders, choices first')
+      }
+      if ((await pane.locator('[data-testid="ask-approve"]').count()) !== 0) fail('choices: a widget rendered gate approval controls')
+    })
+
+    const choices = pane.locator('[data-testid="widget-choices"]')
+    const pick = choices.locator('[data-testid="widget-choice-option"]')
+    const answered = choices.locator('[data-testid="widget-choice-answered"]')
+    const { sent, write } = interceptPrompts(ctx)
+    write()
+
+    await gate('pick', async () => {
+      // A pick with a note: exactly one prompt write, to the owning session, never /api/answer.
+      await choices.locator('[data-testid="widget-choice-note"]').fill('fixture lag is fine')
+      await pick.nth(1).click()
+      await answered.waitFor({ state: 'visible', timeout: 5000 })
+      await settle(page)
+      if (sent.length !== 1) fail(`choices: a pick sent ${sent.length} prompt(s), expected exactly one`)
+      else if (sent[0].text !== 'Wait for primary: fixture lag is fine') fail(`choices: prompt text was ${JSON.stringify(sent[0].text)}`)
+      else log('choices: pick+note sends exactly one prompt to the owning session')
+      const answeredText = await answered.innerText()
+      if (!answeredText.includes('Wait for primary') || !answeredText.includes('fixture lag is fine')) {
+        fail(`choices: answered state missing the pick or note: ${JSON.stringify(answeredText)}`)
+      }
+      if ((await pick.count()) !== 0) fail('choices: the answered widget still offers pick controls')
+    })
+
+    await gate('reply again', async () => {
+      // "Reply again" re-opens the choices and sends nothing: the first reply stays sent.
+      const again = answered.locator('[data-testid="widget-choice-reply"]')
+      const label = (await again.count()) === 1 ? (await again.innerText()).trim() : ''
+      if (label !== 'Reply again') {
+        fail(`choices: the post-send control is ${JSON.stringify(label || (await answered.innerText()))}, expected a "Reply again" button`)
+      } else {
+        log('choices: the post-send control reads "Reply again", not Undo')
+      }
+      await again.click({ timeout: 5000 })
+      await choices.locator('[data-testid="widget-choice-list"]').waitFor({ state: 'visible', timeout: 5000 })
+      if ((await answered.count()) !== 0) fail('choices: Reply again left the answered state open')
+      if ((await pick.count()) !== 2) fail('choices: Reply again did not re-open both options')
+      if (sent.length !== 1) fail(`choices: Reply again sent ${sent.length - 1} extra prompt(s)`)
+      else log('choices: Reply again re-opens the choices without sending anything')
+    })
+
+    await gate('follow-up', async () => {
+      // A second pick is a follow-up message; it never retracts the first.
+      await pick.nth(0).click({ timeout: 5000 })
+      await answered.waitFor({ state: 'visible', timeout: 5000 })
+      await settle(page)
+      if (sent.length !== 2) fail(`choices: the second pick sent ${sent.length - 1} prompt(s), expected exactly one`)
+      else if (sent[1].text !== 'Cut over to the replica') fail(`choices: follow-up text was ${JSON.stringify(sent[1].text)}`)
+      else log('choices: a second pick sends one follow-up; the first reply stays sent')
+      const followUpText = await answered.innerText()
+      if (!followUpText.includes('Cut over to the replica') || followUpText.includes('fixture lag is fine')) {
+        fail(`choices: follow-up answered state kept the old note: ${JSON.stringify(followUpText)}`)
+      }
+    })
+
+    if (answerWrites !== 0) fail(`choices: ${answerWrites} /api/answer write(s)`)
+    else log('choices: nothing is written to /api/answer')
+  } finally {
+    reportErrors('choices', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 1b. a failed send restores the choices and shows the error ----------------------
+{
+  const { ctx, page, pane, errors } = await openArtifactPane(VIEWPORTS[1], ALL_KINDS_TAIL)
+  try {
+    await gate('failed send', async () => {
+      const { sent, write } = interceptPrompts(ctx)
+      write({ status: 500, body: JSON.stringify({ detail: 'Fixture session refused the prompt.' }) })
+      const choices = pane.locator('[data-testid="widget-choices"]')
+      const pick = choices.locator('[data-testid="widget-choice-option"]')
+      await pick.nth(0).click()
+      const error = choices.locator('[data-testid="widget-choice-error"]')
+      await error.waitFor({ state: 'visible', timeout: 5000 })
+      await settle(page)
+      if (sent.length !== 1) fail(`failed send: ${sent.length} prompt(s) sent, expected one attempt`)
+      if ((await pick.count()) !== 2) fail('failed send: the choices were not restored')
+      if ((await choices.locator('[data-testid="widget-choice-answered"]').count()) !== 0) fail('failed send: the answered state stayed up')
+      if ((await choices.getAttribute('data-answered')) !== null) fail('failed send: the widget still reads as answered')
+      const errorText = (await error.innerText()).trim()
+      if (errorText !== 'Fixture session refused the prompt.') fail(`failed send: error text was ${JSON.stringify(errorText)}`)
+      else log('failed send: restores the choices and shows the error')
+      const role = await error.getAttribute('role')
+      if (role !== 'alert') fail(`failed send: the error role is ${role}, expected alert`)
+    })
+  } finally {
+    // The 500 this gate asks for is the browser's own console line for that one
+    // request, not a page fault; every other console error still fails the gate.
+    reportErrors('failed send', errors.filter((e) => !e.startsWith(`console(${BASE}${PROMPT_PATH}):`)))
+    await ctx.close()
+  }
+}
+
+// ---- 2-4. table sort/scroll, gallery lightbox, diagram render -----------------------
+{
+  const { ctx, page, pane, errors } = await openArtifactPane(VIEWPORTS[1], ALL_KINDS_TAIL)
+  try {
+    await gate('table', async () => {
+      // Sort by Duration asc, then desc; the body scrolls inside the widget.
+      const table = pane.locator('[data-testid="widget-table"]')
+      const rows = () => table.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll('td')].map((td) => (td.textContent || '').trim())))
+      const first = await rows()
+      if (first.length !== 24 || first[0][0] !== 'run-01') fail(`table: initial order starts with ${JSON.stringify(first.slice(0, 2))}`)
+      const durations = (list) => list.map((r) => Number(r[1]))
+      const asc = durations(first).slice().sort((a, b) => a - b)
+      await table.getByRole('button', { name: 'Sort by Duration' }).click()
+      const sorted = await rows()
+      if (JSON.stringify(durations(sorted)) !== JSON.stringify(asc)) fail(`table: ascending sort gave ${JSON.stringify(durations(sorted))}`)
+      else log('table: a column header sorts ascending')
+      await table.getByRole('button', { name: 'Sort by Duration' }).click()
+      const reversed = await rows()
+      if (JSON.stringify(durations(reversed)) !== JSON.stringify(asc.slice().reverse())) {
+        fail(`table: second click did not sort descending (${JSON.stringify(durations(reversed))})`)
+      } else {
+        log('table: the same header sorts descending on the second click')
+      }
+      const scrollable = await table.locator('[data-testid="widget-table-scroll"]').evaluate((el) => {
+        el.scrollTop = el.scrollHeight
+        return { scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight }
+      })
+      if (scrollable.scrollHeight <= scrollable.clientHeight || scrollable.scrollTop === 0) {
+        fail(`table: the body does not scroll inside the widget (${JSON.stringify(scrollable)})`)
+      } else {
+        log(`table: the body scrolls inside the widget (${scrollable.clientHeight}px of ${scrollable.scrollHeight}px)`)
+      }
+    })
+
+    await gate('gallery', async () => {
+      // Open the lightbox from the second item, Escape closes it. The lightbox is a
+      // dialog portalled to the document body, so it is located on the page, not the pane.
+      const gallery = pane.locator('[data-testid="widget-gallery"]')
+      const lightbox = page.locator('[data-testid="widget-gallery-lightbox"]')
+      const opener = gallery.locator('[data-testid="widget-gallery-open"]').nth(1)
+      await opener.scrollIntoViewIfNeeded()
+      await opener.click()
+      await lightbox.waitFor({ state: 'visible', timeout: 5000 })
+      const openedText = await lightbox.innerText()
+      if (!openedText.includes('After: split panels')) {
+        fail(`gallery: the lightbox did not show the clicked item's caption (${JSON.stringify(openedText)})`)
+      } else {
+        log('gallery: an item opens the lightbox with its caption')
+      }
+      await page.keyboard.press('Escape')
+      await lightbox.waitFor({ state: 'hidden', timeout: 5000 })
+      log('gallery: Escape closes the lightbox')
+    })
+
+    await gate('diagram', async () => {
+      // A sanitized SVG rendered, or the inert source fallback, never raw markup.
+      const diagram = pane.locator('[data-testid="widget-diagram"]')
+      const svg = diagram.locator('[data-testid="widget-diagram-svg"]')
+      await svg.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {})
+      if ((await svg.count()) !== 1) {
+        const source = diagram.locator('[data-testid="widget-diagram-fallback"]')
+        if ((await source.count()) !== 1) fail('diagram: neither a rendered SVG nor the source fallback rendered')
+        else log('diagram: rendered the inert source fallback')
+      } else {
+        const facts = await svg.evaluate((el) => ({
+          svg: el.querySelectorAll('svg').length,
+          unsafe: el.querySelectorAll('script, foreignObject, [onload], [onclick], a[href^="javascript:"]').length,
+          nodes: el.querySelectorAll('svg *').length,
+        }))
+        if (facts.svg !== 1 || facts.unsafe !== 0 || facts.nodes < 3) fail(`diagram: rendered SVG is wrong (${JSON.stringify(facts)})`)
+        else log(`diagram: renders a sanitized Mermaid SVG (${facts.nodes} nodes, no script or handler)`)
+      }
+    })
+  } finally {
+    reportErrors('table/gallery/diagram', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 5. hostile payloads fall back to inert content ----------------------------------
+{
+  const { ctx, page, pane, errors } = await openArtifactPane(VIEWPORTS[1], HOSTILE_TAIL)
+  const dialogs = []
+  page.on('dialog', (d) => {
+    dialogs.push(d.message())
+    d.dismiss()
+  })
+  try {
+    await gate('hostile', async () => {
+      const injected = await pane.evaluate((el) => ({
+        anchors: el.querySelectorAll('a').length,
+        bold: el.querySelectorAll('b').length,
+        scripts: el.querySelectorAll('script').length,
+        images: [...el.querySelectorAll('img')].map((i) => i.getAttribute('src')),
+      }))
+      const text = await pane.innerText()
+      if (injected.anchors !== 0 || injected.scripts !== 0) fail(`hostile: markup was injected (${JSON.stringify(injected)})`)
+      else if (!text.includes('<img src=x onerror=alert(1)>') || !text.includes('<script>alert(1)</script>')) {
+        fail('hostile: the markup payloads are not shown as escaped text')
+      } else {
+        log('hostile: markup in table cells and titles renders as escaped text')
+      }
+      const fallbacks = await pane.locator('[data-testid="widget-fallback"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
+      if (!fallbacks.includes('table') || !fallbacks.includes('compare')) {
+        fail(`hostile: the oversized table or too-wide compare missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
+      } else {
+        log('hostile: oversized table and too-wide compare show the safe fallback')
+      }
+      const diagram = pane.locator('[data-testid="widget-diagram"]')
+      if ((await diagram.locator('[data-testid="widget-diagram-svg"]').count()) !== 0) fail('hostile: the scriptable diagram was rendered')
+      else if ((await diagram.locator('[data-testid="widget-diagram-fallback"]').innerText()).includes('javascript:alert(1)')) {
+        log('hostile: the scriptable diagram falls back to inert source text')
+      } else {
+        fail('hostile: the scriptable diagram fallback does not show its source')
+      }
+      const sources = await pane.locator('[data-testid="widget-gallery"] img').evaluateAll((imgs) => imgs.map((i) => i.getAttribute('src')))
+      if (sources.some((s) => !String(s).startsWith('https://'))) fail(`hostile: gallery kept unsafe sources (${JSON.stringify(sources)})`)
+      else log('hostile: gallery drops the non-https image and keeps the safe one')
+      if (dialogs.length !== 0) fail(`hostile: ${dialogs.length} dialog(s) opened`)
+      else log('hostile: nothing executed')
+    })
+  } finally {
+    reportErrors('hostile', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 6. zero horizontal overflow + review PNGs at three viewports --------------------
+for (const vp of VIEWPORTS) {
+  const { ctx, page, pane, errors } = await openArtifactPane(vp, ALL_KINDS_TAIL)
+  try {
+    await gate(vp.name, async () => {
+      await pane.locator('[data-testid="widget-diagram-svg"], [data-testid="widget-diagram-fallback"]').first().waitFor({ state: 'visible', timeout: 15000 })
+      await settle(page)
+      const overflow = await overflowReport(page)
+      if (overflow) fail(`${vp.name}: horizontal overflow (${overflow})`)
+      else log(`${vp.name}: zero horizontal overflow with every widget kind`)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `widget-shots-${vp.name}.png`) })
+    })
+  } finally {
+    reportErrors(vp.name, errors)
+    await ctx.close()
+  }
+}
+
+await browser.close()
+
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s)`)
+  process.exit(1)
+}
+console.log('widgets e2e: all gates green')
