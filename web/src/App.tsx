@@ -959,16 +959,13 @@ export function App() {
   // What the rail shows right now: the choice, but only where it fits. Esc restores only
   // an expanded rail, so it keys on this and not on the choice.
   const railIsExpanded = railExpanded && canExpandRailHere
-  // Both directions (expand and restore) go through the rail card's unsent-note guard,
-  // as a row click does: a typed note must not be dropped by a width change. While the
-  // guard dialog is open it owns Esc, so a second Esc never reaches this toggle.
-  const toggleRailExpanded = useCallback(() => {
-    const proceed = () => setRailExpanded((v) => !v)
-    if (railNavGuardRef.current) railNavGuardRef.current(proceed)
-    else proceed()
-  }, [])
-  // Esc on an expanded rail. True whenever the key was the rail's to take: it restored the
-  // width, or it opened the note guard instead (which then owns the next Esc).
+  // A width change keeps the rail card mounted on its ask, so it has nothing to guard
+  // against: an unsent note is exactly as typed at either width. The rail card's note guard
+  // is for the row switch alone, which really would replace the ask (a railNavGuardRef here
+  // made a width change prompt "Discard note and continue", and wipe the note on confirm).
+  const toggleRailExpanded = useCallback(() => setRailExpanded((v) => !v), [])
+  // Esc on an expanded rail, with no dialog open (the listener bails on those, and on a key
+  // a dialog already took): it restores the width, out right.
   const restoreRailWidth = useCallback(() => {
     if (!railIsExpanded) return false
     toggleRailExpanded()
@@ -2177,8 +2174,9 @@ export function App() {
       // above, so an open dialog keeps Esc for itself; and the rail is restored only when
       // nothing already consumed the key. A dialog's own Esc handler (Radix) runs on the
       // document before this window listener and marks the event prevented, but by then
-      // the dialog is gone and the bail above can no longer see it: without this check
-      // the Esc that dismissed the note guard re-opened it on the same keystroke.
+      // the dialog is gone and the bail above can no longer see it: without this check the
+      // Esc that dismissed a dialog also restored the rail on the same keystroke. So the
+      // note guard a row click opened takes the first Esc; the second is the rail's.
       if (e.key === 'Escape' && railDocked && !e.defaultPrevented && restoreRailWidth()) {
         e.preventDefault()
         return

@@ -199,13 +199,17 @@ describe('right rail width prefs', () => {
     assert.match(needs, /data-testid="inbox-withdrawn-dismiss"/)
     assert.match(needs, /aria-label="Answered"/)
     // The expand toggle: session-only state beside the rail prefs (never stored), gated by
-    // the viewport, and both the toggle and Esc go through the rail card's note guard.
+    // the viewport. It flips that state directly: a width change keeps the rail card mounted
+    // on its ask, so it has nothing to guard against. The note guard stays the row switch's.
     assert.match(app, /const \[railExpanded, setRailExpanded\] = useState\(false\)/)
     assert.doesNotMatch(app, /saveRailPrefs\(\{[^}]*expanded/)
     assert.match(app, /const railIsExpanded = railExpanded && canExpandRailHere/)
     assert.match(app, /const hasExpandRoom = useMedia\(RAIL_EXPAND_QUERY\)/)
     assert.match(app, /const canExpandRailHere = !isRailOverlayWidth && hasExpandRoom/)
-    assert.match(app, /const toggleRailExpanded = useCallback\(\(\) => \{[\s\S]*?railNavGuardRef\.current\(proceed\)/)
+    assert.match(app, /const toggleRailExpanded = useCallback\(\(\) => setRailExpanded\(\(v\) => !v\), \[\]\)/)
+    assert.doesNotMatch(app, /const toggleRailExpanded = useCallback\(\(\) => \{/, 'the toggle must not go through the rail card\'s note guard: it would prompt "Discard note and continue" for a width change and wipe the note on confirm')
+    // The row switch really does replace the ask, so that is what the guard is for.
+    assert.match(app, /onSelect=\{\(key\) => \{[\s\S]*?if \(railNavGuardRef\.current\) railNavGuardRef\.current\(proceed\)[\s\S]*?else proceed\(\)/)
     assert.match(app, /if \(e\.key === 'Escape' && railDocked && !e\.defaultPrevented && restoreRailWidth\(\)\)/)
     // The docked restore sits after the dialog bail, so an open dialog keeps Esc...
     const dialogBail = app.indexOf("if (document.querySelector('dialog[open]')) return")
@@ -213,7 +217,8 @@ describe('right rail width prefs', () => {
     assert.ok(dialogBail > 0 && dialogBail < dockedEsc, 'the docked-rail Esc must come after the dialog bail')
     // ...and defers to a key a dialog already consumed: Radix closes on Esc at the document
     // before this window listener runs, so by then `dialog[open]` is gone and the bail alone
-    // would let the same Esc that dismissed the note guard re-open it.
+    // would let the same Esc that dismissed the note guard also restore the rail's width. So
+    // a guard a row click opened takes the first Esc, and the second is the rail's.
     assert.match(app, /railDocked && !e\.defaultPrevented && restoreRailWidth\(\)/)
     assert.match(app, /<InboxRail[\s\S]*?expanded=\{railExpanded\}/)
     assert.match(app, /expandable=\{canExpandRailHere\}/)

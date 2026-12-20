@@ -41,7 +41,7 @@ interface Props {
   /** Opens the alert's repo session with the alert as context. */
   onDiscussAlertAgy?: (alert: SoftAlert) => void
   onPrefsChange: (next: RailPrefs) => void
-  /** Docked only: expand, or restore the docked width. Goes through the card's note guard. */
+  /** Docked only: expand, or restore the docked width. Keeps the card mounted, so it prompts nothing. */
   onToggleExpanded?: () => void
   onClose: () => void
   onTogglePin: () => void

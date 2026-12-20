@@ -28,10 +28,11 @@
  *      after animations have settled: inbox-home-*.png, inbox-briefing-*.png and
  *      inbox-artifact-*.png;
  *   8c. the rail's expand toggle: ~460px docked -> ~720px expanded, Esc restores the
- *      docked width without closing the rail, Esc never discards an unsent rail note
- *      (the card's note guard opens first, and an open guard owns Esc), the choice is
- *      for the session only, and only the ultrawide tier (>= 2200px) offers the toggle:
- *      the laptop tier's docked rail and the under-1600px overlay never do.
+ *      docked width without closing the rail, the choice is for the session only, and an
+ *      unsent rail note survives both directions unprompted (a width change has nothing to
+ *      discard; the note guard is the row switch's, and an open guard owns Esc). Only the
+ *      ultrawide tier (>= 2200px) offers the toggle: the laptop tier's docked rail and the
+ *      under-1600px overlay never do.
  *      Review PNGs: rail-inbox-docked/expanded-3440x1440.png, rail-inbox-1440x900.png,
  *      rail-inbox-390x844.png (the rail-inbox-shots artifact).
  */
@@ -1482,11 +1483,15 @@ const reportErrors = (label, errors) => {
 
 // ---- 8c. The rail's expand toggle: ~460px docked -> ~720px expanded, Esc restores ----
 // The rail header carries an expand toggle. Expanded, the rail is ~720px wide instead of
-// its docked ~460px; Esc restores the docked width. Esc never discards an unsent rail
-// note: with a note typed and no dialog open it goes through the rail card's own note
-// guard (as a row click does), and with the guard dialog already open Esc belongs to the
-// dialog and leaves the rail expanded. The choice is for the session only (nothing is
-// stored) and it never reaches the stored docked width: a reload starts docked again.
+// its docked ~460px; Esc restores the docked width. The choice is for the session only
+// (nothing is stored) and it never reaches the stored docked width: a reload starts docked
+// again.
+// An unsent rail note survives the toggle in both directions, with no prompt. A width
+// change keeps the card mounted on the same ask, so there is nothing to discard: the
+// note guard belongs to the row switch alone. That keeps the two Escs apart: with a note
+// typed and no dialog open, Esc restores the width out right; with the guard already open
+// (from a row click) the first Esc belongs to the dialog and leaves the rail expanded,
+// and only the second Esc restores the width.
 // The toggle is offered in the ultrawide tier alone (>= 2200px, the tier whose rail is
 // open by default and whose main view keeps 1260px beside the expanded rail). An overlay
 // viewport (under 1600px) has no docked width to grow and keeps working exactly as before;
@@ -1622,13 +1627,22 @@ const reportErrors = (label, errors) => {
     }
   }
 
-  // B. Esc with an unsent note does not lose it. The guard owns Esc once it is open.
+  // B. An unsent rail note survives the toggle in both directions. A width change keeps the
+  //    card mounted on the same ask, so there is nothing to guard against: it never prompts,
+  //    and the note guard stays the row switch's. The guard owns Esc while it is open.
   {
     await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
     const { ctx, page, errors } = await openRailAt('#/home')
     const railCard = page.locator(RAIL_PANE)
     const NOTE = 'A note written while the rail is expanded.'
     const noteBox = railCard.getByPlaceholder('What do you need to know? (required)')
+    // The guard is a dialog, portalled to the body: it is not under the rail pane.
+    const guard = page.locator(GUARD)
+    const noteIntact = async (label) => {
+      if ((await noteBox.count()) !== 1) fail(`${label}: lost the note composer`)
+      else if ((await noteBox.inputValue()) !== NOTE) fail(`${label}: lost the note (${JSON.stringify(await noteBox.inputValue())})`)
+      else log(`${label}: the note is intact`)
+    }
     try {
       await railRow(page, 'fx-gate-other').click()
       await page.waitForTimeout(500)
@@ -1642,50 +1656,56 @@ const reportErrors = (label, errors) => {
       await noteBox.scrollIntoViewIfNeeded()
       await noteBox.fill(NOTE)
 
-      // Esc, focus still in the note, no dialog open: the note is not dropped. The rail
-      // card's note guard opens first, as it does for a row click.
-      await page.keyboard.press('Escape')
-      await page.locator(GUARD).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
-      if ((await page.locator(GUARD).count()) !== 1) fail('rail-expand-note: Esc with an unsent note did not open the note guard')
-      else log("rail-expand-note: Esc with an unsent note opens the rail card's note guard")
-      // While the guard is open the rail is still expanded: Esc is the dialog's to take.
-      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: the rail shrank behind the open guard (${await railWidth(page)}px)`)
-      // Esc again belongs to the dialog (it closes as "Keep editing"), never to the rail.
+      // (a) Esc, focus still in the note, restores the docked width out right: no discard
+      // prompt, because nothing is being left. The note is exactly as typed.
       await page.keyboard.press('Escape')
       await page.waitForTimeout(500)
-      if ((await page.locator(GUARD).count()) !== 0) fail('rail-expand-note: Esc did not close the guard dialog')
-      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: the Esc that closed the guard also shrank the rail (${await railWidth(page)}px)`)
-      else log('rail-expand-note: the Esc that dismisses the guard leaves the rail expanded')
-      if ((await noteBox.count()) !== 1) fail('rail-expand-note: Esc lost the note composer')
-      else if ((await noteBox.inputValue()) !== NOTE) fail(`rail-expand-note: Esc lost the note (${JSON.stringify(await noteBox.inputValue())})`)
-      else log('rail-expand-note: the note survives Esc and the dismissed guard')
+      if ((await guard.count()) !== 0) fail("rail-expand-note: Esc-restore with an unsent note opened the note guard (a width change has nothing to discard)")
+      if (!near(await railWidth(page), DOCKED)) fail(`rail-expand-note: Esc with an unsent note did not restore the docked width (${await railWidth(page)}px)`)
+      else log('rail-expand-note: Esc-restore with an unsent note prompts nothing and restores the docked width')
+      await noteIntact('rail-expand-note: Esc-restore')
+      if ((await cardGate(page)) !== 'fx-gate-other') fail(`rail-expand-note: Esc switched the rail away from its gate (got "${await cardGate(page)}")`)
+      // And back through the toggle, with the note still unsent: no prompt either.
+      await page.locator(TOGGLE).click()
+      await page.waitForTimeout(500)
+      if ((await guard.count()) !== 0) fail('rail-expand-note: expanding with an unsent note opened the note guard')
+      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: the toggle did not expand with an unsent note (${await railWidth(page)}px)`)
+      else log('rail-expand-note: the toggle with an unsent note prompts nothing and expands')
+      await noteIntact('rail-expand-note: expand')
+
+      // (b) A row switch is the thing the guard is for. Expanded, note unsent: clicking
+      // another row opens the guard and the rail stays put. The first Esc is the dialog's
+      // alone (it closes as "Keep editing"): the rail keeps its width and the note. Only the
+      // second Esc, with no dialog open, restores the docked width, and the note survives.
+      await railRow(page, 'fx-gate-p0').click()
+      await guard.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      if ((await guard.count()) !== 1) fail('rail-expand-note: a row click with an unsent note switched without the note guard')
+      else log("rail-expand-note: a row click with an unsent note opens the rail card's note guard")
+      if ((await cardGate(page)) !== 'fx-gate-other') fail(`rail-expand-note: the guard opened but the rail had already switched (got "${await cardGate(page)}")`)
+      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: the rail shrank behind the open guard (${await railWidth(page)}px)`)
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(500)
+      if ((await guard.count()) !== 0) fail('rail-expand-note: the first Esc did not dismiss the guard')
+      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: the Esc that dismissed the guard also shrank the rail (${await railWidth(page)}px)`)
+      else log('rail-expand-note: the first Esc dismisses only the guard; the rail stays expanded')
+      await noteIntact('rail-expand-note: the Esc that dismisses the guard')
+      if ((await cardGate(page)) !== 'fx-gate-other') fail(`rail-expand-note: the Esc that dismissed the guard switched the rail (got "${await cardGate(page)}")`)
+
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(500)
+      if ((await guard.count()) !== 0) fail('rail-expand-note: the second Esc opened the guard')
+      if (!near(await railWidth(page), DOCKED)) fail(`rail-expand-note: the second Esc did not restore the docked width (${await railWidth(page)}px)`)
+      else log('rail-expand-note: the second Esc restores the docked width')
+      await noteIntact('rail-expand-note: the second Esc')
       if ((await cardGate(page)) !== 'fx-gate-other') fail(`rail-expand-note: Esc switched the rail away from its gate (got "${await cardGate(page)}")`)
 
-      // The same through the toggle itself, with the note still unsent and focus out of
-      // the field: restoring the width must not drop the note either.
-      await page.locator(TOGGLE).click()
-      await page.locator(GUARD).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
-      if ((await page.locator(GUARD).count()) !== 1) fail('rail-expand-note: the restore toggle with an unsent note skipped the note guard')
-      if (!near(await railWidth(page), EXPANDED)) fail('rail-expand-note: the restore toggle shrank the rail before the guard was answered')
-      const keep = page.locator(GUARD).getByRole('button', { name: /Keep editing/ })
-      if ((await keep.count()) !== 1) fail('rail-expand-note: the guard has no "Keep editing" button')
-      else await keep.click()
-      await page.waitForTimeout(400)
-      if (!near(await railWidth(page), EXPANDED)) fail(`rail-expand-note: "Keep editing" shrank the rail anyway (${await railWidth(page)}px)`)
-      if ((await noteBox.count()) !== 1 || (await noteBox.inputValue()) !== NOTE) fail('rail-expand-note: "Keep editing" lost the note')
-
-      // With the note sent the field is clear, and Esc restores the docked width.
+      // Nothing was written or dropped on the way: the kept note posts as the question.
       const questionWrites = []
       page.on('request', (req) => { if (req.method() === 'POST' && req.url().includes('/api/question')) questionWrites.push(req.url()) })
       await railCard.getByTestId('ask-approve').click()
       await page.waitForTimeout(1500)
       if (questionWrites.length !== 1) fail(`rail-expand-note: the question did not post (${questionWrites.length} write(s))`)
       else log('rail-expand-note: the kept note posts as the question')
-      await page.keyboard.press('Escape')
-      await page.waitForTimeout(500)
-      if ((await page.locator(GUARD).count()) !== 0) fail('rail-expand-note: Esc with no unsent note opened the guard')
-      if (!near(await railWidth(page), DOCKED)) fail(`rail-expand-note: Esc with no unsent note left the rail at ${await railWidth(page)}px, expected the docked ${DOCKED}px`)
-      else log('rail-expand-note: once the note is sent, Esc restores the docked width')
     } finally {
       reportErrors('rail-expand-note', errors.filter((e) => !/status of 409|ERR_FAILED/.test(e)))
       await ctx.close()
