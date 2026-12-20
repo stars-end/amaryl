@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
@@ -35,6 +35,7 @@ from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
 from ..asks import detail_ask
 from ..asks import question_comment_body
+from ..artifacts import ARTIFACT_SECURITY_HEADERS, ArtifactError, ArtifactStore, serving_content
 from ..backend import (
     _run_bd,
     default_repo_for_issue,
@@ -212,6 +213,36 @@ class _SseSafeGZipMiddleware:
             await self.app(scope, receive, send)
             return
         await self._gzip(scope, receive, send)
+
+
+class _ArtifactHeadersMiddleware:
+    """Attach strict browser headers to every /api/artifacts response, errors included."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        if path != "/api/artifacts" and not path.startswith("/api/artifacts/"):
+            await self.app(scope, receive, send)
+            return
+
+        async def _send(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                raw_headers = [
+                    (k, v)
+                    for k, v in (message.get("headers") or [])
+                    if k.lower() not in {b"referrer-policy", b"x-content-type-options"}
+                ]
+                raw_headers.append((b"referrer-policy", b"no-referrer"))
+                raw_headers.append((b"x-content-type-options", b"nosniff"))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, _send)
 
 
 class ChallengeRequest(BaseModel):
@@ -751,6 +782,7 @@ def create_app(
     if web_build_id:
         app.add_middleware(_BuildHeaderMiddleware, build_id=web_build_id)
     app.add_middleware(_SseSafeGZipMiddleware, minimum_size=1024, compresslevel=5)
+    app.add_middleware(_ArtifactHeadersMiddleware)
     app.state.web_build_id = web_build_id
     app.state.poller = poller
     app.state.alert_store = alert_store
@@ -766,6 +798,8 @@ def create_app(
     app.state.event_loop = None
     app.state.api_latency = api_latency
     app.state.shipping_speed_reader = speed_reader
+    artifact_store = ArtifactStore(cfg)
+    app.state.artifact_store = artifact_store
 
     def require_caller(request: Request) -> CallerIdentity:
         caller = tailscale_auth.verify_request(request)
@@ -2860,6 +2894,85 @@ def create_app(
             headers={"Cache-Control": "private, no-store"},
         )
         return _attach_session_cookie(resp, new_session)
+
+    # --- Visual Artifacts Slice A (/api/artifacts): immutable local store ---
+
+    def _artifact_http_exc(exc: ArtifactError) -> HTTPException:
+        return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+    def _artifact_json(payload: Any) -> JSONResponse:
+        return JSONResponse(
+            content=payload,
+            headers={"Cache-Control": "private, no-store", **ARTIFACT_SECURITY_HEADERS},
+        )
+
+    @app.get("/api/artifacts")
+    async def api_artifacts_list(
+        repo: str = "",
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        try:
+            items = artifact_store.list(repo=repo or None)
+        except ArtifactError as exc:
+            raise _artifact_http_exc(exc) from exc
+        return _artifact_json({"artifacts": items})
+
+    @app.post("/api/artifacts")
+    async def api_artifacts_ingest(
+        request: Request,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+        try:
+            manifest = artifact_store.ingest(
+                repo=str(body.get("repo") or ""),
+                files=body.get("files"),
+                title=body.get("title") or "",
+                owner_target=body.get("ownerTarget") or body.get("owner_target") or "",
+                owner_harness=body.get("ownerHarness") or body.get("owner_harness") or "",
+                status=body.get("status") or "ready",
+                widgets=body.get("widgets"),
+            )
+        except ArtifactError as exc:
+            raise _artifact_http_exc(exc) from exc
+        return _artifact_json(manifest)
+
+    @app.get("/api/artifacts/{artifact_id}")
+    async def api_artifact_detail(
+        artifact_id: str,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        try:
+            manifest = artifact_store.get(artifact_id)
+        except ArtifactError as exc:
+            raise _artifact_http_exc(exc) from exc
+        return _artifact_json(manifest)
+
+    @app.get("/api/artifacts/{artifact_id}/files/{file_name}")
+    @app.get("/api/artifacts/{artifact_id}/file/{file_name}")
+    async def api_artifact_file(
+        artifact_id: str,
+        file_name: str,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        try:
+            _manifest, entry, data = artifact_store.read_file(artifact_id, file_name)
+        except ArtifactError as exc:
+            raise _artifact_http_exc(exc) from exc
+        content_type, headers = serving_content(entry)
+        return Response(
+            content=data,
+            headers={
+                "Content-Type": content_type,
+                "Cache-Control": "private, no-store",
+                **headers,
+            },
+        )
 
     index_html = dist / "index.html"
     bundle_missing_html: str | None = None

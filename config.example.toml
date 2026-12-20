@@ -279,6 +279,20 @@ cache_ttl_seconds = 30
 # web client. Env override: AMARYL_FALLBACK_AGY_TARGET.
 # fallback_agy_target = "my-repo:agy"
 
+[artifacts]
+# Visual Artifacts Slice A: immutable local artifact store under
+# <rex.state_dir>/artifacts/<repo>/<id>/ (manifest.json + copied files), served
+# by the authenticated /api/artifacts routes. Ingest only reads configured roots:
+# every `<worktree>/.amaryl-artifacts/` under worktrees_dir (default:
+# workers.local.base_dir or <state_dir>/worktrees), any explicit roots below,
+# and the optional agy data/brain folder. Sources are copied, never moved;
+# retention prunes only Amaryl store copies (30 days / last 50 per repo).
+# Env overrides: AMARYL_ARTIFACTS_ROOTS, AMARYL_ARTIFACTS_WORKTREES_DIR,
+# AMARYL_ARTIFACTS_AGY_DATA_DIR.
+# roots = ["~/.local/state/amaryl/artifact-inbox"]
+# worktrees_dir = "~/.local/state/amaryl/worktrees"
+# agy_data_dir = "~/.gemini/antigravity"
+
 [workers]
 # Pluggable Lead->Worker adapter contract: "local" (built-in git worktrees + stock bd) or "command".
 adapter = "local"

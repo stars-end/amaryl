@@ -28,12 +28,14 @@
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty>[&opencode=down]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  */
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureBundle } from '../ensure-bundle.mjs'
+import { ARTIFACT_FIXTURE_PATH, ARTIFACT_FIXTURE_PNG } from './artifactFixture.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -222,6 +224,94 @@ const readJson = (req) =>
     })
     req.on('error', () => resolve({}))
   })
+
+/** Strict browser headers the real /api/artifacts routes attach to every response. */
+const ARTIFACT_SECURITY_HEADERS = {
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+}
+
+/**
+ * Synthetic Visual Artifacts Slice A store: mirrors the real backend's immutable
+ * manifest + copied file contract. Only the configured `.amaryl-artifacts`
+ * synthetic path resolves; nothing else is read.
+ */
+const artifactsById = new Map()
+const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex')
+
+const artifactJson = (res, body, status = 200) => {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'private, no-store',
+    ...ARTIFACT_SECURITY_HEADERS,
+  })
+  res.end(JSON.stringify(body))
+}
+
+function readSyntheticArtifactSource(rawPath) {
+  const text = String(rawPath || '').replace(/\\/g, '/')
+  if (!text || text.startsWith('/') || text.includes('..') || !text.includes('/.amaryl-artifacts/')) return null
+  if (text !== ARTIFACT_FIXTURE_PATH) return null
+  return {
+    name: path.posix.basename(text),
+    body: ARTIFACT_FIXTURE_PNG,
+    kind: 'png',
+    mime: 'image/png',
+  }
+}
+
+function ingestFixtureArtifact(body) {
+  const repo = String(body?.repo || '').trim()
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(repo)) return { status: 400, body: { detail: 'Invalid repository slug' } }
+  const rawFiles = Array.isArray(body?.files) ? body.files : typeof body?.files === 'string' ? [body.files] : []
+  if (!rawFiles.length) return { status: 400, body: { detail: 'At least one artifact file is required' } }
+  const sources = []
+  for (const entry of rawFiles) {
+    const rawPath = typeof entry === 'string' ? entry : entry?.path
+    const source = readSyntheticArtifactSource(rawPath)
+    if (!source) return { status: 403, body: { detail: 'Path is outside configured artifact roots' } }
+    sources.push(source)
+  }
+  const fileRecords = sources.map((source) => ({
+    name: source.name,
+    path: `files/${sha256Hex(source.body)}`,
+    kind: source.kind,
+    mime: source.mime,
+    bytes: source.body.length,
+    sha256: sha256Hex(source.body),
+  }))
+  const title = String(body?.title || sources[0].name).trim()
+  const ownerTarget = String(body?.ownerTarget || body?.owner_target || '').trim()
+  const ownerHarness = String(body?.ownerHarness || body?.owner_harness || '').trim()
+  const status = String(body?.status || 'ready').trim()
+  const widgets = Array.isArray(body?.widgets) ? body.widgets : []
+  const seed = JSON.stringify({ repo, title, ownerTarget, ownerHarness, status, files: fileRecords, widgets })
+  const id = sha256Hex(Buffer.from(seed))
+  const existing = artifactsById.get(id)
+  if (existing) return { status: 200, body: existing.manifest }
+  const createdAt = now().replace(/\.\d{3}Z$/, 'Z')
+  const manifest = { id, repo, ownerTarget, ownerHarness, title, createdAt, status, files: fileRecords, widgets }
+  artifactsById.set(id, { manifest, files: new Map(fileRecords.map((record, i) => [record.name, sources[i].body])) })
+  return { status: 200, body: manifest }
+}
+
+function serveArtifactFile(res, artifactId, fileName) {
+  const stored = artifactsById.get(artifactId)
+  if (!stored) return artifactJson(res, { detail: 'Artifact not found' }, 404)
+  const record = stored.manifest.files.find((file) => file.name === fileName || file.sha256 === fileName)
+  const body = record ? stored.files.get(record.name) : null
+  if (!record || !body) return artifactJson(res, { detail: 'Artifact file not found' }, 404)
+  const safeName = record.name.replace(/"/g, "'")
+  res.writeHead(200, {
+    'content-type': record.mime,
+    'content-length': String(body.length),
+    'content-disposition': `inline; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(record.name)}`,
+    'content-security-policy': "sandbox; default-src 'none'",
+    'cache-control': 'private, no-store',
+    ...ARTIFACT_SECURITY_HEADERS,
+  })
+  res.end(body)
+}
 
 // --- Streaming agy fixtures ----------------------------------------------------
 
@@ -1036,6 +1126,39 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://fixture.local')
   const p = url.pathname
   if (p.startsWith('/api/')) {
+    if (p === '/api/artifacts') {
+      if (req.method === 'POST') {
+        const out = ingestFixtureArtifact(await readJson(req))
+        return artifactJson(res, out.body, out.status)
+      }
+      if (req.method !== 'GET') return artifactJson(res, { detail: 'Method Not Allowed' }, 405)
+      const repo = url.searchParams.get('repo') || ''
+      const items = [...artifactsById.values()]
+        .map((stored) => stored.manifest)
+        .filter((manifest) => !repo || manifest.repo === repo)
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1))
+      return artifactJson(res, { artifacts: items })
+    }
+    const artifactDetail = /^\/api\/artifacts\/([0-9a-f]{64})$/.exec(p)
+    if (artifactDetail) {
+      const stored = artifactsById.get(artifactDetail[1])
+      if (!stored) return artifactJson(res, { detail: 'Artifact not found' }, 404)
+      return artifactJson(res, stored.manifest)
+    }
+    const artifactFile = /^\/api\/artifacts\/([0-9a-f]{64})\/(?:files|file)\/(.+)$/.exec(p)
+    if (artifactFile) {
+      let fileName = artifactFile[2]
+      try {
+        fileName = decodeURIComponent(fileName)
+      } catch {
+        return artifactJson(res, { detail: 'Invalid artifact file name' }, 403)
+      }
+      if (fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) {
+        return artifactJson(res, { detail: 'Invalid artifact file name' }, 403)
+      }
+      return serveArtifactFile(res, artifactFile[1], fileName)
+    }
+    if (p.startsWith('/api/artifacts/')) return artifactJson(res, { detail: 'Not found' }, 404)
     if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'webauthn', sidebar })
     if (p === '/api/shipping-speed') {
       const r = shippingSpeed(url)
@@ -1279,6 +1402,7 @@ const server = createServer(async (req, res) => {
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()
+      artifactsById.clear()
       return json(res, { ok: true })
     }
     return json(res, { detail: 'unknown control endpoint' }, 404)

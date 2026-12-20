@@ -198,6 +198,13 @@ class BoardConfig:
     pair_rex_session: str = "founder"
     pair_targets: dict[str, PairTargetConfig] = field(default_factory=dict)
 
+    # Visual Artifacts Slice A ([artifacts] in config.toml; AMARYL_ARTIFACTS_* env).
+    # Extra allowlisted ingest roots, the worktrees dir whose per-worktree
+    # `.amaryl-artifacts/` folders are allowed, and the agy data/brain folder.
+    artifacts_roots: list[Path] = field(default_factory=list)
+    artifacts_worktrees_dir: Path | None = None
+    artifacts_agy_data_dir: Path | None = None
+
     # Native Antigravity CLI ACP session manager ([agy] in config.toml).
     agy_enabled: bool = True
     agy_mode: str = "auto"  # auto | daemon | embedded
@@ -710,6 +717,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     web = data.get("web") or {}
     sidebar = data.get("sidebar") or {}
     pair = data.get("pair") or {}
+    artifacts = data.get("artifacts") or {}
     agy = data.get("agy") or {}
     usage = data.get("usage") or {}
     cf_harness = data.get("cf_harness") or {}
@@ -851,6 +859,14 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     if parsed_pair_targets and not cfg.pair_desktop_cli:
         raise ValueError("pair.desktop_cli: required when pair.targets is non-empty")
     cfg.pair_targets = parsed_pair_targets
+
+    if isinstance(artifacts, dict):
+        if "roots" in artifacts:
+            cfg.artifacts_roots = [_expand(p) for p in _parse_list(artifacts["roots"])]
+        if artifacts.get("worktrees_dir"):
+            cfg.artifacts_worktrees_dir = _expand(str(artifacts["worktrees_dir"]))
+        if artifacts.get("agy_data_dir"):
+            cfg.artifacts_agy_data_dir = _expand(str(artifacts["agy_data_dir"]))
 
     if "enabled" in agy:
         cfg.agy_enabled = bool(agy["enabled"])
@@ -1101,6 +1117,12 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.roster_path = _expand(os.environ["AMARYL_ROSTER_PATH"])
     if os.environ.get("AMARYL_STATE_DIR"):
         cfg.state_dir = _expand(os.environ["AMARYL_STATE_DIR"])
+    if os.environ.get("AMARYL_ARTIFACTS_ROOTS"):
+        cfg.artifacts_roots = [_expand(p) for p in _parse_list(os.environ["AMARYL_ARTIFACTS_ROOTS"])]
+    if os.environ.get("AMARYL_ARTIFACTS_WORKTREES_DIR"):
+        cfg.artifacts_worktrees_dir = _expand(os.environ["AMARYL_ARTIFACTS_WORKTREES_DIR"])
+    if os.environ.get("AMARYL_ARTIFACTS_AGY_DATA_DIR"):
+        cfg.artifacts_agy_data_dir = _expand(os.environ["AMARYL_ARTIFACTS_AGY_DATA_DIR"])
     if (os.environ.get("AMARYL_SHIPPING_SPEED_DIR") or "").strip():
         cfg.shipping_speed_dir = _expand(os.environ["AMARYL_SHIPPING_SPEED_DIR"])
     if os.environ.get("AMARYL_CREDENTIAL_FILE"):

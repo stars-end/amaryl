@@ -60,6 +60,7 @@ const SPECS = [
   'unifiedInbox.e2e.mjs',
   'settings.e2e.mjs',
   'decisionArtifacts.e2e.mjs',
+  'artifacts.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
