@@ -181,7 +181,7 @@ export function switcherRollup(rows: readonly SwitcherRow[]): SwitcherRollup {
 /** The shrink-0 repo prefix and the truncating title the trigger paints before its harness pill. */
 export interface TriggerLabel {
   repo: string
-  /** Distinct session title with any embedded repo copy removed; `''` when only the repo remains. */
+  /** Distinct session title with a leading or trailing repo segment removed; `''` when only the repo remains. */
   title: string
   /** The part that never truncates: `<repo> /` when a title follows, else `<repo>`. */
   prefix: string
@@ -191,11 +191,17 @@ export interface TriggerLabel {
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+// A repo is only a removable segment at an edge of the title: separated from the rest by
+// whitespace, one of the punctuation separators, or a spaced hyphen (` - `).
+const SEGMENT_SEP = String.raw`(?:\s+-\s+|\s*[·•/|—–:]\s*|\s+)`
+
 /**
  * One pure formatter for every session trigger (desktop pane header and phone title):
  * always spell out `<repo> / <title>` before the harness pill, keeping the repo visible.
- * A title that already embeds the repo (`lead-x · <repo>`) loses that copy so the repo is
- * never named twice, and a title equal to the repo collapses to the bare repo name.
+ * A repo that is a whole leading or trailing segment (`<repo> / fix tests`,
+ * `lead-x · <repo>`) is removed so the repo is not repeated at an edge; a repo in the
+ * middle or as a substring inside another word (`amaryl-web restart`) stays intact.
+ * A title equal to the repo collapses to the bare repo name (case-insensitively).
  */
 export function formatTriggerLabel(repoValue: string, titleValue?: string | null): TriggerLabel {
   const repo = (repoValue ?? '').trim()
@@ -204,31 +210,17 @@ export function formatTriggerLabel(repoValue: string, titleValue?: string | null
     const title = repo ? '' : rawTitle
     return { repo, title, prefix: repo, text: repo || title }
   }
-  // Remove whole-token copies of the repo (separated by whitespace or punctuation) first, so
-  // `lead-x · acme-web` becomes `lead-x` rather than mangling the lead name.
-  const boundary = '[\\s·•/|—–:,;()\\[\\]{}]'
-  const tokenRe = new RegExp(`(^|${boundary})${escapeRegExp(repo)}(?=$|${boundary})`, 'gi')
-  let title = rawTitle
-  let removed = false
-  title = title.replace(tokenRe, (_, before: string) => {
-    removed = true
-    return before
-  })
-  // Guarantee the repo never appears twice, even as an embedded substring.
   const repoLower = repo.toLowerCase()
-  while (title.toLowerCase().includes(repoLower)) {
-    removed = true
-    const at = title.toLowerCase().indexOf(repoLower)
-    title = `${title.slice(0, at)} ${title.slice(at + repo.length)}`
+  if (rawTitle.toLowerCase() === repoLower) {
+    return { repo, title: '', prefix: repo, text: repo }
   }
-  title = title.replace(/\s+/g, ' ').trim()
-  if (removed) {
-    title = title
-      .replace(/\s*([·•/|—–])(?:\s*\1)*\s*/g, ' $1 ')
-      .replace(/^[\s·•/|—–:,;()\[\]{}-]+/, '')
-      .replace(/[\s·•/|—–:,;()\[\]{}-]+$/, '')
-      .trim()
-  }
+  const escaped = escapeRegExp(repo)
+  let title = rawTitle
+  const leading = new RegExp(`^${escaped}${SEGMENT_SEP}`, 'i').exec(title)
+  if (leading) title = title.slice(leading[0].length)
+  const trailing = new RegExp(`${SEGMENT_SEP}${escaped}$`, 'i').exec(title)
+  if (trailing) title = title.slice(0, trailing.index)
+  title = title.trim()
   if (!title || title.toLowerCase() === repoLower) {
     return { repo, title: '', prefix: repo, text: repo }
   }

@@ -480,16 +480,28 @@ describe('trigger label formatter: always `<repo> / <title>` before the harness 
       prefix: 'acme-web /',
       text: 'acme-web / Catppuccin PR Testing And Amaryl Lead',
     })
+    assert.deepEqual(formatTriggerLabel('amaryl', 'Catppuccin PR Testing And Amaryl Lead'), {
+      repo: 'amaryl',
+      title: 'Catppuccin PR Testing And Amaryl Lead',
+      prefix: 'amaryl /',
+      text: 'amaryl / Catppuccin PR Testing And Amaryl Lead',
+    })
     assert.deepEqual(formatTriggerLabel('lumen-park', ''), { repo: 'lumen-park', title: '', prefix: 'lumen-park', text: 'lumen-park' })
     assert.deepEqual(formatTriggerLabel('lumen-park', '   '), { repo: 'lumen-park', title: '', prefix: 'lumen-park', text: 'lumen-park' })
   })
 
-  it('never duplicates the repo when the title already embeds it', () => {
+  it('removes the repo only as a whole leading or trailing segment separated by a separator', () => {
     assert.deepEqual(formatTriggerLabel('acme-web', 'lead-acme · acme-web'), {
       repo: 'acme-web',
       title: 'lead-acme',
       prefix: 'acme-web /',
       text: 'acme-web / lead-acme',
+    })
+    assert.deepEqual(formatTriggerLabel('acme-web', 'acme-web / fix tests'), {
+      repo: 'acme-web',
+      title: 'fix tests',
+      prefix: 'acme-web /',
+      text: 'acme-web / fix tests',
     })
     assert.deepEqual(formatTriggerLabel('lumen-park', 'lumen-park lead'), {
       repo: 'lumen-park',
@@ -503,6 +515,14 @@ describe('trigger label formatter: always `<repo> / <title>` before the harness 
       prefix: 'lumen-park /',
       text: 'lumen-park / buddy',
     })
+    for (const sep of ['·', '•', '/', '|', '—', '–', ':']) {
+      assert.equal(formatTriggerLabel('acme-web', `acme-web ${sep} fix tests`).title, 'fix tests', `leading ${sep}`)
+      assert.equal(formatTriggerLabel('acme-web', `fix tests ${sep} acme-web`).title, 'fix tests', `trailing ${sep}`)
+    }
+    for (const sep of [' - ', ' ']) {
+      assert.equal(formatTriggerLabel('acme-web', `acme-web${sep}fix tests`).title, 'fix tests', `leading ${JSON.stringify(sep)}`)
+      assert.equal(formatTriggerLabel('acme-web', `fix tests${sep}acme-web`).title, 'fix tests', `trailing ${JSON.stringify(sep)}`)
+    }
     // Case does not matter, and a title that is only the repo shows just the repo.
     assert.deepEqual(formatTriggerLabel('acme-web', 'Lead-Acme · ACME-WEB'), {
       repo: 'acme-web',
@@ -512,20 +532,41 @@ describe('trigger label formatter: always `<repo> / <title>` before the harness 
     })
     assert.deepEqual(formatTriggerLabel('lumen-park', 'Lumen-Park'), { repo: 'lumen-park', title: '', prefix: 'lumen-park', text: 'lumen-park' })
     assert.deepEqual(formatTriggerLabel('acme-web', 'acme-web'), { repo: 'acme-web', title: '', prefix: 'acme-web', text: 'acme-web' })
+    assert.deepEqual(formatTriggerLabel('amaryl', 'AMARYL'), { repo: 'amaryl', title: '', prefix: 'amaryl', text: 'amaryl' })
   })
 
-  it('property: the output starts with the repo, names it at most once, and separates prefix and title', () => {
+  it('leaves a repo in the middle of a title or inside another word intact', () => {
+    assert.deepEqual(formatTriggerLabel('amaryl', 'amaryl-web restart'), {
+      repo: 'amaryl',
+      title: 'amaryl-web restart',
+      prefix: 'amaryl /',
+      text: 'amaryl / amaryl-web restart',
+    })
+    assert.deepEqual(formatTriggerLabel('acme-web', 'fix · acme-web · tests'), {
+      repo: 'acme-web',
+      title: 'fix · acme-web · tests',
+      prefix: 'acme-web /',
+      text: 'acme-web / fix · acme-web · tests',
+    })
+    assert.deepEqual(formatTriggerLabel('acme-web', 'lead-acme · acme-web extra'), {
+      repo: 'acme-web',
+      title: 'lead-acme · acme-web extra',
+      prefix: 'acme-web /',
+      text: 'acme-web / lead-acme · acme-web extra',
+    })
+  })
+
+  it('property: the output starts with the repo and the title is a substring of the raw title', () => {
     const word = fc.stringMatching(/^[A-Za-z][A-Za-z-]{0,10}$/)
     const textArb = fc.string({ maxLength: 40 })
     fc.assert(
       fc.property(word, textArb, (repo, rawTitle) => {
         const label = formatTriggerLabel(repo, rawTitle)
         assert.ok(label.text.startsWith(repo), `${JSON.stringify(label)} starts with ${JSON.stringify(repo)}`)
-        assert.ok(label.text.toLowerCase().split(repo.toLowerCase()).length - 1 <= 1, `${JSON.stringify(label)} repeats ${JSON.stringify(repo)}`)
+        assert.ok(label.title === '' || rawTitle.includes(label.title), `${JSON.stringify(label.title)} is not a substring of ${JSON.stringify(rawTitle)}`)
         if (label.title) {
           assert.equal(label.prefix, `${repo} /`)
           assert.equal(label.text, `${repo} / ${label.title}`)
-          assert.equal(label.title.toLowerCase().includes(repo.toLowerCase()), false, 'title carries no repo copy')
         } else {
           assert.equal(label.prefix, repo)
           assert.equal(label.text, repo)
