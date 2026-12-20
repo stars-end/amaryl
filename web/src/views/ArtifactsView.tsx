@@ -273,9 +273,13 @@ export function ArtifactsView({
   // step back to the split view, with the stepped-to artifact left selected. The
   // Full screen button is remembered so closing can hand focus back to it.
   const [carouselOpen, setCarouselOpen] = useState(false)
-  const [pickUnavailable, setPickUnavailable] = useState(false)
   const expandRef = useRef<HTMLButtonElement>(null)
   const carouselManifests = gallery.rows.map((row) => row.manifest)
+  // Which artifact a Pick could not draft for. Keyed on the artifact, like the picked
+  // file: the note is about that artifact's owner, and must not follow the founder to
+  // the next one, whose owner may well be live.
+  const [pickMissed, setPickMissed] = useState<string | null>(null)
+  const pickUnavailable = selected !== null && pickMissed === selected.manifest.id
 
   return (
     <div
@@ -399,11 +403,10 @@ export function ArtifactsView({
             requestAnimationFrame(() => expandRef.current?.focus())
           }}
           onPick={(manifest, fileName) => {
-            if (onPick) {
-              setPickUnavailable(!onPick(manifest, fileName))
-            } else {
-              setPickUnavailable(true)
-            }
+            // onPick queues the draft and opens the owning session; it answers false only
+            // when no live session owns the artifact, and then the carousel says so.
+            const drafted = onPick ? onPick(manifest, fileName) : false
+            setPickMissed(drafted ? null : manifest.id)
           }}
         />
       )}

@@ -12,17 +12,21 @@
  * the founder presses Send. The text and the owning session are decided by
  * `artifactCarousel.ts`; this component only hands the manifest to `onPick`.
  *
+ * The carousel owns the keyboard, and the host can never hear a keystroke that goes
+ * into an opaque frame. So a prototype is behind a shield until the founder asks to
+ * interact with it (see CarouselBody); the frame never simply takes the focus.
+ *
  * The dialog is a plain `open` one, not `showModal()`: the app's own key handler steps
- * aside whenever a `dialog[open]` is on the page, so the arrow keys and Escape reach
- * this dialog alone, and the page behind it keeps its scroll and its place.
+ * aside whenever a `dialog[open]` is on the page, so the arrow keys and Escape are the
+ * carousel's alone, and the page behind it keeps its scroll and its place.
  */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getArtifactFile } from '../../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
-import { formatRelativeAge, isViewableFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
-import { stepFrom } from '@/lib/artifactCarousel'
+import { formatRelativeAge, isViewableFile, primaryArtifactFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
+import { buildArtifactCarousel, stepFrom } from '@/lib/artifactCarousel'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
@@ -137,19 +141,23 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
   const titleId = useId()
   // The founder's place is an index into the list as it stands, and the list is the one
   // the gallery already filtered, so stepping never leaves what the founder is looking at.
-  const index = Math.max(0, manifests.findIndex((m) => m.id === currentId))
-  const current = manifests[index] ?? null
-  const prevId = manifests[stepFrom(index, manifests.length, -1)]?.id ?? null
-  const nextId = manifests[stepFrom(index, manifests.length, 1)]?.id ?? null
+  const rows = useMemo(
+    () => manifests.map((manifest) => ({ manifest, primary: primaryArtifactFile(manifest), selected: manifest.id === currentId })),
+    [manifests, currentId],
+  )
+  const { index, current } = buildArtifactCarousel(rows, currentId)
+  const at = (delta: number) => rows[stepFrom(index, rows.length, delta)]?.manifest ?? null
+  const prev = at(-1)
+  const next = at(1)
   // Which of the open artifact's files is showing: the primary file until the founder
   // picks another, and reset by every new artifact (the choice is keyed on the artifact,
   // so a name from one artifact never carries into the next, where it may not exist).
   const [picked, setPicked] = useState<{ artifactId: string; fileName: string } | null>(null)
-  const file = current ? (picked?.artifactId === current.id ? viewerFile(current, picked.fileName) : viewerFile(current, null)) : null
+  const file = current ? (picked?.artifactId === current.manifest.id ? viewerFile(current.manifest, picked.fileName) : viewerFile(current.manifest, null)) : null
   // Interacting with the prototype it is showing, and nothing else: stepping to another
   // artifact, or closing, is leaving it, and the next one starts shielded.
   const [interactingId, setInteractingId] = useState<string | null>(null)
-  const interacting = current !== null && interactingId === current.id
+  const interacting = current !== null && interactingId === current.manifest.id
   const leaveInteraction = () => setInteractingId(null)
   // Stepping away is leaving a prototype the founder was using, so the next artifact
   // starts shielded. (Closing ends it too: the carousel unmounts with its state.)
@@ -157,22 +165,24 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
     setInteractingId(null)
     onStep(id)
   }
-  const { text: fileText, loading: textLoading, error: textError } = useArtifactText(current?.id ?? null, file, text)
-  const viewable = current ? current.files.filter(isViewableFile) : []
+  const { text: fileText, loading: textLoading, error: textError } = useArtifactText(current?.manifest.id ?? null, file, text)
+  const viewable = current ? current.manifest.files.filter(isViewableFile) : []
   const multiple = manifests.length > 1
 
   // Arrow keys step, Escape closes, and the focus goes back to what opened the carousel.
   //
-  // The keys are heard on `window`, not on the dialog alone: an HTML prototype is an
-  // opaque iframe, and a click inside it moves the focus there for good (the host can
-  // never pull it back), so a handler on the dialog would go deaf after the first click
-  // in the artifact. With nothing above it but the page, the carousel is the topmost
-  // thing in the window, and the app's own key handler steps aside for a `dialog[open]`.
+  // The keys are heard on `window` (capture), not on the dialog alone: the founder's
+  // focus moves among the carousel's own controls (the arrows, Pick, the shield, Done),
+  // and the keys must work from each of them. The frame itself never holds the focus
+  // while the carousel's keys are promised; the shield sees to that (see
+  // SandboxedArtifactFrame). With nothing above it but the page, the carousel is the
+  // topmost thing in the window. The app's own key handler steps aside for a
+  // `dialog[open]`, and this one stops Escape before it reaches that handler.
   // Inside the carousel's own chrome an arrow is left alone on a control that owns it.
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
-  const stepRef = useRef({ prevId, nextId, currentId, step })
-  stepRef.current = { prevId, nextId, currentId, step }
+  const stepRef = useRef({ prev, next, step })
+  stepRef.current = { prev, next, step }
   const interactingRef = useRef({ interacting, leave: leaveInteraction })
   interactingRef.current = { interacting, leave: leaveInteraction }
 
@@ -198,9 +208,9 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
       const ownsArrows = target?.closest('input, textarea, select, [role="slider"], [role="listbox"]')
       if (ownsArrows && dialog.contains(ownsArrows)) return
       e.preventDefault()
-      const { prevId: prev, nextId: next, currentId: cur, step } = stepRef.current
+      const { prev, next, step } = stepRef.current
       const to = e.key === 'ArrowRight' ? next : prev
-      if (to && to !== cur) step(to)
+      if (to) step(to.id)
     }
     window.addEventListener('keydown', onKey, true)
     return () => {
@@ -216,7 +226,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
       aria-labelledby={titleId}
       tabIndex={-1}
       data-testid="artifact-carousel"
-      data-id={current?.id ?? ''}
+      data-id={current?.manifest.id ?? ''}
       data-count={manifests.length}
       data-index={index}
       className="fixed inset-0 z-50 m-0 h-dvh w-screen max-h-none max-w-none overflow-hidden border-0 bg-background p-0 text-foreground"
@@ -225,11 +235,11 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
         <div className="flex h-full min-h-0 flex-col">
           {/* min-h, not h: on a phone the buttons are 44px touch targets and must not spill out of the bar. */}
           <header className="flex min-h-9 shrink-0 items-center gap-1.5 border-b border-border px-2 py-0.5 sm:gap-2">
-            <h2 id={titleId} className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={current.title}>
-              {current.title}
+            <h2 id={titleId} className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={current.manifest.title}>
+              {current.manifest.title}
             </h2>
             <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums" data-testid="artifact-carousel-meta">
-              {current.repo} · {formatRelativeAge(current.createdAt)}
+              {current.manifest.repo} · {formatRelativeAge(current.manifest.createdAt)}
             </span>
             {multiple && (
               <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums" data-testid="artifact-carousel-position" aria-live="polite">
@@ -242,7 +252,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
               size="sm"
               data-testid="artifact-carousel-pick"
               title="Draft a reference to this artifact into the session that made it. Nothing is sent until you press Send."
-              onClick={() => onPick(current, file?.kind === 'html' || (file && IMAGE_FILE_KINDS.has(file.kind)) ? null : file?.name ?? null)}
+              onClick={() => onPick(current.manifest, file?.kind === 'html' || (file && IMAGE_FILE_KINDS.has(file.kind)) ? null : file?.name ?? null)}
             >
               Pick
             </Button>
@@ -259,7 +269,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
                   data-testid="artifact-carousel-file"
                   data-file={f.name}
                   aria-current={file?.name === f.name ? 'true' : undefined}
-                  onClick={() => current && setPicked({ artifactId: current.id, fileName: f.name })}
+                  onClick={() => current && setPicked({ artifactId: current.manifest.id, fileName: f.name })}
                   className={
                     file?.name === f.name
                       ? 'inline-flex h-6 max-w-[220px] shrink-0 cursor-pointer items-center gap-1 truncate rounded-sm border border-input bg-accent px-2 text-[11px] text-foreground'
@@ -273,7 +283,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
           )}
           {pickUnavailable && (
             <div className="mx-3 mt-2 self-start rounded-md border border-border bg-muted px-3 py-1.5 text-[11.5px] text-muted-foreground" role="status" data-testid="artifact-carousel-pick-note">
-              No live session for {current.repo}: nothing was drafted.
+              No live session for {current.manifest.repo}: nothing was drafted.
             </div>
           )}
           {interacting && (
@@ -287,13 +297,13 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
           )}
           {file ? (
             <CarouselBody
-              manifest={current}
+              manifest={current.manifest}
               file={file}
               text={fileText}
               textLoading={textLoading}
               textError={textError}
               interacting={interacting}
-              onInteract={() => current && setInteractingId(current.id)}
+              onInteract={() => current && setInteractingId(current.manifest.id)}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-carousel-nothing">
@@ -309,7 +319,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
                 className="absolute top-1/2 left-2 size-9 -translate-y-1/2 rounded-full border border-border bg-background/90"
                 aria-label="Previous artifact (ArrowLeft)"
                 data-testid="artifact-carousel-prev"
-                onClick={() => prevId && step(prevId)}
+                onClick={() => prev && step(prev.id)}
               >
                 <ChevronLeft />
               </Button>
@@ -320,7 +330,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
                 className="absolute top-1/2 right-2 size-9 -translate-y-1/2 rounded-full border border-border bg-background/90"
                 aria-label="Next artifact (ArrowRight)"
                 data-testid="artifact-carousel-next"
-                onClick={() => nextId && step(nextId)}
+                onClick={() => next && step(next.id)}
               >
                 <ChevronRight />
               </Button>
