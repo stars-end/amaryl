@@ -66,6 +66,7 @@ const SPECS = [
   'boundAnswer.e2e.mjs',
   'widgets.e2e.mjs',
   'artifacts.e2e.mjs',
+  'artifactsGallery.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

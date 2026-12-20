@@ -19,6 +19,7 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
 import { READ_SLOTS_EXPR } from './slotsDocument.mjs'
+import { assertRailTabs } from './railTabs.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -152,11 +153,10 @@ const noHorizontalOverflow = (page) =>
     fail('overlay-1440: rail missing after Cmd+I')
   } else {
     log('overlay-1440: Cmd+I opens the rail')
-    // The rail has no Inbox/Feed tabs. Selecting a row is overlay state and must not touch
-    // the pinned preference or reveal the docked unpin control.
+    // The rail's header is the Inbox | Artifacts | Feed strip. Selecting a row is overlay
+    // state and must not touch the pinned preference or reveal the docked unpin control.
     const rail = page.locator(RAIL)
-    const tabCount = await rail.locator('[data-testid="inbox-rail-tab-inbox"], [data-testid="inbox-rail-tab-feed"], [role="tab"]').count()
-    if (tabCount !== 0) fail(`overlay-1440: Inbox/Feed tabs still render in the rail (${tabCount})`)
+    await assertRailTabs(rail, 'overlay-1440', fail, log)
     const briefRow = rail.locator('[data-testid="inbox-brief-row"]').first()
     if ((await briefRow.count()) !== 1) {
       fail('overlay-1440: unified inbox brief row missing from the overlay rail')
@@ -197,8 +197,8 @@ for (const width of [1600, 1728, 2000]) {
   const { ctx, page } = await newPage({ width, height: 900 })
   await page.addInitScript(() => {
     try {
-      // Pinned preference set: the docked rail must still be the one Inbox | Feed rail, never
-      // double-rendered with the legacy Feed drawer.
+      // Pinned preference set: the docked rail must still be the one right rail (Inbox |
+      // Artifacts | Feed), never double-rendered with a standalone Feed drawer.
       localStorage.setItem('amaryl.feed.pinned.v1', '1')
     } catch {
       /* ignore */

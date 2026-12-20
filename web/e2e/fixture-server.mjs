@@ -36,7 +36,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureBundle } from '../ensure-bundle.mjs'
-import { ARTIFACT_FIXTURE_PATH, ARTIFACT_FIXTURE_PNG } from './artifactFixture.mjs'
+import { ARTIFACT_FIXTURE_PATH, ARTIFACT_FIXTURE_PNG, ARTIFACT_FIXTURE_TEXT_PATHS } from './artifactFixture.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -266,12 +266,48 @@ const artifactJson = (res, body, status = 200) => {
 function readSyntheticArtifactSource(rawPath) {
   const text = String(rawPath || '').replace(/\\/g, '/')
   if (!text || text.startsWith('/') || text.includes('..') || !text.includes('/.amaryl-artifacts/')) return null
-  if (text !== ARTIFACT_FIXTURE_PATH) return null
-  return {
-    name: path.posix.basename(text),
-    body: ARTIFACT_FIXTURE_PNG,
-    kind: 'png',
-    mime: 'image/png',
+  if (text === ARTIFACT_FIXTURE_PATH) {
+    return {
+      name: path.posix.basename(text),
+      body: ARTIFACT_FIXTURE_PNG,
+      kind: 'png',
+      mime: 'image/png',
+    }
+  }
+  // The gallery's text fixtures (an HTML prototype, a Markdown spec), by configured path.
+  for (const fixture of Object.values(ARTIFACT_FIXTURE_TEXT_PATHS)) {
+    if (text === fixture.path) return { name: path.posix.basename(text), body: fixture.body, kind: fixture.kind, mime: fixture.mime }
+  }
+  return null
+}
+
+/**
+ * Seed the artifact gallery for the e2e specs, in place (no HTTP): three artifacts across
+ * one synthetic repo, ingested exactly as an agent would. `createdAt` is fixed and distinct
+ * per artifact so "newest first" is deterministic rather than tied on one wall-clock second.
+ */
+function seedGalleryFixtures() {
+  // Two synthetic repos, so the gallery's per-repo filter has something to filter: the
+  // screen and spec in one, the prototype in the other.
+  const seeds = [
+    {
+      at: '2026-06-01T12:00:00Z',
+      body: { repo: 'harbor-lane', title: 'Checkout flow prototype', ownerTarget: 'harbor-lane:oc', ownerHarness: 'opencode', files: ['worktrees/harbor-lane/.amaryl-artifacts/checkout-flow.html'] },
+    },
+    {
+      at: '2026-06-02T09:30:00Z',
+      body: { repo: 'lumen-park', title: 'Order confirmation screen', ownerTarget: 'lumen-park:oc', ownerHarness: 'opencode', files: [ARTIFACT_FIXTURE_PATH] },
+    },
+    {
+      at: '2026-06-03T18:00:00Z',
+      body: { repo: 'lumen-park', title: 'Pricing spec', ownerTarget: 'lumen-park:oc', ownerHarness: 'opencode', files: ['worktrees/lumen-park/.amaryl-artifacts/pricing-spec.md'] },
+    },
+  ]
+  for (const seed of seeds) {
+    const out = ingestFixtureArtifact(seed.body)
+    if (out.status !== 200) continue
+    const manifest = { ...out.body, createdAt: seed.at }
+    artifactsById.set(manifest.id, { manifest, files: artifactsById.get(manifest.id).files })
   }
 }
 
@@ -1605,6 +1641,7 @@ const server = createServer(async (req, res) => {
       streams.clear()
       commentsById.clear()
       artifactsById.clear()
+      seedGalleryFixtures()
       return json(res, { ok: true })
     }
     return json(res, { detail: 'unknown control endpoint' }, 404)
@@ -1612,6 +1649,7 @@ const server = createServer(async (req, res) => {
   return serveStatic(res, p)
 })
 
+seedGalleryFixtures()
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`fixture server on http://127.0.0.1:${PORT} serving ${DIST}`)
 })

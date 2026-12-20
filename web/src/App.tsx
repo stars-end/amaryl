@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
+import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Package, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
@@ -2404,6 +2404,7 @@ export function App() {
       { id: 'view:session', label: 'Sessions', shortcut: 'G S', icon: <MessagesSquare size={14} />, route: { name: 'session' } },
       { id: 'view:fleet', label: 'Fleet', shortcut: 'G F', icon: <Activity size={14} />, route: { name: 'fleet' } },
       { id: 'view:issues', label: 'Issues', shortcut: 'G I', icon: <Layers size={14} />, route: { name: 'issues', filter: 'active' } },
+      { id: 'view:artifacts', label: 'Artifacts', icon: <Package size={14} />, route: { name: 'artifacts' } },
       { id: 'view:issues-focus', label: 'Issues · Focus', icon: <Sparkles size={14} />, route: { name: 'issues', filter: 'focus' } },
       { id: 'view:issues-triage', label: 'Issues · Triage', shortcut: 't', icon: <Layers size={14} />, route: { name: 'issues', filter: 'triage' } },
       { id: 'view:issues-all', label: 'Issues · All', shortcut: 'a', icon: <Layers size={14} />, route: { name: 'issues', filter: 'all' } },

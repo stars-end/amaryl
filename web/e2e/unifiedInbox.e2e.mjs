@@ -41,6 +41,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { assertRailTabs } from './railTabs.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -856,7 +857,7 @@ const reportErrors = (label, errors) => {
   }
 }
 
-// ---- 8. Right rail: the same unified inbox, stacked, with no Inbox/Feed tabs ----
+// ---- 8. Right rail: the unified inbox, stacked, under its Inbox | Artifacts | Feed strip ----
 {
   const orderOf = (root) =>
     root.evaluate((el) => {
@@ -887,15 +888,8 @@ const reportErrors = (label, errors) => {
         log(`rail-${width}: rail opens as the ${width >= 1600 ? 'docked column' : 'overlay'}`)
       }
 
-      const tabSelectors = [
-        '[data-testid="inbox-rail-tab-inbox"]',
-        '[data-testid="inbox-rail-tab-feed"]',
-        '[role="tab"]',
-        '[role="tablist"]',
-      ]
-      const tabs = await rail.locator(tabSelectors.join(', ')).count()
-      if (tabs !== 0) fail(`rail-${width}: expected no Inbox/Feed tabs, found ${tabs}`)
-      else log(`rail-${width}: no Inbox/Feed tabs`)
+      // The rail's header is the Inbox | Artifacts | Feed strip (railTabs.mjs).
+      await assertRailTabs(rail, `rail-${width}`, fail, log)
 
       const railList = rail.locator('[data-testid="inbox-list"]')
       await railList.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})

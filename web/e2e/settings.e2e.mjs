@@ -36,6 +36,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { assertRailTabs } from './railTabs.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -629,18 +630,18 @@ for (const vp of VIEWPORTS) {
     await page.waitForLoadState('networkidle')
     await page.waitForTimeout(300)
 
-    // The rail is the unified inbox now (no Inbox/Feed tabs) and still never carries the persistent Push alerts card.
+    // The rail's header is the Inbox | Artifacts | Feed strip, and the rail still never
+    // carries the persistent Push alerts card.
     await page.keyboard.press('Control+i')
     const rail = page.locator('[data-testid="inbox-rail"]')
     await rail.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('alerts-auth: rail did not open'))
-    if ((await rail.locator('[data-testid="inbox-rail-tab-inbox"], [data-testid="inbox-rail-tab-feed"], [role="tab"]').count()) !== 0) {
-      fail('alerts-auth: Inbox/Feed tabs still render in the rail')
-    } else if ((await rail.locator('[data-testid="push-alert-card"]').count()) !== 0) {
+    const tabsOk = await assertRailTabs(rail, 'alerts-auth', fail)
+    if ((await rail.locator('[data-testid="push-alert-card"]').count()) !== 0) {
       fail('alerts-auth: persistent Push alerts card still renders inside the rail')
     } else if ((await rail.innerText()).includes('Push alerts')) {
       fail('alerts-auth: persistent Push alerts card copy still renders inside the rail')
-    } else {
-      log('alerts-auth: right rail renders the unified inbox without Push alerts or tabs')
+    } else if (tabsOk) {
+      log('alerts-auth: right rail renders the unified inbox without Push alerts')
     }
     const closeRail = page.locator('[data-testid="inbox-rail"] button[aria-label="Close feedbar"]')
     if ((await closeRail.count()) > 0) await closeRail.click()
