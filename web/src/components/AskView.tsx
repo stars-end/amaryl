@@ -1709,7 +1709,7 @@ export function AskView({
               <div className="text-xs font-medium text-muted-foreground">
                 Your answer, exactly as it will be recorded
               </div>
-              <pre className="mt-1 whitespace-pre-wrap rounded-md border border-border bg-muted px-3 py-2 font-sans text-sm text-foreground">
+              <pre className="mt-1 whitespace-pre-wrap rounded-md border border-border bg-muted px-3 py-2 font-sans text-sm text-foreground [overflow-wrap:anywhere]">
                 {body}
               </pre>
               {/* The same value the body above was built from: what the passkey will sign. */}

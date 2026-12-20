@@ -105,6 +105,43 @@ const gate = (id, headline, artifactId, unbound, edit) => {
 const SLIDER_GATE = gate('fx-gate-bind-slider', 'Raise the fixture spend cap?', 'fx-bind-slider', 'Hold the cap', { auto_renew: true, cap_usd: 240 })
 const MATRIX_GATE = gate('fx-gate-bind-matrix', 'Cut over the fixture signing key?', 'fx-bind-matrix', 'Keep the old key', { ops: 'approve', security: 'approve' })
 
+/**
+ * A synthetic 8-key approval matrix for the phone layout gate: the validator's own matrix
+ * shape (2..16 items, each with a distinct key) over the matrix gate's bound option. The
+ * detail response is rewritten at the page layer so the fixture itself stays the two-gate
+ * server-validated card; only the browser sees the taller preview.
+ */
+const MANY_KEY_ARTIFACT = {
+  ...FIXTURE['fx-bind-matrix'],
+  id: 'fx-bind-many',
+  title: 'Sign off every area',
+  bind_options: [MATRIX_GATE.bound],
+  items: [
+    ['security', 'Security', 'approve'],
+    ['ops', 'Ops', 'hold'],
+    ['data', 'Data', 'approve'],
+    ['billing', 'Billing', 'hold'],
+    ['legal', 'Legal', 'approve'],
+    ['support', 'Support', 'hold'],
+    ['network', 'Network', 'approve'],
+    ['audit', 'Audit', 'hold'],
+  ].map(([key, label, defaultValue]) => ({ key, label, default: defaultValue })),
+}
+const MANY_KEY_VIEW = {
+  layout: {
+    catalog_version: 'decision-card-layout.v1',
+    root: 'root',
+    elements: {
+      root: { type: 'Canvas', children: ['row'] },
+      row: { type: 'GridRow', columns: 1, children: ['a0'] },
+      a0: { type: 'Artifact', artifact_ref: MANY_KEY_ARTIFACT.id, children: [] },
+    },
+  },
+  artifacts: [MANY_KEY_ARTIFACT],
+  resolved_live: {},
+  warnings: [],
+}
+
 const browser = await chromium.launch()
 
 async function resetFixture() {
@@ -540,12 +577,104 @@ for (const [width, height, dpr, tag] of [
   })
 }
 
-/**
- * Leave the fixture as this gate found it. The specs of a CI shard share ONE fixture-server
- * process, so the bound gates must not be left in the Needs Decision list for whichever spec
- * runs next: the inbox gates assert that list exactly. Restoring is asserted, not assumed: a
- * reset that stopped switching the gates off fails here, by name, instead of leaking.
- */
+// ---- 6+ binding keys on a phone: the bar stays in the viewport and the preview scrolls ----
+// The commitment bar is sticky on phones, so a card binding many keys must not let its
+// preview push the bar out of the 390x844 viewport. The preview list is capped and
+// scrollable there; the passkey dialog keeps its preview fully readable.
+{
+  const label = 'many-keys-390x844'
+  await run(label, { width: 390, height: 844 }, 1, async ({ page }) => {
+    await resetFixture()
+    await boundGatesOn()
+    await page.route('**/api/detail/fx-gate-bind-matrix', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      body.decision_view = MANY_KEY_VIEW
+      await route.fulfill({ response, json: body })
+    })
+    const { pane } = await openWithControls(openHomeCard, page, MATRIX_GATE)
+    await pick(pane, MATRIX_GATE.bound)
+    await settle(page)
+
+    const bar = pane.locator('[data-testid="ask-actions"]')
+    const preview = bar.locator(PREVIEW)
+    await preview.waitFor({ state: 'visible', timeout: 5000 })
+    await bar.scrollIntoViewIfNeeded()
+    await settle(page)
+
+    const payload = JSON.parse(await preview.getAttribute('data-bindings'))
+    if (Object.keys(payload).length < 6) {
+      fail(`${label}: the synthetic card binds only ${Object.keys(payload).length} keys, expected 6+`)
+    }
+
+    const barBox = await bar.boundingBox()
+    if (
+      !barBox ||
+      barBox.x < -1 ||
+      barBox.y < -1 ||
+      barBox.x + barBox.width > 390 + 1 ||
+      barBox.y + barBox.height > 844 + 1
+    ) {
+      fail(`${label}: the commitment bar is outside the 390x844 viewport (${JSON.stringify(barBox)})`)
+    } else log(`${label}: the commitment bar stays inside the 390x844 viewport`)
+
+    const listFacts = await preview.locator('dl').evaluate((el) => {
+      const cs = getComputedStyle(el)
+      return {
+        rows: el.querySelectorAll('dt').length,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+        overflowY: cs.overflowY,
+        maxHeight: cs.maxHeight,
+      }
+    })
+    if (listFacts.rows < 6) {
+      fail(`${label}: the preview listed ${listFacts.rows} rows, expected 6+`)
+    } else if (listFacts.clientHeight > 97) {
+      fail(`${label}: the phone preview list is not capped at max-h-24 (clientHeight ${listFacts.clientHeight})`)
+    } else if (listFacts.scrollHeight <= listFacts.clientHeight + 1) {
+      fail(`${label}: the preview list does not overflow the cap (${JSON.stringify(listFacts)})`)
+    } else if (!['auto', 'scroll'].includes(listFacts.overflowY)) {
+      fail(`${label}: the capped preview list is not scrollable (${JSON.stringify(listFacts)})`)
+    } else log(`${label}: the phone preview list is capped and scrollable (${JSON.stringify(listFacts)})`)
+
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-bound-many-390x844.png') })
+
+    const dialog = await submitWithPasskey(page, pane)
+    const dialogPreview = dialog.locator(PREVIEW)
+    await dialogPreview.waitFor({ state: 'visible', timeout: 5000 })
+    await settle(page)
+    const dialogFacts = await dialogPreview.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const dl = el.querySelector('dl')
+      const cs = dl ? getComputedStyle(dl) : null
+      return {
+        inViewport: r.left >= -1 && r.top >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
+        rect: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) },
+        rows: el.querySelectorAll('dt').length,
+        clientHeight: dl?.clientHeight ?? 0,
+        scrollHeight: dl?.scrollHeight ?? 0,
+        overflowY: cs?.overflowY ?? '',
+        fontSize: parseFloat(getComputedStyle(el).fontSize),
+      }
+    })
+    if (!dialogFacts.inViewport) {
+      fail(`${label}: the passkey dialog preview is not inside the viewport (${JSON.stringify(dialogFacts)})`)
+    } else if (dialogFacts.rows < 6) {
+      fail(`${label}: the passkey dialog listed ${dialogFacts.rows} rows, expected 6+`)
+    } else if (dialogFacts.fontSize < 10) {
+      fail(`${label}: the passkey dialog preview is illegible (${dialogFacts.fontSize}px)`)
+    } else if (
+      dialogFacts.scrollHeight > dialogFacts.clientHeight + 1 &&
+      !['auto', 'scroll'].includes(dialogFacts.overflowY)
+    ) {
+      fail(`${label}: the passkey dialog preview is clipped (${JSON.stringify(dialogFacts)})`)
+    } else log(`${label}: the passkey dialog preview stays fully readable with 6+ keys`)
+    const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    if (pageOverflow > 1) fail(`${label}: horizontal overflow with 6+ keys (${pageOverflow}px)`)
+  })
+}
+
 /**
  * Leave the fixture as this gate found it. The specs of a CI shard share ONE fixture-server
  * process, so the bound gates must not be left in the Needs Decision list for whichever spec
