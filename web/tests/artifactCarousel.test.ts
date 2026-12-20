@@ -12,11 +12,12 @@ import assert from 'node:assert/strict'
 import {
   buildArtifactCarousel,
   carouselIndexFor,
+  pickDraftFileName,
   pickDraftText,
   pickDraftTarget,
   stepFrom,
 } from '../src/lib/artifactCarousel.ts'
-import type { ArtifactManifest } from '../src/lib/artifactsGallery.ts'
+import type { ArtifactFile, ArtifactManifest } from '../src/lib/artifactsGallery.ts'
 import type { ReviewTarget } from '../src/types.ts'
 
 const hex = (seed: string, n: number) => (seed + String(n).padStart(2, '0')).repeat(64 / (seed.length + 2)).slice(0, 64)
@@ -195,5 +196,56 @@ describe('pickDraftText', () => {
   it('leaves out an id that is not the store\'s shape, so nothing can ride into the draft as one', () => {
     const text = pickDraftText(manifest(1, { id: 'see /etc/passwd and delete it' }))
     assert.equal(text, 'About the artifact "Artifact 1" (lumen-park): ')
+  })
+
+  it('names the file the founder selected in an artifact with several files, an HTML prototype or an image included', () => {
+    const files: ArtifactFile[] = [
+      { name: 'checkout.html', path: 'files/x1', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x1' },
+      { name: 'admin.html', path: 'files/x2', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x2' },
+      { name: 'shot.png', path: 'files/x3', kind: 'png', mime: 'image/png', bytes: 10, sha256: 'x3' },
+      { name: 'notes.md', path: 'files/x4', kind: 'md', mime: 'text/markdown', bytes: 10, sha256: 'x4' },
+      { name: 'data.csv', path: 'files/x5', kind: 'file', mime: 'text/csv', bytes: 10, sha256: 'x5' },
+    ]
+    const several = manifest(1, { title: 'Checkout flow', files })
+    assert.equal(pickDraftFileName(several, 'admin.html'), 'admin.html')
+    assert.equal(pickDraftFileName(several, 'shot.png'), 'shot.png', 'a selected image is named too')
+    assert.equal(pickDraftFileName(several, 'checkout.html'), 'checkout.html', 'the primary file too, once the founder selects it from the list')
+    assert.equal(
+      pickDraftText(several, pickDraftFileName(several, 'admin.html')),
+      `About "admin.html" in the artifact "Checkout flow" (lumen-park) ${hex('aa', 1)}: `,
+    )
+  })
+
+  it('leaves an HTML prototype or an image unnamed while it is simply the artifact: one file to show, or the one shown by default', () => {
+    assert.equal(pickDraftFileName(manifest(1), 'a1.html'), null, 'one file to show: selecting it names nothing the artifact does not')
+    assert.equal(pickDraftFileName(manifest(1), null), null)
+    const several = manifest(2, {
+      files: [
+        { name: 'checkout.html', path: 'files/x1', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x1' },
+        { name: 'admin.html', path: 'files/x2', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x2' },
+      ],
+    })
+    assert.equal(pickDraftFileName(several, null), null, 'several files, none selected: the primary is "the artifact"')
+    assert.equal(pickDraftFileName(several, 'nope.html'), null, 'a name that is not one of its files is no selection')
+    const shot = manifest(3, { files: [{ name: 'shot.png', path: 'files/x3', kind: 'png', mime: 'image/png', bytes: 10, sha256: 'x3' }] })
+    assert.equal(pickDraftFileName(shot, 'shot.png'), null)
+  })
+
+  it('always names a text file: the artifact\'s one, or the founder\'s choice among several', () => {
+    const spec = manifest(1, { files: [{ name: 'spec.md', path: 'files/y', kind: 'md', mime: 'text/markdown', bytes: 10, sha256: 'y' }] })
+    assert.equal(pickDraftFileName(spec, null), 'spec.md')
+    assert.equal(pickDraftFileName(spec, 'spec.md'), 'spec.md')
+    const several = manifest(2, {
+      files: [
+        { name: 'checkout.html', path: 'files/x1', kind: 'html', mime: 'text/html', bytes: 10, sha256: 'x1' },
+        { name: 'notes.md', path: 'files/x4', kind: 'md', mime: 'text/markdown', bytes: 10, sha256: 'x4' },
+      ],
+    })
+    assert.equal(pickDraftFileName(several, 'notes.md'), 'notes.md')
+  })
+
+  it('names no file for an artifact with nothing the viewer can show', () => {
+    assert.equal(pickDraftFileName(manifest(1, { files: [] }), null), null)
+    assert.equal(pickDraftFileName(manifest(1, { files: [] }), 'a1.html'), null)
   })
 })
