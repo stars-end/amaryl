@@ -40,14 +40,14 @@ import { LAYOUT_CHOICES, LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, MAX_
 import { planQuad } from './quadLayout'
 import type { Panes } from './usePanes'
 import { PaneSessionSwitcher, titleRepeatsTrigger, triggerIdentity } from './PaneSessionSwitcher'
-import { buildSwitcherList } from './sessionSwitcherModel'
+import { buildSwitcherList, pinnedGroups } from './sessionSwitcherModel'
 import { PaneChromeContext, PaneMetaContext, PaneSessionSwitcherContext, type HandoffDraft, type PaneChrome } from './paneMeta'
 import { createSlotMetaStore } from './paneMetaStore'
 import type { OpenedSession } from './slotReducer'
 import { paneIdentity } from './paneIdentity'
 import { buildRepoGroups } from '../shell/sidebarRepoModel'
 import { LayoutGlyph, PaneOverflowMenu, SlotUsageMeter } from './PaneChromeBits'
-import type { SwitcherRow } from './sessionSwitcherModel'
+import type { SwitcherGroup, SwitcherRow } from './sessionSwitcherModel'
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
 
 /**
@@ -140,7 +140,7 @@ interface Props {
   onHome: () => void
   returnOrigin?: { label: string } | null
   onReturnBack?: () => void
-  /** Phone: open the sidebar sheet (repo rail). The header dropdown switches sessions; the sheet lists repos. */
+  /** Phone: open the sidebar sheet (the full Sessions sheet). The header dropdown switches sessions. */
   onOpenSessions?: () => void
   needsCount?: number
   alertsCount?: number
@@ -338,7 +338,7 @@ export function SessionCanvas({
   // The per-column dropdown (the only session switcher): one list for every header, rebuilt only
   // when the sessions or the layout change. Badges come from the same unread sets the sidebar uses.
   const [switcherOpen, setSwitcherOpen] = useState<number | null>(null)
-  // Phone: the bottom sheet of sibling sessions in the open session's repo.
+  // Phone: the bottom sheet of every session (the open one's repo first) behind the title.
   const [repoSheetOpen, setRepoSheetOpen] = useState(false)
   // Below `md` the phone bar replaces the desktop pane headers. `phone` picks which surface mounts a
   // switcher, so exactly one trigger per slot exists at any width (they share the open state per slot).
@@ -590,10 +590,8 @@ export function SessionCanvas({
     )
   }
 
-  const repoSheetIdentity = useMemo(
-    () => triggerIdentity(switcherList.rows, panes.slots[activeIndex]?.targetName ?? ''),
-    [switcherList.rows, panes.slots, activeIndex],
-  )
+  // Phone: the session the title names, the one the sheet marks and pins its repo first for.
+  const phoneCurrent = panes.slots[activeIndex]?.targetName ?? ''
   return (
     <TooltipProvider>
      <PaneSessionSwitcherContext.Provider value={switcherCtx}>
@@ -908,10 +906,8 @@ export function SessionCanvas({
         {isPhone && (
           <PhoneRepoSheet
             open={repoSheetOpen}
-            repo={repoSheetIdentity.repo}
-            hue={repoSheetIdentity.hue}
-            rows={switcherList.rows}
-            current={panes.slots[activeIndex]?.targetName ?? ''}
+            groups={switcherList.groups}
+            current={phoneCurrent}
             onPick={(row) => {
               setRepoSheetOpen(false)
               switcherCtx.onPick(activeIndex, row)
@@ -1003,8 +999,8 @@ export function SessionCanvas({
 }
 
 /**
- * Phone: the session title in the top bar. Tapping it opens the bottom sheet of the sibling
- * sessions in the same repo (see PhoneRepoSheet); the title names the open session.
+ * Phone: the session title in the top bar. Tapping it opens the bottom sheet of every
+ * session, the open one's repo first (see PhoneRepoSheet); the title names the open session.
  */
 function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
   const ctx = useContext(PaneSessionSwitcherContext)
@@ -1020,12 +1016,12 @@ function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
       type="button"
       className="am-phone-title flex h-9 min-w-0 max-w-full flex-1 cursor-pointer items-center gap-1.5 rounded-sm border border-transparent bg-transparent px-1 text-[13px] font-semibold text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       aria-haspopup="dialog"
-      aria-label={`Sessions in ${repo || 'this repo'}. Switch session`}
+      aria-label="Sessions. Switch session"
       data-testid="session-switcher"
       data-slot={active}
       data-session={targetName || undefined}
       data-repo={repo || undefined}
-      title="Sessions in this repo"
+      title="Switch session"
       onClick={onOpen}
     >
       {hue != null && <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(hue) } as CSSProperties} aria-hidden />}
@@ -1041,28 +1037,35 @@ function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
 }
 
 /**
- * Phone: a bottom sheet listing the sibling sessions in the same repo as the open one.
- * Choosing a row switches the one phone slot to it; the sheet closes on a pick, Escape
- * or a drag / tap outside.
+ * Phone: the bottom sheet behind the session title. It lists EVERY session, grouped by repo
+ * the way the desktop dropdown is (the same list and hues, each repo under its own hue-dot
+ * header), with the open session's repo pinned first so its own sessions sit at the top and
+ * every other repo follows right below. Choosing a row switches the one phone slot to it
+ * (another repo's session too); the sheet closes on a pick, Escape or a drag / tap outside.
  *
  * A plain vaul drawer, sized here: with no snap points vaul keeps the sheet at the bottom
  * edge and reads its own transform to drag and dismiss it. (A snap point pushed the sheet's
  * body down and needed a `transform: none` override, which vaul reads as "not being
- * dragged", so no drag or swipe ever dismissed it.)
+ * dragged", so no drag or swipe ever dismissed it.) The sheet is tall, since it is a real
+ * list now: it takes most of the screen (the title bar stays visible above it) and only its
+ * list body scrolls. The body's own bottom padding travels with the rows, so the last row
+ * never sits under the home indicator (the drawer's safe-area padding is outside the scroll).
  */
-const SHEET_HEIGHT = 'h-[45dvh]'
+const SHEET_HEIGHT = 'h-[70dvh] max-h-[calc(100dvh-7rem)]'
 
-function PhoneRepoSheet({ open, repo, hue, rows, current, onPick, onClose }: {
+function PhoneRepoSheet({ open, groups, current, onPick, onClose }: {
   open: boolean
-  repo: string
-  /** The repo's hue as the title trigger paints it; null when the open session has no row. */
-  hue: number | null
-  rows: readonly SwitcherRow[]
+  /** The desktop dropdown's own repo groups (sidebar order, one hue each). */
+  groups: readonly SwitcherGroup[]
+  /** Target name of the session the title names: its row is marked and its repo pinned first. */
   current: string
   onPick: (row: SwitcherRow) => void
   onClose: () => void
 }) {
-  const siblings = useMemo(() => rows.filter((r) => r.repo === repo), [rows, repo])
+  // The open session's repo first, every other repo right below in sidebar order. The same
+  // group objects the desktop dropdown renders: nothing is rebuilt, only their order is.
+  const repo = groups.find((g) => g.rows.some((r) => r.key === current))?.repo ?? ''
+  const pinned = useMemo(() => pinnedGroups(groups, repo), [groups, repo])
   return (
     <Drawer open={open} onOpenChange={(v) => { if (!v) onClose() }}>
       <DrawerContent
@@ -1074,49 +1077,60 @@ function PhoneRepoSheet({ open, repo, hue, rows, current, onPick, onClose }: {
         onFocusCapture={(e) => e.stopPropagation()}
       >
         <DrawerHeader>
-          <DrawerTitle data-testid="phone-repo-sheet-title">
-            <span className="inline-flex items-center gap-1.5">
-              {repo && (
-                <>
-                  {hue != null && <span className="am-switcher__dot size-2 shrink-0 rounded-full" style={{ '--repo-h': Math.round(hue) } as CSSProperties} aria-hidden />}
-                  <span>{repo}</span>
-                </>
-              )}
-            </span>
-          </DrawerTitle>
-          <DrawerDescription>Sessions in this repo</DrawerDescription>
+          <DrawerTitle data-testid="phone-repo-sheet-title">Sessions</DrawerTitle>
+          <DrawerDescription>Switch session</DrawerDescription>
         </DrawerHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1" role="listbox" aria-label={`Sessions in ${repo}`}>
-          {siblings.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">No other session in this repo.</p>}
-          {siblings.map((r) => (
-            <button
-              key={r.key}
-              type="button"
-              role="option"
-              aria-selected={r.key === current}
-              className={cn(
-                'flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-3 py-2 text-left text-[14px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
-                r.key === current && 'bg-accent font-semibold',
-              )}
-              data-testid="phone-repo-sheet-row"
-              data-key={r.key}
-              data-repo={r.repo}
-              data-harness={r.harness}
-              onClick={() => onPick(r)}
+        <div
+          className="min-h-0 flex-1 scroll-smooth overflow-y-auto overscroll-contain p-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          role="listbox"
+          aria-label="Sessions"
+        >
+          {pinned.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">No session to switch to.</p>}
+          {pinned.map((g) => (
+            <div
+              key={g.repo}
+              className="mb-0.5"
+              data-testid="phone-repo-sheet-group"
+              data-repo={g.repo}
+              style={{ '--repo-h': Math.round(g.hue) } as CSSProperties}
             >
-              <span className="min-w-0 flex-1 truncate">{r.label}</span>
-              <span className="inline-flex shrink-0 items-center gap-1">
-                {r.live && <span className="sb-dot sb-dot--live" aria-label="working" />}
-                {r.unread && <span className="sb-dot sb-dot--unread-dot size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-label="unread update" />}
-                {r.needsYou && (
-                  <span className="rounded-sm border border-[var(--attn-border)] bg-[var(--attn-bg)] px-1 font-mono text-[10px] font-semibold leading-4 text-[var(--color-attn)]">needs you</span>
-                )}
-                <span className={cn('rounded-sm border px-1 font-mono text-[10px] leading-4', r.harness === 'agy' ? 'border-border bg-card text-foreground' : 'border-transparent bg-muted text-muted-foreground')} data-harness-pill={r.pill}>
-                  {r.pill}
-                </span>
-                {r.key === current && <Check size={14} className="text-[var(--color-accent-ink)]" aria-label="open" />}
-              </span>
-            </button>
+              <p className="flex items-center gap-1.5 px-1.5 pt-1.5 pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <span className="am-switcher__dot size-2 shrink-0 rounded-full" aria-hidden />
+                <span className="truncate" data-testid="phone-repo-sheet-group-name">{g.repo}</span>
+              </p>
+              {g.rows.map((r) => (
+                <button
+                  key={r.key}
+                  type="button"
+                  role="option"
+                  aria-selected={r.key === current}
+                  className={cn(
+                    'flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-3 py-2 text-left text-[14px] text-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+                    r.key === current && 'bg-accent font-semibold',
+                  )}
+                  data-testid="phone-repo-sheet-row"
+                  data-key={r.key}
+                  data-repo={r.repo}
+                  data-harness={r.harness}
+                  title={r.label}
+                  onClick={() => onPick(r)}
+                >
+                  {/* One line on a phone (a list of fixed-height rows drags cleanly); the full title is the tooltip. */}
+                  <span className="min-w-0 flex-1 truncate">{r.label}</span>
+                  <span className="inline-flex shrink-0 items-center gap-1">
+                    {r.live && <span className="sb-dot sb-dot--live" aria-label="working" />}
+                    {r.unread && <span className="sb-dot sb-dot--unread-dot size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-label="unread update" />}
+                    {r.needsYou && (
+                      <span className="rounded-sm border border-[var(--attn-border)] bg-[var(--attn-bg)] px-1 font-mono text-[10px] font-semibold leading-4 text-[var(--color-attn)]">needs you</span>
+                    )}
+                    <span className={cn('rounded-sm border px-1 font-mono text-[10px] leading-4', r.harness === 'agy' ? 'border-border bg-card text-foreground' : 'border-transparent bg-muted text-muted-foreground')} data-harness-pill={r.pill}>
+                      {r.pill}
+                    </span>
+                    {r.key === current && <Check size={14} className="text-[var(--color-accent-ink)]" aria-label="open" />}
+                  </span>
+                </button>
+              ))}
+            </div>
           ))}
         </div>
       </DrawerContent>

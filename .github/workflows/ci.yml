@@ -419,9 +419,9 @@ jobs:
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
 
-      # Phone layout (session full-screen, sibling sheet, tab bar, composer at 390x844) and the
+      # Phone layout (session full-screen, sessions sheet over every repo, Sessions tab sheet, tab bar, composer at 390x844) and the
       # unchanged desktop 2x1 at 1440x900 and 4x1 at 3440x1440.
-      - name: Phone layout screenshots (session full-screen, sibling sheet, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)
+      - name: Phone layout screenshots (session full-screen, sessions sheet, Sessions tab sheet, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -650,7 +650,7 @@ jobs:
           path: evals-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
-      - name: Upload Phone layout screenshots (session full-screen, sibling sheet, tab bar, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)
+      - name: Upload Phone layout screenshots (session full-screen, sessions sheet, Sessions tab sheet, tab bar, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:

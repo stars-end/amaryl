@@ -179,9 +179,9 @@ describe('removed controls', () => {
     const src = read('../src/sessions/SessionCanvas.tsx')
     assert.doesNotMatch(src, /<LeadSwitch/, 'no OpenCode|agy|Both switch anywhere')
     assert.match(src, /<PaneSessionSwitcher slot=\{index\} \/>/, 'every column header leads with the dropdown')
-    // The phone has no column headers: its title opens the repo sibling sheet instead (gated in e2e).
+    // The phone has no column headers: its title opens the sessions sheet instead (gated in e2e).
     const phoneBar = src.slice(src.indexOf('aria-label="Session controls"'), src.indexOf('aria-label="Session controls"') + 1600)
-    assert.match(phoneBar, /<PhoneRepoSheetTrigger onOpen=/, 'the phone header title opens the repo sibling sheet')
+    assert.match(phoneBar, /<PhoneRepoSheetTrigger onOpen=/, 'the phone header title opens the sessions sheet')
     assert.doesNotMatch(phoneBar, /<PaneSessionSwitcher/, 'the phone bar mounts no column dropdown')
     for (const f of ['../src/components/OpenCodeSessionPane.tsx', '../src/components/AgySessionPane.tsx', '../src/components/CfHarnessPane.tsx']) {
       assert.match(read(f), /<PaneSessionSwitcher slot=\{chrome\?\.menu\?\.slot \?\? 0\} \/>/, f)

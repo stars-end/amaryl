@@ -151,6 +151,22 @@ export function filterSwitcherRows(rows: readonly SwitcherRow[], query: string):
   })
 }
 
+/**
+ * The same repo groups with `repo` moved to the front: the order the phone sessions sheet reads
+ * them in (the open session's repo first, every other repo right below in sidebar order). The
+ * desktop dropdown keeps `groups` as they are. A repo that is not in the list (a worker, a
+ * session on its way out, an empty slot) changes nothing.
+ *
+ * Returns a new array of the very same group objects: nothing is rebuilt, and the shared list
+ * is never mutated.
+ */
+export function pinnedGroups<T extends { repo: string }>(groups: readonly T[], repo: string): T[] {
+  if (!repo || groups.length < 2 || groups[0].repo === repo) return [...groups]
+  const at = groups.findIndex((g) => g.repo === repo)
+  if (at < 0) return [...groups]
+  return [groups[at], ...groups.filter((_, i) => i !== at)]
+}
+
 /** The quiet trigger badge: count of sessions off screen that need you, or carry an unread update. */
 export function switcherRollup(rows: readonly SwitcherRow[]): SwitcherRollup {
   let needsYou = 0

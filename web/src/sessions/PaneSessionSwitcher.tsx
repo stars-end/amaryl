@@ -1,7 +1,8 @@
 /**
  * The per-column session dropdown: `[N] ● repo · agy|OC ▾` in every pane header, the only
  * lead/session switcher on desktop (`1 | 2x1 | 4x1 | 2x2`). The phone has no column headers and
- * switches sessions through its repo sibling sheet (SessionCanvas), so this mounts nothing there.
+ * switches sessions through its own bottom sheet (SessionCanvas: the same list, the open
+ * session's repo pinned first), so this mounts nothing there.
  *
  * One component, rendered by every pane header surface. It reads the list, the
  * layout and the pick handler from context (SessionCanvas provides them once), so a

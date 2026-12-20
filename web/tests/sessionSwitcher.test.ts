@@ -177,14 +177,17 @@ describe('phone sheet model: every repo, the open session\'s repo pinned first',
   it('property: pinning is a permutation that puts the named repo first and keeps the relative order of the rest', () => {
     const repo = fc.stringMatching(/^[a-z]{1,6}$/)
     fc.assert(
-      fc.property(fc.uniqueArray(repo, { maxLength: 6 }), fc.option(repo, { nil: undefined }), (names, pin) => {
+      fc.property(fc.uniqueArray(repo, { maxLength: 6 }), fc.oneof(repo, fc.constant(''), fc.constant('nowhere')), (names, pin) => {
         const groups = names.map((r) => ({ repo: r, hue: 1, rows: [] }))
-        const out = pinnedGroups(groups, pin ?? '')
+        const out = pinnedGroups(groups, pin)
         assert.deepEqual([...out].map((g) => g.repo).sort(), [...names].sort(), 'a permutation')
-        const rest = out.slice(1).map((g) => g.repo)
-        assert.deepEqual(rest, names.filter((n) => n !== pin), 'the other repos keep sidebar order')
-        if (names.includes(pin ?? '')) assert.equal(out[0].repo, pin, 'the named repo is first')
-        else assert.deepEqual(out.map((g) => g.repo), names, 'an unknown repo changes nothing')
+        if (!names.includes(pin)) {
+          // Unknown, empty, or simply absent from the list: the sidebar order is handed back untouched.
+          assert.deepEqual(out.map((g) => g.repo), names, 'an unknown repo changes nothing')
+          return
+        }
+        assert.equal(out[0].repo, pin, 'the named repo is first')
+        assert.deepEqual(out.slice(1).map((g) => g.repo), names.filter((n) => n !== pin), 'the other repos keep sidebar order')
       }),
       { numRuns: 300 },
     )
@@ -369,23 +372,29 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     assert.match(canvas, /triggerIdentity\(ctx\.list\.rows, targetName\)/)
     // The sheet offers every repo's sessions (the desktop list), the open session's repo first; a pick
     // goes through the one switch handler.
-    assert.match(canvas, /pinnedGroups\(groups, repo\)/)
-    assert.doesNotMatch(canvas, /rows\.filter\(\(r\) => r\.repo === repo\)/, 'the sheet no longer hides the other repos')
+    const sheet = canvas.slice(canvas.indexOf('const SHEET_HEIGHT'), canvas.indexOf('const ActiveSlotContext'))
+    assert.match(sheet, /pinnedGroups\(/, 'the groups are pinned on the open session\'s repo')
+    assert.doesNotMatch(sheet, /rows\.filter\(\(r\) => r\.repo === repo\)/, 'the sheet no longer hides the other repos')
     assert.match(canvas, /switcherCtx\.onPick\(activeIndex, row\)/)
     assert.doesNotMatch(canvas, /<PaneSessionSwitcher slot=\{active\} phone/, 'the phone mounts no per-column dropdown trigger')
   })
 
   it('the phone sessions sheet is headed "Sessions", describes itself as the switcher and scrolls taller than the old sibling sheet', () => {
-    const sheet = canvas.slice(canvas.indexOf('function PhoneRepoSheet('), canvas.indexOf('const ActiveSlotContext'))
+    const sheet = canvas.slice(canvas.indexOf('const SHEET_HEIGHT'), canvas.indexOf('const ActiveSlotContext'))
     assert.match(sheet, /data-testid="phone-repo-sheet-title"[^>]*>\s*Sessions\s*<\/DrawerTitle>/, 'the title is "Sessions", not the repo name')
     assert.match(sheet, /<DrawerDescription>Switch session<\/DrawerDescription>/)
     assert.match(sheet, /aria-label="Sessions"/, 'the listbox carries the matching aria-label')
     assert.match(sheet, /data-testid="phone-repo-sheet-group"[^>]*data-repo=\{g\.repo\}/, 'each repo is its own group')
-    // The sheet is a real list on a phone: at least 65dvh tall, capped under the full screen, and its body scrolls.
+    // The sheet is a real list on a phone: at least 65dvh tall, capped below the full screen (the title
+    // bar stays visible above it), and its body scrolls.
     const height = /const SHEET_HEIGHT = '([^']+)'/.exec(sheet)?.[1] ?? ''
     const min = /h-\[(\d+)dvh\]/.exec(height)
     assert.ok(min && Number(min[1]) >= 65, `the sheet is tall enough to read as a list (${height || 'no height'})`)
-    assert.match(height, /max-h-\[(\d+)dvh\]/, 'the sheet leaves the title bar visible')
+    assert.match(height, /\bmax-h-\[(\d+dvh|calc\(100dvh-[^)]+\))\]/, 'the sheet leaves the title bar visible')
+    assert.doesNotMatch(height, /\bh-\[45dvh\]/, 'the old sibling-sheet height is gone')
+    // Only the list body scrolls, smoothly, and its own bottom padding travels with the rows so the
+    // last one never sits under a home indicator (the drawer's safe-area padding is outside the scroll).
+    assert.match(sheet, /scroll-smooth overflow-y-auto overscroll-contain p-1 pb-\[max\(0\.75rem,env\(safe-area-inset-bottom\)\)\]/, 'the list body scrolls and pads its own end')
     assert.match(sheet, /overflow-y-auto overscroll-contain/, 'the list body scrolls')
     assert.doesNotMatch(sheet, /No other session in this repo\./, 'the sibling-only empty copy is gone')
   })
@@ -438,9 +447,9 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     const label = switcher.slice(switcher.indexOf('className="am-switcher__repo'), switcher.indexOf('data-testid="switcher-label"'))
     assert.match(label, /min-w-0 flex-1 truncate font-semibold/, 'the label alone shrinks and truncates')
     // The trigger is Row 1's primary identity (15px semibold, h-7). The phone has no trigger here:
-    // its title opens the repo sibling sheet (SessionCanvas).
+    // its title opens the sessions sheet (SessionCanvas).
     assert.match(switcher, /'h-\[28px\] px-1.5 text-\[15px\] font-semibold'/)
-    assert.doesNotMatch(switcher, /phone \?/, 'the dropdown has no phone branch (the phone switches through its sibling sheet)')
+    assert.doesNotMatch(switcher, /phone \?/, 'the dropdown has no phone branch (the phone switches through its sessions sheet)')
     assert.match(switcher, /am-switcher__n shrink-0 font-mono text-\[11px\]/)
     assert.match(switcher, /am-switcher__pill shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-\[11px\]/)
     assert.match(switcher, /px-2 text-left text-\[14px\] text-foreground/, 'dropdown row titles are 14px')

@@ -2,7 +2,7 @@
  * `npm run e2e`: start the synthetic fixture backend, run the behavioural
  * gates (Sessions stability, pane chrome / toolbar, the left sidebar, its
  * simplified summary-first rail and its 48px collapsed strip, colour schemes, the per-viewport-tier layout profiles, the phone layout (no slots, full-screen
- * session, sibling sheet, tab bar, one-line placeholder), the per-column
+ * session, sessions sheet, tab bar, one-line placeholder), the per-column
  * session dropdown, Model Evals, the sidebar Model quality (24h) card,
  * then Fleet -> Shipping Speed, then read-only Decision Artifacts, then the
  * session widgets in the inbox reading pane) against the built

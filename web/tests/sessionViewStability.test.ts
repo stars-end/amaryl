@@ -157,7 +157,7 @@ describe('every sidebar open is one reducer open', () => {
     assert.match(reducer, /case 'switch': \{/)
     assert.equal(/LeadSwitch/.test(canvas + app), false, 'the OpenCode|agy|Both switch is gone')
     assert.match(canvas, /<PaneSessionSwitcher slot=\{index\} \/>/, 'every column header carries the dropdown')
-    assert.match(canvas, /<PhoneRepoSheetTrigger onOpen=/, 'the phone title switches through the repo sibling sheet, the same switchIn action')
+    assert.match(canvas, /<PhoneRepoSheetTrigger onOpen=/, 'the phone title switches through the sessions sheet, the same switchIn action')
   })
   it('App.openSession is reducer-only', () => {
     assert.equal(app.includes('openWorkspace'), false)

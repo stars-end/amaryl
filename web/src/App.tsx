@@ -2960,6 +2960,12 @@ export function App() {
             unreadSessionsCount={notifications.unreadSessionsCount}
             onNavigate={navigate}
             onSessions={() => {
+              // Already reading a session: re-navigating to it would do nothing, so the tab opens
+              // the full Sessions sheet over it instead.
+              if (route.name === 'session') {
+                setSheetOpen(true)
+                return
+              }
               if (panes.panes.left.targetName) navigate({ name: 'session' })
               else setSheetOpen(true)
             }}

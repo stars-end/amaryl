@@ -21,7 +21,7 @@
  *   8. the open list is an opaque, bordered, shadowed top-layer surface at the trigger's left edge
  *      and inside the viewport; trigger children never overlap at 1440x900; the phone title
  *      shows the repo dot, the active session's label and the harness pill and opens the bottom
- *      sheet of the repo's sibling sessions (gated in full in phoneLayout.e2e.mjs);
+ *      sheet of every session, the open repo first (gated in full in phoneLayout.e2e.mjs);
  *   9. in-slot switch keeps every sibling box and frame; the undo/notice toasts float below Row 2
  *      of every pane header and clear every composer;
  *  10. the desktop dropdown is >= 540px wide (viewport-clamped) with untruncated 13px titles that
@@ -332,7 +332,7 @@ await gate('6. The phone header switches sessions with no slot chrome', async ()
   })
   if (chrome.triggers + chrome.header > 0) fail(`phone: slot chrome present ${JSON.stringify(chrome)}`)
   else log('phone: no layout switcher, no desktop toolbar, no slot numbers')
-  // The phone title opens the bottom sheet of the repo's sibling sessions (not the popover list);
+  // The phone title opens the bottom sheet of every session (not the popover list);
   // the full sheet behaviour is gated in phoneLayout.e2e.mjs.
   const trigger = page.locator(`${TRIGGER}:visible`).first()
   await trigger.waitFor({ timeout: 5000 })
@@ -571,7 +571,7 @@ await gate('8. The dropdown surface is opaque and anchored; triggers never overl
     await ctx.close()
   }
   // Phone 390x844: the top-bar title shows the repo dot, the active session's label and the harness pill,
-  // and opens the repo sibling sheet below itself (phoneLayout.e2e.mjs gates the sheet).
+  // and opens the sessions sheet below itself (phoneLayout.e2e.mjs gates the sheet).
   {
     const { ctx, page } = await newPage({ width: 390, height: 844 })
     await openSessions(page, { visible: 1, slots: [OC('lumen-park')] })
@@ -1051,7 +1051,7 @@ await gate('10. Wide dropdown with untruncated titles; two-row headers with a >=
     await page.keyboard.press('Escape')
     await ctx.close()
   }
-  // Phone 390x844: no horizontal overflow; the title opens no dropdown (the repo sibling sheet
+  // Phone 390x844: no horizontal overflow; the title opens no dropdown (the sessions sheet
   // is gated in phoneLayout.e2e.mjs), and no pane header shows a Row 1 title that would repeat it.
   {
     const { ctx, page } = await newPage({ width: 390, height: 844 })
@@ -1067,8 +1067,8 @@ await gate('10. Wide dropdown with untruncated titles; two-row headers with a >=
       const r = el.getBoundingClientRect()
       return { x: r.x, right: r.right, w: r.width, vw: innerWidth }
     })
-    if (dg.x < 0 || dg.right > dg.vw) fail(`phone: sibling sheet leaves the viewport (${dg.x.toFixed(0)}..${dg.right.toFixed(0)} of ${dg.vw})`)
-    else log(`phone: the sibling sheet is a ${dg.w.toFixed(0)}px sheet inside the viewport, no dropdown opens`)
+    if (dg.x < 0 || dg.right > dg.vw) fail(`phone: the sessions sheet leaves the viewport (${dg.x.toFixed(0)}..${dg.right.toFixed(0)} of ${dg.vw})`)
+    else log(`phone: the sessions sheet is a ${dg.w.toFixed(0)}px sheet inside the viewport, no dropdown opens`)
     if ((await page.locator(`${LIST}`).count()) !== 0) fail('phone: the title opened the desktop dropdown')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'session-switcher-wide-phone-390x844.png') })
     await ctx.close()

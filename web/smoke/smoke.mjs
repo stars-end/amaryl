@@ -229,7 +229,7 @@ async function openLead(page, key) {
 }
 
 /**
- * Phone: open the repo sibling sheet from the session title and pick the session of `harness`
+ * Phone: open the sessions sheet from the session title and pick the session of `harness`
  * (the open session's lead or its agy buddy in the same repo).
  */
 async function pickPhoneSession(page, harness) {

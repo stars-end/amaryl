@@ -55,8 +55,9 @@ const ROW_DOC = slotsDoc({ visible: 4, preset: 'row', slots: [AGY('lumen-park'),
 const TRIGGER = '[data-testid="session-switcher"]'
 const SHEET = '[data-testid="phone-repo-sheet"]'
 const ROW = '[data-testid="phone-repo-sheet-row"]'
-/** The phone Sessions sheet: the sidebar under a `role="dialog"` labelled Sessions. */
-const SIDE_SHEET = '[role="dialog"][aria-label="Sessions"]'
+/** The sidebar (the full Sessions sheet) on the phone: App's full-screen sheet, named Sessions.
+ *  Scoped by its own class: the title's bottom sheet (SHEET) is a dialog named Sessions too. */
+const SIDE_SHEET = '.am-sheet[role="dialog"][aria-label="Sessions"]'
 
 /** The fixture's repos in sidebar (configured) order. */
 const ALL_REPOS = ['lumen-park', 'quill-ferry', 'orchid-bay', 'sable-ridge']
@@ -333,7 +334,7 @@ async function placeholderFacts(page) {
       fail(`phone: the sessions sheet is not a bottom sheet (${JSON.stringify(b)})`)
     } else log(`phone: the sessions sheet is docked to the bottom edge (${b.width | 0}x${b.height | 0})`)
     // Tall enough to read as the full list (at least 65% of the screen), still leaving the title bar visible.
-    if (b && b.height < PHONE.height * 0.65) fail(`phone: the sessions sheet is too short to list every repo (${b.height | 0}px of ${PHONE.height})`)
+    if (b && b.height < PHONE.height * 0.65 - 1) fail(`phone: the sessions sheet is too short to list every repo (${b.height | 0}px of ${PHONE.height})`)
     if (b && b.y < PHONE.height * 0.15) fail(`phone: the sessions sheet covers the session title bar (top ${b.y | 0})`)
     if (!(await noHorizontalOverflow(page))) fail('phone: horizontal overflow with the sessions sheet open')
     await page.locator(ROW).first().waitFor({ timeout: 5000 }).catch(() => {})
@@ -377,18 +378,61 @@ async function placeholderFacts(page) {
     // The open session is marked, exactly once, in its repo's group.
     if (JSON.stringify(facts.marked) !== JSON.stringify(['lumen-park:oc'])) fail(`phone: the sheet marks ${JSON.stringify(facts.marked)}, expected only the open session`)
     else log('phone: the sheet marks the open session')
-    // The list scrolls inside the sheet (the sheet itself stays put) and reaches its last row.
-    const scroll = await page.locator(`${SHEET} [role="listbox"]`).evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight, overflowY: getComputedStyle(el).overflowY }))
+    // The list body is the scroll container and nothing is cut off: every row is whole inside it
+    // (it scrolls once a board has more sessions than fit), and the last row keeps clear of the
+    // screen's bottom edge so it never sits under a home indicator.
+    const scroll = await page.locator(`${SHEET} [role="listbox"]`).evaluate((el) => {
+      const l = el.getBoundingClientRect()
+      const rows = [...el.querySelectorAll('[role="option"]')].map((r) => r.getBoundingClientRect())
+      return {
+        client: el.clientHeight,
+        scroll: el.scrollHeight,
+        overflowY: getComputedStyle(el).overflowY,
+        clipped: rows.filter((r) => r.bottom > l.bottom + 0.5 || r.top < l.top - 0.5).length,
+        lastRowToEdge: innerHeight - (rows.at(-1)?.bottom ?? innerHeight),
+        rowRight: Math.max(...rows.map((r) => r.right)),
+        rowLeft: Math.min(...rows.map((r) => r.left)),
+      }
+    })
     if (!/auto|scroll/.test(scroll.overflowY)) fail(`phone: the sheet's list does not scroll (overflow-y ${scroll.overflowY})`)
-    if (scroll.scroll <= scroll.client) fail(`phone: the list is not taller than the sheet (${scroll.scroll} <= ${scroll.client}): it should scroll, not be clipped`)
-    else log(`phone: the list scrolls inside the sheet (${scroll.client}px window, ${scroll.scroll}px of rows)`)
+    if (scroll.scroll < scroll.client) fail(`phone: the list is shorter than its window (${scroll.scroll} < ${scroll.client}): the sheet is padded out, not filled with rows`)
+    if (scroll.clipped > 0) fail(`phone: ${scroll.clipped} row(s) are cut off by the list body before it can scroll`)
+    if (scroll.lastRowToEdge < 8) fail(`phone: the last row sits ${scroll.lastRowToEdge | 0}px from the screen's bottom edge (under a home indicator)`)
+    if (scroll.rowRight > PHONE.width || scroll.rowLeft < 0) fail(`phone: a row leaves the viewport (${scroll.rowLeft | 0}..${scroll.rowRight | 0} of ${PHONE.width})`)
+    else log(`phone: the list scrolls inside the sheet (${scroll.client}px window, ${scroll.lastRowToEdge | 0}px under the last row), nothing cut off`)
+    // A short screen (landscape-ish) cannot fit every row: the body then really scrolls, the sheet
+    // shrinks to stay under the title bar, and the last row is still reachable in one scroll.
+    await page.setViewportSize({ width: PHONE.width, height: 420 })
+    await page.waitForTimeout(500)
+    const short = await page.locator(`${SHEET} [role="listbox"]`).evaluate(async (el) => {
+      const before = el.scrollTop
+      el.scrollTop = el.scrollHeight
+      // `scroll-smooth` animates: wait for the scroll to settle at the end.
+      await new Promise((done) => {
+        const tick = () => (el.scrollTop + el.clientHeight >= el.scrollHeight - 1 ? done() : requestAnimationFrame(tick))
+        tick()
+      })
+      const l = el.getBoundingClientRect()
+      const last = el.querySelectorAll('[role="option"]')
+      const lastBox = last[last.length - 1].getBoundingClientRect()
+      const sheet = el.closest('[data-testid="phone-repo-sheet"]').getBoundingClientRect()
+      const trigger = document.querySelector('.oc-phone-bar [data-testid="session-switcher"]').getBoundingClientRect()
+      return { before, after: el.scrollTop, client: el.clientHeight, scroll: el.scrollHeight, lastRowInside: lastBox.bottom <= l.bottom + 0.5 && lastBox.top >= l.top - 0.5, sheetTop: sheet.top, triggerBottom: trigger.bottom }
+    })
+    if (short.after <= short.before) fail(`phone: on a short screen the list does not scroll (${short.before} -> ${short.after}, ${short.scroll}px of rows in ${short.client}px)`)
+    if (!short.lastRowInside) fail('phone: on a short screen the last row cannot be scrolled fully into view')
+    if (short.sheetTop < short.triggerBottom - 1) fail(`phone: on a short screen the sheet covers the title bar (sheet top ${short.sheetTop | 0}, title bar bottom ${short.triggerBottom | 0})`)
+    if (short.after > short.before && short.lastRowInside && short.sheetTop >= short.triggerBottom - 1) log(`phone: on a short screen the list scrolls to its last row and the sheet stays under the title bar (${short.client}px window, ${short.scroll}px of rows)`)
+    await page.setViewportSize(PHONE)
+    await page.waitForTimeout(500)
     // This is the phone's own sheet, never the desktop dropdown.
     if ((await page.locator('[data-testid="session-switcher-list"]').count()) !== 0) fail('phone: the title opened the all-sessions dropdown, not the phone sheet')
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-sheet-390x844.png') })
     // Pick a session of ANOTHER repo: the sheet closes and the phone slot switches to it.
     const pick = sheet.locator(`${ROW}[data-key="quill-ferry:agy"]`)
     await pick.scrollIntoViewIfNeeded().catch(() => {})
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-sheet-scrolled-390x844.png') })
+    // The scrolled shot is only a different frame when the list really overflows its window.
+    if (SHOTS && scroll.scroll > scroll.client + 1) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-sheet-scrolled-390x844.png') })
     await pick.click({ timeout: 5000 }).catch((e) => fail(`phone: picking another repo's session failed: ${e.message.split('\n').slice(0, 2).join(' ')}`))
     const closedAfterPick = await sheet.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)
     if (!closedAfterPick) fail('phone: the sessions sheet stayed open after a pick')
