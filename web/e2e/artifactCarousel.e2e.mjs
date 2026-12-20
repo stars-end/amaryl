@@ -152,6 +152,16 @@ const checkDraftedNotSent = (label, f) => {
   }
 }
 
+/**
+ * The composer's value once it holds one, or '' if it never does: the box is visible
+ * before the queued draft lands in it, so reading it the moment it appears can read ''
+ * on a slow runner. An empty answer is still a failure, in the caller's own words.
+ */
+const draftedValue = async (composer) => {
+  await composer.page().waitForFunction((el) => el.value !== '', await composer.elementHandle(), { timeout: 5000 }).catch(() => {})
+  return composer.inputValue().catch(() => '')
+}
+
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `artifacts-carousel-${name}.png`) }) : Promise.resolve())
 
@@ -587,7 +597,7 @@ const frameFacts = (page) =>
   await page.locator('[data-route="session"]').waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail('pick-1440: Pick did not open a session'))
   const composer = page.locator('textarea').first()
   await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('pick-1440: no composer is on screen after Pick'))
-  const draft = await composer.inputValue().catch(() => '')
+  const draft = await draftedValue(composer)
   const rowTitle = await page.evaluate((id) => document.querySelector(`[data-testid="gallery-row"][data-id="${id}"]`)?.getAttribute('data-title') ?? '', pickedId)
   if (!draft) fail('pick-1440: the composer is empty after Pick')
   else if (rowTitle && !draft.includes(rowTitle)) fail(`pick-1440: the draft does not name the artifact "${rowTitle}" ("${draft}")`)
@@ -642,7 +652,7 @@ const frameFacts = (page) =>
   else log('pick-390: Pick made no POST: nothing was sent')
   const composer = page.locator('textarea').first()
   await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('pick-390: no composer is on screen after Pick'))
-  const draft = await composer.inputValue().catch(() => '')
+  const draft = await draftedValue(composer)
   if (!draft.includes('(lumen-park)')) fail(`pick-390: the composer does not hold a lumen-park draft ("${draft}")`)
   else log(`pick-390: the owning session's composer holds the draft: ${JSON.stringify(draft)}`)
   if ((await page.locator(CAROUSEL).count()) !== 0) fail('pick-390: the carousel is still over the session after Pick')
