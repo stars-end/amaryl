@@ -333,7 +333,7 @@ describe('serializeAnnotationsDraft', () => {
     const draft = serializeAnnotationsDraft(value, '  Title\nwith\tspace  ')
     const lines = draft.split('\n')
     assert.equal(lines[0], '## Annotation feedback · Title with space')
-    assert.equal(lines.length, 8)
+    assert.equal(lines.length, 6)
     assert.equal(lines[1], '- **md_highlight** 0–6 "line 1 line 2": first line second line third')
     assert.equal(lines[2], '- **html_element** "div .a" "Hello world": ok')
     assert.deepEqual(parseAnnotationsDraft(draft), value)

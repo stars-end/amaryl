@@ -110,6 +110,7 @@ import { ArtifactsView } from './views/ArtifactsView'
 import { listArtifacts } from './api'
 import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
+import { serializeAnnotationsDraft, type AnnotationPayload } from './lib/annotations'
 import { formatPT, setDisplayTimeZone } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
@@ -1271,11 +1272,12 @@ export function App() {
   /**
    * Pick, from the artifact carousel: draft a short reference into the composer of the
    * session that owns the artifact, and open that session so the founder sees it. It is
-   * a draft and nothing more: the same queue `draftInComposer` uses, never a send. When
-   * no live session owns the artifact nothing is drafted, and the carousel says so.
+   * a draft and nothing more: the same queue `draftInComposer` uses and the one
+   * `onSendAnnotations` shares, never a send. When no live session owns the artifact
+   * nothing is drafted, and the carousel says so.
    */
-  const pickArtifact = useCallback(
-    (manifest: ArtifactManifest, fileName: string | null): boolean => {
+  const queueArtifactDraft = useCallback(
+    (manifest: ArtifactManifest, text: string, label: string): boolean => {
       const targetName = pickDraftTarget(manifest, targets)
       if (!targetName) return false
       const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
@@ -1283,8 +1285,8 @@ export function App() {
         ...prev,
         [targetName]: {
           id: draftId,
-          text: pickDraftText(manifest, fileName),
-          label: `Picked artifact: ${manifest.title}`,
+          text,
+          label,
         },
       }))
       const origin = captureReturnOrigin()
@@ -1295,6 +1297,32 @@ export function App() {
       return true
     },
     [targets, captureReturnOrigin, openSession],
+  )
+
+  const pickArtifact = useCallback(
+    (manifest: ArtifactManifest, fileName: string | null): boolean =>
+      queueArtifactDraft(manifest, pickDraftText(manifest, fileName), `Picked artifact: ${manifest.title}`),
+    [queueArtifactDraft],
+  )
+
+  /**
+   * Send-to-draft, for artifact annotations: serialize the payload as a Markdown
+   * feedback block and queue it into the owning session's composer through the same
+   * `pendingDraftByTarget` queue as the carousel Pick; it never sends. A payload for
+   * another artifact, or one that fails validation, drafts nothing.
+   */
+  const onSendAnnotations = useCallback(
+    (manifest: ArtifactManifest, payload: AnnotationPayload): boolean => {
+      if (!payload || payload.artifact_id !== manifest.id) return false
+      let text: string
+      try {
+        text = serializeAnnotationsDraft(payload, manifest.title)
+      } catch {
+        return false
+      }
+      return queueArtifactDraft(manifest, text, `Annotation feedback: ${manifest.title}`)
+    },
+    [queueArtifactDraft],
   )
 
   // A soft alert's "Discuss with <repo> · agy": the alert's repo session, the alert as the chip.
@@ -2964,6 +2992,7 @@ export function App() {
         onSelect={(id) => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}), ...(id ? { artifactId: id } : {}) })}
         onClose={() => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}) })}
         onPick={pickArtifact}
+        onSendAnnotations={onSendAnnotations}
       />
     )
 

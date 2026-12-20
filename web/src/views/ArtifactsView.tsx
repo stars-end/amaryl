@@ -38,6 +38,7 @@ import {
   type ArtifactFile,
   type ArtifactManifest,
 } from '@/lib/artifactsGallery'
+import type { AnnotationPayload } from '@/lib/annotations'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
@@ -69,6 +70,13 @@ export interface ArtifactsViewProps {
    * session owns the artifact, which the carousel then says. Never sends.
    */
   onPick?: (manifest: ArtifactManifest, fileName: string | null) => boolean
+  /**
+   * Send-to-draft for artifact annotations: serialize `payload` into a Markdown
+   * feedback block and queue it into the owning session's composer through the
+   * same Pick path. Never sends. Wired for the annotation viewer; no visible
+   * viewer calls it yet.
+   */
+  onSendAnnotations?: (manifest: ArtifactManifest, payload: AnnotationPayload) => boolean
 }
 
 /** The same-origin source of one stored file: opaque id, validated name, nothing else. */
