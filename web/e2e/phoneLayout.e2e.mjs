@@ -4,11 +4,14 @@
  *     pane headers are not rendered at all (not merely CSS-hidden), and one session is on
  *     screen whatever the phone profile held;
  *   - the session is full-screen: it fills the viewport, with no horizontal overflow;
- *   - the bottom tab bar stays on the session route, so the sidebar is one tap away;
- *   - tapping the session title opens a bottom sheet of the sibling sessions in the same
- *     repo; choosing one switches to it;
- *   - that sheet dismisses the way a phone sheet must: a tap on the backdrop closes it, and a
- *     drag down follows the pointer and closes it when let go;
+ *   - the bottom tab bar stays on the session route, so the sidebar is one tap away, and
+ *     tapping the Sessions tab while already on a session opens that sidebar sheet (the
+ *     tab is never a no-op);
+ *   - tapping the session title opens a bottom sheet of EVERY session, grouped by repo like
+ *     the desktop dropdown: the open session's repo first, the other repos below it with
+ *     their repo-hue dot headers; choosing a session from another repo switches to it;
+ *   - that sheet dismisses the way a phone sheet must: a tap on the backdrop, a drag down
+ *     that follows the pointer, and Escape each close it;
  *   - the composer placeholder stays on one line, unclipped (scrollWidth <= clientWidth and
  *     scrollHeight <= clientHeight).
  *
@@ -16,7 +19,10 @@
  * still render the toolbar, the layout presets and one session per column.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs): made-up repos and
- * leads only, no real session, path or host.
+ * leads only, no real session, path or host. The fixture serves four repos
+ * (`lumen-park`, `quill-ferry`, `orchid-bay`, `sable-ridge`), each with one OpenCode lead and
+ * one native agy buddy; two of them also carry a needs-you worker, which the list surfaces as
+ * its own row.
  *
  *   node e2e/phoneLayout.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  */
@@ -48,6 +54,53 @@ const ROW_DOC = slotsDoc({ visible: 4, preset: 'row', slots: [AGY('lumen-park'),
 
 const TRIGGER = '[data-testid="session-switcher"]'
 const SHEET = '[data-testid="phone-repo-sheet"]'
+const ROW = '[data-testid="phone-repo-sheet-row"]'
+/** The phone Sessions sheet: the sidebar under a `role="dialog"` labelled Sessions. */
+const SIDE_SHEET = '[role="dialog"][aria-label="Sessions"]'
+
+/** The fixture's repos in sidebar (configured) order. */
+const ALL_REPOS = ['lumen-park', 'quill-ferry', 'orchid-bay', 'sable-ridge']
+/** The repos after the open session's: the list pins that one first, the rest keep sidebar order. */
+const OTHER_REPOS = ALL_REPOS.filter((r) => r !== 'lumen-park')
+
+/** Open the sessions sheet from the title and let its slide-in finish. Never throws: a sheet
+ *  that did not open is reported by the caller, and returns false so it can skip what needs one. */
+const openSheet = async (page) => {
+  const opened = await page
+    .locator('.oc-phone-bar ' + TRIGGER)
+    .click({ timeout: 8000 })
+    .then(() => page.locator(SHEET).waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false))
+    .catch(() => false)
+  if (!opened) return false
+  // Vaul slides the sheet in: measure once its transform is final.
+  await page
+    .waitForFunction(
+      (sel) => {
+        const el = document.querySelector(sel)
+        return el && el.getAnimations().every((a) => a.playState === 'finished')
+      },
+      SHEET,
+      { timeout: 5000 },
+    )
+    .catch(() => {})
+  return true
+}
+const session = (page) => page.locator('.oc-phone-bar ' + TRIGGER).getAttribute('data-session')
+const sheetFacts = (page) =>
+  page.locator(SHEET).evaluate((el) => ({
+    title: (el.querySelector('[data-testid="phone-repo-sheet-title"]')?.textContent || '').trim(),
+    description: (el.querySelector('[data-slot="drawer-description"]')?.textContent || '').trim(),
+    listLabel: el.querySelector('[role="listbox"]')?.getAttribute('aria-label') ?? null,
+    // The repo groups in document order, each with its hue and its rows' keys.
+    groups: [...el.querySelectorAll('[data-testid="phone-repo-sheet-group"]')].map((g) => ({
+      repo: g.getAttribute('data-repo'),
+      hue: g.style.getPropertyValue('--repo-h').trim(),
+      header: (g.querySelector('[data-testid="phone-repo-sheet-group-name"]')?.textContent || '').trim(),
+      hasDot: Boolean(g.querySelector('.am-switcher__dot')),
+      rows: [...g.querySelectorAll('[role="option"]')].map((r) => r.getAttribute('data-key')),
+    })),
+    marked: [...el.querySelectorAll('[role="option"][aria-selected="true"]')].map((r) => r.getAttribute('data-key')),
+  }))
 
 async function newPage(viewport) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
@@ -213,105 +266,192 @@ async function placeholderFacts(page) {
     const name = await page.locator(`${TRIGGER}:visible`).first().getAttribute('data-session')
     if (name !== 'lumen-park:oc') fail(`phone: returning through the tab bar landed on ${JSON.stringify(name)}, expected the open session`)
     else log('phone: Home and back through the tab bar returns to the open session')
+    // Already on a session: the Sessions tab is not a no-op, it opens the full Sessions sheet
+    // (the sidebar) over the session, which stays on screen underneath.
+    await tabbar.locator('button', { hasText: 'Sessions' }).click()
+    const sideSheet = page.locator(SIDE_SHEET)
+    const sideOpened = await sideSheet.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false)
+    if (!sideOpened) fail('phone: tapping the Sessions tab while on a session did not open the Sessions sheet')
+    else {
+      const side = await sideSheet.evaluate((el) => {
+        const b = el.getBoundingClientRect()
+        return { x: b.x, y: b.y, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight, sidebar: Boolean(el.querySelector('.am-sidebar')) }
+      })
+      if (Math.abs(side.x) > 1 || Math.abs(side.y) > 1 || Math.abs(side.w - side.vw) > 1) fail(`phone: the Sessions sheet does not cover the screen (${JSON.stringify(side)})`)
+      else if (!side.sidebar) fail('phone: the Sessions sheet is not the sidebar')
+      else log(`phone: the Sessions tab opens the full Sessions sheet over the session (${side.w | 0}x${side.h | 0})`)
+      if ((await page.locator('.am-app').getAttribute('data-route')) !== 'session') fail('phone: opening the Sessions sheet left the session route')
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-tab-sheet-390x844.png') })
+      // It closes the way the phone sheets do (Escape; the sidebar's own Close button) and leaves the session on screen.
+      await page.keyboard.press('Escape').catch(() => {})
+      const byEscape = await sideSheet.waitFor({ state: 'detached', timeout: 2500 }).then(() => true, () => false)
+      if (!byEscape) {
+        // The sidebar sheet has a Close button; a tap on it is its own dismissal.
+        const close = sideSheet.locator('button[aria-label="Close"]')
+        if ((await close.count()) > 0) await close.first().click({ timeout: 2500 }).catch(() => {})
+      }
+      const gone = await sideSheet.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)
+      if (!gone) fail('phone: the Sessions sheet opened from the tab stays open after Escape / Close')
+      else log(`phone: the Sessions sheet opened from the tab closes (${byEscape ? 'Escape' : 'its Close button'})`)
+      if ((await session(page)) !== 'lumen-park:oc') fail(`phone: opening the Sessions sheet from the tab changed the session to ${await session(page)}`)
+      else log('phone: the Sessions tab left the open session on screen')
+      if (!(await noHorizontalOverflow(page))) fail('phone: horizontal overflow after closing the Sessions sheet')
+    }
+    // From another route the tab still navigates to the session (it never opens the sheet over Home).
+    await tabbar.locator('button', { hasText: 'Home' }).click()
+    await page.waitForFunction(() => document.querySelector('.am-app')?.getAttribute('data-route') !== 'session', null, { timeout: 5000 })
+    await tabbar.locator('button', { hasText: 'Sessions' }).click()
+    await page.waitForFunction(() => document.querySelector('.am-app')?.getAttribute('data-route') === 'session', null, { timeout: 5000 })
+    if ((await sideSheet.count()) !== 0) fail('phone: the Sessions tab left the Sessions sheet open after navigating from Home')
+    else log('phone: from Home the Sessions tab still navigates to the session')
   }
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-tabbar-390x844.png') })
   await ctx.close()
 }
 
-// ---- 4. Phone: tapping the title opens the repo's sibling sheet; a pick switches ----
+// ---- 4. Phone: tapping the title opens the sessions sheet: every repo, the open one first; a pick switches ----
 {
   const { ctx, page } = await newPage(PHONE)
   await openPhone(page)
-  if ((await page.locator(SHEET).count()) !== 0) fail('phone: the sibling sheet is rendered before the title is tapped')
-  const trigger = page.locator('.oc-phone-bar ' + TRIGGER)
-  await trigger.click()
+  if ((await page.locator(SHEET).count()) !== 0) fail('phone: the sessions sheet is rendered before the title is tapped')
+  const openedFirst = await openSheet(page)
   const sheet = page.locator(SHEET)
-  await sheet.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('phone: tapping the session title did not open the sibling sheet'))
-  if ((await sheet.count()) > 0) {
-    // A bottom sheet: pinned to the bottom edge, not a menu under the trigger.
-    // Vaul slides the sheet in: measure once its transform is final.
+  if (!openedFirst) fail('phone: tapping the session title did not open the sessions sheet')
+  if (openedFirst) {
+    // A bottom sheet: pinned to the bottom edge, not a menu under the trigger, and never
+    // over the title bar.
     await page.waitForFunction(
       (sel) => {
         const el = document.querySelector(sel)
-        return el && el.getAnimations().every((a) => a.playState === 'finished') && Math.abs(el.getBoundingClientRect().bottom - innerHeight) < 1
+        return el && Math.abs(el.getBoundingClientRect().bottom - innerHeight) < 1
       },
       SHEET,
       { timeout: 5000 },
     ).catch(() => {})
     const b = await sheet.boundingBox()
     if (!b || Math.abs(b.y + b.height - PHONE.height) > 1 || b.x < -1 || b.right > PHONE.width + 1) {
-      fail(`phone: the sibling sheet is not a bottom sheet (${JSON.stringify(b)})`)
-    } else log(`phone: the sibling sheet is docked to the bottom edge (${b.width | 0}x${b.height | 0})`)
-    if (b.y < PHONE.height * 0.2) fail(`phone: the sibling sheet covers the session (top ${b.y | 0})`)
-    const rows = sheet.locator('[data-testid="phone-repo-sheet-row"]')
-    await rows.first().waitFor({ timeout: 5000 }).catch(() => {})
-    const keys = await rows.evaluateAll((els) => els.map((el) => ({ key: el.getAttribute('data-key'), repo: el.getAttribute('data-repo'), label: (el.textContent || '').replace(/\s+/g, ' ').trim() })))
-    const got = keys.map((k) => k.key).sort()
-    const want = ['lumen-park:agy', 'lumen-park:oc'].sort()
-    if (JSON.stringify(got) !== JSON.stringify(want)) fail(`phone: the sheet lists ${JSON.stringify(got)}, expected only the repo's sessions ${JSON.stringify(want)}`)
-    else if (keys.some((k) => k.repo !== 'lumen-park')) fail(`phone: a row names another repo (${JSON.stringify(keys)})`)
-    else log(`phone: the sheet lists only the siblings in the same repo (${keys.map((k) => k.label).join(' | ')})`)
-    const title = await sheet.locator('[data-testid="phone-repo-sheet-title"]').innerText().catch(() => '')
-    if (!/lumen-park/.test(title)) fail(`phone: the sheet title ${JSON.stringify(title)} does not name the repo`)
-    else log(`phone: the sheet is titled with the repo (${JSON.stringify(title.trim())})`)
-    const current = await sheet.locator('[role="option"][aria-selected="true"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-key')))
-    if (JSON.stringify(current) !== '["lumen-park:oc"]') fail(`phone: the sheet does not mark the open session (${JSON.stringify(current)})`)
+      fail(`phone: the sessions sheet is not a bottom sheet (${JSON.stringify(b)})`)
+    } else log(`phone: the sessions sheet is docked to the bottom edge (${b.width | 0}x${b.height | 0})`)
+    // Tall enough to read as the full list (at least 65% of the screen), still leaving the title bar visible.
+    if (b && b.height < PHONE.height * 0.65) fail(`phone: the sessions sheet is too short to list every repo (${b.height | 0}px of ${PHONE.height})`)
+    if (b && b.y < PHONE.height * 0.15) fail(`phone: the sessions sheet covers the session title bar (top ${b.y | 0})`)
+    if (!(await noHorizontalOverflow(page))) fail('phone: horizontal overflow with the sessions sheet open')
+    await page.locator(ROW).first().waitFor({ timeout: 5000 }).catch(() => {})
+    const facts = await sheetFacts(page)
+    // Grouped by repo, the open session's repo first, the rest in sidebar order.
+    const gotRepos = facts.groups.map((g) => g.repo)
+    const wantRepos = ['lumen-park', ...OTHER_REPOS]
+    if (JSON.stringify(gotRepos) !== JSON.stringify(wantRepos)) fail(`phone: the sheet's repo groups are ${JSON.stringify(gotRepos)}, expected the open repo first then ${JSON.stringify(OTHER_REPOS)}`)
+    else log(`phone: the sheet groups ${gotRepos.length} repos, the open session's first (${gotRepos.join(' | ')})`)
+    // Every group has its own hue dot and names the repo (the rows do not repeat it).
+    const nameless = facts.groups.filter((g) => !g.hasDot || g.header !== g.repo)
+    if (nameless.length) fail(`phone: repo groups without a hue dot header naming the repo: ${JSON.stringify(nameless)}`)
+    // Each repo wears its own hue (the sidebar palette by position: no two groups share one).
+    const hues = facts.groups.map((g) => g.hue)
+    if (facts.groups.length === 0) fail('phone: the sheet has no repo group headers at all')
+    else if (nameless.length) fail(`phone: repo groups without a hue dot header naming the repo: ${JSON.stringify(nameless)}`)
+    // Each repo wears its own hue (the sidebar palette by position: no two groups share one).
+    else if (hues.some((h) => !h) || new Set(hues).size !== hues.length) fail(`phone: repo group hues ${JSON.stringify(hues)} are not one distinct hue per repo`)
+    else log(`phone: every repo group has its own hue dot header (${hues.join(', ')})`)
+    // The rows: every session the fixture serves, each under its repo, in the order the desktop list uses.
+    const lumen = facts.groups[0]?.rows ?? []
+    if (JSON.stringify(lumen) !== JSON.stringify(['lumen-park:agy', 'lumen-park:oc'])) fail(`phone: the open repo lists ${JSON.stringify(lumen)}, expected its two sessions`)
+    else log('phone: the open repo\'s sessions are listed first')
+    const wantRows = {
+      'quill-ferry': ['quill-ferry:agy', 'quill-ferry:oc', 'worker:w_qf_3'],
+      'orchid-bay': ['orchid-bay:agy', 'orchid-bay:oc'],
+      'sable-ridge': ['sable-ridge:agy', 'sable-ridge:oc', 'worker:w_sr_1'],
+    }
+    const wrongRows = Object.entries(wantRows).filter(([repo, want]) => {
+      const got = facts.groups.find((g) => g.repo === repo)?.rows
+      return JSON.stringify(got) !== JSON.stringify(want)
+    })
+    if (wrongRows.length) {
+      for (const [repo, want] of wrongRows) fail(`phone: ${repo} lists ${JSON.stringify(facts.groups.find((g) => g.repo === repo)?.rows)}, expected ${JSON.stringify(want)}`)
+    } else log('phone: the other repos\' sessions are listed below the open repo (needs-you workers included)')
+    // The header names the sheet a sessions switcher (not one repo).
+    if (facts.title !== 'Sessions') fail(`phone: the sheet title is ${JSON.stringify(facts.title)}, expected "Sessions"`)
+    if (facts.description !== 'Switch session') fail(`phone: the sheet description is ${JSON.stringify(facts.description)}, expected "Switch session"`)
+    if (facts.listLabel !== 'Sessions') fail(`phone: the list aria-label is ${JSON.stringify(facts.listLabel)}, expected "Sessions"`)
+    if (facts.title === 'Sessions' && facts.description === 'Switch session' && facts.listLabel === 'Sessions') log('phone: the sheet is headed "Sessions" and describes itself as "Switch session"')
+    // The open session is marked, exactly once, in its repo's group.
+    if (JSON.stringify(facts.marked) !== JSON.stringify(['lumen-park:oc'])) fail(`phone: the sheet marks ${JSON.stringify(facts.marked)}, expected only the open session`)
     else log('phone: the sheet marks the open session')
-    // Sibling repos' sessions are not offered here.
-    if ((await page.locator('[data-testid="session-switcher-list"]').count()) !== 0) fail('phone: the title opened the all-sessions dropdown, not the sibling sheet')
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sibling-sheet-390x844.png') })
-    await page.locator(`${SHEET} [data-key="lumen-park:agy"]`).click({ timeout: 5000 }).catch((e) => fail(`phone: picking the sibling row failed: ${e.message.split('\n').slice(0, 2).join(' ')}`))
-    await page.locator(SHEET).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail('phone: the sibling sheet stayed open after a pick'))
-    await page.waitForFunction(() => document.querySelector('.oc-phone-bar [data-testid="session-switcher"]')?.getAttribute('data-session') === 'lumen-park:agy', null, { timeout: 8000 }).catch(() => {})
-    const after = await page.locator('.oc-phone-bar ' + TRIGGER).getAttribute('data-session')
-    if (after !== 'lumen-park:agy') fail(`phone: picking the sibling left the title on ${JSON.stringify(after)}`)
-    else log('phone: picking a sibling switched the session to it')
+    // The list scrolls inside the sheet (the sheet itself stays put) and reaches its last row.
+    const scroll = await page.locator(`${SHEET} [role="listbox"]`).evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight, overflowY: getComputedStyle(el).overflowY }))
+    if (!/auto|scroll/.test(scroll.overflowY)) fail(`phone: the sheet's list does not scroll (overflow-y ${scroll.overflowY})`)
+    if (scroll.scroll <= scroll.client) fail(`phone: the list is not taller than the sheet (${scroll.scroll} <= ${scroll.client}): it should scroll, not be clipped`)
+    else log(`phone: the list scrolls inside the sheet (${scroll.client}px window, ${scroll.scroll}px of rows)`)
+    // This is the phone's own sheet, never the desktop dropdown.
+    if ((await page.locator('[data-testid="session-switcher-list"]').count()) !== 0) fail('phone: the title opened the all-sessions dropdown, not the phone sheet')
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-sheet-390x844.png') })
+    // Pick a session of ANOTHER repo: the sheet closes and the phone slot switches to it.
+    const pick = sheet.locator(`${ROW}[data-key="quill-ferry:agy"]`)
+    await pick.scrollIntoViewIfNeeded().catch(() => {})
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-sheet-scrolled-390x844.png') })
+    await pick.click({ timeout: 5000 }).catch((e) => fail(`phone: picking another repo's session failed: ${e.message.split('\n').slice(0, 2).join(' ')}`))
+    const closedAfterPick = await sheet.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)
+    if (!closedAfterPick) fail('phone: the sessions sheet stayed open after a pick')
+    await page.waitForFunction(() => document.querySelector('.oc-phone-bar [data-testid="session-switcher"]')?.getAttribute('data-session') === 'quill-ferry:agy', null, { timeout: 8000 }).catch(() => {})
+    const after = await session(page)
+    if (after !== 'quill-ferry:agy') fail(`phone: picking another repo's session left the title on ${JSON.stringify(after)}`)
+    else log('phone: picking a session from another repo switched to it')
     const agy = await page.locator('[data-testid="agy-native-pane"]:visible, .agy-feed:visible').first().isVisible().catch(() => false)
-    if (!agy) fail('phone: the agy sibling is not on screen after the pick')
+    if (!agy) fail('phone: the picked agy session is not on screen after the pick')
     const live = await page.evaluate(() => JSON.parse(window.localStorage.getItem('amaryl.cockpit.profiles.v1') || 'null')?.profiles?.phone)
-    if (live?.visible !== 1 || live?.slots?.[0]?.targetName !== 'lumen-park:agy') fail(`phone: the phone profile is ${JSON.stringify(live?.visible)} / ${live?.slots?.[0]?.targetName}`)
-    // The sheet now offers the siblings of the new session (same repo, the other harness marked).
-    await page.locator('.oc-phone-bar ' + TRIGGER).click()
-    await sheet.waitFor({ state: 'visible', timeout: 5000 })
-    const marked = await sheet.locator('[role="option"][aria-selected="true"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-key')))
-    if (JSON.stringify(marked) !== '["lumen-park:agy"]') fail(`phone: reopened, the sheet marks ${JSON.stringify(marked)}`)
-    else log('phone: reopened, the sheet marks the new session')
-    // Escape closes without a pick.
+    if (live?.visible !== 1 || live?.slots?.[0]?.targetName !== 'quill-ferry:agy') fail(`phone: the phone profile is ${JSON.stringify(live?.visible)} / ${live?.slots?.[0]?.targetName}`)
+    // The title now names the new session and its repo's hue.
+    const trig = await page.locator('.oc-phone-bar ' + TRIGGER).evaluate((el) => ({ repo: el.getAttribute('data-repo'), label: (el.querySelector('[data-testid="switcher-label"]')?.textContent || '').trim() }))
+    if (trig.repo !== 'quill-ferry') fail(`phone: the title names repo ${JSON.stringify(trig.repo)} after the pick, expected quill-ferry`)
+    // Reopened, the sheet now pins the NEW session's repo first and marks the new session. Only
+    // reached when the pick closed the sheet (a sheet still open blocks its own title).
+    if (!closedAfterPick) fail('phone: skipped the reopen check: the sheet never closed after the pick')
+    else {
+      const reopenedOk = await openSheet(page)
+      if (!reopenedOk) fail('phone: the title did not reopen the sheet after the pick')
+      else {
+        const reopened = await sheetFacts(page)
+        const reRepos = reopened.groups.map((g) => g.repo)
+        if (JSON.stringify(reRepos) !== JSON.stringify(['quill-ferry', ...ALL_REPOS.filter((r) => r !== 'quill-ferry')])) fail(`phone: reopened, the sheet groups ${JSON.stringify(reRepos)}, expected the new repo first`)
+        else log('phone: reopened, the sheet pins the new session\'s repo first')
+        if (JSON.stringify(reopened.marked) !== JSON.stringify(['quill-ferry:agy'])) fail(`phone: reopened, the sheet marks ${JSON.stringify(reopened.marked)}`)
+        else log('phone: reopened, the sheet marks the new session')
+        // Escape closes without a pick.
+        await page.keyboard.press('Escape')
+        await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail('phone: Escape did not close the sessions sheet'))
+      }
+      if ((await session(page)) !== 'quill-ferry:agy') fail('phone: closing the sheet changed the session')
+      if (!(await noHorizontalOverflow(page))) fail('phone: horizontal overflow after switching to another repo')
+    }
+  }
+  // A failed pick may leave the sheet up: close it so the next section starts from a closed one.
+  if ((await page.locator(SHEET).count()) > 0) {
     await page.keyboard.press('Escape')
-    await page.locator(SHEET).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail('phone: Escape did not close the sibling sheet'))
-    if (await page.locator('.oc-phone-bar ' + TRIGGER).getAttribute('data-session') !== 'lumen-park:agy') fail('phone: closing the sheet changed the session')
+    await page.locator(SHEET).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
   }
   await ctx.close()
 }
 
-// ---- 5. Phone: the sibling sheet dismisses on a backdrop tap and on a drag down ----
+// ---- 5. Phone: the sessions sheet dismisses on a backdrop tap and on a drag down ----
 {
   const { ctx, page } = await newPage(PHONE)
   await openPhone(page)
   const sheet = page.locator(SHEET)
   const open = async () => {
-    await page.locator('.oc-phone-bar ' + TRIGGER).click()
-    await sheet.waitFor({ state: 'visible', timeout: 5000 })
-    // Let the slide-in finish: vaul ignores a press that lands inside its open animation.
-    await page.waitForFunction(
-      (sel) => {
-        const el = document.querySelector(sel)
-        return el && el.getAnimations().every((a) => a.playState === 'finished')
-      },
-      SHEET,
-      { timeout: 5000 },
-    ).catch(() => {})
+    // The slide-in has finished once openSheet resolves (vaul ignores a press inside its open animation).
+    const ok = await openSheet(page)
+    if (!ok) fail('phone: the title did not open the sessions sheet')
+    return ok
   }
-  const session = () => page.locator('.oc-phone-bar ' + TRIGGER).getAttribute('data-session')
   /** A gesture that should have closed the sheet; a sheet that survived is a failure, and is
    *  then closed with Escape so the next gesture starts from the same closed state. */
   const dismissed = async (what) => {
     const gone = await sheet.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)
     if (!gone) {
-      fail(`phone: ${what} did not close the sibling sheet`)
+      fail(`phone: ${what} did not close the sessions sheet`)
       await page.keyboard.press('Escape')
       await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
-    } else log(`phone: ${what} closes the sibling sheet`)
+    } else log(`phone: ${what} closes the sessions sheet`)
     return gone
   }
 
@@ -319,12 +459,12 @@ async function placeholderFacts(page) {
   await open()
   await page.mouse.click(PHONE.width / 2, PHONE.height * 0.1)
   await dismissed('a tap on the backdrop')
-  if ((await session()) !== 'lumen-park:oc') fail(`phone: the backdrop tap changed the session to ${await session()}`)
+  if ((await session(page)) !== 'lumen-park:oc') fail(`phone: the backdrop tap changed the session to ${await session(page)}`)
 
   // A drag down from the sheet's grab handle follows the pointer, then lets go and dismisses.
   await open()
   const start = await sheet.boundingBox()
-  if (!start) fail('phone: the sibling sheet has no box to drag')
+  if (!start) fail('phone: the sessions sheet has no box to drag')
   else {
     const x = start.x + start.width / 2
     const y = start.y + Math.min(14, start.height / 4)
@@ -335,24 +475,24 @@ async function placeholderFacts(page) {
     await page.mouse.move(x, y + 20, { steps: 4 })
     await page.mouse.move(x, dragTo, { steps: 10 })
     const mid = await sheet.boundingBox()
-    if (!mid) fail('phone: the sibling sheet unmounted while it was still being dragged')
+    if (!mid) fail('phone: the sessions sheet unmounted while it was still being dragged')
     else if (mid.y < start.y + (dragTo - y) * 0.5) {
-      fail(`phone: dragging the sibling sheet down does not move it (top ${start.y | 0} -> ${mid.y | 0}, pointer moved ${(dragTo - y) | 0}px)`)
-    } else log(`phone: the sibling sheet follows a drag down (top ${start.y | 0} -> ${mid.y | 0})`)
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sibling-sheet-drag-390x844.png') })
+      fail(`phone: dragging the sessions sheet down does not move it (top ${start.y | 0} -> ${mid.y | 0}, pointer moved ${(dragTo - y) | 0}px)`)
+    } else log(`phone: the sessions sheet follows a drag down (top ${start.y | 0} -> ${mid.y | 0})`)
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-sheet-drag-390x844.png') })
     await page.mouse.up()
     await dismissed('a drag down')
     // The slide-out takes half a second; capture the session once the overlay has gone too.
     if (SHOTS) {
       await page.waitForTimeout(700)
-      await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sibling-sheet-dismissed-390x844.png') })
+      await page.screenshot({ path: path.join(SHOTS, 'phone-layout-sessions-sheet-dismissed-390x844.png') })
     }
   }
-  if ((await session()) !== 'lumen-park:oc') fail(`phone: the drag dismissal changed the session to ${await session()}`)
+  if ((await session(page)) !== 'lumen-park:oc') fail(`phone: the drag dismissal changed the session to ${await session(page)}`)
   else log('phone: dismissing the sheet leaves the open session on screen')
   // Dismissing by drag leaves no stuck pointer or drag state behind: the title opens it again.
   await open()
-  if ((await sheet.count()) !== 1) fail('phone: the sibling sheet does not reopen after a drag dismissal')
+  if ((await sheet.count()) !== 1) fail('phone: the sessions sheet does not reopen after a drag dismissal')
   await page.keyboard.press('Escape')
   await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail('phone: Escape did not close the reopened sheet'))
   await ctx.close()
@@ -381,11 +521,12 @@ async function placeholderFacts(page) {
   const grown = await page.locator('textarea[data-composer]:visible').first().boundingBox()
   if (!grown || grown.height <= before + f.lineHeight) fail(`phone: the composer no longer grows with typed text (${before} -> ${grown?.height})`)
   else log(`phone: typed text still grows the composer (${before | 0} -> ${grown.height | 0})`)
-  // The agy buddy's composer too.
-  await page.locator('.oc-phone-bar ' + TRIGGER).click()
-  await page.locator(SHEET).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
-  const buddy = page.locator(SHEET).locator('[data-key="lumen-park:agy"]')
-  if ((await buddy.count()) > 0) {
+  // The agy buddy's composer too (picked through the sessions sheet: the open repo's rows sit first).
+  await openSheet(page)
+  const buddy = page.locator(SHEET).locator(`${ROW}[data-key="lumen-park:agy"]`)
+  if ((await buddy.count()) === 0) fail('phone: the sheet does not offer the open repo\'s agy buddy')
+  else {
+    await buddy.scrollIntoViewIfNeeded().catch(() => {})
     await buddy.click()
     await page.waitForFunction(() => document.querySelector('.oc-phone-bar [data-testid="session-switcher"]')?.getAttribute('data-session') === 'lumen-park:agy', null, { timeout: 8000 }).catch(() => {})
     await page.waitForTimeout(500)

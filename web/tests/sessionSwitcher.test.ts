@@ -11,7 +11,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fc from 'fast-check'
 
-import { buildSwitcherList, filterSwitcherRows, HARNESS_PILL, switcherRollup, titleRepeatsTrigger, triggerIdentity } from '../src/sessions/sessionSwitcherModel.ts'
+import { buildSwitcherList, filterSwitcherRows, HARNESS_PILL, pinnedGroups, switcherRollup, titleRepeatsTrigger, triggerIdentity } from '../src/sessions/sessionSwitcherModel.ts'
 import { initialSlotState, slots, isVisible, slotOfSession, type OpenedSession, type SlotState } from '../src/sessions/slotReducer.ts'
 import { defaultLayout, makeSlot, MAX_SLOTS, type SlotsLayout } from '../src/sessions/paneSlots.ts'
 import { paneMenuItems } from '../src/sessions/paneMenu.ts'
@@ -139,6 +139,55 @@ describe('switcher model: needs-you, unread and the off-screen roll-up', () => {
     // A needs-you session in a hidden slot still counts: the user cannot see it.
     const hidden = buildSwitcherList(m, layout(['alpha:oc', 'bravo:oc', 'charlie:oc', ''], 1), badges)
     assert.deepEqual(switcherRollup(hidden.rows), { needsYou: 1, unread: 1 })
+  })
+})
+
+describe('phone sheet model: every repo, the open session\'s repo pinned first', () => {
+  it('lists every group; the open session\'s repo moves to the top, the rest keep sidebar order', () => {
+    const list = buildSwitcherList(model, layout(['charlie:oc', ''], 1))
+    // Sidebar order is bravo, alpha, charlie; the open session lives in charlie.
+    assert.deepEqual(pinnedGroups(list.groups, 'charlie').map((g) => g.repo), ['charlie', 'bravo', 'alpha'])
+    // The groups are the very same objects (no row is rebuilt or reordered inside a repo).
+    const by = Object.fromEntries(list.groups.map((g) => [g.repo, g]))
+    assert.equal(pinnedGroups(list.groups, 'charlie')[0], by.charlie)
+    assert.deepEqual(pinnedGroups(list.groups, 'charlie')[1].rows, by.bravo.rows)
+  })
+
+  it('a repo already first stays first, and the row order inside each repo never changes', () => {
+    const list = buildSwitcherList(model, layout(['bravo:oc', ''], 1))
+    assert.deepEqual(pinnedGroups(list.groups, 'bravo'), list.groups)
+    const pinned = pinnedGroups(list.groups, 'charlie')
+    assert.deepEqual(pinned.flatMap((g) => g.rows.map((r) => r.key)), ['charlie:agy', 'charlie:oc', 'bravo:agy', 'bravo:oc', 'alpha:agy', 'alpha:oc'])
+  })
+
+  it('an unknown or empty repo (a worker, a closing session) leaves the sidebar order untouched', () => {
+    const list = buildSwitcherList(model, layout([], 1))
+    assert.deepEqual(pinnedGroups(list.groups, '').map((g) => g.repo), ['bravo', 'alpha', 'charlie'])
+    assert.deepEqual(pinnedGroups(list.groups, 'nowhere'), list.groups)
+    assert.deepEqual(pinnedGroups([], 'bravo'), [])
+  })
+
+  it('never mutates the input: the desktop dropdown and the phone sheet share one list', () => {
+    const list = buildSwitcherList(model, layout(['alpha:agy', 'bravo:oc'], 2))
+    const before = list.groups.map((g) => g.repo)
+    pinnedGroups(list.groups, 'alpha')
+    assert.deepEqual(list.groups.map((g) => g.repo), before)
+  })
+
+  it('property: pinning is a permutation that puts the named repo first and keeps the relative order of the rest', () => {
+    const repo = fc.stringMatching(/^[a-z]{1,6}$/)
+    fc.assert(
+      fc.property(fc.uniqueArray(repo, { maxLength: 6 }), fc.option(repo, { nil: undefined }), (names, pin) => {
+        const groups = names.map((r) => ({ repo: r, hue: 1, rows: [] }))
+        const out = pinnedGroups(groups, pin ?? '')
+        assert.deepEqual([...out].map((g) => g.repo).sort(), [...names].sort(), 'a permutation')
+        const rest = out.slice(1).map((g) => g.repo)
+        assert.deepEqual(rest, names.filter((n) => n !== pin), 'the other repos keep sidebar order')
+        if (names.includes(pin ?? '')) assert.equal(out[0].repo, pin, 'the named repo is first')
+        else assert.deepEqual(out.map((g) => g.repo), names, 'an unknown repo changes nothing')
+      }),
+      { numRuns: 300 },
+    )
   })
 })
 
@@ -313,15 +362,39 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     }
   })
 
-  it('the phone title and its repo sibling sheet name the open slot from the switcher context, not from pane chrome it does not have', () => {
+  it('the phone title and its sessions sheet name the open slot from the switcher context, not from pane chrome it does not have', () => {
     assert.match(canvas, /slotNames: panes\.slots\.map\(\(s\) => s\?\.targetName \?\? ''\)/)
     assert.match(canvas, /<PhoneRepoSheetTrigger onOpen=\{\(\) => setRepoSheetOpen\(true\)\} \/>/)
     assert.match(canvas, /const targetName = ctx\.slotNames\[active\] \?\? ''/)
     assert.match(canvas, /triggerIdentity\(ctx\.list\.rows, targetName\)/)
-    // The sheet offers only the open session's repo, and a pick goes through the one switch handler.
-    assert.match(canvas, /rows\.filter\(\(r\) => r\.repo === repo\)/)
+    // The sheet offers every repo's sessions (the desktop list), the open session's repo first; a pick
+    // goes through the one switch handler.
+    assert.match(canvas, /pinnedGroups\(groups, repo\)/)
+    assert.doesNotMatch(canvas, /rows\.filter\(\(r\) => r\.repo === repo\)/, 'the sheet no longer hides the other repos')
     assert.match(canvas, /switcherCtx\.onPick\(activeIndex, row\)/)
     assert.doesNotMatch(canvas, /<PaneSessionSwitcher slot=\{active\} phone/, 'the phone mounts no per-column dropdown trigger')
+  })
+
+  it('the phone sessions sheet is headed "Sessions", describes itself as the switcher and scrolls taller than the old sibling sheet', () => {
+    const sheet = canvas.slice(canvas.indexOf('function PhoneRepoSheet('), canvas.indexOf('const ActiveSlotContext'))
+    assert.match(sheet, /data-testid="phone-repo-sheet-title"[^>]*>\s*Sessions\s*<\/DrawerTitle>/, 'the title is "Sessions", not the repo name')
+    assert.match(sheet, /<DrawerDescription>Switch session<\/DrawerDescription>/)
+    assert.match(sheet, /aria-label="Sessions"/, 'the listbox carries the matching aria-label')
+    assert.match(sheet, /data-testid="phone-repo-sheet-group"[^>]*data-repo=\{g\.repo\}/, 'each repo is its own group')
+    // The sheet is a real list on a phone: at least 65dvh tall, capped under the full screen, and its body scrolls.
+    const height = /const SHEET_HEIGHT = '([^']+)'/.exec(sheet)?.[1] ?? ''
+    const min = /h-\[(\d+)dvh\]/.exec(height)
+    assert.ok(min && Number(min[1]) >= 65, `the sheet is tall enough to read as a list (${height || 'no height'})`)
+    assert.match(height, /max-h-\[(\d+)dvh\]/, 'the sheet leaves the title bar visible')
+    assert.match(sheet, /overflow-y-auto overscroll-contain/, 'the list body scrolls')
+    assert.doesNotMatch(sheet, /No other session in this repo\./, 'the sibling-only empty copy is gone')
+  })
+
+  it('the phone title trigger names the sheet a sessions switcher, not a repo-only list', () => {
+    const trigger = canvas.slice(canvas.indexOf('function PhoneRepoSheetTrigger('), canvas.indexOf('function PhoneRepoSheet('))
+    assert.match(trigger, /aria-label="Sessions\. Switch session"/)
+    assert.match(trigger, /title="Switch session"/)
+    assert.doesNotMatch(trigger, /Sessions in \$\{repo/, 'the trigger no longer promises only this repo')
   })
 
   it('the list opens at once as an opaque top-layer surface, anchored and kept inside the viewport', () => {
