@@ -261,6 +261,28 @@ describe('ArtifactsView (static render)', () => {
     assert.equal(attr(/<button\b[^>]*data-testid="artifact-viewer-close"[^>]*>/.exec(html)?.[0] || '', 'aria-label'), 'Close artifact')
   })
 
+  it('separates the list from the viewer with a border, and only while they are side by side', () => {
+    const listTag = (html: string) => /<section\b[^>]*data-testid="gallery-list"[^>]*>/.exec(html)?.[0] || ''
+    const split = render({ ...base, selectedId: shotManifest.id })
+    assert.match(attr(listTag(split), 'class') || '', /\bborder-r\b/)
+    assert.match(attr(listTag(split), 'class') || '', /\bborder-border\b/)
+    // The list alone has nothing on its right to be separated from.
+    const alone = render(base)
+    assert.doesNotMatch(attr(listTag(alone), 'class') || '', /\bborder-r\b/)
+  })
+
+  it('on a phone the detail has one way back, not a Back and a Close side by side', () => {
+    // Both do the same thing (leave the artifact, keep the repo filter), so the second is a
+    // duplicate control in a 390px bar.
+    const narrow = render({ ...base, selectedId: shotManifest.id, narrow: true })
+    assert.match(narrow, /data-testid="artifact-viewer-back"/)
+    assert.doesNotMatch(narrow, /data-testid="artifact-viewer-close"/)
+    // Split view keeps its Close: the list is showing, so there is no Back to duplicate.
+    const split = render({ ...base, selectedId: shotManifest.id })
+    assert.match(split, /data-testid="artifact-viewer-close"/)
+    assert.doesNotMatch(split, /data-testid="artifact-viewer-back"/)
+  })
+
   it('lists an artifact\'s files so a multi-file artifact is reachable file by file', () => {
     const multi = manifest({ id: hex('ab12'), files: [file('checkout.html', 'html', 'text/html'), file('notes.png', 'png', 'image/png')] })
     const html = render({ ...base, artifacts: [multi], selectedId: multi.id })
@@ -286,5 +308,38 @@ describe('ArtifactsView source: the viewer cannot render artifact HTML itself', 
     assert.doesNotMatch(source, /\bsrcDoc=|\bsrcdoc=/i, 'only SandboxedArtifactFrame builds a srcDoc')
     assert.doesNotMatch(source, /<iframe/)
     assert.match(source, /<SandboxedArtifactFrame\b/)
+  })
+})
+
+describe('ArtifactsView source: a text file that cannot be read says so', () => {
+  // The read runs in an effect, which a static render never fires, so the hook's failure
+  // path is pinned on its source here and on its behaviour in the gallery's e2e (a routed
+  // 500 must show the server's reason).
+  const source = readFileSync(new URL('../src/views/ArtifactsView.tsx', import.meta.url), 'utf8')
+  const hook = /function useArtifactText\([\s\S]*?\n}\n/.exec(source)?.[0] || ''
+
+  it('does not swallow the read failure into an empty pane', () => {
+    assert.ok(hook, 'the text hook is there')
+    assert.doesNotMatch(hook, /\.catch\(\(\) => \{/, 'a bare catch drops the reason on the floor')
+    assert.match(hook, /\.catch\(\(err: unknown\) => \{[\s\S]*?error: err instanceof Error \? err\.message : String\(err\)/)
+  })
+
+  it('hands the error to the body, which shows it as an alert instead of an empty <pre>', () => {
+    assert.match(source, /error: textError \} = useArtifactText\(/)
+    assert.match(source, /textError=\{textError\}/)
+    const body = /function ViewerBody\([\s\S]*?\n}\n/.exec(source)?.[0] || ''
+    assert.ok(body, 'the body is there')
+    const errorAt = body.indexOf('data-testid="artifact-viewer-error"')
+    const preAt = body.indexOf('data-testid="artifact-viewer-text"')
+    assert.ok(errorAt > 0 && preAt > 0, 'both the error and the text pane are rendered by the body')
+    assert.ok(errorAt < preAt, 'the error is decided before the text pane, which would otherwise show empty')
+    assert.match(body, /if \(textError\) \{[\s\S]*?role="alert"[\s\S]*?data-testid="artifact-viewer-error"/)
+  })
+
+  it('never shows an empty pane while a new file is still loading', () => {
+    // The text of the previous file must not linger under the new one's name, and "Loading…"
+    // must show until it arrives: a keyed state that does not match reads as loading.
+    assert.match(hook, /if \(state\.key !== key\) return \{ text: null, loading: true, error: null \}/)
+    assert.match(hook, /setState\(\{ key, text: null, loading: true, error: null \}\)/, 'a retry clears the last error')
   })
 })

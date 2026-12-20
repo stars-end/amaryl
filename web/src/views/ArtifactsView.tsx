@@ -158,37 +158,42 @@ function ViewerFileList({ manifest, file, onOpenFile }: { manifest: ArtifactMani
 /**
  * The open text file's bytes as text. Only text kinds are ever read here: HTML is read
  * by `SandboxedArtifactFrame` alone and an image is never read as text.
+ *
+ * A failed read is reported, never swallowed: an empty `<pre>` says "this file is blank",
+ * which is a different and wrong thing for the founder to conclude.
  */
-function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile | null, override?: string): { text: string | null; loading: boolean } {
+function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile | null, override?: string): { text: string | null; loading: boolean; error: string | null } {
   const artifactId = manifest?.id ?? null
   const fileName = file?.name ?? null
   // Only a text kind is ever read here: HTML is read by SandboxedArtifactFrame alone
   // and an image is never read as text.
   const isText = file !== null && file.kind !== 'html' && !IMAGE_FILE_KINDS.has(file.kind)
-  const [state, setState] = useState<{ key: string; text: string | null; loading: boolean }>({ key: '', text: null, loading: false })
+  type FileState = { key: string; text: string | null; loading: boolean; error: string | null }
+  const [state, setState] = useState<FileState>({ key: '', text: null, loading: false, error: null })
   const key = artifactId && fileName ? `${artifactId}/${fileName}` : ''
   useEffect(() => {
     if (!key || !isText || !artifactId || !fileName) return
     let active = true
-    setState({ key, text: null, loading: true })
+    setState({ key, text: null, loading: true, error: null })
     getArtifactFile(artifactId, fileName)
       .then((text) => {
-        if (active) setState({ key, text, loading: false })
+        if (active) setState({ key, text, loading: false, error: null })
       })
-      .catch(() => {
-        if (active) setState({ key, text: null, loading: false })
+      .catch((err: unknown) => {
+        if (active) setState({ key, text: null, loading: false, error: err instanceof Error ? err.message : String(err) })
       })
     return () => {
       active = false
     }
   }, [key, isText, artifactId, fileName])
-  if (override !== undefined) return { text: override, loading: false }
-  if (!key || !isText) return { text: null, loading: false }
-  return { text: state.key === key ? state.text : null, loading: state.key !== key || state.loading }
+  if (override !== undefined) return { text: override, loading: false, error: null }
+  if (!key || !isText) return { text: null, loading: false, error: null }
+  if (state.key !== key) return { text: null, loading: true, error: null }
+  return { text: state.text, loading: state.loading, error: state.error }
 }
 
 /** How one file is shown. Decided by the sniffed kind alone. */
-function ViewerBody({ manifest, file, text, textLoading }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean }) {
+function ViewerBody({ manifest, file, text, textLoading, textError }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean; textError?: string | null }) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
     return <SandboxedArtifactFrame artifactId={manifest.id} fileName={file.name} title={manifest.title} className="min-h-0 flex-1" />
@@ -207,6 +212,13 @@ function ViewerBody({ manifest, file, text, textLoading }: { manifest: ArtifactM
           referrerPolicy="no-referrer"
           className="max-h-full max-w-full object-contain"
         />
+      </div>
+    )
+  }
+  if (textError) {
+    return (
+      <div className="m-3 self-start rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground" role="alert" data-testid="artifact-viewer-error">
+        {textError}
       </div>
     )
   }
@@ -240,7 +252,7 @@ export function ArtifactsView({
   const file = selected ? (pickedForThis ?? viewerFile(selected.manifest, null)) : null
   const showList = !narrow || !selected
   const showViewer = Boolean(selected)
-  const { text: fileText, loading: textLoading } = useArtifactText(selected?.manifest ?? null, file, text)
+  const { text: fileText, loading: textLoading, error: textError } = useArtifactText(selected?.manifest ?? null, file, text)
   const onOpenFile = (fileName: string) => {
     if (selected) setPicked({ artifactId: selected.manifest.id, fileName })
   }
@@ -257,7 +269,12 @@ export function ArtifactsView({
       data-detail={showViewer ? 'true' : 'false'}
     >
       {showList && (
-        <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-card" aria-label="Artifacts" data-testid="gallery-list">
+        // Beside the viewer the list is its own column, so its right edge is a border.
+        <section
+          className={cn('flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-card', showViewer && 'border-r border-border')}
+          aria-label="Artifacts"
+          data-testid="gallery-list"
+        >
           <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
             <h1 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">Artifacts</h1>
             {/* No count on a failed read: the rows it would count may be stale. */}
@@ -307,14 +324,18 @@ export function ArtifactsView({
                 {selected.manifest.repo} · {formatRelativeAge(selected.manifest.createdAt)}
               </span>
             )}
-            <Button type="button" variant="ghost" size="icon" className="size-6" aria-label="Close artifact" data-testid="artifact-viewer-close" onClick={onClose}>
-              <X size={13} />
-            </Button>
+            {/* One way out of the detail on a phone: Back. A Close beside it would be the
+                same action twice in the same bar. */}
+            {!narrow && (
+              <Button type="button" variant="ghost" size="icon" className="size-6" aria-label="Close artifact" data-testid="artifact-viewer-close" onClick={onClose}>
+                <X size={13} />
+              </Button>
+            )}
           </header>
           {file ? (
             <>
               <ViewerFileList manifest={selected.manifest} file={file} onOpenFile={onOpenFile} />
-              <ViewerBody manifest={selected.manifest} file={file} text={fileText} textLoading={textLoading} />
+              <ViewerBody manifest={selected.manifest} file={file} text={fileText} textLoading={textLoading} textError={textError} />
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-viewer-nothing">
