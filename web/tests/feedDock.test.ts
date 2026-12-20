@@ -169,8 +169,11 @@ describe('right rail width prefs', () => {
     assert.equal((app.match(/<InboxRail\b/g) || []).length, 1)
     assert.match(app, /const railDocked = !isRailOverlayWidth && feedOpen/)
     assert.match(app, /const railOverlay = isRailOverlayWidth && feedOpen/)
-    // The legacy standalone feed drawer never renders beside the rail.
-    assert.doesNotMatch(app, /<FeedDrawer\b/)
+    // The legacy standalone feed drawer never renders beside the rail. The FeedDrawer is
+    // mounted exactly once, and only as the rail's embedded Feed pane (railTabs.test.ts).
+    assert.equal((app.match(/<FeedDrawer\b/g) || []).length, 1)
+    const feedDrawerMount = app.slice(app.indexOf('<FeedDrawer'), app.indexOf('<FeedDrawer') + 400)
+    assert.match(feedDrawerMount, /\bembedded\b/)
     assert.doesNotMatch(app, /feedNode\(false\)/)
     assert.doesNotMatch(app, /\{feedDocked && feedNode\(true\)\}/)
     // The overlay hides the docked pin control and never writes the pinned preference.

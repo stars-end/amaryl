@@ -129,8 +129,10 @@ describe('Feed calm-when-nothing-actionable (bd-gs334)', () => {
     assert.match(feedDrawer, /quotaAlerts\.length > 0 && \(/)
 
     const app = readFileSync(fileURLToPath(new URL('../src/App.tsx', import.meta.url)), 'utf-8')
-    // The unified right rail supersedes the embedded FeedDrawer; the App never mounts it.
-    assert.doesNotMatch(app, /<FeedDrawer\b/)
+    // The unified right rail's Feed tab is the one place the FeedDrawer is mounted, and it
+    // is embedded there: never a second, standalone drawer beside the rail.
+    assert.equal((app.match(/<FeedDrawer\b/g) || []).length, 1, 'the FeedDrawer is mounted exactly once')
+    assert.match(app.slice(app.indexOf('<FeedDrawer')), /^<FeedDrawer[\s\S]{0,400}?\bembedded\b/, 'and embedded in the rail')
     assert.ok(!/left_pct <= 10\) alerts\.push/.test(app), 'raw per-provider low quota must not be bannered')
     assert.ok(!/alertsCount=\{alerts\.length\}/.test(app), 'FeedButton alertsCount in App must exclude ops notices')
 

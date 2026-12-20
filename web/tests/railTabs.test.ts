@@ -49,9 +49,11 @@ describe('right rail tabs', () => {
 
   it('renders a Feed panel, labelled by its tab, that shows the feed only while that tab is selected', () => {
     // `App` builds the FeedDrawer element and hands it to the rail as one node, so every
-    // Feed prop stays wired in one place; the rail only owns which tab is showing.
+    // Feed prop stays wired in one place; the rail only owns which tab is showing. The body
+    // is Inbox's panel or Feed's, never both and never neither.
     assert.match(rail, /role="tabpanel" id="inbox-rail-panel-feed" aria-labelledby="inbox-rail-tab-feed"/)
-    assert.match(rail, /tab === 'feed' && \(/)
+    const body = /\{tab === 'inbox' \? \([\s\S]*?\) : \([\s\S]*?\{feed\}[\s\S]*?\)\}/.exec(rail)
+    assert.ok(body, "the rail's body switches on the tab between the Inbox and Feed panels")
   })
 
   it('mounts the existing FeedDrawer embedded, never as its own overlay or sheet', () => {
