@@ -81,6 +81,26 @@ describe('SandboxedArtifactFrame', () => {
     assert.doesNotMatch(html, /artifact-frame-shield/)
   })
 
+  it('keeps the sandbox allow-scripts only when annotate mode is on', () => {
+    const html = render({ artifactId: 'a'.repeat(64), fileName: 'prototype.html', annotate: true })
+    const tag = /<iframe\b[^>]*>/i.exec(html)?.[0] ?? ''
+    assert.equal(/sandbox="([^"]*)"/i.exec(tag)?.[1], 'allow-scripts')
+    assert.doesNotMatch(tag, /allow-same-origin|allow-top-navigation|allow-popups|allow-forms/i)
+    assert.doesNotMatch(tag, /\bsrc=/i)
+  })
+
+  it('accepts picks only from its own frame and validates them strictly before calling onAnnotatePick', () => {
+    const component = readFileSync(new URL('../src/components/artifacts/SandboxedArtifactFrame.tsx', import.meta.url), 'utf8')
+    assert.match(component, /event\.source\s*!==\s*frame\.contentWindow/)
+    assert.match(component, /validateAnnotatePickMessage\(event\.data\)/)
+    assert.match(component, /addEventListener\('message'/)
+    assert.match(component, /removeEventListener\('message'/)
+    assert.match(component, /postMessage\(\s*\{\s*type:\s*ANNOTATE_TOGGLE_TYPE,\s*on:\s*annotate\s*\}/)
+    assert.match(component, /ANNOTATE_TOGGLE_TYPE/)
+    assert.doesNotMatch(component, /allow-same-origin|allow-top-navigation|allow-popups/i)
+    assert.doesNotMatch(component, /dangerouslySetInnerHTML/)
+  })
+
   it('loads artifact HTML through the authenticated artifact API and builds the sandboxed srcDoc', () => {
     const component = readFileSync(new URL('../src/components/artifacts/SandboxedArtifactFrame.tsx', import.meta.url), 'utf8')
     assert.match(component, /getArtifactFile\(/)

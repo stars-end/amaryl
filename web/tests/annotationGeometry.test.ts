@@ -23,11 +23,11 @@ import {
 } from '../src/lib/annotationGeometry.ts'
 
 describe('isAnnotatableFileKind', () => {
-  it('admits PNG/WebP/JPEG and text artifacts, never HTML or GIF', () => {
-    for (const kind of ['png', 'jpeg', 'webp', 'md', 'txt', 'mmd', 'dot', 'svg']) {
+  it('admits PNG/WebP/JPEG, text and HTML artifacts, never GIF', () => {
+    for (const kind of ['png', 'jpeg', 'webp', 'md', 'txt', 'mmd', 'dot', 'svg', 'html']) {
       assert.equal(isAnnotatableFileKind(kind), true, kind)
     }
-    for (const kind of ['html', 'gif', 'file', '']) {
+    for (const kind of ['gif', 'file', '']) {
       assert.equal(isAnnotatableFileKind(kind), false, kind)
     }
   })

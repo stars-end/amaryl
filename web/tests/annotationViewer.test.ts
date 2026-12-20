@@ -50,7 +50,7 @@ describe('ArtifactsView: the Interact | Annotate toggle', () => {
     ['WebP', 'shot.webp', 'webp', true],
     ['Markdown', 'spec.md', 'md', true],
     ['text', 'notes.txt', 'txt', true],
-    ['HTML (out of scope)', 'page.html', 'html', false],
+    ['HTML', 'page.html', 'html', true],
     ['GIF (out of scope)', 'anim.gif', 'gif', false],
   ]
   for (const [label, name, kind, shown] of cases) {
@@ -111,6 +111,49 @@ describe('ArtifactAnnotator (static render)', () => {
     const send = tag(html, 'annotations-send-draft')
     assert.match(send, /\sdisabled=""/, 'Send to draft is disabled while there is nothing to draft')
     assert.equal(attr(send, 'type'), 'button')
+  })
+
+  it('renders an HTML annotation surface inside the sandboxed frame, never raw HTML', () => {
+    const item = manifest({ files: [file('page.html', 'html', 'text/html')] })
+    const html = renderAnnotator({
+      ...baseProps,
+      manifest: item,
+      file: item.files[0],
+      text: null,
+      textLoading: false,
+      textError: null,
+    })
+    assert.match(html, /data-testid="artifact-annotate-html-stage"/)
+    assert.match(html, /data-testid="sandboxed-artifact-frame"/)
+    assert.match(html, /<iframe\b[^>]*sandbox="allow-scripts"/)
+    assert.doesNotMatch(html, /allow-same-origin/)
+    assert.match(html, /data-testid="annotations-empty"/)
+  })
+
+  it('lists an html_element annotation with its summary, comment field, delete control and Send state', () => {
+    const item = manifest({ files: [file('page.html', 'html', 'text/html')] })
+    const html = renderAnnotator({
+      ...baseProps,
+      manifest: item,
+      file: item.files[0],
+      text: null,
+      textLoading: false,
+      textError: null,
+      canSend: true,
+      annotations: [
+        {
+          id: 'ann-1',
+          kind: 'html_element',
+          target: { selector: '#pay', outerText: 'Pay', box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } },
+          comment: 'Make this primary',
+          createdAt: '2026-12-20T10:00:00Z',
+        },
+      ],
+    })
+    assert.match(html, /data-testid="annotation-item"[^>]*data-kind="html_element"/)
+    assert.match(html, /data-testid="annotation-summary"[^>]*>html_element #pay</)
+    assert.match(html, /data-testid="annotation-comment-input"[^>]*>Make this primary<\/textarea>/)
+    assert.doesNotMatch(tag(html, 'annotations-send-draft'), /\sdisabled=""/)
   })
 
   it('renders text as text with a highlight-by-selection control, never as markup', () => {
@@ -194,5 +237,13 @@ describe('Annotate mode source: no send and no store write', () => {
       /data-testid="annotation-pin"[\s\S]{0,500}size-5 -translate-x-1\/2 -translate-y-1\/2[^"]*text-\[10px\]/,
     )
     assert.match(annotatorSource, /-top-5 left-0 inline-flex size-5[^"]*text-\[10px\]/)
+  })
+
+  it('anchors an HTML pick through the sandboxed frame and turns it into an html_element annotation', () => {
+    assert.match(annotatorSource, /<SandboxedArtifactFrame[\s\S]{0,400}\bannotate\b/)
+    assert.match(annotatorSource, /onAnnotatePick=/)
+    assert.match(annotatorSource, /kind:\s*'html_element'/)
+    assert.match(annotatorSource, /data-testid="artifact-annotate-html-stage"/)
+    assert.doesNotMatch(annotatorSource, /allow-same-origin/)
   })
 })

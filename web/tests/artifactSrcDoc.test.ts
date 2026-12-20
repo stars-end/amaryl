@@ -166,9 +166,57 @@ describe('artifact srcDoc builder', () => {
     }
     const doc = buildArtifactSrcDoc('<p>safe</p>', hostile)
     assert.equal(doc.match(/<\/style>/gi)?.length, 1)
-    assert.equal(/<script/i.test(doc), false)
+    // The only script tag the builder emits is its own shim, never one from a theme value.
+    const scripts = [...doc.matchAll(/<script\b[^>]*>/gi)].map((match) => match[0])
+    assert.equal(scripts.length, 1)
+    assert.match(scripts[0], /data-amaryl-annotate-shim/)
     assert.equal(doc.includes('</style><script>alert(1)</script>'), false)
     assert.match(doc, /<p>safe<\/p>/)
+  })
+
+  it('injects the annotate shim after the CSP and before every artifact tag, theme style or script', () => {
+    const input = `<!doctype html>
+<html><head><title>Prototype</title><meta name="x" content="y"></head>
+<body><p>hello</p><script>window.__artifact = 1</script></body></html>`
+    const doc = buildArtifactSrcDoc(input, THEME)
+    const head = headInner(doc)
+    assert.ok(head.startsWith(`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`))
+    const cspAt = doc.indexOf('Content-Security-Policy')
+    const shimAt = doc.indexOf('data-amaryl-annotate-shim')
+    assert.ok(shimAt > cspAt, 'the shim follows the CSP meta')
+    assert.ok(shimAt < doc.indexOf('<style>'), 'the shim precedes the theme style')
+    assert.ok(shimAt < doc.indexOf('<title>Prototype</title>'), 'the shim precedes artifact head markup')
+    assert.ok(shimAt < doc.indexOf('<p>hello</p>'), 'the shim precedes artifact body markup')
+    assert.ok(shimAt < doc.indexOf('window.__artifact'), 'the shim precedes artifact scripts')
+    const scripts = [...doc.matchAll(/<script\b[^>]*>/gi)]
+    assert.equal(scripts.length, 2, 'only the shim and the artifact script exist')
+    assert.match(scripts[0][0], /data-amaryl-annotate-shim/)
+  })
+
+  it('the shim is off by default, listens for the parent toggle and posts a strict pick', () => {
+    const doc = buildArtifactSrcDoc('<p>hello</p>', THEME)
+    const start = doc.indexOf('<script')
+    const end = doc.indexOf('</script>', start)
+    assert.ok(start >= 0 && end > start)
+    const shim = doc.slice(start, end)
+    assert.match(shim, /data-amaryl-annotate-shim/)
+    assert.match(shim, /amaryl-annotate/)
+    assert.match(shim, /amaryl-annotate-pick/)
+    assert.match(shim, /var on = false/)
+    assert.match(shim, /event\.source !== window\.parent/)
+    assert.match(shim, /postMessage/)
+    assert.match(shim, /preventDefault\(\)/)
+    assert.match(shim, /getBoundingClientRect/)
+    assert.match(shim, /slice\(0, 200\)/)
+    assert.doesNotMatch(shim, /allow-same-origin/)
+    assert.doesNotMatch(shim, /<\/script/i)
+  })
+
+  it('keeps the shim once, after the CSP, when the artifact has no head element', () => {
+    const doc = buildArtifactSrcDoc('<!DOCTYPE html><section class="card">No head</section>', THEME)
+    assert.equal((doc.match(/data-amaryl-annotate-shim/g) ?? []).length, 1)
+    assert.ok(doc.indexOf('data-amaryl-annotate-shim') < doc.indexOf('<section'))
+    assert.ok(doc.indexOf('Content-Security-Policy') < doc.indexOf('data-amaryl-annotate-shim'))
   })
 })
 
