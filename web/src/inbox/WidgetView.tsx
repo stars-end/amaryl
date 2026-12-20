@@ -307,13 +307,16 @@ function ChoicesWidget({
     )
   }
 
-  const undoChoice = () => {
+  // The first reply stays sent; this only re-opens the choices for a follow-up. The
+  // note qualified the reply that went out, so it never carries over to the next pick.
+  const replyAgain = () => {
     if (!answeredRef.current) return
     runRef.current += 1
     answeredRef.current = false
     setAnswered(null)
     setSending(false)
     setError('')
+    setNote('')
   }
 
   const interactive = Boolean(onWidgetChoice)
@@ -377,11 +380,12 @@ function ChoicesWidget({
           </span>
           <button
             type="button"
-            data-testid="widget-choice-undo"
-            onClick={undoChoice}
+            data-testid="widget-choice-reply"
+            title="Your reply was sent. Pick again to send a follow-up message."
+            onClick={replyAgain}
             className="shrink-0 cursor-pointer rounded-md border border-input bg-transparent px-2 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            Undo
+            Reply again
           </button>
         </div>
       ) : (

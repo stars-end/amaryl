@@ -229,6 +229,10 @@ the list.
 A `choices` widget in a discussion looks like an ask and must still never
 behave like one: it renders as a session widget, replying sends a normal
 message, and no passkey prompt appears because nothing is written to Beads.
+A reply is never retracted from the widget: after a pick the only control is
+**Reply again**, which re-opens the choices (with an empty note) so a second
+pick sends a follow-up message. A failed send restores the choices with the
+typed note kept for the retry.
 Widget validation and the protocol are in [SPEC.md](SPEC.md#session-widgets-protocol-v1).
 
 ### Rendering contract

@@ -11,9 +11,10 @@
  *   1. 1440x900: the reading pane renders every widget kind of one message,
  *      choices first: a pick (with a note) sends exactly one prompt to the
  *      owning session and never touches /api/answer; "Reply again" re-opens
- *      the choices without sending anything, and a second pick sends one
- *      follow-up (the first reply stays sent); a failed send restores the
- *      choices and shows the error;
+ *      the choices without sending anything and without the first reply's
+ *      note, and a second pick sends one follow-up (the first reply stays
+ *      sent); a failed send restores the choices, keeps the typed note and
+ *      shows the error;
  *   2. table: a column header sorts ascending, again descending, and the body
  *      scrolls inside its own container without widening the page;
  *   3. gallery: an item opens the lightbox and Escape closes it;
@@ -239,6 +240,8 @@ function interceptPrompts(ctx) {
       write({ status: 500, body: JSON.stringify({ detail: 'Fixture session refused the prompt.' }) })
       const choices = pane.locator('[data-testid="widget-choices"]')
       const pick = choices.locator('[data-testid="widget-choice-option"]')
+      const note = choices.locator('[data-testid="widget-choice-note"]')
+      await note.fill('fixture lag is fine')
       await pick.nth(0).click()
       const error = choices.locator('[data-testid="widget-choice-error"]')
       await error.waitFor({ state: 'visible', timeout: 5000 })
@@ -247,9 +250,11 @@ function interceptPrompts(ctx) {
       if ((await pick.count()) !== 2) fail('failed send: the choices were not restored')
       if ((await choices.locator('[data-testid="widget-choice-answered"]').count()) !== 0) fail('failed send: the answered state stayed up')
       if ((await choices.getAttribute('data-answered')) !== null) fail('failed send: the widget still reads as answered')
+      // The reply was not sent, so what the founder typed is kept for the retry.
+      if ((await note.inputValue()) !== 'fixture lag is fine') fail(`failed send: the typed note was lost (${JSON.stringify(await note.inputValue())})`)
       const errorText = (await error.innerText()).trim()
       if (errorText !== 'Fixture session refused the prompt.') fail(`failed send: error text was ${JSON.stringify(errorText)}`)
-      else log('failed send: restores the choices and shows the error')
+      else log('failed send: restores the choices, keeps the note and shows the error')
       const role = await error.getAttribute('role')
       if (role !== 'alert') fail(`failed send: the error role is ${role}, expected alert`)
     })

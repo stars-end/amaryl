@@ -58,8 +58,8 @@ async function mount(element: ReactElement) {
 
 const options = (host: HTMLElement) =>
   Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="widget-choice-option"]'))
-const undoButton = (host: HTMLElement) =>
-  host.querySelector<HTMLButtonElement>('[data-testid="widget-choice-undo"]')
+const replyAgainButton = (host: HTMLElement) =>
+  host.querySelector<HTMLButtonElement>('[data-testid="widget-choice-reply"]')
 const noteBox = (host: HTMLElement) =>
   host.querySelector<HTMLTextAreaElement>('[data-testid="widget-choice-note"]')
 
@@ -83,7 +83,7 @@ describe('choices widget message composition', () => {
 })
 
 describe('choices widget interaction', () => {
-  it('a pick sends exactly one message, shows optimistic answered state, and Undo re-opens', async () => {
+  it('a pick sends exactly one message, shows optimistic answered state, and Reply again re-opens', async () => {
     const calls: ChoiceSelection[] = []
     const view = await mount(
       createElement(WidgetView as never, {
@@ -105,13 +105,17 @@ describe('choices widget interaction', () => {
       assert.ok(view.host.querySelector('[data-testid="widget-choice-answered"]'), 'answered state renders')
       assert.match(view.host.textContent ?? '', /Cut over to the replica/)
       assert.equal(options(view.host).length, 0, 'answered widget no longer offers the choices')
+      // The first reply stays sent; the control offers a follow-up, so it is never
+      // worded as an undo of the message that already went out.
+      assert.equal(replyAgainButton(view.host)?.textContent?.trim(), 'Reply again')
+      assert.doesNotMatch(view.host.textContent ?? '', /\bUndo\b/)
 
       await act(async () => {
-        undoButton(view.host)!.click()
+        replyAgainButton(view.host)!.click()
       })
-      assert.equal(view.host.querySelector('[data-testid="widget-choice-answered"]'), null, 'undo closes answered state')
-      assert.equal(options(view.host).length, 2, 'undo re-opens the choices')
-      assert.equal(calls.length, 1, 'undo sends nothing')
+      assert.equal(view.host.querySelector('[data-testid="widget-choice-answered"]'), null, 'Reply again closes the answered state')
+      assert.equal(options(view.host).length, 2, 'Reply again re-opens the choices')
+      assert.equal(calls.length, 1, 'Reply again sends nothing')
 
       await act(async () => {
         options(view.host)[1]!.click()
@@ -148,7 +152,76 @@ describe('choices widget interaction', () => {
     }
   })
 
-  it('shows answered optimistically, and undo wins over a late send completion', async () => {
+  it('Reply again never carries the first reply\'s note over to the follow-up pick', async () => {
+    // The note qualified the message that already went out. A follow-up is a new reply
+    // to the session, so re-attaching it to a different option would read as a contradiction.
+    const calls: ChoiceSelection[] = []
+    const view = await mount(
+      createElement(WidgetView as never, {
+        widget,
+        onWidgetChoice: (selection: ChoiceSelection) => {
+          calls.push(selection)
+        },
+      }),
+    )
+    try {
+      await typeNote(view.host, 'fixture lag is fine')
+      await act(async () => {
+        options(view.host)[1]!.click()
+      })
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0]!.note, 'fixture lag is fine')
+      await act(async () => {
+        replyAgainButton(view.host)!.click()
+      })
+      assert.equal(noteBox(view.host)?.defaultValue, '', 'the note box re-opens empty for the follow-up')
+      await act(async () => {
+        options(view.host)[0]!.click()
+      })
+      assert.equal(calls.length, 2)
+      assert.equal(composeWidgetChoiceMessage(calls[1]!.option, calls[1]!.note), 'Cut over to the replica')
+    } finally {
+      await view.close()
+    }
+  })
+
+  it('a failed send keeps the typed note so the same reply can be retried', async () => {
+    const calls: ChoiceSelection[] = []
+    let fail = true
+    const view = await mount(
+      createElement(WidgetView as never, {
+        widget,
+        onWidgetChoice: (selection: ChoiceSelection) => {
+          calls.push(selection)
+          return fail ? Promise.reject(new Error('Session is unreachable.')) : undefined
+        },
+      }),
+    )
+    try {
+      await typeNote(view.host, 'fixture lag is fine')
+      await act(async () => {
+        options(view.host)[1]!.click()
+        await Promise.resolve()
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      assert.equal(calls.length, 1)
+      // The widget keeps the note for the retry. (That the re-mounted note box shows it is a
+      // browser behaviour the e2e covers; this DOM shims the value away, so assert what is sent.)
+      assert.equal(noteBox(view.host)?.defaultValue, 'fixture lag is fine', 'the note survives the failed send')
+      fail = false
+      await act(async () => {
+        options(view.host)[1]!.click()
+      })
+      assert.equal(calls.length, 2)
+      assert.equal(composeWidgetChoiceMessage(calls[1]!.option, calls[1]!.note), 'Wait for primary: fixture lag is fine')
+    } finally {
+      await view.close()
+    }
+  })
+
+  it('shows answered optimistically, and Reply again wins over a late send completion', async () => {
     let resolveSend!: () => void
     const calls: ChoiceSelection[] = []
     const view = await mount(
@@ -169,14 +242,14 @@ describe('choices widget interaction', () => {
       assert.equal(calls.length, 1)
       assert.ok(view.host.querySelector('[data-testid="widget-choice-answered"]'), 'answered shows before the send resolves')
       await act(async () => {
-        undoButton(view.host)!.click()
+        replyAgainButton(view.host)!.click()
       })
-      assert.ok(options(view.host).length === 2, 'undo re-opens while pending')
+      assert.ok(options(view.host).length === 2, 'Reply again re-opens while pending')
       await act(async () => {
         resolveSend()
         await Promise.resolve()
       })
-      assert.equal(options(view.host).length, 2, 'a late send completion does not re-close an undone widget')
+      assert.equal(options(view.host).length, 2, 'a late send completion does not re-close a widget the user replied again from')
     } finally {
       await view.close()
     }

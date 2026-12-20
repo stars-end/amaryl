@@ -23,7 +23,8 @@
  *      brief drills into its repo's track scopes;
  *   7. a Discussions & Artifacts row (a session's latest widget) renders the
  *      widget protocol content full height: choices are session pick controls
- *      (pick+note sends one ordinary prompt to the owning session; Undo re-opens),
+ *      (pick+note sends one ordinary prompt to the owning session; Reply again
+ *      re-opens for a follow-up),
  *      never gate controls, and nothing is ever written to `/api/answer`;
  *   8. zero horizontal overflow and review PNGs at 3440x1440, 1440x900, 390x844
  *      after animations have settled: inbox-home-*.png, inbox-briefing-*.png and
@@ -765,7 +766,8 @@ const reportErrors = (label, errors) => {
     else log('artifact pane: the compare widget renders both columns and null cells')
 
     // A choices widget is a session widget, not a gate: its options are pick controls,
-    // a pick+note sends one ordinary prompt to the owning session, and Undo re-opens.
+    // a pick+note sends one ordinary prompt to the owning session, and Reply again
+    // re-opens the choices for a follow-up without sending anything.
     if ((await pane.locator('[data-testid="ask-approve"]').count()) !== 0) fail('artifact pane: a widget rendered gate approval controls')
     const choiceButtons = choices.locator('[data-testid="widget-choice-option"]')
     if ((await choiceButtons.count()) !== 2) {
@@ -823,13 +825,13 @@ const reportErrors = (label, errors) => {
       } else {
         log('artifact pane: the answered state shows the pick and its note')
       }
-      await choices.locator('[data-testid="widget-choice-undo"]').click()
+      await choices.locator('[data-testid="widget-choice-reply"]').click()
       if ((await choiceButtons.count()) !== 2 || (await answered.count()) !== 0) {
-        fail('artifact pane: Undo did not re-open the choices')
+        fail('artifact pane: Reply again did not re-open the choices')
       } else if (sentPrompts.length !== 1) {
-        fail('artifact pane: Undo sent another prompt')
+        fail('artifact pane: Reply again sent another prompt')
       } else {
-        log('artifact pane: Undo re-opens the choices without sending another prompt')
+        log('artifact pane: Reply again re-opens the choices without sending another prompt')
       }
     }
 
