@@ -32,6 +32,29 @@ describe('SandboxedArtifactFrame', () => {
     assert.doesNotMatch(tag, /\bsrc=/i, 'the frame is fed by srcDoc, not a fetchable src')
   })
 
+  it('shields the frame when asked to: out of the tab order, under a click-catcher, sandbox untouched', () => {
+    // A surface that owns the keyboard (the carousel: arrows step, Esc closes) asks for this.
+    // The host can never hear a keystroke that goes into an opaque frame, so the frame must
+    // not be the thing the founder clicks: a transparent button over it is. The sandbox and
+    // the srcDoc are exactly what they are without the shield.
+    const html = render({ artifactId: 'a'.repeat(64), fileName: 'prototype.html', shieldClicks: true })
+    const tag = /<iframe\b[^>]*>/i.exec(html)?.[0] ?? ''
+    assert.match(tag, /tabindex="-1"/i)
+    assert.equal(/sandbox="([^"]*)"/i.exec(tag)?.[1], 'allow-scripts')
+    assert.doesNotMatch(tag, /\bsrc=/i)
+    const shield = /<button\b[^>]*data-testid="artifact-frame-shield"[^>]*>/i.exec(html)?.[0] ?? ''
+    assert.ok(shield, 'the shield is a button, so it is clickable and named')
+    assert.match(shield, /aria-label="Interact with this prototype/)
+    assert.ok(html.indexOf('artifact-frame-shield') > html.indexOf('<iframe'), 'the shield sits after (over) the frame')
+    assert.doesNotMatch(html, /tabindex="0"|tabindex="1"/i, 'the frame is only ever taken out of the order, never put in it')
+  })
+
+  it('is unchanged by default: no shield, the frame in the document order (the gallery viewer)', () => {
+    const html = render({ artifactId: 'a'.repeat(64), fileName: 'prototype.html' })
+    assert.doesNotMatch(/<iframe\b[^>]*>/i.exec(html)?.[0] ?? '', /tabindex/i)
+    assert.doesNotMatch(html, /artifact-frame-shield/)
+  })
+
   it('loads artifact HTML through the authenticated artifact API and builds the sandboxed srcDoc', () => {
     const component = readFileSync(new URL('../src/components/artifacts/SandboxedArtifactFrame.tsx', import.meta.url), 'utf8')
     assert.match(component, /getArtifactFile\(/)

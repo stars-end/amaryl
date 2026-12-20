@@ -109,6 +109,7 @@ import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
 import { listArtifacts } from './api'
 import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
+import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
 import { formatPT, setDisplayTimeZone } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
@@ -1265,6 +1266,35 @@ export function App() {
       openSession(resolved.targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
     },
     [scopes?.products, targets, board?.leads, showToast, captureReturnOrigin, openSession, sidebarConfig.fallback_agy_target],
+  )
+
+  /**
+   * Pick, from the artifact carousel: draft a short reference into the composer of the
+   * session that owns the artifact, and open that session so the founder sees it. It is
+   * a draft and nothing more: the same queue `draftInComposer` uses, never a send. When
+   * no live session owns the artifact nothing is drafted, and the carousel says so.
+   */
+  const pickArtifact = useCallback(
+    (manifest: ArtifactManifest, fileName: string | null): boolean => {
+      const targetName = pickDraftTarget(manifest, targets)
+      if (!targetName) return false
+      const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      setPendingDraftByTarget((prev) => ({
+        ...prev,
+        [targetName]: {
+          id: draftId,
+          text: pickDraftText(manifest, fileName),
+          label: `Picked artifact: ${manifest.title}`,
+        },
+      }))
+      const origin = captureReturnOrigin()
+      if (origin) setSessionReturnOrigin(origin)
+      setComposerFocusTarget(targetName)
+      setComposerFocusTick((n) => n + 1)
+      openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
+      return true
+    },
+    [targets, captureReturnOrigin, openSession],
   )
 
   // A soft alert's "Discuss with <repo> · agy": the alert's repo session, the alert as the chip.
@@ -2933,6 +2963,7 @@ export function App() {
         onRepoChange={(repo) => navigate({ name: 'artifacts', ...(repo ? { repo } : {}), ...(route.artifactId ? { artifactId: route.artifactId } : {}) })}
         onSelect={(id) => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}), ...(id ? { artifactId: id } : {}) })}
         onClose={() => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}) })}
+        onPick={pickArtifact}
       />
     )
 

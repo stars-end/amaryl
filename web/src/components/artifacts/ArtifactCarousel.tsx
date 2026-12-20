@@ -1,0 +1,337 @@
+/**
+ * The artifact carousel: one artifact at a time across the whole window, stepped with
+ * ArrowLeft / ArrowRight, closed with Escape (which hands focus back to whatever opened
+ * it). It is the gallery's viewer without the list, so an artifact is shown here
+ * exactly as it is shown there:
+ *
+ * - HTML renders ONLY inside `SandboxedArtifactFrame`. This file never builds a
+ *   srcDoc, an iframe, or a markup sink of its own.
+ * - An image is a plain same-origin `<img>`; text is text.
+ *
+ * Pick drafts a short reference into the owning session's composer. It never sends:
+ * the founder presses Send. The text and the owning session are decided by
+ * `artifactCarousel.ts`; this component only hands the manifest to `onPick`.
+ *
+ * The dialog is a plain `open` one, not `showModal()`: the app's own key handler steps
+ * aside whenever a `dialog[open]` is on the page, so the arrow keys and Escape reach
+ * this dialog alone, and the page behind it keeps its scroll and its place.
+ */
+import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { getArtifactFile } from '../../api'
+import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
+import { formatRelativeAge, isViewableFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
+import { stepFrom } from '@/lib/artifactCarousel'
+
+/** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
+const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
+
+/** The same-origin source of one stored file: opaque id, validated name, nothing else. */
+function artifactFileSrc(artifactId: string, file: ArtifactFile): string {
+  return `/api/artifacts/${encodeURIComponent(artifactId)}/files/${encodeURIComponent(file.name)}`
+}
+
+/**
+ * The open text file's bytes as text. Only text kinds are ever read here: HTML is read
+ * by `SandboxedArtifactFrame` alone and an image is never read as text. A failed read
+ * is reported, never swallowed.
+ */
+function useArtifactText(artifactId: string | null, file: ArtifactFile | null, override?: string) {
+  const fileName = file?.name ?? null
+  const isText = file !== null && file.kind !== 'html' && !IMAGE_FILE_KINDS.has(file.kind)
+  type FileState = { key: string; text: string | null; loading: boolean; error: string | null }
+  const [state, setState] = useState<FileState>({ key: '', text: null, loading: false, error: null })
+  const key = artifactId && fileName ? `${artifactId}/${fileName}` : ''
+  useEffect(() => {
+    if (!key || !isText || !artifactId || !fileName) return
+    let active = true
+    setState({ key, text: null, loading: true, error: null })
+    getArtifactFile(artifactId, fileName)
+      .then((text) => {
+        if (active) setState({ key, text, loading: false, error: null })
+      })
+      .catch((err: unknown) => {
+        if (active) setState({ key, text: null, loading: false, error: err instanceof Error ? err.message : String(err) })
+      })
+    return () => {
+      active = false
+    }
+  }, [key, isText, artifactId, fileName])
+  if (override !== undefined) return { text: override, loading: false, error: null }
+  if (!key || !isText) return { text: null, loading: false, error: null }
+  if (state.key !== key) return { text: null, loading: true, error: null }
+  return { text: state.text, loading: state.loading, error: state.error }
+}
+
+/**
+ * How one file is shown. Decided by the sniffed kind alone.
+ *
+ * `interacting` (HTML only): the founder asked to use the prototype, so the shield is
+ * down and the frame takes the click, and with it the keyboard: an opaque frame never
+ * gives a keystroke to the host, so the carousel's arrow keys and Escape pause until
+ * they click Done. The carousel says so in a bar; it never leaves the keys silently dead.
+ */
+function CarouselBody({ manifest, file, text, textLoading, textError, interacting, onInteract }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean; textError?: string | null; interacting: boolean; onInteract: () => void }) {
+  if (file.kind === 'html') {
+    // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
+    return (
+      <SandboxedArtifactFrame
+        artifactId={manifest.id}
+        fileName={file.name}
+        title={manifest.title}
+        className="min-h-0 flex-1"
+        shieldClicks={!interacting}
+        onInteract={onInteract}
+      />
+    )
+  }
+  if (IMAGE_FILE_KINDS.has(file.kind)) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted p-3">
+        <img
+          src={artifactFileSrc(manifest.id, file)}
+          alt={manifest.title}
+          title={file.name}
+          data-testid="artifact-carousel-image"
+          data-file={file.name}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="max-h-full max-w-full object-contain"
+        />
+      </div>
+    )
+  }
+  if (textError) {
+    return (
+      <div className="m-3 self-start rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground" role="alert" data-testid="artifact-carousel-error">
+        {textError}
+      </div>
+    )
+  }
+  return (
+    <pre className="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-[12px] leading-5 text-foreground" data-testid="artifact-carousel-text">
+      {textLoading ? 'Loading…' : text ?? ''}
+    </pre>
+  )
+}
+
+export interface ArtifactCarouselProps {
+  /** The artifacts to step through, in list order (the gallery's rows, newest first). */
+  manifests: ArtifactManifest[]
+  /** The artifact showing now. */
+  currentId: string
+  /** The open text file's bytes, when the caller already has them (a static render). */
+  text?: string
+  /** True when no session that owns the artifact is live: Pick says so instead of failing quietly. */
+  pickUnavailable?: boolean
+  onStep: (id: string) => void
+  onClose: () => void
+  /** Pick: queue a draft for the owning session's composer. Never sends. */
+  onPick: (manifest: ArtifactManifest, fileName: string | null) => void
+}
+
+export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable = false, onStep, onClose, onPick }: ArtifactCarouselProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  // The founder's place is an index into the list as it stands, and the list is the one
+  // the gallery already filtered, so stepping never leaves what the founder is looking at.
+  const index = Math.max(0, manifests.findIndex((m) => m.id === currentId))
+  const current = manifests[index] ?? null
+  const prevId = manifests[stepFrom(index, manifests.length, -1)]?.id ?? null
+  const nextId = manifests[stepFrom(index, manifests.length, 1)]?.id ?? null
+  // Which of the open artifact's files is showing: the primary file until the founder
+  // picks another, and reset by every new artifact (the choice is keyed on the artifact,
+  // so a name from one artifact never carries into the next, where it may not exist).
+  const [picked, setPicked] = useState<{ artifactId: string; fileName: string } | null>(null)
+  const file = current ? (picked?.artifactId === current.id ? viewerFile(current, picked.fileName) : viewerFile(current, null)) : null
+  // Interacting with the prototype it is showing, and nothing else: stepping to another
+  // artifact, or closing, is leaving it, and the next one starts shielded.
+  const [interactingId, setInteractingId] = useState<string | null>(null)
+  const interacting = current !== null && interactingId === current.id
+  const leaveInteraction = () => setInteractingId(null)
+  // Stepping away is leaving a prototype the founder was using, so the next artifact
+  // starts shielded. (Closing ends it too: the carousel unmounts with its state.)
+  const step = (id: string) => {
+    setInteractingId(null)
+    onStep(id)
+  }
+  const { text: fileText, loading: textLoading, error: textError } = useArtifactText(current?.id ?? null, file, text)
+  const viewable = current ? current.files.filter(isViewableFile) : []
+  const multiple = manifests.length > 1
+
+  // Arrow keys step, Escape closes, and the focus goes back to what opened the carousel.
+  //
+  // The keys are heard on `window`, not on the dialog alone: an HTML prototype is an
+  // opaque iframe, and a click inside it moves the focus there for good (the host can
+  // never pull it back), so a handler on the dialog would go deaf after the first click
+  // in the artifact. With nothing above it but the page, the carousel is the topmost
+  // thing in the window, and the app's own key handler steps aside for a `dialog[open]`.
+  // Inside the carousel's own chrome an arrow is left alone on a control that owns it.
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const stepRef = useRef({ prevId, nextId, currentId, step })
+  stepRef.current = { prevId, nextId, currentId, step }
+  const interactingRef = useRef({ interacting, leave: leaveInteraction })
+  interactingRef.current = { interacting, leave: leaveInteraction }
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialog.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        // Escape first leaves an interaction, and closes only from the carousel's own keys.
+        if (interactingRef.current.interacting) {
+          interactingRef.current.leave()
+          return
+        }
+        onCloseRef.current()
+        return
+      }
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      const target = e.target instanceof Element ? e.target : null
+      const ownsArrows = target?.closest('input, textarea, select, [role="slider"], [role="listbox"]')
+      if (ownsArrows && dialog.contains(ownsArrows)) return
+      e.preventDefault()
+      const { prevId: prev, nextId: next, currentId: cur, step } = stepRef.current
+      const to = e.key === 'ArrowRight' ? next : prev
+      if (to && to !== cur) step(to)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      opener?.focus()
+    }
+  }, [])
+
+  return (
+    <dialog
+      open
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      data-testid="artifact-carousel"
+      data-id={current?.id ?? ''}
+      data-count={manifests.length}
+      data-index={index}
+      className="fixed inset-0 z-50 m-0 h-dvh w-screen max-h-none max-w-none overflow-hidden border-0 bg-background p-0 text-foreground"
+    >
+      {current ? (
+        <div className="flex h-full min-h-0 flex-col">
+          {/* min-h, not h: on a phone the buttons are 44px touch targets and must not spill out of the bar. */}
+          <header className="flex min-h-9 shrink-0 items-center gap-1.5 border-b border-border px-2 py-0.5 sm:gap-2">
+            <h2 id={titleId} className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={current.title}>
+              {current.title}
+            </h2>
+            <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums" data-testid="artifact-carousel-meta">
+              {current.repo} · {formatRelativeAge(current.createdAt)}
+            </span>
+            {multiple && (
+              <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums" data-testid="artifact-carousel-position" aria-live="polite">
+                {index + 1} / {manifests.length}
+              </span>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="artifact-carousel-pick"
+              title="Draft a reference to this artifact into the session that made it. Nothing is sent until you press Send."
+              onClick={() => onPick(current, file?.kind === 'html' || (file && IMAGE_FILE_KINDS.has(file.kind)) ? null : file?.name ?? null)}
+            >
+              Pick
+            </Button>
+            <Button type="button" variant="ghost" size="icon" className="size-6" aria-label="Close (Esc)" data-testid="artifact-carousel-close" onClick={onClose}>
+              <X size={13} />
+            </Button>
+          </header>
+          {viewable.length > 1 && (
+            <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-1.5" role="group" aria-label="Files in this artifact">
+              {viewable.map((f) => (
+                <button
+                  key={f.name}
+                  type="button"
+                  data-testid="artifact-carousel-file"
+                  data-file={f.name}
+                  aria-current={file?.name === f.name ? 'true' : undefined}
+                  onClick={() => current && setPicked({ artifactId: current.id, fileName: f.name })}
+                  className={
+                    file?.name === f.name
+                      ? 'inline-flex h-6 max-w-[220px] shrink-0 cursor-pointer items-center gap-1 truncate rounded-sm border border-input bg-accent px-2 text-[11px] text-foreground'
+                      : 'inline-flex h-6 max-w-[220px] shrink-0 cursor-pointer items-center gap-1 truncate rounded-sm border border-border bg-transparent px-2 text-[11px] text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+                  }
+                >
+                  <span className="truncate">{f.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {pickUnavailable && (
+            <div className="mx-3 mt-2 self-start rounded-md border border-border bg-muted px-3 py-1.5 text-[11.5px] text-muted-foreground" role="status" data-testid="artifact-carousel-pick-note">
+              No live session for {current.repo}: nothing was drafted.
+            </div>
+          )}
+          {interacting && (
+            // Said out loud, because the keys really are paused: the frame has them.
+            <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted px-3 py-1 text-[11.5px] text-muted-foreground" role="status" data-testid="artifact-carousel-interacting">
+              <span className="min-w-0 flex-1 truncate">You are using this prototype. Arrow keys and Esc are its own until you are done.</span>
+              <Button type="button" variant="secondary" size="sm" data-testid="artifact-carousel-done" onClick={leaveInteraction}>
+                Done
+              </Button>
+            </div>
+          )}
+          {file ? (
+            <CarouselBody
+              manifest={current}
+              file={file}
+              text={fileText}
+              textLoading={textLoading}
+              textError={textError}
+              interacting={interacting}
+              onInteract={() => current && setInteractingId(current.id)}
+            />
+          ) : (
+            <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-carousel-nothing">
+              This artifact has no file the viewer can show.
+            </div>
+          )}
+          {multiple && (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="absolute top-1/2 left-2 size-9 -translate-y-1/2 rounded-full border border-border bg-background/90"
+                aria-label="Previous artifact (ArrowLeft)"
+                data-testid="artifact-carousel-prev"
+                onClick={() => prevId && step(prevId)}
+              >
+                <ChevronLeft />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="absolute top-1/2 right-2 size-9 -translate-y-1/2 rounded-full border border-border bg-background/90"
+                aria-label="Next artifact (ArrowRight)"
+                data-testid="artifact-carousel-next"
+                onClick={() => nextId && step(nextId)}
+              >
+                <ChevronRight />
+              </Button>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="flex h-full items-center justify-center text-[12.5px] text-muted-foreground" data-testid="artifact-carousel-empty">
+          Nothing to show.
+        </div>
+      )}
+    </dialog>
+  )
+}

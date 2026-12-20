@@ -386,7 +386,7 @@ jobs:
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
       # The artifact gallery (#/artifacts) and its viewer, at three viewports.
-      - name: Artifact gallery screenshots (gallery and viewer 1440x900, viewer 3440x1440, list and detail 390x844)
+      - name: Artifact gallery screenshots (gallery, viewer and carousel at 3440x1440, 1440x900@2x, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:

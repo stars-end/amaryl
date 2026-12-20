@@ -14,13 +14,19 @@
  *
  * On a phone (or whenever `narrow` is set) the list and the viewer are one screen at
  * a time; otherwise the viewer sits beside the list.
+ *
+ * From the viewer, "Full screen" opens the carousel: the same artifact across the
+ * whole window, stepped with the arrow keys (see ArtifactCarousel). The carousel reads
+ * the listing exactly as the rows do, through `buildArtifactsGallery`, and shows files
+ * the same way this file does; it adds no third way to render an artifact.
  */
-import { useEffect, useState } from 'react'
-import { ArrowLeft, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Maximize2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { getArtifactFile } from '../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
+import { ArtifactCarousel } from '@/components/artifacts/ArtifactCarousel'
 import {
   artifactKindLabel,
   buildArtifactsGallery,
@@ -57,6 +63,12 @@ export interface ArtifactsViewProps {
   onRepoChange: (repo: string | null) => void
   onSelect: (id: string | null) => void
   onClose: () => void
+  /**
+   * Pick, from the carousel: draft a reference to `manifest` into the composer of the
+   * session that owns it. Returns true when a draft was queued; false when no live
+   * session owns the artifact, which the carousel then says. Never sends.
+   */
+  onPick?: (manifest: ArtifactManifest, fileName: string | null) => boolean
 }
 
 /** The same-origin source of one stored file: opaque id, validated name, nothing else. */
@@ -240,6 +252,7 @@ export function ArtifactsView({
   onRepoChange,
   onSelect,
   onClose,
+  onPick,
 }: ArtifactsViewProps) {
   const gallery = buildArtifactsGallery(artifacts, { repo, selectedId })
   const selected = gallery.selected
@@ -256,6 +269,13 @@ export function ArtifactsView({
   const onOpenFile = (fileName: string) => {
     if (selected) setPicked({ artifactId: selected.manifest.id, fileName })
   }
+  // The carousel is local to this view: closing it is the viewer's own Close-like
+  // step back to the split view, with the stepped-to artifact left selected. The
+  // Full screen button is remembered so closing can hand focus back to it.
+  const [carouselOpen, setCarouselOpen] = useState(false)
+  const [pickUnavailable, setPickUnavailable] = useState(false)
+  const expandRef = useRef<HTMLButtonElement>(null)
+  const carouselManifests = gallery.rows.map((row) => row.manifest)
 
   return (
     <div
@@ -308,8 +328,16 @@ export function ArtifactsView({
         </section>
       )}
 
-      {showViewer && selected && (
-        <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background" aria-label="Artifact" data-testid="artifact-viewer" data-id={selected.manifest.id}>
+      {showViewer && selected && !carouselOpen && (
+        // Not mounted at all while the carousel is up (a hidden frame would still run its
+        // script): the carousel is showing this same artifact, and an HTML artifact must
+        // never run twice.
+        <section
+          className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
+          aria-label="Artifact"
+          data-testid="artifact-viewer"
+          data-id={selected.manifest.id}
+        >
           <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
             {narrow && (
               <Button type="button" variant="ghost" size="icon" className="size-6" aria-label="Back to artifacts" data-testid="artifact-viewer-back" onClick={() => onSelect(null)}>
@@ -331,6 +359,19 @@ export function ArtifactsView({
                 <X size={13} />
               </Button>
             )}
+            <Button
+              ref={expandRef}
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-6"
+              aria-label="Full screen (arrow keys to step, Esc to close)"
+              title="Full screen"
+              data-testid="artifact-viewer-expand"
+              onClick={() => setCarouselOpen(true)}
+            >
+              <Maximize2 size={13} />
+            </Button>
           </header>
           {file ? (
             <>
@@ -343,6 +384,28 @@ export function ArtifactsView({
             </div>
           )}
         </section>
+      )}
+
+      {carouselOpen && selected && (
+        <ArtifactCarousel
+          manifests={carouselManifests}
+          currentId={selected.manifest.id}
+          text={text}
+          pickUnavailable={pickUnavailable}
+          onStep={(id) => onSelect(id)}
+          onClose={() => {
+            setCarouselOpen(false)
+            // Back to the control that opened it, as Esc promises.
+            requestAnimationFrame(() => expandRef.current?.focus())
+          }}
+          onPick={(manifest, fileName) => {
+            if (onPick) {
+              setPickUnavailable(!onPick(manifest, fileName))
+            } else {
+              setPickUnavailable(true)
+            }
+          }}
+        />
       )}
     </div>
   )

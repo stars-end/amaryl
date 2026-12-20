@@ -1,0 +1,386 @@
+/**
+ * Binding behavioural gate for the artifact carousel (the gallery viewer's Full screen)
+ * and Pick.
+ *
+ *   node e2e/artifactCarousel.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Gates:
+ *   1. the carousel is the whole window, over the gallery, showing the artifact the
+ *     viewer had open; ArrowRight / ArrowLeft step to the next / previous artifact and
+ *     wrap at both ends; the position says "2 / 3";
+ *   2. Escape closes the carousel and hands focus back to the Full screen button that
+ *     opened it; the artifact stepped to is the one selected in the gallery;
+ *   3. the sandboxed iframe has an opaque origin: its document cannot be read from the
+ *     host, its script cannot touch the host, and it is `sandbox="allow-scripts"` with
+ *     a srcDoc and no src. A click on the prototype lands on a shield first, so the
+ *     frame never takes the keyboard; "Interact" lowers the shield for the founder to use
+ *     the prototype (its script runs in the frame and the host learns nothing), and Done
+ *     brings the arrow keys and Esc back;
+ *   4. the carousel makes zero network requests beyond `/api/artifacts`: every request
+ *     while it is open, stepped and closed is same-origin and under `/api/artifacts`;
+ *   5. Pick fills the composer of the session that owns the artifact, and no POST ever
+ *     leaves the page: nothing is sent until the founder presses Send;
+ *   6. PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into SHOTS_DIR.
+ *
+ * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which seeds the
+ * gallery with made-up repositories and artifacts only: no real session, path or host.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+const browser = await chromium.launch()
+const errors = []
+
+const GALLERY = '[data-testid="artifacts-gallery"]'
+const ROW = '[data-testid="gallery-row"]'
+const VIEWER = '[data-testid="artifact-viewer"]'
+const CAROUSEL = '[data-testid="artifact-carousel"]'
+const FRAME = CAROUSEL + ' [data-testid="sandboxed-artifact-frame"] iframe'
+const EXPAND = '[data-testid="artifact-viewer-expand"]'
+const PICK = '[data-testid="artifact-carousel-pick"]'
+const SHIELD = CAROUSEL + ' [data-testid="artifact-frame-shield"]'
+const INTERACTING = CAROUSEL + ' [data-testid="artifact-carousel-interacting"]'
+const DONE = CAROUSEL + ' [data-testid="artifact-carousel-done"]'
+const POSITION = '[data-testid="artifact-carousel-position"]'
+
+// The seeded gallery, newest first: what the fixture server ingests at boot.
+//   Pricing spec (lumen-park) · Order confirmation screen (lumen-park) · Checkout flow prototype (harbor-lane)
+const SEEDED_NEWEST_FIRST = ['Pricing spec', 'Order confirmation screen', 'Checkout flow prototype']
+
+async function newPage(viewport, deviceScaleFactor = 1) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor })
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console: ${m.text()}`)
+  })
+  return { ctx, page }
+}
+
+/**
+ * The page's own background traffic on the gallery route, with no carousel open: every
+ * endpoint it polls. It polls on several periods (15s for the review targets, 30s for the
+ * scopes), so the baseline listens for a little longer than the slowest one.
+ */
+const BASELINE_MS = 32_000
+async function backgroundPaths(page) {
+  await page.goto(`${BASE}/#/artifacts`)
+  await page.locator(GALLERY).waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator(ROW).first().waitFor({ state: 'visible', timeout: 15000 })
+  const paths = new Set()
+  const onRequest = (req) => paths.add(new URL(req.url()).pathname)
+  page.on('request', onRequest)
+  await page.waitForTimeout(BASELINE_MS)
+  page.off('request', onRequest)
+  return paths
+}
+
+/** Every request the page makes from here on, with its method. Cleared per gate. */
+function recordRequests(page) {
+  const seen = []
+  const onRequest = (req) => seen.push({ method: req.method(), url: req.url() })
+  page.on('request', onRequest)
+  return { seen, stop: () => page.off('request', onRequest) }
+}
+
+const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `artifacts-carousel-${name}.png`) }) : Promise.resolve())
+
+async function resetGallery() {
+  const res = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+  if (!res.ok) fail(`fixture: reset answered ${res.status}`)
+}
+
+/** Open the gallery, open the HTML prototype in the viewer, then Full screen. */
+async function openCarousel(page, hash = '#/artifacts') {
+  await page.goto(`${BASE}/${hash}`)
+  await page.locator(GALLERY).waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator(ROW).first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForTimeout(250)
+  await openCarouselFromViewer(page)
+}
+
+async function openCarouselFromViewer(page) {
+  await page.locator(ROW, { hasText: 'Checkout flow prototype' }).click()
+  await page.locator(VIEWER).waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator(EXPAND).click()
+  await page.locator(CAROUSEL).waitFor({ state: 'visible', timeout: 5000 })
+}
+
+const carouselId = (page) => page.locator(CAROUSEL).getAttribute('data-id')
+const selectedRowId = (page) => page.locator(ROW + '[aria-current="true"]').getAttribute('data-id')
+const rowIdFor = async (page, title) => page.locator(ROW, { hasText: title }).getAttribute('data-id')
+
+/** The host's view of the sandboxed frame, and whether it can read the frame's document. */
+const frameFacts = (page) =>
+  page.evaluate(() => {
+    const host = document.querySelector('[data-testid="artifact-carousel"] [data-testid="sandboxed-artifact-frame"] iframe')
+    if (!host) return null
+    let readable = true
+    try {
+      // An opaque-origin document throws on access from the host; a same-origin one does not.
+      void host.contentDocument.body
+    } catch {
+      readable = false
+    }
+    return {
+      sandbox: host.getAttribute('sandbox'),
+      hasSrc: host.hasAttribute('src'),
+      srcDocHasCsp: /http-equiv="content-security-policy"/i.test(host.getAttribute('srcdoc') || ''),
+      hostCanRead: readable,
+      hostHasPrototypeCopy: document.body.innerText.includes('Three steps: cart, address, payment'),
+      frames: document.querySelectorAll('iframe').length,
+    }
+  })
+
+// ---- 1–4. Desktop 1440x900: open, step, wrap, sandbox, network, close (dpr 2) -------------------
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 2)
+  await resetGallery()
+  const background = await backgroundPaths(page)
+  const requests = recordRequests(page)
+  await openCarouselFromViewer(page)
+
+  // It is the whole window, over the gallery, on the artifact the viewer had open.
+  const box = await page.locator(CAROUSEL).boundingBox()
+  if (!box || box.width < 1439 || box.height < 899) fail(`carousel-1440: the carousel is not the whole window (${JSON.stringify(box)})`)
+  else log('carousel-1440: the carousel covers the whole window')
+  const prototypeId = await rowIdFor(page, 'Checkout flow prototype')
+  if ((await carouselId(page)) !== prototypeId) fail('carousel-1440: the carousel did not open on the artifact the viewer had open')
+  else log('carousel-1440: the carousel opens on the artifact the viewer had open')
+
+  // The sandboxed frame, and only one.
+  await page.locator(FRAME).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('carousel-1440: the sandboxed frame did not render'))
+  const facts = await frameFacts(page)
+  if (!facts) {
+    fail('carousel-1440: no frame for the HTML artifact')
+  } else {
+    if (facts.sandbox !== 'allow-scripts') fail(`carousel-1440: the frame sandbox is "${facts.sandbox}", expected allow-scripts alone`)
+    if (facts.hasSrc) fail('carousel-1440: the frame has a fetchable src; it must be fed by srcDoc')
+    if (!facts.srcDocHasCsp) fail('carousel-1440: the srcDoc does not open with its own CSP')
+    if (facts.frames !== 1) fail(`carousel-1440: ${facts.frames} frames on the page, expected exactly one`)
+    if (facts.hostHasPrototypeCopy) fail('carousel-1440: the prototype\'s text is in the host document; artifact HTML leaked out of the frame')
+    if (facts.hostCanRead) fail('carousel-1440: the host could read the sandboxed frame\'s document (expected an opaque origin)')
+    else log('carousel-1440: the frame is opaque to the host, sandbox="allow-scripts", srcDoc only, CSP first')
+  }
+  // The keyboard is the carousel's. A click where the prototype is lands on the shield, not
+  // the frame: the frame is opaque, and a keystroke that goes into it never reaches the
+  // host again, so the arrows and Esc would be dead after the first click. The shield is
+  // a real, named control; the frame itself is out of the tab order.
+  if ((await page.locator(SHIELD).count()) !== 1) fail('carousel-1440: the prototype has no shield over it')
+  const frameTab = await page.locator(FRAME).getAttribute('tabindex')
+  if (frameTab !== '-1') fail(`carousel-1440: the frame is in the tab order (tabindex=${JSON.stringify(frameTab)})`)
+  const shieldBox = await page.locator(SHIELD).boundingBox()
+  const frameBox = await page.locator(FRAME).boundingBox()
+  if (!shieldBox || !frameBox || Math.abs(shieldBox.width - frameBox.width) > 1 || Math.abs(shieldBox.height - frameBox.height) > 1) {
+    fail(`carousel-1440: the shield does not cover the frame (shield ${JSON.stringify(shieldBox)}, frame ${JSON.stringify(frameBox)})`)
+  } else log('carousel-1440: a shield covers the frame, and the frame is out of the tab order')
+
+  // Interact: the shield is down, the prototype's own button takes a click inside the frame,
+  // its script runs there (and only there), and the carousel says its keys are paused.
+  await page.locator(SHIELD).click({ position: { x: 160, y: 120 } })
+  await page.locator(INTERACTING).waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('carousel-1440: Interact did not say the keys are paused'))
+  if ((await page.locator(SHIELD).count()) !== 0) fail('carousel-1440: the shield is still up after Interact')
+  const frame = page.frameLocator(FRAME)
+  await frame.locator('#pay').click({ timeout: 8000 }).catch(() => fail('carousel-1440: the prototype\'s button did not take a click inside the frame'))
+  const frameOrigin = await page.evaluate(async () => {
+    const f = document.querySelector('[data-testid="artifact-carousel"] [data-testid="sandboxed-artifact-frame"] iframe')
+    const w = f?.contentWindow
+    if (!w) return null
+    try {
+      // Reading the frame's origin from the host: an opaque origin answers "null".
+      return w.origin === 'null' ? 'null' : w.origin
+    } catch {
+      return 'blocked'
+    }
+  })
+  if (frameOrigin !== 'null' && frameOrigin !== 'blocked') fail(`carousel-1440: the frame's origin is "${frameOrigin}", expected an opaque one`)
+  else log('carousel-1440: the frame reports an opaque origin')
+  const hostMarker = await page.evaluate(() => document.body.dataset.paid ?? null)
+  if (hostMarker !== null) fail('carousel-1440: the prototype\'s script changed the HOST document')
+  else log('carousel-1440: the host document is untouched by the prototype')
+  // Done: the keys are the carousel's again, deterministically.
+  await page.locator(DONE).click()
+  await page.locator(SHIELD).waitFor({ state: 'attached', timeout: 3000 }).catch(() => fail('carousel-1440: Done did not bring the shield back'))
+  if ((await page.locator(INTERACTING).count()) !== 0) fail('carousel-1440: the paused-keys bar outlived Done')
+  else log('carousel-1440: Done hands the keyboard back to the carousel')
+
+  // Arrow keys step, and the position says where the founder is. Right after a click in the
+  // prototype (above), which is the case the shield exists for.
+  const stepTo = async (key, title, label) => {
+    const before = await carouselId(page)
+    await page.keyboard.press(key)
+    await page.waitForFunction((prev) => document.querySelector('[data-testid="artifact-carousel"]')?.getAttribute('data-id') !== prev, before, { timeout: 5000 }).catch(() => fail(`${label}: ${key} did not step`))
+    const now = await carouselId(page)
+    const want = await rowIdFor(page, title)
+    if (now !== want) fail(`${label}: after ${key} the carousel shows ${now}, expected "${title}" (${want})`)
+    else log(`${label}: ${key} steps to "${title}"`)
+  }
+  // The list is newest first, so ArrowRight from the oldest (the prototype, 3 / 3) wraps
+  // to the newest (Pricing spec), then on towards the older ones.
+  await stepTo('ArrowRight', 'Pricing spec', 'carousel-1440')
+  await stepTo('ArrowRight', 'Order confirmation screen', 'carousel-1440')
+  const position = await page.locator(POSITION).innerText().catch(() => '')
+  if (position.replace(/\s+/g, ' ') !== '2 / 3') fail(`carousel-1440: the position reads "${position}", expected "2 / 3"`)
+  else log('carousel-1440: the position says 2 / 3')
+  await shot(page, '1440x900@2x')
+
+  // Wrap at both ends: forward past the newest, back past the oldest.
+  await stepTo('ArrowRight', 'Checkout flow prototype', 'carousel-1440')
+  await stepTo('ArrowRight', 'Pricing spec', 'carousel-1440')
+  await stepTo('ArrowLeft', 'Checkout flow prototype', 'carousel-1440')
+  await stepTo('ArrowLeft', 'Order confirmation screen', 'carousel-1440')
+  await stepTo('ArrowLeft', 'Pricing spec', 'carousel-1440')
+  await stepTo('ArrowLeft', 'Checkout flow prototype', 'carousel-1440')
+  log('carousel-1440: stepping wraps at both ends')
+
+  // Close: Esc, back to the split view, focus on the control that opened it, the stepped-to artifact selected.
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(200)
+  if ((await page.locator(CAROUSEL).count()) !== 0) fail('carousel-1440: Esc left the carousel open')
+  else log('carousel-1440: Esc closes the carousel')
+  if ((await page.locator(FRAME).count()) !== 0) fail('carousel-1440: the sandboxed frame outlived the carousel')
+  const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)
+  if (focused !== 'artifact-viewer-expand') fail(`carousel-1440: after Esc the focus is on ${JSON.stringify(focused)}, expected the Full screen button`)
+  else log('carousel-1440: Esc hands focus back to the Full screen button')
+  if ((await selectedRowId(page)) !== prototypeId) fail('carousel-1440: the artifact the carousel stopped on is not the one selected in the gallery')
+  else log('carousel-1440: the artifact stepped to is selected in the gallery')
+
+  // Zero network beyond /api/artifacts. The page keeps polling its own endpoints while
+  // anything is on screen (the queue, the review targets, the events stream); those are
+  // not the carousel's. So the gate is a difference: a path the page asked for while the
+  // carousel was open, stepped and picked through, that it never asks for with the
+  // gallery alone on screen, and that is not under /api/artifacts, is the carousel's doing.
+  const artifactRequests = requests.seen.filter((r) => new URL(r.url).pathname.startsWith('/api/artifacts'))
+  const artifactWrites = artifactRequests.filter((r) => r.method !== 'GET')
+  if (artifactWrites.length) fail(`carousel-1440: the carousel wrote to the store (${artifactWrites.map((r) => r.method).join(', ')}); it only reads`)
+  const novel = requests.seen.filter((r) => {
+    const u = new URL(r.url)
+    return !u.pathname.startsWith('/api/artifacts') && !background.has(u.pathname)
+  })
+  if (novel.length) fail(`carousel-1440: ${novel.length} request(s) beyond /api/artifacts that the gallery alone never makes:\n    ${novel.slice(0, 8).map((r) => `${r.method} ${r.url}`).join('\n    ')}`)
+  else log(`carousel-1440: zero requests beyond /api/artifacts (${artifactRequests.length} reads of /api/artifacts, nothing else new)`)
+
+  requests.stop()
+  await ctx.close()
+}
+
+// ---- 5. Pick: the owning session's composer is filled, and nothing is sent ----------------------
+// The `lumen-park` artifacts are owned by `lumen-park:oc`, a live opencode session in the fixture.
+// Pick opens that session with the draft in its composer and the focus on it: Send is the
+// founder's key, and the fixture answers no prompt endpoint at all, so a send would surface
+// as a POST; none may happen. The `harbor-lane` prototype has no live session in the fixture,
+// so a Pick on it drafts nothing, anywhere, and the carousel says so.
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await resetGallery()
+  await page.goto(`${BASE}/#/artifacts`)
+  await page.locator(GALLERY).waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator(ROW).first().waitFor({ state: 'visible', timeout: 15000 })
+  await page.locator(ROW, { hasText: 'Checkout flow prototype' }).click()
+  await page.locator(EXPAND).click()
+  await page.locator(CAROUSEL).waitFor({ state: 'visible', timeout: 5000 })
+  // Let the page settle (the session tails, the inbox) before the gate starts counting.
+  await page.waitForTimeout(1500)
+
+  // (a) An owner that is not live: nothing is drafted, and the carousel says so.
+  const requests = recordRequests(page)
+  const noOwnerPostsBefore = requests.seen.length
+  await page.locator(PICK).click()
+  await page.waitForTimeout(600)
+  const note = page.locator('[data-testid="artifact-carousel-pick-note"]')
+  await note.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('pick-1440: a Pick with no live owner said nothing'))
+  if ((await note.innerText().catch(() => '')).includes('harbor-lane')) log('pick-1440: with no live session for harbor-lane, Pick says so and drafts nothing')
+  else fail(`pick-1440: the no-owner note does not name the repository ("${await note.innerText().catch(() => '')}")`)
+  if ((await page.locator(CAROUSEL).count()) !== 1) fail('pick-1440: a Pick that drafted nothing left the carousel')
+  if (page.url().includes('#/session')) fail(`pick-1440: a Pick that drafted nothing navigated away (${page.url()})`)
+
+  // (b) A live owner: step to a lumen-park artifact and Pick it.
+  await page.keyboard.press('ArrowRight')
+  await page.waitForFunction(() => document.querySelector('[data-testid="artifact-carousel"]')?.getAttribute('data-id') !== null, null, { timeout: 5000 })
+  await page.waitForFunction(() => document.querySelector('[data-testid="artifact-carousel"] [data-testid="artifact-carousel-meta"]')?.textContent?.includes('lumen-park'), null, { timeout: 5000 })
+  const pickedId = await carouselId(page)
+  const requestsAfterNoOwner = requests.seen.length
+  await page.locator(PICK).click()
+  await page.waitForTimeout(1500)
+
+  const posts = requests.seen.slice(requestsAfterNoOwner).filter((r) => r.method !== 'GET')
+  if (posts.length) fail(`pick-1440: Pick made ${posts.length} non-GET request(s); it must never send:\n    ${posts.map((r) => `${r.method} ${r.url}`).join('\n    ')}`)
+  else log('pick-1440: Pick made no POST: nothing was sent')
+
+  // The owning session is open, with the draft in its composer.
+  await page.locator('[data-route="session"]').waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail('pick-1440: Pick did not open a session'))
+  const composer = page.locator('textarea').first()
+  await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('pick-1440: no composer is on screen after Pick'))
+  const draft = await composer.inputValue().catch(() => '')
+  const rowTitle = await page.evaluate((id) => document.querySelector(`[data-testid="gallery-row"][data-id="${id}"]`)?.getAttribute('data-title') ?? '', pickedId)
+  if (!draft) fail('pick-1440: the composer is empty after Pick')
+  else if (rowTitle && !draft.includes(rowTitle)) fail(`pick-1440: the draft does not name the artifact "${rowTitle}" ("${draft}")`)
+  else if (!draft.includes('(lumen-park)')) fail(`pick-1440: the draft does not name the repository ("${draft}")`)
+  else if (!draft.includes(pickedId)) fail(`pick-1440: the draft does not carry the artifact id ("${draft}")`)
+  else if (/https?:\/\/|\/api\/|\/files\//.test(draft)) fail(`pick-1440: the draft carries a URL or a path ("${draft}")`)
+  else log(`pick-1440: the owning session's composer holds the draft: ${JSON.stringify(draft)}`)
+  const focusedTag = await page.evaluate(() => document.activeElement?.tagName ?? null)
+  if (focusedTag !== 'TEXTAREA') fail(`pick-1440: focus is on ${focusedTag}, expected the composer (the founder presses Send)`)
+  else log('pick-1440: the composer has focus, so Send is one key away')
+  // The session that was opened is the owner: a pane's switcher names it.
+  const ownerOpen = await page.locator('[data-session="lumen-park:oc"]').count()
+  if (ownerOpen === 0) {
+    const open = await page.locator('[data-session]').evaluateAll((els) => els.map((el) => el.getAttribute('data-session')))
+    fail(`pick-1440: the open session is ${JSON.stringify(open)}, expected lumen-park:oc`)
+  } else log('pick-1440: the draft went to the session that owns the artifact (lumen-park:oc)')
+  // The carousel is gone with the gallery: the founder is looking at the draft.
+  if ((await page.locator(CAROUSEL).count()) !== 0) fail('pick-1440: the carousel is still over the session after Pick')
+
+  requests.stop()
+  await ctx.close()
+}
+
+// ---- 6. 3440x1440 (dpr 1) and 390x844: the whole window, no overflow, a PNG each -----------------
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 }, 1)
+  await resetGallery()
+  await openCarousel(page)
+  await page.locator(FRAME).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('carousel-3440: the sandboxed frame did not render'))
+  const box = await page.locator(CAROUSEL).boundingBox()
+  if (!box || box.width < 3439 || box.height < 1439) fail(`carousel-3440: the carousel is not the whole window (${JSON.stringify(box)})`)
+  if (!(await noHorizontalOverflow(page))) fail('carousel-3440: horizontal overflow')
+  await shot(page, '3440x1440')
+  log('carousel-3440: the carousel covers the whole window, no overflow')
+  await ctx.close()
+}
+{
+  const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await resetGallery()
+  await openCarousel(page)
+  await page.locator(FRAME).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('carousel-390: the sandboxed frame did not render'))
+  const box = await page.locator(CAROUSEL).boundingBox()
+  if (!box || box.width < 389 || box.height < 843) fail(`carousel-390: the carousel is not the whole window (${JSON.stringify(box)})`)
+  if (!(await noHorizontalOverflow(page))) fail('carousel-390: horizontal overflow')
+  else log('carousel-390: the carousel covers the whole phone screen, no overflow')
+  await shot(page, '390x844')
+  await ctx.close()
+}
+
+await browser.close()
+
+const realErrors = errors.filter((e) => !/favicon|404|net::ERR|Failed to load resource/.test(e))
+if (realErrors.length) fail(`browser errors:\n  ${realErrors.slice(0, 10).join('\n  ')}`)
+
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s)`)
+  process.exit(1)
+}
+console.log('\nartifact carousel e2e: all gates passed')
