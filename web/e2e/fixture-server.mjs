@@ -24,9 +24,10 @@
  * Control endpoints for the test:
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
- *   POST /__fixture/reset                          clear streamed state
+ *   POST /__fixture/reset                          clear streamed state (and switch the bound gates off)
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty>[&opencode=down]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
+ *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
  */
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -145,15 +146,25 @@ const needsYou = new Set()
  */
 const commentsById = new Map()
 
+/** Whether the bound (Group C) gates are in the Needs Decision list; on through `/__fixture/bound-gates`. */
+let boundGatesOn = false
+
+/**
+ * Every gate row the fixture knows, in the list's flat order: the base gates, then the bound
+ * ones while they are switched on. One list, so the queue, the detail lookup and the question
+ * writer can never disagree about which gates exist.
+ */
+const allGates = () => (boundGatesOn ? [...queueGates, ...boundGates] : queueGates)
+
 /** The blocked Bead a gate's question mirrors onto, or none. */
 const blockedIdOf = (id) => {
-  const gate = queueGates.find((i) => i.id === id)
+  const gate = allGates().find((i) => i.id === id)
   return gate?.blocked_work?.[0]?.id || ''
 }
 
 /** The live gate row: the static fixture plus whatever comments were posted since. */
 function gateWithComments(id) {
-  const gate = queueGates.find((i) => i.id === id)
+  const gate = allGates().find((i) => i.id === id)
   if (!gate) return undefined
   const count = commentsById.get(id)?.length || 0
   return count === 0 ? gate : { ...gate, comment_count: count, revision: `${gate.updated_at}#${count}` }
@@ -163,7 +174,11 @@ function gateWithComments(id) {
 const sseClients = new Set()
 
 /** The queue as served right now: static fixture rows plus their posted comments. */
-const liveQueue = () => ({ ...queue, items: queueGates.map((g) => gateWithComments(g.id)) })
+const liveQueue = () => ({
+  ...queue,
+  items: allGates().map((g) => gateWithComments(g.id)),
+  counts: { needs_you: allGates().filter((g) => g.needs_you).length },
+})
 
 function broadcastQueue() {
   const payload = `event: queue_changed\ndata: ${JSON.stringify(liveQueue())}\n\n`
@@ -618,6 +633,102 @@ const queueGates = [
   },
 ]
 
+/**
+ * Gates whose card carries an interactive binding artifact (Needs Decision v1.2, Group C).
+ * Opt-in through `POST /__fixture/bound-gates` and off again with `/__fixture/reset`: the
+ * inbox gates that assert the exact Needs Decision list run against the plain fixture.
+ *
+ * The server's validator keeps at most ONE interactive binding artifact per card (a second
+ * is dropped with a warning), so a real card carries either a param picker or an approval
+ * matrix. The two gates mirror that exactly: one slider gate and one matrix gate. Both are
+ * Red Zone, so a bound answer goes through the passkey confirm dialog. `bind_options` names
+ * an exact `options[]` label, as the validator requires.
+ */
+const boundGates = [
+  {
+    id: 'fx-gate-bind-slider',
+    section: 'NEEDS YOU',
+    needs_you: true,
+    title: 'Raise the fixture spend cap?',
+    subtitle: 'lumen-park · permission',
+    detail: 'P2',
+    age: '2h',
+    wait_since: agoMin(130),
+    created_at: agoMin(130),
+    updated_at: agoMin(30),
+    effective_priority: 2,
+    repo_rank: 0,
+    risk: 'red_zone',
+    tag: 'Red Zone',
+    withdraw_requested: false,
+    comment_count: 0,
+    revision: `${agoMin(30)}#0`,
+    repo: 'lumen-park',
+    lead: 'lumen-park:oc',
+    owner_label: 'lumen-park',
+    urgency: 'blocking_active',
+    ask_kind: 'permission',
+    ask_source: 'structured',
+    ask: 'Raise the fixture spend cap?',
+    ask_headline: 'Raise the fixture spend cap?',
+    ask_title: 'Fixture spend cap',
+    ask_context: 'The fixture workers idled out twice last week. Raising the cap keeps them running.',
+    rec: 'Raise the cap',
+    rec_index: 0,
+    rec_why: 'Reversible, and the idle-outs cost more than the raise.',
+    options: ['Raise the cap', 'Hold the cap', 'Defer'],
+    evidence: ['Fixture spend log'],
+    red_zone: 'Touches production fixture spend',
+    decision_context: { target_env: 'production', reversibility: 'reversible', ci: 'passing', pr: '#418', pr_additions: 31, pr_deletions: 4, pr_files: 2 },
+    blocked_work: [{ id: 'fx-241', title: 'Keep the fixture workers warm', status: 'in_progress', priority: 2, assignee: null, metadata: { owner_session: 'ses_lumen_park' } }],
+    artifact_count: 1,
+    has_live_artifacts: false,
+    has_interactive_binding: true,
+    priority: 2,
+  },
+  {
+    id: 'fx-gate-bind-matrix',
+    section: 'NEEDS YOU',
+    needs_you: true,
+    title: 'Cut over the fixture signing key?',
+    subtitle: 'quill-ferry · permission',
+    detail: 'P2',
+    age: '1h',
+    wait_since: agoMin(70),
+    created_at: agoMin(70),
+    updated_at: agoMin(15),
+    effective_priority: 2,
+    repo_rank: 1,
+    risk: 'red_zone',
+    tag: 'Red Zone',
+    withdraw_requested: false,
+    comment_count: 0,
+    revision: `${agoMin(15)}#0`,
+    repo: 'quill-ferry',
+    lead: 'quill-ferry:oc',
+    owner_label: 'quill-ferry owner',
+    urgency: 'blocking_active',
+    ask_kind: 'permission',
+    ask_source: 'structured',
+    ask: 'Cut over the fixture signing key?',
+    ask_headline: 'Cut over the fixture signing key?',
+    ask_title: 'Fixture signing key',
+    ask_context: 'The old fixture signing key expires at the end of the month. Cut over before it does.',
+    rec: 'Cut over the key',
+    rec_index: 0,
+    rec_why: 'The old key expires soon and the new one is already staged.',
+    options: ['Cut over the key', 'Keep the old key'],
+    evidence: ['Key rotation note'],
+    red_zone: 'Signs every fixture artifact',
+    decision_context: { target_env: 'production', reversibility: 'not_reversible', ci: 'passing', pr: '#420', pr_additions: 12, pr_deletions: 12, pr_files: 4 },
+    blocked_work: [{ id: 'fx-251', title: 'Re-sign the fixture artifacts', status: 'in_progress', priority: 2, assignee: null, metadata: { owner_session: 'ses_quill_ferry' } }],
+    artifact_count: 1,
+    has_live_artifacts: false,
+    has_interactive_binding: true,
+    priority: 2,
+  },
+]
+
 // Decision Artifact v1 synthetic view for fx-gate-other (Needs Decision v1.2).
 // Mirrors a validated + locally hydrated `GET /api/detail/<id>` `decision_view`:
 // an invalid layout would stay client-side fallback-free, while live refs carry
@@ -768,6 +879,37 @@ const decisionViewFixture = {
     },
   },
   warnings: [],
+}
+
+/**
+ * The decision views of the bound gates, each exactly as the server returns a validated card
+ * that carries one interactive binding artifact and no layout of its own: the server's own
+ * one-column fallback (Canvas -> GridRow -> Artifact), the artifact unchanged, no live refs,
+ * and no warnings. The artifacts themselves come from bindingFixture.json, which
+ * tests/test_bound_answer_fixture.py runs through the real validator.
+ */
+const bindingArtifacts = JSON.parse(readFileSync(path.join(HERE, 'bindingFixture.json'), 'utf8'))
+const boundDecisionView = (artifactId) => {
+  const { _comment, ...artifacts } = bindingArtifacts
+  return {
+    layout: {
+      catalog_version: 'decision-card-layout.v1',
+      root: 'root',
+      elements: {
+        root: { type: 'Canvas', children: ['row'] },
+        row: { type: 'GridRow', columns: 1, children: ['a0'] },
+        a0: { type: 'Artifact', artifact_ref: artifactId, children: [] },
+      },
+    },
+    artifacts: [artifacts[artifactId]],
+    resolved_live: {},
+    warnings: [],
+  }
+}
+/** Gate id -> its validated decision view. A gate missing here serves no `decision_view` (a v1.1 card). */
+const boundDecisionViews = {
+  'fx-gate-bind-slider': boundDecisionView('fx-bind-slider'),
+  'fx-gate-bind-matrix': boundDecisionView('fx-bind-matrix'),
 }
 
 const queueAlerts = [
@@ -1209,6 +1351,9 @@ const server = createServer(async (req, res) => {
       // default selection, which is what makes it the probe for a card that has to fetch for
       // itself. Comments come from the real thread above: a card shows their count.
       const rich = id === 'fx-gate-other'
+      // A bound gate's card carries its interactive binding artifact, as a validated
+      // v1.2 card's detail does.
+      const boundView = boundGatesOn ? boundDecisionViews[id] : undefined
       return json(res, {
         issue: {
           id,
@@ -1221,6 +1366,7 @@ const server = createServer(async (req, res) => {
         ask: item || undefined,
         answer: item?.answer ? { id: 'fixture-answer', created_at: item.answered_at || now(), text: item.answer } : null,
         ...(rich ? { decision_view: decisionViewFixture } : {}),
+        ...(boundView ? { decision_view: boundView } : {}),
       })
     }
     // "Need more information" (Needs Decision v1.1): a non-consuming reply. The real server writes one
@@ -1232,7 +1378,7 @@ const server = createServer(async (req, res) => {
       const body = await readJson(req)
       const id = String(body?.issue_id || '')
       const text = String(body?.body || '').trim()
-      const gate = queueGates.find((i) => i.id === id && i.needs_you)
+      const gate = allGates().find((i) => i.id === id && i.needs_you)
       if (!gate) return json(res, { ok: false, detail: `unknown open gate ${JSON.stringify(id)}` }, 404)
       if (!text) return json(res, { ok: false, detail: 'Question text cannot be empty.' }, 400)
       // A stale revision (the card opened at an older `updated_at#<count>`) is refused like the real writer.
@@ -1417,9 +1563,15 @@ const server = createServer(async (req, res) => {
       opencodeDown = url.searchParams.get('opencode') === 'down'
       return json(res, { ok: true, mix: workerMix, opencode: opencodeDown ? 'down' : 'ok' })
     }
+    // Switch the bound (Group C) gates into the Needs Decision list (`on=1`) or out of it.
+    if (p === '/__fixture/bound-gates') {
+      boundGatesOn = url.searchParams.get('on') !== '0'
+      return json(res, { ok: true, bound_gates: boundGatesOn ? boundGates.map((g) => g.id) : [] })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       opencodeDown = false
+      boundGatesOn = false
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()

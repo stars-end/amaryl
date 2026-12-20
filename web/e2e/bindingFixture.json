@@ -1,0 +1,32 @@
+{
+  "_comment": "Synthetic Group C (interactive binding) artifacts for the bound-answer e2e. Shared by fixture-server.mjs (which serves them on the bound gates' decision_view) and tests/test_bound_answer_fixture.py, which runs the real server validator over these exact bytes so the fixture can only ever carry a card the server accepts unchanged. A real card holds at most ONE of them: the validator drops a second interactive artifact.",
+  "fx-bind-slider": {
+    "id": "fx-bind-slider",
+    "kind": "param_picker",
+    "title": "Spend cap",
+    "bind_options": ["Raise the cap"],
+    "params": [
+      { "key": "cap_usd", "label": "Cap", "type": "int", "min": 0, "max": 500, "step": 10, "default": 180, "unit": "USD" },
+      { "key": "auto_renew", "label": "Auto renew", "type": "bool", "default": false }
+    ],
+    "derived": [
+      {
+        "key": "monthly_cap",
+        "label": "Monthly cap",
+        "format": "usd",
+        "warn_above": 400,
+        "expr": { "op": "mul", "args": [{ "ref": "cap_usd" }, 4] }
+      }
+    ]
+  },
+  "fx-bind-matrix": {
+    "id": "fx-bind-matrix",
+    "kind": "approval_matrix",
+    "title": "Sign-off",
+    "bind_options": ["Cut over the key"],
+    "items": [
+      { "key": "security", "label": "Security", "detail": "The new key is staged in the fixture vault", "default": "approve" },
+      { "key": "ops", "label": "Ops", "detail": "A rollback path is written down", "default": "hold" }
+    ]
+  }
+}

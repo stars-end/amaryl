@@ -5,6 +5,8 @@
  * session, sessions sheet, tab bar, one-line placeholder), the per-column
  * session dropdown, Model Evals, the sidebar Model quality (24h) card,
  * then Fleet -> Shipping Speed, then read-only Decision Artifacts, then the
+ * bound Needs Decision answers (the exact `[bindings]` body for a param
+ * picker and an approval matrix, on Home and in the rail), then the
  * session widgets in the inbox reading pane) against the built
  * `amaryl/web_dist`, stop the backend.
  *
@@ -61,6 +63,7 @@ const SPECS = [
   'unifiedInbox.e2e.mjs',
   'settings.e2e.mjs',
   'decisionArtifacts.e2e.mjs',
+  'boundAnswer.e2e.mjs',
   'widgets.e2e.mjs',
   'artifacts.e2e.mjs',
 ]
