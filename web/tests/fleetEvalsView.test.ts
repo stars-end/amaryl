@@ -14,10 +14,35 @@ const { FleetEvalsView } = (await loadTsx('src/views/FleetEvalsView.tsx')) as Re
 const OPTIONAL_SECTIONS = [
   'weekly_report',
   'founder_questions',
-  'behavioral_findings',
   'pairing',
-  'coverage',
+  'lead_overhead',
+  'clobber_events',
 ]
+
+const behavioralFindings = {
+  schema: 'dx-behavioral-scan/1',
+  engine: 'inspect-scout',
+  complete: true,
+  transcripts: 12,
+  findings_total: 4,
+  findings_flagged: 1,
+  by_scanner: [{ scanner: 'objective_drift', polarity: 'neg', flagged: 1, scanned: 2 }],
+  sources: [{ kind: 'opencode_db', available: 12, scanned: 12 }],
+  warnings: [],
+  validation: { ok: true, cases: 12, mismatch_count: 0 },
+}
+
+const coverage = {
+  repos_declared: 3,
+  repos_covered: 3,
+  complete: true,
+  pending_unknown: 0,
+  repos: [
+    { repo: 'repo-a', prs: 24, covered: true, pending_unknown: 0, reason: null },
+    { repo: 'repo-b', prs: 17, covered: true, pending_unknown: 0, reason: null },
+    { repo: 'repo-c', prs: 11, covered: true, pending_unknown: 0, reason: null },
+  ],
+}
 
 const worker = {
   model: 'provider-a/worker-one',
@@ -118,9 +143,9 @@ function payload(overrides: Partial<EvalsResponse> = {}): EvalsResponse {
     founder_questions: [],
     founder_questions_cap: 5,
     founder_questions_deferred_count: 0,
-    behavioral_findings: null,
+    behavioral_findings: behavioralFindings,
     pairing: null,
-    coverage: null,
+    coverage,
     projection_warnings: [],
     ...overrides,
   } as EvalsResponse
@@ -147,20 +172,65 @@ describe('FleetEvalsView optional projection sections', () => {
       reason: 'missing_section',
       detail: `Projection section '${source}' not provided by the producer.`,
     }))
-    const html = render(payload({ coverage_banners: legacyMissingBanners }))
+    const html = render(
+      payload({
+        weekly_report: null,
+        founder_questions: [],
+        founder_questions_deferred_count: 0,
+        pairing: null,
+        coverage_banners: legacyMissingBanners,
+      }),
+    )
 
-    // Active sections stay visible.
+    // Active sections stay visible, including behavioral findings and coverage.
     assert.match(html, /Worker Objective Code Quality/)
     assert.match(html, /Lead Model Evaluation/)
     assert.match(html, /Provider \/ Model Telemetry/)
+    assert.match(html, /data-testid="evals-behavioral-findings"/)
 
     // Absent optional sections render nothing at all: no muted line, no card, no banner.
+    assert.doesNotMatch(html, /not yet produced/i)
+    assert.doesNotMatch(html, /evals-unproduced-sections/)
+    for (const deadCard of ['evals-weekly-report', 'evals-pairing']) {
+      assert.doesNotMatch(html, new RegExp(`data-testid="${deadCard}"`), deadCard)
+    }
+    assert.doesNotMatch(html, /data-testid="evals-coverage-banners"/)
+  })
+
+  it('surfaces missing-section warnings when active behavioral_findings or coverage are absent', () => {
+    const legacyMissingBanners = OPTIONAL_SECTIONS.map((source) => ({
+      source,
+      reason: 'missing_section',
+      detail: `Projection section '${source}' not provided by the producer.`,
+    }))
+    const activeMissingBanners = ['behavioral_findings', 'coverage'].map((source) => ({
+      source,
+      reason: 'missing_section',
+      detail: `Projection section '${source}' not provided by the producer.`,
+    }))
+    const html = render(
+      payload({
+        weekly_report: null,
+        founder_questions: [],
+        founder_questions_deferred_count: 0,
+        pairing: null,
+        behavioral_findings: null,
+        coverage: null,
+        coverage_banners: [...legacyMissingBanners, ...activeMissingBanners],
+      }),
+    )
+    const text = html.replace(/&#x27;/g, "'")
+
+    assert.match(html, /data-testid="evals-coverage-banners"/)
+    assert.match(text, /Projection section 'behavioral_findings' not provided by the producer\./)
+    assert.match(text, /Projection section 'coverage' not provided by the producer\./)
+    const bannerItems = html.match(/data-testid="evals-coverage-banner"/g) ?? []
+    assert.equal(bannerItems.length, 2)
     assert.doesNotMatch(html, /not yet produced/i)
     assert.doesNotMatch(html, /evals-unproduced-sections/)
     for (const deadCard of ['evals-weekly-report', 'evals-behavioral-findings', 'evals-pairing']) {
       assert.doesNotMatch(html, new RegExp(`data-testid="${deadCard}"`), deadCard)
     }
-    assert.doesNotMatch(html, /data-testid="evals-coverage-banners"/)
   })
 
   it('keeps genuine stale and degraded warnings for active sections', () => {

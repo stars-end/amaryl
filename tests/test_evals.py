@@ -934,6 +934,7 @@ def test_summary_json_fallback_missing_stale_corrupt_schema_and_window(tmp_path:
     assert snap_missing["sources"]["summary"]["used"] is False
     assert snap_missing["sources"]["summary"]["fallback_reason"] == "missing"
     assert snap_missing["workers"][0]["model"] == "provider-a/ledger-model"
+    assert not any(b["reason"] == "missing_section" for b in snap_missing["coverage_banners"])
 
     # Helper valid summary with distinct model name so we know which source was used
     valid_row = _make_summary_worker_row(
@@ -973,6 +974,7 @@ def test_summary_json_fallback_missing_stale_corrupt_schema_and_window(tmp_path:
     assert snap_stale["sources"]["summary"]["used"] is False
     assert snap_stale["sources"]["summary"]["fallback_reason"] == "stale"
     assert ("summary", "stale") in {(b["source"], b["reason"]) for b in snap_stale["coverage_banners"]}
+    assert not any(b["reason"] == "missing_section" for b in snap_stale["coverage_banners"])
     assert snap_stale["workers"][0]["model"] == "provider-a/ledger-model"
 
     # 3. Fresh summary.json (summary mtime >= ledger mtime) -> consumes summary.json
@@ -980,6 +982,7 @@ def test_summary_json_fallback_missing_stale_corrupt_schema_and_window(tmp_path:
     snap_fresh = build_evals_snapshot(cfg, window="7d", now=NOW)
     assert snap_fresh["sources"]["summary"]["used"] is True
     assert snap_fresh["workers"][0]["model"] == "provider-s/summary-model"
+    assert not any(b["reason"] == "missing_section" for b in snap_fresh["coverage_banners"])
 
     # 4. Missing requested window ("24h" absent from summary.json) -> falls back to beads.jsonl
     snap_missing_win = build_evals_snapshot(cfg, window="24h", now=NOW)
@@ -1456,6 +1459,14 @@ def test_projection_v2_finalized_and_legacy_mixed_payload_keeps_known_facts(tmp_
             "leads": [],
             "canary": {"arms": []},
         }
+    }, behavioral_findings=_behavioral_scan_doc(), coverage={
+        "repos_declared": 3,
+        "repos_covered": 3,
+        "repos": [
+            {"repo": "repo-a", "pr_count": 10},
+            {"repo": "repo-b", "pr_count": 8},
+            {"repo": "repo-c", "pr_count": 5},
+        ],
     })
     ledger_path.write_text("", encoding="utf-8")
     summary_path = eval_dir / "summary.json"
@@ -1479,15 +1490,88 @@ def test_projection_v2_finalized_and_legacy_mixed_payload_keeps_known_facts(tmp_
     assert snap["summary"]["first_pass_pending"] == 1
     assert snap["weekly_report"] is None
     assert snap["founder_questions"] == []
-    assert snap["behavioral_findings"] is None
+    assert snap["behavioral_findings"] is not None
     assert snap["pairing"] is None
-    assert snap["coverage"] is None
+    assert snap["coverage"] is not None and snap["coverage"]["complete"] is True
     banner_pairs = {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
     # Absent optional projection sections render nothing: no placeholder banners.
-    for section in ("weekly_report", "founder_questions", "behavioral_findings", "pairing", "coverage"):
+    for section in ("weekly_report", "founder_questions", "pairing", "lead_overhead", "clobber_events"):
         assert (section, "missing_section") not in banner_pairs
+    # Active sections are present in the clean v2 projection, so no missing-section warnings.
+    assert ("behavioral_findings", "missing_section") not in banner_pairs
+    assert ("coverage", "missing_section") not in banner_pairs
     # Genuine active-source warnings still surface.
     assert ("first_pass", "pending") in banner_pairs
+
+
+def test_projection_v2_absent_active_sections_emit_missing_section_banners(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "evals"
+    eval_dir.mkdir(parents=True)
+    ledger_path = eval_dir / "beads.jsonl"
+    ledger_path.write_text("", encoding="utf-8")
+    since = (NOW - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    row = _projection_row("repo-a", "provider-a/model-one", beads=4, merged=4, fpc_count=4, clean_beads=4)
+    doc = _projection_doc({
+        "7d": {
+            "since": since,
+            "beads": 4, "merged": 4, "first_pass_clean": 4,
+            "workers": [row],
+            "workers_by_repo": {"repo-a": [row]},
+            "leads": [],
+        }
+    })
+    summary_path = eval_dir / "summary.json"
+    summary_path.write_text(json.dumps(doc), encoding="utf-8")
+    ledger_mtime = ledger_path.stat().st_mtime
+    os.utime(summary_path, (ledger_mtime + 10.0, ledger_mtime + 10.0))
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
+
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert snap["sources"]["summary"]["used"] is True
+    assert snap["sources"]["summary"]["schema_version"] == 2
+    banner_pairs = {(b["source"], b["reason"]) for b in snap["coverage_banners"]}
+    # Active sections absent from a used v2 projection must still warn.
+    assert ("behavioral_findings", "missing_section") in banner_pairs
+    assert ("coverage", "missing_section") in banner_pairs
+    # Optional sections absent from the same projection never warn.
+    for section in ("weekly_report", "founder_questions", "pairing", "lead_overhead", "clobber_events"):
+        assert (section, "missing_section") not in banner_pairs
+
+    # Each active section warns independently when only the other is present.
+    bf_only = {**doc, "behavioral_findings": _behavioral_scan_doc()}
+    summary_path.write_text(json.dumps(bf_only), encoding="utf-8")
+    os.utime(summary_path, (ledger_mtime + 15.0, ledger_mtime + 15.0))
+    bf_pairs = {(b["source"], b["reason"]) for b in build_evals_snapshot(cfg, window="7d", now=NOW)["coverage_banners"]}
+    assert ("coverage", "missing_section") in bf_pairs
+    assert ("behavioral_findings", "missing_section") not in bf_pairs
+
+    coverage_only = {
+        **doc,
+        "coverage": {
+            "repos_declared": 1,
+            "repos_covered": 1,
+            "repos": [{"repo": "repo-a", "pr_count": 4}],
+        },
+    }
+    summary_path.write_text(json.dumps(coverage_only), encoding="utf-8")
+    os.utime(summary_path, (ledger_mtime + 17.0, ledger_mtime + 17.0))
+    cov_pairs = {(b["source"], b["reason"]) for b in build_evals_snapshot(cfg, window="7d", now=NOW)["coverage_banners"]}
+    assert ("behavioral_findings", "missing_section") in cov_pairs
+    assert ("coverage", "missing_section") not in cov_pairs
+
+    # v1 summary fallback / legacy schema never gets v2 missing-section warnings.
+    v1_doc = {**doc, "schema_version": 1}
+    summary_path.write_text(json.dumps(v1_doc), encoding="utf-8")
+    os.utime(summary_path, (ledger_mtime + 20.0, ledger_mtime + 20.0))
+    v1_snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert v1_snap["sources"]["summary"]["used"] is True
+    assert not any(b["reason"] == "missing_section" for b in v1_snap["coverage_banners"])
+
+    # Ledger fallback (missing summary) never gets v2 missing-section warnings either.
+    summary_path.unlink()
+    led_snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    assert led_snap["sources"]["summary"]["used"] is False
+    assert not any(b["reason"] == "missing_section" for b in led_snap["coverage_banners"])
 
 
 def test_ledger_v2_rows_never_derive_first_pass_without_evidence(tmp_path: Path) -> None:

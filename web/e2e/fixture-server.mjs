@@ -1046,9 +1046,30 @@ const evalsFixture = () => {
     founder_questions: [],
     founder_questions_cap: 5,
     founder_questions_deferred_count: 0,
-    behavioral_findings: null,
+    behavioral_findings: {
+      schema: 'dx-behavioral-scan/1',
+      engine: 'inspect-scout',
+      complete: true,
+      transcripts: 6,
+      findings_total: 8,
+      findings_flagged: 1,
+      by_scanner: [{ scanner: 'objective_drift', polarity: 'neg', flagged: 1, scanned: 2 }],
+      sources: [{ kind: 'opencode_db', available: 6, scanned: 6 }],
+      warnings: [],
+      validation: { ok: true, cases: 6, mismatch_count: 0 },
+    },
     pairing: null,
-    coverage: null,
+    coverage: {
+      repos_declared: 3,
+      repos_covered: 3,
+      complete: true,
+      pending_unknown: 0,
+      repos: [
+        { repo: 'repo-alpha', prs: 10, covered: true, pending_unknown: 0, reason: null },
+        { repo: 'repo-beta', prs: 8, covered: true, pending_unknown: 0, reason: null },
+        { repo: 'repo-gamma', prs: 5, covered: true, pending_unknown: 0, reason: null },
+      ],
+    },
     projection_warnings: [],
   }
 }

@@ -495,22 +495,48 @@ describe('Fleet Model Evals versioned projection: weekly report, question queue,
     assert.equal(deriveCoverageBanners(pairingUnavailable).some((b) => b.source === 'pairing'), false)
   })
 
-  it('ignores legacy missing-section banners and keeps stale summary warnings', () => {
-    const missing = ['weekly_report', 'founder_questions', 'behavioral_findings', 'pairing', 'coverage']
-    const data = projectionResponse({
+  it('ignores legacy missing-section banners for optional sections and keeps active/stale warnings', () => {
+    const optional = ['weekly_report', 'founder_questions', 'pairing', 'lead_overhead', 'clobber_events']
+    const optionalMissing = optional.map((source) => ({
+      source,
+      reason: 'missing_section',
+      detail: `Projection section '${source}' not provided by the producer.`,
+    }))
+    // Clean projection: behavioral_findings + coverage present, only the optional sections absent.
+    const clean = projectionResponse({
       weekly_report: null,
       founder_questions: [],
       founder_questions_deferred_count: 0,
-      behavioral_findings: null,
       pairing: null,
-      coverage: null,
-      coverage_banners: missing.map((source) => ({
-        source,
-        reason: 'missing_section',
-        detail: `Projection section '${source}' not provided by the producer.`,
-      })),
+      coverage_banners: optionalMissing,
     })
-    assert.deepEqual(deriveCoverageBanners(data), [])
+    assert.deepEqual(deriveCoverageBanners(clean), [])
+
+    // Legacy missing-section banners for active sections are preserved, not hidden.
+    const activeMissing = projectionResponse({
+      behavioral_findings: null,
+      coverage: null,
+      coverage_banners: [
+        ...optionalMissing,
+        {
+          source: 'behavioral_findings',
+          reason: 'missing_section',
+          detail: "Projection section 'behavioral_findings' not provided by the producer.",
+        },
+        {
+          source: 'coverage',
+          reason: 'missing_section',
+          detail: "Projection section 'coverage' not provided by the producer.",
+        },
+      ],
+    })
+    assert.deepEqual(
+      deriveCoverageBanners(activeMissing).map((b) => [b.source, b.reason]),
+      [
+        ['behavioral_findings', 'missing_section'],
+        ['coverage', 'missing_section'],
+      ],
+    )
 
     const stale = projectionResponse({
       coverage_banners: undefined,

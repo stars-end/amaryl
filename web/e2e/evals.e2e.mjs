@@ -6,11 +6,14 @@
  *
  * For each viewport (3440x1440, 1440x900, 390x844) and every state:
  *   (a) absent optional projection sections -> nothing rendered for them: no
- *       placeholder cards, no "not yet produced" text, no amber banner;
+ *       placeholder cards, no "not yet produced" text, no amber banner; active
+ *       behavioral_findings + coverage stay present;
  *   (b) genuine error -> the amber coverage banner stays visible and no
  *       placeholder cards render;
  *   (c) stale active section -> the stale warning stays visible and no
- *       placeholder cards render.
+ *       placeholder cards render;
+ *   (d) active behavioral_findings/coverage absent -> missing-section warnings
+ *       surface for both active sections while optional placeholders stay hidden.
  * Asserts zero horizontal overflow at every size/state, and writes PNGs to
  * EVALS_SHOTS_DIR for lead review (CI artifact, never committed).
  */
@@ -35,28 +38,33 @@ const VIEWPORTS = [
   { width: 390, height: 844, tag: '390x844' },
 ]
 
-const MISSING = ['weekly_report', 'founder_questions', 'behavioral_findings', 'pairing', 'coverage']
+const OPTIONAL_MISSING = ['weekly_report', 'founder_questions', 'pairing', 'lead_overhead', 'clobber_events']
 
 const browser = await chromium.launch()
 const errors = []
 
 const base = await (await fetch(`${BASE}/api/evals?window=7d`)).json()
-// Simulate an older producer that still emits placeholder missing_section banners:
-// the view must ignore them rather than render placeholder chrome.
-const missingBanners = MISSING.map((source) => ({
+if (!base.behavioral_findings || !base.coverage) {
+  fail('fixture must provide active behavioral_findings and coverage sections')
+}
+// Simulate an older producer that still emits placeholder missing_section banners
+// for optional sections: the view must ignore them rather than render placeholder chrome.
+const missingBanners = OPTIONAL_MISSING.map((source) => ({
   source,
   reason: 'missing_section',
   detail: `Projection section '${source}' not provided by the producer.`,
 }))
+// Clean fixture: active behavioral_findings + coverage stay present; only the five
+// optional projection sections are absent.
 const unproducedPayload = {
   ...base,
   weekly_report: null,
   founder_questions: [],
   founder_questions_cap: 5,
   founder_questions_deferred_count: 0,
-  behavioral_findings: null,
   pairing: null,
-  coverage: null,
+  lead_overhead: null,
+  clobber_events: null,
   coverage_banners: missingBanners,
 }
 const genuinePayload = {
@@ -73,10 +81,29 @@ const stalePayload = {
     ...missingBanners,
   ],
 }
+const activeMissingPayload = {
+  ...unproducedPayload,
+  behavioral_findings: null,
+  coverage: null,
+  coverage_banners: [
+    ...missingBanners,
+    {
+      source: 'behavioral_findings',
+      reason: 'missing_section',
+      detail: "Projection section 'behavioral_findings' not provided by the producer.",
+    },
+    {
+      source: 'coverage',
+      reason: 'missing_section',
+      detail: "Projection section 'coverage' not provided by the producer.",
+    },
+  ],
+}
 const STATES = [
   { key: 'unproduced', payload: unproducedPayload },
   { key: 'genuine-error', payload: genuinePayload },
   { key: 'stale-summary', payload: stalePayload },
+  { key: 'active-missing', payload: activeMissingPayload },
 ]
 
 async function openEvals(viewport, payload) {
@@ -107,17 +134,40 @@ for (const { width, height, tag } of VIEWPORTS) {
       if (bodyText.includes('not yet produced')) {
         fail(`${tag} ${state.key}: page still contains 'not yet produced' placeholder text`)
       }
-      for (const deadCard of ['evals-weekly-report', 'evals-behavioral-findings', 'evals-pairing']) {
+      for (const deadCard of ['evals-weekly-report', 'evals-pairing']) {
         if ((await page.locator(`[data-testid="${deadCard}"]`).count()) !== 0) {
           fail(`${tag} ${state.key}: absent optional card ${deadCard} should not render`)
         }
+      }
+      const behavioralCard = page.locator('[data-testid="evals-behavioral-findings"]')
+      if (state.key === 'active-missing') {
+        if ((await behavioralCard.count()) !== 0) {
+          fail(`${tag} ${state.key}: absent active behavioral_findings card should not render`)
+        }
+      } else if ((await behavioralCard.count()) !== 1 || !(await behavioralCard.isVisible())) {
+        fail(`${tag} ${state.key}: active behavioral_findings card should stay visible`)
       }
 
       const banners = page.locator('[data-testid="evals-coverage-banners"]')
       const bannerCount = await banners.count()
       if (state.key === 'unproduced') {
         if (bannerCount !== 0) fail(`${tag} unproduced: amber coverage banner should not render`)
-        else log(`${tag} unproduced: no placeholder chrome, no dead cards, no amber banner`)
+        else log(`${tag} unproduced: no placeholder chrome, active sections visible, no amber banner`)
+      } else if (state.key === 'active-missing') {
+        if (bannerCount !== 1) fail(`${tag} active-missing: expected the amber coverage banner, got ${bannerCount}`)
+        else if (!(await banners.isVisible())) fail(`${tag} active-missing: amber coverage banner not visible`)
+        const activeItems = await page.locator('[data-testid="evals-coverage-banner"]').count()
+        if (activeItems !== 2) {
+          fail(`${tag} active-missing: expected missing-section banners for both active sections, got ${activeItems}`)
+        }
+        const bannerText = bannerCount ? await banners.innerText() : ''
+        if (!/Projection section 'behavioral_findings' not provided by the producer/.test(bannerText)) {
+          fail(`${tag} active-missing: behavioral_findings warning missing: ${bannerText}`)
+        } else if (!/Projection section 'coverage' not provided by the producer/.test(bannerText)) {
+          fail(`${tag} active-missing: coverage warning missing: ${bannerText}`)
+        } else {
+          log(`${tag} active-missing: active missing-section warnings visible, optional placeholders hidden`)
+        }
       } else {
         if (bannerCount !== 1) fail(`${tag} ${state.key}: expected the amber coverage banner, got ${bannerCount}`)
         else if (!(await banners.isVisible())) fail(`${tag} ${state.key}: amber coverage banner not visible`)

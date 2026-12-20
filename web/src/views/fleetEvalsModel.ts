@@ -445,11 +445,22 @@ export function deriveFounderQueue(data: EvalsResponse | null | undefined): Foun
   }
 }
 
-/** Genuine coverage/data-quality errors; legacy missing-section placeholders are ignored. */
+const OPTIONAL_PROJECTION_SECTIONS = new Set([
+  'weekly_report',
+  'founder_questions',
+  'pairing',
+  'lead_overhead',
+  'clobber_events',
+])
+
+/** Genuine coverage/data-quality errors; placeholder banners for unproduced optional sections are ignored. */
 export function deriveCoverageBanners(data: EvalsResponse | null | undefined): EvalsCoverageBanner[] {
   if (!data) return []
   if (data.coverage_banners && data.coverage_banners.length > 0) {
-    return data.coverage_banners.filter((banner) => banner.reason !== 'missing_section')
+    return data.coverage_banners.filter(
+      (banner) =>
+        !(banner.reason === 'missing_section' && OPTIONAL_PROJECTION_SECTIONS.has(banner.source)),
+    )
   }
   const banners: EvalsCoverageBanner[] = []
   if (!data.sources?.routing?.configured) {

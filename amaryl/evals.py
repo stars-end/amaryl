@@ -2525,7 +2525,7 @@ def _parse_coverage(raw: Any) -> dict[str, Any] | None:
 
 
 def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> dict[str, Any]:
-    """Collect optional versioned-projection sections; absent sections stay absent without warning."""
+    """Collect versioned-projection sections; absent optional sections stay absent without warning."""
     coverage_raw = payload.get("coverage")
     if coverage_raw is None and any(k in payload for k in ("repos_declared", "repos_covered", "repos")):
         # Tolerate producers that hoist the projection fields to the top level.
@@ -3254,6 +3254,7 @@ def build_evals_snapshot(
     ledger_configured = ledger_source["configured"]
     routing_configured = routing_data["configured"]
     sections = summary_data.get("projection_sections") or _empty_projection_sections(window=win)
+    projection_sections_active = bool(summary_data.get("used") and summary_data.get("projection"))
     # Sources that were expected but produced nothing are surfaced, never silently treated as zero.
     coverage_banners: list[dict[str, str]] = []
     if not routing_configured:
@@ -3272,6 +3273,16 @@ def build_evals_snapshot(
             "reason": "missing",
             "detail": "summary.json missing; using the raw ledger (legacy 0-default semantics).",
         })
+    if projection_sections_active:
+        # Active sections must warn when a used v2 projection omits them; optional sections
+        # (weekly_report, founder_questions, pairing, lead_overhead, clobber_events) stay quiet.
+        for name in ("behavioral_findings", "coverage"):
+            if sections.get(name) is None:
+                coverage_banners.append({
+                    "source": name,
+                    "reason": "missing_section",
+                    "detail": f"Projection section '{name}' not provided by the producer.",
+                })
     for src in sections["sources"]:
         if src.get("available") is False or src.get("scanned") == 0:
             coverage_banners.append({

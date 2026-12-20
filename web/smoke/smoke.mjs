@@ -2873,10 +2873,11 @@ async function checkModelEvalsFlow(browser) {
   await page.getByRole('heading', { name: 'Worker Objective Code Quality' }).waitFor({ state: 'visible', timeout: 5000 })
 
   // Absent optional projection sections render nothing: no placeholder line, no dead
-  // cards, and no amber missing-section banner.
+  // cards, and no amber missing-section banner. Active behavioral_findings + coverage
+  // stay present in the clean projection.
   const basePayload = await page.evaluate(async () => (await fetch('/api/evals?window=7d')).json())
-  const missingSections = ['weekly_report', 'founder_questions', 'behavioral_findings', 'pairing', 'coverage']
-  const missingBanners = missingSections.map((source) => ({
+  const missingSections = ['weekly_report', 'founder_questions', 'pairing', 'lead_overhead', 'clobber_events']
+  const optionalMissingBanners = missingSections.map((source) => ({
     source,
     reason: 'missing_section',
     detail: `Projection section '${source}' not provided by the producer.`,
@@ -2887,10 +2888,10 @@ async function checkModelEvalsFlow(browser) {
     founder_questions: [],
     founder_questions_cap: 5,
     founder_questions_deferred_count: 0,
-    behavioral_findings: null,
     pairing: null,
-    coverage: null,
-    coverage_banners: missingBanners,
+    lead_overhead: null,
+    clobber_events: null,
+    coverage_banners: optionalMissingBanners,
   }
   await page.route('**/api/evals*', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(strippedPayload) }),
@@ -2906,11 +2907,12 @@ async function checkModelEvalsFlow(browser) {
   if ((await page.locator('body').innerText()).toLowerCase().includes('not yet produced')) {
     fail("model-evals: page still contains 'not yet produced' placeholder text")
   }
-  for (const deadCard of ['evals-weekly-report', 'evals-behavioral-findings', 'evals-pairing']) {
+  for (const deadCard of ['evals-weekly-report', 'evals-pairing']) {
     if ((await page.locator(`[data-testid="${deadCard}"]`).count()) !== 0) {
       fail(`model-evals: absent optional card ${deadCard} should not render`)
     }
   }
+  await page.locator('[data-testid="evals-behavioral-findings"]').waitFor({ state: 'visible', timeout: 5000 })
   if ((await page.locator('[data-testid="evals-coverage-banners"]').count()) !== 0) {
     fail('model-evals: missing optional sections should not render the amber coverage banner')
   }
@@ -2920,7 +2922,7 @@ async function checkModelEvalsFlow(browser) {
     ...strippedPayload,
     coverage_banners: [
       { source: 'summary', reason: 'stale', detail: 'summary.json not used (stale); falling back to the raw ledger.' },
-      ...missingBanners,
+      ...optionalMissingBanners,
     ],
   }
   await page.unroute('**/api/evals*')
@@ -2941,6 +2943,45 @@ async function checkModelEvalsFlow(browser) {
   }
   if ((await page.locator('[data-testid="evals-unproduced-sections"]').count()) !== 0) {
     fail('model-evals: placeholder line should not render alongside genuine banners')
+  }
+
+  // Absent active behavioral_findings/coverage in a used v2 projection still warn.
+  const activeMissingPayload = {
+    ...strippedPayload,
+    behavioral_findings: null,
+    coverage: null,
+    coverage_banners: [
+      ...optionalMissingBanners,
+      {
+        source: 'behavioral_findings',
+        reason: 'missing_section',
+        detail: "Projection section 'behavioral_findings' not provided by the producer.",
+      },
+      {
+        source: 'coverage',
+        reason: 'missing_section',
+        detail: "Projection section 'coverage' not provided by the producer.",
+      },
+    ],
+  }
+  await page.unroute('**/api/evals*')
+  await page.route('**/api/evals*', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(activeMissingPayload) }),
+  )
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/api/evals') && r.ok(), { timeout: 5000 }),
+    page.getByRole('radiogroup', { name: 'Time window' }).getByRole('radio', { name: '7d' }).click(),
+  ])
+  await page.locator('[data-testid="evals-behavioral-findings"]').waitFor({ state: 'detached', timeout: 5000 })
+  await page.locator('[data-testid="evals-coverage-banners"]').waitFor({ state: 'visible', timeout: 5000 })
+  const activeBanners = await page.locator('[data-testid="evals-coverage-banner"]').count()
+  if (activeBanners !== 2) fail(`model-evals: expected missing-section banners for both active sections, got ${activeBanners}`)
+  const activeText = await page.locator('[data-testid="evals-coverage-banners"]').innerText()
+  if (!/Projection section 'behavioral_findings' not provided by the producer/.test(activeText)) {
+    fail(`model-evals: behavioral_findings warning missing: ${activeText}`)
+  }
+  if (!/Projection section 'coverage' not provided by the producer/.test(activeText)) {
+    fail(`model-evals: coverage warning missing: ${activeText}`)
   }
   await ctx.close()
 }
