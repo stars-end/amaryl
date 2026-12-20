@@ -11,6 +11,7 @@ export type Route =
   | { name: 'issues'; filter?: IssuesFilter; track?: string }
   /** `repo` narrows the gallery to one repository; `artifactId` is the open artifact (`a`). */
   | { name: 'artifacts'; repo?: string; artifactId?: string }
+  | { name: 'review' }
   | { name: 'session'; target?: string }
 
 export type RouteName = Route['name']
@@ -66,6 +67,8 @@ export function parseHash(hash: string): Route {
         ...(artifactId ? { artifactId } : {}),
       }
     }
+    case 'review':
+      return { name: 'review' }
     default:
       return { name: 'home' }
   }
@@ -93,6 +96,8 @@ export function routeHash(route: Route): string {
       const search = query.toString()
       return search ? `#/artifacts?${search}` : '#/artifacts'
     }
+    case 'review':
+      return '#/review'
     case 'home':
       return '#/'
   }

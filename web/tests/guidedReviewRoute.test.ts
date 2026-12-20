@@ -32,7 +32,7 @@ describe('guided review route', () => {
     assert.deepEqual(parseHash('#/'), { name: 'home' })
     assert.deepEqual(parseHash('#/reviews'), { name: 'home' })
     assert.deepEqual(parseHash('#/artifacts'), { name: 'artifacts' })
-    assert.deepEqual(parseHash('#/issues'), { name: 'issues' })
+    assert.deepEqual(parseHash('#/issues'), { name: 'issues', filter: 'active' })
   })
 
   it('lists /review in the routes manifest', () => {

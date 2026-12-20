@@ -35,17 +35,14 @@ const PATCH = [
   '+const unsafe = "<img src=x onerror=alert(1)>"',
   '+const added = 2',
   ' return before',
-  '',
   'diff --git a/src/old/cartStore.ts b/src/new/cartStore.ts',
   'similarity index 100%',
   'rename from src/old/cartStore.ts',
   'rename to src/new/cartStore.ts',
-  '',
   'diff --git a/assets/logo.png b/assets/logo.png',
   'new file mode 100644',
   'index 0000000..5555555',
   'Binary files /dev/null and b/assets/logo.png differ',
-  '',
   'diff --git a/src/extra.ts b/src/extra.ts',
   'new file mode 100644',
   'index 0000000..6666666',
@@ -54,8 +51,7 @@ const PATCH = [
   '@@ -0,0 +1,2 @@',
   '+export const extra = true',
   '+export const count = 2',
-  '',
-].join('\n')
+].join('\n') + '\n'
 
 const GUIDE = {
   title: 'Checkout review',
