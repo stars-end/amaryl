@@ -303,6 +303,88 @@ describe('DecisionArtifactView', () => {
     assert.match(html, /data-testid="decision-live-pool-host"/)
   })
 
+  it('renders object-shaped live_quota limit_notices as readable lines, not raw JSON', () => {
+    const artifacts = [{ id: 'quota', kind: 'live_quota', title: 'Gateway quota', providers: ['openai'] }]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a'] },
+          a: { type: 'Artifact', artifact_ref: 'quota', children: [] },
+        },
+      },
+      resolved_live: {
+        quota: {
+          status: 'ok',
+          as_of: '2026-12-19T12:00:00Z',
+          providers: [
+            {
+              id: 'openai',
+              label: 'OpenAI',
+              primary: true,
+              windows: [{ id: '5h', label: '5h', left_pct: 12, resets_at: '2026-12-19T15:00:00Z' }],
+            },
+          ],
+          limit_notices: [
+            {
+              provider: 'openai',
+              model: 'gpt-demo',
+              why: 'quota lockout: 429 rate limit',
+              status: 'active',
+              until: '2026-12-19T15:00:00Z',
+            },
+            { provider: 'claude', message: 'slow pool', until: '2026-12-19T16:00:00Z' },
+          ],
+        },
+      },
+    })
+    const html = render({ view })
+    const start = html.indexOf('data-testid="decision-live-quota-notices"')
+    assert.ok(start >= 0, 'quota notices list should render')
+    const listStart = html.lastIndexOf('<ul', start)
+    const end = html.indexOf('</ul>', start)
+    const noticeText = html.slice(listStart, end > listStart ? end : undefined).replace(/<[^>]*>/g, ' ')
+    assert.match(noticeText, /openai/)
+    assert.match(noticeText, /quota lockout: 429 rate limit/)
+    assert.match(noticeText, /until 2026-12-19T15:00:00Z/)
+    assert.match(noticeText, /claude/)
+    assert.match(noticeText, /slow pool/)
+    assert.match(noticeText, /until 2026-12-19T16:00:00Z/)
+    assert.doesNotMatch(noticeText, /[{}"]/)
+    assert.doesNotMatch(html, /&quot;/)
+  })
+
+  it('keeps scalar live_quota limit_notices unchanged', () => {
+    const artifacts = [{ id: 'quota', kind: 'live_quota', title: 'Gateway quota', providers: ['openai'] }]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a'] },
+          a: { type: 'Artifact', artifact_ref: 'quota', children: [] },
+        },
+      },
+      resolved_live: {
+        quota: {
+          status: 'ok',
+          as_of: '2026-12-19T12:00:00Z',
+          providers: [{ id: 'openai', label: 'OpenAI', windows: [] }],
+          limit_notices: 'quota reader warming up',
+        },
+      },
+    })
+    const html = render({ view })
+    assert.match(html, /Notices · quota reader warming up/)
+  })
+
   it('renders approval_matrix items (key/label/detail/default) display-only', () => {
     const artifacts = [
       {

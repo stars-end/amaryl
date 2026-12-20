@@ -22,7 +22,8 @@
  *   5. invalid layout falls back to one column in artifact order with a warning;
  *   6. review PNGs across 3440x1440 (Home + docked rail), 1440x900 and 390x844:
  *      decision-artifacts-3440x1440.png, decision-artifacts-1440x900.png,
- *      decision-artifacts-390x844.png.
+ *      decision-artifacts-390x844.png, plus the live_quota notice card at
+ *      decision-artifacts-live-quota-1440x900.png / -390x844.png.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -149,11 +150,11 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 8) fail(`3440x1440 rail: expected 8 artifacts, got ${count}`)
-    else log('3440x1440 rail: all 8 artifacts render')
+    if (count !== 9) fail(`3440x1440 rail: expected 9 artifacts, got ${count}`)
+    else log('3440x1440 rail: all 9 artifacts render')
 
     const rows = await gridRowFacts(root)
-    if (rows.length !== 4) fail(`3440x1440 rail: expected 4 GridRows, got ${rows.length}`)
+    if (rows.length !== 5) fail(`3440x1440 rail: expected 5 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -163,13 +164,13 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 4 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 5 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('3440x1440 rail: every 2-column GridRow stacks to one column in the 460px rail')
     }
 
     const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
     const unavailableTexts = await root.locator('[data-testid="decision-live-unavailable"]').allInnerTexts()
-    if (liveTexts.length !== 3 || !liveTexts.every((t) => t.includes('Live · 2026-12-19T12:00:00Z'))) {
+    if (liveTexts.length !== 4 || !liveTexts.every((t) => t.includes('Live · 2026-12-19T12:00:00Z'))) {
       fail(`3440x1440 rail: Live chrome mismatch: ${JSON.stringify(liveTexts)}`)
     }
     if (unavailableTexts.length !== 1 || !unavailableTexts[0].includes('Unavailable') || !unavailableTexts[0].includes('quota reader is offline')) {
@@ -215,7 +216,7 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 8) fail(`1440x900: expected 8 artifacts, got ${count}`)
+    if (count !== 9) fail(`1440x900: expected 9 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
     const expectedTracks = rows.map((r) => (r.declared === '2' ? 2 : 1))
     const actualTracks = rows.map((r) => r.tracks.length)
@@ -229,7 +230,7 @@ const reportErrors = (label, errors) => {
 
     const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
     const unavailableTexts = await root.locator('[data-testid="decision-live-unavailable"]').allInnerTexts()
-    if (liveTexts.length !== 3 || !liveTexts.every((t) => t.includes('Live · 2026-12-19T12:00:00Z'))) {
+    if (liveTexts.length !== 4 || !liveTexts.every((t) => t.includes('Live · 2026-12-19T12:00:00Z'))) {
       fail(`1440x900: Live chrome mismatch: ${JSON.stringify(liveTexts)}`)
     }
     if (unavailableTexts.length !== 1 || !unavailableTexts[0].includes('quota reader is offline')) {
@@ -238,6 +239,19 @@ const reportErrors = (label, errors) => {
       fail('1440x900: live_evals snapshot content (910 calls / arm model) missing')
     } else {
       log('1440x900: Live · as_of, Unavailable reason and live_evals payload render')
+    }
+
+    const quotaNotices = await root.locator('[data-testid="decision-live-quota-notice"]').allInnerTexts()
+    if (
+      quotaNotices.length !== 1 ||
+      !quotaNotices[0].includes('openai') ||
+      !quotaNotices[0].includes('quota lockout: 429 rate limit') ||
+      !quotaNotices[0].includes('until 2026-12-19T15:00:00Z') ||
+      /[{}"]/.test(quotaNotices[0])
+    ) {
+      fail(`1440x900: live_quota object notice mismatch: ${JSON.stringify(quotaNotices)}`)
+    } else {
+      log('1440x900: live_quota object notice renders readable provider/message/until text')
     }
 
     // The legacy card content is still present around the artifacts.
@@ -308,7 +322,12 @@ const reportErrors = (label, errors) => {
 
     await root.scrollIntoViewIfNeeded()
     await settle(page)
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-1440x900.png') })
+    if (SHOTS) {
+      await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-1440x900.png') })
+      await root
+        .locator('[data-testid="decision-artifact"][data-artifact-id="fx-quota-notices"]')
+        .screenshot({ path: path.join(SHOTS, 'decision-artifacts-live-quota-1440x900.png') })
+    }
   } finally {
     reportErrors('1440x900', errors)
     await ctx.close()
@@ -327,9 +346,9 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 8) fail(`390x844: expected 8 artifacts, got ${count}`)
+    if (count !== 9) fail(`390x844: expected 9 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
-    if (rows.length !== 4) fail(`390x844: expected 4 GridRows, got ${rows.length}`)
+    if (rows.length !== 5) fail(`390x844: expected 5 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -339,14 +358,25 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 4 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 5 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('390x844: every 2-column GridRow stacks to one column on the phone')
     }
-    if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 3) {
+    if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 4) {
       fail('390x844: live chrome missing on the phone card')
     }
     if ((await root.locator('[data-testid="decision-live-unavailable"]').count()) !== 1) {
       fail('390x844: Unavailable chrome missing on the phone card')
+    }
+    const quotaNotices = await root.locator('[data-testid="decision-live-quota-notice"]').allInnerTexts()
+    if (
+      quotaNotices.length !== 1 ||
+      !quotaNotices[0].includes('openai') ||
+      !quotaNotices[0].includes('quota lockout: 429 rate limit') ||
+      /[{}"]/.test(quotaNotices[0])
+    ) {
+      fail(`390x844: live_quota object notice mismatch: ${JSON.stringify(quotaNotices)}`)
+    } else {
+      log('390x844: live_quota object notice renders readable text on the phone')
     }
     if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 4) {
       fail('390x844: inline provenance missing on the phone card')
@@ -357,7 +387,12 @@ const reportErrors = (label, errors) => {
 
     await root.scrollIntoViewIfNeeded()
     await settle(page)
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-390x844.png') })
+    if (SHOTS) {
+      await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-390x844.png') })
+      await root
+        .locator('[data-testid="decision-artifact"][data-artifact-id="fx-quota-notices"]')
+        .screenshot({ path: path.join(SHOTS, 'decision-artifacts-live-quota-390x844.png') })
+    }
   } finally {
     reportErrors('390x844', errors)
     await ctx.close()
@@ -429,12 +464,12 @@ const reportErrors = (label, errors) => {
       fail(`invalid-layout: missing 1-column fallback warning (got ${JSON.stringify(warnText.slice(0, 160))})`)
     }
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 8) fail(`invalid-layout: expected all 8 artifacts in fallback, got ${count}`)
+    if (count !== 9) fail(`invalid-layout: expected all 9 artifacts in fallback, got ${count}`)
     const rows = await gridRowFacts(root)
     if (rows.some((r) => r.tracks.length !== 1)) {
       fail(`invalid-layout: fallback is not one column (tracks=${JSON.stringify(rows.map((r) => r.tracks.length))})`)
     } else {
-      log('invalid-layout: warning + all 8 artifacts render in a one-column fallback')
+      log('invalid-layout: warning + all 9 artifacts render in a one-column fallback')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`invalid-layout: horizontal overflow (${overflow})`)

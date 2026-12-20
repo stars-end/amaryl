@@ -182,8 +182,60 @@ function LiveEvals({ result }: { result: LiveArtifactResult }) {
   )
 }
 
+function noticeScalar(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
+  if (typeof value === 'boolean') return value ? 'yes' : 'no'
+  if (Array.isArray(value)) {
+    return value.map((item) => noticeScalar(item)).filter(Boolean).join(', ')
+  }
+  return ''
+}
+
+/** Render a live_quota notice as a readable line; never fall through to JSON.stringify. */
+function formatNotice(notice: unknown): string {
+  if (notice === null || notice === undefined) return ''
+  if (typeof notice !== 'object') return formatValue(notice)
+  if (Array.isArray(notice)) return notice.map(formatNotice).filter(Boolean).join(' · ')
+  const obj = notice as Record<string, unknown>
+  const used = new Set<string>()
+  const take = (keys: string[]): string => {
+    for (const key of keys) {
+      if (used.has(key) || !(key in obj) || obj[key] === null || obj[key] === undefined) continue
+      used.add(key)
+      const text = noticeScalar(obj[key])
+      if (text) return text
+    }
+    return ''
+  }
+  const parts: string[] = []
+  const provider = take(['provider', 'provider_id', 'vendor'])
+  const model = take(['model', 'served'])
+  if (provider || model) parts.push(provider && model ? `${provider}/${model}` : provider || model)
+  const message = take(['message', 'label', 'why', 'reason', 'error', 'detail', 'text'])
+  if (message) parts.push(message)
+  const until = take(['until', 'expires_at', 'expiry', 'expires', 'resets_at'])
+  if (until) parts.push(`until ${until}`)
+  const status = take(['status', 'state'])
+  if (status && status.toLowerCase() !== 'active') parts.push(status)
+  for (const [key, value] of Object.entries(obj)) {
+    if (used.has(key) || value === null || value === undefined) continue
+    const text = typeof value === 'object' ? formatNotice(value) : noticeScalar(value)
+    if (text) parts.push(`${key.replace(/_/g, ' ')}: ${text}`)
+  }
+  return parts.join(' · ')
+}
+
 function LiveQuota({ result }: { result: LiveArtifactResult }) {
   const providers = Array.isArray(result.providers) ? (result.providers as Array<Record<string, unknown>>) : []
+  const rawNotices = result.limit_notices
+  const noticeLines = Array.isArray(rawNotices)
+    ? rawNotices.map(formatNotice).filter(Boolean)
+    : rawNotices !== undefined && rawNotices !== null && rawNotices !== ''
+      ? [formatNotice(rawNotices)].filter(Boolean)
+      : []
+  const structuredNotices = rawNotices !== null && typeof rawNotices === 'object'
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {providers.map((provider, i) => {
@@ -211,8 +263,23 @@ function LiveQuota({ result }: { result: LiveArtifactResult }) {
           </div>
         )
       })}
-      {result.limit_notices !== undefined && (
-        <div className="text-[11px] text-muted-foreground">Notices · {formatValue(result.limit_notices)}</div>
+      {structuredNotices ? (
+        noticeLines.length > 0 && (
+          <div className="flex min-w-0 flex-col gap-1 text-[11px] text-muted-foreground">
+            <span>Notices</span>
+            <ul className="m-0 flex list-none flex-col gap-1 p-0" data-testid="decision-live-quota-notices">
+              {noticeLines.map((line, i) => (
+                <li key={i} data-testid="decision-live-quota-notice" className="min-w-0 break-words">
+                  {line}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      ) : (
+        rawNotices !== undefined && (
+          <div className="text-[11px] text-muted-foreground">Notices · {formatValue(rawNotices)}</div>
+        )
       )}
     </div>
   )

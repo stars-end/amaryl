@@ -569,7 +569,7 @@ const queueGates = [
     rec_why: 'No functional change; avoids touching the fixture dashboard.',
     options: ['Keep the current flag name', 'Rename it'],
     evidence: ['Flag usage note'],
-    artifact_count: 8,
+    artifact_count: 9,
     has_live_artifacts: true,
     has_interactive_binding: false,
     priority: 1,
@@ -792,6 +792,12 @@ const decisionArtifactsFixture = [
     providers: ['claude', 'openai'],
   },
   {
+    id: 'fx-quota-notices',
+    kind: 'live_quota',
+    title: 'Gateway lockouts',
+    providers: ['openai'],
+  },
+  {
     id: 'fx-shipping',
     kind: 'live_shipping',
     title: 'Shipping speed · 24h',
@@ -803,7 +809,7 @@ const decisionLayoutFixture = {
   catalog_version: 'decision-card-layout.v1',
   root: 'root',
   elements: {
-    root: { type: 'Canvas', children: ['row-compare', 'row-media', 'row-ops', 'row-live'] },
+    root: { type: 'Canvas', children: ['row-compare', 'row-media', 'row-ops', 'row-live', 'row-quota'] },
     'row-compare': { type: 'GridRow', columns: 2, ratio: '2:1', children: ['n-compare', 'n-evals'] },
     'n-compare': { type: 'Artifact', artifact_ref: 'fx-compare', span: 1, children: [] },
     'n-evals': { type: 'Artifact', artifact_ref: 'fx-evals', span: 1, children: [] },
@@ -816,6 +822,8 @@ const decisionLayoutFixture = {
     'row-live': { type: 'GridRow', columns: 2, ratio: '1:1', children: ['n-quota', 'n-shipping'] },
     'n-quota': { type: 'Artifact', artifact_ref: 'fx-quota', span: 1, children: [] },
     'n-shipping': { type: 'Artifact', artifact_ref: 'fx-shipping', span: 1, children: [] },
+    'row-quota': { type: 'GridRow', columns: 1, children: ['n-quota-notices'] },
+    'n-quota-notices': { type: 'Artifact', artifact_ref: 'fx-quota-notices', span: 1, children: [] },
   },
 }
 
@@ -864,6 +872,27 @@ const decisionViewFixture = {
     'fx-quota': {
       status: 'unavailable',
       reason: 'quota reader is offline',
+    },
+    'fx-quota-notices': {
+      status: 'ok',
+      as_of: '2026-12-19T12:00:00Z',
+      providers: [
+        {
+          id: 'openai',
+          label: 'OpenAI',
+          primary: true,
+          windows: [{ id: '5h', label: '5h', left_pct: 43, resets_at: '2026-12-19T15:00:00Z' }],
+        },
+      ],
+      limit_notices: [
+        {
+          provider: 'openai',
+          model: 'gpt-demo',
+          why: 'quota lockout: 429 rate limit',
+          status: 'active',
+          until: '2026-12-19T15:00:00Z',
+        },
+      ],
     },
     'fx-shipping': {
       status: 'ok',
