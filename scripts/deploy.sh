@@ -46,8 +46,9 @@ run() {
   fi
 }
 
-# One shared build entry point (npm ci when node_modules is missing, then the Vite
-# build with the sw.js cache stamp). Prints the build id it produced.
+# One shared build entry point (npm ci when node_modules is missing or was installed
+# from a different package-lock.json, then the Vite build with the sw.js cache stamp).
+# Prints the build id it produced.
 (cd "$root" && run python3 scripts/build_web.py)
 # Build id stamped into index.html and sw.js by web/vite.config.ts; what the
 # service should end up serving. Same reader the server uses. The checkout is put

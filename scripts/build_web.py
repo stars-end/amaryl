@@ -5,7 +5,7 @@ One entry point shared by the packaging build hook, `scripts/deploy.sh`,
 CI and the README, so every path produces the same Vite build with its
 `sw.js` / index.html cache-busting stamp.
 
-  python scripts/build_web.py            # build (npm ci when node_modules is absent)
+  python scripts/build_web.py            # build (npm ci when node_modules is absent or stale)
   python scripts/build_web.py --check    # exit 0 if a built bundle is present, else 1
   python scripts/build_web.py --check --require-build   # exit 1 if the bundle is stale
 """
@@ -13,6 +13,7 @@ CI and the README, so every path produces the same Vite build with its
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -21,10 +22,36 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 DIST = ROOT / "amaryl" / "web_dist"
+# Written into node_modules by this script after `npm ci` succeeded: the sha256 of the
+# lockfile that install came from. `npm ci` deletes node_modules first, so the stamp can
+# only ever describe the install that is actually there.
+STAMP = Path("node_modules") / ".amaryl-lock-sha256"
 
 
 def _has_npm() -> bool:
     return shutil.which("npm") is not None
+
+
+def _lockfile_sha256() -> str:
+    return hashlib.sha256((WEB / "package-lock.json").read_bytes()).hexdigest()
+
+
+def _needs_ci() -> bool:
+    """Whether `npm ci` must run before the build.
+
+    node_modules is only usable when this script installed it from the current
+    lockfile. A deploy host keeps its node_modules across pulls, so a commit that adds
+    a dependency leaves a directory that exists but lacks the new module; comparing the
+    stamp catches that, and anything this script did not install itself (a pre-existing
+    checkout, a hand-run `npm ci`) is vouched for by nobody and reinstalled once.
+    """
+    stamp = WEB / STAMP
+    if not (stamp.is_file() and (WEB / "node_modules").is_dir()):
+        return True
+    try:
+        return stamp.read_text(encoding="utf-8").strip() != _lockfile_sha256()
+    except (OSError, UnicodeDecodeError):
+        return True
 
 
 def build(*, force_ci: bool = False) -> None:
@@ -33,8 +60,9 @@ def build(*, force_ci: bool = False) -> None:
             "error: amaryl needs Node.js 20+ and npm on PATH to build its web UI "
             "(expected `web/node_modules`, found none)."
         )
-    if force_ci or not (WEB / "node_modules").is_dir():
+    if force_ci or _needs_ci():
         subprocess.run(["npm", "ci"], cwd=WEB, check=True)
+        (WEB / STAMP).write_text(_lockfile_sha256() + "\n", encoding="utf-8")
     subprocess.run(["npm", "run", "build"], cwd=WEB, check=True)
     sys.path.insert(0, str(ROOT))
     from amaryl.web.bundle import bundle_problems
