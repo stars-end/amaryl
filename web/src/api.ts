@@ -36,6 +36,8 @@ import type { SpeedWindow } from './views/fleetSpeedModel'
 import { buildBeadActionCanonicalPayload } from './hooks/beadActionModel.ts'
 import { NOT_NEEDED_LABEL, type NotNeededResult } from './lib/notNeededModel.ts'
 import type { ArtifactManifest } from './lib/artifactsGallery.ts'
+import { parsePrStatus, type PrLiveStatus } from './lib/reviewVerdict.ts'
+
 
 export { buildBeadActionCanonicalPayload }
 
@@ -1239,27 +1241,62 @@ export async function uploadArtifactFrame(artifactId: string, png: Blob): Promis
  * diff text. Both stay untrusted; `GuidedReviewViewer` validates them before
  * rendering anything. `session` is the optional live session that owns the
  * review; comments can only be drafted when it is present.
+ *
+ * `pr` (optional) names the pull request the review is about and the head it
+ * was written against; it is what the Approve gate checks live. `gate`
+ * (optional) is the id of a Red Zone gate this verdict resolves.
  */
 export interface ReviewPayload {
   guide: unknown
   patch: string
   session?: string
+  pr?: unknown
+  gate?: unknown
 }
 
 export async function getReview(): Promise<ReviewPayload> {
-  const { status, data } = await fetchRetry<{ guide?: unknown; patch?: unknown; session?: unknown } & { detail?: string }>(
-    '/api/review',
-    {
-      cache: 'no-store',
-    },
-  )
+  const { status, data } = await fetchRetry<{
+    guide?: unknown
+    patch?: unknown
+    session?: unknown
+    pr?: unknown
+    gate?: unknown
+  } & { detail?: string }>('/api/review', {
+    cache: 'no-store',
+  })
   if (status >= 400) throw failure(status, data.detail, 'Failed to load review')
   const session = typeof data?.session === 'string' && data.session.trim().length > 0 ? data.session.trim() : undefined
   return {
     guide: data?.guide,
     patch: typeof data?.patch === 'string' ? data.patch : '',
     ...(session ? { session } : {}),
+    ...(data?.pr !== undefined ? { pr: data.pr } : {}),
+    ...(data?.gate !== undefined ? { gate: data.gate } : {}),
   }
+}
+
+/**
+ * The live head SHA and CI rollup of one pull request, read with the host `gh`
+ * login. The server fails closed (an unreachable GitHub answers `unknown`), and
+ * so does this: any failed read or malformed body is an error state, never a
+ * status that could read as a pass. The caller decides what "unknown" means.
+ */
+export async function getReviewPrStatus(repo: string, number: number): Promise<PrLiveStatus> {
+  const query = new URLSearchParams({ repo, number: String(number) })
+  let status: number
+  let data: unknown
+  try {
+    const result = await fetchRetry<unknown>(`/api/review/pr-status?${query.toString()}`, { cache: 'no-store' })
+    status = result.status
+    data = result.data
+  } catch (err) {
+    return { state: 'error', detail: err instanceof Error ? err.message : String(err) }
+  }
+  if (status >= 400) {
+    const detail = (data as { detail?: unknown } | null)?.detail
+    return { state: 'error', detail: typeof detail === 'string' ? detail : `Failed to read the PR status (${status})` }
+  }
+  return parsePrStatus(data)
 }
 
 export async function getArtifactFile(artifactId: string, fileName: string): Promise<string> {

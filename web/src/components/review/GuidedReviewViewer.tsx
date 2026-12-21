@@ -19,6 +19,16 @@
  * only the included comments into the owning session's composer via the
  * callback. Nothing here sends, and with no owning session in the payload Send
  * to draft is disabled with a reason.
+ *
+ * The verdict bar closes the review. Approve is gated on live facts about the
+ * pull request and fails closed: a head that moved since the review, failing
+ * or pending CI, and a status that could not be read each keep Approve
+ * disabled with the reason on screen. Send feedback drafts the founder's note.
+ * Both hand a verdict draft to `onSendVerdict`, which queues it into the
+ * owning session's composer and never sends. When the review resolves a linked
+ * Red Zone gate, Approve goes through `onResolveGate` instead: the existing
+ * passkey decision flow that signs and posts the answer to that gate, and
+ * nothing else can resolve it.
  */
 import { Fragment, useState, type KeyboardEvent } from 'react'
 import { Button } from '@/components/ui/button'
@@ -37,6 +47,18 @@ import {
   type ReviewComment,
   type ReviewCommentGroup,
 } from '@/lib/reviewComments'
+import {
+  APPROVE_LABEL,
+  FEEDBACK_LABEL,
+  buildReviewVerdictDraft,
+  parseReviewGate,
+  parseReviewPr,
+  reviewVerdict,
+  shortSha,
+  type PrLiveStatus,
+  type ReviewPrRef,
+  type VerdictDraft,
+} from '@/lib/reviewVerdict'
 import {
   buildSideBySideRows,
   buildUnifiedRows,
@@ -72,6 +94,26 @@ export interface GuidedReviewViewerProps {
   onRetry?: () => void
   /** Queue the validated comment payload into the owning session's composer; never sends. */
   onSendDraft?: (session: string, payload: AnnotationPayload, title: string) => boolean
+  /** Raw `pr` of the payload (`{repo, number, head_sha}`): the pull request this review is about. */
+  pr?: unknown
+  /** Raw `gate` of the payload: the id of a Red Zone gate this verdict resolves. */
+  gate?: unknown
+  /** The live PR status, read by the caller. Only a `loaded` green match can approve. */
+  prLive?: PrLiveStatus
+  /** Re-read the live PR status (the retry beside a failed check). */
+  onRetryPrStatus?: () => void
+  /**
+   * Queue a verdict draft into the owning session's composer; never sends.
+   * Used by Send feedback, and by Approve when the review resolves no gate.
+   */
+  onSendVerdict?: (session: string, draft: VerdictDraft, title: string) => boolean
+  /**
+   * Resolve the linked Red Zone gate with an approval. This is the existing
+   * passkey decision flow: it signs the answer with the founder's passkey and
+   * posts it to the gate. Resolves once the verdict is settled (passkey
+   * confirmed and posted, or cancelled), with whether it was posted.
+   */
+  onResolveGate?: (gate: string, draft: VerdictDraft, title: string) => Promise<boolean>
 }
 
 type ReviewTab = 'walkthrough' | 'all-files'
@@ -731,10 +773,15 @@ function ReviewCommentsPanel({
     >
       <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 max-sm:px-2.5">
         <h2 className="text-sm font-semibold text-foreground">Review comments</h2>
-        <span data-testid="review-comments-count" className="min-w-0 text-[11px] break-words text-muted-foreground">
+        <span
+          data-testid="review-comments-count"
+          data-included={comments.length === 0 ? 0 : includedReviewComments(comments, skipped).length}
+          data-total={comments.length}
+          className="min-w-0 text-[11px] break-words text-muted-foreground"
+        >
           {comments.length === 0
             ? 'No comments yet — click any diff line or add a global comment.'
-            : `${comments.length} comment${comments.length === 1 ? '' : 's'} in this batch`}
+            : `${includedReviewComments(comments, skipped).length} of ${comments.length} comment${comments.length === 1 ? '' : 's'} included`}
         </span>
       </header>
       <div className="min-w-0 space-y-3 p-4 max-sm:p-2.5">
@@ -932,6 +979,180 @@ function ReviewCommentsPanel({
   )
 }
 
+interface ReviewVerdictBarProps {
+  session: string | null
+  pr: ReviewPrRef | null
+  gate: string | null
+  live: PrLiveStatus
+  approveReason: string | null
+  note: string
+  noteReason: string | null
+  statusNote: string | null
+  resolving: boolean
+  onNoteChange: (next: string) => void
+  onApprove: () => void
+  onSendFeedback: () => void
+  onRetryPrStatus?: () => void
+}
+
+function PrStatusLine({ pr, live }: { pr: ReviewPrRef | null; live: PrLiveStatus }) {
+  if (!pr) return <span className="text-[11px] text-muted-foreground">Not linked to a pull request.</span>
+  const loaded = live.state === 'loaded'
+  // Only a `loaded` read has counts; every other state says so instead of implying zero.
+  const checks = (count: number) => `${count} check${count === 1 ? '' : 's'}`
+  const label = loaded
+    ? live.ci === 'passing'
+      ? 'CI passing'
+      : live.ci === 'failing'
+        ? `CI failing: ${checks(live.failing_count)}`
+        : live.ci === 'pending'
+          ? `CI pending: ${checks(live.pending_count)}`
+          : 'Could not check the PR'
+    : live.state === 'loading'
+      ? 'Checking the PR…'
+      : 'Could not check the PR'
+  const ci = loaded ? live.ci : 'unknown'
+  const liveHead = loaded ? shortSha(live.head_sha) : ''
+  return (
+    <span data-testid="review-pr-status" data-ci={ci} className="min-w-0 text-[11px] break-words text-muted-foreground">
+      <code className="font-mono text-foreground">{pr.repo}#{pr.number}</code>
+      {' · reviewed '}
+      <code className="font-mono">{shortSha(pr.head_sha)}</code>
+      {liveHead ? (
+        <>
+          {' · live '}
+          <code className="font-mono">{liveHead}</code>
+        </>
+      ) : null}
+      {' · '}
+      {label}
+    </span>
+  )
+}
+
+function ReviewVerdictBar({
+  session,
+  pr,
+  gate,
+  live,
+  approveReason,
+  note,
+  noteReason,
+  statusNote,
+  resolving,
+  onNoteChange,
+  onApprove,
+  onSendFeedback,
+  onRetryPrStatus,
+}: ReviewVerdictBarProps) {
+  const unreadable = live.state === 'loading' || live.state === 'idle' || live.state === 'error'
+  return (
+    <section
+      data-testid="review-verdict-bar"
+      data-gate={gate ?? ''}
+      data-ci={pr ? (live.state === 'loaded' ? live.ci : 'unknown') : 'none'}
+      className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
+    >
+      <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 max-sm:px-2.5">
+        <h2 className="text-sm font-semibold text-foreground">Verdict</h2>
+        <PrStatusLine pr={pr} live={live} />
+      </header>
+      <div className="min-w-0 space-y-2.5 p-4 max-sm:p-2.5">
+        {gate ? (
+          <p
+            data-testid="review-gate"
+            data-gate-id={gate}
+            className="flex min-w-0 items-start gap-2 rounded-sm border border-[var(--attn-border)] bg-[var(--risk-bg)] px-2.5 py-2 text-[11px] break-words text-foreground"
+          >
+            <span className="shrink-0 font-semibold text-[var(--color-attn)]">Red Zone gate</span>
+            <code className="min-w-0 font-mono break-all">{gate}</code>
+            <span className="min-w-0 text-muted-foreground">
+              Approve resolves this gate with your passkey. Nothing else here can.
+            </span>
+          </p>
+        ) : null}
+
+        <label htmlFor="review-verdict-note" className="block text-xs font-medium text-foreground">
+          Note for the session
+        </label>
+        <textarea
+          id="review-verdict-note"
+          value={note}
+          onChange={(event) => onNoteChange(event.target.value)}
+          rows={2}
+          placeholder="What should the session change, keep, or hear back?"
+          data-testid="review-verdict-note"
+          className="block min-h-[44px] w-full min-w-0 resize-y rounded-sm border border-input bg-background px-2 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        />
+
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            className="h-7 px-2.5 text-[11px] max-sm:h-9"
+            data-testid="review-approve"
+            disabled={approveReason !== null || resolving}
+            onClick={onApprove}
+          >
+            {resolving ? 'Resolving…' : APPROVE_LABEL}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-[11px] max-sm:h-9"
+            data-testid="review-send-feedback"
+            disabled={noteReason !== null}
+            onClick={onSendFeedback}
+          >
+            {FEEDBACK_LABEL}
+          </Button>
+          {approveReason !== null ? (
+            <span
+              data-testid="review-approve-reason"
+              role="status"
+              className="min-w-0 text-[11px] break-words text-muted-foreground"
+            >
+              {approveReason}
+              {unreadable && pr && onRetryPrStatus ? (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    data-testid="review-pr-status-retry"
+                    onClick={onRetryPrStatus}
+                    className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-foreground underline underline-offset-2 hover:bg-accent"
+                  >
+                    Try again
+                  </button>
+                </>
+              ) : null}
+            </span>
+          ) : null}
+          {noteReason !== null ? (
+            <span
+              data-testid="review-feedback-reason"
+              className="min-w-0 text-[11px] break-words text-muted-foreground"
+            >
+              {noteReason}
+            </span>
+          ) : null}
+        </div>
+        <p className="min-w-0 text-[11px] break-words text-muted-foreground">
+          {gate
+            ? `Approve answers gate ${gate} with your passkey. Send feedback drafts into ${session ?? 'the owning session'}’s composer.`
+            : `Both draft into ${session ?? 'the owning session'}’s composer. Nothing is sent until you send it.`}
+        </p>
+        {statusNote ? (
+          <p data-testid="review-verdict-note-status" role="status" className="text-[11px] break-words text-muted-foreground">
+            {statusNote}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  )
+}
+
 function InvalidGuideAlert({ model }: { model: ReviewModelInvalidGuide | ReviewModelMalformed }) {
   const title = model.kind === 'invalid_guide' ? model.title : null
   return (
@@ -990,6 +1211,12 @@ export function GuidedReviewViewer({
   error = null,
   onRetry,
   onSendDraft,
+  pr,
+  gate,
+  prLive,
+  onRetryPrStatus,
+  onSendVerdict,
+  onResolveGate,
 }: GuidedReviewViewerProps) {
   const phoneQuery = useMediaQuery('(max-width: 767px)')
   const unified = narrow === undefined ? phoneQuery : narrow
@@ -1001,7 +1228,14 @@ export function GuidedReviewViewer({
   const [lineDraft, setLineDraft] = useState('')
   const [globalDraft, setGlobalDraft] = useState('')
   const [sendNote, setSendNote] = useState<string | null>(null)
+  const [verdictNote, setVerdictNote] = useState('')
+  const [verdictStatus, setVerdictStatus] = useState<string | null>(null)
+  const [resolving, setResolving] = useState(false)
   const owningSession = typeof session === 'string' && session.trim().length > 0 ? session.trim() : null
+  const prRef = parseReviewPr(pr)
+  const gateId = parseReviewGate(gate)
+  // No live read at all means "could not check": a missing prop can never approve.
+  const live: PrLiveStatus = prLive ?? { state: 'idle' }
 
   if (loading) {
     return (
@@ -1123,6 +1357,73 @@ export function GuidedReviewViewer({
         : 'Could not queue the draft — the owning session is not live.',
     )
   }
+
+  // --- Verdict: Approve (gated, fail-closed) and Send feedback (a draft) ---
+  // The Approve gate is the pure model's, with two more closed doors: no live
+  // session to route through, and a gate with no way to resolve it.
+  const verdict = reviewVerdict({ pr: prRef, live })
+  let approveReason = verdict.approveReason
+  if (approveReason === null && !owningSession) approveReason = 'No owning session is attached to this review.'
+  if (approveReason === null && gateId && !onResolveGate) approveReason = 'The passkey flow is not available on this screen.'
+  if (approveReason === null && !gateId && !onSendVerdict) approveReason = 'Drafting is not available on this screen.'
+
+  let feedbackReason: string | null = null
+  if (!owningSession) feedbackReason = 'No owning session is attached to this review.'
+  else if (verdictNote.trim().length === 0) feedbackReason = 'Write a note to enable Send feedback.'
+  else if (!onSendVerdict) feedbackReason = 'Drafting is not available on this screen.'
+
+  const approve = async () => {
+    if (approveReason !== null || !owningSession) return
+    const draft = buildReviewVerdictDraft({ kind: 'approve', title: model.title, pr: prRef, gate: gateId })
+    if (!draft) return
+    if (gateId) {
+      // A linked Red Zone gate resolves only through the existing passkey
+      // decision flow. Nothing is drafted or posted before the passkey confirms.
+      if (!onResolveGate) return
+      setResolving(true)
+      setVerdictStatus(null)
+      try {
+        const posted = await onResolveGate(gateId, draft, model.title)
+        setVerdictStatus(
+          posted
+            ? `Approved. Gate ${gateId} was resolved with your passkey.`
+            : 'Not approved — the passkey was not confirmed. Nothing was sent.',
+        )
+      } catch (err) {
+        setVerdictStatus(
+          `Could not resolve gate ${gateId}: ${err instanceof Error ? err.message : String(err)}. Nothing was sent.`,
+        )
+      } finally {
+        setResolving(false)
+      }
+      return
+    }
+    if (!onSendVerdict) return
+    const queued = onSendVerdict(owningSession, draft, model.title)
+    setVerdictStatus(
+      queued
+        ? 'Approval drafted in the owning session’s composer. Nothing was sent.'
+        : 'Could not queue the approval — the owning session is not live.',
+    )
+  }
+  const sendFeedback = () => {
+    if (feedbackReason !== null || !owningSession || !onSendVerdict) return
+    const draft = buildReviewVerdictDraft({
+      kind: 'feedback',
+      title: model.title,
+      pr: prRef,
+      gate: gateId,
+      note: verdictNote,
+    })
+    if (!draft) return
+    const queued = onSendVerdict(owningSession, draft, model.title)
+    setVerdictStatus(
+      queued
+        ? 'Feedback drafted in the owning session’s composer. Nothing was sent.'
+        : 'Could not queue the feedback — the owning session is not live.',
+    )
+    if (queued) setVerdictNote('')
+  }
   const commentProps: DiffCommentProps = {
     comments,
     editor,
@@ -1210,6 +1511,24 @@ export function GuidedReviewViewer({
 
       <div data-testid="review-body" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
         <div className="mx-auto w-full min-w-0 max-w-[2200px] space-y-4 p-4 max-sm:p-2">
+          <ReviewVerdictBar
+            session={owningSession}
+            pr={prRef}
+            gate={gateId}
+            live={live}
+            approveReason={approveReason}
+            note={verdictNote}
+            noteReason={feedbackReason}
+            statusNote={verdictStatus}
+            resolving={resolving}
+            onNoteChange={(next) => {
+              setVerdictNote(next)
+              setVerdictStatus(null)
+            }}
+            onApprove={() => void approve()}
+            onSendFeedback={sendFeedback}
+            onRetryPrStatus={onRetryPrStatus}
+          />
           <ReviewCommentsPanel
             title={model.title}
             patch={patch}
