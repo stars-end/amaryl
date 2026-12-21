@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from amaryl.config import BoardConfig
@@ -109,6 +110,51 @@ def test_pr_is_never_taken_from_the_request_body(tmp_path: Path) -> None:
     resp = _publish(client, wt_art, "checkout.review.json", _review(), pr=PR)
     assert resp.status_code == 200
     assert "pr" not in _review_entry(resp.json())
+
+
+def test_pr_belongs_to_the_review_file_record_alone(tmp_path: Path) -> None:
+    """A file beside the review, in the same artifact, is not about the PR and carries no `pr`."""
+    client, _cfg, wt_art = _demo_app(tmp_path)
+    review = _write_review(wt_art, "checkout.review.json", _review(pr=PR))
+    notes = wt_art / "review-notes.md"
+    notes.write_text("# Review notes\n\nRead the request path first.\n", encoding="utf-8")
+    resp = client.post(
+        "/api/artifacts",
+        json={"repo": REPO, "title": "Checkout flow review", "ownerTarget": "lumen-park:oc", "files": [str(notes), str(review)]},
+    )
+    assert resp.status_code == 200, resp.text
+    files = resp.json()["files"]
+    assert [f["name"] for f in files] == ["review-notes.md", "checkout.review.json"]
+    assert [f["kind"] for f in files] == ["md", "reviewjson"]
+    # The notes file comes first, so a record reading its neighbour's PR would show here.
+    assert "pr" not in files[0]
+    assert files[1]["pr"] == {"repo": PR["repo"], "number": PR["number"]}
+    # The listing answers the same two records, in the same order.
+    (listed,) = _listing(client)
+    assert [(f["name"], f.get("pr")) for f in listed["files"]] == [
+        ("review-notes.md", None),
+        ("checkout.review.json", {"repo": PR["repo"], "number": PR["number"]}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda p: p.__setitem__("pr", "acme-co/widgets#412"),
+        lambda p: p.__setitem__("pr", {"repo": "acme-co/widgets", "number": 412}),
+        lambda p: p.__setitem__("pr", {"repo": "acme-co/widgets", "number": 0, "head_sha": "abcdef1"}),
+        lambda p: p.__setitem__("pr", {"repo": "acme-co/widgets", "number": 412, "head_sha": "abc", "extra": 1}),
+    ],
+    ids=["not-an-object", "no-head", "zero-number", "short-head-and-extra-key"],
+)
+def test_no_pr_is_recorded_unless_the_stored_review_names_a_valid_one(tmp_path: Path, mutate: Any) -> None:
+    """The listing's `pr` is a read of bytes the store validated, so an invalid one is never recorded."""
+    client, _cfg, wt_art = _demo_app(tmp_path)
+    payload = _review()
+    mutate(payload)
+    resp = _publish(client, wt_art, "checkout.review.json", payload)
+    assert resp.status_code == 422, resp.text
+    assert _listing(client) == []
 
 
 def test_invalid_pr_still_refuses_the_publish(tmp_path: Path) -> None:
