@@ -88,7 +88,7 @@ def missing_bundle_html(dist: Path, problems: list[str]) -> str:
     <p>This install has no usable web bundle at <code>{html.escape(str(dist))}</code>:</p>
     <ul>
 {detail}    </ul>
-    <p>From a source checkout, build it (needs Node.js&nbsp;20+):</p>
+    <p>From a source checkout, build it (needs Node.js&nbsp;&ge;&nbsp;22.12):</p>
     <pre>{BUILD_HINT}</pre>
     <p>If you installed from a wheel, the wheel was built without its UI; reinstall from a released wheel or a fresh <code>uv build</code> / <code>python -m build</code>.</p>
   </body>

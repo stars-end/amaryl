@@ -5,7 +5,7 @@ A calm founder board that shows what needs your decision and lets you steer mult
 ![Amaryl demo screenshot](docs/demo-board.png)
 
 > **Prerequisites**
-> - **Python 3.11+**. Installing a release wheel needs no Node; a source checkout additionally needs **Node.js 20+** (`npm`) to build the web UI.
+> - **Python 3.11+**. Installing a release wheel needs no Node; a source checkout additionally needs **Node.js >= 22.12** (`npm`) to build the web UI.
 > - **`git`** for the source install.
 > - **[Beads](https://github.com/steveyegge/beads) (`bd >= 1.3.4`)** for real use with your own repository. The demo does not need `bd`.
 > - OpenCode, Antigravity (`agy`), and Tailscale are optional and only needed for the always-on host setup below.
@@ -26,7 +26,7 @@ A calm founder board that shows what needs your decision and lets you steer mult
    uv tool install "amaryl @ https://github.com/stars-end/amaryl/releases/download/v<version>/amaryl-<version>-py3-none-any.whl"
    ```
 
-   **From source (needs Node.js 20+ and `npm`)** — the web UI is built during install and is never committed to the repo:
+   **From source (needs Node.js >= 22.12 and `npm`)** — the web UI is built during install and is never committed to the repo:
 
    ```bash
    git clone https://github.com/stars-end/amaryl.git
@@ -110,6 +110,12 @@ curl -fsSL https://raw.githubusercontent.com/stars-end/amaryl/main/scripts/insta
 ```
 
 Building a wheel yourself from a checkout: `python scripts/build_web.py && uv build` (or `python -m build`).
+
+Routine redeploy on an always-on host: `./scripts/deploy.sh` builds the web UI, backs up the previous install environment and web bundle under `~/.local/share/amaryl/backups/` (newest 2 kept, prints the rollback command), and installs using the pinned deploy constraints in `constraints/deploy.txt`. After changing dependency ranges in `pyproject.toml`, regenerate the constraints with:
+
+```bash
+uv pip compile pyproject.toml -o constraints/deploy.txt
+```
 
 ## Canonical Happy Path: Always-On Host + Tailscale + Mac/Phone PWA
 

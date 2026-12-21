@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Amaryl web bundle into `amaryl/web_dist` (needs Node.js 20+ and npm).
+"""Build the Amaryl web bundle into `amaryl/web_dist` (needs Node.js >= 22.12 and npm).
 
 One entry point shared by the packaging build hook, `scripts/deploy.sh`,
 CI and the README, so every path produces the same Vite build with its
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 DIST = ROOT / "amaryl" / "web_dist"
+# The locked Mermaid release needs Node 22.12+ to build the web UI.
+MIN_NODE = (22, 12)
 # Written into node_modules by this script after `npm ci` succeeded: the sha256 of the
 # lockfile that install came from. `npm ci` deletes node_modules first, so the stamp can
 # only ever describe the install that is actually there.
@@ -30,6 +33,19 @@ STAMP = Path("node_modules") / ".amaryl-lock-sha256"
 
 def _has_npm() -> bool:
     return shutil.which("npm") is not None
+
+
+def _node_version() -> tuple[int, int] | None:
+    """Return the installed Node (major, minor), or None when it cannot be read."""
+    node = shutil.which("node")
+    if node is None:
+        return None
+    try:
+        out = subprocess.run([node, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.match(r"v?(\d+)\.(\d+)", out)
+    return (int(match.group(1)), int(match.group(2))) if match else None
 
 
 def _lockfile_sha256() -> str:
@@ -57,8 +73,15 @@ def _needs_ci() -> bool:
 def build(*, force_ci: bool = False) -> None:
     if not _has_npm():
         sys.exit(
-            "error: amaryl needs Node.js 20+ and npm on PATH to build its web UI "
+            "error: amaryl needs Node.js >= 22.12 and npm on PATH to build its web UI "
             "(expected `web/node_modules`, found none)."
+        )
+    node = _node_version()
+    if node is None or node < MIN_NODE:
+        found = f"v{node[0]}.{node[1]}" if node else "none"
+        sys.exit(
+            f"error: amaryl's web UI needs Node.js >= 22.12 (found {found}); "
+            "upgrade Node.js and retry."
         )
     if force_ci or _needs_ci():
         subprocess.run(["npm", "ci"], cwd=WEB, check=True)

@@ -331,9 +331,23 @@ def _build_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleT
     monkeypatch.setattr(build_web, "WEB", web)
     monkeypatch.setattr(build_web, "DIST", dist)
     monkeypatch.setattr(build_web, "_has_npm", lambda: True)
+    monkeypatch.setattr(build_web, "_node_version", lambda: (22, 12))
     monkeypatch.setattr(build_web, "subprocess", fake)
     monkeypatch.setattr(sys, "path", list(sys.path))  # build() puts ROOT on it
     return build_web, fake
+
+
+def test_build_web_requires_node_22_12(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Locked Mermaid needs Node >= 22.12; the build refuses older Node before running npm."""
+    build_web, fake = _build_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(build_web, "_node_version", lambda: (22, 11))
+    with pytest.raises(SystemExit, match=r">= 22\.12"):
+        build_web.build()
+    assert fake.calls == []
+    monkeypatch.setattr(build_web, "_node_version", lambda: None)
+    with pytest.raises(SystemExit, match=r">= 22\.12"):
+        build_web.build()
+    assert fake.calls == []
 
 
 def _npm_commands(build_web: ModuleType, fake: _FakeSubprocess, **build: bool) -> list[list[str]]:
@@ -424,6 +438,8 @@ def _deploy_fixture(tmp_path: Path, *, polls: int = 2) -> tuple[Path, Path, Path
     (root / "scripts").mkdir(parents=True)
     shutil.copy(REPO / "scripts" / "deploy.sh", root / "scripts" / "deploy.sh")
     (root / "scripts" / "build_web.py").write_text(_STUB_BUILD_WEB, encoding="utf-8")
+    (root / "constraints").mkdir()
+    shutil.copy(REPO / "constraints" / "deploy.txt", root / "constraints" / "deploy.txt")
     # The real package files deploy.sh imports to read the build id, so the import can
     # only succeed through the script's own cwd/PYTHONPATH handling, never the test env.
     for rel in ("amaryl/__init__.py", "amaryl/web/__init__.py", "amaryl/web/bundle.py"):
@@ -458,11 +474,22 @@ def _deploy_fixture(tmp_path: Path, *, polls: int = 2) -> tuple[Path, Path, Path
 def _run_deploy(tmp_path: Path, root: Path, tools: Path, **env: str) -> subprocess.CompletedProcess[str]:
     """Run deploy.sh the way a person does: by absolute path, from a directory that is
     NOT the checkout, with no PYTHONPATH. The script must locate its own package."""
-    clean = {k: v for k, v in os.environ.items() if k not in ("AMARYL_DRY_RUN", "AMARYL_INSTALLER", "AMARYL_URL", "PYTHONPATH")}
+    clean = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("AMARYL_DRY_RUN", "AMARYL_INSTALLER", "AMARYL_URL", "AMARYL_BACKUP_DIR", "PYTHONPATH")
+    }
     return subprocess.run(
         ["bash", str(root / "scripts" / "deploy.sh")],
         cwd=tmp_path,
-        env={**clean, "PATH": f"{tools}{os.pathsep}{_tool_path()}", "AMARYL_VENV": str(tmp_path / "venv"), **env},
+        env={
+            **clean,
+            "PATH": f"{tools}{os.pathsep}{_tool_path()}",
+            "AMARYL_VENV": str(tmp_path / "venv"),
+            "AMARYL_BACKUP_DIR": str(tmp_path / "backups"),
+            "UV_TOOL_DIR": str(tmp_path / "uv-tools"),
+            **env,
+        },
         capture_output=True,
         text=True,
         timeout=120,
@@ -473,17 +500,21 @@ def test_deploy_script_builds_web_before_installing_and_reports_build_id(tmp_pat
     """deploy.sh builds the (uncommitted) bundle first, then installs. pip into
     $AMARYL_VENV is the default; uv tool is an explicit opt-in. Both report the build id."""
     text = (REPO / "scripts" / "deploy.sh").read_text(encoding="utf-8")
-    assert text.index("scripts/build_web.py") < text.index("pip install -q --no-deps --force-reinstall")
+    assert text.index("scripts/build_web.py") < text.index("pip install -q --force-reinstall -c")
     assert "AMARYL_INSTALLER    pip (default) or uv-tool" in text
 
     root, calls, tools = _deploy_fixture(tmp_path)
     venv = str(tmp_path / "venv")
+    constraints = str(root / "constraints" / "deploy.txt")
 
-    # Default: pip --force-reinstall into the service venv. Never uv, even if uv is on PATH.
+    # Default: pip --force-reinstall with pinned constraints into the service venv.
+    # Never uv, even if uv is on PATH.
     res = _run_deploy(tmp_path, root, tools, AMARYL_DRY_RUN="1")
     assert res.returncode == 0, res.stderr
     assert "[dry-run] python3 scripts/build_web.py" in res.stdout
-    assert f"[dry-run] {venv}/bin/python -m pip install -q --no-deps --force-reinstall" in res.stdout, res.stdout
+    assert (
+        f"[dry-run] {venv}/bin/python -m pip install -q --force-reinstall -c {constraints} {root}" in res.stdout
+    ), res.stdout
     assert "uv tool" not in res.stdout
     assert "build id cafe1234" in res.stdout
 
@@ -493,7 +524,9 @@ def test_deploy_script_builds_web_before_installing_and_reports_build_id(tmp_pat
     stub.chmod(0o755)
     res = _run_deploy(tmp_path, root, tools, AMARYL_DRY_RUN="1", AMARYL_INSTALLER="uv-tool")
     assert res.returncode == 0, res.stderr
-    assert "[dry-run] uv tool install --force --reinstall --no-cache ." in res.stdout, res.stdout
+    assert (
+        f"[dry-run] uv tool install --force --reinstall --no-cache --constraints {constraints} ." in res.stdout
+    ), res.stdout
     assert "pip install" not in res.stdout
     stub.unlink()
 
@@ -516,8 +549,8 @@ def test_deploy_script_reads_build_id_from_any_cwd(tmp_path: Path) -> None:
     stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     stub.chmod(0o755)
     for installer, command in (
-        ("pip", f"[dry-run] {tmp_path}/venv/bin/python -m pip install -q --no-deps --force-reinstall"),
-        ("uv-tool", "[dry-run] uv tool install --force --reinstall --no-cache ."),
+        ("pip", f"[dry-run] {tmp_path}/venv/bin/python -m pip install -q --force-reinstall -c {root}/constraints/deploy.txt"),
+        ("uv-tool", f"[dry-run] uv tool install --force --reinstall --no-cache --constraints {root}/constraints/deploy.txt ."),
     ):
         res = _run_deploy(tmp_path, root, tools, AMARYL_DRY_RUN="1", AMARYL_INSTALLER=installer)
         assert res.returncode == 0, (installer, res.stderr)
@@ -540,7 +573,7 @@ def test_deploy_script_failure_path_names_build_id_without_set_u_abort(tmp_path:
     assert "unbound variable" not in res.stderr
     log = calls.read_text(encoding="utf-8")
     # pip installed into the venv, then ACP (opt-in) and the web unit were restarted.
-    assert f"-m pip install -q --no-deps --force-reinstall {root}" in log
+    assert f"-m pip install -q --force-reinstall -c {root}/constraints/deploy.txt {root}" in log
     assert log.index("pip install") < log.index("systemctl --user restart amaryl-acp.service")
     assert "systemctl --user restart amaryl-web.service" in log
     # Default keeps ACP alive.
@@ -548,6 +581,42 @@ def test_deploy_script_failure_path_names_build_id_without_set_u_abort(tmp_path:
     res = _run_deploy(tmp_path, root, tools)
     assert res.returncode == 0 and "restarted amaryl-web.service" in res.stdout, res.stderr
     assert "amaryl-acp.service" not in calls.read_text(encoding="utf-8")
+
+
+def test_deploy_constraints_pin_the_supported_dependency_ranges() -> None:
+    text = (REPO / "constraints" / "deploy.txt").read_text(encoding="utf-8")
+    pins: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, version = line.partition("==")
+        assert sep and version and " " not in version, line
+        pins[name.lower()] = version
+    for dep in ("fastapi", "httpx", "opentelemetry-api", "uvicorn", "webauthn"):
+        assert dep in pins, dep
+    assert tuple(int(part) for part in pins["opentelemetry-api"].split(".")[:2]) < (1, 46)
+
+
+def test_deploy_script_backs_up_previous_env_and_web_bundle_and_keeps_two(tmp_path: Path) -> None:
+    root, calls, tools = _deploy_fixture(tmp_path)
+    venv = tmp_path / "venv"
+    (venv / "marker.txt").write_text("old-env", encoding="utf-8")
+    dist = root / "amaryl" / "web_dist"
+    (dist / "marker.txt").write_text("old-bundle", encoding="utf-8")
+    backups = tmp_path / "backups"
+    last = None
+    for _ in range(3):
+        last = _run_deploy(tmp_path, root, tools)
+        assert last.returncode == 0, last.stderr
+    dirs = sorted(backups.glob("deploy-*"))
+    assert len(dirs) == 2, dirs
+    newest = dirs[-1]
+    assert (newest / "venv" / "marker.txt").read_text(encoding="utf-8") == "old-env"
+    assert (newest / "web_dist" / "marker.txt").read_text(encoding="utf-8") == "old-bundle"
+    assert "rollback: rm -rf" in last.stdout
+    assert str(newest) in last.stdout
+    assert f"rollback: rm -rf {venv}" in last.stdout
 
 
 def test_audit_script_paths_mode_scans_a_gitignored_bundle(tmp_path: Path) -> None:

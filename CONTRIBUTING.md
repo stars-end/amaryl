@@ -13,7 +13,7 @@ Thanks for helping improve Amaryl! Amaryl is designed as a clean, standalone ope
 
 ### Prerequisites
 - Python **3.11+**
-- Node.js **20+** and `npm` (for the web PWA frontend under `web/`)
+- Node.js **>= 22.12** and `npm` (for the web PWA frontend under `web/`; the locked Mermaid release needs 22.12+)
 - Beads CLI (`bd >= 1.3.4`) on `PATH` for integration tests
 
 ### Backend (Python)
@@ -35,6 +35,8 @@ npm run build
 ```
 
 `npm run build` (or `python scripts/build_web.py` from the repo root, which also runs `npm ci` when `web/node_modules` is missing or was installed from a different `package-lock.json`) outputs the bundled static assets to `amaryl/web_dist/`. **That directory is generated and gitignored: never commit it.** Wheels and sdists build it in CI and `scripts/deploy.sh`; the packaging backend refuses to build a distribution without it, and a source checkout without it serves a page saying how to build the UI. `npm run smoke` and `npm run e2e` build it on demand when it is missing.
+
+Deploy installs pin their dependency set with `constraints/deploy.txt`. After changing dependency ranges in `pyproject.toml`, regenerate it with `uv pip compile pyproject.toml -o constraints/deploy.txt`.
 
 ## Mandatory Privacy & Public-Tree Audit
 

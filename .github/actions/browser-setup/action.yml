@@ -37,7 +37,7 @@ runs:
     - uses: actions/setup-node@v4
       if: inputs.docs-only != 'true'
       with:
-        node-version: "22"
+        node-version: "24"
         cache: npm
         cache-dependency-path: web/package-lock.json
     # The harnesses import playwright from node_modules; the bundle is already built,
