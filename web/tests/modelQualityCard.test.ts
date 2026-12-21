@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { buildModelQualityRows, splitVendorModel } from '../src/shell/sidebarRailModel.ts'
+import { buildModelQualityRows, evalsSnapshotAge, modelQualityStaleTitle, splitVendorModel } from '../src/shell/sidebarRailModel.ts'
 import type { EvalsResponse } from '../src/types.ts'
 import { loadTsx } from './helpers/loadTsx.ts'
 
@@ -145,7 +145,7 @@ describe('Model quality card: vendor + concise model rows', () => {
         const bits = rowBits(html.slice(at - 200))
         assert.equal(bits.name, label)
         assert.equal(bits.vendor, vendor)
-        assert.match(bits.pill, telemetry ? /^\d+% pass$/ : /^—$|^\d+% pass$/)
+        assert.match(bits.pill, telemetry ? /^\d+% 1st-pass$/ : /^—$|^\d+% 1st-pass$/)
         assert.ok(bits.title.startsWith(`${provider}/${model} · `), `hover title keeps ${provider}/${model}: ${bits.title}`)
         assert.equal(html.slice(at - 200).indexOf(`data-model="${label}"`) > 0, true)
       }
@@ -176,6 +176,18 @@ describe('Model quality card: vendor + concise model rows', () => {
     const empty = evals(false)
     empty.workers = []
     assert.equal(render(empty), '')
+  })
+
+  it('labels the snapshot age for the stale indicator and never shows stale for a provided snapshot', () => {
+    const now = Date.parse('2030-06-15T16:05:00Z')
+    assert.equal(evalsSnapshotAge('2030-06-15T16:00:00Z', now), '5m')
+    assert.equal(evalsSnapshotAge('2030-06-15T15:00:00Z', now), '1h')
+    assert.equal(evalsSnapshotAge('2030-06-15T16:04:30Z', now), '<1m')
+    assert.equal(evalsSnapshotAge('2030-06-14T16:05:00Z', now), '1d')
+    assert.equal(evalsSnapshotAge('', now), 'unknown')
+    assert.match(modelQualityStaleTitle('2030-06-15T16:00:00Z', now), /Snapshot age 5m/)
+    // A caller-provided snapshot has no local fetch to go stale.
+    assert.doesNotMatch(render(evals(true)), /data-testid="model-quality-stale"/)
   })
 
   it('every row puts the vendor stack before the pill, inside one row, in the narrow card', () => {

@@ -588,7 +588,7 @@ function modelQualityRowFromTelemetry(
   const tone: SidebarGaugeTone = regression || highError || lowFirstPass ? 'attn' : firstPass !== null ? 'live' : 'muted'
   const metricKind: 'first-pass' | 'error-rate' = firstPass !== null ? 'first-pass' : 'error-rate'
   const metricText =
-    firstPass !== null ? `${firstPass.toFixed(0)}% pass` : `${(errorRate * 100).toFixed(1)}% err`
+    firstPass !== null ? `${firstPass.toFixed(0)}% 1st-pass` : `${(errorRate * 100).toFixed(1)}% err`
   const title = [
     provider ? `${provider}/${model}` : model,
     telemetryRole(row),
@@ -656,7 +656,7 @@ export function buildModelQualityRows(
         provider,
         vendor,
         role: 'worker',
-        metricText: firstPass !== null ? `${firstPass.toFixed(0)}% pass` : '—',
+        metricText: firstPass !== null ? `${firstPass.toFixed(0)}% 1st-pass` : '—',
         metricKind: firstPass !== null ? 'first-pass' : 'error-rate',
         tone,
         title: [full, 'worker', firstPass !== null ? `${firstPass.toFixed(0)}% first-pass` : '', regression ? 'regression flag' : '']
@@ -678,6 +678,22 @@ export function modelQualityVisible(evals: EvalsResponse | null | undefined): bo
   const routingConfigured = Boolean(evals.sources?.routing?.configured)
   if (!ledgerConfigured && !routingConfigured) return false
   return buildModelQualityRows(evals, 1).length > 0
+}
+
+/** Compact age of the displayed evals snapshot (`<1m`, `5m`, `2h`, `1d`). */
+export function evalsSnapshotAge(generatedAt: string | null | undefined, now = Date.now()): string {
+  const ts = generatedAt ? Date.parse(generatedAt) : NaN
+  if (!Number.isFinite(ts)) return 'unknown'
+  const sec = Math.max(0, Math.floor((now - ts) / 1000))
+  if (sec < 60) return '<1m'
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h`
+  return `${Math.floor(sec / 86400)}d`
+}
+
+/** Hover title for the stale indicator: the frozen snapshot's age and the failed refresh. */
+export function modelQualityStaleTitle(generatedAt: string | null | undefined, now = Date.now()): string {
+  return `Snapshot age ${evalsSnapshotAge(generatedAt, now)} — refresh failed`
 }
 
 export interface SidebarQuotaWindow {

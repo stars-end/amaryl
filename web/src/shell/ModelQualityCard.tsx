@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import type { EvalsResponse } from '../types'
 import {
   buildModelQualityRows,
+  modelQualityStaleTitle,
   modelQualityVisible,
   type SidebarGaugeTone,
 } from './sidebarRailModel'
@@ -40,6 +41,7 @@ export function ModelQualityCard({
   onOpenModelEvals: () => void
 }) {
   const [local, setLocal] = useState<EvalsResponse | null>(null)
+  const [stale, setStale] = useState(false)
 
   useEffect(() => {
     if (evals !== undefined) return
@@ -48,9 +50,14 @@ export function ModelQualityCard({
       if (document.visibilityState !== 'visible') return
       try {
         const snapshot = await getEvals('24h', false)
-        if (!cancelled) setLocal(snapshot)
+        if (!cancelled) {
+          setLocal(snapshot)
+          setStale(false)
+        }
       } catch {
-        // Quietly keep the last snapshot; the card hides when unconfigured/empty.
+        // Quietly keep the last snapshot and flag it stale; the card still hides
+        // when no snapshot exists or telemetry is unconfigured/empty.
+        if (!cancelled) setStale(true)
       }
     }
     void load()
@@ -64,6 +71,7 @@ export function ModelQualityCard({
   const data = evals !== undefined ? evals : local
   if (!modelQualityVisible(data)) return null
   const rows = buildModelQualityRows(data, 4)
+  const staleTitle = stale && evals === undefined ? modelQualityStaleTitle(data?.generated_at) : ''
 
   return (
     <button
@@ -74,7 +82,18 @@ export function ModelQualityCard({
       onClick={onOpenModelEvals}
     >
       <span className="flex items-center justify-between gap-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
-        <span>Model quality (24h)</span>
+        <span className="flex items-center gap-1">
+          <span>Model quality (24h)</span>
+          {staleTitle && (
+            <span
+              className="rounded-sm border border-[var(--attn-border)] bg-[var(--attn-bg)] px-1 font-mono text-[9px] font-normal normal-case text-[var(--color-attn)]"
+              data-testid="model-quality-stale"
+              title={staleTitle}
+            >
+              stale
+            </span>
+          )}
+        </span>
         <ArrowUpRight size={11} className="shrink-0" aria-hidden />
       </span>
       <span className="flex flex-col gap-0.5">

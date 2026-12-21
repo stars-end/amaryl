@@ -32,10 +32,10 @@ const log = (msg) => console.log(`  ok ${msg}`)
 
 /** vendor, model as sent upstream, concise name, metric pill */
 const EXPECT = [
-  ['commandcode', 'deepseek/deepseek-v4.1-flash', 'deepseek-v4.1-flash', '54% pass'],
-  ['sail', 'deepseek-ai/DeepSeek-V4.1-Flash-1214', 'DeepSeek-V4.1-Flash', '81% pass'],
-  ['opencode-go', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash', '76% pass'],
-  ['zcode', 'GLM-5.4', 'GLM-5.4', '88% pass'],
+  ['commandcode', 'deepseek/deepseek-v4.1-flash', 'deepseek-v4.1-flash', '54% 1st-pass'],
+  ['sail', 'deepseek-ai/DeepSeek-V4.1-Flash-1214', 'DeepSeek-V4.1-Flash', '81% 1st-pass'],
+  ['opencode-go', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash', '76% 1st-pass'],
+  ['zcode', 'GLM-5.4', 'GLM-5.4', '88% 1st-pass'],
 ]
 
 const browser = await chromium.launch()

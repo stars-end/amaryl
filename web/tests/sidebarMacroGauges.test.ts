@@ -260,7 +260,7 @@ describe('Model quality (24h) micro-card model', () => {
     assert.equal(rows.length, 3)
     assert.equal(rows[0].label, 'coder-a')
     assert.equal(rows[0].metricKind, 'first-pass')
-    assert.equal(rows[0].metricText, '88% pass')
+    assert.equal(rows[0].metricText, '88% 1st-pass')
     assert.equal(rows[0].tone, 'live')
 
     const risky = rows.find((r) => r.label === 'coder-b')
@@ -299,7 +299,7 @@ describe('Model quality (24h) micro-card model', () => {
       evalsFixture({ telemetry: { overall: [], by_role: [] } }),
     )
     assert.equal(scorecardOnly.length, 2)
-    assert.equal(scorecardOnly[0].metricText, '88% pass')
+    assert.equal(scorecardOnly[0].metricText, '88% 1st-pass')
     assert.equal(modelQualityVisible(evalsFixture({ telemetry: { overall: [], by_role: [] }, workers: [] })), false)
   })
 
@@ -511,7 +511,7 @@ describe('Model quality (24h) card: vendor + concise model name (narrow sidebar)
     assert.ok(shared)
     assert.equal(shared.metricKind, 'error-rate', 'no scorecard of its own: error-rate metric, not the first-pass of commandcode')
     const own = rows.find((r) => r.provider === 'commandcode')
-    assert.equal(own?.metricText, '54% pass')
+    assert.equal(own?.metricText, '54% 1st-pass')
   })
 
   it('the fallback path (worker scorecards only) splits vendor and concise model the same way', () => {
