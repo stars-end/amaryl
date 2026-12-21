@@ -1308,6 +1308,53 @@ export function App() {
   )
 
   /**
+   * Queue a draft into a specific live session's composer and open that session so
+   * the founder sees it. The same `pendingDraftByTarget` queue as `queueArtifactDraft`,
+   * never a send. When the named session is not live, nothing is drafted and it
+   * returns false.
+   */
+  const queueSessionDraft = useCallback(
+    (targetName: string, text: string, label: string): boolean => {
+      if (!targets.some((target) => target.target_name === targetName)) return false
+      const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      setPendingDraftByTarget((prev) => ({
+        ...prev,
+        [targetName]: {
+          id: draftId,
+          text,
+          label,
+        },
+      }))
+      const origin = captureReturnOrigin()
+      if (origin) setSessionReturnOrigin(origin)
+      setComposerFocusTarget(targetName)
+      setComposerFocusTick((n) => n + 1)
+      openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
+      return true
+    },
+    [targets, captureReturnOrigin, openSession],
+  )
+
+  /**
+   * Send-to-draft, for guided review comments: serialize the annotation payload as
+   * the canonical Markdown feedback block and queue it into the named owning
+   * session's composer. It never sends. A payload that fails validation drafts
+   * nothing.
+   */
+  const onSendReviewDraft = useCallback(
+    (session: string, payload: AnnotationPayload, title: string): boolean => {
+      let text: string
+      try {
+        text = serializeAnnotationsDraft(payload, title)
+      } catch {
+        return false
+      }
+      return queueSessionDraft(session, text, `Annotation feedback: ${title}`)
+    },
+    [queueSessionDraft],
+  )
+
+  /**
    * Send-to-draft, for artifact annotations: serialize the payload as a Markdown
    * feedback block and queue it into the owning session's composer through the same
    * `pendingDraftByTarget` queue as the carousel Pick; it never sends. A payload for
@@ -3018,7 +3065,7 @@ export function App() {
       />
     )
   else if (route.name === 'review')
-    view = <ReviewView narrow={isPhone} />
+    view = <ReviewView narrow={isPhone} onSendDraft={onSendReviewDraft} />
 
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
 

@@ -476,7 +476,7 @@ The payload is:
   "annotations": [
     {
       "id": "ann-1",
-      "kind": "image_pin | image_box | md_highlight | html_element | video_frame",
+      "kind": "image_pin | image_box | md_highlight | html_element | video_frame | code_line | review_global",
       "target": { "...": "per kind below" },
       "comment": "<non-empty string>",
       "createdAt": "<non-empty string>"
@@ -492,6 +492,8 @@ The payload is:
 | `md_highlight` | `{startOffset, endOffset, quote}`: non-negative safe integers with `endOffset > startOffset`, non-empty quote (UTF-16 source offsets) |
 | `html_element` | `{selector, outerText, box}`: non-empty selector string, string `outerText`, and a normalized box as above |
 | `video_frame` | `{timeSec, frameFile}`: finite `timeSec` ≥ 0 and `frameFile` exactly 64 lowercase hex + `.png` |
+| `code_line` | `{file, line, side, quote}`: non-empty `file`, positive safe integer `line`, `side` `old` or `new`, string `quote` |
+| `review_global` | `{}`: no keys (a comment on the review as a whole) |
 
 Validation is strict at every level: exact keys (no unknown or symbol keys),
 plain objects, no own `__proto__`, a non-empty `annotations` array, unique
@@ -509,6 +511,8 @@ Markdown block:
 - **md_highlight** start–end "<quote>": <comment>
 - **html_element** "<selector>" "<outerText>": <comment>
 - **video_frame** <timeSec>s <frameFile>: <comment>
+- **code_line** <file>:<line> (<side>) "<quote>": <comment>
+- **review_global**: <comment>
 ```amaryl-annotations
 {...compact canonical JSON of the payload...}
 ```
@@ -528,13 +532,30 @@ the JSON and runs the same strict validator, returning null when the fence is
 missing or unclosed, the JSON is malformed, or the payload fails; a valid
 draft round-trips exactly.
 
+### Guided code review comments (`#/review`)
+
+Every diff line in both the desktop side-by-side and phone unified layouts is a
+click target for a `code_line` comment (the viewer records the file, 1-based
+line, `old`/`new` side, and quoted line text). One `review_global` comment
+covers the review as a whole. The batch panel groups comments by file (global
+first, then patch order), lets the founder Edit or Skip each comment or Skip
+all, and shows the review's deterministic `artifact_id` and `revision` (derived
+from the guide title and patch).
+
+**Send to draft** validates and serializes only the non-skipped comments and
+queues the Markdown block into the composer of the review payload's optional
+`session` (the owning session), opening that session and focusing its composer;
+it makes no non-GET request and never sends. When the payload has no `session`,
+or there are no included comments, the button stays disabled and names the
+reason. A review payload is `{guide, patch, session?}`.
+
 *Check:* `web/tests/` — `artifactsGalleryModel`, `artifactsGallery`,
 `artifactsRoute`, `railTabs`, `artifactCarousel`, `annotations`,
 `annotationGeometry`, `annotationMessages`, `artifactSrcDoc`,
 `sandboxedArtifactFrame` and `annotationViewer`; browser gates
 `artifactsGallery.e2e.mjs`, `artifactCarousel.e2e.mjs`,
-`artifactsAnnotate.e2e.mjs` and `artifactsVideo.e2e.mjs` at `3440×1440`,
-`1440×900` and `390×844`.
+`artifactsAnnotate.e2e.mjs`, `artifactsVideo.e2e.mjs` and
+`guidedReview.e2e.mjs` at `3440×1440`, `1440×900` and `390×844`.
 
 ## 7. Configuration (`[web]` in `config.toml`)
 

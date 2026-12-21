@@ -92,6 +92,10 @@ function annotationLabel(annotation: Annotation): string {
       return `html_element ${annotation.target.selector}`
     case 'video_frame':
       return `video_frame ${formatTime(annotation.target.timeSec)} ${annotation.target.frameFile}`
+    case 'code_line':
+      return `code_line ${annotation.target.file}:${annotation.target.line} (${annotation.target.side})`
+    case 'review_global':
+      return 'review_global'
   }
 }
 

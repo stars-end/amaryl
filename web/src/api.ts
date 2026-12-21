@@ -1237,19 +1237,29 @@ export async function uploadArtifactFrame(artifactId: string, png: Blob): Promis
 /**
  * The guided review payload for `#/review`: the raw guide JSON and unified
  * diff text. Both stay untrusted; `GuidedReviewViewer` validates them before
- * rendering anything.
+ * rendering anything. `session` is the optional live session that owns the
+ * review; comments can only be drafted when it is present.
  */
 export interface ReviewPayload {
   guide: unknown
   patch: string
+  session?: string
 }
 
 export async function getReview(): Promise<ReviewPayload> {
-  const { status, data } = await fetchRetry<{ guide?: unknown; patch?: unknown } & { detail?: string }>('/api/review', {
-    cache: 'no-store',
-  })
+  const { status, data } = await fetchRetry<{ guide?: unknown; patch?: unknown; session?: unknown } & { detail?: string }>(
+    '/api/review',
+    {
+      cache: 'no-store',
+    },
+  )
   if (status >= 400) throw failure(status, data.detail, 'Failed to load review')
-  return { guide: data?.guide, patch: typeof data?.patch === 'string' ? data.patch : '' }
+  const session = typeof data?.session === 'string' && data.session.trim().length > 0 ? data.session.trim() : undefined
+  return {
+    guide: data?.guide,
+    patch: typeof data?.patch === 'string' ? data.patch : '',
+    ...(session ? { session } : {}),
+  }
 }
 
 export async function getArtifactFile(artifactId: string, fileName: string): Promise<string> {

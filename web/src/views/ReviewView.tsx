@@ -6,19 +6,27 @@
  * against the patch before rendering any diff, so a broken guide or a failed
  * fetch turns into a named error instead of a partial review. A 404 is the
  * normal "no review loaded yet" state, not an error.
+ *
+ * The payload's optional `session` names the live session that owns the
+ * review. When it is present, comment Send to draft queues a Markdown draft
+ * into that session's composer through `onSendDraft`; nothing is sent.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getReview } from '../api'
+import type { AnnotationPayload } from '@/lib/annotations'
 import { GuidedReviewViewer } from '@/components/review/GuidedReviewViewer'
 
 export interface ReviewViewProps {
   /** Phone layout: unified single-column diff. */
   narrow?: boolean
+  /** Queue a review comment draft into the named session's composer; never sends. */
+  onSendDraft?: (session: string, payload: AnnotationPayload, title: string) => boolean
 }
 
-export function ReviewView({ narrow }: ReviewViewProps) {
+export function ReviewView({ narrow, onSendDraft }: ReviewViewProps) {
   const [guide, setGuide] = useState<unknown>(null)
   const [patch, setPatch] = useState('')
+  const [session, setSession] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -32,6 +40,7 @@ export function ReviewView({ narrow }: ReviewViewProps) {
       if (seq !== seqRef.current) return
       setGuide(payload.guide)
       setPatch(payload.patch)
+      setSession(payload.session ?? null)
       setNotFound(false)
       setError(null)
     } catch (err) {
@@ -39,6 +48,7 @@ export function ReviewView({ narrow }: ReviewViewProps) {
       if (err instanceof ApiError && err.status === 404) {
         setGuide(null)
         setPatch('')
+        setSession(null)
         setNotFound(true)
         setError(null)
       } else {
@@ -58,11 +68,13 @@ export function ReviewView({ narrow }: ReviewViewProps) {
     <GuidedReviewViewer
       guide={guide}
       patch={patch}
+      session={session}
       narrow={narrow}
       loading={loading}
       notFound={notFound}
       error={error}
       onRetry={() => void load()}
+      onSendDraft={onSendDraft}
     />
   )
 }

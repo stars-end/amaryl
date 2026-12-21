@@ -645,7 +645,9 @@ const checked = async (locator) => (await locator.getAttribute('aria-checked')) 
   await shot(page, 'comments-1440x900@2x')
 
   const items = await collectReviewComments(page)
-  const included = items.filter((item) => !item.skipped)
+  const included = items
+    .filter((item) => !item.skipped)
+    .sort((a, b) => Number(a.id.split('-')[1]) - Number(b.id.split('-')[1]))
   if (included.length !== 2) fail(`review-comments-1440: expected 2 included comments, got ${JSON.stringify(items)}`)
   const annotations = included.map((item) => {
     if (item.kind === 'review_global') {

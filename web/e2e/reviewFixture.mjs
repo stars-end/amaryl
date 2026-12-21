@@ -118,6 +118,6 @@ export const REVIEW_INVALID_GUIDE = {
 export function reviewPayload(fixture) {
   if (fixture === 'notFound') return null
   return fixture === 'invalid'
-    ? { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH }
-    : { guide: REVIEW_GUIDE, patch: REVIEW_PATCH }
+    ? { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' }
+    : { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' }
 }

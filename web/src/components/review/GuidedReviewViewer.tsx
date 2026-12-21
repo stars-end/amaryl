@@ -11,13 +11,32 @@
  * An invalid guide (shape, patch parse, or `validateGuideAgainstPatch` not ok)
  * renders an alert naming missing, unknown, and duplicate files and no diff.
  * A 404 from `/api/review` renders a calm "No review loaded" empty state.
- * There are no comment or approve controls.
+ *
+ * Every diff line is a click target for a line comment (`code_line`), and the
+ * batch panel holds one global review comment (`review_global`). Comments are
+ * `amaryl-annotations` annotations: the panel groups them by file, lets the
+ * founder Edit or Skip each one (or Skip all), and Send to draft serializes
+ * only the included comments into the owning session's composer via the
+ * callback. Nothing here sends, and with no owning session in the payload Send
+ * to draft is disabled with a reason.
  */
-import { useState, type KeyboardEvent } from 'react'
+import { Fragment, useState, type KeyboardEvent } from 'react'
+import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { cn } from '@/lib/utils'
 import type { UnifiedDiffFile } from '@/lib/guidedReview'
+import type { AnnotationPayload, CodeLineSide, CodeLineTarget } from '@/lib/annotations'
+import {
+  buildReviewCommentsPayload,
+  groupReviewComments,
+  includedReviewComments,
+  nextReviewCommentId,
+  reviewArtifactId,
+  reviewRevision,
+  type ReviewComment,
+  type ReviewCommentGroup,
+} from '@/lib/reviewComments'
 import {
   buildSideBySideRows,
   buildUnifiedRows,
@@ -39,6 +58,8 @@ export interface GuidedReviewViewerProps {
   guide: unknown
   /** Raw unified diff text (parsed inside the viewer). */
   patch: string
+  /** The live session that owns this review; comments draft only when present. */
+  session?: string | null
   /** Force the phone single-column fallback; otherwise the viewport decides. */
   narrow?: boolean
   /** Show the loading state while the fixture is being fetched. */
@@ -49,6 +70,8 @@ export interface GuidedReviewViewerProps {
   error?: string | null
   /** Retry the fetch from the error state. */
   onRetry?: () => void
+  /** Queue the validated comment payload into the owning session's composer; never sends. */
+  onSendDraft?: (session: string, payload: AnnotationPayload, title: string) => boolean
 }
 
 type ReviewTab = 'walkthrough' | 'all-files'
@@ -89,6 +112,143 @@ function HighlightedCode({ text, path }: { text: string; path: string }) {
   )
 }
 
+function lineCommentCount(
+  comments: readonly ReviewComment[],
+  file: string,
+  side: CodeLineSide,
+  line: number,
+): number {
+  let count = 0
+  for (const comment of comments) {
+    if (
+      comment.kind === 'code_line' &&
+      comment.target.file === file &&
+      comment.target.side === side &&
+      comment.target.line === line
+    ) {
+      count += 1
+    }
+  }
+  return count
+}
+
+function LineCommentTarget({
+  file,
+  side,
+  line,
+  quote,
+  text,
+  markerCount,
+  prefix,
+  prefixClass,
+  onStart,
+}: {
+  file: string
+  side: CodeLineSide
+  line: number
+  quote: string
+  text: string
+  markerCount: number
+  prefix?: string
+  prefixClass?: string
+  onStart: (target: CodeLineTarget) => void
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="review-line-comment-target"
+      data-file={file}
+      data-side={side}
+      data-line={line}
+      data-quote={quote}
+      title={`Comment on ${file}:${line} (${side})`}
+      onClick={() => onStart({ file, line, side, quote })}
+      className="block w-full min-w-0 cursor-pointer rounded-none border-0 bg-transparent p-0 text-left font-mono text-inherit hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      {prefix !== undefined ? (
+        <span className={cn('inline-block w-3 select-none', prefixClass)} aria-hidden="true">
+          {prefix}
+        </span>
+      ) : null}
+      <HighlightedCode text={text} path={file} />
+      {markerCount > 0 ? (
+        <span
+          data-testid="review-line-comment-marker"
+          data-count={markerCount}
+          className="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 align-middle text-[9px] font-semibold tabular-nums text-primary-foreground"
+        >
+          {markerCount}
+        </span>
+      ) : null}
+    </button>
+  )
+}
+
+function LineCommentEditor({
+  target,
+  draft,
+  colSpan,
+  onDraftChange,
+  onAdd,
+  onCancel,
+}: {
+  target: CodeLineTarget
+  draft: string
+  colSpan: number
+  onDraftChange: (next: string) => void
+  onAdd: () => void
+  onCancel: () => void
+}) {
+  return (
+    <tr data-testid="review-line-editor-row">
+      <td colSpan={colSpan} className="border-t border-border bg-card px-3 py-2 max-sm:px-2">
+        <div data-testid="review-line-editor" className="min-w-0 space-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <span className="font-medium text-foreground">
+              Comment on {target.file}:{target.line} ({target.side})
+            </span>
+            <code className="min-w-0 max-w-full overflow-x-auto rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] whitespace-pre text-foreground">
+              {target.quote || ' '}
+            </code>
+          </div>
+          <textarea
+            autoFocus
+            value={draft}
+            onChange={(event) => onDraftChange(event.target.value)}
+            rows={2}
+            placeholder="Write a comment on this line…"
+            aria-label={`Comment on ${target.file} line ${target.line} (${target.side})`}
+            data-testid="review-line-comment-input"
+            className="block min-h-[44px] w-full resize-y rounded-sm border border-input bg-background px-2 py-1.5 font-sans text-[12px] leading-4 text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              className="h-6 px-2 text-[11px] max-sm:h-8"
+              data-testid="review-line-comment-add"
+              disabled={draft.trim().length === 0}
+              onClick={onAdd}
+            >
+              Add comment
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-[11px] max-sm:h-8"
+              data-testid="review-line-comment-cancel"
+              onClick={onCancel}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </td>
+    </tr>
+  )
+}
+
 function HunkSeparator({ row, colSpan }: { row: DiffHunkRow; colSpan: number }) {
   return (
     <tr className="bg-muted/60 text-muted-foreground">
@@ -103,7 +263,19 @@ function HunkSeparator({ row, colSpan }: { row: DiffHunkRow; colSpan: number }) 
   )
 }
 
-function SideBySideDiff({ file }: { file: UnifiedDiffFile }) {
+interface DiffCommentProps {
+  comments: readonly ReviewComment[]
+  editor: CodeLineTarget | null
+  lineDraft: string
+  onLineDraftChange: (next: string) => void
+  onStartLineComment: (target: CodeLineTarget) => void
+  onAddLineComment: () => void
+  onCancelLineComment: () => void
+}
+
+function SideBySideDiff({ file, ...commentProps }: { file: UnifiedDiffFile } & DiffCommentProps) {
+  const { comments, editor, lineDraft, onLineDraftChange, onStartLineComment, onAddLineComment, onCancelLineComment } =
+    commentProps
   const rows = buildSideBySideRows(file.hunks)
   return (
     <div
@@ -123,45 +295,84 @@ function SideBySideDiff({ file }: { file: UnifiedDiffFile }) {
             if (row.kind === 'hunk') return <HunkSeparator key={`h-${index}`} row={row} colSpan={4} />
             const oldKind = row.old?.kind ?? null
             const newKind = row.new?.kind ?? null
+            const editorHere =
+              editor !== null &&
+              editor.file === file.path &&
+              ((row.old !== null && editor.side === 'old' && row.old.lineNumber === editor.line) ||
+                (row.new !== null && editor.side === 'new' && row.new.lineNumber === editor.line))
+                ? editor
+                : null
             return (
-              <tr key={`l-${index}`} data-testid="review-line" data-old-kind={oldKind ?? ''} data-new-kind={newKind ?? ''}>
-                <td
-                  data-testid="review-line-number"
-                  data-side="old"
-                  className={cn(
-                    'select-none border-r border-border px-2 text-right align-top text-[11px] tabular-nums',
-                    lineNumberClass(oldKind),
-                  )}
-                >
-                  {row.old?.lineNumber ?? ''}
-                </td>
-                <td
-                  data-testid="review-line-code"
-                  data-side="old"
-                  data-kind={oldKind ?? 'blank'}
-                  className={cn('min-w-0 px-3 py-0.5 align-top break-words whitespace-pre-wrap', sideBackground(oldKind))}
-                >
-                  {row.old ? <HighlightedCode text={row.old.text} path={file.path} /> : null}
-                </td>
-                <td
-                  data-testid="review-line-number"
-                  data-side="new"
-                  className={cn(
-                    'select-none border-r border-l border-border px-2 text-right align-top text-[11px] tabular-nums',
-                    lineNumberClass(newKind),
-                  )}
-                >
-                  {row.new?.lineNumber ?? ''}
-                </td>
-                <td
-                  data-testid="review-line-code"
-                  data-side="new"
-                  data-kind={newKind ?? 'blank'}
-                  className={cn('min-w-0 px-3 py-0.5 align-top break-words whitespace-pre-wrap', sideBackground(newKind))}
-                >
-                  {row.new ? <HighlightedCode text={row.new.text} path={file.path} /> : null}
-                </td>
-              </tr>
+              <Fragment key={`l-${index}`}>
+                <tr data-testid="review-line" data-old-kind={oldKind ?? ''} data-new-kind={newKind ?? ''}>
+                  <td
+                    data-testid="review-line-number"
+                    data-side="old"
+                    className={cn(
+                      'select-none border-r border-border px-2 text-right align-top text-[11px] tabular-nums',
+                      lineNumberClass(oldKind),
+                    )}
+                  >
+                    {row.old?.lineNumber ?? ''}
+                  </td>
+                  <td
+                    data-testid="review-line-code"
+                    data-side="old"
+                    data-kind={oldKind ?? 'blank'}
+                    className={cn('min-w-0 px-3 py-0.5 align-top break-words whitespace-pre-wrap', sideBackground(oldKind))}
+                  >
+                    {row.old ? (
+                      <LineCommentTarget
+                        file={file.path}
+                        side="old"
+                        line={row.old.lineNumber}
+                        quote={row.old.text}
+                        text={row.old.text}
+                        markerCount={lineCommentCount(comments, file.path, 'old', row.old.lineNumber)}
+                        onStart={onStartLineComment}
+                      />
+                    ) : null}
+                  </td>
+                  <td
+                    data-testid="review-line-number"
+                    data-side="new"
+                    className={cn(
+                      'select-none border-r border-l border-border px-2 text-right align-top text-[11px] tabular-nums',
+                      lineNumberClass(newKind),
+                    )}
+                  >
+                    {row.new?.lineNumber ?? ''}
+                  </td>
+                  <td
+                    data-testid="review-line-code"
+                    data-side="new"
+                    data-kind={newKind ?? 'blank'}
+                    className={cn('min-w-0 px-3 py-0.5 align-top break-words whitespace-pre-wrap', sideBackground(newKind))}
+                  >
+                    {row.new ? (
+                      <LineCommentTarget
+                        file={file.path}
+                        side="new"
+                        line={row.new.lineNumber}
+                        quote={row.new.text}
+                        text={row.new.text}
+                        markerCount={lineCommentCount(comments, file.path, 'new', row.new.lineNumber)}
+                        onStart={onStartLineComment}
+                      />
+                    ) : null}
+                  </td>
+                </tr>
+                {editorHere ? (
+                  <LineCommentEditor
+                    target={editorHere}
+                    draft={lineDraft}
+                    colSpan={4}
+                    onDraftChange={onLineDraftChange}
+                    onAdd={onAddLineComment}
+                    onCancel={onCancelLineComment}
+                  />
+                ) : null}
+              </Fragment>
             )
           })}
         </tbody>
@@ -170,7 +381,9 @@ function SideBySideDiff({ file }: { file: UnifiedDiffFile }) {
   )
 }
 
-function UnifiedDiffTable({ file }: { file: UnifiedDiffFile }) {
+function UnifiedDiffTable({ file, ...commentProps }: { file: UnifiedDiffFile } & DiffCommentProps) {
+  const { comments, editor, lineDraft, onLineDraftChange, onStartLineComment, onAddLineComment, onCancelLineComment } =
+    commentProps
   const rows = buildUnifiedRows(file.hunks)
   return (
     <div
@@ -190,42 +403,80 @@ function UnifiedDiffTable({ file }: { file: UnifiedDiffFile }) {
             const prefix = row.lineKind === 'add' ? '+' : row.lineKind === 'remove' ? '-' : ' '
             const oldKind = row.lineKind === 'add' ? null : row.lineKind
             const newKind = row.lineKind === 'remove' ? null : row.lineKind
+            const side: CodeLineSide = row.lineKind === 'remove' ? 'old' : 'new'
+            const lineNumber = side === 'old' ? row.oldLine : row.newLine
+            const editorHere =
+              editor !== null &&
+              editor.file === file.path &&
+              lineNumber !== null &&
+              editor.side === side &&
+              editor.line === lineNumber
+                ? editor
+                : null
             return (
-              <tr key={`l-${index}`} data-testid="review-line" data-kind={row.lineKind}>
-                <td
-                  data-testid="review-line-number"
-                  data-side="old"
-                  className={cn(
-                    'select-none border-r border-border px-2 text-right align-top text-[11px] tabular-nums',
-                    lineNumberClass(oldKind),
-                  )}
-                >
-                  {row.oldLine ?? ''}
-                </td>
-                <td
-                  data-testid="review-line-number"
-                  data-side="new"
-                  className={cn(
-                    'select-none border-r border-border px-2 text-right align-top text-[11px] tabular-nums',
-                    lineNumberClass(newKind),
-                  )}
-                >
-                  {row.newLine ?? ''}
-                </td>
-                <td
-                  data-testid="review-line-code"
-                  data-kind={row.lineKind}
-                  className={cn('min-w-0 px-3 py-0.5 align-top break-words whitespace-pre-wrap', sideBackground(row.lineKind))}
-                >
-                  <span
-                    className={cn('inline-block w-3 select-none', lineNumberClass(row.lineKind))}
-                    aria-hidden="true"
+              <Fragment key={`l-${index}`}>
+                <tr data-testid="review-line" data-kind={row.lineKind}>
+                  <td
+                    data-testid="review-line-number"
+                    data-side="old"
+                    className={cn(
+                      'select-none border-r border-border px-2 text-right align-top text-[11px] tabular-nums',
+                      lineNumberClass(oldKind),
+                    )}
                   >
-                    {prefix}
-                  </span>
-                  <HighlightedCode text={row.text} path={file.path} />
-                </td>
-              </tr>
+                    {row.oldLine ?? ''}
+                  </td>
+                  <td
+                    data-testid="review-line-number"
+                    data-side="new"
+                    className={cn(
+                      'select-none border-r border-border px-2 text-right align-top text-[11px] tabular-nums',
+                      lineNumberClass(newKind),
+                    )}
+                  >
+                    {row.newLine ?? ''}
+                  </td>
+                  <td
+                    data-testid="review-line-code"
+                    data-kind={row.lineKind}
+                    className={cn('min-w-0 px-3 py-0.5 align-top break-words whitespace-pre-wrap', sideBackground(row.lineKind))}
+                  >
+                    {lineNumber !== null ? (
+                      <LineCommentTarget
+                        file={file.path}
+                        side={side}
+                        line={lineNumber}
+                        quote={row.text}
+                        text={row.text}
+                        markerCount={lineCommentCount(comments, file.path, side, lineNumber)}
+                        prefix={prefix}
+                        prefixClass={lineNumberClass(row.lineKind)}
+                        onStart={onStartLineComment}
+                      />
+                    ) : (
+                      <>
+                        <span
+                          className={cn('inline-block w-3 select-none', lineNumberClass(row.lineKind))}
+                          aria-hidden="true"
+                        >
+                          {prefix}
+                        </span>
+                        <HighlightedCode text={row.text} path={file.path} />
+                      </>
+                    )}
+                  </td>
+                </tr>
+                {editorHere ? (
+                  <LineCommentEditor
+                    target={editorHere}
+                    draft={lineDraft}
+                    colSpan={3}
+                    onDraftChange={onLineDraftChange}
+                    onAdd={onAddLineComment}
+                    onCancel={onCancelLineComment}
+                  />
+                ) : null}
+              </Fragment>
             )
           })}
         </tbody>
@@ -260,11 +511,13 @@ function ReviewFile({
   summary,
   scope,
   unified,
+  commentProps,
 }: {
   file: UnifiedDiffFile
   summary: string | null
   scope: 'walkthrough' | 'all-files'
   unified: boolean
+  commentProps: DiffCommentProps
 }) {
   return (
     <section
@@ -323,9 +576,9 @@ function ReviewFile({
           {file.renamed ? 'Renamed only — no textual changes.' : 'No textual changes.'}
         </div>
       ) : unified ? (
-        <UnifiedDiffTable file={file} />
+        <UnifiedDiffTable file={file} {...commentProps} />
       ) : (
-        <SideBySideDiff file={file} />
+        <SideBySideDiff file={file} {...commentProps} />
       )}
     </section>
   )
@@ -336,11 +589,13 @@ function ChapterCard({
   reviewed,
   onReviewedChange,
   unified,
+  commentProps,
 }: {
   chapter: ReviewChapter
   reviewed: boolean
   onReviewedChange: (next: boolean) => void
   unified: boolean
+  commentProps: DiffCommentProps
 }) {
   const checkboxId = `review-reviewed-${chapter.key}`
   return (
@@ -384,6 +639,7 @@ function ChapterCard({
             summary={entry.summary || null}
             scope="walkthrough"
             unified={unified}
+            commentProps={commentProps}
           />
         ))}
       </div>
@@ -406,6 +662,273 @@ function FileList({ label, testid, files }: { label: string; testid: string; fil
         </ul>
       </dd>
     </div>
+  )
+}
+
+interface ReviewCommentsPanelProps {
+  title: string
+  patch: string
+  session: string | null
+  comments: readonly ReviewComment[]
+  skipped: Readonly<Record<string, boolean>>
+  fileOrder: readonly string[]
+  globalDraft: string
+  sendReason: string | null
+  sendNote: string | null
+  onGlobalDraftChange: (next: string) => void
+  onAddGlobal: () => void
+  onEditComment: (id: string, comment: string) => void
+  onToggleSkip: (id: string) => void
+  onSkipAll: () => void
+  onSend: () => void
+}
+
+function ReviewCommentsPanel({
+  title,
+  patch,
+  session,
+  comments,
+  skipped,
+  fileOrder,
+  globalDraft,
+  sendReason,
+  sendNote,
+  onGlobalDraftChange,
+  onAddGlobal,
+  onEditComment,
+  onToggleSkip,
+  onSkipAll,
+  onSend,
+}: ReviewCommentsPanelProps) {
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const groups = groupReviewComments(comments, fileOrder)
+  const artifactId = reviewArtifactId(title, patch)
+  const revision = reviewRevision(title, patch)
+
+  const startEdit = (comment: ReviewComment) => {
+    setEditingId(comment.id)
+    setEditDraft(comment.comment)
+  }
+  const cancelEdit = () => {
+    setEditingId(null)
+    setEditDraft('')
+  }
+  const saveEdit = (comment: ReviewComment) => {
+    const next = editDraft.trim()
+    if (next.length === 0) return
+    onEditComment(comment.id, next)
+    cancelEdit()
+  }
+
+  return (
+    <section
+      data-testid="review-comments-panel"
+      data-artifact-id={artifactId}
+      data-revision={revision}
+      data-session={session ?? ''}
+      className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
+    >
+      <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 max-sm:px-2.5">
+        <h2 className="text-sm font-semibold text-foreground">Review comments</h2>
+        <span data-testid="review-comments-count" className="min-w-0 text-[11px] break-words text-muted-foreground">
+          {comments.length === 0
+            ? 'No comments yet — click any diff line or add a global comment.'
+            : `${comments.length} comment${comments.length === 1 ? '' : 's'} in this batch`}
+        </span>
+      </header>
+      <div className="min-w-0 space-y-3 p-4 max-sm:p-2.5">
+        <div className="min-w-0 space-y-1.5">
+          <label htmlFor="review-global-comment" className="block text-xs font-medium text-foreground">
+            Global review comment
+          </label>
+          <textarea
+            id="review-global-comment"
+            value={globalDraft}
+            onChange={(event) => onGlobalDraftChange(event.target.value)}
+            rows={2}
+            placeholder="Comment on the review as a whole…"
+            data-testid="review-global-comment-input"
+            className="block min-h-[44px] w-full min-w-0 resize-y rounded-sm border border-input bg-background px-2 py-1.5 text-[12px] leading-4 text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          />
+          <Button
+            type="button"
+            size="sm"
+            className="h-7 px-2 text-[11px] max-sm:h-9"
+            data-testid="review-global-comment-add"
+            disabled={globalDraft.trim().length === 0}
+            onClick={onAddGlobal}
+          >
+            Add global comment
+          </Button>
+        </div>
+
+        {groups.length > 0 ? (
+          <div className="min-w-0 space-y-2">
+            {groups.map((group: ReviewCommentGroup) => (
+              <div
+                key={group.key}
+                data-testid="review-comment-group"
+                data-group-key={group.key}
+                className="min-w-0 rounded-md border border-border"
+              >
+                <div className="flex min-w-0 items-center gap-2 border-b border-border bg-muted/40 px-2.5 py-1.5">
+                  <code className="min-w-0 font-mono text-[11px] font-medium break-all text-foreground">
+                    {group.label}
+                  </code>
+                  <span className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                    {group.comments.length}
+                  </span>
+                </div>
+                <ul className="min-w-0 divide-y divide-border">
+                  {group.comments.map((comment) => {
+                    const isSkipped = skipped[comment.id] === true
+                    const editing = editingId === comment.id
+                    const file = comment.kind === 'code_line' ? comment.target.file : ''
+                    const line = comment.kind === 'code_line' ? String(comment.target.line) : ''
+                    const side = comment.kind === 'code_line' ? comment.target.side : ''
+                    return (
+                      <li
+                        key={comment.id}
+                        data-testid="review-comment-item"
+                        data-comment-id={comment.id}
+                        data-kind={comment.kind}
+                        data-created-at={comment.createdAt}
+                        data-file={file}
+                        data-line={line}
+                        data-side={side}
+                        data-skipped={isSkipped ? 'true' : 'false'}
+                        className={cn('min-w-0 space-y-1.5 px-2.5 py-2', isSkipped && 'opacity-60')}
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                          <span className="font-medium break-all text-foreground">
+                            {comment.kind === 'code_line' ? `${file}:${line} (${side})` : 'Global review'}
+                          </span>
+                          {comment.kind === 'code_line' && comment.target.quote ? (
+                            <code className="min-w-0 max-w-full overflow-x-auto rounded-sm bg-muted px-1 py-0.5 font-mono text-[10px] whitespace-pre text-muted-foreground">
+                              {comment.target.quote}
+                            </code>
+                          ) : null}
+                        </div>
+                        {editing ? (
+                          <div className="min-w-0 space-y-1.5">
+                            <textarea
+                              autoFocus
+                              value={editDraft}
+                              onChange={(event) => setEditDraft(event.target.value)}
+                              rows={2}
+                              aria-label={`Edit comment ${comment.id}`}
+                              data-testid="review-comment-edit-input"
+                              className="block min-h-[44px] w-full min-w-0 resize-y rounded-sm border border-input bg-background px-2 py-1.5 text-[12px] leading-4 text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-6 px-2 text-[11px] max-sm:h-8"
+                                data-testid="review-comment-edit-save"
+                                disabled={editDraft.trim().length === 0}
+                                onClick={() => saveEdit(comment)}
+                              >
+                                Save
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-[11px] max-sm:h-8"
+                                data-testid="review-comment-edit-cancel"
+                                onClick={cancelEdit}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p
+                            data-testid="review-comment-text"
+                            className="min-w-0 text-xs break-words whitespace-pre-wrap text-foreground"
+                          >
+                            {comment.comment}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-[11px] max-sm:h-8"
+                            data-testid="review-comment-edit"
+                            onClick={() => startEdit(comment)}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-[11px] max-sm:h-8"
+                            data-testid="review-comment-skip"
+                            onClick={() => onToggleSkip(comment.id)}
+                          >
+                            {isSkipped ? 'Include' : 'Skip'}
+                          </Button>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            className="h-7 px-2.5 text-[11px] max-sm:h-9"
+            data-testid="review-comments-send-draft"
+            disabled={sendReason !== null}
+            onClick={onSend}
+          >
+            Send to draft
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-[11px] max-sm:h-9"
+            data-testid="review-comments-skip-all"
+            disabled={comments.length === 0}
+            onClick={onSkipAll}
+          >
+            Skip all
+          </Button>
+          {sendReason !== null ? (
+            <span
+              data-testid="review-comments-send-reason"
+              className="min-w-0 text-[11px] break-words text-muted-foreground"
+            >
+              {sendReason}
+            </span>
+          ) : (
+            <span className="min-w-0 text-[11px] break-words text-muted-foreground">
+              Drafts only the kept comments into {session}’s composer. Nothing is sent.
+            </span>
+          )}
+        </div>
+        {sendNote ? (
+          <p
+            data-testid="review-comments-send-note"
+            role="status"
+            className="text-[11px] break-words text-muted-foreground"
+          >
+            {sendNote}
+          </p>
+        ) : null}
+      </div>
+    </section>
   )
 }
 
@@ -460,16 +983,25 @@ function InvalidGuideAlert({ model }: { model: ReviewModelInvalidGuide | ReviewM
 export function GuidedReviewViewer({
   guide,
   patch,
+  session,
   narrow,
   loading = false,
   notFound = false,
   error = null,
   onRetry,
+  onSendDraft,
 }: GuidedReviewViewerProps) {
   const phoneQuery = useMediaQuery('(max-width: 767px)')
   const unified = narrow === undefined ? phoneQuery : narrow
   const [tab, setTab] = useState<ReviewTab>('walkthrough')
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({})
+  const [comments, setComments] = useState<ReviewComment[]>([])
+  const [skipped, setSkipped] = useState<Record<string, boolean>>({})
+  const [editor, setEditor] = useState<CodeLineTarget | null>(null)
+  const [lineDraft, setLineDraft] = useState('')
+  const [globalDraft, setGlobalDraft] = useState('')
+  const [sendNote, setSendNote] = useState<string | null>(null)
+  const owningSession = typeof session === 'string' && session.trim().length > 0 ? session.trim() : null
 
   if (loading) {
     return (
@@ -530,6 +1062,83 @@ export function GuidedReviewViewer({
   const model = buildReviewModel(guide, patch)
   if (!model.ok) return <InvalidGuideAlert model={model} />
 
+  const fileOrder = model.allFiles.map((entry) => entry.file.path)
+  const included = includedReviewComments(comments, skipped)
+  let sendReason: string | null = null
+  if (!owningSession) sendReason = 'No owning session is attached to this review.'
+  else if (comments.length === 0) sendReason = 'Add a comment to enable Send to draft.'
+  else if (included.length === 0) sendReason = 'Every comment is skipped. Include one to draft.'
+  else if (!onSendDraft) sendReason = 'Drafting is not available on this screen.'
+
+  const appendComment = (build: (id: string) => ReviewComment) => {
+    setComments((prev) => [...prev, build(nextReviewCommentId(prev))])
+    setSendNote(null)
+  }
+  const addLineComment = () => {
+    const target = editor
+    const text = lineDraft.trim()
+    if (!target || text.length === 0) return
+    appendComment((id) => ({
+      id,
+      kind: 'code_line',
+      target,
+      comment: text,
+      createdAt: new Date().toISOString(),
+    }))
+    setEditor(null)
+    setLineDraft('')
+  }
+  const addGlobalComment = () => {
+    const text = globalDraft.trim()
+    if (text.length === 0) return
+    appendComment((id) => ({
+      id,
+      kind: 'review_global',
+      target: {},
+      comment: text,
+      createdAt: new Date().toISOString(),
+    }))
+    setGlobalDraft('')
+  }
+  const editComment = (id: string, comment: string) => {
+    setComments((prev) =>
+      prev.map((existing) => (existing.id === id ? { ...existing, comment } : existing)),
+    )
+    setSendNote(null)
+  }
+  const toggleSkip = (id: string) => {
+    setSkipped((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+  const skipAll = () => {
+    setSkipped(Object.fromEntries(comments.map((comment) => [comment.id, true])))
+  }
+  const sendToDraft = () => {
+    if (!owningSession || !onSendDraft || sendReason !== null) return
+    const payload = buildReviewCommentsPayload(model.title, patch, comments, skipped)
+    if (!payload) return
+    const queued = onSendDraft(owningSession, payload, model.title)
+    setSendNote(
+      queued
+        ? 'Draft queued in the owning session’s composer. Nothing was sent.'
+        : 'Could not queue the draft — the owning session is not live.',
+    )
+  }
+  const commentProps: DiffCommentProps = {
+    comments,
+    editor,
+    lineDraft,
+    onLineDraftChange: setLineDraft,
+    onStartLineComment: (target) => {
+      setEditor(target)
+      setLineDraft('')
+    },
+    onAddLineComment: addLineComment,
+    onCancelLineComment: () => {
+      setEditor(null)
+      setLineDraft('')
+    },
+  }
+
   const selectTab = (next: ReviewTab) => setTab(next)
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
@@ -547,6 +1156,7 @@ export function GuidedReviewViewer({
     <div
       data-testid="guided-review"
       data-layout={unified ? 'unified' : 'side-by-side'}
+      data-session={owningSession ?? ''}
       className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background text-foreground"
     >
       <header
@@ -600,6 +1210,23 @@ export function GuidedReviewViewer({
 
       <div data-testid="review-body" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
         <div className="mx-auto w-full min-w-0 max-w-[2200px] space-y-4 p-4 max-sm:p-2">
+          <ReviewCommentsPanel
+            title={model.title}
+            patch={patch}
+            session={owningSession}
+            comments={comments}
+            skipped={skipped}
+            fileOrder={fileOrder}
+            globalDraft={globalDraft}
+            sendReason={sendReason}
+            sendNote={sendNote}
+            onGlobalDraftChange={setGlobalDraft}
+            onAddGlobal={addGlobalComment}
+            onEditComment={editComment}
+            onToggleSkip={toggleSkip}
+            onSkipAll={skipAll}
+            onSend={sendToDraft}
+          />
           {tab === 'walkthrough' ? (
             <div
               role="tabpanel"
@@ -615,6 +1242,7 @@ export function GuidedReviewViewer({
                   reviewed={reviewed[chapter.key] === true}
                   onReviewedChange={(next) => setReviewed((prev) => ({ ...prev, [chapter.key]: next }))}
                   unified={unified}
+                  commentProps={commentProps}
                 />
               ))}
               {model.chapters.length === 0 ? (
@@ -644,6 +1272,7 @@ export function GuidedReviewViewer({
                       summary={entry.summary}
                       scope="all-files"
                       unified={unified}
+                      commentProps={commentProps}
                     />
                   ))}
                 </div>

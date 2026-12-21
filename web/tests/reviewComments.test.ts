@@ -180,7 +180,11 @@ describe('App review draft path', () => {
     assert.match(view, /payload\.session/)
     assert.match(view, /session=\{session\}/)
     assert.match(view, /onSendDraft=\{onSendDraft\}/)
-    assert.match(view, /session\?: string \| null/)
     assert.match(view, /onSendDraft\?:/)
+    const viewer = readFileSync(
+      new URL('../src/components/review/GuidedReviewViewer.tsx', import.meta.url),
+      'utf8',
+    )
+    assert.match(viewer, /session\?: string \| null/)
   })
 })

@@ -18,7 +18,15 @@
 import { ARTIFACT_ID_RE } from './artifactsGallery.ts'
 
 /** The annotation kinds a viewer can produce. */
-export const ANNOTATION_KINDS = ['image_pin', 'image_box', 'md_highlight', 'html_element', 'video_frame'] as const
+export const ANNOTATION_KINDS = [
+  'image_pin',
+  'image_box',
+  'md_highlight',
+  'html_element',
+  'video_frame',
+  'code_line',
+  'review_global',
+] as const
 export type AnnotationKind = (typeof ANNOTATION_KINDS)[number]
 
 /** The fenced code block's info string. */
@@ -61,12 +69,28 @@ export interface VideoFrameTarget {
   frameFile: string
 }
 
+/** Which side of a unified diff a line comment anchors to. */
+export type CodeLineSide = 'old' | 'new'
+
+/** A line in a guided code review diff, with the file, 1-based line, side, and quoted text. */
+export interface CodeLineTarget {
+  file: string
+  line: number
+  side: CodeLineSide
+  quote: string
+}
+
+/** A global review comment: it anchors to the review as a whole, so its target is empty. */
+export interface ReviewGlobalTarget {}
+
 export type AnnotationTarget =
   | ImagePinTarget
   | ImageBoxTarget
   | MarkdownHighlightTarget
   | HtmlElementTarget
   | VideoFrameTarget
+  | CodeLineTarget
+  | ReviewGlobalTarget
 
 interface AnnotationBase {
   id: string
@@ -80,6 +104,8 @@ export type Annotation =
   | (AnnotationBase & { kind: 'md_highlight'; target: MarkdownHighlightTarget })
   | (AnnotationBase & { kind: 'html_element'; target: HtmlElementTarget })
   | (AnnotationBase & { kind: 'video_frame'; target: VideoFrameTarget })
+  | (AnnotationBase & { kind: 'code_line'; target: CodeLineTarget })
+  | (AnnotationBase & { kind: 'review_global'; target: ReviewGlobalTarget })
 
 /** The full payload sent to a session: which artifact revision, and what feedback. */
 export interface AnnotationPayload {
@@ -110,6 +136,8 @@ const BOX_KEYS = ['x', 'y', 'w', 'h'] as const
 const MD_KEYS = ['startOffset', 'endOffset', 'quote'] as const
 const HTML_KEYS = ['selector', 'outerText', 'box'] as const
 const VIDEO_KEYS = ['timeSec', 'frameFile'] as const
+const CODE_LINE_KEYS = ['file', 'line', 'side', 'quote'] as const
+const GLOBAL_KEYS = [] as const
 
 /** The paused-frame PNG's stored name: sha256 (64 lowercase hex) + `.png`. */
 const FRAME_FILE_RE = /^[0-9a-f]{64}\.png$/
@@ -223,6 +251,24 @@ function validateVideoFrameTarget(value: unknown, path: string): VideoFrameTarge
   }
 }
 
+function validateCodeLineTarget(value: unknown, path: string): CodeLineTarget {
+  const record = exactRecord(value, path, CODE_LINE_KEYS)
+  if (typeof record.file !== 'string' || record.file.trim().length === 0) {
+    fail(`${path}.file`, 'must be a non-empty string')
+  }
+  if (typeof record.line !== 'number' || !Number.isSafeInteger(record.line) || record.line < 1) {
+    fail(`${path}.line`, 'must be a positive safe integer')
+  }
+  if (record.side !== 'old' && record.side !== 'new') fail(`${path}.side`, 'must be old or new')
+  if (typeof record.quote !== 'string') fail(`${path}.quote`, 'must be a string')
+  return { file: record.file, line: record.line, side: record.side, quote: record.quote }
+}
+
+function validateReviewGlobalTarget(value: unknown, path: string): ReviewGlobalTarget {
+  exactRecord(value, path, GLOBAL_KEYS)
+  return {}
+}
+
 function validateAnnotationAt(value: unknown, path: string): Annotation {
   const record = exactRecord(value, path, ANNOTATION_KEYS)
   if (typeof record.id !== 'string' || record.id.trim().length === 0) fail(`${path}.id`, 'must be a non-empty string')
@@ -248,6 +294,10 @@ function validateAnnotationAt(value: unknown, path: string): Annotation {
       return { ...base, kind: 'html_element', target: validateHtmlTarget(record.target, targetPath) }
     case 'video_frame':
       return { ...base, kind: 'video_frame', target: validateVideoFrameTarget(record.target, targetPath) }
+    case 'code_line':
+      return { ...base, kind: 'code_line', target: validateCodeLineTarget(record.target, targetPath) }
+    case 'review_global':
+      return { ...base, kind: 'review_global', target: validateReviewGlobalTarget(record.target, targetPath) }
   }
 }
 
@@ -359,6 +409,12 @@ function annotationLine(annotation: Annotation): string {
       const { timeSec, frameFile } = annotation.target
       return `- **video_frame** ${displayTime(timeSec)} ${frameFile}: ${comment}`
     }
+    case 'code_line': {
+      const { file, line, side, quote } = annotation.target
+      return `- **code_line** ${oneLine(file)}:${line} (${side}) ${JSON.stringify(oneLine(quote))}: ${comment}`
+    }
+    case 'review_global':
+      return `- **review_global**: ${comment}`
   }
 }
 
