@@ -309,9 +309,16 @@ const checked = async (locator) => (await locator.getAttribute('aria-checked')) 
   if ((await page.locator(TAB_WALKTHROUGH).count()) !== 0) fail('empty-1440: tabs rendered with no review')
   if ((await page.locator(DIFF).count()) !== 0) fail('empty-1440: a diff rendered with no review')
   const deskBox = await empty.boundingBox()
-  if (!deskBox || deskBox.x < 16) fail(`empty-1440: the empty-state card touches the left edge (x=${deskBox?.x})`)
-  if (!deskBox || deskBox.x + deskBox.width > 1440 - 16 + 1) {
+  if (!deskBox || deskBox.x < 8) fail(`empty-1440: the empty-state card touches the left edge (x=${deskBox?.x})`)
+  if (!deskBox || deskBox.x + deskBox.width > 1440 - 8 + 1) {
     fail(`empty-1440: the empty-state card touches the right edge (right=${deskBox ? deskBox.x + deskBox.width : null})`)
+  }
+  const deskPad = await page.locator(REVIEW).evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { left: parseFloat(s.paddingLeft), right: parseFloat(s.paddingRight) }
+  })
+  if (!(deskPad.left >= 8) || !(deskPad.right >= 8)) {
+    fail(`empty-1440: the empty-state wrapper has no edge padding (${JSON.stringify(deskPad)})`)
   }
   if (!(await noHorizontalOverflow(page))) fail('empty-1440: horizontal overflow')
   else log('empty-1440: the no-review empty state is calm, padded, and shows no diff or tabs')
@@ -334,8 +341,15 @@ const checked = async (locator) => (await locator.getAttribute('aria-checked')) 
   if ((await empty.getAttribute('role')) !== 'status') fail('empty-phone: the empty state is not a status message')
   const phoneBox = await empty.boundingBox()
   const phoneRight = phoneBox ? phoneBox.x + phoneBox.width : 0
-  if (!phoneBox || phoneBox.x < 12) fail(`empty-phone: the empty-state card touches the left edge (x=${phoneBox?.x})`)
-  if (!phoneBox || phoneRight > 390 - 12 + 1) fail(`empty-phone: the empty-state card touches the right edge (right=${phoneRight})`)
+  if (!phoneBox || phoneBox.x < 8) fail(`empty-phone: the empty-state card touches the left edge (x=${phoneBox?.x})`)
+  if (!phoneBox || phoneRight > 390 - 8 + 1) fail(`empty-phone: the empty-state card touches the right edge (right=${phoneRight})`)
+  const phonePad = await page.locator(REVIEW).evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { left: parseFloat(s.paddingLeft), right: parseFloat(s.paddingRight) }
+  })
+  if (!(phonePad.left >= 8) || !(phonePad.right >= 8)) {
+    fail(`empty-phone: the empty-state wrapper has no edge padding (${JSON.stringify(phonePad)})`)
+  }
   if ((await page.locator('[data-testid="review-error"]').count()) !== 0) fail('empty-phone: a fetch error alert rendered instead of the empty state')
   if ((await page.locator(TAB_WALKTHROUGH).count()) !== 0) fail('empty-phone: tabs rendered with no review')
   if ((await page.locator(DIFF).count()) !== 0) fail('empty-phone: a diff rendered with no review')

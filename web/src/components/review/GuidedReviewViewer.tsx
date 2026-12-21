@@ -95,7 +95,7 @@ function HunkSeparator({ row, colSpan }: { row: DiffHunkRow; colSpan: number }) 
       <td
         data-testid="review-hunk"
         colSpan={colSpan}
-        className="border-y border-border px-3 py-1 font-mono text-[11px] break-all whitespace-pre-wrap"
+        className="border-y border-border px-3 py-1 font-mono text-[11px] break-words whitespace-pre-wrap"
       >
         {formatHunkHeader(row)}
       </td>
@@ -217,7 +217,10 @@ function UnifiedDiffTable({ file }: { file: UnifiedDiffFile }) {
                   data-kind={row.lineKind}
                   className={cn('min-w-0 px-3 py-0.5 align-top break-words whitespace-pre-wrap', sideBackground(row.lineKind))}
                 >
-                  <span className="select-none pr-1 text-muted-foreground" aria-hidden="true">
+                  <span
+                    className={cn('inline-block w-3 select-none', lineNumberClass(row.lineKind))}
+                    aria-hidden="true"
+                  >
                     {prefix}
                   </span>
                   <HighlightedCode text={row.text} path={file.path} />
@@ -485,7 +488,7 @@ export function GuidedReviewViewer({
     return (
       <div
         data-testid="guided-review"
-        className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background text-foreground"
+        className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background p-4 text-foreground max-sm:p-3"
       >
         <div
           data-testid="review-empty-state"
@@ -536,7 +539,7 @@ export function GuidedReviewViewer({
 
   const tabClass = (active: boolean) =>
     cn(
-      'inline-flex h-full cursor-pointer items-center justify-center gap-1.5 rounded-sm border-0 px-2.5 text-xs font-medium whitespace-nowrap tabular-nums transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none',
+      'inline-flex h-full cursor-pointer items-center justify-center gap-1.5 rounded-sm border-0 px-2.5 text-xs font-medium whitespace-nowrap tabular-nums focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none',
       active ? 'bg-accent text-accent-foreground' : 'bg-transparent text-muted-foreground hover:text-foreground',
     )
 

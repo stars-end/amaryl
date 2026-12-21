@@ -114,8 +114,9 @@ export const REVIEW_INVALID_GUIDE = {
   unplacedFiles: [],
 }
 
-/** Pick the payload `/api/review` serves for a fixture mode; anything but `invalid` is valid. */
+/** Pick the payload `/api/review` serves for a fixture mode; `notFound` serves 404, anything else is valid. */
 export function reviewPayload(fixture) {
+  if (fixture === 'notFound') return null
   return fixture === 'invalid'
     ? { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH }
     : { guide: REVIEW_GUIDE, patch: REVIEW_PATCH }

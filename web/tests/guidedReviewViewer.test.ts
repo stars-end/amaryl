@@ -150,11 +150,15 @@ describe('GuidedReviewViewer: valid review', () => {
     assert.match(hunk, /\bbreak-words\b/)
     assert.doesNotMatch(hunk, /\bbreak-all\b/)
     const phone = render({ guide: GUIDE, patch: PATCH, narrow: true })
-    const prefix = /<span\b[^>]*aria-hidden="true"[^>]*>/.exec(phone)?.[0] || ''
-    assert.ok(prefix, 'the unified diff renders a +/- prefix')
-    assert.match(prefix, /\binline-block\b/)
-    assert.match(prefix, /\bw-3\b/)
-    assert.match(prefix, /--color-diff-add/)
+    const prefixes = [...phone.matchAll(/<span\b[^>]*aria-hidden="true"[^>]*>/g)].map((m) => m[0])
+    assert.ok(prefixes.length > 0, 'the unified diff renders +/- prefixes')
+    for (const prefix of prefixes) {
+      assert.match(prefix, /\binline-block\b/)
+      assert.match(prefix, /\bw-3\b/)
+    }
+    assert.ok(prefixes.some((prefix) => /--color-diff-add/.test(prefix)), 'added lines colour their prefix')
+    assert.ok(prefixes.some((prefix) => /--color-diff-del/.test(prefix)), 'removed lines colour their prefix')
+    assert.ok(prefixes.some((prefix) => /text-muted-foreground/.test(prefix)), 'context lines use the muted prefix')
   })
 })
 
