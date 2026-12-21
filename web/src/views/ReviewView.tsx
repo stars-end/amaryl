@@ -23,6 +23,7 @@ import type { AnnotationPayload } from '@/lib/annotations'
 import { GuidedReviewViewer } from '@/components/review/GuidedReviewViewer'
 import {
   parseReviewPr,
+  type GateResolution,
   type PrLiveStatus,
   type ReviewPrRef,
   type VerdictDraft,
@@ -34,12 +35,12 @@ export interface ReviewViewProps {
   /** Queue a review comment draft into the named session's composer; never sends. */
   onSendDraft?: (session: string, payload: AnnotationPayload, title: string) => boolean
   /** Queue a verdict draft into the named session's composer; never sends. */
-  onSendVerdict?: (session: string, draft: VerdictDraft, title: string) => boolean
+  onSendVerdict?: (session: string, draft: VerdictDraft) => boolean
   /**
    * Resolve a Red Zone gate with an approval through the existing passkey
-   * decision flow. Resolves true once the answer is posted.
+   * decision flow. Resolves with whether the answer was posted, and why not.
    */
-  onResolveGate?: (gate: string, draft: VerdictDraft, title: string) => Promise<boolean>
+  onResolveGate?: (gate: string, draft: VerdictDraft) => Promise<GateResolution>
 }
 
 export function ReviewView({ narrow, onSendDraft, onSendVerdict, onResolveGate }: ReviewViewProps) {

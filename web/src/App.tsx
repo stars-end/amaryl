@@ -108,7 +108,7 @@ import {
 import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
 import { ReviewView } from './views/ReviewView'
-import type { VerdictDraft } from './lib/reviewVerdict'
+import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
 import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
@@ -2038,11 +2038,15 @@ export function App() {
     async (
       id: string,
       body: string,
-      opts?: { expectedUpdatedAt?: string; force?: boolean },
+      opts?: { expectedUpdatedAt?: string; force?: boolean; onFailure?: (message: string) => void },
       surface: 'main' | 'rail' = 'main',
     ): Promise<boolean> => {
       const cleanBody = body.trim()
       if (!cleanBody) return false
+      // A caller that shows its own status (the review verdict) hears why a write did not
+      // happen. The toast and the Needs-you feedback stay as they are for every caller.
+      const onFailure = opts?.onFailure
+      const writeOpts = { expectedUpdatedAt: opts?.expectedUpdatedAt, force: opts?.force }
       // The rail's card sends in place: its state is its own and it never moves the route.
       const onMain = surface === 'main'
       const wasOnAskRoute = onMain && route.name === 'needs' && route.id === id
@@ -2059,7 +2063,7 @@ export function App() {
       }
       showToast('Saving decision…')
       try {
-        const { status, data } = await submitAnswer(id, cleanBody, 'a', '', opts)
+        const { status, data } = await submitAnswer(id, cleanBody, 'a', '', writeOpts)
         if (status === 409) {
           if (data.stale_revision) {
             setPendingAnswered((prev) => {
@@ -2078,6 +2082,7 @@ export function App() {
               text: msg,
             })
             showToast(msg)
+            onFailure?.(msg)
             return false
           }
           setResult({
@@ -2086,6 +2091,7 @@ export function App() {
             text: String(data.message || 'Already answered (first answer wins).'),
           })
           showToast(String(data.message || 'Already answered.'))
+          onFailure?.(String(data.message || 'Already answered.'))
           return false
         } else if (status >= 400 || data.ok === false) {
           setPendingAnswered((prev) => {
@@ -2096,6 +2102,7 @@ export function App() {
           const msg = String(data.detail || data.message || `Write failed (${status})`)
           setResult({ kind: 'error', text: msg })
           showToast(msg)
+          onFailure?.(msg)
           return false
         } else {
           const delivery = (data.delivery as { message?: string } | undefined)?.message
@@ -2118,6 +2125,7 @@ export function App() {
         const msg = err instanceof Error ? err.message : String(err)
         setResult({ kind: 'error', text: msg })
         showToast(msg)
+        onFailure?.(msg)
         return false
       } finally {
         setSending(false)
@@ -2132,8 +2140,7 @@ export function App() {
    * use. It never sends.
    */
   const onSendReviewVerdict = useCallback(
-    (session: string, draft: VerdictDraft, _title: string): boolean =>
-      queueSessionDraft(session, draft.body, draft.label),
+    (session: string, draft: VerdictDraft): boolean => queueSessionDraft(session, draft.body, draft.label),
     [queueSessionDraft],
   )
 
@@ -2141,13 +2148,16 @@ export function App() {
    * Resolve a linked Red Zone gate with a review approval. This is the existing passkey
    * decision flow and nothing else: `answer` signs the verdict body with the founder's
    * passkey before anything is posted, so the gate can only be resolved by that passkey.
-   * It resolves true only once the answer is posted; a cancelled passkey or a refused
-   * write resolves false and posts nothing.
+   * It resolves `{ posted: true }` once the answer is posted. A refused write resolves
+   * `{ posted: false, reason }` so the review can show why nothing was sent; a cancelled
+   * passkey resolves `{ posted: false }` with no reason, since the founder chose that.
    */
   const onResolveReviewGate = useCallback(
-    async (gate: string, draft: VerdictDraft, _title: string): Promise<boolean> => {
-      if (draft.kind !== 'approve') return false
-      return answer(gate, draft.body, { force: false }, 'main')
+    async (gate: string, draft: VerdictDraft): Promise<GateResolution> => {
+      if (draft.kind !== 'approve') return { posted: false, reason: 'This is not an approval.' }
+      let reason: string | null = null
+      const posted = await answer(gate, draft.body, { force: false, onFailure: (message) => void (reason = message) }, 'main')
+      return { posted, reason }
     },
     [answer],
   )

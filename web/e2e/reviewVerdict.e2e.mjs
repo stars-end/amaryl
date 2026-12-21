@@ -67,7 +67,9 @@ const SHOTS_PROMISED = [
   ...VIEWPORTS.map((vp) => `verdict-${vp.tag}`),
   'verdict-passkey-confirm-1440x900',
   'verdict-passkey-resolved-1440x900',
-  'verdict-draft-1440x900',
+  'verdict-draft-approve-1440x900',
+  'verdict-draft-feedback-1440x900',
+  'verdict-draft-second-incoming-1440x900',
   'verdict-batch-header-1440x900',
   ...['prStale', 'prFailing', 'prPending', 'prUnknown'].map((f) => `verdict-block-${f}-1440x900`),
 ]
@@ -367,53 +369,108 @@ await run(
 )
 
 // ---- 5. Ungated: Approve and Send feedback draft the exact text and never write ---------
-await run('verdict-draft', { width: 1440, height: 900 }, 1, async ({ page, requests, answers, challenges }) => {
+/** Wait for the owning session's composer and read exactly what was drafted into it. */
+async function readComposerDraft(page, label) {
+  await page.locator('[data-route="session"]').waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail(`${label}: the verdict did not open the owning session`))
+  const composer = page.locator('textarea').first()
+  await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: no composer on screen`))
+  await page
+    .waitForFunction((el) => el.value.trim() !== '', await composer.elementHandle(), { timeout: 5000 })
+    .catch(() => fail(`${label}: the composer stayed empty`))
+  const value = await composer.inputValue().catch(() => '')
+  if ((await page.locator('[data-session="lumen-park:oc"]').count()) === 0) fail(`${label}: the draft did not go to the owning session lumen-park:oc`)
+  return value
+}
+
+function assertExactDraft(label, what, actual, expected) {
+  if (actual !== expected) {
+    fail(`${label}: the ${what} draft differs from the exact expected text\n--- expected ---\n${expected}\n--- actual ---\n${actual}`)
+  } else log(`${label}: ${what} drafts the exact text (${actual.length} chars)\n       ${JSON.stringify(actual)}`)
+}
+
+/** Nothing a draft does may reach the network as a write. */
+function assertNoWrites(label, requests, answers, challenges) {
+  if (answers.length || challenges.length) fail(`${label}: drafting wrote ${answers.length} answer(s) and requested ${challenges.length} challenge(s)`)
+  const writes = requests.filter((r) => r.method !== 'GET')
+  if (writes.length) {
+    fail(`${label}: ${writes.length} non-GET request(s); a draft must only draft:\n    ${writes.map((r) => `${r.method} ${r.url}`).join('\n    ')}`)
+  } else log(`${label}: drafting made no non-GET request`)
+}
+
+await run('verdict-draft-approve', { width: 1440, height: 900 }, 1, async ({ page, requests, answers, challenges }) => {
   await resetReview()
   await setReviewFixture('prUngated')
   await openReview(page, 'passing')
 
-  if ((await page.locator(GATE).count()) !== 0) fail('verdict-draft: a gate notice rendered for an ungated review')
-  if (await page.locator(APPROVE).isDisabled()) fail('verdict-draft: Approve is disabled on an ungated green PR')
+  if ((await page.locator(GATE).count()) !== 0) fail('verdict-draft-approve: a gate notice rendered for an ungated review')
+  if (await page.locator(APPROVE).isDisabled()) fail('verdict-draft-approve: Approve is disabled on an ungated green PR')
 
-  // Approve drafts the exact approval into the owning session's composer.
+  // An ungated Approve only drafts: no passkey confirm, the exact text in the composer.
   await page.locator(APPROVE).click()
-  await page.locator('[data-route="session"]').waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail('verdict-draft: Approve did not open the owning session'))
-  const composer = page.locator('textarea').first()
-  await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('verdict-draft: no composer on screen after Approve'))
-  await page.waitForFunction((el) => el.value.trim() !== '', await composer.elementHandle(), { timeout: 5000 }).catch(() => fail('verdict-draft: the composer stayed empty after Approve'))
-  const approveDraft = await composer.inputValue().catch(() => '')
-  const expectedApprove = expectedVerdictDraft('approve')
-  if (approveDraft !== expectedApprove) {
-    fail(`verdict-draft: the approval draft differs from the exact expected text\n--- expected ---\n${expectedApprove}\n--- actual ---\n${approveDraft}`)
-  } else log(`verdict-draft: Approve drafts the exact approval (${approveDraft.length} chars)`)
-  if ((await page.locator('[data-session="lumen-park:oc"]').count()) === 0) fail('verdict-draft: the approval did not go to the owning session lumen-park:oc')
-  if ((await page.locator(CONFIRM).count()) !== 0) fail('verdict-draft: an ungated Approve opened the passkey confirm')
-
-  // Back to the review; Send feedback with a note drafts the exact feedback. With no
-  // note there is nothing to send, so the control is disabled and says why.
-  await openReview(page, 'passing')
-  if (!(await page.locator(FEEDBACK).isDisabled())) fail('verdict-draft: Send feedback is enabled with an empty note')
-  if (!/Write a note/.test(await page.locator(FEEDBACK_REASON).innerText())) fail('verdict-draft: Send feedback does not say it needs a note')
-  await page.locator(NOTE).fill('  Please rework\nthe tax\t helper.  ')
-  if (await page.locator(FEEDBACK).isDisabled()) fail('verdict-draft: Send feedback stayed disabled with a note')
-  await page.locator(FEEDBACK).click()
-  await page.locator('[data-route="session"]').waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail('verdict-draft: Send feedback did not open the owning session'))
-  await composer.waitFor({ state: 'visible', timeout: 8000 })
-  await page.waitForFunction((el) => el.value.trim() !== '', await composer.elementHandle(), { timeout: 5000 }).catch(() => fail('verdict-draft: the composer stayed empty after Send feedback'))
-  const feedbackDraft = await composer.inputValue().catch(() => '')
-  const expectedFeedback = expectedVerdictDraft('feedback', { note: 'Please rework the tax helper.' })
-  if (feedbackDraft !== expectedFeedback) {
-    fail(`verdict-draft: the feedback draft differs from the exact expected text\n--- expected ---\n${expectedFeedback}\n--- actual ---\n${feedbackDraft}`)
-  } else log(`verdict-draft: Send feedback drafts the exact feedback, the note collapsed to one line (${feedbackDraft.length} chars)`)
-  await shot(page, 'verdict-draft-1440x900')
-
-  // Drafting writes nothing: no answer, no challenge, no non-GET at all.
+  const draft = await readComposerDraft(page, 'verdict-draft-approve')
+  assertExactDraft('verdict-draft-approve', 'Approve', draft, expectedVerdictDraft('approve'))
+  if ((await page.locator(CONFIRM).count()) !== 0) fail('verdict-draft-approve: an ungated Approve opened the passkey confirm')
+  if ((await page.locator('[data-testid="composer-incoming-draft"]').count()) !== 0) fail('verdict-draft-approve: the approval was parked as an incoming draft')
+  await settle(page)
+  await shot(page, 'verdict-draft-approve-1440x900')
   await page.waitForTimeout(500)
-  if (answers.length || challenges.length) fail(`verdict-draft: drafting wrote ${answers.length} answer(s) and requested ${challenges.length} challenge(s)`)
-  const writes = requests.filter((r) => r.method !== 'GET')
-  if (writes.length) {
-    fail(`verdict-draft: ${writes.length} non-GET request(s); a draft must only draft:\n    ${writes.map((r) => `${r.method} ${r.url}`).join('\n    ')}`)
-  } else log('verdict-draft: drafting made no non-GET request')
+  assertNoWrites('verdict-draft-approve', requests, answers, challenges)
+})
+
+await run('verdict-draft-feedback', { width: 1440, height: 900 }, 1, async ({ page, requests, answers, challenges }) => {
+  await resetReview()
+  await setReviewFixture('prUngated')
+  await openReview(page, 'passing')
+
+  // With no note there is nothing to send: the control is disabled and says why.
+  if (!(await page.locator(FEEDBACK).isDisabled())) fail('verdict-draft-feedback: Send feedback is enabled with an empty note')
+  if (!/Write a note/.test(await page.locator(FEEDBACK_REASON).innerText())) fail('verdict-draft-feedback: Send feedback does not say it needs a note')
+
+  // The note is collapsed to one trimmed line so it cannot add a key line of its own.
+  await page.locator(NOTE).fill('  Please rework\nthe tax\t helper.  ')
+  if (await page.locator(FEEDBACK).isDisabled()) fail('verdict-draft-feedback: Send feedback stayed disabled with a note')
+  await page.locator(FEEDBACK).click()
+  const draft = await readComposerDraft(page, 'verdict-draft-feedback')
+  assertExactDraft('verdict-draft-feedback', 'Send feedback', draft, expectedVerdictDraft('feedback', { note: 'Please rework the tax helper.' }))
+  if ((await page.locator(CONFIRM).count()) !== 0) fail('verdict-draft-feedback: Send feedback opened the passkey confirm')
+  await settle(page)
+  await shot(page, 'verdict-draft-feedback-1440x900')
+  await page.waitForTimeout(500)
+  assertNoWrites('verdict-draft-feedback', requests, answers, challenges)
+})
+
+// A second verdict while the composer still holds the first: the composer never overwrites
+// unsent text. It offers the new draft with the verdict's own label, and Replace puts the
+// exact feedback in.
+await run('verdict-draft-second', { width: 1440, height: 900 }, 1, async ({ page, requests, answers, challenges }) => {
+  await resetReview()
+  await setReviewFixture('prUngated')
+  await openReview(page, 'passing')
+
+  await page.locator(APPROVE).click()
+  const first = await readComposerDraft(page, 'verdict-draft-second')
+  assertExactDraft('verdict-draft-second', 'Approve', first, expectedVerdictDraft('approve'))
+
+  await openReview(page, 'passing')
+  await page.locator(NOTE).fill('Second thought: hold the release.')
+  await page.locator(FEEDBACK).click()
+  const incoming = page.locator('[data-testid="composer-incoming-draft"]')
+  await incoming.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('verdict-draft-second: a second verdict overwrote the unsent approval instead of offering it'))
+  const stillHeld = await page.locator('textarea').first().inputValue()
+  if (stillHeld !== first) fail(`verdict-draft-second: the unsent approval was disturbed:\n${JSON.stringify(stillHeld)}`)
+  else log('verdict-draft-second: a second verdict leaves the unsent approval in place and offers the new one')
+  const incomingText = (await incoming.innerText()).replace(/\s+/g, ' ').trim()
+  if (!/Review feedback: Checkout flow review/.test(incomingText) || !/unsent text/.test(incomingText)) {
+    fail(`verdict-draft-second: the incoming-draft notice is ${JSON.stringify(incomingText)}, expected the verdict label and "unsent text"`)
+  }
+  await shot(page, 'verdict-draft-second-incoming-1440x900')
+
+  await incoming.getByRole('button', { name: 'Replace draft' }).click()
+  await incoming.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => fail('verdict-draft-second: Replace draft did not dismiss the notice'))
+  const replaced = await page.locator('textarea').first().inputValue()
+  assertExactDraft('verdict-draft-second', 'Replace draft', replaced, expectedVerdictDraft('feedback', { note: 'Second thought: hold the release.' }))
+  await page.waitForTimeout(500)
+  assertNoWrites('verdict-draft-second', requests, answers, challenges)
 })
 
 // ---- 6. Batch header says N of M comments included --------------------------------------

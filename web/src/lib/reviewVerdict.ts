@@ -146,6 +146,16 @@ export interface VerdictDraft {
   body: string
 }
 
+/**
+ * How an attempt to resolve a gate ended. `posted` is true only once the signed answer
+ * is recorded. `reason` is why a write did not happen; null means the founder cancelled
+ * the passkey, which is a choice and not an error.
+ */
+export interface GateResolution {
+  posted: boolean
+  reason: string | null
+}
+
 export interface VerdictDraftInput {
   kind: 'approve' | 'feedback'
   title: string

@@ -65,6 +65,7 @@ import {
   parseReviewPr,
   shortSha,
   type PrLiveStatus,
+  type GateResolution,
   type ReviewPrRef,
   type VerdictDraft,
 } from '@/lib/reviewVerdict'
@@ -115,14 +116,14 @@ export interface GuidedReviewViewerProps {
    * Queue a verdict draft into the owning session's composer; never sends.
    * Used by Send feedback, and by Approve when the review resolves no gate.
    */
-  onSendVerdict?: (session: string, draft: VerdictDraft, title: string) => boolean
+  onSendVerdict?: (session: string, draft: VerdictDraft) => boolean
   /**
    * Resolve the linked Red Zone gate with an approval. This is the existing
    * passkey decision flow: it signs the answer with the founder's passkey and
-   * posts it to the gate. Resolves once the verdict is settled (passkey
-   * confirmed and posted, or cancelled), with whether it was posted.
+   * posts it to the gate. Resolves once the attempt is over, with whether the
+   * answer was posted and, if it was not, why.
    */
-  onResolveGate?: (gate: string, draft: VerdictDraft, title: string) => Promise<boolean>
+  onResolveGate?: (gate: string, draft: VerdictDraft) => Promise<GateResolution>
 }
 
 type ReviewTab = 'walkthrough' | 'all-files'
@@ -1467,7 +1468,7 @@ export function GuidedReviewViewer({
       return
     }
     if (!onSendVerdict) return
-    const queued = onSendVerdict(owningSession, draft, model.title)
+    const queued = onSendVerdict(owningSession, draft)
     setVerdictStatus(
       queued
         ? 'Approval drafted in the owning session’s composer. Nothing was sent.'
@@ -1484,12 +1485,14 @@ export function GuidedReviewViewer({
     setResolving(true)
     setVerdictStatus(null)
     try {
-      const posted = await onResolveGate(gateId, pendingApproval, model.title)
+      const { posted, reason } = await onResolveGate(gateId, pendingApproval)
       setPendingApproval(null)
       setVerdictStatus(
         posted
           ? `Approved. Gate ${gateId} was resolved with your passkey.`
-          : 'Not approved — the passkey was not confirmed. Nothing was sent.',
+          : reason
+            ? `Could not resolve gate ${gateId}: ${reason} Nothing was sent.`
+            : 'Not approved — the passkey was not confirmed. Nothing was sent.',
       )
     } catch (err) {
       // The confirm stays open so the reason is on screen and a retry is one click.
@@ -1510,7 +1513,7 @@ export function GuidedReviewViewer({
       note: verdictNote,
     })
     if (!draft) return
-    const queued = onSendVerdict(owningSession, draft, model.title)
+    const queued = onSendVerdict(owningSession, draft)
     setVerdictStatus(
       queued
         ? 'Feedback drafted in the owning session’s composer. Nothing was sent.'
