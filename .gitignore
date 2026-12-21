@@ -2,6 +2,9 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+# `uv run` writes this next to pyproject.toml. The project pins no Python lockfile
+# (CI installs with pip from pyproject.toml), so it is a local artefact, never a change.
+uv.lock
 dist/
 build/
 *.egg-info/
