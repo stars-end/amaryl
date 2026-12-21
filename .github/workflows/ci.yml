@@ -256,8 +256,9 @@ jobs:
         run: npm --prefix web test
 
   # The Cloudflare edge worker has its own lockfile, independent of web/.
-  # Node 24 LTS matches the worker toolchain (vitest requires ^22.12 or ^24,
-  # wrangler requires >= 22.19) and installs strictly from the committed lockfile.
+  # Node 24 LTS matches the worker toolchain (engines floor is >= 22.19, set by
+  # wrangler; vitest requires ^22.12 or ^24) and installs strictly from the
+  # committed lockfile.
   edge:
     name: Edge worker typecheck and tests
     if: github.event_name != 'schedule'
