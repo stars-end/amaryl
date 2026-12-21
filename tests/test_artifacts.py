@@ -227,6 +227,21 @@ def test_sniffing_uses_content_not_extension_for_all_v1_kinds(tmp_path: Path) ->
             "diagramjson",
             "application/json",
         ),
+        "reviewjson": (
+            json.dumps(
+                {
+                    "guide": {
+                        "title": "Fixture review",
+                        "intent": "Fixture intent.",
+                        "sections": [{"title": "Chapter", "overview": "Overview.", "diffs": []}],
+                        "unplacedFiles": [],
+                    },
+                    "patch": "diff --git a/a.txt b/a.txt\n",
+                }
+            ).encode("utf-8"),
+            "reviewjson",
+            "application/json",
+        ),
         "mp4": (mp4_bytes(), "mp4", "video/mp4"),
         "webm": (webm_bytes(), "webm", "video/webm"),
         "mov": (mov_bytes(), "mov", "video/quicktime"),
