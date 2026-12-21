@@ -1064,7 +1064,8 @@ function ReviewVerdictBar({
   onConfirmApproval,
   onCancelApproval,
 }: ReviewVerdictBarProps) {
-  const unreadable = live.state === 'loading' || live.state === 'idle' || live.state === 'error'
+  const unreadable =
+    live.state === 'loading' || live.state === 'idle' || live.state === 'error' || (live.state === 'loaded' && live.ci === 'unknown')
   return (
     <section
       data-testid="review-verdict-bar"
@@ -1081,10 +1082,10 @@ function ReviewVerdictBar({
           <p
             data-testid="review-gate"
             data-gate-id={gate}
-            className="flex min-w-0 items-start gap-2 rounded-sm border border-[var(--attn-border)] bg-[var(--risk-bg)] px-2.5 py-2 text-[11px] break-words text-foreground"
+            className="flex min-w-0 flex-wrap items-start gap-2 rounded-sm border border-[var(--attn-border)] bg-[var(--risk-bg)] px-2.5 py-2 text-[11px] break-words text-foreground"
           >
             <span className="shrink-0 font-semibold text-[var(--color-attn)]">Red Zone gate</span>
-            <code className="min-w-0 font-mono break-all">{gate}</code>
+            <code className="shrink-0 font-mono whitespace-nowrap">{gate}</code>
             <span className="min-w-0 text-muted-foreground">
               Approve resolves this gate with your passkey. Nothing else here can.
             </span>

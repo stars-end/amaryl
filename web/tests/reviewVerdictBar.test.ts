@@ -188,6 +188,21 @@ describe('GuidedReviewViewer: verdict bar', () => {
     assert.equal(text(b, 'review-approve-reason'), 'Could not check the PR right now')
   })
 
+  it('offers Try again and keeps Approve disabled when the server answers ci unknown', () => {
+    const b = bar(
+      render(
+        base({
+          prLive: { state: 'loaded', head_sha: '', ci: 'unknown', failing_count: 0, pending_count: 0 },
+          onRetryPrStatus: () => {},
+        }),
+      ),
+    )
+    assert.equal(disabled(b, 'review-approve'), true)
+    assert.ok(text(b, 'review-approve-reason').startsWith('Could not check the PR right now'))
+    assert.ok(b.includes('data-testid="review-pr-status-retry"'), 'no Try again control on ci=unknown')
+    assert.match(b, />Try again</)
+  })
+
   it('blocks Approve while the status loads and when the read fails', () => {
     for (const prLive of [{ state: 'loading' }, { state: 'error', detail: 'gh: no login' }, { state: 'idle' }]) {
       const b = bar(render(base({ prLive })))

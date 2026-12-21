@@ -65,6 +65,7 @@ const VIEWPORTS = [
 /** Every screenshot this gate must leave in SHOTS_DIR (`review-<name>.png`), verified at the end. */
 const SHOTS_PROMISED = [
   ...VIEWPORTS.map((vp) => `verdict-${vp.tag}`),
+  'verdict-gate-phone-390x844',
   'verdict-passkey-confirm-1440x900',
   'verdict-passkey-resolved-1440x900',
   'verdict-draft-approve-1440x900',
@@ -83,6 +84,8 @@ const approveReason = (page) =>
 
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `review-${name}.png`) }) : Promise.resolve())
+const shotOf = (page, name, selector) =>
+  SHOTS ? page.locator(selector).screenshot({ path: path.join(SHOTS, `review-${name}.png`) }) : Promise.resolve()
 
 const settle = async (page) => {
   await page.evaluate(async () => {
@@ -216,6 +219,13 @@ for (const vp of VIEWPORTS) {
     if ((await page.locator(PR_STATUS).getAttribute('data-ci')) !== 'passing') fail(`verdict-${vp.tag}: data-ci is not passing`)
     if ((await page.locator(GATE).getAttribute('data-gate-id')) !== REVIEW_GATE_ID) fail(`verdict-${vp.tag}: the gate notice does not name ${REVIEW_GATE_ID}`)
     else log(`verdict-${vp.tag}: the bar names the PR, both heads, CI, and the linked gate`)
+    if (vp.tag === 'phone-390x844') {
+      const gateCode = page.locator(`${GATE} code`).first()
+      const lines = await gateCode.evaluate((el) => el.getClientRects().length)
+      if (lines !== 1) fail(`verdict-${vp.tag}: the Red Zone gate id wraps onto ${lines} lines`)
+      else log(`verdict-${vp.tag}: the Red Zone gate id stays on one line`)
+      await shotOf(page, 'verdict-gate-phone-390x844', GATE)
+    }
     if (!(await noHorizontalOverflow(page))) fail(`verdict-${vp.tag}: horizontal overflow`)
     else log(`verdict-${vp.tag}: no horizontal overflow`)
     await shot(page, `verdict-${vp.tag}`)
@@ -245,6 +255,13 @@ for (const block of BLOCKS) {
     else log(`${block.fixture}: Approve is disabled and says ${JSON.stringify(reason)}`)
     if ((await page.locator(PR_STATUS).getAttribute('data-ci')) !== block.ci) {
       fail(`${block.fixture}: data-ci is ${await page.locator(PR_STATUS).getAttribute('data-ci')}, expected ${block.ci}`)
+    }
+    const retry = page.locator('[data-testid="review-pr-status-retry"]')
+    if (block.fixture === 'prUnknown') {
+      if ((await retry.count()) !== 1) fail(`${block.fixture}: no Try again control when the server answers ci=unknown`)
+      else log(`${block.fixture}: Try again is offered when the server answers ci=unknown`)
+    } else if ((await retry.count()) !== 0) {
+      fail(`${block.fixture}: Try again rendered for a readable PR status`)
     }
 
     // Send feedback is never gated on PR facts: its only reason is the empty note.
