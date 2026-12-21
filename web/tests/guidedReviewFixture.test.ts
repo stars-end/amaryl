@@ -60,9 +60,10 @@ describe('guided review e2e fixture', () => {
     assert.deepEqual(model.duplicate, ['src/server/checkout.ts'])
   })
 
-  it('reviewPayload selects valid or invalid and defaults to valid', () => {
+  it('reviewPayload selects valid, invalid, or notFound and defaults to valid', () => {
     assert.deepEqual(reviewPayload('valid'), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
     assert.deepEqual(reviewPayload('invalid'), { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH })
+    assert.equal(reviewPayload('notFound'), null)
     assert.deepEqual(reviewPayload(''), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
     assert.deepEqual(reviewPayload('nonsense'), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
   })

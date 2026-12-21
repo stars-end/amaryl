@@ -11,6 +11,8 @@
  *     headers, and syntax-highlighted tokens rendered as text;
  *   - a guide that fails coverage validation shows an alert naming the
  *     missing, unknown, and duplicate files, and renders no diff or tabs;
+ *   - a 404 from `/api/review` renders a calm "No review loaded" empty state,
+ *     inset from the 390px phone edges;
  *   - on a phone the diff falls back to a unified single column;
  *   - there are no comment or approve controls;
  *   - no horizontal overflow at 3440x1440, 1440x900 or 390x844;
@@ -47,6 +49,7 @@ const REVIEWED = '[data-testid="review-chapter-reviewed"]'
 const FILE = '[data-testid="review-file"]'
 const DIFF = '[data-testid="review-diff"]'
 const INVALID = '[data-testid="review-invalid-guide"]'
+const EMPTY = '[data-testid="review-empty-state"]'
 
 const PATCH_PATHS = [
   'src/server/checkout.ts',
@@ -289,7 +292,61 @@ const checked = async (locator) => (await locator.getAttribute('aria-checked')) 
   await ctx.close()
 }
 
-// ---- 4. Phone 390x844: unified single column, tabs and Reviewed still work, no overflow ----
+// ---- 4. Empty state (404): calm "No review loaded" card, inset from the edges --------------
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 1)
+  await resetReview()
+  await setReviewFixture('notFound')
+  await page.goto(`${BASE}/#/review`)
+  await page.locator(EMPTY).waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail('empty-1440: the no-review empty state did not render'))
+  const empty = page.locator(EMPTY)
+  if ((await empty.getAttribute('role')) !== 'status') fail('empty-1440: the empty state is not a status message')
+  const emptyText = await empty.innerText()
+  if (!emptyText.includes('No review loaded. Reviews open here when a session sends one.')) {
+    fail(`empty-1440: the empty state copy is wrong: ${JSON.stringify(emptyText)}`)
+  }
+  if ((await page.locator('[data-testid="review-error"]').count()) !== 0) fail('empty-1440: a fetch error alert rendered instead of the empty state')
+  if ((await page.locator(TAB_WALKTHROUGH).count()) !== 0) fail('empty-1440: tabs rendered with no review')
+  if ((await page.locator(DIFF).count()) !== 0) fail('empty-1440: a diff rendered with no review')
+  const deskBox = await empty.boundingBox()
+  if (!deskBox || deskBox.x < 16) fail(`empty-1440: the empty-state card touches the left edge (x=${deskBox?.x})`)
+  if (!deskBox || deskBox.x + deskBox.width > 1440 - 16 + 1) {
+    fail(`empty-1440: the empty-state card touches the right edge (right=${deskBox ? deskBox.x + deskBox.width : null})`)
+  }
+  if (!(await noHorizontalOverflow(page))) fail('empty-1440: horizontal overflow')
+  else log('empty-1440: the no-review empty state is calm, padded, and shows no diff or tabs')
+  await shot(page, 'empty-state-1440x900')
+
+  await resetReview()
+  await page.reload()
+  await page.locator(TAB_WALKTHROUGH).waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail('empty-1440: reset did not restore the valid review'))
+  await ctx.close()
+}
+
+// ---- 5. Phone 390x844 empty state: the card clears both edges ------------------------------
+{
+  const { ctx, page } = await newPage({ width: 390, height: 844 }, 1)
+  await resetReview()
+  await setReviewFixture('notFound')
+  await page.goto(`${BASE}/#/review`)
+  await page.locator(EMPTY).waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail('empty-phone: the no-review empty state did not render'))
+  const empty = page.locator(EMPTY)
+  if ((await empty.getAttribute('role')) !== 'status') fail('empty-phone: the empty state is not a status message')
+  const phoneBox = await empty.boundingBox()
+  const phoneRight = phoneBox ? phoneBox.x + phoneBox.width : 0
+  if (!phoneBox || phoneBox.x < 12) fail(`empty-phone: the empty-state card touches the left edge (x=${phoneBox?.x})`)
+  if (!phoneBox || phoneRight > 390 - 12 + 1) fail(`empty-phone: the empty-state card touches the right edge (right=${phoneRight})`)
+  if ((await page.locator('[data-testid="review-error"]').count()) !== 0) fail('empty-phone: a fetch error alert rendered instead of the empty state')
+  if ((await page.locator(TAB_WALKTHROUGH).count()) !== 0) fail('empty-phone: tabs rendered with no review')
+  if ((await page.locator(DIFF).count()) !== 0) fail('empty-phone: a diff rendered with no review')
+  if (!(await noHorizontalOverflow(page))) fail('empty-phone: horizontal overflow')
+  else log('empty-phone: the no-review card is inset from both 390px edges')
+  await shot(page, 'empty-state-phone-390x844')
+  await resetReview()
+  await ctx.close()
+}
+
+// ---- 6. Phone 390x844: unified single column, tabs and Reviewed still work, no overflow ----
 {
   const { ctx, page } = await newPage({ width: 390, height: 844 }, 1)
   await resetReview()
@@ -334,6 +391,26 @@ const checked = async (locator) => (await locator.getAttribute('aria-checked')) 
   await shot(page, 'phone-390x844')
   await page.locator(TAB_ALL_FILES).click()
   await page.locator('[data-testid="review-all-files"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('phone-390: All files did not reopen'))
+  const pill = await page.evaluate(
+    ({ active, inactive }) => {
+      const on = document.querySelector(active)
+      const off = document.querySelector(inactive)
+      if (!on || !off) return null
+      return {
+        activeBg: getComputedStyle(on).backgroundColor,
+        inactiveBg: getComputedStyle(off).backgroundColor,
+        activeDuration: getComputedStyle(on).transitionDuration,
+      }
+    },
+    { active: TAB_ALL_FILES, inactive: TAB_WALKTHROUGH },
+  )
+  if (!pill || pill.activeBg === pill.inactiveBg) {
+    fail(`phone-390: All files is not painted as the active pill (${JSON.stringify(pill)})`)
+  } else if (pill.activeDuration !== '0s') {
+    fail(`phone-390: the tab pill transitions instead of painting at once (${pill.activeDuration})`)
+  } else {
+    log('phone-390: All files paints as the active pill immediately')
+  }
   if (!(await noHorizontalOverflow(page))) fail('phone-390: horizontal overflow on All files')
   await shot(page, 'all-files-phone-390x844')
   await ctx.close()

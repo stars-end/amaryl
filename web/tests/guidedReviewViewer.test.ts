@@ -132,6 +132,30 @@ describe('GuidedReviewViewer: valid review', () => {
     assert.doesNotMatch(html, /<textarea\b/)
     assert.doesNotMatch(html, /data-testid="[^"]*(?:comment|approve)[^"]*"/i)
   })
+
+  it('paints the tab pill immediately, without a colour transition', () => {
+    const html = render({ guide: GUIDE, patch: PATCH })
+    const tag = (testid: string) => new RegExp(`<button\\b[^>]*data-testid="${testid}"[^>]*>`).exec(html)?.[0] || ''
+    const walkthrough = tag('review-tab-walkthrough')
+    const allFiles = tag('review-tab-all-files')
+    assert.ok(walkthrough && allFiles, 'both review tabs are buttons')
+    assert.doesNotMatch(walkthrough, /transition-colors/, 'the active pill paints at once, never mid-fade')
+    assert.doesNotMatch(allFiles, /transition-colors/, 'the active pill paints at once, never mid-fade')
+  })
+
+  it('uses break-words for hunk headers and a fixed-width coloured +/- prefix in the unified diff', () => {
+    const desktop = render({ guide: GUIDE, patch: PATCH })
+    const hunk = /<td\b[^>]*data-testid="review-hunk"[^>]*>/.exec(desktop)?.[0] || ''
+    assert.ok(hunk, 'the hunk separator renders')
+    assert.match(hunk, /\bbreak-words\b/)
+    assert.doesNotMatch(hunk, /\bbreak-all\b/)
+    const phone = render({ guide: GUIDE, patch: PATCH, narrow: true })
+    const prefix = /<span\b[^>]*aria-hidden="true"[^>]*>/.exec(phone)?.[0] || ''
+    assert.ok(prefix, 'the unified diff renders a +/- prefix')
+    assert.match(prefix, /\binline-block\b/)
+    assert.match(prefix, /\bw-3\b/)
+    assert.match(prefix, /--color-diff-add/)
+  })
 })
 
 describe('GuidedReviewViewer: invalid guide', () => {
@@ -198,6 +222,10 @@ describe('GuidedReviewViewer: fetch states', () => {
     assert.doesNotMatch(html, /data-testid="review-error"/)
     assert.doesNotMatch(html, /data-testid="review-diff"/)
     assert.doesNotMatch(html, /data-testid="review-tab-walkthrough"/)
+    // The wrapper pads the card off the 390px phone edges.
+    const wrapper = /<div\b[^>]*data-testid="guided-review"[^>]*>/.exec(html)?.[0] || ''
+    assert.match(wrapper, /\bp-4\b/)
+    assert.match(wrapper, /\bmax-sm:p-3\b/)
   })
 
   it('keeps the error alert for other fetch failures', () => {
