@@ -162,6 +162,87 @@ def test_alert_store_dropbox_upsert_idempotence_corrupt_files_and_ttl(tmp_path: 
     assert reopened["resolved_at"] is None
 
 
+def test_alert_store_severity_normalization_preserves_critical_as_error(tmp_path: Path) -> None:
+    alerts_dir = tmp_path / "dx-alerts"
+    alerts_dir.mkdir()
+    t0 = datetime(2026, 12, 8, 22, 0, 0, tzinfo=timezone.utc)
+
+    # Dropbox files written by external agents: critical must never silently downgrade to warn.
+    for key, sev in (
+        ("sev:critical", "critical"),
+        ("sev:error", "error"),
+        ("sev:warn", "warn"),
+        ("sev:info", "info"),
+        ("sev:unknown", "bogus"),
+    ):
+        (alerts_dir / f"{key.replace(':', '_')}.json").write_text(
+            json.dumps({
+                "version": 1,
+                "key": key,
+                "severity": sev,
+                "status": "active",
+                "source": "ops",
+                "summary": f"Severity {sev}",
+                "created_at": "2026-12-08T22:00:00Z",
+                "updated_at": "2026-12-08T22:00:00Z",
+                "ttl_seconds": 3600,
+            }),
+            encoding="utf-8",
+        )
+
+    store = AlertStore(alerts_dir, default_ttl_seconds=3600)
+    active = {a["key"]: a["severity"] for a in store.list_active(now=t0)}
+    assert active == {
+        "sev:critical": "error",
+        "sev:error": "error",
+        "sev:warn": "warn",
+        "sev:info": "info",
+        "sev:unknown": "warn",
+    }
+
+    # Raising via the store accepts critical as an alias of error and rejects unknown values.
+    for key, sev, expected in (
+        ("raise:critical", "critical", "error"),
+        ("raise:error", "error", "error"),
+        ("raise:warn", "warn", "warn"),
+        ("raise:info", "info", "info"),
+    ):
+        rec, created = store.raise_alert_with_status(key=key, summary=f"Raise {sev}", severity=sev, now=t0)
+        assert created is True
+        assert rec["severity"] == expected
+    with pytest.raises(ValueError):
+        store.raise_alert_with_status(key="raise:unknown", summary="Unknown severity", severity="bogus", now=t0)
+
+    # Push payloads escalate both critical and error blockers to critical.
+    from amaryl.web.alerts import format_alert_push_payload
+
+    for sev, expected in (("critical", "critical"), ("error", "critical"), ("warn", "warning"), ("info", "warning")):
+        payload = format_alert_push_payload({"key": f"push:{sev}", "summary": "Blocked", "severity": sev})
+        assert payload["severity"] == expected
+
+
+def test_http_alerts_accepts_critical_severity_as_error(tmp_path: Path) -> None:
+    cfg = _live_cfg(tmp_path)
+    cfg.board_token = "board-tok"
+    app = create_app(cfg, unsafe_demo_auth=False, start_poller=False)
+    hdr = {"Authorization": "Bearer board-tok"}
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/alerts",
+            headers=hdr,
+            json={
+                "key": "blocker:critical-http",
+                "severity": "critical",
+                "source": "repo:lead-agy",
+                "summary": "Critical outage",
+            },
+        )
+        assert r.status_code == 201
+        assert r.json()["alert"]["severity"] == "error"
+        listed = client.get("/api/alerts", headers=hdr).json()["alerts"]
+        assert [a["severity"] for a in listed if a["key"] == "blocker:critical-http"] == ["error"]
+
+
 def test_path_traversal_rejection_and_safe_keys() -> None:
     assert safe_alert_key("stall:bd-example.1") == "stall_bd-example.1"
     for bad in ("", "   ", ".", "..", "../etc/passwd", "foo/../bar", "/etc/passwd", "a\\b", "a\x00b", "___", "..."):

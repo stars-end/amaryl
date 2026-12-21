@@ -22,6 +22,9 @@ from ..demo_data import load_demo_raw
 
 SAFE_ALERT_KEY_SUB_RE = re.compile(r"[^A-Za-z0-9._-]+")
 VALID_SEVERITIES = frozenset({"warn", "info", "error"})
+# `critical` is the push-notification escalation level; store it as `error` rather than
+# downgrading it to a routine `warn` notice.
+SEVERITY_ALIASES = {"critical": "error"}
 MAX_KEY_LEN = 256
 MAX_SAFE_KEY_LEN = 120
 MAX_TTL_SECONDS = 30 * 86400
@@ -30,6 +33,13 @@ MAX_PUSHED_HISTORY = 256
 
 def _clean_line(value: Any, limit: int = 400) -> str:
     return " ".join(str(value or "").split())[:limit]
+
+
+def normalize_alert_severity(value: Any) -> str:
+    """Map accepted severities onto the stored set without downgrading `critical`."""
+    raw = str(value or "warn").strip().lower()
+    mapped = SEVERITY_ALIASES.get(raw, raw)
+    return mapped if mapped in VALID_SEVERITIES else "warn"
 
 
 def safe_alert_key(key: Any) -> str:
@@ -84,7 +94,7 @@ def _normalize_record(
         return None
 
     raw_sev = str(raw.get("severity") or "warn").strip().lower()
-    severity = raw_sev if raw_sev in VALID_SEVERITIES else "warn"
+    severity = normalize_alert_severity(raw_sev)
 
     raw_status = str(raw.get("status") or "active").strip().lower()
     status = "resolved" if raw_status == "resolved" else "active"
@@ -460,6 +470,7 @@ class AlertStore:
             raise ValueError("Alert summary cannot be empty.")
 
         sev_raw = str(severity or "warn").strip().lower()
+        sev_raw = SEVERITY_ALIASES.get(sev_raw, sev_raw)
         if sev_raw not in VALID_SEVERITIES:
             raise ValueError(f"Invalid alert severity: {severity!r}")
 
@@ -636,7 +647,7 @@ def format_alert_push_payload(alert: dict[str, Any]) -> dict[str, str]:
     body = (f"{summary} — {action}" if action else summary)[:1000] or "Operational blocker detected"
     tag_key = safe_alert_key(str(alert.get("key") or "alert"))
     raw_sev = str(alert.get("severity") or "warn").strip().lower()
-    push_severity = "critical" if raw_sev == "error" else "warning"
+    push_severity = "critical" if raw_sev in ("critical", "error") else "warning"
     return {
         "title": f"Blocker: {source}"[:120],
         "body": body,
