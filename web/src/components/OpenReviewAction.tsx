@@ -9,6 +9,7 @@
  */
 import { FileDiff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import type { ArtifactManifest } from '@/lib/artifactsGallery'
 
 export interface OpenReviewActionProps {
@@ -29,7 +30,9 @@ export function OpenReviewAction({ review, onOpenReview, testId, subtle = false,
       type="button"
       variant={subtle ? 'ghost' : 'outline'}
       size="sm"
-      className={className}
+      // A standalone action is a touch-sized target on a phone, like every other button of
+      // the app's primary size; a subtle one sits beside the link it belongs to.
+      className={cn(!subtle && 'max-sm:h-11 max-sm:px-3', className)}
       data-testid={testId}
       data-artifact-id={review.id}
       title={review.title ? `Open review: ${review.title}` : 'Open review'}

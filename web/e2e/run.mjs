@@ -11,7 +11,9 @@
  * full-window carousel with Pick and its viewer's Annotate mode, then the guided
  * code review viewer (#/review) and its verdict gate (Approve / Send feedback, the
  * fail-closed Approve gate, the passkey path for a linked Red Zone gate), then
- * opening a stored review artifact from the gallery (#/review?artifact=<id>), against the built
+ * opening a stored review artifact from the gallery (#/review?artifact=<id>), then
+ * Open review from an Inbox item and from a PR link (the review each one matches, and
+ * no action when none does), against the built
  * `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -77,6 +79,7 @@ const SPECS = [
   'artifactsVideo.e2e.mjs',
   'guidedReview.e2e.mjs',
   'reviewArtifact.e2e.mjs',
+  'openReview.e2e.mjs',
   'reviewVerdict.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {

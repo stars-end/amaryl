@@ -2910,6 +2910,10 @@ export function App() {
   // is owned by the surface it sits in: the main view keeps its option choice and unsent-note
   // guard, and the rail keeps its own, so two cards on one screen never share that state. The
   // rail only reads: its stepper and Back move the rail's selection, never the main route.
+  // Open review, from an Inbox item or a PR link: the guided review viewer for that stored
+  // review artifact. The gallery's own Open review takes the same route. Declared before
+  // `renderAsk`, which runs below and closes over it.
+  const openReview = (artifactId: string) => navigate({ name: 'review', artifactId })
   const renderAsk = (item: QueueItem | null, surface: 'main' | 'rail') => {
     const rail = surface === 'rail'
     const discussLabel = discussRepoLabelFor(item)
@@ -3006,10 +3010,6 @@ export function App() {
     if (origin) setSessionReturnOrigin(origin)
     openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
   }
-  // Open review, from an Inbox item or a PR link: the guided review viewer for that stored
-  // review artifact. The gallery's own Open review takes the same route.
-  const openReview = (artifactId: string) => navigate({ name: 'review', artifactId })
-
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
     view = (

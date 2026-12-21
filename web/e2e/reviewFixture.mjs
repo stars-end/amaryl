@@ -202,6 +202,18 @@ export function reviewPayload(fixture) {
 export const REVIEW_ARTIFACT_PATH = 'worktrees/lumen-park/.amaryl-artifacts/checkout.review.json'
 export const REVIEW_ARTIFACT_BODY = Buffer.from(JSON.stringify({ guide: REVIEW_GUIDE, patch: REVIEW_PATCH }), 'utf8')
 
+/**
+ * A second synthetic stored review, about the fixture pull request (`acme/widgets#42`).
+ * It is owned by ANOTHER session than the first (`harbor-lane:oc`, which has no Inbox
+ * row): so the Open review e2e proves a PR link is matched by the PR it names, and never
+ * by the session that happens to own a review.
+ */
+export const REVIEW_PR_ARTIFACT_PATH = 'worktrees/harbor-lane/.amaryl-artifacts/pr-42.review.json'
+export const REVIEW_PR_ARTIFACT_BODY = Buffer.from(
+  JSON.stringify({ guide: REVIEW_GUIDE, patch: REVIEW_PATCH, pr: { repo: PR_REPO, number: PR_NUMBER, head_sha: prStatus().head_sha } }),
+  'utf8',
+)
+
 /** The live PR status `/api/review/pr-status` serves for a verdict fixture. */
 export function reviewPrStatus(fixture) {
   return REVIEW_VERDICT_FIXTURES[fixture]?.status ?? null

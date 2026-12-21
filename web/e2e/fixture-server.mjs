@@ -52,10 +52,38 @@ import {
 import {
   REVIEW_ARTIFACT_BODY,
   REVIEW_ARTIFACT_PATH,
+  REVIEW_PR,
+  REVIEW_PR_ARTIFACT_BODY,
+  REVIEW_PR_ARTIFACT_PATH,
   REVIEW_VERDICT_FIXTURES,
   reviewPayload,
   reviewPrStatus,
 } from './reviewFixture.mjs'
+
+/** The synthetic stored review files, by the path an agent publishes them from. */
+const REVIEW_ARTIFACT_SOURCES = {
+  [REVIEW_ARTIFACT_PATH]: { body: REVIEW_ARTIFACT_BODY },
+  [REVIEW_PR_ARTIFACT_PATH]: { body: REVIEW_PR_ARTIFACT_BODY },
+}
+
+/**
+ * The PR a stored review file is about, `{repo, number}`, or null. Mirrors the real
+ * store: the ref is read from the file's own validated bytes and recorded on its file
+ * record, never taken from the request, and only these two fields (a PR link carries
+ * no head).
+ */
+function reviewFilePr(body) {
+  let parsed
+  try {
+    parsed = JSON.parse(Buffer.from(body).toString('utf8'))
+  } catch {
+    return null
+  }
+  const pr = parsed?.pr
+  const repo = typeof pr?.repo === 'string' ? pr.repo : ''
+  const number = typeof pr?.number === 'number' && Number.isInteger(pr.number) && pr.number > 0 ? pr.number : 0
+  return /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repo) && number > 0 ? { repo, number } : null
+}
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -164,6 +192,19 @@ const needsYou = new Set()
  * (`updated_at#<count>`) without ever resolving it. Cleared by `/__fixture/reset`.
  */
 const commentsById = new Map()
+
+/** The fixture pull request's link, from the `{repo, number}` the review fixtures name it by. */
+const PR_URL = `https://github.com/${REVIEW_PR.repo}/pull/${REVIEW_PR.number}`
+
+/**
+ * The shipped Bead's own thread: its delivery comment names the pull request, as a real
+ * shipped Bead's does. The issue detail extracts the PR link from it, which is where the
+ * Open review e2e matches a PR link to the stored review of that PR.
+ */
+function shippedPrComments(id) {
+  if (id !== 'fx-shipped-1') return []
+  return [{ id: 'c-fx-shipped-1-pr', author: 'fixture-lead', author_label: 'Fixture lead', created_at: agoMin(14), text: `Merged in ${PR_URL}` }]
+}
 
 /** Whether the bound (Group C) gates are in the Needs Decision list; on through `/__fixture/bound-gates`. */
 let boundGatesOn = false
@@ -322,10 +363,9 @@ function readSyntheticArtifactSource(rawPath) {
   for (const fixture of Object.values(ARTIFACT_DIAGRAM_FIXTURE_PATHS)) {
     if (text === fixture.path) return { name: path.posix.basename(text), body: fixture.body, kind: fixture.kind, mime: fixture.mime }
   }
-  // The synthetic `*.review.json` artifact the review-artifact e2e publishes.
-  if (text === REVIEW_ARTIFACT_PATH) {
-    return { name: path.posix.basename(text), body: REVIEW_ARTIFACT_BODY, kind: 'reviewjson', mime: 'application/json' }
-  }
+  // The synthetic `*.review.json` artifacts the review e2es publish.
+  const review = REVIEW_ARTIFACT_SOURCES[text]
+  if (review) return { name: path.posix.basename(text), body: review.body, kind: 'reviewjson', mime: 'application/json' }
   return null
 }
 
@@ -379,6 +419,9 @@ function ingestFixtureArtifact(body) {
     bytes: source.body.length,
     sha256: sha256Hex(source.body),
   }))
+  // A review's PR, on the file record of the listing, as the real store records it. Not part of
+  // the id seed below: the id is the id of the artifact's content alone.
+  const filePrs = sources.map((source) => (source.kind === 'reviewjson' ? reviewFilePr(source.body) : null))
   const title = String(body?.title || sources[0].name).trim()
   const ownerTarget = String(body?.ownerTarget || body?.owner_target || '').trim()
   const ownerHarness = String(body?.ownerHarness || body?.owner_harness || '').trim()
@@ -389,7 +432,8 @@ function ingestFixtureArtifact(body) {
   const existing = artifactsById.get(id)
   if (existing) return { status: 200, body: existing.manifest }
   const createdAt = now().replace(/\.\d{3}Z$/, 'Z')
-  const manifest = { id, repo, ownerTarget, ownerHarness, title, createdAt, status, files: fileRecords, widgets }
+  const withPr = fileRecords.map((record, i) => (filePrs[i] ? { ...record, pr: filePrs[i] } : record))
+  const manifest = { id, repo, ownerTarget, ownerHarness, title, createdAt, status, files: withPr, widgets }
   artifactsById.set(id, { manifest, files: new Map(fileRecords.map((record, i) => [record.name, sources[i].body])) })
   return { status: 200, body: manifest }
 }
@@ -1615,7 +1659,7 @@ const server = createServer(async (req, res) => {
           updated_at: item?.updated_at || now(),
           ...(rich ? { description: 'Fixture description for fx-gate-other: the gate body that only the detail endpoint carries.' } : {}),
         },
-        comments: commentsById.get(id) || [],
+        comments: [...shippedPrComments(id), ...(commentsById.get(id) || [])],
         ask: item || undefined,
         answer: item?.answer ? { id: 'fixture-answer', created_at: item.answered_at || now(), text: item.answer } : null,
         ...(rich ? { decision_view: decisionViewFixture } : {}),
