@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
@@ -45,10 +45,12 @@ from ..artifacts import (
     serving_content,
 )
 from ..backend import (
+    _clean_github_repo,
     _run_bd,
     default_repo_for_issue,
     extract_peer_reviews,
     fetch_detail,
+    github_pr_view,
     revision_is_stale,
     stamp_now,
     validate_bead_id,
@@ -1611,6 +1613,32 @@ def create_app(
     ) -> dict[str, Any]:
         """Guided review source placeholder: no session has sent a review yet."""
         raise HTTPException(status_code=404, detail="No review loaded")
+
+    @app.get("/api/review/pr-status")
+    async def api_review_pr_status(
+        repo: str = Query(min_length=3, max_length=140),
+        number: int = Query(gt=0),
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        """Live head SHA and CI rollup of one GitHub pull request, read with the host `gh` login.
+
+        `repo` must be exactly `owner/name` and `number` a positive integer, so
+        neither can reach `gh` as an option or a second argument. The lookup
+        fails closed: any error or timeout answers `ci: unknown` and no head
+        SHA, which the review viewer treats as "do not approve".
+        """
+        if not _clean_github_repo(repo):
+            raise HTTPException(status_code=422, detail="repo must be owner/name")
+        status = await asyncio.to_thread(github_pr_view, repo, number)
+        return JSONResponse(
+            {
+                "head_sha": status.head_sha,
+                "ci": status.ci,
+                "failing_count": status.failing_count,
+                "pending_count": status.pending_count,
+            },
+            headers={"Cache-Control": "private, no-store"},
+        )
 
     @app.get("/api/review-targets")
     async def api_review_targets(

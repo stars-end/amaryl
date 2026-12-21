@@ -1680,36 +1680,148 @@ def _comment_indicates_pr_merged(text: str, pr_number: int, repo: str = "") -> b
     return False
 
 
+_GH_REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}[A-Za-z0-9])?/[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_])?")
+# A `CheckRun` conclusion that is a failure. SUCCESS, SKIPPED, NEUTRAL and
+# CANCELLED (not run) are not failures; the in-progress statuses are pending.
+_GH_FAILED_CONCLUSIONS = frozenset({"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"})
+_GH_PENDING_STATUSES = frozenset({"IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED"})
+_GH_FAILED_CONTEXT_STATES = frozenset({"FAILURE", "ERROR"})
+_GH_PENDING_CONTEXT_STATES = frozenset({"PENDING", "EXPECTED"})
+_GH_TIMEOUT_S = 3.0
+_GH_FIELDS = "state,mergedAt,headRefOid,statusCheckRollup"
+
+
+@dataclass(frozen=True)
+class GithubPrStatus:
+    """One `gh pr view` read, or why it could not be made.
+
+    `ok` is False for every failure (bad arguments, a nonzero exit, a timeout,
+    a missing `gh`, output that is not the expected JSON), and `error` names
+    which. A failed read never carries a head SHA or a CI verdict: `ci` is
+    `unknown`, so a caller that must fail closed only has to test `ci`.
+    """
+
+    ok: bool
+    state: str = ""
+    merged: bool = False
+    head_sha: str = ""
+    ci: str = "unknown"
+    failing_count: int = 0
+    pending_count: int = 0
+    error: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.ok:
+            object.__setattr__(self, "ci", "unknown")
+
+
+def _clean_github_repo(repo: str) -> str:
+    """A GitHub `owner/name`, or "" when `repo` is not exactly that.
+
+    The value is passed to `gh --repo`, so it must not be able to read as an
+    option, a second argument, or a path: one `/`, and only the characters
+    GitHub uses in owner and repository names. Nothing is repaired. Whitespace
+    or any other character outside the pattern is refused rather than trimmed,
+    so what reaches `gh` is byte-for-byte the value that was validated.
+    """
+    if not isinstance(repo, str):
+        return ""
+    return repo if _GH_REPO_RE.fullmatch(repo) else ""
+
+
+def _check_rollup_counts(rollup: Any) -> tuple[int, int]:
+    """Count failing and pending entries in a `statusCheckRollup` list."""
+    failing = 0
+    pending = 0
+    if not isinstance(rollup, list):
+        return 0, 0
+    for entry in rollup:
+        if not isinstance(entry, dict):
+            pending += 1
+            continue
+        conclusion = str(entry.get("conclusion") or "").upper()
+        status = str(entry.get("status") or "").upper()
+        context_state = str(entry.get("state") or "").upper()
+        if conclusion in _GH_FAILED_CONCLUSIONS or context_state in _GH_FAILED_CONTEXT_STATES:
+            failing += 1
+        elif status in _GH_PENDING_STATUSES or context_state in _GH_PENDING_CONTEXT_STATES:
+            pending += 1
+        elif status == "COMPLETED" or context_state in {"SUCCESS", "SKIPPED", "NEUTRAL", "STALE"}:
+            continue
+        else:
+            # An entry whose shape is not understood is not a pass.
+            pending += 1
+    return failing, pending
+
+
+def github_pr_view(repo: str, pr_number: int) -> GithubPrStatus:
+    """Read one GitHub pull request with the host's `gh` login.
+
+    This is the single owner of the `gh pr view` call: the same argument
+    validation for every caller, a 3s timeout, no shell and no inherited
+    stdin, and a typed result instead of an exception. It adds no credential:
+    `gh` authenticates with the login the host already has.
+    """
+    clean_repo = _clean_github_repo(repo)
+    if not clean_repo or not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
+        return GithubPrStatus(ok=False, error="invalid_arguments")
+    try:
+        proc = subprocess.run(
+            ["gh", "pr", "view", str(pr_number), "--repo", clean_repo, "--json", _GH_FIELDS],
+            capture_output=True,
+            text=True,
+            timeout=_GH_TIMEOUT_S,
+            check=False,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return GithubPrStatus(ok=False, error="timeout")
+    except (OSError, subprocess.SubprocessError):
+        return GithubPrStatus(ok=False, error="os_error")
+    if proc.returncode != 0:
+        return GithubPrStatus(ok=False, error="gh_failed")
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return GithubPrStatus(ok=False, error="bad_output")
+    if not isinstance(data, dict):
+        return GithubPrStatus(ok=False, error="bad_output")
+    state = str(data.get("state") or "").upper()
+    head = data.get("headRefOid")
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-fA-F]{7,40}", head):
+        return GithubPrStatus(ok=False, error="bad_output")
+    failing, pending = _check_rollup_counts(data.get("statusCheckRollup"))
+    ci = "failing" if failing else ("pending" if pending else "passing")
+    return GithubPrStatus(
+        ok=True,
+        state=state,
+        merged=state == "MERGED" or bool(data.get("mergedAt")),
+        head_sha=head.lower(),
+        ci=ci,
+        failing_count=failing,
+        pending_count=pending,
+    )
+
+
 def _is_github_pr_merged(repo: str, pr_number: int) -> bool:
-    """Cached, fail-open check for whether `repo#pr_number` is merged on GitHub."""
-    clean_repo = (repo or "").strip()
-    if not clean_repo or "/" not in clean_repo or pr_number <= 0:
+    """Cached, fail-open check for whether `repo#pr_number` is merged on GitHub.
+
+    Fail-open: any failed read answers "not merged" (never raises), so a
+    missing `gh` or a GitHub outage cannot hold a peer-review hold open.
+    """
+    if not _clean_github_repo(repo) or not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
         return False
-    key = (clean_repo.lower(), int(pr_number))
+    key = (_clean_github_repo(repo).lower(), int(pr_number))
     now = time.monotonic()
     cached = _PR_MERGE_CACHE.get(key)
     if cached is not None:
         merged, ts = cached
         if merged or (now - ts) < _PR_MERGE_CACHE_TTL_S:
             return merged
-    try:
-        proc = subprocess.run(
-            ["gh", "pr", "view", str(pr_number), "--repo", clean_repo, "--json", "state,mergedAt"],
-            capture_output=True,
-            text=True,
-            timeout=3.0,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            data = json.loads(proc.stdout)
-            state = str(data.get("state") or "").upper()
-            merged = state == "MERGED" or bool(data.get("mergedAt"))
-            _PR_MERGE_CACHE[key] = (merged, now)
-            return merged
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
-    _PR_MERGE_CACHE[key] = (False, now)
-    return False
+    merged = github_pr_view(repo, pr_number).merged
+    _PR_MERGE_CACHE[key] = (merged, now)
+    return merged
 
 
 def _parse_round(kv: dict[str, str], text: str) -> int | None:
