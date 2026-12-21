@@ -1,0 +1,932 @@
+"""Durable Amaryl-owned ACP schedules: store, scheduler loop, routes, client, and CLI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+from fastapi.testclient import TestClient
+
+from amaryl.acp_client import RemoteAgyAcpClient
+from amaryl.acp_daemon import _make_acp_uvicorn_server, create_acp_app
+from amaryl.acp_schedules import (
+    MIN_SCHEDULE_INTERVAL_SECONDS,
+    next_cron_tick,
+    parse_cron,
+    parse_duration,
+)
+from amaryl.cli import main as cli_main
+from amaryl.config import BoardConfig
+
+
+FAKE_SCHEDULE_ACP_SCRIPT = textwrap.dedent(
+    """\
+    import json, sys, time
+
+    log_path = sys.argv[1] if len(sys.argv) > 1 else ""
+    counter = 0
+
+    def emit(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+    def log(method, params):
+        if not log_path:
+            return
+        with open(log_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"method": method, "params": params}) + "\\n")
+            handle.flush()
+
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        msg = json.loads(raw)
+        mid = msg.get("id")
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        log(method, params)
+
+        if method == "initialize":
+            emit({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentInfo": {"name": "Schedule Fake ACP", "version": "1.0.0"},
+                    "agentCapabilities": {"loadSession": True},
+                },
+            })
+        elif method == "session/new":
+            counter += 1
+            sid = f"sched-sid-{counter:04d}"
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid, "configOptions": []}})
+        elif method == "session/load":
+            sid = params.get("sessionId", "")
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid, "configOptions": []}})
+        elif method == "session/prompt":
+            sid = params.get("sessionId", "")
+            blocks = params.get("prompt") or []
+            text = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            if "SLOW" in text:
+                emit({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "slow-start "}},
+                    },
+                })
+                time.sleep(0.6)
+                emit({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"slow-done: {text}"}},
+                    },
+                })
+            else:
+                emit({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"reply: {text}"}},
+                    },
+                })
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif method == "session/close":
+            emit({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif method == "session/cancel":
+            pass
+    """
+)
+
+
+class FakeClock:
+    """Thread-safe injectable epoch clock for the scheduler."""
+
+    def __init__(self, start: float = 1_700_000_000.0) -> None:
+        self._t = float(start)
+        self._lock = threading.Lock()
+
+    def __call__(self) -> float:
+        with self._lock:
+            return self._t
+
+    def advance(self, seconds: float) -> float:
+        with self._lock:
+            self._t += float(seconds)
+            return self._t
+
+    def set(self, value: float) -> float:
+        with self._lock:
+            self._t = float(value)
+            return self._t
+
+
+class RunningScheduleDaemon:
+    """Run create_acp_app on a real 0600 Unix socket in a background thread."""
+
+    def __init__(
+        self,
+        cfg: BoardConfig,
+        sock_path: Path,
+        command: list[str],
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.sock_path = sock_path
+        self.command = command
+        self.clock = clock
+        self.app = None
+        self._server = None
+        self._thread: threading.Thread | None = None
+        self._listener = None
+
+    def start(self) -> None:
+        import socket
+        import stat
+
+        from amaryl.acp_client import probe_acp_daemon
+
+        self.sock_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(self.sock_path):
+            self.sock_path.unlink()
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old_umask = os.umask(0o177)
+        try:
+            listener.bind(str(self.sock_path))
+        finally:
+            os.umask(old_umask)
+        os.chmod(self.sock_path, 0o600)
+        listener.listen()
+        self._listener = listener
+
+        app = create_acp_app(self.cfg, command=self.command, clock=self.clock)
+        self.app = app
+        server = _make_acp_uvicorn_server(app, log_level="error", timeout_graceful_shutdown=3)
+        self._server = server
+
+        def _serve() -> None:
+            asyncio.run(server.serve(sockets=[listener]))
+
+        thread = threading.Thread(target=_serve, daemon=True)
+        thread.start()
+        self._thread = thread
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if probe_acp_daemon(self.sock_path, timeout=0.25):
+                return
+            time.sleep(0.05)
+        raise RuntimeError("amaryl-acp test daemon failed to start")
+
+    def wake(self) -> None:
+        if self.app is not None:
+            self.app.state.schedule_scheduler.wake()
+
+    def stop(self) -> None:
+        if self.app is not None:
+            try:
+                self.app.state.agy_manager.notify_shutdown()
+            except Exception:
+                pass
+        if self._server is not None:
+            self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(timeout=8.0)
+        if self._listener is not None:
+            try:
+                self._listener.close()
+            except OSError:
+                pass
+        if os.path.lexists(self.sock_path):
+            try:
+                self.sock_path.unlink()
+            except OSError:
+                pass
+
+
+def _make_cfg(tmp_path: Path, repo: Path) -> BoardConfig:
+    return BoardConfig(
+        agy_enabled=True,
+        agy_mode="daemon",
+        agy_sessions_file=tmp_path / "agy-sessions.json",
+        agy_queue_db=tmp_path / "acp-queue.sqlite",
+        agy_control_socket=tmp_path / "agy-acp.sock",
+        agy_targets={"repo:agy": repo},
+    )
+
+
+def _make_app(tmp_path: Path, *, clock: FakeClock | None = None):
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _make_cfg(tmp_path, repo)
+    app = create_acp_app(
+        cfg,
+        command=[sys.executable, str(fake_script), str(log_path)],
+        clock=clock,
+    )
+    return app, cfg, log_path
+
+
+def _user_texts(snap: dict[str, Any]) -> list[str]:
+    return [str(m.get("text") or "") for m in snap.get("messages", []) if m.get("role") == "user"]
+
+
+def _count_text(snap: dict[str, Any], needle: str) -> int:
+    return sum(1 for text in _user_texts(snap) if needle in text)
+
+
+def _wait_until(predicate: Callable[[], Any], *, timeout: float = 8.0, interval: float = 0.03) -> Any:
+    deadline = time.monotonic() + timeout
+    last: Any = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    raise AssertionError(f"condition not reached before timeout; last={last!r}")
+
+
+def _read_methods(log_path: Path) -> list[dict[str, Any]]:
+    if not log_path.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            out.append(json.loads(line))
+    return out
+
+
+def test_cron_parser_duration_and_next_tick() -> None:
+    expr = parse_cron("*/15 * * * *")
+    assert expr.minutes == frozenset({0, 15, 30, 45})
+    assert parse_cron("0 9 * * 1-5").weekdays == frozenset({1, 2, 3, 4, 5})
+    assert parse_cron("30 8 1 JAN MON").months == frozenset({1})
+    assert parse_cron("0 0 * * 7").weekdays == frozenset({0})
+
+    base = 1_700_000_000  # 2023-11-14T22:13:20Z
+    next_ts = next_cron_tick("*/15 * * * *", base, "UTC")
+    expected_dt = datetime.fromtimestamp(next_ts, tz=timezone.utc)
+    assert expected_dt.minute in {0, 15, 30, 45}
+    assert expected_dt.second == 0
+    assert next_ts > base
+    assert next_ts - base <= 15 * 60
+
+    weekday_ts = next_cron_tick("0 9 * * 1-5", base, "UTC")
+    weekday_dt = datetime.fromtimestamp(weekday_ts, tz=timezone.utc)
+    assert weekday_dt.hour == 9 and weekday_dt.minute == 0
+    assert weekday_dt.weekday() < 5
+    assert weekday_ts > base
+
+    assert parse_duration("15m") == 900
+    assert parse_duration("1h") == 3600
+    assert parse_duration("1h30m") == 5400
+    assert parse_duration("90s") == 90
+    assert parse_duration("2d") == 172800
+
+    for bad in ("", "0m", "1x", "m", "1m junk"):
+        with pytest.raises(ValueError):
+            parse_duration(bad)
+    for bad_cron in ("* * * *", "* * * * * *", "61 * * * *", "*/0 * * * *", "0 0 30 2 *"):
+        with pytest.raises(ValueError):
+            parse_cron(bad_cron)
+    assert MIN_SCHEDULE_INTERVAL_SECONDS == 60
+
+
+def test_schedule_routes_strict_validation_and_filtering(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    app, cfg, _ = _make_app(tmp_path, clock=clock)
+    t0 = int(clock())
+    with TestClient(app) as client:
+        ok_body = {
+            "target": "repo:agy",
+            "name": "nightly",
+            "prompt": "check the repo",
+            "kind": "every",
+            "spec": "1m",
+            "tz": "UTC",
+            "created_by": "test",
+        }
+        resp = client.post("/schedules", json=ok_body)
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["id"] == data["schedule"]["id"]
+        assert data["target"] == "repo:agy"
+        assert data["status"] == "active"
+        assert data["next_run_at"] == t0 + 60
+        assert data["runs_completed"] == 0
+        assert data["created_by"] == "test"
+
+        listing = client.get("/schedules")
+        assert listing.status_code == 200
+        assert len(listing.json()["schedules"]) == 1
+        assert client.get("/schedules", params={"target": "repo:agy"}).json()["schedules"]
+        assert client.get("/schedules", params={"target": "other:agy"}).json()["schedules"] == []
+
+        bad_cases = [
+            {**ok_body, "target": "missing:agy"},
+            {**ok_body, "prompt": "x" * (16 * 1024 + 1)},
+            {**ok_body, "prompt": "   "},
+            {**ok_body, "kind": "hourly"},
+            {**ok_body, "spec": "30s"},
+            {**ok_body, "spec": "1m", "kind": "once"},
+            {**ok_body, "kind": "once", "spec": "in 30s"},
+            {**ok_body, "kind": "once", "spec": "in 1m", "max_runs": 0},
+            {**ok_body, "kind": "cron", "spec": "not a cron"},
+            {**ok_body, "kind": "cron", "spec": "61 * * * *"},
+            {**ok_body, "kind": "cron", "spec": "0 0 30 2 *"},
+            {**ok_body, "tz": "Not/A_Zone"},
+            {**ok_body, "max_runs": 0},
+            {**ok_body, "max_runs": -3},
+            {**ok_body, "expires_at": t0 - 1},
+            {**ok_body, "expires_at": "2000-01-01T00:00:00Z"},
+            {**ok_body, "kind": "once", "spec": f"at {datetime.fromtimestamp(t0 + 30, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"},
+        ]
+        for body in bad_cases:
+            bad = client.post("/schedules", json=body)
+            assert bad.status_code == 400, f"expected 400 for {body!r}, got {bad.status_code}: {bad.text}"
+            assert bad.json()["ok"] is False
+
+        exact_limit = client.post("/schedules", json={**ok_body, "prompt": "y" * (16 * 1024)})
+        assert exact_limit.status_code == 201
+
+        once_at = client.post(
+            "/schedules",
+            json={
+                **ok_body,
+                "kind": "once",
+                "spec": f"at {datetime.fromtimestamp(t0 + 120, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            },
+        )
+        assert once_at.status_code == 201
+        assert once_at.json()["next_run_at"] == t0 + 120
+
+        cron_ok = client.post("/schedules", json={**ok_body, "kind": "cron", "spec": "*/5 * * * *"})
+        assert cron_ok.status_code == 201
+        assert cron_ok.json()["next_run_at"] > t0
+
+        missing = client.delete("/schedules/999999")
+        assert missing.status_code == 404
+
+        first_id = data["id"]
+        cancelled = client.delete(f"/schedules/{first_id}")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["cancelled"] is True
+        assert cancelled.json()["status"] == "cancelled"
+        assert cancelled.json()["next_run_at"] is None
+
+
+def test_every_schedule_persists_across_daemon_restart_and_fires_once(tmp_path: Path) -> None:
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    sock = tmp_path / "agy-acp.sock"
+    clock = FakeClock(1_700_000_000.0)
+    cfg = _make_cfg(tmp_path, repo)
+    command = [sys.executable, str(fake_script), str(log_path)]
+
+    daemon = RunningScheduleDaemon(cfg, sock, command, clock=clock)
+    daemon.start()
+    try:
+        async def _create() -> int:
+            client = RemoteAgyAcpClient(cfg, socket_path=sock, sync_interval=0.2)
+            await client.start()
+            try:
+                created = await client.create_schedule(
+                    "repo:agy",
+                    "persist me",
+                    kind="every",
+                    spec="1m",
+                    name="persisted",
+                    tz="UTC",
+                    created_by="test",
+                )
+                return int(created["id"])
+            finally:
+                await client.stop()
+
+        schedule_id = asyncio.run(_create())
+    finally:
+        daemon.stop()
+
+    # Restart the daemon against the same SQLite DB: schedule survives.
+    daemon2 = RunningScheduleDaemon(cfg, sock, command, clock=clock)
+    daemon2.start()
+    try:
+        captured: list[dict[str, Any]] = []
+        mgr = daemon2.app.state.agy_manager
+        original_send = mgr.send_prompt
+
+        async def _spy(target_name: str, text: str, **kwargs: Any) -> dict[str, Any]:
+            captured.append({"target": target_name, "text": text, **kwargs})
+            return await original_send(target_name, text, **kwargs)
+
+        mgr.send_prompt = _spy  # type: ignore[method-assign]
+
+        async def _list() -> list[dict[str, Any]]:
+            client = RemoteAgyAcpClient(cfg, socket_path=sock, sync_interval=0.2)
+            await client.start()
+            try:
+                return await client.list_schedules()
+            finally:
+                await client.stop()
+
+        listed = asyncio.run(_list())
+        assert [row["id"] for row in listed] == [schedule_id]
+        assert listed[0]["name"] == "persisted"
+
+        t0 = 1_700_000_000
+        clock.set(t0 + 60)
+        daemon2.wake()
+
+        def _session_snapshot() -> dict[str, Any] | None:
+            async def _get() -> dict[str, Any]:
+                client = RemoteAgyAcpClient(cfg, socket_path=sock, sync_interval=0.2)
+                await client.start()
+                try:
+                    return await client.get_session("repo:agy", ensure_loaded=False)
+                finally:
+                    await client.stop()
+
+            return asyncio.run(_get())
+
+        _wait_until(lambda: _count_text(_session_snapshot() or {}, "persist me") >= 1)
+        snap = _session_snapshot() or {}
+        assert _count_text(snap, "persist me") == 1
+
+        schedule_calls = [c for c in captured if c.get("source") == "schedule"]
+        assert len(schedule_calls) == 1
+        call = schedule_calls[0]
+        assert call["text"] == "persist me"
+        assert call["allow_steer"] is False
+        assert call["queue_if_busy"] is True
+        assert call["idempotency_key"] == f"schedule:{schedule_id}:{t0 + 60}"
+
+        def _schedules() -> list[dict[str, Any]]:
+            async def _ls() -> list[dict[str, Any]]:
+                client = RemoteAgyAcpClient(cfg, socket_path=sock, sync_interval=0.2)
+                await client.start()
+                try:
+                    return await client.list_schedules()
+                finally:
+                    await client.stop()
+
+            return asyncio.run(_ls())
+
+        _wait_until(lambda: _schedules()[0]["runs_completed"] == 1)
+        row = _schedules()[0]
+        assert row["runs_completed"] == 1
+        assert row["next_run_at"] == t0 + 120
+        assert row["last_run_at"] == t0 + 60
+        assert row["last_status"] == "fired"
+
+        conn = sqlite3.connect(str(tmp_path / "acp-queue.sqlite"))
+        try:
+            seen = conn.execute(
+                "SELECT idempotency_key FROM idempotency_seen WHERE target = ?",
+                ("repo:agy",),
+            ).fetchall()
+            firing_rows = conn.execute(
+                "SELECT schedule_id, scheduled_ts, idempotency_key FROM schedule_firings"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert ("schedule:%d:%d" % (schedule_id, t0 + 60),) in seen
+        assert firing_rows == [(schedule_id, t0 + 60, f"schedule:{schedule_id}:{t0 + 60}")]
+
+        methods = [row["method"] for row in _read_methods(log_path)]
+        assert "session/cancel" not in methods
+    finally:
+        daemon2.stop()
+
+
+def test_downtime_coalesces_missed_ticks_to_one_firing_without_burst(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    app, cfg, _ = _make_app(tmp_path, clock=clock)
+    t0 = int(clock())
+    with TestClient(app) as client:
+        created = client.post(
+            "/schedules",
+            json={
+                "target": "repo:agy",
+                "prompt": "coalesce me",
+                "kind": "every",
+                "spec": "1m",
+                "tz": "UTC",
+            },
+        )
+        assert created.status_code == 201
+
+    # Simulate downtime across four missed ticks.
+    clock.set(t0 + 4 * 60 + 10)
+    app2, cfg2, _ = _make_app(tmp_path, clock=clock)
+    with TestClient(app2) as client2:
+        def _schedule_row() -> dict[str, Any]:
+            return client2.get("/schedules").json()["schedules"][0]
+
+        def _snap() -> dict[str, Any]:
+            return client2.get("/sessions/repo:agy", params={"ensure_loaded": "false"}).json()
+
+        _wait_until(lambda: _count_text(_snap(), "coalesce me") >= 1)
+        row = _wait_until(lambda: _schedule_row() if _schedule_row()["runs_completed"] >= 1 else None)
+        assert row["runs_completed"] == 1
+        assert row["next_run_at"] == t0 + 5 * 60
+        assert _count_text(_snap(), "coalesce me") == 1
+
+        # Waking again at the same clock does not burst or duplicate.
+        app2.state.schedule_scheduler.wake()
+        time.sleep(0.2)
+        assert _count_text(_snap(), "coalesce me") == 1
+        assert _schedule_row()["runs_completed"] == 1
+
+        # The next future tick fires exactly once.
+        clock.set(t0 + 5 * 60)
+        app2.state.schedule_scheduler.wake()
+        _wait_until(lambda: _schedule_row()["runs_completed"] == 2)
+        _wait_until(lambda: _count_text(_snap(), "coalesce me") == 2)
+        assert _schedule_row()["next_run_at"] == t0 + 6 * 60
+
+
+def test_cron_downtime_coalesces_and_advances_to_next_future_tick(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    app, cfg, _ = _make_app(tmp_path, clock=clock)
+    t0 = int(clock())
+    first_tick = next_cron_tick("* * * * *", t0, "UTC")
+    with TestClient(app) as client:
+        resp = client.post(
+            "/schedules",
+            json={
+                "target": "repo:agy",
+                "prompt": "cron coalesce",
+                "kind": "cron",
+                "spec": "* * * * *",
+                "tz": "UTC",
+            },
+        )
+        assert resp.status_code == 201
+        assert resp.json()["next_run_at"] == first_tick
+
+    missed_until = first_tick + 3 * 60 + 20
+    clock.set(missed_until)
+    app2, _, _ = _make_app(tmp_path, clock=clock)
+    with TestClient(app2) as client2:
+        def _snap() -> dict[str, Any]:
+            return client2.get("/sessions/repo:agy", params={"ensure_loaded": "false"}).json()
+
+        def _row() -> dict[str, Any]:
+            return client2.get("/schedules").json()["schedules"][0]
+
+        _wait_until(lambda: _count_text(_snap(), "cron coalesce") >= 1)
+        row = _wait_until(lambda: _row() if _row()["runs_completed"] >= 1 else None)
+        assert row["runs_completed"] == 1
+        assert _count_text(_snap(), "cron coalesce") == 1
+        expected_next = next_cron_tick("* * * * *", missed_until, "UTC")
+        assert row["next_run_at"] == expected_next
+        assert expected_next > missed_until
+
+
+def test_user_prompts_before_between_and_during_firings_never_cancel_reset_or_duplicate(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    t0 = int(clock())
+    app, cfg, log_path = _make_app(tmp_path, clock=clock)
+    with TestClient(app) as client:
+        mgr = app.state.agy_manager
+        captured: list[dict[str, Any]] = []
+        original_send = mgr.send_prompt
+
+        async def _spy(target_name: str, text: str, **kwargs: Any) -> dict[str, Any]:
+            captured.append({"target": target_name, "text": text, **kwargs})
+            return await original_send(target_name, text, **kwargs)
+
+        mgr.send_prompt = _spy  # type: ignore[method-assign]
+
+        created = client.post(
+            "/schedules",
+            json={
+                "target": "repo:agy",
+                "name": "slow schedule",
+                "prompt": "SLOW schedule ping",
+                "kind": "every",
+                "spec": "1m",
+                "tz": "UTC",
+            },
+        )
+        assert created.status_code == 201
+        schedule_id = created.json()["id"]
+
+        def _snap() -> dict[str, Any]:
+            return client.get("/sessions/repo:agy", params={"ensure_loaded": "false"}).json()
+
+        def _row() -> dict[str, Any]:
+            return client.get("/schedules").json()["schedules"][0]
+
+        # 1) User prompt before the first firing.
+        r = client.post(
+            "/sessions/repo:agy/prompt",
+            json={"text": "user before firing", "source": "web"},
+        )
+        assert r.status_code == 200
+        _wait_until(lambda: _count_text(_snap(), "user before firing") == 1)
+        assert _row()["next_run_at"] == t0 + 60
+        assert _row()["runs_completed"] == 0
+
+        # 2) A busy user turn at the due tick queues the firing without cancelling or resetting it.
+        clock.set(t0 + 60)
+        r = client.post(
+            "/sessions/repo:agy/prompt",
+            json={"text": "SLOW user busy", "source": "web"},
+        )
+        assert r.status_code == 200
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _row()["runs_completed"] == 1)
+        _wait_until(lambda: _count_text(_snap(), "SLOW schedule ping") == 1)
+        assert _count_text(_snap(), "SLOW schedule ping") == 1
+        row = _row()
+        assert row["next_run_at"] == t0 + 120
+        assert row["runs_completed"] == 1
+
+        # 3) A user prompt during the next firing (while its slow turn is active).
+        clock.set(t0 + 120)
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _count_text(_snap(), "SLOW schedule ping") == 2)
+        r = client.post(
+            "/sessions/repo:agy/prompt",
+            json={"text": "user during firing", "source": "web"},
+        )
+        assert r.status_code == 200
+        _wait_until(lambda: _count_text(_snap(), "user during firing") == 1)
+        row = _row()
+        assert row["runs_completed"] == 2
+        assert row["next_run_at"] == t0 + 180
+        assert _count_text(_snap(), "SLOW schedule ping") == 2
+
+        # Waking again at the same instant must not duplicate the firing.
+        app.state.schedule_scheduler.wake()
+        time.sleep(0.2)
+        assert _count_text(_snap(), "SLOW schedule ping") == 2
+        assert _row()["runs_completed"] == 2
+
+        # 4) Next tick still fires normally between user prompts.
+        clock.set(t0 + 180)
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _row()["runs_completed"] == 3)
+        _wait_until(lambda: _count_text(_snap(), "SLOW schedule ping") == 3)
+        assert _row()["next_run_at"] == t0 + 240
+        assert _count_text(_snap(), "SLOW schedule ping") == 3
+
+        schedule_calls = [c for c in captured if c.get("source") == "schedule"]
+        assert len(schedule_calls) == 3
+        for call, expected_ts in zip(schedule_calls, (t0 + 60, t0 + 120, t0 + 180)):
+            assert call["text"] == "SLOW schedule ping"
+            assert call["allow_steer"] is False
+            assert call["queue_if_busy"] is True
+            assert call["idempotency_key"] == f"schedule:{schedule_id}:{expected_ts}"
+
+    methods = [row["method"] for row in _read_methods(log_path)]
+    assert "session/cancel" not in methods
+
+
+def test_max_runs_expires_at_cancel_and_once_stop_future_firings(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    t0 = int(clock())
+    app, cfg, _ = _make_app(tmp_path, clock=clock)
+    with TestClient(app) as client:
+        def _create(body: dict[str, Any]) -> dict[str, Any]:
+            resp = client.post(
+                "/schedules",
+                json={
+                    "target": "repo:agy",
+                    "prompt": "tick",
+                    "kind": "every",
+                    "spec": "1m",
+                    "tz": "UTC",
+                    **body,
+                },
+            )
+            assert resp.status_code == 201, resp.text
+            return resp.json()
+
+        maxed = _create({"name": "maxed", "max_runs": 2})
+        expiring = _create({"name": "expiring", "expires_at": t0 + 90})
+        cancelled = _create({"name": "cancelled"})
+        once = _create({"name": "once", "kind": "once", "spec": "in 1m"})
+
+        def _rows() -> dict[str, dict[str, Any]]:
+            rows = client.get("/schedules").json()["schedules"]
+            return {row["name"]: row for row in rows}
+
+        def _snap() -> dict[str, Any]:
+            return client.get("/sessions/repo:agy", params={"ensure_loaded": "false"}).json()
+
+        # Cancel one schedule before any tick.
+        del_resp = client.delete(f"/schedules/{cancelled['id']}")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["status"] == "cancelled"
+
+        clock.set(t0 + 60)
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _rows()["maxed"]["runs_completed"] == 1)
+        _wait_until(lambda: _rows()["expiring"]["runs_completed"] == 1)
+        _wait_until(lambda: _rows()["once"]["runs_completed"] == 1)
+        _wait_until(lambda: _rows()["once"]["status"] == "completed")
+        assert _rows()["once"]["next_run_at"] is None
+        assert _rows()["cancelled"]["runs_completed"] == 0
+        assert _rows()["cancelled"]["next_run_at"] is None
+
+        # Expiry falls between ticks: no firing after expiry, and status becomes expired.
+        clock.set(t0 + 95)
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _rows()["expiring"]["status"] == "expired")
+        assert _rows()["expiring"]["next_run_at"] is None
+        assert _rows()["expiring"]["runs_completed"] == 1
+
+        # max_runs=2 allows exactly one more firing.
+        clock.set(t0 + 120)
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _rows()["maxed"]["runs_completed"] == 2)
+        _wait_until(lambda: _rows()["maxed"]["status"] == "completed")
+        assert _rows()["maxed"]["next_run_at"] is None
+
+        # Advancing further produces no more firings.
+        clock.set(t0 + 240)
+        app.state.schedule_scheduler.wake()
+        time.sleep(0.25)
+        rows = _rows()
+        assert rows["maxed"]["runs_completed"] == 2
+        assert rows["expiring"]["runs_completed"] == 1
+        assert rows["cancelled"]["runs_completed"] == 0
+        assert rows["once"]["runs_completed"] == 1
+        assert _count_text(_snap(), "tick") == 3
+
+
+def test_cli_schedule_create_list_cancel_human_and_json_against_daemon_socket(tmp_path: Path) -> None:
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sock = tmp_path / "agy-acp.sock"
+    log_path = tmp_path / "acp-methods.jsonl"
+    clock = FakeClock(1_700_000_000.0)
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        textwrap.dedent(
+            f"""\
+            [agy]
+            enabled = true
+            mode = "daemon"
+            sessions_file = "{(tmp_path / 'agy-sessions.json').as_posix()}"
+            queue_db = "{(tmp_path / 'acp-queue.sqlite').as_posix()}"
+            control_socket = "{sock.as_posix()}"
+
+            [agy.targets]
+            "repo:agy" = "{repo.as_posix()}"
+            """
+        ),
+        encoding="utf-8",
+    )
+    cfg = _make_cfg(tmp_path, repo)
+    daemon = RunningScheduleDaemon(cfg, sock, [sys.executable, str(fake_script), str(log_path)], clock=clock)
+    daemon.start()
+    try:
+        # JSON create with inline prompt.
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli_main(argv)
+            return code, out.getvalue(), err.getvalue()
+
+        code, out, err = _run_cli(
+            [
+                "schedule",
+                "create",
+                "--config",
+                str(cfg_path),
+                "--target",
+                "repo:agy",
+                "--name",
+                "json-inline",
+                "--kind",
+                "every",
+                "--spec",
+                "1m",
+                "--prompt",
+                "inline prompt",
+                "--json",
+            ]
+        )
+        assert code == 0, err
+        created = json.loads(out)
+        assert created["ok"] is True
+        assert created["target"] == "repo:agy"
+        assert created["prompt"] == "inline prompt"
+        assert created["status"] == "active"
+        first_id = int(created["id"])
+
+        prompt_file = tmp_path / "prompt.txt"
+        prompt_file.write_text("prompt from file\n", encoding="utf-8")
+        code, out, err = _run_cli(
+            [
+                "schedule",
+                "create",
+                "--config",
+                str(cfg_path),
+                "--target",
+                "repo:agy",
+                "--name",
+                "human-file",
+                "--kind",
+                "cron",
+                "--spec",
+                "*/5 * * * *",
+                "--tz",
+                "UTC",
+                "--prompt-file",
+                str(prompt_file),
+            ]
+        )
+        assert code == 0, err
+        assert "repo:agy" in out
+        assert "cron" in out
+        second_id = int(out.split("Created schedule", 1)[1].split()[0].strip(":"))
+
+        code, out, err = _run_cli(
+            ["schedule", "list", "--config", str(cfg_path), "--json"]
+        )
+        assert code == 0, err
+        listed = json.loads(out)
+        assert listed["ok"] is True
+        assert len(listed["schedules"]) == 2
+        by_id = {row["id"]: row for row in listed["schedules"]}
+        assert by_id[first_id]["name"] == "json-inline"
+        assert by_id[second_id]["prompt"].strip() == "prompt from file"
+
+        code, out, err = _run_cli(["schedule", "list", "--config", str(cfg_path)])
+        assert code == 0, err
+        assert "json-inline" in out and "human-file" in out
+        assert "repo:agy" in out
+
+        code, out, err = _run_cli(
+            [
+                "schedule",
+                "list",
+                "--config",
+                str(cfg_path),
+                "--target",
+                "repo:agy",
+                "--json",
+            ]
+        )
+        assert code == 0, err
+        assert len(json.loads(out)["schedules"]) == 2
+
+        code, out, err = _run_cli(
+            ["schedule", "cancel", str(first_id), "--config", str(cfg_path), "--json"]
+        )
+        assert code == 0, err
+        cancelled_json = json.loads(out)
+        assert cancelled_json["ok"] is True
+        assert cancelled_json["status"] == "cancelled"
+        assert cancelled_json["id"] == first_id
+
+        code, out, err = _run_cli(
+            ["schedule", "cancel", str(second_id), "--config", str(cfg_path)]
+        )
+        assert code == 0, err
+        assert "cancelled" in out.lower()
+
+        code, out, err = _run_cli(
+            ["schedule", "list", "--config", str(cfg_path), "--json"]
+        )
+        assert code == 0, err
+        statuses = {row["id"]: row["status"] for row in json.loads(out)["schedules"]}
+        assert statuses == {first_id: "cancelled", second_id: "cancelled"}
+    finally:
+        daemon.stop()
