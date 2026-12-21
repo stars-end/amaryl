@@ -2140,9 +2140,9 @@ export function App() {
   /**
    * Resolve a linked Red Zone gate with a review approval. This is the existing passkey
    * decision flow and nothing else: `answer` signs the verdict body with the founder's
-   * passkey (`/api/auth/challenge` -> WebAuthn -> `/api/answer`), so the gate can only be
-   * resolved by that passkey. It resolves true only once the answer is posted; a cancelled
-   * passkey or a refused write resolves false and posts nothing.
+   * passkey before anything is posted, so the gate can only be resolved by that passkey.
+   * It resolves true only once the answer is posted; a cancelled passkey or a refused
+   * write resolves false and posts nothing.
    */
   const onResolveReviewGate = useCallback(
     async (gate: string, draft: VerdictDraft, _title: string): Promise<boolean> => {
