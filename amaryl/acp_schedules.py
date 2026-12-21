@@ -447,14 +447,15 @@ class ScheduleScheduler:
     ) -> None:
         self._store = store
         self._deliver = deliver
-        self._clock = clock or time.time
+        self._clock = clock
         self._wake_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stopping = False
 
     def now(self) -> int:
-        return int(math.floor(float(self._clock())))
+        raw = self._clock() if self._clock is not None else time.time()
+        return int(math.floor(float(raw)))
 
     async def start(self) -> None:
         self._stopping = False

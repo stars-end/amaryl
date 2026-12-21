@@ -111,7 +111,9 @@ def create_acp_app(
         enable_control_socket=False,
         background_stall_seconds=cfg.agy_background_stall_seconds,
     )
-    effective_clock: Callable[[], float] = clock or time.time
+    def effective_clock() -> float:
+        return clock() if clock is not None else time.time()
+
     schedule_store = getattr(mgr, "_queue", None)
     if schedule_store is None:
         schedule_store = AcpQueueStore(None)

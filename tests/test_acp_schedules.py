@@ -521,6 +521,20 @@ def test_every_schedule_persists_across_daemon_restart_and_fires_once(tmp_path: 
 
         methods = [row["method"] for row in _read_methods(log_path)]
         assert "session/cancel" not in methods
+
+        async def _cancel() -> dict[str, Any]:
+            client = RemoteAgyAcpClient(cfg, socket_path=sock, sync_interval=0.2)
+            await client.start()
+            try:
+                return await client.cancel_schedule(schedule_id)
+            finally:
+                await client.stop()
+
+        cancelled = asyncio.run(_cancel())
+        assert cancelled["ok"] is True
+        assert cancelled["cancelled"] is True
+        assert cancelled["id"] == schedule_id
+        assert cancelled["status"] == "cancelled"
     finally:
         daemon2.stop()
 
@@ -895,15 +909,13 @@ def test_cli_schedule_create_list_cancel_human_and_json_against_daemon_socket(tm
         assert "repo:agy" in out
 
         code, out, err = _run_cli(
-            [
-                "schedule",
-                "list",
-                "--config",
-                str(cfg_path),
-                "--target",
-                "repo:agy",
-                "--json",
-            ]
+            ["schedule", "list", "--config", str(cfg_path), "--target", "repo:agy", "--json"]
+        )
+        assert code == 0, err
+        assert len(json.loads(out)["schedules"]) == 2
+
+        code, out, err = _run_cli(
+            ["schedule", "--config", str(cfg_path), "list", "--json"]
         )
         assert code == 0, err
         assert len(json.loads(out)["schedules"]) == 2
