@@ -14,6 +14,9 @@ import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatBriefTime } from '../views/homeScopesModel'
+import type { ReviewLinkIndex } from '../lib/reviewLinks'
+import { reviewForInboxItem } from '../lib/reviewLinks'
+import { OpenReviewAction } from '../components/OpenReviewAction'
 import type { HomeInboxData, HomeInboxSectionId, HomeInboxSelection, InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
 import {
   askKey,
@@ -62,6 +65,9 @@ export interface UnifiedInboxListProps {
   onSelect: (key: string) => void
   /** Re-runs the daily brief for one repo (`POST /api/scopes/<repo>/refresh`). */
   onRefreshBrief?: (repo: string) => void
+  /** The published reviews, by owning session: an artifact row offers Open review when its session has one. */
+  reviewLinks?: ReviewLinkIndex
+  onOpenReview?: (artifactId: string) => void
 }
 
 /** A reading row of the list: anything selectable that is not a gate. */
@@ -75,6 +81,9 @@ export interface UnifiedInboxRowProps {
   briefRefreshErrors?: Record<string, string>
   onSelect: (key: string) => void
   onRefreshBrief?: (repo: string) => void
+  /** The published reviews, by owning session: an artifact row offers Open review when its session has one. */
+  reviewLinks?: ReviewLinkIndex
+  onOpenReview?: (artifactId: string) => void
 }
 
 /** Selected border, else a hover rule: every reading row shares this tone. */
@@ -111,6 +120,7 @@ function RowButton({
   onClick,
   mark,
   markTop,
+  className,
   children,
 }: {
   isSelected: boolean
@@ -118,12 +128,16 @@ function RowButton({
   mark: ReactNode
   /** Tailwind top-margin utility for the leading mark. */
   markTop: string
+  className?: string
   children: ReactNode
 }) {
   return (
     <button
       type="button"
-      className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className={cn(
+        'flex w-full cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+        className,
+      )}
       aria-current={isSelected ? 'true' : undefined}
       onClick={onClick}
     >
@@ -137,19 +151,27 @@ function RowButton({
  * One reading row, rendered by its kind. The testid, the data attributes and
  * the class strings are the e2e gates' contract: change them there too.
  */
-export function UnifiedInboxRow({ item, selected, repoHues, refreshingBriefs, briefRefreshErrors, onSelect, onRefreshBrief }: UnifiedInboxRowProps) {
+export function UnifiedInboxRow({ item, selected, repoHues, refreshingBriefs, briefRefreshErrors, onSelect, onRefreshBrief, reviewLinks, onOpenReview }: UnifiedInboxRowProps) {
   const isSelected = selected.kind === item.kind && selected.key === item.key
   if (item.kind === 'artifact') {
     const meta = artifactMeta(item)
     return (
       <div
-        className={cn('mb-1 flex flex-col rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
+        // A row beside its action: the button takes the rest of the width, so an Open
+        // review action (only when this session has a review) sits at the trailing edge.
+        className={cn('mb-1 flex items-center rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
         data-selected={isSelected ? 'true' : undefined}
         data-testid="inbox-artifact-row"
         data-key={item.key}
         data-harness={item.harness}
       >
-        <RowButton isSelected={isSelected} onClick={() => onSelect(item.key)} mark={<ArtifactDot harness={item.harness} hue={repoHues?.[item.repo]} />} markTop="mt-1">
+        <RowButton
+          isSelected={isSelected}
+          onClick={() => onSelect(item.key)}
+          mark={<ArtifactDot harness={item.harness} hue={repoHues?.[item.repo]} />}
+          markTop="mt-1"
+          className="min-w-0 flex-1"
+        >
           <span className="line-clamp-2 text-[12.5px] leading-4.5 font-medium text-foreground">{artifactHeadline(item)}</span>
           <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
             {item.harness === 'agy' && <AgyStar size={9} className="shrink-0 text-muted-foreground" />}
@@ -164,6 +186,15 @@ export function UnifiedInboxRow({ item, selected, repoHues, refreshingBriefs, br
             )}
           </span>
         </RowButton>
+        {onOpenReview && (
+          <OpenReviewAction
+            subtle
+            review={reviewLinks ? reviewForInboxItem(reviewLinks, item) : null}
+            onOpenReview={onOpenReview}
+            testId="inbox-row-open-review"
+            className="mr-1.5 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground max-sm:hidden"
+          />
+        )}
       </div>
     )
   }
@@ -325,6 +356,8 @@ export function UnifiedInboxList({
   titleBar = true,
   onSelect,
   onRefreshBrief,
+  reviewLinks,
+  onOpenReview,
 }: UnifiedInboxListProps) {
   const selectedGateId = selected.kind === 'gate' ? selected.item.id : null
   // The bucket is stated, not inferred from the tone: a withdrawn row is muted, but it is not answered.
@@ -459,6 +492,8 @@ export function UnifiedInboxList({
         selected={selected}
         repoHues={repoHues}
         onSelect={onSelect}
+        reviewLinks={reviewLinks}
+        onOpenReview={onOpenReview}
       />
       <ReadingSection
         section="briefings"

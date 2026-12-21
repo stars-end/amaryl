@@ -15,6 +15,7 @@ import {
 import type { SoftAlert } from '../types'
 import type { HomeInboxData, HomeInboxSelection } from '../inbox/inboxUnifiedModel'
 import { UnifiedInboxView, type InboxWidgetChoiceHandler } from '../inbox/UnifiedInboxView'
+import type { ReviewLinkIndex } from '../lib/reviewLinks'
 
 interface Props {
   /** Under 1600px the rail is a dismissible overlay rather than a docked column. */
@@ -55,6 +56,10 @@ interface Props {
   onDiscussAlertAgy?: (alert: SoftAlert) => void
   /** Sends a choices-widget pick to the owning session as an ordinary user message. */
   onWidgetChoice?: InboxWidgetChoiceHandler
+  /** The published reviews, by owning session: an artifact row offers Open review when its session has one. */
+  reviewLinks?: ReviewLinkIndex
+  /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
+  onOpenReview?: (artifactId: string) => void
   onPrefsChange: (next: RailPrefs) => void
   /** Docked only: expand, or restore the docked width. Keeps the card mounted, so it prompts nothing. */
   onToggleExpanded?: () => void
@@ -115,6 +120,8 @@ export function InboxRail({
   onResolveAlert,
   onDiscussAlertAgy,
   onWidgetChoice,
+  reviewLinks,
+  onOpenReview,
   onPrefsChange,
   onToggleExpanded,
   onClose,
@@ -323,6 +330,8 @@ export function InboxRail({
               onResolveAlert={onResolveAlert}
               onDiscussAlertAgy={onDiscussAlertAgy}
               onWidgetChoice={onWidgetChoice}
+              reviewLinks={reviewLinks}
+              onOpenReview={onOpenReview}
             />
           </div>
         ) : (

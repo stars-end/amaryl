@@ -58,6 +58,8 @@ import {
   type ContinuationMode,
 } from './issueDetailModel'
 import { formatPT, formatPTTooltip } from '../utils/time'
+import { reviewForPrUrl, type ReviewLinkIndex } from '../lib/reviewLinks'
+import { OpenReviewAction } from './OpenReviewAction'
 
 export interface DraftComposerRequest {
   role: 'agy' | 'lead'
@@ -80,6 +82,10 @@ interface IssueDetailModalProps {
   onActionComplete?: () => void
   onCopyId: (issueId: string) => void
   onCopyReviewPrompt?: (issueId: string, title?: string) => void
+  /** The published reviews, by PR: a PR link offers Open review when its PR has one. */
+  reviewLinks?: ReviewLinkIndex
+  /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
+  onOpenReview?: (artifactId: string) => void
 }
 
 function when(value?: string | null): string {
@@ -99,6 +105,8 @@ export function IssueDetailModal({
   onActionComplete,
   onCopyId,
   onCopyReviewPrompt,
+  reviewLinks,
+  onOpenReview,
 }: IssueDetailModalProps) {
   const [localIssueId, setLocalIssueId] = useState<string | null>(null)
   const [backStack, setBackStack] = useState<string[]>([])
@@ -756,23 +764,33 @@ export function IssueDetailModal({
                     <div className="text-[11px] font-medium text-muted-foreground">
                       Evidence &amp; PRs ({evidenceLinks.length})
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {evidenceLinks.map((link) => (
-                        <a
-                          key={link.url}
-                          href={link.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          title={link.url}
-                          className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground no-underline transition-colors hover:border-[var(--color-accent-border)] hover:bg-[var(--accent-bg)]"
-                        >
-                          {link.kind === 'pr' ? (
-                            <GitPullRequest className="size-3 shrink-0 text-[var(--color-accent-ink)]" />
-                          ) : (
-                            <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                        <span key={link.url} className="inline-flex max-w-full items-center gap-1">
+                          <a
+                            href={link.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={link.url}
+                            className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground no-underline transition-colors hover:border-[var(--color-accent-border)] hover:bg-[var(--accent-bg)]"
+                          >
+                            {link.kind === 'pr' ? (
+                              <GitPullRequest className="size-3 shrink-0 text-[var(--color-accent-ink)]" />
+                            ) : (
+                              <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                            )}
+                            <span className="max-w-52 truncate font-mono">{link.label}</span>
+                          </a>
+                          {link.kind === 'pr' && onOpenReview && (
+                            <OpenReviewAction
+                              subtle
+                              review={reviewLinks ? reviewForPrUrl(reviewLinks, link.url) : null}
+                              onOpenReview={onOpenReview}
+                              testId="issue-pr-open-review"
+                              className="h-7 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                            />
                           )}
-                          <span className="max-w-52 truncate font-mono">{link.label}</span>
-                        </a>
+                        </span>
                       ))}
                     </div>
                   </div>

@@ -4,6 +4,7 @@ import type { SoftAlert } from '../types'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatTodayLabel, getDisplayTimeZone } from '../utils/time'
 import type { HomeInboxData, HomeInboxSelection } from './inboxUnifiedModel'
+import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { UnifiedInboxList } from './UnifiedInboxList'
 import { UnifiedInboxPane, type InboxWidgetChoiceHandler } from './UnifiedInboxPane'
 export type { InboxWidgetChoiceHandler } from './UnifiedInboxPane'
@@ -46,6 +47,13 @@ export interface UnifiedInboxViewProps {
   onDiscussAlertAgy?: (alert: SoftAlert) => void
   /** Sends a choices-widget pick to the owning session as an ordinary user message. */
   onWidgetChoice?: InboxWidgetChoiceHandler
+  /**
+   * The published reviews, by owning session. An artifact row whose session has one
+   * offers Open review; with neither, no row does.
+   */
+  reviewLinks?: ReviewLinkIndex
+  /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
+  onOpenReview?: (artifactId: string) => void
 }
 
 /**
@@ -77,6 +85,8 @@ export function UnifiedInboxView({
   onResolveAlert,
   onDiscussAlertAgy,
   onWidgetChoice,
+  reviewLinks,
+  onOpenReview,
 }: UnifiedInboxViewProps) {
   // Owned here rather than by the list: the list unmounts on a phone whenever a
   // pane opens, and Answered should stay as the founder left it after Back.
@@ -143,6 +153,8 @@ export function UnifiedInboxView({
           titleBar={!stacked}
           onSelect={onSelect}
           onRefreshBrief={onRefreshBrief}
+          reviewLinks={reviewLinks}
+          onOpenReview={onOpenReview}
         />
       )}
 
@@ -160,6 +172,8 @@ export function UnifiedInboxView({
           onResolveAlert={onResolveAlert}
           onDiscussAlertAgy={onDiscussAlertAgy}
           onWidgetChoice={onWidgetChoice}
+          reviewLinks={reviewLinks}
+          onOpenReview={onOpenReview}
         />
       )}
     </div>

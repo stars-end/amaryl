@@ -111,6 +111,7 @@ import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
 import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
+import { buildReviewLinks } from './lib/reviewLinks'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
 import { serializeAnnotationsDraft, type AnnotationPayload } from './lib/annotations'
 import { serializeDiagramDraft, type DiagramJson } from './lib/diagramJson'
@@ -975,9 +976,33 @@ export function App() {
     }
   }, [])
   const onArtifactsRoute = route.name === 'artifacts'
+  // The listing answers Open review too: an Inbox row and a PR link are matched against the
+  // review artifacts it holds (lib/reviewLinks.ts). So it is read wherever one can show: the
+  // gallery, the inbox (Home / #/needs, which carries the ask card and its PR evidence), the
+  // rail's Inbox tab and an open issue detail (its PR links). One listing answers every one
+  // of them, so none of those surfaces makes a request of its own.
+  const railShowsInbox = feedOpen && railPane === 'inbox'
+  const reviewsWanted = onArtifactsRoute || route.name === 'home' || route.name === 'needs' || railShowsInbox || detailId !== null
   useEffect(() => {
-    if (onArtifactsRoute) void refreshArtifacts()
-  }, [onArtifactsRoute, refreshArtifacts])
+    if (!reviewsWanted) return
+    void refreshArtifacts()
+    // A review published while the app is open appears without a reload: re-read on the
+    // tab coming back and every 30s while visible, the cadence the inbox tails use.
+    const wake = () => {
+      if (document.visibilityState === 'visible') void refreshArtifacts()
+    }
+    const timer = window.setInterval(wake, 30_000)
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener('focus', wake)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('focus', wake)
+    }
+  }, [reviewsWanted, refreshArtifacts])
+  // Which published review an Inbox item or a PR link opens. The entries are untrusted and
+  // are parsed by the index, never matched raw.
+  const reviewLinks = useMemo(() => buildReviewLinks(artifacts), [artifacts])
   // The header's expand toggle holds the docked rail at ~720px for the session only:
   // never stored (a reload starts docked) and never written into the docked width
   // preference, so Esc restores the founder's own width.
@@ -2921,6 +2946,8 @@ export function App() {
         onCopyId={copyId}
         onSendAgain={sendAgain}
         onMarkNotNeeded={markNotNeededFor}
+        reviewLinks={reviewLinks}
+        onOpenReview={openReview}
         selectedOptionIndex={rail ? railSelectedOption : selectedOption}
         onSelectOption={rail ? setRailSelectedOption : setSelectedOption}
         navGuardRef={rail ? railNavGuardRef : askNavGuardRef}
@@ -2979,6 +3006,9 @@ export function App() {
     if (origin) setSessionReturnOrigin(origin)
     openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
   }
+  // Open review, from an Inbox item or a PR link: the guided review viewer for that stored
+  // review artifact. The gallery's own Open review takes the same route.
+  const openReview = (artifactId: string) => navigate({ name: 'review', artifactId })
 
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
@@ -3015,6 +3045,8 @@ export function App() {
         onResolveAlert={handleResolveAlert}
         onDiscussAlertAgy={discussAlertAgy}
         onWidgetChoice={handleWidgetChoice}
+        reviewLinks={reviewLinks}
+        onOpenReview={openReview}
       />
     )
   else if (route.name === 'issues')
@@ -3099,7 +3131,7 @@ export function App() {
         onPick={pickArtifact}
         onSendAnnotations={onSendAnnotations}
         onSendDiagramDraft={onSendDiagramDraft}
-        onOpenReview={(manifest) => navigate({ name: 'review', artifactId: manifest.id })}
+        onOpenReview={(manifest) => openReview(manifest.id)}
       />
     )
   else if (route.name === 'review')
@@ -3339,6 +3371,8 @@ export function App() {
           onResolveAlert={handleResolveAlert}
           onDiscussAlertAgy={discussAlertAgy}
           onWidgetChoice={handleWidgetChoice}
+          reviewLinks={reviewLinks}
+          onOpenReview={openReview}
           onPrefsChange={updateRailPrefs}
           onToggleExpanded={toggleRailExpanded}
           onClose={closeFeed}
@@ -3486,6 +3520,8 @@ export function App() {
         }}
         onCopyId={copyId}
         onCopyReviewPrompt={copyReviewPrompt}
+        reviewLinks={reviewLinks}
+        onOpenReview={openReview}
       />
 
       {toast && (

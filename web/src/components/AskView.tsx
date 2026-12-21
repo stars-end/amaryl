@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -90,6 +90,8 @@ import {
   type ParamPickerValue,
 } from '../lib/decisionBindings'
 import { formatBindingsPayload } from '../lib/decisionLayout'
+import { reviewForPrUrl, type ReviewLinkIndex } from '../lib/reviewLinks'
+import { OpenReviewAction } from './OpenReviewAction'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -131,6 +133,10 @@ interface AskViewProps {
   onReloadAsk?: (issueId: string) => Promise<{ updatedAt?: string; needsYou?: boolean } | void>
   onBackToBoard: () => void
   onCopyId: (issueId: string) => void
+  /** The published reviews, by PR: a PR evidence chip offers Open review when its PR has one. */
+  reviewLinks?: ReviewLinkIndex
+  /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
+  onOpenReview?: (artifactId: string) => void
   /** Run the delivery to the owning agent again. */
   onSendAgain?: (id: string) => Promise<void>
   /** One-tap "Not needed"; never an answer, nudge or gate action. */
@@ -205,7 +211,7 @@ function renderEvidenceItem(raw: string, linkTemplate?: string) {
   )
 }
 
-function renderTypedEvidence(ev: EvidenceItem, index: number, linkTemplate?: string) {
+function renderTypedEvidence(ev: EvidenceItem, index: number, linkTemplate?: string, openReview?: ReactNode) {
   const key = `${ev.kind}:${index}:${ev.text}`
   const text = String(ev.text || '').trim()
   const href = String(ev.href || '').trim()
@@ -265,9 +271,8 @@ function renderTypedEvidence(ev: EvidenceItem, index: number, linkTemplate?: str
         <span className="min-w-0 truncate font-mono text-[11px]">{label}</span>
       </>
     )
-    return href ? (
+    const chip = href ? (
       <a
-        key={key}
         href={href}
         target="_blank"
         rel="noreferrer"
@@ -280,12 +285,19 @@ function renderTypedEvidence(ev: EvidenceItem, index: number, linkTemplate?: str
       </a>
     ) : (
       <span
-        key={key}
         data-testid="evidence-pr"
         data-evidence-kind="pr"
         className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 py-1.5 text-xs text-foreground"
       >
         {inner}
+      </span>
+    )
+    // The chip and its Open review action (only when this PR has a published review) are
+    // one item of the row, so they wrap together.
+    return (
+      <span key={key} className="inline-flex max-w-full items-center gap-1">
+        {chip}
+        {openReview}
       </span>
     )
   }
@@ -471,6 +483,8 @@ export function AskView({
   onCopyId,
   onSendAgain,
   onMarkNotNeeded,
+  reviewLinks,
+  onOpenReview,
   selectedOptionIndex,
   onSelectOption,
   refreshing = false,
@@ -1468,7 +1482,22 @@ export function AskView({
                       !(ev.kind === 'mermaid' && mermaidCode) &&
                       !(ev.kind === 'image' && screenshots && (ev.role === 'before' || ev.role === 'after')),
                   )
-                  .map((ev, idx) => renderTypedEvidence(ev, idx, optionalLinkTemplate))}
+                  .map((ev, idx) =>
+                    renderTypedEvidence(
+                      ev,
+                      idx,
+                      optionalLinkTemplate,
+                      ev.kind === 'pr' && onOpenReview ? (
+                        <OpenReviewAction
+                          subtle
+                          review={reviewLinks ? reviewForPrUrl(reviewLinks, String(ev.href || '')) : null}
+                          onOpenReview={onOpenReview}
+                          testId="ask-pr-open-review"
+                          className="gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                        />
+                      ) : null,
+                    ),
+                  )}
                 <button
                   type="button"
                   onClick={() => onOpenDetail(item.id)}

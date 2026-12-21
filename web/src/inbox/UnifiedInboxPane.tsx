@@ -10,9 +10,16 @@ import { cn } from '@/lib/utils'
 import { formatBriefTime } from '../views/homeScopesModel'
 import { formatPTTooltip } from '../utils/time'
 import type { SoftAlert } from '../types'
+import type { ReviewLinkIndex } from '../lib/reviewLinks'
+import { reviewForInboxItem } from '../lib/reviewLinks'
 import type { InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
 import { artifactHeadline, artifactMeta, briefStale, briefTracks, type HomeInboxSelection } from './inboxUnifiedModel'
 import { WidgetList, type WidgetChoiceSelection } from './WidgetView'
+import { OpenReviewAction } from '../components/OpenReviewAction'
+import type { ArtifactManifest } from '../lib/artifactsGallery'
+
+/** Stands in for an absent Open review handler; the action renders nothing then, so it never runs. */
+const noop = () => {}
 
 export type InboxWidgetChoiceHandler = (
   item: InboxArtifactItem,
@@ -46,6 +53,10 @@ export interface UnifiedInboxPaneProps {
    * The pane binds the selected artifact; the host owns the actual session send.
    */
   onWidgetChoice?: InboxWidgetChoiceHandler
+  /** The published reviews, by owning session: an artifact pane offers Open review when its session has one. */
+  reviewLinks?: ReviewLinkIndex
+  /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
+  onOpenReview?: (artifactId: string) => void
 }
 
 function updateKindLabel(item: InboxUpdateItem): string {
@@ -380,12 +391,17 @@ function ArtifactPane({
   onBack,
   onOpenSession,
   onWidgetChoice,
+  review,
+  onOpenReview,
 }: {
   item: InboxArtifactItem
   isNarrow: boolean
   onBack: () => void
   onOpenSession: (targetName: string) => void
   onWidgetChoice?: InboxWidgetChoiceHandler
+  /** The review this artifact's session owns, or null. */
+  review: ArtifactManifest | null
+  onOpenReview?: (artifactId: string) => void
 }) {
   const meta = artifactMeta(item)
   return (
@@ -412,6 +428,11 @@ function ArtifactPane({
             A session widget, never a gate. Replying sends a normal message to the session.
           </p>
           <div className="flex flex-wrap items-center gap-2">
+            <OpenReviewAction
+              review={onOpenReview ? review : null}
+              onOpenReview={onOpenReview ?? noop}
+              testId="artifact-pane-open-review"
+            />
             {item.sessionUrl ? (
               <Button type="button" variant="outline" size="sm" data-testid="artifact-open-session" onClick={() => onOpenSession(item.targetName)}>
                 <ExternalLink className="size-3.5" aria-hidden />
@@ -442,6 +463,8 @@ export function UnifiedInboxPane({
   onResolveAlert,
   onDiscussAlertAgy,
   onWidgetChoice,
+  reviewLinks,
+  onOpenReview,
 }: UnifiedInboxPaneProps) {
   return (
     <section
@@ -476,6 +499,8 @@ export function UnifiedInboxPane({
           onBack={onBack}
           onOpenSession={onOpenSession}
           onWidgetChoice={onWidgetChoice}
+          review={reviewLinks ? reviewForInboxItem(reviewLinks, selected.item) : null}
+          onOpenReview={onOpenReview}
         />
       ) : selected.kind === 'gate' ? (
         <div className="h-full min-h-0 min-w-0 overflow-hidden">{ask}</div>

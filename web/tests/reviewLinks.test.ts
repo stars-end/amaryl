@@ -49,12 +49,18 @@ const review = (
     ...over,
   }) as ArtifactManifest
 
+/** A non-review artifact owned by the same session: never an answer to any lookup. */
 const screenshot = (seed: string, ownerTarget = 'lumen-park:oc'): ArtifactManifest =>
   ({
-    ...review(seed),
+    id: hex(seed),
+    repo: 'lumen-park',
     ownerTarget,
+    ownerHarness: 'opencode',
     title: 'Checkout flow screenshot',
+    createdAt: '2026-06-01T12:00:00Z',
+    status: 'ready',
     files: [{ name: 'checkout.png', path: 'files/bb', kind: 'png', mime: 'image/png', bytes: 90, sha256: 'bb' }],
+    widgets: [],
   }) as ArtifactManifest
 
 const item = (targetName: string) => ({
@@ -158,9 +164,14 @@ describe('buildReviewLinks', () => {
     ] as unknown as ArtifactManifest[])
     assert.equal(reviewForPr(index, 'bad repo', 0), null)
     assert.equal(reviewForPr(index, 'a/b', 1), null)
-    assert.equal(reviewForInboxItem(index, item('lumen-park:oc'))?.id, hex('01'))
+    // A malformed pr only costs the PR match: the artifact is still that session's
+    // newest review, and the unshaped manifest is nowhere.
+    assert.equal(reviewForInboxItem(index, item('lumen-park:oc'))?.id, hex('02'))
+    assert.equal(reviewForPr(index, 'acme-co/widgets', 11), null)
     assert.equal(reviewForInboxItem(index, ''), null)
     assert.equal(reviewForInboxItem(index, undefined as unknown as string), null)
+    assert.equal(reviewForInboxItem(index, null), null)
+    assert.equal(reviewForInboxItem(index, { targetName: undefined }), null)
   })
 
   it('reviewForPrUrl goes from a PR link straight to the review', () => {

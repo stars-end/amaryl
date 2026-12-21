@@ -46,6 +46,9 @@ export const REVIEW_JSON_KIND = 'reviewjson'
 /** The server's repository slug rule (scopes.validate_repo_slug), mirrored so a bad filter never leaves the client. */
 const REPO_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
+/** A GitHub `owner/name` as the server validates a review's `pr.repo` (artifacts._REVIEW_PR_REPO_RE). */
+const PR_REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}[A-Za-z0-9])?\/[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_])?$/
+
 /**
  * A stored file's name: no separators, no traversal, no NUL, and not just dots.
  * The server refuses these too; refusing them here keeps a hostile listing from
@@ -61,6 +64,12 @@ export interface ArtifactFile {
   mime: string
   bytes: number
   sha256: string
+  /**
+   * For a review file, the pull request the review is about: `owner/name` and number,
+   * as the server read them from the validated bytes. Absent for every other kind and
+   * for a review that names no PR. Untrusted here like the rest of the listing.
+   */
+  pr?: { repo: string; number: number }
 }
 
 /** One entry of `GET /api/artifacts`, the server's manifest. */
@@ -113,6 +122,7 @@ function parseFile(v: unknown): ArtifactFile | null {
   if (!isRecord(v)) return null
   if (!validFileName(v.name)) return null
   const kind = typeof v.kind === 'string' && v.kind ? v.kind : 'file'
+  const pr = parseFilePr(v.pr)
   return {
     name: v.name,
     path: typeof v.path === 'string' ? v.path : '',
@@ -120,7 +130,19 @@ function parseFile(v: unknown): ArtifactFile | null {
     mime: typeof v.mime === 'string' ? v.mime : '',
     bytes: typeof v.bytes === 'number' && Number.isFinite(v.bytes) && v.bytes >= 0 ? v.bytes : 0,
     sha256: typeof v.sha256 === 'string' ? v.sha256 : '',
+    // Only ever set on a review file, so no other kind carries a PR it could be matched by.
+    ...(kind === REVIEW_JSON_KIND && pr ? { pr } : {}),
   }
+}
+
+/** A file record's `pr` as `{owner/name, number}`, or null unless it is exactly that. */
+export function parseFilePr(v: unknown): { repo: string; number: number } | null {
+  if (!isRecord(v)) return null
+  const repo = typeof v.repo === 'string' ? v.repo.trim() : ''
+  const number = v.number
+  if (!PR_REPO_RE.test(repo)) return null
+  if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) return null
+  return { repo, number }
 }
 
 /**
