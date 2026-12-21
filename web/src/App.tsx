@@ -2913,7 +2913,16 @@ export function App() {
   // Open review, from an Inbox item or a PR link: the guided review viewer for that stored
   // review artifact. The gallery's own Open review takes the same route. Declared before
   // `renderAsk`, which runs below and closes over it.
-  const openReview = (artifactId: string) => navigate({ name: 'review', artifactId })
+  // The action is clicked inside something: the Bead detail (a PR link in its evidence
+  // list) or the under-1600 overlay rail (an Inbox row). Both would otherwise stay open
+  // over the review they led to, so the detail is closed as its own close does, and an
+  // overlay rail is dismissed. A docked rail is the shell's own column and stays.
+  const openReview = (artifactId: string) => {
+    setDetailId(null)
+    setDetailListIds([])
+    if (railOverlay) closeFeed()
+    navigate({ name: 'review', artifactId })
+  }
   const renderAsk = (item: QueueItem | null, surface: 'main' | 'rail') => {
     const rail = surface === 'rail'
     const discussLabel = discussRepoLabelFor(item)

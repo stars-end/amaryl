@@ -24,7 +24,10 @@
  *      a PR link with no review offers nothing.
  *   4. Opening a review makes no request but the viewer's own `GET /api/review`: nothing
  *      is written.
- *   5. No horizontal overflow at any of the three viewports.
+ *   5. What Open review was clicked in gets out of the way: the Bead detail (its sheet and
+ *     scrim) is closed by the PR link's action, and below 1600px the overlay rail is closed
+ *     by a row's, so nothing of where the founder was sits over the review.
+ *   6. No horizontal overflow at any of the three viewports.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -53,6 +56,13 @@ const UPDATE_ROW = '[data-testid="inbox-update-row"][data-id="shipped:fx-shipped
 const UPDATE_JUMP = '[data-testid="update-jump"]'
 const EVIDENCE = '[data-testid="issue-evidence-links"]'
 const PR_LINK = '[data-testid="issue-pr-open-review"]'
+/** The Bead detail is a sheet: its content and its scrim, both gone once it is closed. */
+const DETAIL_SHEET = '[data-slot="sheet-content"]'
+const DETAIL_SCRIM = '[data-slot="sheet-overlay"]'
+/** On a phone (under 640px) the same sheet is a bottom drawer (vaul). */
+const DETAIL_DRAWER = '[data-slot="drawer-content"]'
+const DETAIL_DRAWER_SCRIM = '[data-vaul-overlay]'
+const RAIL = '[data-testid="inbox-rail"]'
 const REVIEW = '[data-testid="guided-review"]'
 const REVIEW_TITLE = '[data-testid="review-title"]'
 const CHAPTER = '[data-testid="review-chapter"]'
@@ -367,7 +377,62 @@ async function prLinkGate(page, seeds, viewport) {
   else log(`${label}: the PR link's Open review sits beside the PR chip, inside the evidence list`)
   await shot(page, `pr-link-${viewport.name}`)
   await openReviewAndExpect(page, action, seeds.pr.id, PR_SESSION, label)
+  // The action was clicked inside the Bead detail: the sheet and its scrim must be gone
+  // by the time the review is read, not left open over it. A closed sheet finishes a short
+  // exit animation before it unmounts, so the check waits for it, up to a bound.
+  const DETAIL_NODES = `${DETAIL_SHEET}, ${DETAIL_SCRIM}, ${DETAIL_DRAWER}, ${DETAIL_DRAWER_SCRIM}, ${EVIDENCE}`
+  const gone = await page
+    .waitForFunction((sel) => document.querySelector(sel) === null, DETAIL_NODES, { timeout: 5000 })
+    .then(() => true)
+    .catch(() => false)
+  if (!gone) {
+    const left = await page.evaluate((sel) => [...document.querySelectorAll(sel)].map((el) => el.getAttribute('data-slot') || el.getAttribute('data-testid') || el.tagName.toLowerCase()), DETAIL_NODES)
+    fail(`${label}: the Bead detail is still open over the review (${left.join(', ')})`)
+  } else log(`${label}: the Bead detail closed behind the review`)
+  await settle(page)
   await shot(page, `pr-review-${viewport.name}`)
+  if (!(await noHorizontalOverflow(page))) fail(`${label}: horizontal overflow on the review`)
+}
+
+/**
+ * Gate 5, the overlay rail below 1600px: a row's Open review closes the rail it was
+ * clicked in, so the overlay does not stay over the review. The rail's own outside-press
+ * auto-hide is turned off for this gate, so a closed rail is the action's doing and not the
+ * press's. At 3440px the rail docks and is never an overlay, so the gate is the two narrow
+ * viewports alone.
+ */
+async function overlayRailGate(page, seeds, viewport) {
+  const label = `overlay-rail-${viewport.name}`
+  await page.addInitScript(() => localStorage.setItem('amaryl.feed.autoHide.v1', '0'))
+  // A real load, not a hash change: the gate reads what the action does to a rail that was
+  // opened onto a fresh Home, with nothing of the gates before it still mounted.
+  await page.goto(`${BASE}/#/home`)
+  await page.reload()
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  await settle(page)
+  await page.keyboard.press('Control+i')
+  const rail = page.locator(RAIL)
+  await rail.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: the overlay rail did not open`))
+  if ((await rail.count()) === 1 && (await rail.getAttribute('data-overlay')) !== 'true') fail(`${label}: the rail is not the overlay`)
+  // As on Home's list: a row carries its action, except on a phone where the row is a tap
+  // target and the rail's own reading pane carries it.
+  let action
+  if (viewport.phone) {
+    await rail.locator(INBOX_ROW).filter({ has: page.locator('[data-harness="opencode"]') }).first().click()
+    action = rail.locator(PANE_OPEN)
+  } else action = rail.locator(ROW_OPEN)
+  await action.first().waitFor({ state: 'attached', timeout: 10000 }).catch(() => fail(`${label}: the rail offers no Open review`))
+  if (!(await action.count())) return
+  const id = await action.first().getAttribute('data-artifact-id')
+  if (id !== seeds.inbox.id) fail(`${label}: the rail's Open review names ${id}, expected its session's review ${seeds.inbox.id}`)
+  await settle(page)
+  await openReviewAndExpect(page, action.first(), seeds.inbox.id, INBOX_SESSION, label)
+  await page
+    .waitForFunction((sel) => !document.querySelector(sel), RAIL, { timeout: 5000 })
+    .catch(() => fail(`${label}: the overlay rail is still open over the review`))
+  if ((await rail.count()) === 0) log(`${label}: the overlay rail closed behind the review`)
+  await settle(page)
+  await shot(page, `rail-review-${viewport.name}`)
   if (!(await noHorizontalOverflow(page))) fail(`${label}: horizontal overflow on the review`)
 }
 
@@ -424,6 +489,7 @@ try {
       try {
         await inboxItemGate(page, seeds, viewport)
         await prLinkGate(page, seeds, viewport)
+        if (viewport.width < 1600) await overlayRailGate(page, seeds, viewport)
         if (!(await noHorizontalOverflow(page))) fail(`${viewport.name}: horizontal overflow`)
         else log(`${viewport.name}: no horizontal overflow`)
       } finally {

@@ -787,7 +787,8 @@ export function IssueDetailModal({
                               review={reviewLinks ? reviewForPrUrl(reviewLinks, link.url) : null}
                               onOpenReview={onOpenReview}
                               testId="issue-pr-open-review"
-                              className="h-7 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                              // A subtle action at desktop, a taller target on a phone.
+                              className="h-7 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground max-sm:h-9"
                             />
                           )}
                         </span>
