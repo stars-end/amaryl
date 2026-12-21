@@ -2,6 +2,7 @@ import type {
   AgyAccountsResponse,
   AgyMessagesPage,
   AgySavedConversation,
+  AgySchedule,
   AgySessionSnapshot,
   AgySessionsSummary,
   BeadActionParams,
@@ -919,6 +920,28 @@ export async function clearAgyCarryover(target: string): Promise<AgySessionSnaps
     },
   )
   if (status >= 400) throw failure(status, data.detail, 'Failed to clear carried-over context')
+  return data
+}
+
+export async function getAgySchedules(target: string): Promise<AgySchedule[]> {
+  const { status, data } = await fetchRetry<{ schedules?: AgySchedule[]; detail?: string }>(
+    `/api/sessions/${encodeURIComponent(target)}/schedules`,
+  )
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load schedules')
+  return Array.isArray(data.schedules) ? data.schedules : []
+}
+
+export async function cancelAgySchedule(scheduleId: number): Promise<Record<string, unknown>> {
+  const id = Math.trunc(Number(scheduleId))
+  const auth = await signWriteChallenge('schedule_cancel', String(id), { schedule_id: id })
+  const { status, data } = await fetchJson<Record<string, unknown> & { detail?: string }>(
+    `/api/schedules/${id}`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ challenge_id: auth.challenge_id, webauthn: auth.webauthn }),
+    },
+  )
+  if (status >= 400) throw failure(status, data.detail, 'Failed to cancel schedule')
   return data
 }
 

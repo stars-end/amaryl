@@ -69,6 +69,7 @@ const SPECS = [
   'unifiedInbox.e2e.mjs',
   'inboxAlerts.e2e.mjs',
   'inboxPriority.e2e.mjs',
+  'schedules.e2e.mjs',
   'settings.e2e.mjs',
   'decisionArtifacts.e2e.mjs',
   'boundAnswer.e2e.mjs',

@@ -60,6 +60,7 @@ import {
 } from '../hooks/agyScrollState'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import { AgyComposer, type AgyComposerHandle, type PendingImage, type QueuedPrompt } from './AgyComposer'
+import { AgySchedules } from './AgySchedules'
 import {
   AGY_NOISE_LABELS,
   buildPortableHandoff,
@@ -1113,6 +1114,8 @@ export const AgySessionPane = memo(function AgySessionPane({
             )}
           </div>
         </div>
+
+        <AgySchedules target={target} reloadKey={reloadKey} />
 
         {/* Saved Conversations Drawer */}
         {historyOpen && (

@@ -857,6 +857,25 @@ export interface AgyWaitingStatus {
   active_turns: number
 }
 
+export interface AgySchedule {
+  id: number
+  target: string
+  name: string
+  prompt: string
+  kind: 'cron' | 'every' | 'once' | string
+  spec: string
+  tz: string
+  max_runs: number | null
+  runs_completed: number
+  expires_at: number | null
+  next_run_at: number | null
+  last_run_at: number | null
+  last_status: string
+  status: string
+  created_at: number
+  created_by: string
+}
+
 export interface AgySessionSnapshot {
   target_name: string
   label: string
