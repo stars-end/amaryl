@@ -11,7 +11,8 @@ export type Route =
   | { name: 'issues'; filter?: IssuesFilter; track?: string }
   /** `repo` narrows the gallery to one repository; `artifactId` is the open artifact (`a`). */
   | { name: 'artifacts'; repo?: string; artifactId?: string }
-  | { name: 'review' }
+  /** `artifactId` names one stored `*.review.json` artifact to load (`artifact`). */
+  | { name: 'review'; artifactId?: string }
   | { name: 'session'; target?: string }
 
 export type RouteName = Route['name']
@@ -67,8 +68,10 @@ export function parseHash(hash: string): Route {
         ...(artifactId ? { artifactId } : {}),
       }
     }
-    case 'review':
-      return { name: 'review' }
+    case 'review': {
+      const artifactId = (params.get('artifact') || '').trim()
+      return { name: 'review', ...(artifactId ? { artifactId } : {}) }
+    }
     default:
       return { name: 'home' }
   }
@@ -97,7 +100,7 @@ export function routeHash(route: Route): string {
       return search ? `#/artifacts?${search}` : '#/artifacts'
     }
     case 'review':
-      return '#/review'
+      return route.artifactId ? `#/review?artifact=${encodeURIComponent(route.artifactId)}` : '#/review'
     case 'home':
       return '#/'
   }

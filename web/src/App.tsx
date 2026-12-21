@@ -3099,12 +3099,14 @@ export function App() {
         onPick={pickArtifact}
         onSendAnnotations={onSendAnnotations}
         onSendDiagramDraft={onSendDiagramDraft}
+        onOpenReview={(manifest) => navigate({ name: 'review', artifactId: manifest.id })}
       />
     )
   else if (route.name === 'review')
     view = (
       <ReviewView
         narrow={isPhone}
+        artifactId={route.artifactId}
         onSendDraft={onSendReviewDraft}
         onSendVerdict={onSendReviewVerdict}
         onResolveGate={onResolveReviewGate}

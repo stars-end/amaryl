@@ -182,6 +182,18 @@ def test_review_json_content_is_sniffed_without_trusting_the_extension(tmp_path:
     assert resp.json()["files"][0]["kind"] == "reviewjson"
 
 
+def test_content_sniffed_review_beyond_the_head_is_still_strictly_validated(tmp_path: Path) -> None:
+    app, _cfg, wt_art = _demo_app(tmp_path)
+    client = TestClient(app)
+    # A review-shaped payload larger than the 64 KB sniff head, under a non-review
+    # name: content sniffing must still reject it when its guide is invalid.
+    payload = _review(patch="x" * (80 * 1024))
+    payload["guide"]["title"] = "x" * 121
+    source = _write_review(wt_art, "misleading.bin", payload)
+    resp = _post_ingest(client, str(source))
+    assert resp.status_code == 422, resp.text
+
+
 # --- GET /api/review?artifact=<id> -------------------------------------------
 
 

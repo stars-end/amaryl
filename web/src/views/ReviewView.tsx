@@ -1,11 +1,12 @@
 /**
  * `#/review`: the guided code review route.
  *
- * Reads the synthetic guide and patch from `/api/review` and hands them,
- * still untrusted, to `GuidedReviewViewer`. The viewer validates the guide
- * against the patch before rendering any diff, so a broken guide or a failed
- * fetch turns into a named error instead of a partial review. A 404 is the
- * normal "no review loaded yet" state, not an error.
+ * Reads the synthetic guide and patch from `/api/review` (or
+ * `/api/review?artifact=<id>` when the route names a stored `*.review.json`
+ * artifact) and hands them, still untrusted, to `GuidedReviewViewer`. The viewer
+ * validates the guide against the patch before rendering any diff, so a broken
+ * guide or a failed fetch turns into a named error instead of a partial review.
+ * A 404 is the normal "no review loaded yet" state, not an error.
  *
  * The payload's optional `session` names the live session that owns the
  * review. When it is present, comment Send to draft queues a Markdown draft
@@ -32,6 +33,8 @@ import {
 export interface ReviewViewProps {
   /** Phone layout: unified single-column diff. */
   narrow?: boolean
+  /** A stored `*.review.json` artifact to load; absent reads the bare `/api/review`. */
+  artifactId?: string
   /** Queue a review comment draft into the named session's composer; never sends. */
   onSendDraft?: (session: string, payload: AnnotationPayload, title: string) => boolean
   /** Queue a verdict draft into the named session's composer; never sends. */
@@ -43,7 +46,7 @@ export interface ReviewViewProps {
   onResolveGate?: (gate: string, draft: VerdictDraft) => Promise<GateResolution>
 }
 
-export function ReviewView({ narrow, onSendDraft, onSendVerdict, onResolveGate }: ReviewViewProps) {
+export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onResolveGate }: ReviewViewProps) {
   const [guide, setGuide] = useState<unknown>(null)
   const [patch, setPatch] = useState('')
   const [session, setSession] = useState<string | null>(null)
@@ -67,7 +70,7 @@ export function ReviewView({ narrow, onSendDraft, onSendVerdict, onResolveGate }
     const seq = ++seqRef.current
     setLoading(true)
     try {
-      const payload = await getReview()
+      const payload = await getReview(artifactId)
       if (seq !== seqRef.current) return
       setGuide(payload.guide)
       setPatch(payload.patch)
@@ -100,7 +103,7 @@ export function ReviewView({ narrow, onSendDraft, onSendVerdict, onResolveGate }
     } finally {
       if (seq === seqRef.current) setLoading(false)
     }
-  }, [readPrStatus])
+  }, [artifactId, readPrStatus])
 
   useEffect(() => {
     void load()

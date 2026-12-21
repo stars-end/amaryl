@@ -293,6 +293,22 @@ describe('ArtifactsView (static render)', () => {
     )
   })
 
+  it('offers "Open review" in the viewer only for an artifact with a review file', () => {
+    const reviewManifest = manifest({
+      id: hex('9a8b'),
+      title: 'Checkout review',
+      files: [file('checkout.review.json', 'reviewjson', 'application/json')],
+    })
+    const open = render({ ...base, artifacts: [reviewManifest], selectedId: reviewManifest.id, onOpenReview: noop })
+    const button = /<button\b[^>]*data-testid="artifact-viewer-open-review"[^>]*>([^<]*)<\/button>/.exec(open)
+    assert.ok(button, 'the viewer offers Open review for a review artifact')
+    assert.equal(button[1], 'Open review')
+    assert.match(open, /data-testid="gallery-row-kind">Review</)
+    // Without a handler, or on an artifact with no review file, the action is absent.
+    assert.doesNotMatch(render({ ...base, artifacts: [reviewManifest], selectedId: reviewManifest.id }), /artifact-viewer-open-review/)
+    assert.doesNotMatch(render({ ...base, selectedId: htmlManifest.id, onOpenReview: noop }), /artifact-viewer-open-review/)
+  })
+
   it('renders no viewer, no frame and no image while nothing is selected', () => {
     const html = render(base)
     assert.doesNotMatch(html, /data-testid="artifact-viewer"/)

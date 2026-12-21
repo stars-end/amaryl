@@ -1,7 +1,8 @@
 /**
  * `#/review`: the guided code review viewer's route.
  *
- * The route is bare for now: no live PR wiring, so there are no parameters.
+ * `?artifact=<id>` names one stored `*.review.json` artifact to load; a blank
+ * parameter reads as absent, so the bare route keeps reading `/api/review`.
  * A deeper path under #/review still lands on the viewer rather than dropping
  * a pasted link on Home, and neighbouring routes are untouched.
  */
@@ -24,8 +25,20 @@ describe('guided review route', () => {
     assert.deepEqual(parseHash(hash), route)
   })
 
+  it('reads ?artifact=<id> and round-trips it through routeHash', () => {
+    const id = 'ab12'.repeat(16)
+    assert.deepEqual(parseHash(`#/review?artifact=${id}`), { name: 'review', artifactId: id })
+    const route = { name: 'review', artifactId: id } as const
+    assert.equal(routeHash(route), `#/review?artifact=${id}`)
+    assert.deepEqual(parseHash(routeHash(route)), route)
+    // A blank parameter is absent, and the id is trimmed like the other route params.
+    assert.deepEqual(parseHash('#/review?artifact='), { name: 'review' })
+    assert.deepEqual(parseHash(`#/review?artifact=%20${id}%20`), { name: 'review', artifactId: id })
+  })
+
   it('keeps a deeper path on the review viewer', () => {
     assert.deepEqual(parseHash('#/review/src/app.ts'), { name: 'review' })
+    assert.deepEqual(parseHash('#/review/src/app.ts?artifact=abc'), { name: 'review', artifactId: 'abc' })
   })
 
   it('does not disturb neighbouring routes or match a longer word', () => {
@@ -47,5 +60,6 @@ describe('guided review route', () => {
     assert.doesNotMatch(app, /view:review/)
     assert.match(app, /route\.name === 'review'/)
     assert.match(app, /<ReviewView\b/)
+    assert.match(app, /artifactId=\{route\.artifactId\}/)
   })
 })

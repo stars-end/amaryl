@@ -1242,6 +1242,9 @@ export async function uploadArtifactFrame(artifactId: string, png: Blob): Promis
  * rendering anything. `session` is the optional live session that owns the
  * review; comments can only be drafted when it is present.
  *
+ * `artifactId` (optional) names one stored `*.review.json` artifact; absent
+ * reads the bare `/api/review`.
+ *
  * `pr` (optional) names the pull request the review is about and the head it
  * was written against; it is what the Approve gate checks live. `gate`
  * (optional) is the id of a Red Zone gate this verdict resolves.
@@ -1254,14 +1257,16 @@ export interface ReviewPayload {
   gate?: unknown
 }
 
-export async function getReview(): Promise<ReviewPayload> {
+export async function getReview(artifactId?: string): Promise<ReviewPayload> {
+  const id = (artifactId || '').trim()
+  const url = id ? `/api/review?artifact=${encodeURIComponent(id)}` : '/api/review'
   const { status, data } = await fetchRetry<{
     guide?: unknown
     patch?: unknown
     session?: unknown
     pr?: unknown
     gate?: unknown
-  } & { detail?: string }>('/api/review', {
+  } & { detail?: string }>(url, {
     cache: 'no-store',
   })
   if (status >= 400) throw failure(status, data.detail, 'Failed to load review')

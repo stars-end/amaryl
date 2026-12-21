@@ -271,8 +271,8 @@ artifact, so both survive a reload; the bare route lists every repository.
   descending), never the server's order. The filter strip shows `All repos`
   with the total, then each repository alphabetically with its count; it is
   hidden when there is only one repository. A row shows the title, its kind
-  pill (`Prototype`, `Screenshot`, `Video`, `Spec`, `Text`, `Diagram`, `File`),
-  repo, file kinds/count and age.
+  pill (`Prototype`, `Screenshot`, `Video`, `Spec`, `Text`, `Diagram`,
+  `Review`, `File`), repo, file kinds/count and age.
 - **Layout.** On desktop the viewer is a split beside a `340px` list. On a
   phone (`narrow`, below `768px`) it is one screen at a time: the list, then
   the full-width detail with a **Back** control; the detail has one way back.
@@ -297,6 +297,80 @@ artifact, so both survive a reload; the bare route lists every repository.
   `Accept-Ranges: bytes`, `206 Partial Content` + `Content-Range` for one byte
   range, and `416` + `Content-Range: bytes */<size>` for a malformed or
   unsatisfiable range. Video is never read as text or HTML.
+
+### Review artifacts (`*.review.json`)
+
+A review artifact is a stored guided review in the existing artifact store: one
+file named `*.review.json` holding the review payload. It is a text kind
+(`reviewjson`, MIME `application/json`) served like `diagramjson` — inert
+`text/plain; charset=utf-8` inline with a sandboxed CSP and the artifact
+security headers, never an executable document. Sniffing is content-first: a
+JSON object carrying both `guide` and `patch` is the review kind regardless of
+extension, and a `*.review.json` name is always validated as one. The file is
+capped at 8 MB overall and the patch at 2 MB.
+
+The payload is strictly validated on publish (`422` for any shape error,
+`413` for a patch over 2 MB). It has exact keys, plain objects, no own
+`__proto__`, and no `session` key (the owning session comes from the artifact
+manifest):
+
+```json
+{
+  "guide": {
+    "title": "<=120 chars, non-empty>",
+    "intent": "<=2000 chars, non-empty>",
+    "sections": [
+      {
+        "title": "<=120 chars, non-empty>",
+        "overview": "<=2000 chars, non-empty>",
+        "diffs": [
+          { "file": "<=512 chars, non-empty, single line>", "summary": "<=500 chars, non-empty>" }
+        ]
+      }
+    ],
+    "unplacedFiles": ["<=512 chars, non-empty, single line>"]
+  },
+  "patch": "<unified diff, <=2 MB>",
+  "pr": { "repo": "owner/name", "number": 1, "head_sha": "<7-40 hex>" },
+  "gate": "<optional Red Zone gate id>"
+}
+```
+
+`guide` uses the same rules as `web/src/lib/guidedReview.ts` (`title`,
+`intent`, `sections[{title, overview, diffs[{file, summary}]}]`,
+`unplacedFiles[]`); `pr` and `gate` are optional. A file path must not contain
+NUL, CR or LF.
+
+**Publishing.** A session writes the JSON file under a configured
+`.amaryl-artifacts` worktree root and publishes it through the existing
+artifact path, `POST /api/artifacts` (same caller auth and store as every
+other artifact):
+
+```json
+{
+  "repo": "<repository slug>",
+  "title": "Checkout flow review",
+  "ownerTarget": "<owning session target>",
+  "ownerHarness": "opencode",
+  "files": ["<worktree>/.amaryl-artifacts/checkout.review.json"]
+}
+```
+
+The store copies the bytes into its immutable manifest, sniffs and validates
+the review, and records `ownerTarget` as the owning session. Publishing stores
+the artifact only; nothing is sent or delivered.
+
+**Reading.** `GET /api/review?artifact=<id>` (behind `require_caller`) validates
+`<id>` like the other artifact routes (traversal-like ids `403`, malformed or
+unknown ids `404`), loads the stored review artifact, and answers
+`{guide, patch, session, pr?, gate?}` with `Cache-Control: private, no-store`
+and the artifact security headers. `session` is the manifest's owning session
+(`ownerTarget`), never a value from the file. A non-review artifact or invalid
+stored content is `422`; no `artifact` parameter keeps the bare route's `404`
+`{"detail":"No review loaded"}`. In the gallery, the artifact viewer shows an
+**Open review** action when the artifact holds a review file; it routes to
+`#/review?artifact=<id>`, which passes the id to `/api/review?artifact=<id>`.
+The bare `#/review` route still reads `/api/review`.
 
 ### Right rail strip
 
@@ -547,15 +621,19 @@ queues the Markdown block into the composer of the review payload's optional
 `session` (the owning session), opening that session and focusing its composer;
 it makes no non-GET request and never sends. When the payload has no `session`,
 or there are no included comments, the button stays disabled and names the
-reason. A review payload is `{guide, patch, session?}`.
+reason. A review payload is `{guide, patch, session?, pr?, gate?}`; when the
+review is opened from a stored review artifact (`#/review?artifact=<id>`),
+`session` comes from the artifact manifest's `ownerTarget`, never from the
+file.
 
 *Check:* `web/tests/` — `artifactsGalleryModel`, `artifactsGallery`,
 `artifactsRoute`, `railTabs`, `artifactCarousel`, `annotations`,
 `annotationGeometry`, `annotationMessages`, `artifactSrcDoc`,
 `sandboxedArtifactFrame` and `annotationViewer`; browser gates
 `artifactsGallery.e2e.mjs`, `artifactCarousel.e2e.mjs`,
-`artifactsAnnotate.e2e.mjs`, `artifactsVideo.e2e.mjs` and
-`guidedReview.e2e.mjs` at `3440×1440`, `1440×900` and `390×844`.
+`artifactsAnnotate.e2e.mjs`, `artifactsVideo.e2e.mjs`,
+`guidedReview.e2e.mjs` and `reviewArtifact.e2e.mjs` at `3440×1440`,
+`1440×900` and `390×844`.
 
 ## 7. Configuration (`[web]` in `config.toml`)
 

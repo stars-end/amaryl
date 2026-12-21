@@ -193,6 +193,15 @@ export function reviewPayload(fixture) {
     : { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' }
 }
 
+/**
+ * The synthetic stored review artifact the review-artifact e2e publishes through
+ * `POST /api/artifacts`: a `*.review.json` file holding `{guide, patch}` only. It
+ * carries no `session`; the owning session (`ownerTarget`) comes from the artifact
+ * manifest, exactly as the real `/api/review?artifact=<id>` derives it.
+ */
+export const REVIEW_ARTIFACT_PATH = 'worktrees/lumen-park/.amaryl-artifacts/checkout.review.json'
+export const REVIEW_ARTIFACT_BODY = Buffer.from(JSON.stringify({ guide: REVIEW_GUIDE, patch: REVIEW_PATCH }), 'utf8')
+
 /** The live PR status `/api/review/pr-status` serves for a verdict fixture. */
 export function reviewPrStatus(fixture) {
   return REVIEW_VERDICT_FIXTURES[fixture]?.status ?? null

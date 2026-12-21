@@ -12,11 +12,13 @@ import assert from 'node:assert/strict'
 import {
   ARTIFACT_ID_RE,
   ARTIFACT_KINDS,
+  REVIEW_JSON_KIND,
   artifactFileLabel,
   artifactKindLabel,
   buildArtifactsGallery,
   galleryRepoOptions,
   gallerySummary,
+  hasReviewFile,
   isViewableFile,
   normalizeRepoFilter,
   primaryArtifactFile,
@@ -278,6 +280,7 @@ describe('labels', () => {
     assert.equal(artifactKindLabel('mmd'), 'Diagram')
     assert.equal(artifactKindLabel('dot'), 'Diagram')
     assert.equal(artifactKindLabel('svg'), 'Diagram')
+    assert.equal(artifactKindLabel('reviewjson'), 'Review')
     assert.equal(artifactKindLabel('whatever'), 'File')
   })
 
@@ -316,6 +319,39 @@ describe('ARTIFACT_ID_RE', () => {
     assert.doesNotMatch(hex('ab12') + '0', ARTIFACT_ID_RE)
     assert.doesNotMatch(`${hex('ab12')}/files/x`, ARTIFACT_ID_RE)
     assert.doesNotMatch('ABCD'.repeat(16), ARTIFACT_ID_RE)
+  })
+})
+
+describe('review artifacts', () => {
+  const reviewFile = (name = 'checkout.review.json') => ({
+    name,
+    path: `files/${name}`,
+    kind: REVIEW_JSON_KIND,
+    mime: 'application/json',
+    bytes: 2048,
+    sha256: name,
+  })
+
+  it('advertises the review kind, labels it Review, and treats it as viewable text', () => {
+    assert.ok((ARTIFACT_KINDS as readonly string[]).includes(REVIEW_JSON_KIND))
+    assert.equal(REVIEW_JSON_KIND, 'reviewjson')
+    assert.equal(artifactKindLabel(REVIEW_JSON_KIND), 'Review')
+    assert.equal(isViewableFile(reviewFile()), true)
+  })
+
+  it('detects a manifest that carries a stored review file', () => {
+    assert.equal(hasReviewFile(manifest({ files: [reviewFile()] })), true)
+    assert.equal(hasReviewFile(manifest({ files: [png('shot.png'), reviewFile()] })), true)
+    assert.equal(hasReviewFile(manifest({ files: [png('shot.png')] })), false)
+    assert.equal(hasReviewFile(manifest({ files: [] })), false)
+    // The same name guard as every viewer request: a traversal name is not a review.
+    assert.equal(hasReviewFile(manifest({ files: [reviewFile('../evil.review.json')] })), false)
+  })
+
+  it('opens the review file as the primary when it is the only file', () => {
+    const item = manifest({ files: [reviewFile()] })
+    assert.equal(primaryArtifactFile(item)?.kind, REVIEW_JSON_KIND)
+    assert.equal(primaryArtifactFile(item)?.name, 'checkout.review.json')
   })
 })
 

@@ -103,6 +103,48 @@ describe('ReviewView: fetch outcomes', () => {
   })
 })
 
+describe('ReviewView: artifact source', () => {
+  const id = 'ab12'.repeat(16)
+
+  it('reads /api/review?artifact=<id> when an artifact id is given', async () => {
+    const { calls, cleanup } = await mountRouting(
+      { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' },
+      { status: 200, body: {} },
+      { artifactId: id },
+    )
+    try {
+      const reviewCalls = calls.filter((call) => call.url.includes('/api/review') && !call.url.includes('/api/review/pr-status'))
+      assert.deepEqual(reviewCalls.map((call) => call.url), [`/api/review?artifact=${id}`])
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('keeps the bare /api/review URL when no artifact id is given', async () => {
+    const { calls, cleanup } = await mountRouting({ guide: REVIEW_GUIDE, patch: REVIEW_PATCH }, { status: 200, body: {} })
+    try {
+      const reviewCalls = calls.filter((call) => call.url.includes('/api/review') && !call.url.includes('/api/review/pr-status'))
+      assert.deepEqual(reviewCalls.map((call) => call.url), ['/api/review'])
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('URL-encodes an artifact id rather than letting it shape the query', async () => {
+    const odd = 'abc/../def?x=1&y=2'
+    const { calls, cleanup } = await mountRouting({ guide: REVIEW_GUIDE, patch: REVIEW_PATCH }, { status: 200, body: {} }, { artifactId: odd })
+    try {
+      const reviewCall = calls.find((call) => call.url.includes('/api/review') && !call.url.includes('/api/review/pr-status'))
+      assert.ok(reviewCall)
+      const parsed = new URL(reviewCall.url, 'http://localhost')
+      assert.equal(parsed.pathname, '/api/review')
+      assert.equal(parsed.searchParams.get('artifact'), odd)
+    } finally {
+      await cleanup()
+    }
+  })
+})
+
 /** A fetch that answers `/api/review` and `/api/review/pr-status` from canned bodies. */
 function routingFetch(review: unknown, prStatus: { status: number; body: unknown } | 'throw' | 'hang') {
   const calls: { url: string; method: string }[] = []

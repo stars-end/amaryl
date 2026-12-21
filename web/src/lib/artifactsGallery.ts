@@ -27,6 +27,7 @@ export const ARTIFACT_KINDS = [
   'dot',
   'svg',
   'diagramjson',
+  'reviewjson',
 ] as const
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
 
@@ -34,10 +35,13 @@ const IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
 const VIDEO_KINDS: ReadonlySet<string> = new Set(['mp4', 'webm', 'mov'])
 /** Kinds this viewer can open on their own, and how. */
 const HTML_KINDS: ReadonlySet<string> = new Set(['html'])
-const TEXT_KINDS: ReadonlySet<string> = new Set(['md', 'txt', 'mmd', 'dot', 'svg', 'diagramjson'])
+const TEXT_KINDS: ReadonlySet<string> = new Set(['md', 'txt', 'mmd', 'dot', 'svg', 'diagramjson', 'reviewjson'])
 
 /** The editable `.diagram.json` kind: parsed strictly and rendered as an SVG diagram. */
 export const DIAGRAM_JSON_KIND = 'diagramjson'
+
+/** The `*.review.json` kind: opened in the guided review viewer at `#/review?artifact=<id>`. */
+export const REVIEW_JSON_KIND = 'reviewjson'
 
 /** The server's repository slug rule (scopes.validate_repo_slug), mirrored so a bad filter never leaves the client. */
 const REPO_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -159,6 +163,11 @@ export function isViewableFile(file: ArtifactFile): boolean {
   return IMAGE_KINDS.has(file.kind) || VIDEO_KINDS.has(file.kind) || HTML_KINDS.has(file.kind) || TEXT_KINDS.has(file.kind)
 }
 
+/** True when the manifest holds a stored `*.review.json` the guided review viewer can open. */
+export function hasReviewFile(manifest: Pick<ArtifactManifest, 'files'>): boolean {
+  return manifest.files.some((file) => file.kind === REVIEW_JSON_KIND && validFileName(file.name))
+}
+
 /**
  * The file the viewer opens first: the one HTML prototype if there is one, else
  * the first image, else the first video, else the first text file. Files the viewer
@@ -243,6 +252,7 @@ export function artifactKindLabel(kind: string): string {
   if (kind === 'md') return 'Spec'
   if (kind === 'txt') return 'Text'
   if (kind === 'mmd' || kind === 'dot' || kind === 'svg' || kind === DIAGRAM_JSON_KIND) return 'Diagram'
+  if (kind === REVIEW_JSON_KIND) return 'Review'
   return 'File'
 }
 

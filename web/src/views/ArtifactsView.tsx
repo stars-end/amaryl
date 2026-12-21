@@ -42,6 +42,7 @@ import {
   formatRelativeAge,
   galleryRepoOptions,
   gallerySummary,
+  hasReviewFile,
   isViewableFile,
   viewerFile,
   type ArtifactFile,
@@ -95,6 +96,12 @@ export interface ArtifactsViewProps {
    * through the same Pick path. Never sends.
    */
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
+  /**
+   * Open a review artifact in the guided review viewer: the app routes to
+   * `#/review?artifact=<id>`. The viewer header offers "Open review" only when
+   * the artifact holds a `*.review.json` file.
+   */
+  onOpenReview?: (manifest: ArtifactManifest) => void
 }
 
 /** The same-origin source of one stored file: opaque id, validated name, nothing else. */
@@ -351,6 +358,7 @@ export function ArtifactsView({
   onPick,
   onSendAnnotations,
   onSendDiagramDraft,
+  onOpenReview,
 }: ArtifactsViewProps) {
   const gallery = buildArtifactsGallery(artifacts, { repo, selectedId })
   const selected = gallery.selected
@@ -580,6 +588,18 @@ export function ArtifactsView({
                   Annotate
                 </button>
               </div>
+            )}
+            {selected && hasReviewFile(selected.manifest) && onOpenReview && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-6 shrink-0 px-2 text-[11px]"
+                data-testid="artifact-viewer-open-review"
+                onClick={() => onOpenReview(selected.manifest)}
+              >
+                Open review
+              </Button>
             )}
             {/* One way out of the detail on a phone: Back. A Close beside it would be the
                 same action twice in the same bar. */}

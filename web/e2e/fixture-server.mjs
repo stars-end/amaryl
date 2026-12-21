@@ -49,7 +49,13 @@ import {
   ARTIFACT_VIDEO_SECOND_FIXTURE_PATH,
   ARTIFACT_VIDEO_WEBM,
 } from './artifactFixture.mjs'
-import { REVIEW_VERDICT_FIXTURES, reviewPayload, reviewPrStatus } from './reviewFixture.mjs'
+import {
+  REVIEW_ARTIFACT_BODY,
+  REVIEW_ARTIFACT_PATH,
+  REVIEW_VERDICT_FIXTURES,
+  reviewPayload,
+  reviewPrStatus,
+} from './reviewFixture.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -315,6 +321,10 @@ function readSyntheticArtifactSource(rawPath) {
   // Editable `.diagram.json` fixtures (valid, hostile and oversized), by configured path.
   for (const fixture of Object.values(ARTIFACT_DIAGRAM_FIXTURE_PATHS)) {
     if (text === fixture.path) return { name: path.posix.basename(text), body: fixture.body, kind: fixture.kind, mime: fixture.mime }
+  }
+  // The synthetic `*.review.json` artifact the review-artifact e2e publishes.
+  if (text === REVIEW_ARTIFACT_PATH) {
+    return { name: path.posix.basename(text), body: REVIEW_ARTIFACT_BODY, kind: 'reviewjson', mime: 'application/json' }
   }
   return null
 }
@@ -1524,6 +1534,36 @@ const server = createServer(async (req, res) => {
     if (p.startsWith('/api/artifacts/')) return artifactJson(res, { detail: 'Not found' }, 404)
     if (p === '/api/review') {
       if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const artifactId = url.searchParams.get('artifact') || ''
+      if (artifactId) {
+        // Mirrors the real route: id validation matches the artifact routes, the payload
+        // is the stored review artifact, and `session` comes from the manifest's owner.
+        if (artifactId.includes('..') || artifactId.includes('/') || artifactId.includes('\\')) {
+          return artifactJson(res, { detail: 'Invalid artifact id' }, 403)
+        }
+        if (!/^[0-9a-f]{64}$/.test(artifactId)) return artifactJson(res, { detail: 'Artifact not found' }, 404)
+        const stored = artifactsById.get(artifactId)
+        if (!stored) return artifactJson(res, { detail: 'Artifact not found' }, 404)
+        const entry = stored.manifest.files.find((file) => file.kind === 'reviewjson')
+        if (!entry) return artifactJson(res, { detail: 'Artifact is not a review' }, 422)
+        let parsed
+        try {
+          parsed = JSON.parse(stored.files.get(entry.name).toString('utf8'))
+        } catch {
+          return artifactJson(res, { detail: 'Invalid review artifact: malformed JSON' }, 422)
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.guide !== 'object' || typeof parsed.patch !== 'string') {
+          return artifactJson(res, { detail: 'Invalid review artifact' }, 422)
+        }
+        const payload = {
+          guide: parsed.guide,
+          patch: parsed.patch,
+          session: stored.manifest.ownerTarget || '',
+          ...(parsed.pr !== undefined ? { pr: parsed.pr } : {}),
+          ...(parsed.gate !== undefined ? { gate: parsed.gate } : {}),
+        }
+        return artifactJson(res, payload)
+      }
       const payload = reviewPayload(reviewFixture)
       if (!payload) return json(res, { detail: 'No review loaded' }, 404)
       return json(res, payload)

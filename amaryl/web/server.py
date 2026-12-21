@@ -1609,10 +1609,25 @@ def create_app(
 
     @app.get("/api/review")
     async def api_review(
+        artifact: str = "",
         _: CallerIdentity = Depends(require_caller),
-    ) -> dict[str, Any]:
-        """Guided review source placeholder: no session has sent a review yet."""
-        raise HTTPException(status_code=404, detail="No review loaded")
+    ) -> JSONResponse:
+        """Guided review source: one stored `*.review.json` artifact, or 404 when none is named.
+
+        `artifact` is validated exactly like the other artifact routes. The
+        response is `{guide, patch, session, pr?, gate?}` with `session` taken
+        from the artifact manifest's owning session, never from the file.
+        """
+        if not artifact:
+            raise HTTPException(status_code=404, detail="No review loaded")
+        try:
+            payload = artifact_store.load_review(artifact)
+        except ArtifactError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return JSONResponse(
+            content=payload,
+            headers={"Cache-Control": "private, no-store", **ARTIFACT_SECURITY_HEADERS},
+        )
 
     @app.get("/api/review/pr-status")
     async def api_review_pr_status(

@@ -44,10 +44,11 @@ ARTIFACT_KINDS: tuple[str, ...] = (
     "dot",
     "svg",
     "diagramjson",
+    "reviewjson",
 )
 IMAGE_KINDS = frozenset({"png", "jpeg", "webp", "gif"})
 VIDEO_KINDS = frozenset({"mp4", "webm", "mov"})
-TEXT_KINDS = frozenset({"md", "txt", "html", "mmd", "dot", "svg", "diagramjson"})
+TEXT_KINDS = frozenset({"md", "txt", "html", "mmd", "dot", "svg", "diagramjson", "reviewjson"})
 # SVG and HTML are never served as executable documents: they go out as
 # text/plain + attachment + CSP sandbox.
 DOCUMENT_KINDS = frozenset({"html", "svg"})
@@ -67,9 +68,12 @@ KIND_MIMES: dict[str, str] = {
     "dot": "text/vnd.graphviz",
     "svg": "image/svg+xml",
     "diagramjson": "application/json",
+    "reviewjson": "application/json",
 }
 
 MAX_TEXT_BYTES = 512 * 1024
+MAX_REVIEW_PATCH_BYTES = 2 * 1024 * 1024
+MAX_REVIEW_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 50_000_000
 MAX_VIDEO_BYTES = 100 * 1024 * 1024
@@ -84,6 +88,17 @@ RETENTION_MAX_PER_REPO = 50
 ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _FRAME_FILE_RE = re.compile(r"^[0-9a-f]{64}\.png$")
 _STATUS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+
+# A review artifact is a JSON file whose name ends in `.review.json`. Its guide
+# mirrors web/src/lib/guidedReview.ts; its patch is capped at 2 MB; its optional
+# PR ref and Red Zone gate use the same shapes the web viewer accepts.
+_REVIEW_FILE_SUFFIX = ".review.json"
+_REVIEW_FILE_FORBIDDEN_RE = re.compile(r"[\x00\r\n]")
+_REVIEW_PR_REPO_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}[A-Za-z0-9])?/[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_])?"
+)
+_REVIEW_HEAD_SHA_RE = re.compile(r"[0-9A-Fa-f]{7,40}")
+_REVIEW_GATE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 # The private-key marker is assembled from fragments so this source file never
 # contains the literal scanner pattern.
@@ -177,6 +192,10 @@ class ArtifactUnsupported(ArtifactError):
 
 class ArtifactRangeNotSatisfiable(ArtifactError):
     status_code = 416
+
+
+class ArtifactUnprocessable(ArtifactError):
+    status_code = 422
 
 
 def _now_utc(clock: Callable[[], datetime] | None = None) -> datetime:
@@ -450,6 +469,176 @@ def _looks_like_diagram_json(text: str) -> bool:
     return "version" in obj and ("nodes" in obj or "edges" in obj)
 
 
+def _looks_like_review_json(text: str) -> bool:
+    """Whether the bytes are a JSON object carrying a guided review's two core keys.
+
+    Sniffing stays content-only: any JSON object naming both `guide` and `patch`
+    is the review kind. The strict validator then decides whether it may be
+    published or served.
+    """
+    stripped = text.lstrip()
+    if not stripped.startswith("{"):
+        return False
+    try:
+        obj = json.loads(stripped)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(obj, dict) and "guide" in obj and "patch" in obj
+
+
+def _review_fail(path: str, message: str) -> None:
+    raise ArtifactUnprocessable(f"Invalid review artifact: {path}: {message}")
+
+
+def _js_string_length(value: str) -> int:
+    """String length as JavaScript counts it (UTF-16 code units)."""
+    return len(value) + sum(1 for ch in value if ord(ch) > 0xFFFF)
+
+
+def _review_exact_record(value: Any, path: str, allowed: tuple[str, ...]) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        _review_fail(path, "must be an object")
+    if "__proto__" in value:
+        _review_fail(path, "forbidden __proto__ key")
+    for key in value:
+        if not isinstance(key, str):
+            _review_fail(path, "symbol keys are not allowed")
+        if key not in allowed:
+            _review_fail(f"{path}.{key}", "unexpected key")
+    for key in allowed:
+        if key not in value:
+            _review_fail(f"{path}.{key}", "missing key")
+    return value
+
+
+def _review_text(value: Any, path: str, max_length: int) -> str:
+    if not isinstance(value, str):
+        _review_fail(path, "must be a string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        _review_fail(path, "must be valid UTF-8 text")
+    if value.strip() == "":
+        _review_fail(path, "must be a non-empty string")
+    if _js_string_length(value) > max_length:
+        _review_fail(path, f"must be at most {max_length} characters")
+    return value
+
+
+def _review_file_path(value: Any, path: str) -> str:
+    file = _review_text(value, path, 512)
+    if _REVIEW_FILE_FORBIDDEN_RE.search(file):
+        _review_fail(path, "must be a single-line path")
+    return file
+
+
+def _validate_review_guide(value: Any) -> dict[str, Any]:
+    record = _review_exact_record(value, "guide", ("title", "intent", "sections", "unplacedFiles"))
+    title = _review_text(record["title"], "guide.title", 120)
+    intent = _review_text(record["intent"], "guide.intent", 2000)
+    raw_sections = record["sections"]
+    if not isinstance(raw_sections, list):
+        _review_fail("guide.sections", "must be an array")
+    sections: list[dict[str, Any]] = []
+    for index, entry in enumerate(raw_sections):
+        path = f"guide.sections[{index}]"
+        section = _review_exact_record(entry, path, ("title", "overview", "diffs"))
+        section_title = _review_text(section["title"], f"{path}.title", 120)
+        overview = _review_text(section["overview"], f"{path}.overview", 2000)
+        raw_diffs = section["diffs"]
+        if not isinstance(raw_diffs, list):
+            _review_fail(f"{path}.diffs", "must be an array")
+        diffs: list[dict[str, Any]] = []
+        for diff_index, diff_entry in enumerate(raw_diffs):
+            diff_path = f"{path}.diffs[{diff_index}]"
+            diff = _review_exact_record(diff_entry, diff_path, ("file", "summary"))
+            diffs.append(
+                {
+                    "file": _review_file_path(diff["file"], f"{diff_path}.file"),
+                    "summary": _review_text(diff["summary"], f"{diff_path}.summary", 500),
+                }
+            )
+        sections.append({"title": section_title, "overview": overview, "diffs": diffs})
+    raw_unplaced = record["unplacedFiles"]
+    if not isinstance(raw_unplaced, list):
+        _review_fail("guide.unplacedFiles", "must be an array")
+    unplaced = [_review_file_path(entry, f"guide.unplacedFiles[{index}]") for index, entry in enumerate(raw_unplaced)]
+    return {"title": title, "intent": intent, "sections": sections, "unplacedFiles": unplaced}
+
+
+def _validate_review_pr(value: Any) -> dict[str, Any]:
+    record = _review_exact_record(value, "pr", ("repo", "number", "head_sha"))
+    repo = record["repo"]
+    if not isinstance(repo, str) or not _REVIEW_PR_REPO_RE.fullmatch(repo):
+        _review_fail("pr.repo", "must be owner/name")
+    number = record["number"]
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        _review_fail("pr.number", "must be a positive integer")
+    head_sha = record["head_sha"]
+    if not isinstance(head_sha, str) or not _REVIEW_HEAD_SHA_RE.fullmatch(head_sha):
+        _review_fail("pr.head_sha", "must be 7-40 hex characters")
+    return {"repo": repo, "number": number, "head_sha": head_sha}
+
+
+def _validate_review_gate(value: Any) -> str:
+    if not isinstance(value, str) or ".." in value or not _REVIEW_GATE_RE.fullmatch(value):
+        _review_fail("gate", "must be a gate id")
+    return value
+
+
+def validate_review_payload(payload: Any) -> dict[str, Any]:
+    """Validate one `{guide, patch, pr?, gate?}` review payload strictly.
+
+    Mirrors `validateGuide` in web/src/lib/guidedReview.ts: exact keys on every
+    object, no `__proto__`, plain non-empty capped strings, single-line file
+    paths, plus the patch and PR/gate rules. Raises `ArtifactUnprocessable`
+    (422) on any shape error and `ArtifactTooLarge` (413) when the patch is
+    over 2 MB.
+    """
+    if not isinstance(payload, dict):
+        _review_fail("review", "must be an object")
+    if "__proto__" in payload:
+        _review_fail("review", "forbidden __proto__ key")
+    for key in payload:
+        if not isinstance(key, str):
+            _review_fail("review", "symbol keys are not allowed")
+        if key not in ("guide", "patch", "pr", "gate"):
+            _review_fail(f"review.{key}", "unexpected key")
+    for required in ("guide", "patch"):
+        if required not in payload:
+            _review_fail(f"review.{required}", "missing key")
+    guide = _validate_review_guide(payload["guide"])
+    patch = payload["patch"]
+    if not isinstance(patch, str):
+        _review_fail("review.patch", "must be a string")
+    try:
+        patch_bytes = len(patch.encode("utf-8"))
+    except UnicodeEncodeError:
+        _review_fail("review.patch", "must be valid UTF-8 text")
+    if patch_bytes > MAX_REVIEW_PATCH_BYTES:
+        raise ArtifactTooLarge("Review patch exceeds the 2 MB cap")
+    out: dict[str, Any] = {"guide": guide, "patch": patch}
+    if "pr" in payload:
+        out["pr"] = _validate_review_pr(payload["pr"])
+    if "gate" in payload:
+        out["gate"] = _validate_review_gate(payload["gate"])
+    return out
+
+
+def _parse_review_bytes(data: bytes) -> dict[str, Any]:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ArtifactUnprocessable("Invalid review artifact: must be UTF-8 JSON") from exc
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise ArtifactUnprocessable("Invalid review artifact: malformed JSON") from exc
+    return validate_review_payload(payload)
+
+
 def _sniff_text(data: bytes) -> tuple[str, str]:
     if _PRIVATE_KEY_RE.search(data):
         raise ArtifactForbidden("Private key material cannot be ingested")
@@ -468,6 +657,10 @@ def _sniff_text(data: bytes) -> tuple[str, str]:
         return "svg", KIND_MIMES["svg"]
     if _HTML_START_RE.match(markup):
         return "html", KIND_MIMES["html"]
+    if _looks_like_review_json(text):
+        # Content-sniffed reviews get the same strict validation as named ones.
+        _parse_review_bytes(data)
+        return "reviewjson", KIND_MIMES["reviewjson"]
     if _looks_like_diagram_json(text):
         return "diagramjson", KIND_MIMES["diagramjson"]
     if _DOT_START_RE.match(text):
@@ -667,7 +860,8 @@ class ArtifactStore:
 
     # --- reading, sniffing, caps ------------------------------------------
 
-    def _read_source(self, path: Path) -> ArtifactSource:
+    def _read_source(self, path: Path, *, name: str | None = None) -> ArtifactSource:
+        file_name = name if name is not None else path.name
         try:
             lst = os.lstat(path)
         except OSError as exc:
@@ -710,18 +904,39 @@ class ArtifactStore:
                         raise ArtifactForbidden("Private key material cannot be ingested")
                     kind, mime = video
                 else:
-                    if fst.st_size > MAX_TEXT_BYTES:
-                        raise ArtifactTooLarge("Text artifact exceeds the 512 KB cap")
-                    data = head + handle.read(MAX_TEXT_BYTES + 1 - len(head))
-                    if len(data) > MAX_TEXT_BYTES:
-                        raise ArtifactTooLarge("Text artifact exceeds the 512 KB cap")
-                    kind, mime = _sniff_text(data)
+                    # A review artifact is named `*.review.json` and validated strictly on
+                    # publish; a small unnamed file whose content carries both core keys is
+                    # sniffed as a review too, never trusted on its extension.
+                    review_candidate = file_name.endswith(_REVIEW_FILE_SUFFIX)
+                    if not review_candidate and fst.st_size <= len(head):
+                        try:
+                            head_text = head.decode("utf-8").lstrip("\ufeff")
+                        except UnicodeDecodeError:
+                            head_text = ""
+                        review_candidate = _looks_like_review_json(head_text)
+                    if review_candidate:
+                        if fst.st_size > MAX_REVIEW_BYTES:
+                            raise ArtifactTooLarge("Review artifact exceeds the 8 MB cap")
+                        data = head + handle.read(MAX_REVIEW_BYTES + 1 - len(head))
+                        if len(data) > MAX_REVIEW_BYTES:
+                            raise ArtifactTooLarge("Review artifact exceeds the 8 MB cap")
+                        if _PRIVATE_KEY_RE.search(data):
+                            raise ArtifactForbidden("Private key material cannot be ingested")
+                        _parse_review_bytes(data)
+                        kind, mime = "reviewjson", KIND_MIMES["reviewjson"]
+                    else:
+                        if fst.st_size > MAX_TEXT_BYTES:
+                            raise ArtifactTooLarge("Text artifact exceeds the 512 KB cap")
+                        data = head + handle.read(MAX_TEXT_BYTES + 1 - len(head))
+                        if len(data) > MAX_TEXT_BYTES:
+                            raise ArtifactTooLarge("Text artifact exceeds the 512 KB cap")
+                        kind, mime = _sniff_text(data)
         finally:
             if fd >= 0:
                 os.close(fd)
         return ArtifactSource(
             path=path,
-            name=path.name,
+            name=file_name,
             data=data,
             kind=kind,
             mime=mime,
@@ -792,7 +1007,7 @@ class ArtifactStore:
         seen_names: set[str] = set()
         total_bytes = 0
         for path, override in resolved:
-            source = self._read_source(path)
+            source = self._read_source(path, name=override)
             if override is not None:
                 source.name = override
             if not _valid_file_name(source.name):
@@ -1050,6 +1265,46 @@ class ArtifactStore:
 
     def get(self, artifact_id: str) -> dict[str, Any]:
         return self._artifact_dir(artifact_id)[1]
+
+    def load_review(self, artifact_id: str) -> dict[str, Any]:
+        """Load one stored `*.review.json` artifact for `GET /api/review?artifact=`.
+
+        Returns `{guide, patch, session, pr?, gate?}`. `session` is the manifest's
+        owning session (`ownerTarget`), never a value from the file. A missing
+        artifact is 404; a non-review artifact or invalid stored content is 422.
+        """
+        _artifact_dir, manifest = self._artifact_dir(artifact_id)
+        entry = next(
+            (
+                item
+                for item in manifest.get("files") or []
+                if isinstance(item, dict) and item.get("kind") == "reviewjson"
+            ),
+            None,
+        )
+        if entry is None:
+            raise ArtifactUnprocessable("Artifact is not a review")
+        entry_name = entry.get("name")
+        if not isinstance(entry_name, str) or not entry_name:
+            raise ArtifactUnprocessable("Artifact is not a review")
+        _manifest, stored_entry, data = self.read_file(artifact_id, entry_name)
+        if stored_entry.get("kind") != "reviewjson":
+            raise ArtifactUnprocessable("Artifact is not a review")
+        try:
+            payload = _parse_review_bytes(data)
+        except ArtifactTooLarge as exc:
+            raise ArtifactUnprocessable(str(exc)) from exc
+        owner = manifest.get("ownerTarget")
+        out: dict[str, Any] = {
+            "guide": payload["guide"],
+            "patch": payload["patch"],
+            "session": owner if isinstance(owner, str) else "",
+        }
+        if "pr" in payload:
+            out["pr"] = payload["pr"]
+        if "gate" in payload:
+            out["gate"] = payload["gate"]
+        return out
 
     def read_file(self, artifact_id: str, file_name: str) -> tuple[dict[str, Any], dict[str, Any], bytes]:
         if not isinstance(file_name, str) or not file_name:
