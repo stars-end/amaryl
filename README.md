@@ -252,6 +252,7 @@ Copy `config.example.toml` or run `amaryl init`. Every field can also be overrid
 ## Documentation
 
 - [Model Framework & Presets](docs/MODEL_FRAMEWORK.md)
+- [Alert Priority Ranking](docs/ALERT_PRIORITY.md)
 - [Evals Ledger & Optional Magpie Schema](docs/EVALS_SCHEMA.md)
 - [Web PWA Spec](docs/WEB_SPEC.md)
 - [Board Architecture Spec](docs/SPEC.md)

@@ -252,6 +252,17 @@ pane with Refresh brief; a `choices` widget reply sends a session prompt and
 never calls `/api/answer`; smoke at `1440×900` and `390×844` with zero
 horizontal overflow.
 
+### Alerts and priority ranking
+
+Active error/critical alerts render in the Alerts section between Briefings and
+Updates; warn/info/ops notices stay in Updates. When the optional System-1
+decision model is configured (see [ALERT_PRIORITY.md](ALERT_PRIORITY.md)), the
+Alerts section and alert rows in Updates sort by `priority_score` descending,
+tie-breaking by severity (`critical` > `error` > `warn` > `info`) then
+recency. Unscored/unavailable alerts fall back cleanly to severity then
+recency, and active error/critical alerts never leave Alerts regardless of
+score.
+
 ## 6b. Artifacts: gallery, carousel, Pick, and annotations
 
 The `#/artifacts` route is the artifact gallery. Its rail entry is the

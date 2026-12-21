@@ -440,6 +440,17 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      # Inbox priority ranking: scored alerts and severity-recency fallback.
+      - name: Inbox priority screenshots (3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: inbox-priority-shots-shard${{ matrix.shard }}
+          path: e2e-shots/inbox-priority-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
       - name: Simplified sidebar screenshots (default/expanded 3440x1440 and 1440x900, phone 390x844)
         if: always() && env.DOCS_ONLY != 'true'
@@ -637,6 +648,7 @@ jobs:
         sidebar-simplify-shots phone-layout-shots settings-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots inbox-alerts-shots decision-artifacts-shots
+        inbox-priority-shots
         artifacts-shots review-shots
         widget-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
@@ -756,6 +768,15 @@ jobs:
           name: inbox-alerts-shots
           path: inbox-alerts-shots/
           # The inbox-alerts gate writes all three on every green run.
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Inbox priority screenshots (3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: inbox-priority-shots
+          path: inbox-priority-shots/
+          # The inbox-priority gate writes all three on every green run.
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Decision artifacts screenshots (3440x1440 Home + docked rail, 1440x900, 390x844)

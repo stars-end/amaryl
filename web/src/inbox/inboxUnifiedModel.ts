@@ -258,9 +258,50 @@ export function isAlertSectionAlert(alert: SoftAlert): boolean {
   return isActiveAlert(alert) && alertInboxSeverity(alert) === 'error'
 }
 
-function alertToInboxItem(alert: SoftAlert): InboxUpdateItem {
+function alertPriorityScore(alert: SoftAlert): number | null {
+  const score = alert.priority_score
+  if (typeof score !== 'number' || !Number.isFinite(score)) return null
+  return Math.max(0, Math.min(1, score))
+}
+
+function alertSeverityRank(alert: SoftAlert): number {
+  const severity = String(alert.severity || '').trim().toLowerCase()
+  if (severity === 'critical') return 4
+  if (severity === 'error') return 3
+  if (severity === 'warn') return 2
+  if (severity === 'info') return 1
+  return 2
+}
+
+function alertRecencyTs(alert: SoftAlert): number {
   const stamp = alert.updated_at || alert.created_at
   const ts = Date.parse(stamp)
+  return Number.isFinite(ts) ? ts : 0
+}
+
+/**
+ * Priority order for alert rows: scored alerts by priority_score desc, then
+ * severity (error/critical > warn > info), then recency. Unscored alerts fall
+ * back to severity then recency; scored rows stay ahead of unscored ones so the
+ * comparator remains a total order.
+ */
+export function compareAlertsByPriority(a: SoftAlert, b: SoftAlert): number {
+  const aScore = alertPriorityScore(a)
+  const bScore = alertPriorityScore(b)
+  if (aScore !== null && bScore !== null) {
+    if (aScore !== bScore) return bScore - aScore
+  } else if (aScore !== null || bScore !== null) {
+    return aScore !== null ? -1 : 1
+  }
+  const severityDelta = alertSeverityRank(b) - alertSeverityRank(a)
+  if (severityDelta !== 0) return severityDelta
+  const recencyDelta = alertRecencyTs(b) - alertRecencyTs(a)
+  if (recencyDelta !== 0) return recencyDelta
+  return String(a.key).localeCompare(String(b.key))
+}
+
+function alertToInboxItem(alert: SoftAlert): InboxUpdateItem {
+  const stamp = alert.updated_at || alert.created_at
   return {
     kind: 'update',
     key: updateKey(`alert:${alert.key}`),
@@ -270,23 +311,37 @@ function alertToInboxItem(alert: SoftAlert): InboxUpdateItem {
     preview: [alert.action, alert.repo, alertInboxSeverity(alert)].filter(Boolean).join(' · '),
     meta: `Alert · ${alert.source || alert.repo || 'signal'}`,
     age: inboxRelativeTime(stamp),
-    ts: Number.isFinite(ts) ? ts : 0,
+    ts: alertRecencyTs(alert),
   }
 }
 
 export function buildAlertItems(alerts: SoftAlert[] = []): InboxUpdateItem[] {
+  const active = alerts.filter(isAlertSectionAlert)
+  active.sort(compareAlertsByPriority)
+  return active.map(alertToInboxItem)
+}
+
+function mergeUpdatesByRecency(feedRows: InboxUpdateItem[], alertRows: InboxUpdateItem[]): InboxUpdateItem[] {
   const out: InboxUpdateItem[] = []
-  for (const alert of alerts) {
-    if (!isAlertSectionAlert(alert)) continue
-    out.push(alertToInboxItem(alert))
+  let fi = 0
+  let ai = 0
+  while (fi < feedRows.length || ai < alertRows.length) {
+    const feed = feedRows[fi]
+    const alert = alertRows[ai]
+    if (!alert || (feed && feed.ts >= alert.ts)) {
+      out.push(feed!)
+      fi += 1
+    } else {
+      out.push(alert)
+      ai += 1
+    }
   }
-  return out.sort((a, b) => b.ts - a.ts)
+  return out
 }
 
 export function buildUpdateItems(feed: FeedItem[] = [], alerts: SoftAlert[] = []): InboxUpdateItem[] {
-  const out: InboxUpdateItem[] = []
-  for (const item of feed) {
-    out.push({
+  const feedRows = feed
+    .map((item): InboxUpdateItem => ({
       kind: 'update',
       key: updateKey(item.id),
       id: item.id,
@@ -296,14 +351,13 @@ export function buildUpdateItems(feed: FeedItem[] = [], alerts: SoftAlert[] = []
       meta: item.meta,
       age: item.age,
       ts: Number.isFinite(item.ts) ? item.ts : 0,
-    })
-  }
-  for (const alert of alerts) {
-    if (!isActiveAlert(alert)) continue
-    if (isAlertSectionAlert(alert)) continue // elevated to Alerts, never duplicated in Updates
-    out.push(alertToInboxItem(alert))
-  }
-  return out.sort((a, b) => b.ts - a.ts)
+    }))
+    .sort((a, b) => b.ts - a.ts)
+  const alertRows = alerts
+    .filter((alert) => isActiveAlert(alert) && !isAlertSectionAlert(alert)) // elevated alerts never duplicate in Updates
+    .sort(compareAlertsByPriority)
+    .map(alertToInboxItem)
+  return mergeUpdatesByRecency(feedRows, alertRows)
 }
 
 export function buildInboxData(input: {

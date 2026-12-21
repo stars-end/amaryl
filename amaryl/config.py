@@ -18,6 +18,17 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from .alert_priority import (
+    DEFAULT_TIMEOUT_SECONDS,
+    QUESTION_SET_VERSION,
+    assert_pinned_model,
+    validate_api_key_env,
+    validate_decision_endpoint,
+    validate_provider,
+    validate_question_set_version,
+    validate_timeout_seconds,
+)
+
 
 BOARD_TOKEN_ENV = "BDX_BOARD_TOKEN"
 COMMENT_PLACEHOLDERS = frozenset({"actor", "id", "title", "lead", "body"})
@@ -284,6 +295,16 @@ class BoardConfig:
     alerts_dir: Path | None = None
     alerts_default_ttl_seconds: int = 86400
     alerts_push_enabled: bool = True
+    # Optional System-1 decision model for Inbox alert priority ranking
+    # ([alerts.decision_model] in config.toml). Disabled by default: nothing
+    # configured means zero network calls.
+    alerts_decision_enabled: bool = False
+    alerts_decision_endpoint: str = ""
+    alerts_decision_provider: str = ""
+    alerts_decision_model: str = ""
+    alerts_decision_api_key_env: str = ""
+    alerts_decision_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    alerts_decision_question_set_version: str = QUESTION_SET_VERSION
 
     # Optional Model Evals telemetry & ledger paths ([evals] in config.toml).
     evals_magpie_routing_dir: Path | None = None
@@ -1033,6 +1054,25 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.alerts_default_ttl_seconds = max(1, int(alerts["default_ttl_seconds"]))
     if "push_enabled" in alerts:
         cfg.alerts_push_enabled = bool(alerts["push_enabled"])
+    decision_model = alerts.get("decision_model") or {}
+    if not isinstance(decision_model, dict):
+        raise ValueError("alerts.decision_model: must be a table")
+    if "enabled" in decision_model:
+        cfg.alerts_decision_enabled = bool(decision_model["enabled"])
+    if "endpoint" in decision_model:
+        cfg.alerts_decision_endpoint = validate_decision_endpoint(decision_model["endpoint"])
+    if "provider" in decision_model:
+        cfg.alerts_decision_provider = validate_provider(decision_model["provider"])
+    if "model" in decision_model:
+        cfg.alerts_decision_model = assert_pinned_model(decision_model["model"])
+    if "api_key_env" in decision_model:
+        cfg.alerts_decision_api_key_env = validate_api_key_env(decision_model["api_key_env"])
+    if "timeout_seconds" in decision_model:
+        cfg.alerts_decision_timeout_seconds = validate_timeout_seconds(decision_model["timeout_seconds"])
+    if "question_set_version" in decision_model:
+        cfg.alerts_decision_question_set_version = validate_question_set_version(
+            decision_model["question_set_version"]
+        )
 
     if evals.get("magpie_routing_dir"):
         cfg.evals_magpie_routing_dir = _expand(str(evals["magpie_routing_dir"]))
@@ -1295,6 +1335,24 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.alerts_default_ttl_seconds = max(1, int(os.environ["AMARYL_ALERTS_DEFAULT_TTL_SECONDS"]))
     if os.environ.get("AMARYL_ALERTS_PUSH_ENABLED"):
         cfg.alerts_push_enabled = _parse_env_bool(os.environ["AMARYL_ALERTS_PUSH_ENABLED"])
+    if os.environ.get("AMARYL_ALERTS_DECISION_ENABLED"):
+        cfg.alerts_decision_enabled = _parse_env_bool(os.environ["AMARYL_ALERTS_DECISION_ENABLED"])
+    if os.environ.get("AMARYL_ALERTS_DECISION_ENDPOINT"):
+        cfg.alerts_decision_endpoint = validate_decision_endpoint(os.environ["AMARYL_ALERTS_DECISION_ENDPOINT"])
+    if os.environ.get("AMARYL_ALERTS_DECISION_PROVIDER"):
+        cfg.alerts_decision_provider = validate_provider(os.environ["AMARYL_ALERTS_DECISION_PROVIDER"])
+    if os.environ.get("AMARYL_ALERTS_DECISION_MODEL"):
+        cfg.alerts_decision_model = assert_pinned_model(os.environ["AMARYL_ALERTS_DECISION_MODEL"])
+    if os.environ.get("AMARYL_ALERTS_DECISION_API_KEY_ENV"):
+        cfg.alerts_decision_api_key_env = validate_api_key_env(os.environ["AMARYL_ALERTS_DECISION_API_KEY_ENV"])
+    if os.environ.get("AMARYL_ALERTS_DECISION_TIMEOUT_SECONDS"):
+        cfg.alerts_decision_timeout_seconds = validate_timeout_seconds(
+            os.environ["AMARYL_ALERTS_DECISION_TIMEOUT_SECONDS"]
+        )
+    if os.environ.get("AMARYL_ALERTS_DECISION_QUESTION_SET_VERSION"):
+        cfg.alerts_decision_question_set_version = validate_question_set_version(
+            os.environ["AMARYL_ALERTS_DECISION_QUESTION_SET_VERSION"]
+        )
     if os.environ.get("AMARYL_MAGPIE_ROUTING_DIR"):
         cfg.evals_magpie_routing_dir = _expand(os.environ["AMARYL_MAGPIE_ROUTING_DIR"])
     if os.environ.get("AMARYL_EVALS_LEDGER"):

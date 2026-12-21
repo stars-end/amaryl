@@ -31,6 +31,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..names import actor_label
 from .. import __version__, rexapi
+from ..alert_priority import AlertPriorityService
 from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
 from ..asks import detail_ask
@@ -651,12 +652,14 @@ def create_app(
         session_ttl_days=cfg.web_session_ttl_days,
     )
     alert_store = AlertStore.from_config(cfg)
+    alert_priority = AlertPriorityService(cfg)
     push_bridge = WebPushBridge(cfg, client=push_client)
     poller = BoardPoller(
         cfg,
         demo_overlay_fn=_apply_demo_overlay if cfg.demo else None,
         demo_board_overlay_fn=_apply_demo_board_overlay if cfg.demo else None,
         alert_store=alert_store,
+        alert_priority=alert_priority,
         push_bridge=push_bridge,
     )
     agy_manager = create_agy_manager(cfg)
@@ -778,6 +781,7 @@ def create_app(
                     if pending_push:
                         await asyncio.gather(*pending_push, return_exceptions=True)
                     poller._push_tasks.clear()
+            await alert_priority.aclose()
             await push_bridge.aclose()
             await oc_event_hub.aclose()
             if oc_stream_client is not None:
@@ -802,6 +806,7 @@ def create_app(
     app.state.web_build_id = web_build_id
     app.state.poller = poller
     app.state.alert_store = alert_store
+    app.state.alert_priority = alert_priority
     app.state.push_bridge = push_bridge
     app.state.agy_manager = agy_manager
     app.state.cf_harness = cf_harness
@@ -889,8 +894,10 @@ def create_app(
             await poller.refresh_queue(force_broadcast=False, if_empty=True)
         else:
             alerts = await asyncio.to_thread(poller._current_alerts_sync)
+            alerts = await asyncio.to_thread(alert_priority.enrich, alerts)
             if alerts != (poller.queue_snapshot.get("alerts") or []):
                 poller.sync_alerts_and_broadcast()
+            alert_priority.schedule_background()
         tok, nkey = _caller_session(caller)
         return {
             **poller.queue_snapshot,
@@ -2821,6 +2828,8 @@ def create_app(
         _require_alerts_read(request)
         closed_ids = extract_closed_bead_ids(poller.board_snapshot) if poller.last_work_at is not None else set()
         alerts = await asyncio.to_thread(alert_store.list_active, closed_bead_ids=closed_ids)
+        alerts = await asyncio.to_thread(alert_priority.enrich, alerts)
+        alert_priority.schedule_background()
         return JSONResponse({"alerts": alerts}, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/alerts")

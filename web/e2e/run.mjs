@@ -68,6 +68,7 @@ const SPECS = [
   'phoneLayout.e2e.mjs',
   'unifiedInbox.e2e.mjs',
   'inboxAlerts.e2e.mjs',
+  'inboxPriority.e2e.mjs',
   'settings.e2e.mjs',
   'decisionArtifacts.e2e.mjs',
   'boundAnswer.e2e.mjs',

@@ -256,6 +256,22 @@ needs_you_push_enabled = true
 default_ttl_seconds = 86400
 push_enabled = true
 
+# Optional System-1 decision model for Inbox alert priority ranking (disabled by default).
+# Uses one `/v1/systemone` call with four fixed binary Noul questions per active alert;
+# it never calls a generative LLM and never rewrites alert text. See docs/ALERT_PRIORITY.md.
+# Env overrides: AMARYL_ALERTS_DECISION_ENABLED, AMARYL_ALERTS_DECISION_ENDPOINT,
+# AMARYL_ALERTS_DECISION_PROVIDER, AMARYL_ALERTS_DECISION_MODEL,
+# AMARYL_ALERTS_DECISION_API_KEY_ENV, AMARYL_ALERTS_DECISION_TIMEOUT_SECONDS,
+# AMARYL_ALERTS_DECISION_QUESTION_SET_VERSION.
+# [alerts.decision_model]
+# enabled = false
+# provider = "typesafe"            # "foundry" or "typesafe"
+# model = "jev-1.14.0"             # pinned snapshot; moving aliases are rejected
+# endpoint = "https://decision-model.example.com"
+# api_key_env = "AMARYL_DECISION_MODEL_API_KEY"  # environment variable name only
+# timeout_seconds = 2
+# question_set_version = "alert_priority_v1"
+
 [evals]
 # Optional read-only Model Evals sources (Fleet -> Model Evals tab).
 # Env overrides: AMARYL_MAGPIE_ROUTING_DIR, AMARYL_EVALS_LEDGER, AMARYL_EVALS_CACHE_TTL_SECONDS.

@@ -180,6 +180,11 @@ export interface SoftAlert {
   resolved_at: string | null
   ttl_seconds: number
   needs_founder?: boolean
+  /** System-1 decision-model priority metadata (absent when unavailable/unscored). */
+  priority_score?: number
+  priority_tier?: 'top' | 'normal' | 'low' | string
+  noul_scores?: Record<string, number>
+  priority_unavailable?: boolean
 }
 
 export interface SidebarConfig {

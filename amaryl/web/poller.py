@@ -15,6 +15,7 @@ import json
 from typing import Any, Callable
 
 from .. import __version__, rexapi
+from ..alert_priority import AlertPriorityService
 from ..backend import age_text, human_status, load_state, local_time, parse_time, stamp_now, utc_now
 from ..config import BoardConfig
 from ..demo_data import demo_now
@@ -330,6 +331,7 @@ class BoardPoller:
         demo_overlay_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         demo_board_overlay_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         alert_store: AlertStore | None = None,
+        alert_priority: AlertPriorityService | None = None,
         push_bridge: WebPushBridge | None = None,
         notification_tracker: NotificationPushTracker | None = None,
     ) -> None:
@@ -337,6 +339,9 @@ class BoardPoller:
         self._demo_overlay_fn = demo_overlay_fn
         self._demo_board_overlay_fn = demo_board_overlay_fn
         self.alert_store = alert_store or AlertStore.from_config(cfg)
+        self.alert_priority = alert_priority
+        if alert_priority is not None:
+            alert_priority.set_on_scores_updated(self.on_alert_scores_updated)
         self.push_bridge = push_bridge
         self.notification_tracker = notification_tracker or NotificationPushTracker(
             None if cfg.demo else (cfg.state_dir / "pushed-notifications.json")
@@ -464,6 +469,31 @@ class BoardPoller:
     def _current_alerts_sync(self) -> list[dict[str, Any]]:
         closed_ids = extract_closed_bead_ids(self.board_snapshot) if self.last_work_at is not None else set()
         return self.alert_store.list_active(closed_bead_ids=closed_ids)
+
+    def _enrich_alerts(self, alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if self.alert_priority is None:
+            return alerts
+        try:
+            return self.alert_priority.enrich(alerts)
+        except Exception:
+            return [
+                {**row, "priority_unavailable": True} if isinstance(row, dict) else row
+                for row in alerts
+            ]
+
+    def _schedule_alert_scoring(self) -> None:
+        if self.alert_priority is not None:
+            try:
+                self.alert_priority.schedule_background()
+            except Exception:
+                pass
+
+    def on_alert_scores_updated(self) -> None:
+        """Refresh the queue snapshot from cache and broadcast newly scored alerts."""
+        try:
+            self.sync_alerts_and_broadcast()
+        except Exception:
+            pass
 
     def _schedule_push_payloads(self, payloads: list[dict[str, str]]) -> None:
         if not payloads or self.is_closing or self.push_bridge is None:
@@ -608,7 +638,7 @@ class BoardPoller:
 
     def sync_alerts_and_broadcast(self, *, force_broadcast: bool = False) -> list[dict[str, Any]]:
         """Re-read alerts into `queue_snapshot`, broadcast `queue_changed` on change, and fire push."""
-        alerts = self._current_alerts_sync()
+        alerts = self._enrich_alerts(self._current_alerts_sync())
         data = {
             **self.queue_snapshot,
             "alerts": alerts,
@@ -620,12 +650,13 @@ class BoardPoller:
             self._queue_hash = new_hash
             self._broadcast("queue_changed", data)
         self.dispatch_alert_pushes(alerts)
+        self._schedule_alert_scoring()
         return alerts
 
     def _fetch_queue_sync(self) -> dict[str, Any]:
         q = rexapi.queue_items(self.cfg)
         intents = list_unclaimed_intents(self.cfg)
-        alerts = self._current_alerts_sync()
+        alerts = self._enrich_alerts(self._current_alerts_sync())
         queue_source_state = str(q.get("queue_source_state") or "unavailable")
         if queue_source_state not in QUEUE_SOURCE_STATES:
             queue_source_state = "unavailable"
@@ -816,6 +847,7 @@ class BoardPoller:
                 self.last_error = "queue refresh failed"
                 try:
                     alerts = await asyncio.to_thread(self._current_alerts_sync)
+                    alerts = self._enrich_alerts(alerts)
                 except Exception:
                     alerts = list(self.queue_snapshot.get("alerts") or [])
                 data = {
@@ -830,6 +862,7 @@ class BoardPoller:
                     self._queue_hash = _snapshot_hash(data)
                     self._broadcast("queue_changed", data)
                 self.dispatch_alert_pushes(alerts)
+                self._schedule_alert_scoring()
                 return data
             # Discard stale pre-mutation poll results so optimistic answers are never resurrected.
             if self._mutation_seq != seq_before:
@@ -845,6 +878,7 @@ class BoardPoller:
                 list(data.get("items") or []),
                 queue_source_state=str(data.get("queue_source_state") or "unavailable"),
             )
+            self._schedule_alert_scoring()
             return data
 
     async def refresh_work(

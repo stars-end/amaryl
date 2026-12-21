@@ -8,6 +8,8 @@ import {
   buildHomeInboxData,
   buildInboxData,
   buildUpdateItems,
+  buildAlertItems,
+  compareAlertsByPriority,
   defaultHomeInboxSelection,
   findHomeInboxSelection,
   findInboxSelection,
@@ -411,12 +413,162 @@ describe('unified Home inbox slice: Alerts section', () => {
     assert.equal(data.alerts[1].meta, 'Alert · fixture')
   })
 
-  it('buildUpdateItems keeps non-error alerts and feed rows only', () => {
+  it('buildUpdateItems keeps non-error alerts and feed rows only, falling back to severity then recency', () => {
     const updates = buildUpdateItems([feedItem({ id: 'f1', ts: 1 })], alerts)
     assert.deepEqual(
       updates.map((i) => i.id),
-      ['alert:warn', 'alert:info', 'alert:ops/unused-quota:codex', 'f1'],
+      ['alert:warn', 'alert:ops/unused-quota:codex', 'alert:info', 'f1'],
     )
+  })
+
+  it('ranks Alerts by priority_score desc, tie-breaks severity then recency, and keeps Layer 1 membership', () => {
+    const scored: SoftAlert[] = [
+      alert({
+        key: 'low-score-error',
+        severity: 'error',
+        summary: 'Low score error',
+        updated_at: '2026-01-09T00:00:00Z',
+        priority_score: 0.35,
+        priority_tier: 'normal',
+      }),
+      alert({
+        key: 'top-critical',
+        severity: 'critical',
+        summary: 'Top critical',
+        updated_at: '2026-01-01T00:00:00Z',
+        priority_score: 0.92,
+        priority_tier: 'top',
+      }),
+      alert({
+        key: 'tie-error-new',
+        severity: 'error',
+        summary: 'Tie error newer',
+        updated_at: '2026-01-07T00:00:00Z',
+        priority_score: 0.7,
+        priority_tier: 'top',
+      }),
+      alert({
+        key: 'tie-error-old',
+        severity: 'error',
+        summary: 'Tie error older',
+        updated_at: '2026-01-03T00:00:00Z',
+        priority_score: 0.7,
+        priority_tier: 'top',
+      }),
+      alert({
+        key: 'tie-critical',
+        severity: 'critical',
+        summary: 'Tie critical',
+        updated_at: '2026-01-02T00:00:00Z',
+        priority_score: 0.7,
+        priority_tier: 'top',
+      }),
+    ]
+    const data = buildHomeInboxData({ needs: [], alerts: scored })
+    // Layer 1: every active error/critical alert stays in Alerts regardless of its score/tier.
+    assert.deepEqual(
+      data.alerts.map((i) => i.id),
+      ['alert:top-critical', 'alert:tie-critical', 'alert:tie-error-new', 'alert:tie-error-old', 'alert:low-score-error'],
+    )
+    assert.equal(data.alerts[0].alert?.priority_score, 0.92)
+    assert.equal(data.alerts[0].alert?.priority_tier, 'top')
+    assert.deepEqual(data.updates, [])
+    assert.deepEqual(buildAlertItems(scored).map((i) => i.id), data.alerts.map((i) => i.id))
+  })
+
+  it('ranks alert rows in Updates by priority_score while keeping feed rows newest-first', () => {
+    const scored: SoftAlert[] = [
+      alert({
+        key: 'routine-warn',
+        severity: 'warn',
+        summary: 'Routine warn',
+        updated_at: '2026-01-08T00:00:00Z',
+        priority_score: 0.05,
+        priority_tier: 'low',
+      }),
+      alert({
+        key: 'urgent-warn',
+        severity: 'warn',
+        summary: 'Urgent warn',
+        updated_at: '2026-01-01T00:00:00Z',
+        priority_score: 0.88,
+        priority_tier: 'top',
+      }),
+      alert({
+        key: 'info-tie',
+        severity: 'info',
+        summary: 'Info tie',
+        updated_at: '2026-01-05T00:00:00Z',
+        priority_score: 0.4,
+        priority_tier: 'normal',
+      }),
+      alert({
+        key: 'warn-tie',
+        severity: 'warn',
+        summary: 'Warn tie',
+        updated_at: '2026-01-02T00:00:00Z',
+        priority_score: 0.4,
+        priority_tier: 'normal',
+      }),
+    ]
+    const updates = buildUpdateItems(
+      [
+        feedItem({ id: 'f-new', ts: Date.parse('2026-01-09T00:00:00Z') }),
+        feedItem({ id: 'f-mid', ts: Date.parse('2026-01-03T00:00:00Z') }),
+        feedItem({ id: 'f-old', ts: Date.parse('2026-01-01T12:00:00Z') }),
+      ],
+      scored,
+    )
+    // Alert rows keep priority order (filtered from the recency merge); feed rows keep newest-first.
+    assert.deepEqual(
+      updates.filter((i) => i.alert).map((i) => i.id),
+      ['alert:urgent-warn', 'alert:warn-tie', 'alert:info-tie', 'alert:routine-warn'],
+    )
+    assert.deepEqual(
+      updates.filter((i) => i.feed).map((i) => i.id),
+      ['f-new', 'f-mid', 'f-old'],
+    )
+  })
+
+  it('falls back to severity then recency when priority scores are absent or unavailable', () => {
+    const unscored: SoftAlert[] = [
+      alert({
+        key: 'info-new',
+        severity: 'info',
+        summary: 'Info newest',
+        updated_at: '2026-01-09T00:00:00Z',
+        priority_unavailable: true,
+      }),
+      alert({
+        key: 'warn-old',
+        severity: 'warn',
+        summary: 'Warn older',
+        updated_at: '2026-01-01T00:00:00Z',
+        priority_unavailable: true,
+      }),
+      alert({
+        key: 'warn-new',
+        severity: 'warn',
+        summary: 'Warn newer',
+        updated_at: '2026-01-05T00:00:00Z',
+        priority_unavailable: true,
+      }),
+      alert({
+        key: 'error-old',
+        severity: 'error',
+        summary: 'Error old',
+        updated_at: '2026-01-02T00:00:00Z',
+        priority_unavailable: true,
+      }),
+    ]
+    const data = buildHomeInboxData({ needs: [], alerts: unscored })
+    assert.deepEqual(data.alerts.map((i) => i.id), ['alert:error-old'])
+    const updates = buildUpdateItems([], unscored)
+    assert.deepEqual(
+      updates.map((i) => i.id),
+      ['alert:warn-new', 'alert:warn-old', 'alert:info-new'],
+    )
+    assert.equal(compareAlertsByPriority(unscored[1], unscored[2]) > 0, true)
   })
 
   it('resolves an alert row selection and prefers Alerts before Updates by default', () => {
