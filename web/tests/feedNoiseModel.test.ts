@@ -52,6 +52,7 @@ describe('Feed calm-when-nothing-actionable (bd-gs334)', () => {
     assert.equal(isOpsNotice(sampleAlert({ severity: 'info', key: 'ops/x', source: 'ops' })), true)
     assert.equal(isOpsNotice(sampleAlert()), false, 'plain warn stays a blocker')
     assert.equal(isOpsNotice(sampleAlert({ severity: 'error', key: 'ops/x', source: 'ops' })), false, 'error always blocks')
+    assert.equal(isOpsNotice(sampleAlert({ severity: 'critical', key: 'ops/x', source: 'ops' })), false, 'critical is an error escalation')
   })
 
   it('splits ops notices out of BLOCKERS & ALERTS so they do not feed the badge count', () => {

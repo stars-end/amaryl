@@ -19,6 +19,7 @@ import { reviewForInboxItem } from '../lib/reviewLinks'
 import { OpenReviewAction } from '../components/OpenReviewAction'
 import type { HomeInboxData, HomeInboxSectionId, HomeInboxSelection, InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
 import {
+  alertInboxSeverity,
   askKey,
   artifactHeadline,
   artifactMeta,
@@ -90,7 +91,10 @@ export interface UnifiedInboxRowProps {
 const rowTone = (isSelected: boolean): string => (isSelected ? 'border-input bg-muted' : 'hover:border-border hover:bg-accent/40')
 
 function UpdateKindIcon({ item }: { item: InboxUpdateItem }) {
-  if (item.alert) return <AlertTriangle className="size-3.5 shrink-0 text-[var(--color-attn)]" aria-hidden />
+  if (item.alert) {
+    const error = alertInboxSeverity(item.alert) === 'error'
+    return <AlertTriangle className={cn('size-3.5 shrink-0', error ? 'text-destructive' : 'text-[var(--color-attn)]')} aria-hidden />
+  }
   if (item.feed?.kind === 'shipped') return <GitPullRequest className="size-3.5 shrink-0 text-[var(--color-live)]" aria-hidden />
   if (item.feed?.kind === 'attention') return <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-hidden />
   return <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -272,13 +276,23 @@ export function UnifiedInboxRow({ item, selected, repoHues, refreshingBriefs, br
       </div>
     )
   }
+  const alertSeverity = item.alert ? alertInboxSeverity(item.alert) : null
+  const alertError = alertSeverity === 'error'
   return (
     <div
-      className={cn('mb-1 flex flex-col rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
+      className={cn(
+        'mb-1 flex flex-col rounded-lg border transition-colors',
+        alertError
+          ? isSelected
+            ? 'border-destructive/60 bg-muted'
+            : 'border-[var(--risk-border)] bg-[var(--risk-bg)]'
+          : cn('border-transparent', rowTone(isSelected)),
+      )}
       data-selected={isSelected ? 'true' : undefined}
       data-testid="inbox-update-row"
       data-key={item.key}
       data-id={item.id}
+      data-alert={alertSeverity ?? undefined}
     >
       <RowButton isSelected={isSelected} onClick={() => onSelect(item.key)} mark={<UpdateKindIcon item={item} />} markTop="mt-0.5">
         <span className="line-clamp-2 text-[12.5px] leading-4.5 font-medium text-foreground">{item.title}</span>
@@ -506,6 +520,16 @@ export function UnifiedInboxList({
         onSelect={onSelect}
         onRefreshBrief={onRefreshBrief}
       />
+      {(data.alerts || []).length > 0 && (
+        <ReadingSection
+          section="alerts"
+          label={HOME_INBOX_SECTION_LABELS.alerts}
+          items={data.alerts}
+          emptyCopy={emptySectionCopy('alerts')}
+          selected={selected}
+          onSelect={onSelect}
+        />
+      )}
       <ReadingSection
         section="updates"
         label={HOME_INBOX_SECTION_LABELS.updates}

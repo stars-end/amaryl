@@ -75,10 +75,11 @@ const data: HomeInboxData = {
   gates: [gate('g1')],
   artifacts: [artifact as HomeInboxData['artifacts'][number]],
   briefs: [brief],
+  alerts: [],
   updates: [
     { kind: 'update', key: 'update:alert:a1', id: 'alert:a1', alert: alert('a1'), title: 'Alert a1', preview: 'Inspect · repo-one · warn', meta: 'Alert · fixture', age: '1m', ts: 2 },
   ],
-  sections: ['decisions', 'discussions', 'briefings', 'updates'],
+  sections: ['decisions', 'discussions', 'briefings', 'alerts', 'updates'],
   gateCount: 1,
   gatesPill: null,
 }
@@ -207,6 +208,55 @@ test('the narrow layout still shows one of the two, as before', () => {
   const narrowNone = render({ isNarrow: true, selected: { kind: 'none', key: null, item: null } })
   assert.match(narrowNone, /data-testid="inbox-list"/, 'phone with no selection: the list')
   assert.doesNotMatch(narrowNone, /data-testid="inbox-reading-pane"/)
+})
+
+test('the list renders an Alerts section above Updates for active error alerts only', async () => {
+  const listMod = (await loadTsx('src/inbox/UnifiedInboxList.tsx')) as Record<string, (p: never) => unknown>
+  const renderList = (over: Record<string, unknown>): string =>
+    renderToStaticMarkup(
+      createElement(listMod.UnifiedInboxList as never, {
+        data,
+        selected: selectedBrief,
+        todayLabel: 'Monday, June 1',
+        answeredOpen: false,
+        onToggleAnswered: () => {},
+        withdrawnOpen: false,
+        onToggleWithdrawn: () => {},
+        onDismissWithdrawn: () => {},
+        onSelect: () => {},
+        ...over,
+      } as never),
+    )
+
+  // Default data carries only a warn alert in Updates: no Alerts section is rendered.
+  const withWarnOnly = renderList({})
+  assert.doesNotMatch(withWarnOnly, /inbox-section-alerts/)
+
+  const critical: SoftAlert = { ...alert('crit'), severity: 'critical', summary: 'Critical outage' }
+  const errorAlert: SoftAlert = { ...alert('err'), severity: 'error', summary: 'Error blocker' }
+  const alertRows = [
+    { kind: 'update', key: 'update:alert:crit', id: 'alert:crit', alert: critical, title: critical.summary, preview: 'Inspect · repo-one · error', meta: 'Alert · fixture', age: '1m', ts: 2 },
+    { kind: 'update', key: 'update:alert:err', id: 'alert:err', alert: errorAlert, title: errorAlert.summary, preview: 'Inspect · repo-one · error', meta: 'Alert · fixture', age: '2m', ts: 1 },
+  ]
+  const html = renderList({ data: { ...data, alerts: alertRows } })
+  assert.match(html, /data-testid="inbox-section-alerts"/, 'Alerts section renders')
+  assert.match(html, /data-section="alerts"/)
+  assert.match(html, /aria-label="Alerts"/)
+  assert.ok(position(html, 'inbox-section-alerts') < position(html, 'inbox-section-updates'), 'Alerts sits above Updates')
+  assert.ok(position(html, 'inbox-section-briefings') < position(html, 'inbox-section-alerts'), 'Alerts sits after Briefings')
+  assert.match(html, /<h2[^>]*>Alerts<\/h2>/)
+  const alertSection = html.slice(position(html, 'inbox-section-alerts'), position(html, 'inbox-section-updates'))
+  assert.match(alertSection, /data-testid="inbox-update-row"/)
+  assert.match(alertSection, /data-id="alert:crit"/)
+  assert.match(alertSection, /data-alert="error"/)
+  assert.match(alertSection, /Critical outage/)
+  assert.match(alertSection, /Error blocker/)
+  // Error alerts use the risk surface and destructive mark.
+  assert.match(openingTag(alertSection, 'inbox-update-row'), /border-\[var\(--risk-border\)\]/)
+  assert.match(alertSection, /text-destructive/)
+  // A warn alert still lives in Updates, not Alerts.
+  assert.doesNotMatch(alertSection, /Alert a1/)
+  assert.match(html.slice(position(html, 'inbox-section-updates')), /data-id="alert:a1"/)
 })
 
 test('the "Withdrawn by owner" strip is collapsed by default, expands on tap and carries a dismiss', async () => {

@@ -55,7 +55,7 @@ export function alertAudience(
   if (al.needs_founder) return 'founder'
   const src = String(al.source || '').trim().toLowerCase()
   const sev = String(al.severity || '').trim().toLowerCase()
-  if (sev !== 'error') return 'ops'
+  if (sev !== 'error' && sev !== 'critical') return 'ops'
   if (OPS_ALERT_SOURCE_PREFIXES.some((prefix) => src.startsWith(prefix))) {
     return 'ops'
   }

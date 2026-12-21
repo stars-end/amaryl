@@ -23,21 +23,23 @@ import {
   trackStatusTone,
 } from '../views/homeScopesModel.ts'
 
-export const INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates'] as const
+export const INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'alerts', 'updates'] as const
 export type InboxSectionId = (typeof INBOX_SECTION_ORDER)[number]
 
 /**
  * Sections of the Home inbox, top to bottom, in the order WEB_SPEC.md §6a fixes:
- * Needs Decision, Discussions & Artifacts, Briefings, Updates. Open gates always
- * come first because only a gate can resolve under passkey; the rest are reading.
+ * Needs Decision, Discussions & Artifacts, Briefings, Alerts, Updates. Open gates
+ * always come first because only a gate can resolve under passkey; the rest are
+ * reading. Alerts (active error/critical blockers) sit above routine Updates.
  */
-export const HOME_INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'updates'] as const
+export const HOME_INBOX_SECTION_ORDER = ['decisions', 'discussions', 'briefings', 'alerts', 'updates'] as const
 export type HomeInboxSectionId = (typeof HOME_INBOX_SECTION_ORDER)[number]
 
 export const HOME_INBOX_SECTION_LABELS: Record<HomeInboxSectionId, string> = {
   decisions: 'Needs Decision',
   discussions: 'Discussions & Artifacts',
   briefings: 'Briefings',
+  alerts: 'Alerts',
   updates: 'Updates',
 }
 
@@ -46,6 +48,7 @@ export const HOME_INBOX_EMPTY_COPY: Record<HomeInboxSectionId, string> = {
   decisions: '0 gates',
   discussions: 'No discussion artifacts yet.',
   briefings: 'No briefs published yet.',
+  alerts: 'No active alerts.',
   updates: 'No recent updates.',
 }
 
@@ -53,6 +56,7 @@ export const INBOX_SECTION_LABELS: Record<InboxSectionId, string> = {
   decisions: 'Needs Decision',
   discussions: 'Discussions & Artifacts',
   briefings: 'Briefings',
+  alerts: 'Alerts',
   updates: 'Updates',
 }
 
@@ -107,6 +111,7 @@ export interface InboxData {
   withdrawn: QueueItem[]
   artifacts: InboxArtifactItem[]
   briefs: InboxBriefItem[]
+  alerts: InboxUpdateItem[]
   updates: InboxUpdateItem[]
   sections: InboxSectionId[]
 }
@@ -233,6 +238,51 @@ export function buildBriefItems(products: ProductScope[] = []): InboxBriefItem[]
   }))
 }
 
+/**
+ * Severity bucket for inbox routing: `critical` escalates as `error` (never
+ * downgraded to `warn`); unknown values fall back to `warn`.
+ */
+export function alertInboxSeverity(alert: Pick<SoftAlert, 'severity'>): 'error' | 'warn' | 'info' {
+  const sev = String(alert.severity || '').trim().toLowerCase()
+  if (sev === 'error' || sev === 'critical') return 'error'
+  if (sev === 'info') return 'info'
+  return 'warn'
+}
+
+function isActiveAlert(alert: SoftAlert): boolean {
+  return String(alert.status || 'active').trim().toLowerCase() !== 'resolved'
+}
+
+/** Active error/critical alerts belong in the top Alerts section; everything else stays in Updates. */
+export function isAlertSectionAlert(alert: SoftAlert): boolean {
+  return isActiveAlert(alert) && alertInboxSeverity(alert) === 'error'
+}
+
+function alertToInboxItem(alert: SoftAlert): InboxUpdateItem {
+  const stamp = alert.updated_at || alert.created_at
+  const ts = Date.parse(stamp)
+  return {
+    kind: 'update',
+    key: updateKey(`alert:${alert.key}`),
+    id: `alert:${alert.key}`,
+    alert,
+    title: alert.summary || alert.action || alert.key,
+    preview: [alert.action, alert.repo, alertInboxSeverity(alert)].filter(Boolean).join(' · '),
+    meta: `Alert · ${alert.source || alert.repo || 'signal'}`,
+    age: inboxRelativeTime(stamp),
+    ts: Number.isFinite(ts) ? ts : 0,
+  }
+}
+
+export function buildAlertItems(alerts: SoftAlert[] = []): InboxUpdateItem[] {
+  const out: InboxUpdateItem[] = []
+  for (const alert of alerts) {
+    if (!isAlertSectionAlert(alert)) continue
+    out.push(alertToInboxItem(alert))
+  }
+  return out.sort((a, b) => b.ts - a.ts)
+}
+
 export function buildUpdateItems(feed: FeedItem[] = [], alerts: SoftAlert[] = []): InboxUpdateItem[] {
   const out: InboxUpdateItem[] = []
   for (const item of feed) {
@@ -249,20 +299,9 @@ export function buildUpdateItems(feed: FeedItem[] = [], alerts: SoftAlert[] = []
     })
   }
   for (const alert of alerts) {
-    if (String(alert.status || 'active').toLowerCase() === 'resolved') continue
-    const stamp = alert.updated_at || alert.created_at
-    const ts = Date.parse(stamp)
-    out.push({
-      kind: 'update',
-      key: updateKey(`alert:${alert.key}`),
-      id: `alert:${alert.key}`,
-      alert,
-      title: alert.summary || alert.action || alert.key,
-      preview: [alert.action, alert.repo, alert.severity].filter(Boolean).join(' · '),
-      meta: `Alert · ${alert.source || alert.repo || 'signal'}`,
-      age: inboxRelativeTime(stamp),
-      ts: Number.isFinite(ts) ? ts : 0,
-    })
+    if (!isActiveAlert(alert)) continue
+    if (isAlertSectionAlert(alert)) continue // elevated to Alerts, never duplicated in Updates
+    out.push(alertToInboxItem(alert))
   }
   return out.sort((a, b) => b.ts - a.ts)
 }
@@ -283,6 +322,7 @@ export function buildInboxData(input: {
     withdrawn,
     artifacts: buildArtifactItems(input.sessions || []),
     briefs: buildBriefItems(input.products || []),
+    alerts: buildAlertItems(input.alerts || []),
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
     sections: [...INBOX_SECTION_ORDER],
   }
@@ -300,6 +340,8 @@ export interface HomeInboxData {
   artifacts: InboxArtifactItem[]
   /** One brief per repo, in product order. */
   briefs: InboxBriefItem[]
+  /** Active error/critical alerts, newest first; rendered above Updates. */
+  alerts: InboxUpdateItem[]
   updates: InboxUpdateItem[]
   sections: HomeInboxSectionId[]
   gateCount: number
@@ -314,7 +356,9 @@ export type HomeInboxSelection =
   | { kind: 'update'; key: string; item: InboxUpdateItem }
   | { kind: 'none'; key: null; item: null }
 
-type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'withdrawn' | 'artifacts' | 'briefs' | 'updates'>
+type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'withdrawn' | 'artifacts' | 'briefs' | 'updates'> & {
+  alerts?: InboxUpdateItem[]
+}
 
 export function gatePillLabel(count: number): string {
   const n = Math.max(0, Math.trunc(count))
@@ -339,6 +383,7 @@ export function buildHomeInboxData(input: {
     gates: [...priority, ...other],
     artifacts: buildArtifactItems(input.sessions || []),
     briefs: buildBriefItems(input.products || []),
+    alerts: buildAlertItems(input.alerts || []),
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
     sections: [...HOME_INBOX_SECTION_ORDER],
     gateCount,
@@ -362,6 +407,7 @@ export function defaultHomeInboxSelection(
   if (data.waiting[0]) return askKey(data.waiting[0].id)
   if (data.artifacts[0]) return data.artifacts[0].key
   if (data.briefs[0]) return data.briefs[0].key
+  if ((data.alerts || [])[0]) return data.alerts![0].key
   if (data.updates[0]) return data.updates[0].key
   return null
 }
@@ -390,6 +436,8 @@ export function findHomeInboxSelection(data: HomeInboxLookup, key: string | null
     if (brief) return { kind: 'brief', key: sel.key, item: brief }
   }
   if (sel.kind === 'update' && sel.key) {
+    const alert = (data.alerts || []).find((i) => i.key === sel.key)
+    if (alert) return { kind: 'update', key: sel.key, item: alert }
     const update = data.updates.find((i) => i.key === sel.key)
     if (update) return { kind: 'update', key: sel.key, item: update }
   }
@@ -447,6 +495,7 @@ export function defaultInboxSelection(data: InboxData, opts?: { routeAskId?: str
   if (data.waiting[0]) return askKey(data.waiting[0].id)
   if (data.artifacts[0]) return data.artifacts[0].key
   if (data.briefs[0]) return data.briefs[0].key
+  if ((data.alerts || [])[0]) return data.alerts![0].key
   if (data.updates[0]) return data.updates[0].key
   return null
 }
@@ -470,7 +519,9 @@ export function findInboxSelection(
   }
   if (key.startsWith('artifact:')) return data.artifacts.find((i) => i.key === key) || null
   if (key.startsWith('brief:')) return data.briefs.find((i) => i.key === key) || null
-  if (key.startsWith('update:')) return data.updates.find((i) => i.key === key) || null
+  if (key.startsWith('update:')) {
+    return data.updates.find((i) => i.key === key) || (data.alerts || []).find((i) => i.key === key) || null
+  }
   return null
 }
 

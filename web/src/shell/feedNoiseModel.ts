@@ -7,7 +7,7 @@ import type { SoftAlert, UsageProvider, UsageResponse } from '../types'
  */
 export function isOpsNotice(alert: Pick<SoftAlert, 'key' | 'source' | 'severity'>): boolean {
   const severity = (alert.severity || '').trim().toLowerCase()
-  if (severity === 'error') return false
+  if (severity === 'error' || severity === 'critical') return false
   if (severity === 'info') return true
   return /^ops(?![a-z])/i.test(`${alert.key || ''}`) || /^ops(?![a-z])/i.test(`${alert.source || ''}`)
 }

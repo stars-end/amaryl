@@ -6,8 +6,11 @@ import {
   HOME_INBOX_SECTION_ORDER,
   askKey,
   buildHomeInboxData,
+  buildInboxData,
+  buildUpdateItems,
   defaultHomeInboxSelection,
   findHomeInboxSelection,
+  findInboxSelection,
   gatePillLabel,
   parseSelectionKey,
   briefKey,
@@ -135,15 +138,15 @@ const session = (over: Partial<InboxSessionBundle> & { targetName: string }): In
 })
 
 describe('unified Home inbox slice: sections, pill and selection', () => {
-  it('lists the four sections in the fixed spec order: Needs Decision, Discussions & Artifacts, Briefings, Updates', () => {
-    assert.deepEqual([...HOME_INBOX_SECTION_ORDER], ['decisions', 'discussions', 'briefings', 'updates'])
+  it('lists the sections in the fixed spec order with Alerts above Updates', () => {
+    assert.deepEqual([...HOME_INBOX_SECTION_ORDER], ['decisions', 'discussions', 'briefings', 'alerts', 'updates'])
     const data = buildHomeInboxData({
       needs: [gate({ id: 'a' })],
       products: [product({ repo: 'repo-one' })],
       sessions: [session({ targetName: 'repo-one:agy' })],
       feed: [feedItem({ id: 'f1', ts: 10 })],
     })
-    assert.deepEqual(data.sections, ['decisions', 'discussions', 'briefings', 'updates'])
+    assert.deepEqual(data.sections, ['decisions', 'discussions', 'briefings', 'alerts', 'updates'])
   })
 
   it('lists gates in the server flat order (priority, repo rank, oldest wait) and updates newest first', () => {
@@ -372,5 +375,63 @@ describe('unified Home inbox slice: discussions & artifacts', () => {
     assert.equal(findHomeInboxSelection(data, artifactKey('repo-one:agy', 'a1')).kind, 'artifact')
     assert.equal(findHomeInboxSelection(data, briefKey('nope')).kind, 'none')
     assert.equal(findHomeInboxSelection(data, artifactKey('nope:agy', 'a1')).kind, 'none')
+  })
+})
+
+describe('unified Home inbox slice: Alerts section', () => {
+  const alerts: SoftAlert[] = [
+    alert({ key: 'crit', severity: 'critical', summary: 'Critical outage', updated_at: '2026-01-05T00:00:00Z' }),
+    alert({ key: 'err', severity: 'error', summary: 'Error blocker', updated_at: '2026-01-04T00:00:00Z' }),
+    alert({ key: 'warn', severity: 'warn', summary: 'Warn notice', updated_at: '2026-01-03T00:00:00Z' }),
+    alert({ key: 'info', severity: 'info', summary: 'Info notice', updated_at: '2026-01-02T00:00:00Z' }),
+    alert({ key: 'ops/unused-quota:codex', severity: 'warn', source: 'ops', summary: 'Ops notice', updated_at: '2026-01-01T00:00:00Z' }),
+    alert({ key: 'resolved-err', severity: 'error', status: 'resolved', summary: 'Resolved error', updated_at: '2026-01-06T00:00:00Z' }),
+  ]
+
+  it('puts only active error and critical alerts in Alerts; warn/info/ops stay in Updates', () => {
+    const data = buildHomeInboxData({
+      needs: [],
+      feed: [feedItem({ id: 'shipped-1', ts: Date.parse('2026-01-01T12:00:00Z') })],
+      alerts,
+    })
+    assert.deepEqual(data.alerts.map((i) => i.id), ['alert:crit', 'alert:err'])
+    assert.deepEqual(data.alerts.map((i) => i.alert?.severity), ['critical', 'error'])
+    // Elevated rows are moved out of Updates, never duplicated there.
+    const updateIds = data.updates.map((i) => i.id)
+    assert.ok(updateIds.includes('shipped-1'))
+    assert.ok(updateIds.includes('alert:warn'))
+    assert.ok(updateIds.includes('alert:info'))
+    assert.ok(updateIds.includes('alert:ops/unused-quota:codex'))
+    for (const excluded of ['alert:crit', 'alert:err', 'alert:resolved-err']) {
+      assert.ok(!updateIds.includes(excluded), `${excluded} is not in Updates`)
+    }
+    assert.ok(!data.updates.some((i) => i.alert?.status === 'resolved'))
+    assert.deepEqual(data.alerts[1].key, 'update:alert:err')
+    assert.equal(data.alerts[1].title, 'Error blocker')
+    assert.equal(data.alerts[1].meta, 'Alert · fixture')
+  })
+
+  it('buildUpdateItems keeps non-error alerts and feed rows only', () => {
+    const updates = buildUpdateItems([feedItem({ id: 'f1', ts: 1 })], alerts)
+    assert.deepEqual(
+      updates.map((i) => i.id),
+      ['alert:warn', 'alert:info', 'alert:ops/unused-quota:codex', 'f1'],
+    )
+  })
+
+  it('resolves an alert row selection and prefers Alerts before Updates by default', () => {
+    const data = buildHomeInboxData({ needs: [], alerts, feed: [feedItem({ id: 'f1', ts: 99 })] })
+    const sel = findHomeInboxSelection(data, 'update:alert:err')
+    assert.equal(sel.kind, 'update')
+    assert.equal(sel.kind === 'update' ? sel.item.alert?.key : '', 'err')
+    assert.equal(findHomeInboxSelection(data, 'update:alert:missing').kind, 'none')
+    assert.equal(defaultHomeInboxSelection(data), 'update:alert:crit')
+
+    const inbox = buildInboxData({ needs: [], alerts })
+    assert.deepEqual(inbox.alerts.map((i) => i.id), ['alert:crit', 'alert:err'])
+    assert.equal(inbox.updates.some((i) => i.id === 'alert:crit'), false)
+    const inboxSel = findInboxSelection(inbox, 'update:alert:err')
+    assert.equal(inboxSel?.kind, 'update')
+    assert.equal(inboxSel?.alert?.key, 'err')
   })
 })
