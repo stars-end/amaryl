@@ -102,6 +102,14 @@ describe('agy schedule row fields', () => {
       [2, 'Cron job', '0 9 * * 1-5', '', 'never run'],
     ])
   })
+
+  it('falls back to the prompt text for an unnamed schedule', () => {
+    const prompt =
+      'Investigate every open pull request across the workspace, summarize all review comments, and prepare a prioritized triage plan'
+    assert.equal(scheduleRows([sched({ id: 7, name: '', prompt })], T0_MS)[0].name, prompt)
+    assert.equal(scheduleRows([sched({ id: 8, name: '   ', prompt: '  Do the thing  ' })], T0_MS)[0].name, 'Do the thing')
+    assert.equal(scheduleRows([sched({ id: 9, name: '', prompt: '' })], T0_MS)[0].name, 'Schedule 9')
+  })
 })
 
 describe('agy schedules list markup', () => {
@@ -151,6 +159,8 @@ describe('agy schedules list markup', () => {
     assert.match(html, /in 1 hour/)
     assert.match(html, /never run/)
     assert.match(html, />Cancel</)
+    assert.match(html, /max-sm:h-9/)
+    assert.match(html, /max-sm:px-3/)
   })
 
   it('renders an inline confirmation instead of cancelling on the first click', () => {
@@ -169,6 +179,36 @@ describe('agy schedules list markup', () => {
     assert.match(html, /data-testid="agy-schedule-confirm"/)
     assert.match(html, /Confirm cancel/)
     assert.match(html, />Keep</)
+    assert.match(html, /data-testid="agy-schedule-confirm-question"/)
+    assert.match(html, /max-sm:h-9/)
+    assert.match(html, /max-sm:min-h-\[36px\]/)
+    assert.match(html, /max-sm:px-3/)
+    assert.match(html, /max-sm:gap-2/)
+    assert.match(html, /bg-\[var\(--risk-bg\)\]/)
+    assert.doesNotMatch(html, /ml-auto flex shrink-0/)
+  })
+
+  it('truncates a long unnamed prompt in the confirm question and falls back to it', () => {
+    const prompt =
+      'Investigate every open pull request across the workspace, summarize all review comments, list every failing CI check, and prepare a prioritized triage plan'
+    const rows = scheduleRows([sched({ id: 7, name: '', prompt })], T0_MS)
+    const html = renderToStaticMarkup(
+      createElement(AgySchedulesList as never, {
+        rows,
+        confirmingId: 7,
+        busyId: null,
+        error: '',
+        onAskCancel: () => {},
+        onKeep: () => {},
+        onConfirmCancel: () => {},
+      }),
+    )
+    assert.match(html, /Investigate every open pull request/)
+    const question = html.match(/<span[^>]*data-testid="agy-schedule-confirm-question"[^>]*>/)?.[0] || ''
+    assert.ok(question, 'confirm question element is rendered')
+    assert.match(question, /truncate/)
+    assert.match(question, /min-w-0/)
+    assert.match(question, /max-w-full/)
   })
 
   it('the pane wires fetch + passkey cancel and the confirm gate', () => {

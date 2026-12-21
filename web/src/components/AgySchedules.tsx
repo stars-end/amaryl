@@ -54,19 +54,25 @@ export function AgySchedulesList({
               <span className="text-muted-foreground">next {row.nextRun}</span>
               {row.runsLeft && <span className="text-muted-foreground">{row.runsLeft}</span>}
               <span className="text-muted-foreground">last {row.lastStatus}</span>
-              <span className="ml-auto flex shrink-0 items-center gap-1">
+              <span className="ml-auto flex min-w-0 max-w-full items-center gap-1">
                 {confirming ? (
                   <span
-                    className="flex flex-wrap items-center gap-1"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1 max-sm:gap-2"
                     role="status"
                     data-testid="agy-schedule-confirm"
                   >
-                    <span className="text-foreground">Cancel {row.name}?</span>
+                    <span
+                      className="min-w-0 max-w-full truncate text-foreground"
+                      title={row.name}
+                      data-testid="agy-schedule-confirm-question"
+                    >
+                      Cancel {row.name}?
+                    </span>
                     <Button
                       type="button"
-                      variant="default"
+                      variant="destructive"
                       size="sm"
-                      className="h-5 px-1.5 text-[11px]"
+                      className="h-5 px-1.5 text-[11px] max-sm:h-9 max-sm:px-3 max-sm:gap-2 max-sm:min-h-[36px]"
                       disabled={busy}
                       data-testid="agy-schedule-confirm-cancel"
                       onClick={() => onConfirmCancel(row.id)}
@@ -77,8 +83,9 @@ export function AgySchedulesList({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-5 px-1.5 text-[11px]"
+                      className="h-5 px-1.5 text-[11px] max-sm:h-9 max-sm:px-3 max-sm:gap-2 max-sm:min-h-[36px]"
                       disabled={busy}
+                      data-testid="agy-schedule-keep"
                       onClick={onKeep}
                     >
                       Keep
@@ -89,7 +96,8 @@ export function AgySchedulesList({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-5 px-1.5 text-[11px]"
+                    className="h-5 px-1.5 text-[11px] max-sm:h-9 max-sm:px-3 max-sm:min-h-[36px]"
+                    data-testid="agy-schedule-cancel"
                     onClick={() => onAskCancel(row.id)}
                   >
                     Cancel

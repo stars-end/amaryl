@@ -124,15 +124,20 @@ export function activeSchedules(schedules: AgySchedule[] | null | undefined): Ag
   return schedules.filter((schedule) => schedule && schedule.status === 'active')
 }
 
+export function scheduleDisplayName(schedule: AgySchedule): string {
+  return (
+    String(schedule.name || '').trim() ||
+    String(schedule.prompt || '').trim() ||
+    `Schedule ${schedule.id}`
+  )
+}
+
 export function scheduleRows(
   schedules: AgySchedule[] | null | undefined,
   nowMs: number = Date.now(),
 ): AgyScheduleRow[] {
   return activeSchedules(schedules).map((schedule) => {
-    const name =
-      String(schedule.name || '').trim() ||
-      String(schedule.prompt || '').trim() ||
-      `Schedule ${schedule.id}`
+    const name = scheduleDisplayName(schedule)
     return {
       id: schedule.id,
       name,
