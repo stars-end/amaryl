@@ -21,7 +21,6 @@ import {
   parseReviewPr,
   type PrLiveStatus,
   type ReviewPrRef,
-  reviewVerdict,
 } from '../src/lib/reviewVerdict.ts'
 
 const PR: ReviewPrRef = { repo: 'acme/widgets', number: 42, head_sha: 'abc1234def56' }
@@ -35,97 +34,69 @@ const live = (over: Partial<PrLiveStatus> = {}): PrLiveStatus => ({
   ...over,
 })
 
-describe('reviewVerdict: Approve gate', () => {
-  it('approves when the live head matches and CI passes', () => {
-    const v = reviewVerdict({ pr: PR, live: live() })
-    assert.equal(v.approveBlocked, false)
-    assert.equal(v.approveReason, null)
+describe('approvalBlock: the Approve gate', () => {
+  const block = (pr: ReviewPrRef | null, status: PrLiveStatus) => approvalBlock({ pr, live: status })
+
+  it('is open when the live head matches and CI passes', () => {
+    assert.equal(block(PR, live()), null)
   })
 
   it('blocks with the exact reason when the live head moved', () => {
-    const v = reviewVerdict({ pr: PR, live: live({ head_sha: 'def5678abc123' }) })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'PR moved since this review: abc1234 -> def5678')
+    assert.equal(block(PR, live({ head_sha: 'def5678abc123' })), 'PR moved since this review: abc1234 -> def5678')
   })
 
   it('blocks when CI is failing and names the failing count', () => {
-    const v = reviewVerdict({ pr: PR, live: live({ ci: 'failing', failing_count: 2, pending_count: 1 }) })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'CI failing: 2 checks')
+    assert.equal(block(PR, live({ ci: 'failing', failing_count: 2, pending_count: 1 })), 'CI failing: 2 checks')
   })
 
   it('blocks when CI is pending and names the pending count', () => {
-    const v = reviewVerdict({ pr: PR, live: live({ ci: 'pending', pending_count: 3 }) })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'CI pending: 3 checks')
+    assert.equal(block(PR, live({ ci: 'pending', pending_count: 3 })), 'CI pending: 3 checks')
   })
 
   it('blocks while the status is still loading', () => {
-    const v = reviewVerdict({ pr: PR, live: { state: 'loading' } })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'Could not check the PR right now')
+    assert.equal(block(PR, { state: 'loading' }), 'Could not check the PR right now')
   })
 
   it('blocks when the status could not be read', () => {
-    const v = reviewVerdict({ pr: PR, live: { state: 'error', detail: 'gh: no login' } })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'Could not check the PR right now')
+    assert.equal(block(PR, { state: 'error', detail: 'gh: no login' }), 'Could not check the PR right now')
   })
 
   it('blocks when the server answers unknown', () => {
-    const v = reviewVerdict({ pr: PR, live: live({ ci: 'unknown' }) })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'Could not check the PR right now')
+    assert.equal(block(PR, live({ ci: 'unknown' })), 'Could not check the PR right now')
   })
 
   it('blocks when the server answers no head SHA, whatever the ci field says', () => {
-    const v = reviewVerdict({ pr: PR, live: live({ head_sha: '' }) })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'Could not check the PR right now')
+    assert.equal(block(PR, live({ head_sha: '' })), 'Could not check the PR right now')
   })
 
   it('never approves a review that carries no pr to check', () => {
-    const v = reviewVerdict({ pr: null, live: { state: 'idle' } })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'This review is not linked to a pull request.')
+    assert.equal(block(null, { state: 'idle' }), 'This review is not linked to a pull request.')
   })
 
   it('never approves when there is no live read at all', () => {
-    const v = reviewVerdict({ pr: PR, live: { state: 'idle' } })
-    assert.equal(v.approveBlocked, true)
-    assert.equal(v.approveReason, 'Could not check the PR right now')
+    assert.equal(block(PR, { state: 'idle' }), 'Could not check the PR right now')
   })
 
   it('reports a moved head even when CI is also failing: re-review comes first', () => {
-    // Stale head is reported even when CI is also failing: the founder must re-review first.
-    const v = reviewVerdict({ pr: PR, live: live({ head_sha: '0000000aaaa', ci: 'failing', failing_count: 5 }) })
-    assert.equal(v.approveReason, 'PR moved since this review: abc1234 -> 0000000')
+    assert.equal(block(PR, live({ head_sha: '0000000aaaa', ci: 'failing', failing_count: 5 })), 'PR moved since this review: abc1234 -> 0000000')
   })
 
   it('shortens both heads to 7 characters', () => {
-    const v = reviewVerdict({
+    const v = approvalBlock({
       pr: { repo: 'acme/widgets', number: 42, head_sha: '0123456789abcdef0123' },
       live: live({ head_sha: 'fedcba9876543210fedc' }),
     })
-    assert.equal(v.approveReason, 'PR moved since this review: 0123456 -> fedcba9')
+    assert.equal(v, 'PR moved since this review: 0123456 -> fedcba9')
   })
 
-  it('Send feedback is never blocked by PR facts', () => {
-    for (const status of [
-      { state: 'loading' } as const,
-      { state: 'error', detail: 'x' } as const,
-      live({ ci: 'failing', failing_count: 9 }),
-      { state: 'idle' } as const,
-    ]) {
-      const v = reviewVerdict({ pr: PR, live: status })
-      assert.equal(v.feedbackBlocked, false)
-      assert.equal(v.feedbackReason, null)
-    }
+  it('treats a longer live head that starts with the reviewed head as the same head', () => {
+    // A session may send a short reviewed head; GitHub always answers the full 40.
+    assert.equal(block({ repo: 'acme/widgets', number: 42, head_sha: 'abc1234' }, live()), null)
   })
 
-  it('exposes a single human reason for a disabled control', () => {
-    assert.equal(approvalBlock({ pr: null, live: { state: 'idle' } }), 'This review is not linked to a pull request.')
-    assert.equal(approvalBlock({ pr: PR, live: live() }), null)
+  it('singles a count of one', () => {
+    assert.equal(block(PR, live({ ci: 'pending', pending_count: 1 })), 'CI pending: 1 check')
+    assert.equal(block(PR, live({ ci: 'failing', failing_count: 1 })), 'CI failing: 1 check')
   })
 })
 
@@ -264,9 +235,9 @@ describe('reviewVerdict: verdict draft text', () => {
   })
 
   it('never drafts an approval whose gate is blocked', () => {
-    const v = reviewVerdict({ pr: PR, live: live({ ci: 'failing', failing_count: 1 }) })
+    const blocked = approvalBlock({ pr: PR, live: live({ ci: 'failing', failing_count: 1 }) })
     assert.equal(
-      buildReviewVerdictDraft({ kind: 'approve', title: 'T', pr: PR, gate: null, blockedReason: v.approveReason }),
+      buildReviewVerdictDraft({ kind: 'approve', title: 'T', pr: PR, gate: null, blockedReason: blocked }),
       null,
     )
     assert.equal(buildReviewVerdictDraft({ kind: 'approve', title: 'T', pr: null, gate: null }), null)

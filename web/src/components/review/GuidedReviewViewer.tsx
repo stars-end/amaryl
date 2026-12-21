@@ -30,9 +30,18 @@
  * passkey decision flow that signs and posts the answer to that gate, and
  * nothing else can resolve it.
  */
-import { Fragment, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useState, type KeyboardEvent } from 'react'
+import { Fingerprint, ShieldAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { cn } from '@/lib/utils'
 import type { UnifiedDiffFile } from '@/lib/guidedReview'
@@ -50,10 +59,10 @@ import {
 import {
   APPROVE_LABEL,
   FEEDBACK_LABEL,
+  approvalBlock,
   buildReviewVerdictDraft,
   parseReviewGate,
   parseReviewPr,
-  reviewVerdict,
   shortSha,
   type PrLiveStatus,
   type ReviewPrRef,
@@ -988,11 +997,17 @@ interface ReviewVerdictBarProps {
   note: string
   noteReason: string | null
   statusNote: string | null
+  /** The approval about to be resolved: a gated Approve opens the passkey confirm on it. */
+  pendingApproval: VerdictDraft | null
   resolving: boolean
   onNoteChange: (next: string) => void
   onApprove: () => void
   onSendFeedback: () => void
   onRetryPrStatus?: () => void
+  /** Confirm the open approval: the only thing that starts the passkey decision flow. */
+  onConfirmApproval: () => void
+  /** Close the passkey confirm without resolving anything. */
+  onCancelApproval: () => void
 }
 
 function PrStatusLine({ pr, live }: { pr: ReviewPrRef | null; live: PrLiveStatus }) {
@@ -1039,11 +1054,14 @@ function ReviewVerdictBar({
   note,
   noteReason,
   statusNote,
+  pendingApproval,
   resolving,
   onNoteChange,
   onApprove,
   onSendFeedback,
   onRetryPrStatus,
+  onConfirmApproval,
+  onCancelApproval,
 }: ReviewVerdictBarProps) {
   const unreadable = live.state === 'loading' || live.state === 'idle' || live.state === 'error'
   return (
@@ -1051,7 +1069,7 @@ function ReviewVerdictBar({
       data-testid="review-verdict-bar"
       data-gate={gate ?? ''}
       data-ci={pr ? (live.state === 'loaded' ? live.ci : 'unknown') : 'none'}
-      className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
+      className="min-w-0 rounded-lg border border-border bg-card"
     >
       <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 max-sm:px-2.5">
         <h2 className="text-sm font-semibold text-foreground">Verdict</h2>
@@ -1149,6 +1167,62 @@ function ReviewVerdictBar({
           </p>
         ) : null}
       </div>
+      <Dialog open={pendingApproval !== null} onOpenChange={(open) => !open && onCancelApproval()}>
+        <DialogContent data-testid="ask-confirm-dialog">
+          <DialogHeader>
+            <DialogTitle>Confirm Red Zone decision</DialogTitle>
+            <DialogDescription>
+              Review verdict
+              {gate ? ` · gate ${gate}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3.5 text-[13px]">
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">You are answering</div>
+              <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-foreground">
+                Approve the review of <code className="font-mono">{pr ? `${pr.repo}#${pr.number}` : 'this change'}</code> at head{' '}
+                <code className="font-mono">{pr ? shortSha(pr.head_sha) : ''}</code>
+                {gate ? (
+                  <>
+                    {' '}
+                    and resolve gate <code className="font-mono">{gate}</code>
+                  </>
+                ) : null}
+                .
+              </p>
+            </div>
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">Your answer, exactly as it will be recorded</div>
+              {/* The same value the passkey will sign: the draft body, byte for byte. */}
+              <pre
+                data-testid="ask-confirm-body"
+                className="mt-1 whitespace-pre-wrap rounded-md border border-border bg-muted px-3 py-2 font-sans text-sm text-foreground [overflow-wrap:anywhere]"
+              >
+                {pendingApproval?.body ?? ''}
+              </pre>
+            </div>
+            <p className="flex items-start gap-2 text-xs text-muted-foreground">
+              <ShieldAlert className="mt-0.5 size-4 shrink-0 text-[var(--color-attn)]" />
+              <span>This is a Red Zone gate. Your passkey signs this exact answer, and the first answer wins.</span>
+            </p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={onCancelApproval} disabled={resolving}>
+              Go back
+            </Button>
+            <Button
+              type="button"
+              data-testid="ask-confirm-send"
+              onClick={onConfirmApproval}
+              disabled={resolving}
+              className="border-[var(--attn-border)] bg-[var(--color-attn)] text-background hover:bg-[var(--color-attn)]/90"
+            >
+              <Fingerprint className="size-3.5" />
+              <span>{resolving ? 'Confirming…' : 'Confirm with passkey'}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   )
 }
@@ -1230,12 +1304,21 @@ export function GuidedReviewViewer({
   const [sendNote, setSendNote] = useState<string | null>(null)
   const [verdictNote, setVerdictNote] = useState('')
   const [verdictStatus, setVerdictStatus] = useState<string | null>(null)
+  const [pendingApproval, setPendingApproval] = useState<VerdictDraft | null>(null)
   const [resolving, setResolving] = useState(false)
   const owningSession = typeof session === 'string' && session.trim().length > 0 ? session.trim() : null
   const prRef = parseReviewPr(pr)
   const gateId = parseReviewGate(gate)
   // No live read at all means "could not check": a missing prop can never approve.
   const live: PrLiveStatus = prLive ?? { state: 'idle' }
+  const prFactsBlock = approvalBlock({ pr: prRef, live })
+  // Fail closed under an open confirm: if the PR facts change while the dialog is up,
+  // the approval on screen is for a head or CI state that no longer holds. A confirm
+  // that is already resolving has signed its exact answer and is left to settle.
+  // (This hook stays above the loading/notFound/error returns: hooks cannot be conditional.)
+  useEffect(() => {
+    if (pendingApproval && !resolving && prFactsBlock !== null) setPendingApproval(null)
+  }, [pendingApproval, resolving, prFactsBlock])
 
   if (loading) {
     return (
@@ -1358,11 +1441,9 @@ export function GuidedReviewViewer({
     )
   }
 
-  // --- Verdict: Approve (gated, fail-closed) and Send feedback (a draft) ---
-  // The Approve gate is the pure model's, with two more closed doors: no live
-  // session to route through, and a gate with no way to resolve it.
-  const verdict = reviewVerdict({ pr: prRef, live })
-  let approveReason = verdict.approveReason
+  // The Approve gate is the pure model's verdict on the PR facts, with two more closed
+  // doors: no live session to route through, and a gate with no way to resolve it.
+  let approveReason = prFactsBlock
   if (approveReason === null && !owningSession) approveReason = 'No owning session is attached to this review.'
   if (approveReason === null && gateId && !onResolveGate) approveReason = 'The passkey flow is not available on this screen.'
   if (approveReason === null && !gateId && !onSendVerdict) approveReason = 'Drafting is not available on this screen.'
@@ -1372,30 +1453,17 @@ export function GuidedReviewViewer({
   else if (verdictNote.trim().length === 0) feedbackReason = 'Write a note to enable Send feedback.'
   else if (!onSendVerdict) feedbackReason = 'Drafting is not available on this screen.'
 
-  const approve = async () => {
+  const approve = () => {
     if (approveReason !== null || !owningSession) return
     const draft = buildReviewVerdictDraft({ kind: 'approve', title: model.title, pr: prRef, gate: gateId })
     if (!draft) return
     if (gateId) {
       // A linked Red Zone gate resolves only through the existing passkey
-      // decision flow. Nothing is drafted or posted before the passkey confirms.
+      // decision flow, which starts with a confirm that shows the exact answer.
+      // Nothing is drafted, signed or posted until that confirm.
       if (!onResolveGate) return
-      setResolving(true)
       setVerdictStatus(null)
-      try {
-        const posted = await onResolveGate(gateId, draft, model.title)
-        setVerdictStatus(
-          posted
-            ? `Approved. Gate ${gateId} was resolved with your passkey.`
-            : 'Not approved — the passkey was not confirmed. Nothing was sent.',
-        )
-      } catch (err) {
-        setVerdictStatus(
-          `Could not resolve gate ${gateId}: ${err instanceof Error ? err.message : String(err)}. Nothing was sent.`,
-        )
-      } finally {
-        setResolving(false)
-      }
+      setPendingApproval(draft)
       return
     }
     if (!onSendVerdict) return
@@ -1405,6 +1473,32 @@ export function GuidedReviewViewer({
         ? 'Approval drafted in the owning session’s composer. Nothing was sent.'
         : 'Could not queue the approval — the owning session is not live.',
     )
+  }
+  const cancelApproval = () => {
+    if (resolving) return
+    setPendingApproval(null)
+    setVerdictStatus('Not approved — the passkey was not confirmed. Nothing was sent.')
+  }
+  const confirmApproval = async () => {
+    if (!pendingApproval || !gateId || !onResolveGate || resolving) return
+    setResolving(true)
+    setVerdictStatus(null)
+    try {
+      const posted = await onResolveGate(gateId, pendingApproval, model.title)
+      setPendingApproval(null)
+      setVerdictStatus(
+        posted
+          ? `Approved. Gate ${gateId} was resolved with your passkey.`
+          : 'Not approved — the passkey was not confirmed. Nothing was sent.',
+      )
+    } catch (err) {
+      // The confirm stays open so the reason is on screen and a retry is one click.
+      setVerdictStatus(
+        `Could not resolve gate ${gateId}: ${err instanceof Error ? err.message : String(err)}. Nothing was sent.`,
+      )
+    } finally {
+      setResolving(false)
+    }
   }
   const sendFeedback = () => {
     if (feedbackReason !== null || !owningSession || !onSendVerdict) return
@@ -1520,14 +1614,17 @@ export function GuidedReviewViewer({
             note={verdictNote}
             noteReason={feedbackReason}
             statusNote={verdictStatus}
+            pendingApproval={pendingApproval}
             resolving={resolving}
             onNoteChange={(next) => {
               setVerdictNote(next)
               setVerdictStatus(null)
             }}
-            onApprove={() => void approve()}
+            onApprove={approve}
             onSendFeedback={sendFeedback}
             onRetryPrStatus={onRetryPrStatus}
+            onConfirmApproval={() => void confirmApproval()}
+            onCancelApproval={cancelApproval}
           />
           <ReviewCommentsPanel
             title={model.title}

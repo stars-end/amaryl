@@ -119,7 +119,7 @@ export function parsePrStatus(value: unknown): PrLiveStatus {
   }
 }
 
-/** Why Approve is unavailable, or null when it may proceed. */
+/** The gate verdict for one review: why Approve is unavailable, or null when it may proceed. */
 export function approvalBlock(input: { pr: ReviewPrRef | null; live: PrLiveStatus }): string | null {
   const { pr, live } = input
   if (!pr) return NO_PR_REASON
@@ -135,17 +135,6 @@ export function approvalBlock(input: { pr: ReviewPrRef | null; live: PrLiveStatu
   if (live.ci === 'failing') return `${CI_FAILING_REASON}: ${live.failing_count} check${live.failing_count === 1 ? '' : 's'}`
   if (live.ci === 'pending') return `${CI_PENDING_REASON}: ${live.pending_count} check${live.pending_count === 1 ? '' : 's'}`
   return null
-}
-
-/** The gate verdict for one review: whether Approve is blocked and why. */
-export function reviewVerdict(input: { pr: ReviewPrRef | null; live: PrLiveStatus }): {
-  approveBlocked: boolean
-  approveReason: string | null
-  feedbackBlocked: false
-  feedbackReason: null
-} {
-  const reason = approvalBlock(input)
-  return { approveBlocked: reason !== null, approveReason: reason, feedbackBlocked: false, feedbackReason: null }
 }
 
 /** A verdict ready to draft into the owning session's composer. */
