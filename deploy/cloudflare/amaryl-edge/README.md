@@ -17,9 +17,10 @@ Optional Cloudflare Worker providing:
    ```
 4. Build and deploy:
    ```bash
-   pnpm install
-   pnpm test
-   pnpm run deploy
+   npm ci
+   npm run typecheck
+   npm test
+   npm run deploy
    ```
 5. Point your local `~/.config/amaryl/config.toml` `[push]` section at your deployed worker URL and token file.
 

@@ -255,6 +255,39 @@ jobs:
         if: env.DOCS_ONLY != 'true'
         run: npm --prefix web test
 
+  # The Cloudflare edge worker has its own lockfile, independent of web/.
+  # Node 24 LTS matches the worker toolchain (vitest requires ^22.12 or ^24,
+  # wrangler requires >= 22.19) and installs strictly from the committed lockfile.
+  edge:
+    name: Edge worker typecheck and tests
+    if: github.event_name != 'schedule'
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Test the PR's own head, not the synthetic refs/pull/N/merge commit
+          # that GitHub authors on behalf of an account (see the test job).
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        if: env.DOCS_ONLY != 'true'
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: deploy/cloudflare/amaryl-edge/package-lock.json
+      - name: Install edge dependencies
+        if: env.DOCS_ONLY != 'true'
+        run: npm --prefix deploy/cloudflare/amaryl-edge ci
+      - name: Typecheck edge worker
+        if: env.DOCS_ONLY != 'true'
+        run: npm --prefix deploy/cloudflare/amaryl-edge run typecheck
+      - name: Run edge tests
+        if: env.DOCS_ONLY != 'true'
+        run: npm --prefix deploy/cloudflare/amaryl-edge test
+
   # `npm run smoke` and `npm run e2e` are Playwright suites that each take minutes.
   # They only need the built bundle, Chromium and (for the smoke) the package, so
   # each runs as matrix shards on separate runners instead of one serial step list
