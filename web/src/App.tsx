@@ -108,6 +108,7 @@ import {
 import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
 import { ReviewView } from './views/ReviewView'
+import type { VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
 import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
@@ -2125,6 +2126,32 @@ export function App() {
     [needs, route, navigate, showToast, refreshScopes],
   )
 
+  /**
+   * Send-to-draft, for an ungated review verdict: queue the exact verdict text into the
+   * named owning session's composer through the same `queueSessionDraft` the comments
+   * use. It never sends.
+   */
+  const onSendReviewVerdict = useCallback(
+    (session: string, draft: VerdictDraft, _title: string): boolean =>
+      queueSessionDraft(session, draft.body, draft.label),
+    [queueSessionDraft],
+  )
+
+  /**
+   * Resolve a linked Red Zone gate with a review approval. This is the existing passkey
+   * decision flow and nothing else: `answer` signs the verdict body with the founder's
+   * passkey (`/api/auth/challenge` -> WebAuthn -> `/api/answer`), so the gate can only be
+   * resolved by that passkey. It resolves true only once the answer is posted; a cancelled
+   * passkey or a refused write resolves false and posts nothing.
+   */
+  const onResolveReviewGate = useCallback(
+    async (gate: string, draft: VerdictDraft, _title: string): Promise<boolean> => {
+      if (draft.kind !== 'approve') return false
+      return answer(gate, draft.body, { force: false }, 'main')
+    },
+    [answer],
+  )
+
   // "Need more information": a non-consuming reply. The gate stays in Needs you,
   // so nothing is removed optimistically; the next queue poll carries the new
   // revision (updated_at#comment_count) and the owner thread.
@@ -3065,7 +3092,14 @@ export function App() {
       />
     )
   else if (route.name === 'review')
-    view = <ReviewView narrow={isPhone} onSendDraft={onSendReviewDraft} />
+    view = (
+      <ReviewView
+        narrow={isPhone}
+        onSendDraft={onSendReviewDraft}
+        onSendVerdict={onSendReviewVerdict}
+        onResolveGate={onResolveReviewGate}
+      />
+    )
 
   const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
 

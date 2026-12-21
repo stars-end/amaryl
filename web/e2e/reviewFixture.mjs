@@ -121,3 +121,21 @@ export function reviewPayload(fixture) {
     ? { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' }
     : { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' }
 }
+
+/** The head the fixture review was written against (the reviewed head). */
+export const REVIEW_PR = {
+  repo: 'acme/widgets',
+  number: 42,
+  head_sha: 'abc1234def5678abc1234def5678abc1234def56',
+}
+
+/** The `pr` + `gate` fields a session sends with a review linked to a pull request and a gate. */
+export const REVIEW_PR_PAYLOAD = { pr: REVIEW_PR, gate: 'bd-7777.1' }
+
+/** The Red Zone gate the fixture review resolves, as the queue lists it. */
+export const REVIEW_GATE = {
+  id: 'bd-7777.1',
+  title: 'Ship the checkout tax split to production',
+  ask: 'Approve the checkout tax split for the production deploy?',
+  red_zone: 'This change touches the money path and ships to production.',
+}
