@@ -14,6 +14,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { loadTsx } from './helpers/loadTsx.ts'
 import { listArtifacts, UNREACHABLE } from '../src/api.ts'
+import { REVIEW_GUIDE, REVIEW_PATCH } from '../e2e/reviewFixture.mjs'
 
 const hex = (seed: string) => seed.repeat(64 / seed.length)
 
@@ -307,6 +308,90 @@ describe('ArtifactsView (static render)', () => {
     // Without a handler, or on an artifact with no review file, the action is absent.
     assert.doesNotMatch(render({ ...base, artifacts: [reviewManifest], selectedId: reviewManifest.id }), /artifact-viewer-open-review/)
     assert.doesNotMatch(render({ ...base, selectedId: htmlManifest.id, onOpenReview: noop }), /artifact-viewer-open-review/)
+  })
+
+  it('shows a compact review card instead of raw JSON for a review artifact, with a primary Open review action', () => {
+    const reviewManifest = manifest({
+      id: hex('9a8b'),
+      title: 'Checkout review',
+      files: [file('checkout.review.json', 'reviewjson', 'application/json')],
+    })
+    const reviewText = JSON.stringify({
+      guide: REVIEW_GUIDE,
+      patch: REVIEW_PATCH,
+      pr: { repo: 'acme/widgets', number: 42, head_sha: 'abc1234def5678abc1234def5678abc1234def56' },
+    })
+    const html = render({ ...base, artifacts: [reviewManifest], selectedId: reviewManifest.id, onOpenReview: noop, text: reviewText })
+    assert.match(html, /data-testid="artifact-review-card"/)
+    assert.doesNotMatch(html, /data-testid="artifact-viewer-text"/)
+    assert.doesNotMatch(html, /<pre\b/)
+    assert.match(html, /Checkout flow review/)
+    assert.match(html, /Read the server request path first/)
+    assert.match(html, /6 files/)
+    assert.match(html, /acme\/widgets#42/)
+    const primary = /<button\b[^>]*data-testid="artifact-review-card-open"[^>]*>([^<]*)<\/button>/.exec(html)
+    assert.ok(primary, 'the review card offers its own Open review button')
+    assert.equal(primary[1], 'Open review')
+    assert.match(primary[0], /\bbg-primary\b/)
+
+    // No PR in the file: the card simply omits the PR line.
+    const noPr = render({
+      ...base,
+      artifacts: [reviewManifest],
+      selectedId: reviewManifest.id,
+      onOpenReview: noop,
+      text: JSON.stringify({ guide: REVIEW_GUIDE, patch: REVIEW_PATCH }),
+    })
+    assert.match(noPr, /data-testid="artifact-review-card"/)
+    assert.doesNotMatch(noPr, /artifact-review-card-pr/)
+    // Malformed stored content is a readable alert, not raw JSON in a pre.
+    const bad = render({ ...base, artifacts: [reviewManifest], selectedId: reviewManifest.id, text: '{not json' })
+    assert.match(bad, /data-testid="artifact-review-card-error"/)
+    assert.match(bad, /role="alert"/)
+    assert.doesNotMatch(bad, /data-testid="artifact-viewer-text"/)
+  })
+
+  it('on a phone hides the viewer meta and keeps Open review touch-sized for a review artifact', () => {
+    const reviewManifest = manifest({
+      id: hex('9a8b'),
+      title: 'Checkout review',
+      files: [file('checkout.review.json', 'reviewjson', 'application/json')],
+    })
+    const diagramManifest = manifest({
+      id: hex('7c6d'),
+      title: 'Flow diagram',
+      files: [file('flow.diagram.json', 'diagramjson', 'application/json')],
+    })
+    const reviewText = JSON.stringify({ guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
+    const phone = render({
+      ...base,
+      artifacts: [reviewManifest, diagramManifest],
+      selectedId: reviewManifest.id,
+      onOpenReview: noop,
+      narrow: true,
+      text: reviewText,
+    })
+    assert.doesNotMatch(phone, /data-testid="artifact-viewer-meta"/)
+    const openTag = /<button\b[^>]*data-testid="artifact-viewer-open-review"[^>]*>/.exec(phone)?.[0] || ''
+    assert.ok(openTag, 'the phone header keeps Open review')
+    assert.match(openTag, /\bmax-sm:h-8\b/)
+    // Desktop keeps the meta; a phone artifact that is neither annotatable nor a review keeps it too.
+    const wide = render({
+      ...base,
+      artifacts: [reviewManifest],
+      selectedId: reviewManifest.id,
+      onOpenReview: noop,
+      narrow: false,
+      text: reviewText,
+    })
+    assert.match(wide, /data-testid="artifact-viewer-meta"/)
+    const phoneDiagram = render({
+      ...base,
+      artifacts: [diagramManifest],
+      selectedId: diagramManifest.id,
+      narrow: true,
+    })
+    assert.match(phoneDiagram, /data-testid="artifact-viewer-meta"/)
   })
 
   it('renders no viewer, no frame and no image while nothing is selected', () => {

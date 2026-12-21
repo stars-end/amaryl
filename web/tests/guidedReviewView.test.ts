@@ -5,8 +5,10 @@
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { parseHTML } from 'linkedom'
 import { loadTsx } from './helpers/loadTsx.ts'
 import { REVIEW_GUIDE, REVIEW_PATCH, REVIEW_VERDICT_FIXTURES } from '../e2e/reviewFixture.mjs'
+import { reviewArtifactId } from '../src/lib/reviewComments.ts'
 
 const { installDomGlobals } = await import('./helpers/installDom.ts')
 installDomGlobals()
@@ -105,6 +107,165 @@ describe('ReviewView: fetch outcomes', () => {
 
 describe('ReviewView: artifact source', () => {
   const id = 'ab12'.repeat(16)
+  const domWindow = parseHTML('<html><body></body></html>').window
+  const DomEvent = domWindow.Event
+
+  async function click(el: Element | null): Promise<void> {
+    assert.ok(el, 'expected an element to click')
+    await act(async () => {
+      el.dispatchEvent(new DomEvent('click', { bubbles: true }))
+    })
+  }
+
+  async function setText(el: Element | null, value: string): Promise<void> {
+    assert.ok(el, 'expected a field to fill')
+    const field = el as HTMLTextAreaElement
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set
+    if (setter) setter.call(field, value)
+    else field.value = value
+    await act(async () => {
+      field.dispatchEvent(new DomEvent('input', { bubbles: true }))
+    })
+  }
+
+  async function mountArtifactError(status: number, detail: string) {
+    const original = globalThis.fetch
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ detail }), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(React.createElement(ReviewView as never, { artifactId: id } as never))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    return {
+      host,
+      cleanup: async () => {
+        await act(async () => root.unmount())
+        globalThis.fetch = original
+      },
+    }
+  }
+
+  for (const [status, detail] of [
+    [404, 'Artifact not found'],
+    [422, 'Artifact is not a review'],
+    [422, 'Invalid review artifact: malformed JSON'],
+    [403, 'Invalid artifact id'],
+  ] as const) {
+    it(`shows the readable error alert, not the empty state, for an explicit artifact id answering ${status} (${detail})`, async () => {
+      const { host, cleanup } = await mountArtifactError(status, detail)
+      try {
+        const alert = host.querySelector('[data-testid="review-error"]')
+        assert.ok(alert, 'an explicit artifact failure is an error, not an empty review')
+        assert.equal(alert?.getAttribute('role'), 'alert')
+        assert.match(host.textContent ?? '', new RegExp(detail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+        assert.equal(host.querySelector('[data-testid="review-empty-state"]'), null)
+        assert.doesNotMatch(host.textContent ?? '', /No review loaded\./)
+      } finally {
+        await cleanup()
+      }
+    })
+  }
+
+  it('resets comments, skips, Reviewed ticks, verdict note and status when the artifact id changes', async () => {
+    const first = 'a'.repeat(64)
+    const second = 'b'.repeat(64)
+    const secondGuide = { ...REVIEW_GUIDE, title: 'Second checkout review' }
+    const payloads: Record<string, unknown> = {
+      [first]: { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' },
+      [second]: { guide: secondGuide, patch: REVIEW_PATCH, session: 'quill-ferry:oc' },
+    }
+    const commentDrafts: Array<{ session: string; payload: { artifact_id: string; annotations: unknown[] }; title: string }> = []
+    const verdictDrafts: Array<{ session: string; draft: unknown }> = []
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://fixture')
+      if (url.pathname === '/api/review/pr-status') {
+        return new Response(
+          JSON.stringify({ head_sha: '', ci: 'unknown', failing_count: 0, pending_count: 0 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      const artifact = url.searchParams.get('artifact') || ''
+      const body = payloads[artifact] ?? { detail: 'Artifact not found' }
+      return new Response(JSON.stringify(body), {
+        status: payloads[artifact] ? 200 : 404,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const props = {
+      artifactId: first,
+      onSendDraft: (session: string, payload: { artifact_id: string; annotations: unknown[] }, title: string) => {
+        commentDrafts.push({ session, payload, title })
+        return true
+      },
+      onSendVerdict: (session: string, draft: unknown) => {
+        verdictDrafts.push({ session, draft })
+        return true
+      },
+    }
+    const settle = async () => {
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+    }
+    try {
+      await act(async () => {
+        root.render(React.createElement(ReviewView as never, props as never))
+      })
+      await settle()
+      assert.equal(host.querySelector('[data-testid="review-title"]')?.textContent, REVIEW_GUIDE.title)
+
+      // Dirty every piece of viewer-local state on the first artifact.
+      await setText(host.querySelector('[data-testid="review-global-comment-input"]'), 'Comment from A')
+      await click(host.querySelector('[data-testid="review-global-comment-add"]'))
+      await click(host.querySelector('[data-testid="review-comment-skip"]'))
+      await click(host.querySelector('[data-testid="review-chapter-reviewed"]'))
+      await setText(host.querySelector('[data-testid="review-verdict-note"]'), 'Verdict from A')
+      await click(host.querySelector('[data-testid="review-send-feedback"]'))
+      await setText(host.querySelector('[data-testid="review-verdict-note"]'), 'Verdict note from A')
+      assert.equal(host.querySelectorAll('[data-testid="review-comment-item"]').length, 1)
+      assert.equal(host.querySelector('[data-testid="review-comment-item"]')?.getAttribute('data-skipped'), 'true')
+      assert.equal(host.querySelector('[data-testid="review-chapter-reviewed"]')?.getAttribute('data-state'), 'checked')
+      assert.equal((host.querySelector('[data-testid="review-verdict-note"]') as HTMLTextAreaElement).value, 'Verdict note from A')
+      assert.ok(host.querySelector('[data-testid="review-verdict-note-status"]'))
+
+      // Switch to the second artifact: every piece of viewer state starts fresh.
+      await act(async () => {
+        root.render(React.createElement(ReviewView as never, { ...props, artifactId: second } as never))
+      })
+      await settle()
+      assert.equal(host.querySelector('[data-testid="review-title"]')?.textContent, secondGuide.title)
+      assert.equal(host.querySelectorAll('[data-testid="review-comment-item"]').length, 0)
+      assert.equal(host.querySelector('[data-testid="review-chapter-reviewed"]')?.getAttribute('data-state'), 'unchecked')
+      assert.equal((host.querySelector('[data-testid="review-verdict-note"]') as HTMLTextAreaElement).value, '')
+      assert.equal(host.querySelector('[data-testid="review-verdict-note-status"]'), null)
+
+      // A draft made on the second artifact carries its own session and ids, never the first's.
+      await setText(host.querySelector('[data-testid="review-global-comment-input"]'), 'Comment from B')
+      await click(host.querySelector('[data-testid="review-global-comment-add"]'))
+      await click(host.querySelector('[data-testid="review-comments-send-draft"]'))
+      assert.equal(commentDrafts.length, 1)
+      assert.equal(commentDrafts[0].session, 'quill-ferry:oc')
+      assert.equal(commentDrafts[0].payload.artifact_id, reviewArtifactId(secondGuide.title, REVIEW_PATCH))
+      assert.notEqual(commentDrafts[0].payload.artifact_id, reviewArtifactId(REVIEW_GUIDE.title, REVIEW_PATCH))
+      assert.equal(commentDrafts[0].payload.annotations.length, 1)
+    } finally {
+      await act(async () => root.unmount())
+      globalThis.fetch = original
+    }
+  })
 
   it('reads /api/review?artifact=<id> when an artifact id is given', async () => {
     const { calls, cleanup } = await mountRouting(
