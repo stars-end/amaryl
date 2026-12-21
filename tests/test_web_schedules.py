@@ -85,10 +85,10 @@ def test_schedules_routes_return_503_when_daemon_unavailable(tmp_path: Path) -> 
     app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
     client = TestClient(app)
 
-    # Embedded/demo managers have no schedule client at all: still a clear 503.
+    # Embedded/demo managers have no schedule client: an empty list, not an error.
     embedded = client.get("/api/sessions/repo-a:agy/schedules")
-    assert embedded.status_code == 503
-    assert "schedule" in embedded.json()["detail"].lower()
+    assert embedded.status_code == 200
+    assert embedded.json() == {"ok": True, "schedules": []}
 
     async def down_list(target: str) -> list[dict]:
         raise RuntimeError("amaryl-acp daemon unavailable")

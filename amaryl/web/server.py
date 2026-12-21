@@ -2186,7 +2186,12 @@ def create_app(
     ) -> JSONResponse:
         lister = getattr(agy_manager, "list_schedules", None)
         if lister is None:
-            raise HTTPException(status_code=503, detail="Durable schedules require the amaryl-acp daemon.")
+            # Embedded/demo managers have no durable schedule store; the session
+            # pane simply shows no schedules instead of logging an error.
+            return JSONResponse(
+                {"ok": True, "schedules": []},
+                headers={"Cache-Control": "private, no-store"},
+            )
         try:
             rows = await lister(target)
         except KeyError as exc:

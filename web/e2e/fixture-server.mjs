@@ -1714,6 +1714,16 @@ const server = createServer(async (req, res) => {
     if (p === '/api/usage') return json(res, usage)
     if (p === '/api/agy/accounts') return json(res, { ok: true, active_account: '', accounts: [] })
     if (p === '/api/agy/sessions') return json(res, { available: true, sessions: [], workspaces: [] })
+    const schedGet = /^\/api\/sessions\/([^/]+)\/schedules$/.exec(p)
+    if (schedGet) {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      return json(res, { ok: true, schedules: [] })
+    }
+    const schedDelete = /^\/api\/schedules\/(\d+)$/.exec(p)
+    if (schedDelete) {
+      if (req.method !== 'DELETE') return json(res, { detail: 'Method Not Allowed' }, 405)
+      return json(res, { ok: true, cancelled: true, id: Number(schedDelete[1]), status: 'cancelled' })
+    }
     if (p === '/api/alerts') return json(res, { alerts: [] })
     if (p === '/api/ui-events') return json(res, { ok: true })
     if (p === '/api/ui-telemetry') {
