@@ -3,16 +3,22 @@
  * artifact gallery (#/artifacts -> #/review?artifact=<id>).
  *
  *   - a `*.review.json` artifact published through `POST /api/artifacts` is
- *     listed in the gallery as Review, and its viewer offers "Open review";
+ *     listed in the gallery as Review, and its viewer shows a compact review
+ *     card (never raw JSON) with a primary "Open review" action;
  *   - "Open review" routes to `#/review?artifact=<id>` and the viewer reads
  *     `/api/review?artifact=<id>`, taking the owning session from the artifact
  *     manifest (`lumen-park:oc`), never from the file;
  *   - a line comment added in the artifact-backed review sends to the owning
  *     session's composer as the exact canonical Markdown draft, makes no
  *     non-GET request, opens the owning session, and focuses the composer;
+ *   - an explicit missing artifact id (404) and a non-review artifact (422)
+ *     each render a readable error alert, never the "No review loaded" empty
+ *     state, while a bare `/api/review` 404 still renders the empty state;
  *   - no horizontal overflow at 3440x1440, 1440x900 or 390x844;
- *   - review PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 into
- *     SHOTS_DIR as `review-artifact-*.png`.
+ *   - review PNGs into SHOTS_DIR as `review-artifact-*.png`: the review flow at
+ *     3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844; the gallery Review card
+ *     with Open review at 1440x900 and 390x844; and the explicit artifact error
+ *     states at 1440x900.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which
  * serves the synthetic review artifact source from `reviewFixture.mjs`.
@@ -41,8 +47,14 @@ const errors = []
 const GALLERY = '[data-testid="artifacts-gallery"]'
 const ROW = '[data-testid="gallery-row"]'
 const VIEWER = '[data-testid="artifact-viewer"]'
+const VIEWER_META = '[data-testid="artifact-viewer-meta"]'
 const OPEN_REVIEW = '[data-testid="artifact-viewer-open-review"]'
+const REVIEW_CARD = '[data-testid="artifact-review-card"]'
+const REVIEW_CARD_TITLE = '[data-testid="artifact-review-card-title"]'
+const REVIEW_CARD_OPEN = '[data-testid="artifact-review-card-open"]'
 const REVIEW = '[data-testid="guided-review"]'
+const REVIEW_ERROR = '[data-testid="review-error"]'
+const REVIEW_EMPTY = '[data-testid="review-empty-state"]'
 const CHAPTER = '[data-testid="review-chapter"]'
 const FILE = '[data-testid="review-file"]'
 const LINE_TARGET = '[data-testid="review-line-comment-target"]'
@@ -118,8 +130,8 @@ async function openGallery(page) {
   await page.waitForTimeout(250)
 }
 
-/** Gallery row -> viewer -> Open review -> `#/review?artifact=<id>` loaded from the store. */
-async function openReviewFromGallery(page, manifestId, label) {
+/** Gallery row -> viewer review card -> Open review -> `#/review?artifact=<id>` loaded from the store. */
+async function openReviewFromGallery(page, manifestId, label, { cardShot = '', phone = false } = {}) {
   const row = page.locator(ROW, { hasText: REVIEW_TITLE })
   await row.waitFor({ state: 'visible', timeout: 10000 }).catch(() => fail(`${label}: the review artifact is not in the gallery`))
   const kind = await row.locator('[data-testid="gallery-row-kind"]').innerText().catch(() => '')
@@ -129,6 +141,15 @@ async function openReviewFromGallery(page, manifestId, label) {
   const requests = recordRequests(page)
   await row.click()
   await page.locator(VIEWER).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: the row did not open the artifact viewer`))
+  const card = page.locator(REVIEW_CARD)
+  await card.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: the viewer shows no compact review card`))
+  if ((await page.locator('[data-testid="artifact-viewer-text"]').count()) !== 0) {
+    fail(`${label}: the review artifact rendered raw JSON in the text viewer`)
+  }
+  const cardTitle = await page.locator(REVIEW_CARD_TITLE).innerText().catch(() => '')
+  if (cardTitle !== REVIEW_TITLE) fail(`${label}: review card title is "${cardTitle}", expected ${REVIEW_TITLE}`)
+  else log(`${label}: the viewer shows the compact review card (${cardTitle})`)
+
   const button = page.locator(OPEN_REVIEW)
   await button.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: the viewer has no Open review action`))
   if ((await button.count()) === 1 && (await button.innerText()).trim() === 'Open review') {
@@ -136,7 +157,28 @@ async function openReviewFromGallery(page, manifestId, label) {
   } else {
     fail(`${label}: Open review is missing or mislabelled`)
   }
-  await button.click()
+  const cardOpen = page.locator(REVIEW_CARD_OPEN)
+  await cardOpen.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: the review card has no primary Open review action`))
+  if ((await cardOpen.count()) === 1 && (await cardOpen.innerText()).trim() === 'Open review') {
+    log(`${label}: the review card offers its primary Open review action`)
+  } else {
+    fail(`${label}: the review card Open review action is missing or mislabelled`)
+  }
+  if (phone) {
+    if ((await page.locator(VIEWER_META).count()) !== 0) fail(`${label}: the phone viewer header still shows the repo/age meta`)
+    else log(`${label}: the phone viewer header keeps the title and Open review without meta`)
+    const headerBox = await button.boundingBox().catch(() => null)
+    if (!headerBox || headerBox.height < 24) fail(`${label}: the phone header Open review target is ${headerBox?.height ?? 'missing'}px high, expected a touch-sized target`)
+    else log(`${label}: the phone header Open review target is ${headerBox.height}px high`)
+    const cardBox = await cardOpen.boundingBox().catch(() => null)
+    if (!cardBox || cardBox.height < 30) fail(`${label}: the phone card Open review target is ${cardBox?.height ?? 'missing'}px high, expected a touch-sized target`)
+    else log(`${label}: the phone card Open review target is ${cardBox.height}px high`)
+  }
+  if (cardShot) {
+    await page.waitForTimeout(200)
+    await shot(page, cardShot)
+  }
+  await cardOpen.click()
   const wantHash = `#/review?artifact=${manifestId}`
   await page
     .waitForFunction((hash) => window.location.hash === hash, wantHash, { timeout: 5000 })
@@ -166,6 +208,29 @@ async function openReviewFromGallery(page, manifestId, label) {
   const session = await page.locator(REVIEW).getAttribute('data-session')
   if (session !== SESSION) fail(`${label}: review session is ${JSON.stringify(session)}, expected ${SESSION} from the manifest`)
   else log(`${label}: the owning session comes from the artifact manifest (${SESSION})`)
+}
+
+/** Navigate straight to an explicit artifact URL and assert the readable error alert. */
+async function expectArtifactError(page, artifactId, expected, label) {
+  await page.goto(`${BASE}/#/review?artifact=${artifactId}`)
+  const alert = page.locator(REVIEW_ERROR)
+  await alert.waitFor({ state: 'visible', timeout: 10000 }).catch(() => fail(`${label}: no review error alert appeared`))
+  if ((await alert.count()) !== 1) return
+  await page
+    .locator(REVIEW_ERROR, { hasText: expected })
+    .waitFor({ state: 'visible', timeout: 5000 })
+    .catch(() => {})
+  if ((await alert.getAttribute('role')) !== 'alert') fail(`${label}: review error is not role="alert"`)
+  const text = await alert.innerText().catch(() => '')
+  if (!text.includes(expected)) fail(`${label}: error alert says ${JSON.stringify(text)}, expected "${expected}"`)
+  else log(`${label}: explicit artifact failure shows the readable alert (${expected})`)
+  if ((await page.locator(REVIEW_EMPTY).count()) !== 0) {
+    fail(`${label}: "No review loaded" empty state rendered for an explicit artifact error`)
+  }
+  const bodyText = await page.locator('body').innerText().catch(() => '')
+  if (/No review loaded\./.test(bodyText)) fail(`${label}: "No review loaded." rendered for an explicit artifact error`)
+  if (!(await noHorizontalOverflow(page))) fail(`${label}: horizontal overflow`)
+  else log(`${label}: the error state fits with no horizontal overflow`)
 }
 
 const oneLine = (raw) => raw.replace(/\s+/g, ' ').trim()
@@ -329,7 +394,10 @@ async function sendReviewToDraft(page, expected, label) {
   const manifest = await resetAndSeed()
   if (manifest) {
     await openGallery(page)
-    await openReviewFromGallery(page, manifest.id, 'review-artifact-phone')
+    await openReviewFromGallery(page, manifest.id, 'review-artifact-phone', {
+      cardShot: 'gallery-card-390x844',
+      phone: true,
+    })
     if ((await page.locator(REVIEW).getAttribute('data-layout')) !== 'unified') {
       fail(`review-artifact-phone: viewer layout is ${await page.locator(REVIEW).getAttribute('data-layout')}, expected unified`)
     }
@@ -340,6 +408,66 @@ async function sendReviewToDraft(page, expected, label) {
     await page.locator(PANEL).scrollIntoViewIfNeeded()
     await page.waitForTimeout(150)
     await shot(page, '390x844')
+  }
+  await ctx.close()
+}
+
+// ---- 4. 1440x900 (dpr 1): gallery Review card with Open review + explicit error states ----
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 1)
+  const manifest = await resetAndSeed()
+  if (manifest) {
+    await openGallery(page)
+    const row = page.locator(ROW, { hasText: REVIEW_TITLE })
+    await row.waitFor({ state: 'visible', timeout: 10000 }).catch(() => fail('review-gallery-card-1440: the review artifact is not in the gallery'))
+    await row.click()
+    await page.locator(VIEWER).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('review-gallery-card-1440: the row did not open the artifact viewer'))
+    const card = page.locator(REVIEW_CARD)
+    await card.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('review-gallery-card-1440: the viewer shows no compact review card'))
+    if ((await page.locator('[data-testid="artifact-viewer-text"]').count()) !== 0) {
+      fail('review-gallery-card-1440: the review artifact rendered raw JSON in the text viewer')
+    }
+    const cardTitle = await page.locator(REVIEW_CARD_TITLE).innerText().catch(() => '')
+    if (cardTitle !== REVIEW_TITLE) fail(`review-gallery-card-1440: card title is "${cardTitle}", expected ${REVIEW_TITLE}`)
+    const cardOpen = page.locator(REVIEW_CARD_OPEN)
+    await cardOpen.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('review-gallery-card-1440: the review card has no Open review action'))
+    if ((await cardOpen.count()) === 1 && (await cardOpen.innerText()).trim() === 'Open review') {
+      log('review-gallery-card-1440: the compact Review card offers its primary Open review action')
+    } else {
+      fail('review-gallery-card-1440: the card Open review action is missing or mislabelled')
+    }
+    const cardText = await card.innerText().catch(() => '')
+    if (!/\b\d+ files?\b/.test(cardText)) fail(`review-gallery-card-1440: the card does not state its file count (${JSON.stringify(cardText)})`)
+    if (!(await noHorizontalOverflow(page))) fail('review-gallery-card-1440: horizontal overflow')
+    else log('review-gallery-card-1440: the gallery and review card fit with no horizontal overflow')
+    await page.waitForTimeout(200)
+    await shot(page, 'gallery-card-1440x900')
+
+    // An explicit missing artifact id is a readable 404 error, never the calm empty state.
+    await expectArtifactError(page, '0'.repeat(64), 'Artifact not found', 'review-error-404')
+    await shot(page, 'error-404-1440x900')
+
+    // An explicit non-review artifact is a readable 422 error, never raw JSON or empty.
+    const listRes = await fetch(`${BASE}/api/artifacts`)
+    const list = listRes.ok ? await listRes.json() : null
+    const nonReview = (list?.artifacts || []).find((item) => item.title === 'Pricing spec')
+    if (!nonReview?.id) {
+      fail('review-error-422: the seeded non-review artifact is missing')
+    } else {
+      await expectArtifactError(page, nonReview.id, 'Artifact is not a review', 'review-error-422')
+      await shot(page, 'error-422-1440x900')
+    }
+
+    // A bare /api/review 404 still renders only the calm "No review loaded" empty state.
+    await fetch(`${BASE}/__fixture/review?fixture=notFound`, { method: 'POST' })
+    await page.goto(`${BASE}/#/review`)
+    await page.locator(REVIEW_EMPTY).waitFor({ state: 'visible', timeout: 10000 }).catch(() => fail('review-empty-404: the bare 404 did not show the empty state'))
+    if ((await page.locator(REVIEW_ERROR).count()) !== 0) {
+      fail('review-empty-404: a fetch error alert rendered for the bare /api/review 404')
+    } else {
+      log('review-empty-404: bare /api/review 404 shows only the calm empty state')
+    }
+    await fetch(`${BASE}/__fixture/review?fixture=valid`, { method: 'POST' })
   }
   await ctx.close()
 }

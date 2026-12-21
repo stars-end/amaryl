@@ -58,6 +58,7 @@ export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onR
   const [gateRaw, setGateRaw] = useState<unknown>(undefined)
   const [prLive, setPrLive] = useState<PrLiveStatus>({ state: 'idle' })
   const [loading, setLoading] = useState(true)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const seqRef = useRef(0)
@@ -72,6 +73,7 @@ export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onR
 
   const load = useCallback(async () => {
     const seq = ++seqRef.current
+    const currentId = artifactId ?? ''
     setLoading(true)
     try {
       const payload = await getReview(artifactId)
@@ -81,6 +83,7 @@ export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onR
       setSession(payload.session ?? null)
       setPrRaw(payload.pr)
       setGateRaw(payload.gate)
+      setLoadedFor(currentId)
       setNotFound(false)
       setError(null)
       // A pr that does not parse is "no PR": nothing to read, and Approve stays
@@ -98,6 +101,7 @@ export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onR
       setGateRaw(undefined)
       prSeqRef.current += 1
       setPrLive({ state: 'idle' })
+      setLoadedFor(currentId)
       if (err instanceof ApiError && err.status === 404 && !artifactId) {
         setNotFound(true)
         setError(null)
@@ -121,7 +125,7 @@ export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onR
       patch={patch}
       session={session}
       narrow={narrow}
-      loading={loading}
+      loading={loading || loadedFor !== (artifactId ?? '')}
       notFound={notFound}
       error={error}
       onRetry={() => void load()}
