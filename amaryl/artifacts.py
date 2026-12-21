@@ -586,6 +586,19 @@ def _validate_review_gate(value: Any) -> str:
     return value
 
 
+def _review_pr_ref(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """`{repo, number}` of the PR a validated review is about, or None when it names none.
+
+    Only these two fields, straight from the payload `_validate_review_pr` already
+    accepted: they are what a PR link carries, and nothing else about the PR goes
+    on a listing. The reviewed head stays in the stored file.
+    """
+    pr = payload.get("pr")
+    if not isinstance(pr, dict):
+        return None
+    return {"repo": pr["repo"], "number": pr["number"]}
+
+
 def validate_review_payload(payload: Any) -> dict[str, Any]:
     """Validate one `{guide, patch, pr?, gate?}` review payload strictly.
 
@@ -692,6 +705,11 @@ class ArtifactSource:
     mime: str
     sha256: str
     bytes: int
+    #: For a `reviewjson` file, the pull request the review is about (`repo`, `number`),
+    #: taken from the bytes the store just validated; None for every other kind and for a
+    #: review that names no PR. Recorded on the file record so the listing alone can match
+    #: a PR link to its review; the reviewed head stays in the file.
+    review_pr: dict[str, Any] | None = None
 
 
 class ArtifactStore:
@@ -882,6 +900,7 @@ class ArtifactStore:
                 head = handle.read(min(fst.st_size, 65536))
                 image = _sniff_image(head)
                 video = None if image is not None else _sniff_video(head)
+                review_pr: dict[str, Any] | None = None
                 if image is not None:
                     if fst.st_size > MAX_IMAGE_BYTES:
                         raise ArtifactTooLarge("Image exceeds the 10 MB cap")
@@ -922,8 +941,9 @@ class ArtifactStore:
                             raise ArtifactTooLarge("Review artifact exceeds the 8 MB cap")
                         if _PRIVATE_KEY_RE.search(data):
                             raise ArtifactForbidden("Private key material cannot be ingested")
-                        _parse_review_bytes(data)
+                        review_payload = _parse_review_bytes(data)
                         kind, mime = "reviewjson", KIND_MIMES["reviewjson"]
+                        review_pr = _review_pr_ref(review_payload)
                     else:
                         if fst.st_size > MAX_TEXT_BYTES:
                             raise ArtifactTooLarge("Text artifact exceeds the 512 KB cap")
@@ -942,6 +962,7 @@ class ArtifactStore:
             mime=mime,
             sha256=hashlib.sha256(data).hexdigest(),
             bytes=len(data),
+            review_pr=review_pr,
         )
 
     # --- ingest ------------------------------------------------------------
@@ -1052,6 +1073,10 @@ class ArtifactStore:
                 "mime": source.mime,
                 "bytes": source.bytes,
                 "sha256": source.sha256,
+                # A review's PR, on the listing, for the clients that match a PR link to its
+                # review without opening every artifact. Not part of the content id: an
+                # artifact stored before this field existed keeps its id.
+                **({"pr": source.review_pr} if source.review_pr is not None else {}),
             }
             for source in sources
         ]
@@ -1154,7 +1179,9 @@ class ArtifactStore:
             "ownerHarness": owner_harness,
             "title": title,
             "status": status,
-            "files": files,
+            # `pr` on a review file record is a derived read of the stored bytes and is left
+            # out here, so the id is the id of the artifact's content alone.
+            "files": [{k: v for k, v in record.items() if k != "pr"} for record in files],
             "widgets": widgets,
         }
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
