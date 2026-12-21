@@ -62,6 +62,51 @@ AMARYL_RESTART_ACP=1 ./scripts/deploy.sh
 - To roll back to embedded mode without touching systemd units, stop
   `amaryl-acp.service` and set `[agy] mode = "embedded"` (or `mode = "auto"`).
 
+## Durable Schedules
+
+Schedules are owned by `amaryl-acp` and stored in the same `0600`
+`acp-queue.sqlite` database as ACP idempotency and queued nudges (never inside
+an agent session). They survive both `amaryl-web` and `amaryl-acp` restarts, and
+user prompts cannot cancel, reset, stall, or duplicate them.
+
+- **Specs**:
+  - `cron`: 5-field expression (`minute hour day-of-month month day-of-week`),
+    evaluated in `tz` with 1-minute granularity (no external cron dependency).
+  - `every`: duration such as `15m` or `1h` (minimum 1 minute).
+  - `once`: `in <duration>` or `at <ISO time>` (must be at least 1 minute in
+    the future).
+  - Optional `max_runs` (`>= 1`) and `expires_at` (future ISO time or epoch);
+    cancelled/completed/expired schedules stop firing and get `next_run_at: null`.
+- **Firing**: the daemon scheduler sleeps until the earliest `next_run_at` (or
+  `expires_at`) and wakes immediately on create/cancel. Each due schedule is
+  claimed atomically: `runs_completed` and the next `next_run_at` advance in the
+  same transaction that records the firing in `schedule_firings`. Delivery uses
+  the existing prompt path with `allow_steer=false`, `queue_if_busy=true`, and
+  idempotency key `schedule:<id>:<scheduled_ts>`; schedule firings never issue
+  `session/cancel`. Missed ticks while the daemon is down coalesce into at most
+  one firing per schedule, then `next_run_at` jumps to the next future tick.
+- **Routes** (on the same local `0600` Unix socket):
+  - `GET /schedules` (optional `?target=`) → `{"ok": true, "schedules": [...]}`
+  - `POST /schedules` with `target`, `prompt`, `kind` (`cron|every|once`),
+    `spec`, and optional `name`, `tz`, `max_runs`, `expires_at`, `created_by`
+    → `201` with flattened schedule fields plus `schedule`. Validation is strict
+    (`400`): target must be registered, prompt at most 16 KB, interval at least
+    1 minute, valid timezone/spec, future `expires_at`.
+  - `DELETE /schedules/{id}` → `200` with `cancelled` and the updated schedule
+    (`404` if unknown). Cancelling stops future firings only.
+- **CLI**:
+  ```bash
+  amaryl schedule create --target repo:agy --name nightly \
+    --cron "0 9 * * 1-5" --tz America/New_York --prompt "Review open work"
+  amaryl schedule create --target repo:agy --every 15m --prompt-file prompt.txt
+  amaryl schedule create --target repo:agy --once "in 1h" --prompt "One-off check"
+  amaryl schedule list [--target repo:agy] [--json]
+  amaryl schedule cancel <id> [--json]
+  ```
+  `--cron`, `--every`, and `--once` are shorthands for `--kind`/`--spec`; JSON
+  output includes `daemon_connected`. JSON timestamps are integer epoch seconds;
+  human CLI output formats them as UTC ISO times.
+
 ## Turn Telemetry (`[agy.turn_telemetry]`)
 
 Every ACP turn writes one content-free JSON line recording how it ended: the

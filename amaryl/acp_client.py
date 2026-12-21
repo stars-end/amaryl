@@ -346,6 +346,54 @@ class RemoteAgyAcpClient:
         queued = data.get("queued")
         return queued if isinstance(queued, list) else []
 
+    async def list_schedules(
+        self,
+        target_name: str | None = None,
+        *,
+        target: str | None = None,
+    ) -> list[dict[str, Any]]:
+        chosen = target if target is not None else target_name
+        params = {"target": chosen} if chosen else None
+        data = await self._request_json("GET", "/schedules", params=params)
+        schedules = data.get("schedules")
+        return schedules if isinstance(schedules, list) else []
+
+    async def create_schedule(
+        self,
+        target_name: str | None = None,
+        prompt: str = "",
+        *,
+        target: str | None = None,
+        kind: str,
+        spec: str,
+        name: str = "",
+        tz: str = "",
+        max_runs: int | None = None,
+        expires_at: Any = None,
+        created_by: str = "",
+    ) -> dict[str, Any]:
+        chosen_target = target if target is not None else target_name
+        payload: dict[str, Any] = {
+            "target": chosen_target or "",
+            "prompt": prompt,
+            "kind": kind,
+            "spec": spec,
+            "name": name,
+            "tz": tz,
+            "created_by": created_by,
+        }
+        if max_runs is not None:
+            payload["max_runs"] = max_runs
+        if expires_at is not None:
+            payload["expires_at"] = expires_at
+        return await self._request_json("POST", "/schedules", json_body=payload)
+
+    async def cancel_schedule(self, schedule_id: int) -> dict[str, Any]:
+        return await self._request_json("DELETE", f"/schedules/{int(schedule_id)}")
+
+    async def delete_schedule(self, schedule_id: int) -> dict[str, Any]:
+        return await self.cancel_schedule(schedule_id)
+
     async def create_session(
         self,
         cwd: str,

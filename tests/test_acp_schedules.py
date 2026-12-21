@@ -7,7 +7,6 @@ import json
 import os
 import sqlite3
 import sys
-import tempfile
 import textwrap
 import threading
 import time
@@ -20,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from amaryl.acp_client import RemoteAgyAcpClient
 from amaryl.acp_daemon import _make_acp_uvicorn_server, create_acp_app
+from amaryl.acp_queue import AcpQueueStore
 from amaryl.acp_schedules import (
     MIN_SCHEDULE_INTERVAL_SECONDS,
     next_cron_tick,
@@ -109,6 +109,8 @@ FAKE_SCHEDULE_ACP_SCRIPT = textwrap.dedent(
             emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         elif method == "session/close":
             emit({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif method == "session/set_config_option":
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": []}})
         elif method == "session/cancel":
             pass
     """
@@ -672,6 +674,8 @@ def test_user_prompts_before_between_and_during_firings_never_cancel_reset_or_du
         clock.set(t0 + 120)
         app.state.schedule_scheduler.wake()
         _wait_until(lambda: _count_text(_snap(), "SLOW schedule ping") == 2)
+        before_user_steer = [row["method"] for row in _read_methods(log_path)]
+        assert "session/cancel" not in before_user_steer
         r = client.post(
             "/sessions/repo:agy/prompt",
             json={"text": "user during firing", "source": "web"},
@@ -704,9 +708,6 @@ def test_user_prompts_before_between_and_during_firings_never_cancel_reset_or_du
             assert call["allow_steer"] is False
             assert call["queue_if_busy"] is True
             assert call["idempotency_key"] == f"schedule:{schedule_id}:{expected_ts}"
-
-    methods = [row["method"] for row in _read_methods(log_path)]
-    assert "session/cancel" not in methods
 
 
 def test_max_runs_expires_at_cancel_and_once_stop_future_firings(tmp_path: Path) -> None:
@@ -930,3 +931,206 @@ def test_cli_schedule_create_list_cancel_human_and_json_against_daemon_socket(tm
         assert statuses == {first_id: "cancelled", second_id: "cancelled"}
     finally:
         daemon.stop()
+
+
+def test_cron_every_once_firings_use_flags_idempotency_and_never_cancel(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    t0 = int(clock())
+    app, cfg, log_path = _make_app(tmp_path, clock=clock)
+    cron_first = next_cron_tick("* * * * *", t0, "UTC")
+    assert cron_first > t0
+    with TestClient(app) as client:
+        mgr = app.state.agy_manager
+        captured: list[dict[str, Any]] = []
+        original_send = mgr.send_prompt
+
+        async def _spy(target_name: str, text: str, **kwargs: Any) -> dict[str, Any]:
+            captured.append({"target": target_name, "text": text, **kwargs})
+            return await original_send(target_name, text, **kwargs)
+
+        mgr.send_prompt = _spy  # type: ignore[method-assign]
+
+        def _create(body: dict[str, Any]) -> dict[str, Any]:
+            resp = client.post(
+                "/schedules",
+                json={
+                    "target": "repo:agy",
+                    "tz": "UTC",
+                    **body,
+                },
+            )
+            assert resp.status_code == 201, resp.text
+            return resp.json()
+
+        every = _create(
+            {"name": "every", "prompt": "every firing", "kind": "every", "spec": "1m"}
+        )
+        cron = _create(
+            {"name": "cron", "prompt": "cron firing", "kind": "cron", "spec": "* * * * *"}
+        )
+        once = _create(
+            {"name": "once", "prompt": "once firing", "kind": "once", "spec": "in 1m"}
+        )
+        assert every["next_run_at"] == t0 + 60
+        assert cron["next_run_at"] == cron_first
+        assert once["next_run_at"] == t0 + 60
+
+        def _rows() -> dict[int, dict[str, Any]]:
+            rows = client.get("/schedules").json()["schedules"]
+            return {int(row["id"]): row for row in rows}
+
+        def _snap() -> dict[str, Any]:
+            return client.get("/sessions/repo:agy", params={"ensure_loaded": "false"}).json()
+
+        # Cron tick fires first at its own minute boundary.
+        clock.set(cron_first)
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _rows()[cron["id"]]["runs_completed"] == 1)
+        _wait_until(lambda: _count_text(_snap(), "cron firing") == 1)
+        cron_row = _rows()[cron["id"]]
+        assert cron_row["next_run_at"] == next_cron_tick("* * * * *", cron_first, "UTC")
+        assert _rows()[every["id"]]["runs_completed"] == 0
+        assert _rows()[once["id"]]["runs_completed"] == 0
+
+        # Every and once fire at t0+60.
+        clock.set(t0 + 60)
+        app.state.schedule_scheduler.wake()
+        _wait_until(lambda: _rows()[every["id"]]["runs_completed"] == 1)
+        _wait_until(lambda: _rows()[once["id"]]["runs_completed"] == 1)
+        _wait_until(lambda: _rows()[once["id"]]["status"] == "completed")
+        _wait_until(lambda: _count_text(_snap(), "every firing") == 1)
+        _wait_until(lambda: _count_text(_snap(), "once firing") == 1)
+        assert _rows()[once["id"]]["next_run_at"] is None
+        assert _rows()[every["id"]]["next_run_at"] == t0 + 120
+
+        schedule_calls = [c for c in captured if c.get("source") == "schedule"]
+        assert len(schedule_calls) == 3
+        by_text = {c["text"]: c for c in schedule_calls}
+        expected = {
+            "every firing": (every["id"], t0 + 60),
+            "cron firing": (cron["id"], cron_first),
+            "once firing": (once["id"], t0 + 60),
+        }
+        for text, (schedule_id, scheduled_ts) in expected.items():
+            call = by_text[text]
+            assert call["target"] == "repo:agy"
+            assert call["allow_steer"] is False
+            assert call["queue_if_busy"] is True
+            assert call["idempotency_key"] == f"schedule:{schedule_id}:{scheduled_ts}"
+
+        # The firing idempotency keys are persisted and dedupe re-delivery.
+        conn = sqlite3.connect(str(tmp_path / "acp-queue.sqlite"))
+        try:
+            seen = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT idempotency_key FROM idempotency_seen WHERE target = ?",
+                    ("repo:agy",),
+                ).fetchall()
+            }
+            firing_rows = conn.execute(
+                "SELECT schedule_id, scheduled_ts, idempotency_key, status "
+                "FROM schedule_firings ORDER BY scheduled_ts ASC, schedule_id ASC"
+            ).fetchall()
+        finally:
+            conn.close()
+        expected_keys = {
+            f"schedule:{schedule_id}:{scheduled_ts}"
+            for schedule_id, scheduled_ts in expected.values()
+        }
+        assert expected_keys <= seen
+        assert len(firing_rows) == 3
+        assert {row[2] for row in firing_rows} == expected_keys
+        assert {row[3] for row in firing_rows} == {"fired"}
+
+        once_key = f"schedule:{once['id']}:{t0 + 60}"
+        dup = client.post(
+            "/sessions/repo:agy/prompt",
+            json={
+                "text": "duplicate once firing",
+                "source": "web",
+                "idempotency_key": once_key,
+                "allow_steer": False,
+                "queue_if_busy": True,
+            },
+        )
+        assert dup.status_code == 200
+        assert dup.json()["status"] == "deduped"
+        assert _count_text(_snap(), "duplicate once firing") == 0
+
+    methods = [row["method"] for row in _read_methods(log_path)]
+    assert "session/cancel" not in methods
+
+
+def test_schedule_store_migrates_existing_database_without_losing_old_rows(tmp_path: Path) -> None:
+    db_path = tmp_path / "acp-queue.sqlite"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE pending_nudges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target TEXT NOT NULL,
+                text TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'review-ping',
+                bead_id TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT '',
+                idempotency_key TEXT NOT NULL DEFAULT '',
+                images_json TEXT NOT NULL DEFAULT '[]',
+                enqueued_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued'
+            );
+            INSERT INTO pending_nudges
+                (target, text, source, enqueued_at, expires_at, status)
+            VALUES ('repo:agy', 'old queued prompt', 'web', 1700000000.0, 1700003600.0, 'queued');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = AcpQueueStore(db_path)
+    try:
+        columns = {
+            str(row[1])
+            for row in store._conn.execute("PRAGMA table_info(schedules)").fetchall()
+        }
+        assert {
+            "id",
+            "target",
+            "name",
+            "prompt",
+            "kind",
+            "spec",
+            "tz",
+            "max_runs",
+            "runs_completed",
+            "expires_at",
+            "next_run_at",
+            "last_run_at",
+            "last_status",
+            "status",
+            "created_at",
+            "created_by",
+        } <= columns
+        old_rows = store._conn.execute(
+            "SELECT target, text, status FROM pending_nudges"
+        ).fetchall()
+        assert [(row[0], row[1], row[2]) for row in old_rows] == [
+            ("repo:agy", "old queued prompt", "queued")
+        ]
+        created = store.create_schedule(
+            target="repo:agy",
+            name="after migration",
+            prompt="migrated",
+            kind="every",
+            spec="1m",
+            tz="UTC",
+            next_run_at=1_700_000_060,
+            created_at=1_700_000_000,
+        )
+        assert created.id == 1
+        assert store.get_schedule(created.id).name == "after migration"
+    finally:
+        store.close()

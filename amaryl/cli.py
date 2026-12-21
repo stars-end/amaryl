@@ -10,8 +10,10 @@ import socket
 import stat
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from . import __version__
 from .agy_accounts import (
@@ -350,9 +352,205 @@ def _run_acp_account_subcommand(argv: list[str]) -> int:
     return 1
 
 
+def _format_schedule_epoch(raw: Any) -> str:
+    if raw is None or raw == "":
+        return "-"
+    try:
+        ts = float(raw)
+    except (TypeError, ValueError):
+        return str(raw)
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return str(raw)
+
+
+def _schedule_error(args: argparse.Namespace, message: str) -> int:
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": False, "detail": message}))
+    else:
+        print(message, file=sys.stderr)
+    return 1
+
+
+def _run_schedule_subcommand(argv: list[str]) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", metavar="PATH", default=None, help="Optional path to config.toml")
+    common.add_argument("--socket", metavar="PATH", default=None, help="Optional ACP control socket path")
+    common.add_argument("--json", action="store_true", help="Print JSON output")
+
+    # Subparsers accept the same flags after the subcommand without clobbering
+    # values parsed before the subcommand.
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument("--config", metavar="PATH", default=argparse.SUPPRESS)
+    sub_common.add_argument("--socket", metavar="PATH", default=argparse.SUPPRESS)
+    sub_common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    parser = argparse.ArgumentParser(
+        prog="amaryl schedule",
+        parents=[common],
+        description="Create, list, and cancel durable ACP session schedules",
+    )
+    sub = parser.add_subparsers(dest="subcommand")
+
+    p_create = sub.add_parser("create", parents=[sub_common], help="Create a durable schedule")
+    p_create.add_argument("target", nargs="?", default="", help="Registered ACP target name")
+    p_create.add_argument("--target", dest="target_opt", default="", help="Registered ACP target name")
+    p_create.add_argument("--name", default="", help="Optional human-readable schedule name")
+    p_create.add_argument("--kind", choices=["cron", "every", "once"], default="", help="Schedule kind")
+    p_create.add_argument("--spec", default="", help="cron expression, duration (15m/1h), or once spec (in 15m / at ISO)")
+    p_create.add_argument("--tz", default="", help="IANA timezone (default: config timezone)")
+    p_create.add_argument("--max-runs", type=int, default=None, help="Stop after this many firings")
+    p_create.add_argument("--expires-at", default="", help="ISO time or epoch after which the schedule stops")
+    p_create.add_argument("--prompt", default="", help="Prompt text to deliver on each firing")
+    p_create.add_argument("--prompt-file", default="", help="Read prompt text from a file (- for stdin)")
+    p_create.add_argument("--cron", default="", help="Shorthand for --kind cron --spec <expr>")
+    p_create.add_argument("--every", default="", help="Shorthand for --kind every --spec <duration>")
+    p_create.add_argument("--once", default="", help="Shorthand for --kind once --spec <in ...|at ...>")
+    p_create.set_defaults(subcommand="create")
+
+    p_list = sub.add_parser("list", parents=[sub_common], help="List schedules")
+    p_list.add_argument("target", nargs="?", default="", help="Optional ACP target filter")
+    p_list.add_argument("--target", dest="target_opt", default="", help="Optional ACP target filter")
+    p_list.set_defaults(subcommand="list")
+
+    p_cancel = sub.add_parser("cancel", parents=[sub_common], help="Cancel a schedule")
+    p_cancel.add_argument("schedule_id", nargs="?", default="", help="Schedule id")
+    p_cancel.add_argument("--id", dest="id_opt", default="", help="Schedule id")
+    p_cancel.set_defaults(subcommand="cancel")
+
+    args = parser.parse_args(argv)
+    action = args.subcommand or "list"
+    cfg = load_config(args.config)
+    sock_path = (
+        Path(args.socket).expanduser()
+        if getattr(args, "socket", None)
+        else cfg.resolved_agy_control_socket
+    )
+
+    if action == "create":
+        target = (str(getattr(args, "target_opt", "") or "") or str(getattr(args, "target", "") or "")).strip()
+        kind = str(getattr(args, "kind", "") or "").strip().lower()
+        spec = str(getattr(args, "spec", "") or "").strip()
+        for flag in ("cron", "every", "once"):
+            shorthand = str(getattr(args, flag, "") or "").strip()
+            if not shorthand:
+                continue
+            if kind or spec:
+                return _schedule_error(args, f"--{flag} cannot be combined with --kind/--spec")
+            kind = flag
+            spec = shorthand
+        prompt_text = str(getattr(args, "prompt", "") or "")
+        prompt_file = str(getattr(args, "prompt_file", "") or "").strip()
+        if prompt_file:
+            if prompt_text:
+                return _schedule_error(args, "--prompt and --prompt-file cannot be combined")
+            try:
+                if prompt_file == "-":
+                    prompt_text = sys.stdin.read()
+                else:
+                    prompt_text = Path(prompt_file).expanduser().read_text(encoding="utf-8")
+            except OSError as exc:
+                return _schedule_error(args, f"cannot read prompt file: {exc}")
+        if not prompt_text.strip():
+            return _schedule_error(args, "prompt text is required (--prompt or --prompt-file)")
+        if not target:
+            return _schedule_error(args, "target is required (--target)")
+        if not kind:
+            return _schedule_error(args, "kind is required (--kind cron|every|once)")
+        if not spec:
+            return _schedule_error(args, "spec is required (--spec)")
+        body: dict[str, Any] = {
+            "target": target,
+            "prompt": prompt_text,
+            "kind": kind,
+            "spec": spec,
+            "name": str(getattr(args, "name", "") or ""),
+            "tz": str(getattr(args, "tz", "") or ""),
+            "created_by": "cli",
+        }
+        if getattr(args, "max_runs", None) is not None:
+            body["max_runs"] = args.max_runs
+        expires_at = str(getattr(args, "expires_at", "") or "").strip()
+        if expires_at:
+            body["expires_at"] = expires_at
+        sock_res = _acp_socket_request(sock_path, "POST", "/schedules", body)
+        if sock_res is None:
+            return _schedule_error(args, f"amaryl-acp daemon not reachable at {sock_path}")
+        status_code, data = sock_res
+        if status_code >= 400:
+            detail = str(data.get("detail") or f"ACP daemon returned HTTP {status_code}")
+            return _schedule_error(args, detail)
+        if args.json:
+            print(json.dumps({**data, "daemon_connected": True}, indent=2, sort_keys=True))
+            return 0
+        sched = data.get("schedule") if isinstance(data.get("schedule"), dict) else data
+        print(
+            f"Created schedule {sched.get('id')} for {sched.get('target')}: "
+            f"{sched.get('kind')} {sched.get('spec')} "
+            f"(status={sched.get('status')}, next_run_at={_format_schedule_epoch(sched.get('next_run_at'))})"
+        )
+        return 0
+
+    if action == "list":
+        target = (str(getattr(args, "target_opt", "") or "") or str(getattr(args, "target", "") or "")).strip()
+        path = "/schedules" + (f"?target={quote(target, safe='')}" if target else "")
+        sock_res = _acp_socket_request(sock_path, "GET", path)
+        if sock_res is None:
+            return _schedule_error(args, f"amaryl-acp daemon not reachable at {sock_path}")
+        status_code, data = sock_res
+        if status_code >= 400:
+            detail = str(data.get("detail") or f"ACP daemon returned HTTP {status_code}")
+            return _schedule_error(args, detail)
+        if args.json:
+            print(json.dumps({**data, "daemon_connected": True}, indent=2, sort_keys=True))
+            return 0
+        schedules = data.get("schedules") or []
+        if not schedules:
+            print("No schedules.")
+            return 0
+        for row in schedules:
+            name = row.get("name") or "-"
+            max_runs = row.get("max_runs")
+            runs = f"{row.get('runs_completed', 0)}/{max_runs if max_runs is not None else 'unlimited'}"
+            print(
+                f"{row.get('id')}\t{row.get('status')}\t{row.get('target')}\t"
+                f"{row.get('kind')}\t{row.get('spec')}\tname={name}\t"
+                f"next={_format_schedule_epoch(row.get('next_run_at'))}\truns={runs}"
+            )
+        return 0
+
+    if action == "cancel":
+        raw_id = str(getattr(args, "id_opt", "") or "") or str(getattr(args, "schedule_id", "") or "")
+        try:
+            schedule_id = int(raw_id.strip())
+        except (TypeError, ValueError):
+            return _schedule_error(args, "schedule id must be an integer")
+        sock_res = _acp_socket_request(sock_path, "DELETE", f"/schedules/{schedule_id}")
+        if sock_res is None:
+            return _schedule_error(args, f"amaryl-acp daemon not reachable at {sock_path}")
+        status_code, data = sock_res
+        if status_code >= 400:
+            detail = str(data.get("detail") or f"ACP daemon returned HTTP {status_code}")
+            return _schedule_error(args, detail)
+        if args.json:
+            print(json.dumps({**data, "daemon_connected": True}, indent=2, sort_keys=True))
+            return 0
+        sched = data.get("schedule") if isinstance(data.get("schedule"), dict) else data
+        if data.get("cancelled"):
+            print(f"Cancelled schedule {schedule_id} (status={sched.get('status')})")
+        else:
+            print(f"Schedule {schedule_id} is already {sched.get('status')}")
+        return 0
+
+    return 1
+
+
 def _run_acp_subcommand(argv: list[str]) -> int:
     if argv and argv[0] == "account":
         return _run_acp_account_subcommand(argv[1:])
+    if argv and argv[0] == "schedule":
+        return _run_schedule_subcommand(argv[1:])
     parser = argparse.ArgumentParser(
         prog="amaryl acp",
         description="Run the standalone Antigravity ACP daemon on a 0600 Unix socket",
@@ -637,6 +835,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_web_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "acp":
         return _run_acp_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "schedule":
+        return _run_schedule_subcommand(raw_argv[1:])
 
     parser = argparse.ArgumentParser(prog="amaryl", description="Founder board for stock Beads (bd >= 1.3.4)")
     parser.add_argument("--config", metavar="PATH", help="Optional path to config.toml")

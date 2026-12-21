@@ -51,6 +51,53 @@ class QueuedNudge:
         }
 
 
+@dataclass(slots=True)
+class Schedule:
+    id: int
+    target: str
+    name: str
+    prompt: str
+    kind: str
+    spec: str
+    tz: str
+    max_runs: int | None
+    runs_completed: int
+    expires_at: int | None
+    next_run_at: int | None
+    last_run_at: int | None
+    last_status: str
+    status: str
+    created_at: int
+    created_by: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "target": self.target,
+            "name": self.name,
+            "prompt": self.prompt,
+            "kind": self.kind,
+            "spec": self.spec,
+            "tz": self.tz,
+            "max_runs": self.max_runs,
+            "runs_completed": self.runs_completed,
+            "expires_at": self.expires_at,
+            "next_run_at": self.next_run_at,
+            "last_run_at": self.last_run_at,
+            "last_status": self.last_status,
+            "status": self.status,
+            "created_at": self.created_at,
+            "created_by": self.created_by,
+        }
+
+
+@dataclass(slots=True)
+class ClaimedScheduleFiring:
+    schedule: Schedule
+    scheduled_ts: int
+    idempotency_key: str
+
+
 def _chmod_0600_if_exists(path: Path) -> None:
     try:
         if path.exists():
@@ -131,9 +178,78 @@ class AcpQueueStore:
 
                 CREATE INDEX IF NOT EXISTS idx_pending_nudges_target_status_id
                     ON pending_nudges (target, status, id);
+
+                CREATE TABLE IF NOT EXISTS schedules (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    target TEXT NOT NULL,
+                    name TEXT NOT NULL DEFAULT '',
+                    prompt TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    spec TEXT NOT NULL,
+                    tz TEXT NOT NULL DEFAULT 'UTC',
+                    max_runs INTEGER,
+                    runs_completed INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER,
+                    next_run_at INTEGER,
+                    last_run_at INTEGER,
+                    last_status TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at INTEGER NOT NULL,
+                    created_by TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS schedule_firings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    schedule_id INTEGER NOT NULL,
+                    scheduled_ts INTEGER NOT NULL,
+                    fired_at INTEGER NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'claimed',
+                    detail TEXT NOT NULL DEFAULT '',
+                    UNIQUE (schedule_id, scheduled_ts)
+                );
                 """
             )
+            self._migrate_schedules_table()
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedules_status_next_run "
+                "ON schedules (status, next_run_at)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedules_target ON schedules (target)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedule_firings_schedule "
+                "ON schedule_firings (schedule_id, scheduled_ts)"
+            )
         self._enforce_permissions()
+
+    def _migrate_schedules_table(self) -> None:
+        """Add any missing schedule columns on databases created by older builds."""
+        existing = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(schedules)").fetchall()
+        }
+        columns = {
+            "target": "TEXT NOT NULL DEFAULT ''",
+            "name": "TEXT NOT NULL DEFAULT ''",
+            "prompt": "TEXT NOT NULL DEFAULT ''",
+            "kind": "TEXT NOT NULL DEFAULT 'every'",
+            "spec": "TEXT NOT NULL DEFAULT ''",
+            "tz": "TEXT NOT NULL DEFAULT 'UTC'",
+            "max_runs": "INTEGER",
+            "runs_completed": "INTEGER NOT NULL DEFAULT 0",
+            "expires_at": "INTEGER",
+            "next_run_at": "INTEGER",
+            "last_run_at": "INTEGER",
+            "last_status": "TEXT NOT NULL DEFAULT ''",
+            "status": "TEXT NOT NULL DEFAULT 'active'",
+            "created_at": "INTEGER NOT NULL DEFAULT 0",
+            "created_by": "TEXT NOT NULL DEFAULT ''",
+        }
+        for name, ddl in columns.items():
+            if name not in existing:
+                self._conn.execute(f"ALTER TABLE schedules ADD COLUMN {name} {ddl}")
 
     def close(self) -> None:
         with self._lock:
@@ -474,6 +590,280 @@ class AcpQueueStore:
             expires_at=float(row["expires_at"]),
             status=status_override or str(row["status"]),
         )
+
+    # --- Durable session schedules ---
+
+    @staticmethod
+    def _row_to_schedule(row: sqlite3.Row) -> Schedule:
+        def _opt_int(key: str) -> int | None:
+            value = row[key]
+            return None if value is None else int(value)
+
+        return Schedule(
+            id=int(row["id"]),
+            target=str(row["target"] or ""),
+            name=str(row["name"] or ""),
+            prompt=str(row["prompt"] or ""),
+            kind=str(row["kind"] or ""),
+            spec=str(row["spec"] or ""),
+            tz=str(row["tz"] or "UTC"),
+            max_runs=_opt_int("max_runs"),
+            runs_completed=int(row["runs_completed"] or 0),
+            expires_at=_opt_int("expires_at"),
+            next_run_at=_opt_int("next_run_at"),
+            last_run_at=_opt_int("last_run_at"),
+            last_status=str(row["last_status"] or ""),
+            status=str(row["status"] or "active"),
+            created_at=int(row["created_at"] or 0),
+            created_by=str(row["created_by"] or ""),
+        )
+
+    def create_schedule(
+        self,
+        *,
+        target: str,
+        prompt: str,
+        kind: str,
+        spec: str,
+        tz: str,
+        next_run_at: int,
+        name: str = "",
+        max_runs: int | None = None,
+        expires_at: int | None = None,
+        created_at: int | None = None,
+        created_by: str = "",
+    ) -> Schedule:
+        ts = int(time.time()) if created_at is None else int(created_at)
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                INSERT INTO schedules
+                    (target, name, prompt, kind, spec, tz, max_runs, runs_completed,
+                     expires_at, next_run_at, last_run_at, last_status, status,
+                     created_at, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, '', 'active', ?, ?)
+                """,
+                (
+                    target,
+                    name,
+                    prompt,
+                    kind,
+                    spec,
+                    tz,
+                    max_runs,
+                    expires_at,
+                    int(next_run_at),
+                    ts,
+                    created_by,
+                ),
+            )
+            schedule_id = int(cur.lastrowid or 0)
+            row = self._conn.execute(
+                "SELECT * FROM schedules WHERE id = ?", (schedule_id,)
+            ).fetchone()
+        self._enforce_permissions()
+        assert row is not None
+        return self._row_to_schedule(row)
+
+    def list_schedules(self, target: str | None = None) -> list[Schedule]:
+        with self._lock:
+            if target is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM schedules WHERE target = ? ORDER BY id ASC",
+                    (target,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM schedules ORDER BY id ASC"
+                ).fetchall()
+        return [self._row_to_schedule(row) for row in rows]
+
+    def get_schedule(self, schedule_id: int) -> Schedule | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM schedules WHERE id = ?", (int(schedule_id),)
+            ).fetchone()
+        return self._row_to_schedule(row) if row is not None else None
+
+    def cancel_schedule(self, schedule_id: int) -> Schedule | None:
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM schedules WHERE id = ?", (int(schedule_id),)
+            ).fetchone()
+            if row is None:
+                return None
+            if str(row["status"]) == "active":
+                self._conn.execute(
+                    "UPDATE schedules SET status = 'cancelled', next_run_at = NULL WHERE id = ?",
+                    (int(schedule_id),),
+                )
+                row = self._conn.execute(
+                    "SELECT * FROM schedules WHERE id = ?", (int(schedule_id),)
+                ).fetchone()
+        self._enforce_permissions()
+        assert row is not None
+        return self._row_to_schedule(row)
+
+    def next_schedule_wake_at(self, now: int | None = None) -> int | None:
+        """Earliest future wake instant across active schedules (next run or expiry)."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT MIN(
+                    CASE
+                        WHEN expires_at IS NOT NULL
+                             AND (next_run_at IS NULL OR expires_at < next_run_at)
+                        THEN expires_at
+                        ELSE next_run_at
+                    END
+                ) AS wake_at
+                FROM schedules
+                WHERE status = 'active'
+                """
+            ).fetchone()
+        if row is None or row["wake_at"] is None:
+            return None
+        return int(row["wake_at"])
+
+    def claim_due_schedules(self, now: int) -> list[ClaimedScheduleFiring]:
+        """Atomically advance every due schedule and record its firing row.
+
+        Each due schedule is claimed at most once per call: missed ticks coalesce
+        into a single firing and ``next_run_at`` jumps to the next future tick.
+        """
+        from .acp_schedules import compute_claim_advance
+
+        now_i = int(now)
+        claimed: list[ClaimedScheduleFiring] = []
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT * FROM schedules WHERE status = 'active' ORDER BY id ASC"
+            ).fetchall()
+            for row in rows:
+                expires_at = None if row["expires_at"] is None else int(row["expires_at"])
+                if expires_at is not None and expires_at <= now_i:
+                    self._conn.execute(
+                        "UPDATE schedules SET status = 'expired', next_run_at = NULL "
+                        "WHERE id = ? AND status = 'active'",
+                        (int(row["id"]),),
+                    )
+                    continue
+                if row["next_run_at"] is None or int(row["next_run_at"]) > now_i:
+                    continue
+                schedule = self._row_to_schedule(row)
+                scheduled_ts = int(row["next_run_at"])
+                next_run_at, terminal = compute_claim_advance(schedule, now_i, scheduled_ts)
+                new_runs = int(row["runs_completed"] or 0) + 1
+                max_runs = None if row["max_runs"] is None else int(row["max_runs"])
+                new_status = "active"
+                if terminal == "completed" or (max_runs is not None and new_runs >= max_runs):
+                    new_status = "completed"
+                    next_run_at = None
+                elif next_run_at is None:
+                    new_status = "completed"
+                idempotency_key = f"schedule:{schedule.id}:{scheduled_ts}"
+                cur = self._conn.execute(
+                    """
+                    UPDATE schedules
+                    SET next_run_at = ?, runs_completed = ?, last_run_at = ?,
+                        last_status = 'firing', status = ?
+                    WHERE id = ? AND status = 'active' AND next_run_at = ?
+                    """,
+                    (
+                        next_run_at,
+                        new_runs,
+                        now_i,
+                        new_status,
+                        schedule.id,
+                        scheduled_ts,
+                    ),
+                )
+                if not int(cur.rowcount or 0):
+                    continue
+                ins = self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO schedule_firings
+                        (schedule_id, scheduled_ts, fired_at, idempotency_key, status, detail)
+                    VALUES (?, ?, ?, ?, 'claimed', '')
+                    """,
+                    (schedule.id, scheduled_ts, now_i, idempotency_key),
+                )
+                if not int(ins.rowcount or 0):
+                    # This tick was already recorded; never deliver it twice.
+                    continue
+                claimed.append(
+                    ClaimedScheduleFiring(
+                        schedule=Schedule(
+                            id=schedule.id,
+                            target=schedule.target,
+                            name=schedule.name,
+                            prompt=schedule.prompt,
+                            kind=schedule.kind,
+                            spec=schedule.spec,
+                            tz=schedule.tz,
+                            max_runs=schedule.max_runs,
+                            runs_completed=new_runs,
+                            expires_at=schedule.expires_at,
+                            next_run_at=next_run_at,
+                            last_run_at=now_i,
+                            last_status="firing",
+                            status=new_status,
+                            created_at=schedule.created_at,
+                            created_by=schedule.created_by,
+                        ),
+                        scheduled_ts=scheduled_ts,
+                        idempotency_key=idempotency_key,
+                    )
+                )
+        self._enforce_permissions()
+        return claimed
+
+    def record_schedule_firing(
+        self,
+        schedule_id: int,
+        scheduled_ts: int,
+        *,
+        status: str,
+        detail: str = "",
+        last_status: str = "",
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE schedule_firings SET status = ?, detail = ? "
+                "WHERE schedule_id = ? AND scheduled_ts = ?",
+                (status, detail[:1000], int(schedule_id), int(scheduled_ts)),
+            )
+            if last_status:
+                self._conn.execute(
+                    "UPDATE schedules SET last_status = ? WHERE id = ?",
+                    (last_status, int(schedule_id)),
+                )
+        self._enforce_permissions()
+
+    def list_schedule_firings(self, schedule_id: int | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if schedule_id is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM schedule_firings WHERE schedule_id = ? "
+                    "ORDER BY scheduled_ts ASC",
+                    (int(schedule_id),),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM schedule_firings ORDER BY schedule_id ASC, scheduled_ts ASC"
+                ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "schedule_id": int(row["schedule_id"]),
+                "scheduled_ts": int(row["scheduled_ts"]),
+                "fired_at": int(row["fired_at"]),
+                "idempotency_key": str(row["idempotency_key"]),
+                "status": str(row["status"]),
+                "detail": str(row["detail"]),
+            }
+            for row in rows
+        ]
 
 
 def _epoch_iso(raw: Any) -> str:

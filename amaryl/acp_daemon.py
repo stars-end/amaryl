@@ -13,15 +13,23 @@ import json
 import os
 import socket
 import stat
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .acp_queue import AcpQueueStore
+from .acp_schedules import (
+    MAX_CREATED_BY_CHARS,
+    MAX_SCHEDULE_NAME_CHARS,
+    ScheduleScheduler,
+    validate_schedule_fields,
+)
 from .agy_acp import (
     AgyAcpManager,
     CooldownActiveError,
@@ -77,11 +85,24 @@ class AcpAccountCarryoverBody(BaseModel):
     force: bool = False
 
 
+class AcpScheduleBody(BaseModel):
+    target: str
+    prompt: str
+    kind: str
+    spec: str
+    name: str = ""
+    tz: str = ""
+    max_runs: Any = None
+    expires_at: Any = None
+    created_by: str = ""
+
+
 def create_acp_app(
     cfg: BoardConfig,
     *,
     command: list[str] | None = None,
     manager: AgyAcpManager | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> FastAPI:
     """Create the FastAPI app served over the local-only 0600 ACP Unix socket."""
     mgr = manager or AgyAcpManager(
@@ -90,17 +111,37 @@ def create_acp_app(
         enable_control_socket=False,
         background_stall_seconds=cfg.agy_background_stall_seconds,
     )
+    effective_clock: Callable[[], float] = clock or time.time
+    schedule_store = getattr(mgr, "_queue", None)
+    if schedule_store is None:
+        schedule_store = AcpQueueStore(None)
+
+    async def _deliver_schedule(schedule: Any, scheduled_ts: int, idempotency_key: str) -> dict[str, Any]:
+        return await mgr.send_prompt(
+            schedule.target,
+            schedule.prompt,
+            source="schedule",
+            allow_steer=False,
+            queue_if_busy=True,
+            idempotency_key=idempotency_key,
+            kind="schedule",
+        )
+
+    scheduler = ScheduleScheduler(schedule_store, _deliver_schedule, clock=effective_clock)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await mgr.start()
+        await scheduler.start()
         try:
             yield
         finally:
+            await scheduler.stop()
             await mgr.stop()
 
     app = FastAPI(title="amaryl-acp", version=__version__, lifespan=lifespan)
     app.state.agy_manager = mgr
+    app.state.schedule_scheduler = scheduler
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -327,6 +368,75 @@ def create_acp_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/schedules")
+    async def list_schedules(target: str | None = None) -> dict[str, Any]:
+        rows = schedule_store.list_schedules(target=target)
+        return {"ok": True, "schedules": [row.to_dict() for row in rows]}
+
+    @app.post("/schedules")
+    async def create_schedule(req: AcpScheduleBody) -> JSONResponse:
+        try:
+            target = str(req.target or "").strip()
+            if not target:
+                raise ValueError("target is required")
+            if not mgr.has_target(target):
+                raise ValueError(f"Unknown ACP target: {target}")
+            name = str(req.name or "").strip()
+            if len(name) > MAX_SCHEDULE_NAME_CHARS:
+                raise ValueError(f"name exceeds {MAX_SCHEDULE_NAME_CHARS} characters")
+            created_by = str(req.created_by or "").strip() or "api"
+            if len(created_by) > MAX_CREATED_BY_CHARS:
+                raise ValueError(f"created_by exceeds {MAX_CREATED_BY_CHARS} characters")
+            tz = str(req.tz or "").strip() or cfg.timezone or "UTC"
+            now_i = int(effective_clock())
+            fields = validate_schedule_fields(
+                target=target,
+                prompt=req.prompt,
+                kind=req.kind,
+                spec=req.spec,
+                tz=tz,
+                now=now_i,
+                max_runs=req.max_runs,
+                expires_at=req.expires_at,
+            )
+            schedule = schedule_store.create_schedule(
+                target=fields["target"],
+                name=name,
+                prompt=fields["prompt"],
+                kind=fields["kind"],
+                spec=fields["spec"],
+                tz=fields["tz"],
+                max_runs=fields["max_runs"],
+                expires_at=fields["expires_at"],
+                next_run_at=fields["next_run_at"],
+                created_at=now_i,
+                created_by=created_by,
+            )
+            scheduler.wake()
+            payload = schedule.to_dict()
+            return JSONResponse(status_code=201, content={"ok": True, **payload, "schedule": payload})
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "detail": str(exc)})
+
+    @app.delete("/schedules/{schedule_id}")
+    async def cancel_schedule(schedule_id: int) -> JSONResponse:
+        existing = schedule_store.get_schedule(schedule_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Unknown schedule: {schedule_id}")
+        was_active = existing.status == "active"
+        updated = schedule_store.cancel_schedule(schedule_id) or existing
+        scheduler.wake()
+        payload = updated.to_dict()
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "cancelled": bool(was_active and updated.status == "cancelled"),
+                **payload,
+                "schedule": payload,
+            },
+        )
 
     @app.get("/events")
     async def global_session_events(request: Request) -> StreamingResponse:
