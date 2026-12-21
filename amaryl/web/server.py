@@ -2179,6 +2179,60 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/api/sessions/{target}/schedules")
+    async def api_session_schedules(
+        target: str,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        lister = getattr(agy_manager, "list_schedules", None)
+        if lister is None:
+            raise HTTPException(status_code=503, detail="Durable schedules require the amaryl-acp daemon.")
+        try:
+            rows = await lister(target)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=f"Schedules unavailable: {exc}") from exc
+        return JSONResponse(
+            {"ok": True, "schedules": rows},
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.delete("/api/schedules/{schedule_id}")
+    async def api_cancel_schedule(
+        schedule_id: int,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        challenge_id = str(body.get("challenge_id") or "").strip()
+        webauthn_raw = body.get("webauthn")
+        webauthn_obj = webauthn_raw if isinstance(webauthn_raw, dict) else None
+        digest = payload_sha256({"schedule_id": schedule_id})
+        tok, nkey = _caller_session(caller)
+        new_session = webauthn_guard.verify_assertion(
+            challenge_id=challenge_id,
+            action="schedule_cancel",
+            issue_id=str(schedule_id),
+            body_sha256=digest,
+            credential=webauthn_obj,
+            session_token=tok,
+            node_key=nkey,
+        )
+        canceller = getattr(agy_manager, "cancel_schedule", None)
+        if canceller is None:
+            raise HTTPException(status_code=503, detail="Durable schedules require the amaryl-acp daemon.")
+        try:
+            res = await canceller(schedule_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=f"Schedules unavailable: {exc}") from exc
+        return _attach_session_cookie(
+            JSONResponse(status_code=200, content=res, headers={"Cache-Control": "private, no-store"}),
+            new_session,
+        )
+
     @app.get("/api/agy/sessions/{target}/events")
     async def api_agy_events(
         target: str,

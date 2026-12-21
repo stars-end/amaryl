@@ -133,6 +133,28 @@ async def _wait_for(mgr: AgyAcpManager, pred, *, timeout: float = 3.0):
     raise AssertionError(f"condition not reached within {timeout}s; last snapshot: {snap}")
 
 
+def test_native_schedule_tool_inputs_mark_background_task() -> None:
+    """Native agy schedule tool calls are visible as background work."""
+    from amaryl.agy_acp import _is_background_capable_tool_call
+
+    for key, value in (("CronExpression", "*/15 * * * *"), ("DurationSeconds", 900)):
+        raw_update = {
+            "name": "schedule_task",
+            "rawInput": {key: value},
+            "status": "in_progress",
+        }
+        assert _is_background_capable_tool_call(raw_update), key
+        args_update = {
+            "name": "schedule_task",
+            "args": {key: value},
+            "status": "in_progress",
+        }
+        assert _is_background_capable_tool_call(args_update), key
+    assert not _is_background_capable_tool_call(
+        {"name": "read_file", "rawInput": {"Path": "README.md"}, "status": "in_progress"}
+    )
+
+
 def _waiting(snap) -> bool:
     """The turn has ended but a background task is still pending."""
     return bool(snap.get("background_pending")) and snap.get("active_turns", 0) == 0

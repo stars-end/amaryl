@@ -97,7 +97,13 @@ BACKGROUND_WAKE_PROMPT = (
 # agy's run_command accepts these when a command may outlive the turn; their presence marks the
 # tool call as background-capable so a non-terminal status after end_turn is treated as pending
 # background work rather than a hung tool call.
-_BACKGROUND_INPUT_KEYS = ("WaitMsBeforeAsync", "NotificationTimeoutSeconds", "run_in_background")
+_BACKGROUND_INPUT_KEYS = (
+    "WaitMsBeforeAsync",
+    "NotificationTimeoutSeconds",
+    "run_in_background",
+    "CronExpression",
+    "DurationSeconds",
+)
 _BACKGROUND_MARKER_RE = re.compile(r"running as a background task|\btask[-_ ]?id\b", re.IGNORECASE)
 _PLAN_UPDATE_KINDS = frozenset({"plan_update", "update_plan", "plan"})
 _TELEMETRY_SOURCES = frozenset({"web", "nudge", "nudge-batch", "control", "other"})
