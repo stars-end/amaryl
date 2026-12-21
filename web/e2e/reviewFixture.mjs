@@ -114,28 +114,89 @@ export const REVIEW_INVALID_GUIDE = {
   unplacedFiles: [],
 }
 
-/** Pick the payload `/api/review` serves for a fixture mode; `notFound` serves 404, anything else is valid. */
+/**
+ * The verdict fixtures, one per state of the Approve gate. Each is a whole scenario: what
+ * the owning session sends with the review (`payload`) and what GitHub answers about the
+ * pull request (`status`), so the fixture server can never serve the two out of step.
+ *
+ * The reviewed head is `abc1234`; the stale fixture's live head is `def5678`, so the
+ * moved-head reason reads `abc1234 -> def5678`. `ci: unknown` is the real server's
+ * fail-closed answer (no head, no verdict) when `gh` cannot be reached.
+ */
+const PR_REPO = 'acme/widgets'
+const PR_NUMBER = 42
+const PR_SESSION = 'lumen-park:oc'
+const PR_TITLE = REVIEW_GUIDE.title
+/** The Red Zone gate the fixture reviews resolve. */
+export const REVIEW_GATE_ID = 'bd-7777.1'
+
+const prStatus = (over = {}) => ({
+  head_sha: 'abc1234def5678abc1234def5678abc1234def56',
+  ci: 'passing',
+  failing_count: 0,
+  pending_count: 0,
+  ...over,
+})
+
+/** What a session sends for a review linked to the pull request; `gate` is optional. */
+const prPayload = (gate) => ({
+  guide: REVIEW_GUIDE,
+  patch: REVIEW_PATCH,
+  session: PR_SESSION,
+  pr: { repo: PR_REPO, number: PR_NUMBER, head_sha: prStatus().head_sha },
+  ...(gate ? { gate } : {}),
+})
+
+export const REVIEW_VERDICT_FIXTURES = {
+  /** Green and current, linked to a gate: Approve goes through the passkey confirm. */
+  prPassing: { payload: prPayload(REVIEW_GATE_ID), status: prStatus() },
+  /** The PR gained commits after the review was written. */
+  prStale: {
+    payload: prPayload(REVIEW_GATE_ID),
+    status: prStatus({ head_sha: 'def5678abc123def5678abc123def5678abc123' }),
+  },
+  prFailing: {
+    payload: prPayload(REVIEW_GATE_ID),
+    status: prStatus({ ci: 'failing', failing_count: 2, pending_count: 1 }),
+  },
+  prPending: {
+    payload: prPayload(REVIEW_GATE_ID),
+    status: prStatus({ ci: 'pending', failing_count: 0, pending_count: 3 }),
+  },
+  prUnknown: {
+    payload: prPayload(REVIEW_GATE_ID),
+    status: prStatus({ head_sha: '', ci: 'unknown', failing_count: 0, pending_count: 0 }),
+  },
+  /** Green, current, and linked to no gate: Approve only drafts. */
+  prUngated: { payload: prPayload(null), status: prStatus() },
+}
+
+/**
+ * The exact verdict drafts, built here rather than read back off the screen. `note` is
+ * collapsed to one trimmed line, and every line is `key: value` so a reader (or the
+ * session) can parse it.
+ */
+export function expectedVerdictDraft(kind, { title = PR_TITLE, gate = null, note = '' } = {}) {
+  const head = prStatus().head_sha.slice(0, 7)
+  const lines = [`REVIEW_VERDICT ${kind}`, `title: ${title}`, `pr: ${PR_REPO}#${PR_NUMBER}`, `head_sha: ${head}`]
+  if (gate) lines.push(`gate: ${gate}`)
+  if (kind === 'feedback') lines.push(`note: ${note.replace(/\s+/g, ' ').trim()}`)
+  return lines.join('\n')
+}
+
+/** Pick the payload `/api/review` serves for a fixture mode; `notFound` serves 404. */
 export function reviewPayload(fixture) {
   if (fixture === 'notFound') return null
+  if (REVIEW_VERDICT_FIXTURES[fixture]) return REVIEW_VERDICT_FIXTURES[fixture].payload
   return fixture === 'invalid'
     ? { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' }
     : { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' }
 }
 
-/** The head the fixture review was written against (the reviewed head). */
-export const REVIEW_PR = {
-  repo: 'acme/widgets',
-  number: 42,
-  head_sha: 'abc1234def5678abc1234def5678abc1234def56',
+/** The live PR status `/api/review/pr-status` serves for a verdict fixture. */
+export function reviewPrStatus(fixture) {
+  return REVIEW_VERDICT_FIXTURES[fixture]?.status ?? null
 }
 
-/** The `pr` + `gate` fields a session sends with a review linked to a pull request and a gate. */
-export const REVIEW_PR_PAYLOAD = { pr: REVIEW_PR, gate: 'bd-7777.1' }
-
-/** The Red Zone gate the fixture review resolves, as the queue lists it. */
-export const REVIEW_GATE = {
-  id: 'bd-7777.1',
-  title: 'Ship the checkout tax split to production',
-  ask: 'Approve the checkout tax split for the production deploy?',
-  red_zone: 'This change touches the money path and ships to production.',
-}
+/** The pull request a verdict fixture's review is about, as `{repo, number}`. */
+export const REVIEW_PR = { repo: PR_REPO, number: PR_NUMBER }

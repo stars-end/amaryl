@@ -6,7 +6,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadTsx } from './helpers/loadTsx.ts'
-import { REVIEW_GUIDE, REVIEW_PATCH, REVIEW_PR, REVIEW_PR_PAYLOAD } from '../e2e/reviewFixture.mjs'
+import { REVIEW_GUIDE, REVIEW_PATCH, REVIEW_VERDICT_FIXTURES } from '../e2e/reviewFixture.mjs'
 
 const { installDomGlobals } = await import('./helpers/installDom.ts')
 installDomGlobals()
@@ -154,8 +154,13 @@ async function mountRouting(
   }
 }
 
-const REVIEW_WITH_PR = { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc', ...REVIEW_PR_PAYLOAD }
-const REVIEW_PR_HEAD = REVIEW_PR.head_sha.slice(0, 7)
+// The shared scenario the e2e gate also runs: the same review, PR, and gate, so the
+// reviewed head the unit test expects cannot drift from the one the fixture server serves.
+const PR_PASSING = REVIEW_VERDICT_FIXTURES.prPassing
+const REVIEW_WITH_PR = PR_PASSING.payload
+const PR_HEAD = PR_PASSING.payload.pr.head_sha
+const PR_HEAD_SHORT = PR_HEAD.slice(0, 7)
+const PR_PASSING_STATUS = PR_PASSING.status
 
 /** The verdict callbacks the live screen supplies; these record instead of drafting or posting. */
 const VERDICT_CALLS: { sent: { session: string; body: string; label: string }[]; resolved: { gate: string; body: string }[] } = {
@@ -183,14 +188,14 @@ describe('ReviewView: live PR status', () => {
   it('reads /api/review/pr-status for the payload pr and enables Approve on a green match', async () => {
     const { host, calls, cleanup } = await mountRouting(REVIEW_WITH_PR, {
       status: 200,
-      body: { head_sha: REVIEW_PR.head_sha, ci: 'passing', failing_count: 0, pending_count: 0 },
+      body: PR_PASSING_STATUS,
     })
     try {
       const read = calls.find((call) => call.url.includes('/api/review/pr-status'))
       assert.ok(read, 'no pr-status read was made')
       const query = new URL(read.url, 'http://fixture').searchParams
-      assert.equal(query.get('repo'), REVIEW_PR.repo)
-      assert.equal(query.get('number'), String(REVIEW_PR.number))
+      assert.equal(query.get('repo'), REVIEW_WITH_PR.pr.repo)
+      assert.equal(query.get('number'), String(REVIEW_WITH_PR.pr.number))
       const approve = host.querySelector('[data-testid="review-approve"]')
       assert.ok(approve)
       assert.equal(approve.hasAttribute('disabled'), false)
@@ -211,7 +216,7 @@ describe('ReviewView: live PR status', () => {
       assert.equal(approve.hasAttribute('disabled'), true)
       assert.equal(
         approveReason(host),
-        `PR moved since this review: ${REVIEW_PR_HEAD} -> def5678`,
+        `PR moved since this review: ${PR_HEAD_SHORT} -> def5678`,
       )
     } finally {
       await cleanup()
@@ -277,6 +282,34 @@ describe('ReviewView: live PR status', () => {
     }
   })
 
+  // The same scenarios the e2e gate runs, from the shared fixture: each blocks Approve
+  // with its exact reason, and PR facts never reach Send feedback's own reason.
+  for (const [name, reason] of [
+    ['prStale', `PR moved since this review: ${PR_HEAD_SHORT} -> def5678`],
+    ['prFailing', 'CI failing: 2 checks'],
+    ['prPending', 'CI pending: 3 checks'],
+    ['prUnknown', 'Could not check the PR right now'],
+  ] as const) {
+    it(`fails closed on the shared ${name} scenario`, async () => {
+      const scenario = REVIEW_VERDICT_FIXTURES[name]
+      const { host, calls, cleanup } = await mountRouting(scenario.payload, { status: 200, body: scenario.status })
+      try {
+        const read = calls.find((call) => call.url.includes('/api/review/pr-status'))
+        assert.ok(read, 'no pr-status read was made')
+        assert.equal(new URL(read.url, 'http://fixture').searchParams.get('number'), '42')
+        assert.equal(host.querySelector('[data-testid="review-approve"]')?.hasAttribute('disabled'), true)
+        assert.equal(approveReason(host), reason)
+        // PR facts never touch Send feedback: its reason is only ever the empty-note one.
+        assert.equal(
+          host.querySelector('[data-testid="review-feedback-reason"]')?.textContent,
+          'Write a note to enable Send feedback.',
+        )
+      } finally {
+        await cleanup()
+      }
+    })
+  }
+
   it('makes no pr-status read and never approves when the payload has no pr', async () => {
     const { host, calls, cleanup } = await mountRouting(
       { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' },
@@ -297,7 +330,7 @@ describe('ReviewView: live PR status', () => {
   it('makes only GET requests to read the review and its PR status', async () => {
     const { calls, cleanup } = await mountRouting(REVIEW_WITH_PR, {
       status: 200,
-      body: { head_sha: REVIEW_PR.head_sha, ci: 'passing', failing_count: 0, pending_count: 0 },
+      body: PR_PASSING_STATUS,
     })
     try {
       assert.ok(calls.length >= 2, `expected a review read and a pr-status read, got ${JSON.stringify(calls)}`)

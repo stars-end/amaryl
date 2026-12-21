@@ -29,7 +29,7 @@
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty>[&opencode=down]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
- *   POST /__fixture/review?fixture=<valid|invalid|notFound> pick the guided review fixture served on `/api/review` (`notFound` answers 404)
+ *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  */
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -49,7 +49,7 @@ import {
   ARTIFACT_VIDEO_SECOND_FIXTURE_PATH,
   ARTIFACT_VIDEO_WEBM,
 } from './artifactFixture.mjs'
-import { reviewPayload } from './reviewFixture.mjs'
+import { REVIEW_VERDICT_FIXTURES, reviewPayload, reviewPrStatus } from './reviewFixture.mjs'
 
 const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -162,7 +162,7 @@ const commentsById = new Map()
 /** Whether the bound (Group C) gates are in the Needs Decision list; on through `/__fixture/bound-gates`. */
 let boundGatesOn = false
 
-/** Which guided review fixture `/api/review` serves: `valid`, `invalid`, or `notFound`. */
+/** Which guided review fixture `/api/review` serves: `valid`, `invalid`, `notFound`, or a verdict fixture. */
 let reviewFixture = 'valid'
 
 /**
@@ -1528,6 +1528,13 @@ const server = createServer(async (req, res) => {
       if (!payload) return json(res, { detail: 'No review loaded' }, 404)
       return json(res, payload)
     }
+    // The live PR status for a verdict fixture. Any other fixture has no PR to read, so
+    // this answers the real server's fail-closed `unknown` rather than a pass.
+    if (p === '/api/review/pr-status') {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const status = reviewPrStatus(reviewFixture)
+      return json(res, status ?? { head_sha: '', ci: 'unknown', failing_count: 0, pending_count: 0 })
+    }
     if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'webauthn', sidebar })
     if (p === '/api/shipping-speed') {
       const r = shippingSpeed(url)
@@ -1788,7 +1795,8 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/review') {
       const requested = url.searchParams.get('fixture') || 'valid'
-      reviewFixture = requested === 'invalid' || requested === 'notFound' ? requested : 'valid'
+      const known = ['invalid', 'notFound', ...Object.keys(REVIEW_VERDICT_FIXTURES)]
+      reviewFixture = known.includes(requested) ? requested : 'valid'
       return json(res, { ok: true, fixture: reviewFixture })
     }
     if (p === '/__fixture/reset') {

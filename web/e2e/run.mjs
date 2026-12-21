@@ -9,7 +9,8 @@
  * picker and an approval matrix, on Home and in the rail), then the
  * session widgets in the inbox reading pane, then the artifact gallery and its
  * full-window carousel with Pick and its viewer's Annotate mode, then the guided
- * code review viewer (#/review) against the built
+ * code review viewer (#/review) and its verdict gate (Approve / Send feedback, the
+ * fail-closed Approve gate, the passkey path for a linked Red Zone gate) against the built
  * `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -74,6 +75,7 @@ const SPECS = [
   'artifactsDiagram.e2e.mjs',
   'artifactsVideo.e2e.mjs',
   'guidedReview.e2e.mjs',
+  'reviewVerdict.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
