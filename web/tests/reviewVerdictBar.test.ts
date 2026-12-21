@@ -101,21 +101,40 @@ const disabled = (html: string, testid: string): boolean => {
   return /\sdisabled=""/.test(tag)
 }
 
-/** Visible text of the element carrying `testid`, with React's markup entities decoded. */
+// The five entities React's static markup emits, decoded in one pass, so text that
+// was `&amp;lt;` reads as `&lt;` and never collapses a second time into `<`.
+const ENTITIES: Record<string, string> = { gt: '>', lt: '<', amp: '&', quot: '"', '#x27': "'" }
+
+/** `markup` with each escaped character restored. */
+const decode = (markup: string): string =>
+  markup.replace(/&(gt|lt|amp|quot|#x27);/g, (_match, name: string) => ENTITIES[name])
+
+/**
+ * Visible text of the element carrying `testid`: the characters between its
+ * tags, with any nested tag skipped.
+ */
 const text = (html: string, testid: string): string => {
   const at = html.indexOf(`data-testid="${testid}"`)
   assert.notEqual(at, -1, `no ${testid}`)
   const open = html.lastIndexOf('<', at)
   const tag = html.slice(open, html.indexOf('>', at) + 1)
-  const close = html.indexOf(`</${tag.slice(1).split(/\s|>/)[0]}`, at)
-  return html
-    .slice(open + tag.length, close)
-    .replace(/<[^>]+>/g, '')
-    .replace(/&gt;/g, '>')
-    .replace(/&lt;/g, '<')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#x27;/g, "'")
+  const name = tag.slice(1).split(/\s|>/)[0]
+  const close = html.indexOf(`</${name}>`, at)
+  assert.notEqual(close, -1, `no closing ${name} for ${testid}`)
+  const inner = html.slice(open + tag.length, close)
+  let visible = ''
+  for (let i = 0; i < inner.length; ) {
+    const lt = inner.indexOf('<', i)
+    if (lt === -1) {
+      visible += inner.slice(i)
+      break
+    }
+    visible += inner.slice(i, lt)
+    const gt = inner.indexOf('>', lt)
+    assert.notEqual(gt, -1, `unclosed tag inside ${testid}`)
+    i = gt + 1
+  }
+  return decode(visible)
 }
 
 describe('GuidedReviewViewer: verdict bar', () => {
