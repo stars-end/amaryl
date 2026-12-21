@@ -12,6 +12,30 @@ import { reviewArtifactId } from '../src/lib/reviewComments.ts'
 
 const { installDomGlobals } = await import('./helpers/installDom.ts')
 installDomGlobals()
+// React's ChangeEventPlugin probes `oninput` on `document`; linkedom leaves it
+// undefined, which disables the input-event path that controlled textareas use.
+const testDoc = (globalThis as { document: Document & { oninput?: unknown; onchange?: unknown } }).document
+if (!('oninput' in testDoc)) testDoc.oninput = null
+if (!('onchange' in testDoc)) testDoc.onchange = null
+const testGlobals = globalThis as Record<string, unknown>
+if (typeof testGlobals.getComputedStyle !== 'function') {
+  testGlobals.getComputedStyle = () => ({ getPropertyValue: () => '' })
+}
+if (typeof testGlobals.requestAnimationFrame !== 'function') {
+  testGlobals.requestAnimationFrame = (cb: (time: number) => void) => setTimeout(() => cb(Date.now()), 0)
+}
+if (typeof testGlobals.cancelAnimationFrame !== 'function') {
+  testGlobals.cancelAnimationFrame = (id: number) => clearTimeout(id)
+}
+if (typeof testGlobals.matchMedia !== 'function') {
+  testGlobals.matchMedia = () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+  })
+}
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const React = await import('react')
@@ -120,10 +144,12 @@ describe('ReviewView: artifact source', () => {
   async function setText(el: Element | null, value: string): Promise<void> {
     assert.ok(el, 'expected a field to fill')
     const field = el as HTMLTextAreaElement
+    // React hooks the element's own `value` property to track changes; call the
+    // prototype setter so the tracker sees a new value on the input event.
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set
-    if (setter) setter.call(field, value)
-    else field.value = value
     await act(async () => {
+      if (setter) setter.call(field, value)
+      else field.value = value
       field.dispatchEvent(new DomEvent('input', { bubbles: true }))
     })
   }
@@ -229,17 +255,19 @@ describe('ReviewView: artifact source', () => {
 
       // Dirty every piece of viewer-local state on the first artifact.
       await setText(host.querySelector('[data-testid="review-global-comment-input"]'), 'Comment from A')
+      assert.equal(host.querySelector('[data-testid="review-global-comment-add"]')?.hasAttribute('disabled'), false, 'add button enabled after typing')
       await click(host.querySelector('[data-testid="review-global-comment-add"]'))
       await click(host.querySelector('[data-testid="review-comment-skip"]'))
       await click(host.querySelector('[data-testid="review-chapter-reviewed"]'))
       await setText(host.querySelector('[data-testid="review-verdict-note"]'), 'Verdict from A')
       await click(host.querySelector('[data-testid="review-send-feedback"]'))
+      assert.ok(host.querySelector('[data-testid="review-verdict-note-status"]'), 'send feedback reports its result')
+      assert.equal((host.querySelector('[data-testid="review-verdict-note"]') as HTMLTextAreaElement).value, '')
       await setText(host.querySelector('[data-testid="review-verdict-note"]'), 'Verdict note from A')
       assert.equal(host.querySelectorAll('[data-testid="review-comment-item"]').length, 1)
       assert.equal(host.querySelector('[data-testid="review-comment-item"]')?.getAttribute('data-skipped'), 'true')
       assert.equal(host.querySelector('[data-testid="review-chapter-reviewed"]')?.getAttribute('data-state'), 'checked')
       assert.equal((host.querySelector('[data-testid="review-verdict-note"]') as HTMLTextAreaElement).value, 'Verdict note from A')
-      assert.ok(host.querySelector('[data-testid="review-verdict-note-status"]'))
 
       // Switch to the second artifact: every piece of viewer state starts fresh.
       await act(async () => {
@@ -261,6 +289,19 @@ describe('ReviewView: artifact source', () => {
       assert.equal(commentDrafts[0].payload.artifact_id, reviewArtifactId(secondGuide.title, REVIEW_PATCH))
       assert.notEqual(commentDrafts[0].payload.artifact_id, reviewArtifactId(REVIEW_GUIDE.title, REVIEW_PATCH))
       assert.equal(commentDrafts[0].payload.annotations.length, 1)
+
+      // Dirty the second artifact's verdict status, then switch back: it resets too.
+      await setText(host.querySelector('[data-testid="review-verdict-note"]'), 'Feedback for B')
+      await click(host.querySelector('[data-testid="review-send-feedback"]'))
+      assert.ok(host.querySelector('[data-testid="review-verdict-note-status"]'))
+      await act(async () => {
+        root.render(React.createElement(ReviewView as never, { ...props, artifactId: first } as never))
+      })
+      await settle()
+      assert.equal(host.querySelector('[data-testid="review-title"]')?.textContent, REVIEW_GUIDE.title)
+      assert.equal(host.querySelector('[data-testid="review-verdict-note-status"]'), null)
+      assert.equal(host.querySelectorAll('[data-testid="review-comment-item"]').length, 0)
+      assert.equal(verdictDrafts.length, 2)
     } finally {
       await act(async () => root.unmount())
       globalThis.fetch = original
@@ -309,11 +350,20 @@ describe('ReviewView: artifact source', () => {
 /** A fetch that answers `/api/review` and `/api/review/pr-status` from canned bodies. */
 function routingFetch(review: unknown, prStatus: { status: number; body: unknown } | 'throw' | 'hang') {
   const calls: { url: string; method: string }[] = []
+  const realNow = Date.now
+  let clockOffset = 0
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     calls.push({ url, method: init?.method ?? 'GET' })
     if (url.includes('/api/review/pr-status')) {
-      if (prStatus === 'throw') throw new TypeError('network down')
+      if (prStatus === 'throw') {
+        // `fetchRetry` retries a thrown read with backoff for 8s. Jump the
+        // clock past that budget so the throw fails fast and leaves no timer
+        // that could call the next test's fetch mock.
+        clockOffset += 10_000
+        Date.now = () => realNow() + clockOffset
+        throw new TypeError('network down')
+      }
       if (prStatus === 'hang') return new Promise<Response>(() => {})
       return new Response(JSON.stringify(prStatus.body), {
         status: prStatus.status,
@@ -325,7 +375,13 @@ function routingFetch(review: unknown, prStatus: { status: number; body: unknown
       headers: { 'Content-Type': 'application/json' },
     })
   }
-  return { fetch: fetch as typeof globalThis.fetch, calls }
+  return {
+    fetch: fetch as typeof globalThis.fetch,
+    calls,
+    restore: () => {
+      Date.now = realNow
+    },
+  }
 }
 
 async function mountRouting(
@@ -351,8 +407,12 @@ async function mountRouting(
     host,
     calls: routed.calls,
     cleanup: async () => {
-      await act(async () => root.unmount())
-      globalThis.fetch = original
+      try {
+        await act(async () => root.unmount())
+      } finally {
+        globalThis.fetch = original
+        routed.restore()
+      }
     },
   }
 }
@@ -519,7 +579,11 @@ describe('ReviewView: live PR status', () => {
       { status: 200, body: { head_sha: 'abc', ci: 'passing', failing_count: 0, pending_count: 0 } },
     )
     try {
-      assert.equal(calls.some((call) => call.url.includes('/api/review/pr-status')), false)
+      assert.equal(
+        calls.some((call) => call.url.includes('/api/review/pr-status')),
+        false,
+        `unexpected pr-status read: ${JSON.stringify(calls)}`,
+      )
       assert.equal(host.querySelector('[data-testid="review-approve"]')?.hasAttribute('disabled'), true)
       assert.equal(
         approveReason(host),

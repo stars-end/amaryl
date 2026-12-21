@@ -37,6 +37,7 @@ import { ArtifactAnnotator, type AnnotationDraft } from '@/components/artifacts/
 import { DiagramJsonViewer } from '@/components/artifacts/DiagramJsonViewer'
 import {
   DIAGRAM_JSON_KIND,
+  REVIEW_JSON_KIND,
   artifactKindLabel,
   buildArtifactsGallery,
   formatRelativeAge,
@@ -51,6 +52,8 @@ import {
 import { isAnnotatableFileKind } from '@/lib/annotationGeometry'
 import { validateAnnotationsPayload, type Annotation, type AnnotationPayload } from '@/lib/annotations'
 import type { DiagramJson } from '@/lib/diagramJson'
+import { parseGuide } from '@/lib/guidedReview'
+import { parseReviewPr, shortSha, type ReviewPrRef } from '@/lib/reviewVerdict'
 
 /** The image kinds the store sniffs; shown as an `<img>` and never read as text. */
 const IMAGE_FILE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp', 'gif'])
@@ -263,6 +266,44 @@ function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile |
   return { text: state.text, loading: state.loading, error: state.error }
 }
 
+interface ReviewCardModel {
+  title: string
+  intent: string
+  fileCount: number
+  pr: ReviewPrRef | null
+}
+
+/**
+ * The compact summary of a stored `*.review.json` file, parsed without trusting
+ * it: a malformed file is a readable error, never raw JSON in a pre. The guide
+ * must pass the same strict validation the review viewer applies.
+ */
+function parseReviewCard(
+  text: string | null | undefined,
+): { ok: true; card: ReviewCardModel } | { ok: false; error: string } {
+  if (typeof text !== 'string' || text.trim().length === 0) {
+    return { ok: false, error: 'This review file is empty.' }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return { ok: false, error: 'This review file is not valid JSON.' }
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, error: 'This review file is not a review.' }
+  }
+  const record = parsed as Record<string, unknown>
+  const guide = parseGuide(record.guide)
+  if (!guide) return { ok: false, error: 'This review file has no valid guide.' }
+  const fileCount =
+    guide.sections.reduce((total, section) => total + section.diffs.length, 0) + guide.unplacedFiles.length
+  return {
+    ok: true,
+    card: { title: guide.title, intent: guide.intent, fileCount, pr: parseReviewPr(record.pr) },
+  }
+}
+
 /** How one file is shown. Decided by the sniffed kind alone. */
 function ViewerBody({
   manifest,
@@ -271,6 +312,7 @@ function ViewerBody({
   textLoading,
   textError,
   onSendDiagramDraft,
+  onOpenReview,
 }: {
   manifest: ArtifactManifest
   file: ArtifactFile
@@ -278,6 +320,7 @@ function ViewerBody({
   textLoading?: boolean
   textError?: string | null
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
+  onOpenReview?: (manifest: ArtifactManifest) => void
 }) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
@@ -334,6 +377,64 @@ function ViewerBody({
     return (
       <div className="m-3 self-start rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground" role="alert" data-testid="artifact-viewer-error">
         {textError}
+      </div>
+    )
+  }
+  if (file.kind === REVIEW_JSON_KIND) {
+    if (textLoading) {
+      return (
+        <div className="p-3 text-[12px] text-muted-foreground" data-testid="artifact-review-card-loading">
+          Loading review…
+        </div>
+      )
+    }
+    const review = parseReviewCard(text)
+    if (!review.ok) {
+      return (
+        <div
+          className="m-3 self-start rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground"
+          role="alert"
+          data-testid="artifact-review-card-error"
+        >
+          {review.error}
+        </div>
+      )
+    }
+    const { card } = review
+    return (
+      <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto p-4 max-sm:p-3">
+        <div className="w-full max-w-md min-w-0 rounded-lg border border-border bg-card p-4" data-testid="artifact-review-card">
+          <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Review</p>
+          <h3 className="mt-0.5 text-sm font-semibold break-words text-foreground" data-testid="artifact-review-card-title">
+            {card.title}
+          </h3>
+          <p className="mt-2 text-xs break-words text-muted-foreground" data-testid="artifact-review-card-intent">
+            {card.intent}
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+            <span data-testid="artifact-review-card-files">
+              {card.fileCount} {card.fileCount === 1 ? 'file' : 'files'}
+            </span>
+            {card.pr ? (
+              <span data-testid="artifact-review-card-pr">
+                PR <code className="font-mono text-foreground">{card.pr.repo}#{card.pr.number}</code>
+                {' at '}
+                <code className="font-mono">{shortSha(card.pr.head_sha)}</code>
+              </span>
+            ) : null}
+          </div>
+          {onOpenReview ? (
+            <Button
+              type="button"
+              size="sm"
+              className="mt-4 h-8 w-full px-3 text-[12px] max-sm:h-10"
+              data-testid="artifact-review-card-open"
+              onClick={() => onOpenReview(manifest)}
+            >
+              Open review
+            </Button>
+          ) : null}
+        </div>
       </div>
     )
   }
@@ -552,7 +653,7 @@ export function ArtifactsView({
             <h2 className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={selected.manifest.title}>
               {selected.manifest.title}
             </h2>
-            {file && !(narrow && annotatable) && (
+            {file && !(narrow && (annotatable || hasReviewFile(selected.manifest))) && (
               <span className="shrink-0 truncate text-[11px] text-muted-foreground tabular-nums" data-testid="artifact-viewer-meta">
                 {selected.manifest.repo} · {formatRelativeAge(selected.manifest.createdAt)}
               </span>
@@ -594,7 +695,7 @@ export function ArtifactsView({
                 type="button"
                 variant="secondary"
                 size="sm"
-                className="h-6 shrink-0 px-2 text-[11px]"
+                className="h-6 shrink-0 px-2 text-[11px] max-sm:h-8"
                 data-testid="artifact-viewer-open-review"
                 onClick={() => onOpenReview(selected.manifest)}
               >
@@ -648,6 +749,7 @@ export function ArtifactsView({
                   textLoading={textLoading}
                   textError={textError}
                   onSendDiagramDraft={onSendDiagramDraft}
+                  onOpenReview={onOpenReview}
                 />
               )}
             </>

@@ -6,7 +6,11 @@
  * artifact) and hands them, still untrusted, to `GuidedReviewViewer`. The viewer
  * validates the guide against the patch before rendering any diff, so a broken
  * guide or a failed fetch turns into a named error instead of a partial review.
- * A 404 is the normal "no review loaded yet" state, not an error.
+ * A 404 with no artifact named is the normal "no review loaded yet" state, not
+ * an error; a 404, 422 or 403 for an explicit `?artifact=<id>` is a readable
+ * error alert. The viewer is keyed on the artifact id, so switching from one
+ * stored review to another starts with fresh comments, skips, Reviewed ticks
+ * and verdict note/status.
  *
  * The payload's optional `session` names the live session that owns the
  * review. When it is present, comment Send to draft queues a Markdown draft
@@ -87,13 +91,14 @@ export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onR
       else setPrLive({ state: 'idle' })
     } catch (err) {
       if (seq !== seqRef.current) return
-      if (err instanceof ApiError && err.status === 404) {
-        setGuide(null)
-        setPatch('')
-        setSession(null)
-        setPrRaw(undefined)
-        setGateRaw(undefined)
-        setPrLive({ state: 'idle' })
+      setGuide(null)
+      setPatch('')
+      setSession(null)
+      setPrRaw(undefined)
+      setGateRaw(undefined)
+      prSeqRef.current += 1
+      setPrLive({ state: 'idle' })
+      if (err instanceof ApiError && err.status === 404 && !artifactId) {
         setNotFound(true)
         setError(null)
       } else {
@@ -111,6 +116,7 @@ export function ReviewView({ narrow, artifactId, onSendDraft, onSendVerdict, onR
 
   return (
     <GuidedReviewViewer
+      key={artifactId ?? ''}
       guide={guide}
       patch={patch}
       session={session}
