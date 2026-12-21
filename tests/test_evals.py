@@ -1773,6 +1773,53 @@ def test_routing_day_cache_refreshes_active_day_incrementally(tmp_path: Path, mo
 real_builtins_open = builtins.open
 
 
+def test_routing_day_cache_incremental_reload_across_new_utc_bucket_preserves_aggregates(
+    tmp_path: Path,
+) -> None:
+    routing_dir = tmp_path / "routing"
+    routing_dir.mkdir()
+    today = routing_dir / f"{NOW:%Y-%m-%d}.jsonl"
+    first_time = NOW.replace(hour=8, minute=5, second=0, microsecond=0)
+    second_time = NOW.replace(hour=12, minute=5, second=0, microsecond=0)
+    _write_jsonl(
+        today,
+        [{"time": first_time.strftime("%Y-%m-%dT%H:%M:%SZ"), "provider": "p1", "served": "m1", "status": 200, "ttft": 500, "flow": 1000, "out": 100}],
+    )
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=routing_dir, evals_ledger_path=tmp_path / "missing.jsonl")
+    first = build_evals_snapshot(cfg, window="24h", now=NOW)
+    assert first["summary"]["total_calls"] == 1
+
+    extra = json.dumps(
+        {"time": second_time.strftime("%Y-%m-%dT%H:%M:%SZ"), "provider": "p1", "served": "m1", "status": 500, "flow": 1000, "out": 150}
+    ) + "\n"
+    with real_builtins_open(today, "a", encoding="utf-8") as fh:
+        fh.write(extra)
+
+    second = build_evals_snapshot(cfg, window="24h", now=NOW)
+    assert second["summary"]["total_calls"] == 2
+    assert second["summary"]["total_errors"] == 1
+    overall = second["telemetry"]["overall"][0]
+    assert overall["calls"] == 2
+    assert overall["errors"] == 1
+    series = {pt["bucket"]: pt for pt in overall["series"]}
+    first_bucket = first_time.replace(hour=(first_time.hour // 4) * 4, minute=0).strftime("%Y-%m-%dT%H:00Z")
+    second_bucket = second_time.replace(hour=(second_time.hour // 4) * 4, minute=0).strftime("%Y-%m-%dT%H:00Z")
+    assert series[first_bucket]["calls"] == 1
+    assert series[first_bucket]["ttft_p50_ms"] == 500.0
+    assert series[first_bucket]["error_rate"] == 0.0
+    assert series[second_bucket]["calls"] == 1
+    assert series[second_bucket]["ttft_p50_ms"] is None
+    assert series[second_bucket]["error_rate"] == 1.0
+
+    # A follow-up build with no new bytes stays idempotent: the cached aggregate was cloned, not aliased.
+    third = build_evals_snapshot(cfg, window="24h", now=NOW)
+    assert third["summary"]["total_calls"] == 2
+    assert third["summary"]["total_errors"] == 1
+    third_series = {pt["bucket"]: pt for pt in third["telemetry"]["overall"][0]["series"]}
+    assert third_series[first_bucket]["calls"] == 1
+    assert third_series[second_bucket]["calls"] == 1
+
+
 def test_evals_tracker_single_flight_shares_one_build_per_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "missing-routing", evals_ledger_path=tmp_path / "missing.jsonl")
     calls: list[str] = []

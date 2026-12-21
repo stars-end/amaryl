@@ -911,7 +911,7 @@ def _clone_telemetry_accum(src: _TelemetryAccum) -> _TelemetryAccum:
     dst.cached_tokens = src.cached_tokens
     dst.turn_tokens_sum = src.turn_tokens_sum
     dst.cost_usd = src.cost_usd
-    dst.buckets = {}
+    dst.buckets = defaultdict(_BucketAccum)
     for bkey, bucket in src.buckets.items():
         dst.buckets[bkey] = _BucketAccum(
             calls=bucket.calls,
