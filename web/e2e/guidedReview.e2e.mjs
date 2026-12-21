@@ -14,7 +14,13 @@
  *   - a 404 from `/api/review` renders a calm "No review loaded" empty state,
  *     inset from the 390px phone edges;
  *   - on a phone the diff falls back to a unified single column;
- *   - there are no comment or approve controls;
+ *   - every diff line is clickable for a line comment in both layouts, plus one
+ *     global review comment; the batch panel groups comments by file with Edit
+ *     and Skip per comment and Skip all;
+ *   - Send to draft puts only the non-skipped comments into the owning
+ *     session's composer as the exact canonical Markdown draft and makes no
+ *     non-GET request; with no session in the payload it stays disabled with a
+ *     reason;
  *   - no horizontal overflow at 3440x1440, 1440x900 or 390x844;
  *   - review PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844.
  *
@@ -50,6 +56,27 @@ const FILE = '[data-testid="review-file"]'
 const DIFF = '[data-testid="review-diff"]'
 const INVALID = '[data-testid="review-invalid-guide"]'
 const EMPTY = '[data-testid="review-empty-state"]'
+const LINE_TARGET = '[data-testid="review-line-comment-target"]'
+const LINE_EDITOR = '[data-testid="review-line-editor"]'
+const LINE_INPUT = '[data-testid="review-line-comment-input"]'
+const LINE_ADD = '[data-testid="review-line-comment-add"]'
+const GLOBAL_INPUT = '[data-testid="review-global-comment-input"]'
+const GLOBAL_ADD = '[data-testid="review-global-comment-add"]'
+const PANEL = '[data-testid="review-comments-panel"]'
+const COMMENT_ITEM = '[data-testid="review-comment-item"]'
+const COMMENT_EDIT = '[data-testid="review-comment-edit"]'
+const COMMENT_EDIT_INPUT = '[data-testid="review-comment-edit-input"]'
+const COMMENT_EDIT_SAVE = '[data-testid="review-comment-edit-save"]'
+const COMMENT_SKIP = '[data-testid="review-comment-skip"]'
+const SKIP_ALL = '[data-testid="review-comments-skip-all"]'
+const SEND = '[data-testid="review-comments-send-draft"]'
+const SEND_REASON = '[data-testid="review-comments-send-reason"]'
+
+/** The fixture line texts, independently of the viewer's parser. */
+const KNOWN_LINE_QUOTES = {
+  'src/server/checkout.ts:new:14': '  const total = applyTax(subtotal)',
+  'src/server/pricing.ts:new:1': 'export function applyTax(amount: number): number {',
+}
 
 const PATCH_PATHS = [
   'src/server/checkout.ts',
@@ -72,6 +99,128 @@ async function newPage(viewport, deviceScaleFactor = 1) {
 
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `review-${name}.png`) }) : Promise.resolve())
+
+/** Every request the page makes from here on, with its method. Cleared per gate. */
+function recordRequests(page) {
+  const seen = []
+  const onRequest = (req) => seen.push({ method: req.method(), url: req.url() })
+  page.on('request', onRequest)
+  return { seen, stop: () => page.off('request', onRequest) }
+}
+
+const oneLine = (raw) => raw.replace(/\s+/g, ' ').trim()
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = canonicalize(value[key])
+    return out
+  }
+  return value
+}
+
+function annotationLine(annotation) {
+  const comment = oneLine(annotation.comment)
+  if (annotation.kind === 'code_line') {
+    const { file, line, side, quote } = annotation.target
+    return `- **code_line** ${oneLine(file)}:${line} (${side}) ${JSON.stringify(oneLine(quote))}: ${comment}`
+  }
+  if (annotation.kind === 'review_global') {
+    return `- **review_global**: ${comment}`
+  }
+  throw new Error(`unexpected review annotation kind: ${annotation.kind}`)
+}
+
+/** The exact bytes `serializeAnnotationsDraft` produces, built independently here. */
+function expectedReviewDraft(title, artifactId, revision, annotations) {
+  const payload = { artifact_id: artifactId, revision, annotations }
+  return [
+    `## Annotation feedback · ${title}`,
+    ...annotations.map(annotationLine),
+    '```amaryl-annotations',
+    JSON.stringify(canonicalize(payload)),
+    '```',
+  ].join('\n')
+}
+
+async function addLineComment(page, file, side, line, comment, label) {
+  const before = await page.locator(COMMENT_ITEM).count()
+  const target = page
+    .locator(`${FILE}[data-file="${file}"] ${LINE_TARGET}[data-side="${side}"][data-line="${line}"]`)
+    .first()
+  await target.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: no click target for ${file}:${line} (${side})`))
+  await target.click()
+  await page.locator(LINE_EDITOR).waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: clicking ${file}:${line} opened no editor`))
+  await page.locator(LINE_INPUT).waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail(`${label}: the line editor has no comment field`))
+  const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)
+  if (focused !== 'review-line-comment-input') fail(`${label}: the line comment editor did not focus its field (focus=${focused})`)
+  await page.locator(LINE_INPUT).fill(comment)
+  await page.locator(LINE_ADD).click()
+  await page
+    .waitForFunction((n) => document.querySelectorAll('[data-testid="review-comment-item"]').length === n, before + 1, { timeout: 3000 })
+    .catch(() => fail(`${label}: adding the line comment did not add a batch item`))
+  if ((await page.locator(LINE_EDITOR).count()) !== 0) fail(`${label}: the line editor stayed open after adding`)
+  return comment
+}
+
+async function addGlobalComment(page, comment, label) {
+  const before = await page.locator(COMMENT_ITEM).count()
+  await page.locator(GLOBAL_INPUT).fill(comment)
+  await page.locator(GLOBAL_ADD).click()
+  await page
+    .waitForFunction((n) => document.querySelectorAll('[data-testid="review-comment-item"]').length === n, before + 1, { timeout: 3000 })
+    .catch(() => fail(`${label}: adding the global comment did not add a batch item`))
+}
+
+async function collectReviewComments(page) {
+  return page.locator(COMMENT_ITEM).evaluateAll((items) =>
+    items.map((el) => ({
+      id: el.getAttribute('data-comment-id'),
+      kind: el.getAttribute('data-kind'),
+      createdAt: el.getAttribute('data-created-at'),
+      file: el.getAttribute('data-file') || '',
+      line: el.getAttribute('data-line') || '',
+      side: el.getAttribute('data-side') || '',
+      skipped: el.getAttribute('data-skipped') === 'true',
+      text: (el.querySelector('[data-testid="review-comment-text"]')?.textContent || '').trim(),
+    })),
+  )
+}
+
+async function sendReviewToDraft(page, expected, label) {
+  const requests = recordRequests(page)
+  await page.locator(SEND).click()
+  await page.locator('[data-route="session"]').waitFor({ state: 'attached', timeout: 5000 }).catch(() => fail(`${label}: Send to draft did not open the owning session`))
+  const composer = page.locator('textarea').first()
+  await composer.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: no composer on screen after Send to draft`))
+  await page
+    .waitForFunction((el) => el.value.trim() !== '', await composer.elementHandle(), { timeout: 5000 })
+    .catch(() => fail(`${label}: the composer stayed empty after Send to draft`))
+  const draft = await composer.inputValue().catch(() => '')
+  await page.waitForTimeout(700)
+  requests.stop()
+  const writes = requests.seen.filter((r) => r.method !== 'GET')
+  if (writes.length) {
+    fail(`${label}: Send to draft made ${writes.length} non-GET request(s); comments must only draft:\n    ${writes.map((r) => `${r.method} ${r.url}`).join('\n    ')}`)
+  } else {
+    log(`${label}: Send to draft made no POST — everything stayed a draft`)
+  }
+  if (draft !== expected) {
+    fail(`${label}: composer draft differs from the exact expected Markdown\n--- expected ---\n${expected}\n--- actual ---\n${draft}`)
+  } else {
+    log(`${label}: the composer holds the exact canonical review comment draft (${draft.length} chars)`)
+  }
+  if ((await page.locator('[data-session="lumen-park:oc"]').count()) === 0) {
+    fail(`${label}: the draft did not open the owning session lumen-park:oc`)
+  } else {
+    log(`${label}: the draft went to the owning session (lumen-park:oc)`)
+  }
+  const focused = await page.evaluate(() => document.activeElement?.tagName ?? null)
+  if (focused !== 'TEXTAREA') fail(`${label}: focus is on ${focused}, expected the composer`)
+  else log(`${label}: the composer has focus, Send is the founder's next key`)
+  return draft
+}
 
 async function resetReview() {
   const res = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
@@ -183,12 +332,13 @@ const checked = async (locator) => (await locator.getAttribute('aria-checked')) 
     fail('review-1440: the rename-only file did not explain there are no textual changes')
   }
 
-  // No comment or approve controls anywhere in the viewer.
-  if ((await page.locator(`${REVIEW} textarea`).count()) !== 0) fail('review-1440: a textarea/comment box is present')
-  if ((await page.locator(`${REVIEW} [data-testid*="comment"], ${REVIEW} [data-testid*="approve"]`).count()) !== 0) {
-    fail('review-1440: a comment or approve control is present')
+  // Comment controls are present: every textual diff line is clickable, and the batch panel is mounted.
+  if ((await page.locator(`${REVIEW} ${LINE_TARGET}`).count()) === 0) {
+    fail('review-1440: no clickable diff line comment targets')
+  } else if ((await page.locator(`${REVIEW} ${PANEL}`).count()) !== 1) {
+    fail('review-1440: review comments panel is missing')
   } else {
-    log('review-1440: no comment or approve controls')
+    log('review-1440: diff lines are clickable and the review comments panel is present')
   }
 
   // Tick the first chapter Reviewed, switch to All files, then back: the tick survives.
@@ -427,6 +577,153 @@ const checked = async (locator) => (await locator.getAttribute('aria-checked')) 
   }
   if (!(await noHorizontalOverflow(page))) fail('phone-390: horizontal overflow on All files')
   await shot(page, 'all-files-phone-390x844')
+  await ctx.close()
+}
+
+// ---- 7. Line + global comments: edit, Skip all, per-comment Skip, exact draft, no POST ----
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 2)
+  await resetReview()
+  await openReview(page)
+  await page.waitForTimeout(400)
+
+  await addLineComment(page, 'src/server/checkout.ts', 'new', 14, 'Call the shared tax helper here.', 'review-comments-1440')
+  await addLineComment(page, 'src/server/pricing.ts', 'new', 1, 'Explain the flat demo rate.', 'review-comments-1440')
+  await addGlobalComment(page, 'Overall the split reads cleanly.', 'review-comments-1440')
+
+  const groups = await page
+    .locator('[data-testid="review-comment-group"]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-group-key')))
+  const wantGroups = ['global', 'file:src/server/checkout.ts', 'file:src/server/pricing.ts']
+  if (groups.join('|') !== wantGroups.join('|')) {
+    fail(`review-comments-1440: groups are ${groups.join(' | ') || '(none)'}, expected ${wantGroups.join(' | ')}`)
+  } else {
+    log('review-comments-1440: the batch panel groups the global comment first, then comments by file')
+  }
+
+  // Edit one comment in the batch panel.
+  const checkoutItem = page.locator(`${COMMENT_ITEM}[data-kind="code_line"][data-file="src/server/checkout.ts"]`)
+  await checkoutItem.locator(COMMENT_EDIT).click()
+  const editInput = checkoutItem.locator(COMMENT_EDIT_INPUT)
+  await editInput.waitFor({ state: 'visible', timeout: 3000 }).catch(() => fail('review-comments-1440: Edit opened no editor'))
+  await editInput.fill('Call the shared tax helper here.')
+  await checkoutItem.locator(COMMENT_EDIT_SAVE).click()
+  await page
+    .waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="review-comment-item"][data-file="src/server/checkout.ts"] [data-testid="review-comment-text"]')?.textContent || '').trim() ===
+        'Call the shared tax helper here.',
+      null,
+      { timeout: 3000 },
+    )
+    .catch(() => fail('review-comments-1440: Edit did not save the edited comment'))
+  if ((await checkoutItem.locator(COMMENT_EDIT_INPUT).count()) !== 0) fail('review-comments-1440: the editor stayed open after Save')
+  else log('review-comments-1440: Edit changes a comment in the batch panel')
+
+  // Skip all, then include only the checkout and global comments back.
+  await page.locator(SKIP_ALL).click()
+  await page
+    .waitForFunction(
+      () => [...document.querySelectorAll('[data-testid="review-comment-item"]')].every((el) => el.getAttribute('data-skipped') === 'true'),
+      null,
+      { timeout: 3000 },
+    )
+    .catch(() => fail('review-comments-1440: Skip all did not mark every comment skipped'))
+  if (!(await page.locator(SEND).isDisabled())) fail('review-comments-1440: Send to draft is enabled while every comment is skipped')
+  const skippedReason = await page.locator(SEND_REASON).innerText()
+  if (!/skipped/i.test(skippedReason)) fail(`review-comments-1440: skipped reason is ${JSON.stringify(skippedReason)}`)
+  await checkoutItem.locator(COMMENT_SKIP).click()
+  const globalItem = page.locator(`${COMMENT_ITEM}[data-kind="review_global"]`)
+  await globalItem.locator(COMMENT_SKIP).click()
+  const pricingItem = page.locator(`${COMMENT_ITEM}[data-file="src/server/pricing.ts"]`)
+  if ((await checkoutItem.getAttribute('data-skipped')) !== 'false') fail('review-comments-1440: unskipping checkout did not include it')
+  if ((await globalItem.getAttribute('data-skipped')) !== 'false') fail('review-comments-1440: unskipping global did not include it')
+  if ((await pricingItem.getAttribute('data-skipped')) !== 'true') fail('review-comments-1440: pricing comment was not left skipped')
+  if (await page.locator(SEND).isDisabled()) fail('review-comments-1440: Send to draft is disabled with included comments')
+  else log('review-comments-1440: Skip all and per-comment Include control what will be drafted')
+  if (!(await noHorizontalOverflow(page))) fail('review-comments-1440: horizontal overflow')
+  await shot(page, 'comments-1440x900@2x')
+
+  const items = await collectReviewComments(page)
+  const included = items.filter((item) => !item.skipped)
+  if (included.length !== 2) fail(`review-comments-1440: expected 2 included comments, got ${JSON.stringify(items)}`)
+  const annotations = included.map((item) => {
+    if (item.kind === 'review_global') {
+      return { id: item.id, kind: 'review_global', target: {}, comment: item.text, createdAt: item.createdAt }
+    }
+    const key = `${item.file}:${item.side}:${item.line}`
+    const quote = KNOWN_LINE_QUOTES[key]
+    if (!quote) fail(`review-comments-1440: unexpected line comment target ${key}`)
+    return {
+      id: item.id,
+      kind: 'code_line',
+      target: { file: item.file, line: Number(item.line), side: item.side, quote },
+      comment: item.text,
+      createdAt: item.createdAt,
+    }
+  })
+  const panel = page.locator(PANEL)
+  const artifactId = await panel.getAttribute('data-artifact-id')
+  const revision = await panel.getAttribute('data-revision')
+  if (!/^[0-9a-f]{64}$/.test(artifactId || '')) fail(`review-comments-1440: artifact id is ${JSON.stringify(artifactId)}`)
+  if (!revision) fail('review-comments-1440: revision is missing')
+  const title = await page.locator('[data-testid="review-title"]').innerText()
+  const expected = expectedReviewDraft(title, artifactId, revision, annotations)
+  await sendReviewToDraft(page, expected, 'review-comments-1440')
+  await shot(page, 'comments-draft-1440x900@2x')
+  await ctx.close()
+}
+
+// ---- 8. 3440x1440 comments + panel screenshot ----------------------------------------------
+{
+  const { ctx, page } = await newPage({ width: 3440, height: 1440 }, 1)
+  await resetReview()
+  await openReview(page)
+  await addLineComment(page, 'src/server/checkout.ts', 'new', 14, 'Check this line at ultrawide.', 'review-comments-3440')
+  await addGlobalComment(page, 'Ultrawide review note.', 'review-comments-3440')
+  if ((await page.locator(COMMENT_ITEM).count()) !== 2) fail('review-comments-3440: expected two comment items')
+  if (!(await noHorizontalOverflow(page))) fail('review-comments-3440: horizontal overflow')
+  else log('review-comments-3440: comments panel and diff fit with no horizontal overflow')
+  await shot(page, 'comments-3440x1440')
+  await ctx.close()
+}
+
+// ---- 9. Phone 390x844: unified line comment + global + screenshot --------------------------
+{
+  const { ctx, page } = await newPage({ width: 390, height: 844 }, 1)
+  await resetReview()
+  await openReview(page)
+  if ((await page.locator(DIFF).first().getAttribute('data-layout')) !== 'unified') {
+    fail('review-comments-phone: phone diff is not unified')
+  }
+  await addLineComment(page, 'src/server/checkout.ts', 'new', 14, 'Phone line note.', 'review-comments-phone')
+  await addGlobalComment(page, 'Phone global note.', 'review-comments-phone')
+  if ((await page.locator(COMMENT_ITEM).count()) !== 2) fail('review-comments-phone: expected two comment items')
+  if (!(await noHorizontalOverflow(page))) fail('review-comments-phone: horizontal overflow')
+  else log('review-comments-phone: unified line comment and global comment fit the phone')
+  await page.locator(PANEL).scrollIntoViewIfNeeded()
+  await page.waitForTimeout(150)
+  await shot(page, 'comments-phone-390x844')
+  await ctx.close()
+}
+
+// ---- 10. Missing payload session: Send to draft is disabled with a reason -------------------
+{
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, 1)
+  await resetReview()
+  await page.route('**/api/review', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    delete body.session
+    await route.fulfill({ response, json: body })
+  })
+  await openReview(page)
+  if ((await page.locator(REVIEW).getAttribute('data-session')) !== '') fail('no-session: the viewer kept a session')
+  await addLineComment(page, 'src/server/checkout.ts', 'new', 14, 'No session attached.', 'no-session')
+  if (!(await page.locator(SEND).isDisabled())) fail('no-session: Send to draft is enabled without an owning session')
+  const reason = await page.locator(SEND_REASON).innerText()
+  if (!/owning session/i.test(reason)) fail(`no-session: reason is ${JSON.stringify(reason)}`)
+  else log('no-session: Send to draft stays disabled and says no owning session is attached')
   await ctx.close()
 }
 

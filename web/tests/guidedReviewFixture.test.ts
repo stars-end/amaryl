@@ -60,11 +60,11 @@ describe('guided review e2e fixture', () => {
     assert.deepEqual(model.duplicate, ['src/server/checkout.ts'])
   })
 
-  it('reviewPayload selects valid, invalid, or notFound and defaults to valid', () => {
-    assert.deepEqual(reviewPayload('valid'), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
-    assert.deepEqual(reviewPayload('invalid'), { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH })
+  it('reviewPayload selects valid, invalid, or notFound and carries the owning session', () => {
+    assert.deepEqual(reviewPayload('valid'), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' })
+    assert.deepEqual(reviewPayload('invalid'), { guide: REVIEW_INVALID_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' })
     assert.equal(reviewPayload('notFound'), null)
-    assert.deepEqual(reviewPayload(''), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
-    assert.deepEqual(reviewPayload('nonsense'), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
+    assert.deepEqual(reviewPayload(''), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' })
+    assert.deepEqual(reviewPayload('nonsense'), { guide: REVIEW_GUIDE, patch: REVIEW_PATCH, session: 'lumen-park:oc' })
   })
 })

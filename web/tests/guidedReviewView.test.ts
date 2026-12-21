@@ -6,6 +6,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadTsx } from './helpers/loadTsx.ts'
+import { REVIEW_GUIDE, REVIEW_PATCH } from '../e2e/reviewFixture.mjs'
 
 const { installDomGlobals } = await import('./helpers/installDom.ts')
 installDomGlobals()
@@ -52,6 +53,37 @@ describe('ReviewView: fetch outcomes', () => {
         host.textContent ?? '',
         /No review loaded\. Reviews open here when a session sends one\./,
       )
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('passes the payload session to the viewer so comments draft into the owning session', async () => {
+    const { host, cleanup } = await mountWithFetch(200, {
+      guide: REVIEW_GUIDE,
+      patch: REVIEW_PATCH,
+      session: 'lumen-park:oc',
+    })
+    try {
+      const root = host.querySelector('[data-testid="guided-review"]')
+      assert.ok(root)
+      assert.equal(root.getAttribute('data-session'), 'lumen-park:oc')
+      assert.ok(host.querySelector('[data-testid="review-comments-panel"]'))
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('omits the session when the payload does not carry one', async () => {
+    const { host, cleanup } = await mountWithFetch(200, { guide: REVIEW_GUIDE, patch: REVIEW_PATCH })
+    try {
+      const root = host.querySelector('[data-testid="guided-review"]')
+      assert.ok(root)
+      assert.equal(root.getAttribute('data-session'), '')
+      const send = host.querySelector('[data-testid="review-comments-send-draft"]')
+      assert.ok(send)
+      assert.equal(send.hasAttribute('disabled'), true)
+      assert.match(host.textContent ?? '', /owning session/i)
     } finally {
       await cleanup()
     }

@@ -127,10 +127,42 @@ describe('GuidedReviewViewer: valid review', () => {
     assert.match(html, /data-testid="review-line-number"[^>]*data-side="new"/)
   })
 
-  it('does not offer comments or approve controls', () => {
+  it('offers a click target on every diff line and a global review comment, in both diff layouts', () => {
+    const html = render({ guide: GUIDE, patch: PATCH, session: 'lumen-park:oc' })
+    assert.match(html, /data-testid="review-comments-panel"/)
+    assert.match(html, /data-testid="review-global-comment-input"/)
+    assert.match(html, /data-testid="review-global-comment-add"/)
+    assert.match(html, /data-testid="review-comments-send-draft"/)
+    assert.match(html, /data-testid="review-comments-skip-all"/)
+    assert.match(
+      html,
+      /data-testid="review-line-comment-target"[^>]*data-file="src\/app\.ts"[^>]*data-side="new"[^>]*data-line="11"/,
+    )
+    assert.match(
+      html,
+      /data-testid="review-line-comment-target"[^>]*data-file="src\/app\.ts"[^>]*data-side="old"[^>]*data-line="11"/,
+    )
+    assert.doesNotMatch(html, /data-testid="review-comment-item"/)
+
+    const phone = render({ guide: GUIDE, patch: PATCH, narrow: true, session: 'lumen-park:oc' })
+    assert.match(
+      phone,
+      /data-testid="review-line-comment-target"[^>]*data-file="src\/app\.ts"[^>]*data-side="new"[^>]*data-line="12"/,
+    )
+    assert.doesNotMatch(phone, /data-testid="review-comment-item"/)
+  })
+
+  it('disables Send to draft with a reason when the payload has no owning session', () => {
     const html = render({ guide: GUIDE, patch: PATCH })
-    assert.doesNotMatch(html, /<textarea\b/)
-    assert.doesNotMatch(html, /data-testid="[^"]*(?:comment|approve)[^"]*"/i)
+    const send = /<button\b[^>]*data-testid="review-comments-send-draft"[^>]*>/.exec(html)?.[0] || ''
+    assert.ok(send, 'the Send to draft button renders')
+    assert.match(send, /\bdisabled\b/)
+    assert.match(html, /data-testid="review-comments-send-reason"[^>]*>[^<]*owning session/i)
+
+    const withSession = render({ guide: GUIDE, patch: PATCH, session: 'lumen-park:oc' })
+    const sendWithSession = /<button\b[^>]*data-testid="review-comments-send-draft"[^>]*>/.exec(withSession)?.[0] || ''
+    assert.match(sendWithSession, /\bdisabled\b/, 'Send stays disabled until there is a comment')
+    assert.match(withSession, /data-testid="review-comments-send-reason"[^>]*>[^<]*Add a comment/i)
   })
 
   it('paints the tab pill immediately, without a colour transition', () => {

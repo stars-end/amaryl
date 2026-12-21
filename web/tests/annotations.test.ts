@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import fc from 'fast-check'
 import {
+  ANNOTATION_KINDS,
   AnnotationValidationError,
   canonicalAnnotationsJson,
   parseAnnotationsDraft,
@@ -70,6 +71,24 @@ const video = (): Annotation => ({
   createdAt: '2026-12-20T10:04:00Z',
 })
 
+const codeLine = (over: Partial<Annotation> = {}): Annotation => ({
+  id: 'a6',
+  kind: 'code_line',
+  target: { file: 'src/server/checkout.ts', line: 14, side: 'new', quote: '  const total = applyTax(subtotal)' },
+  comment: 'Call the shared tax helper here.',
+  createdAt: '2026-12-20T10:05:00Z',
+  ...over,
+})
+
+const reviewGlobal = (over: Partial<Annotation> = {}): Annotation => ({
+  id: 'a7',
+  kind: 'review_global',
+  target: {},
+  comment: 'Overall the split reads cleanly.',
+  createdAt: '2026-12-20T10:06:00Z',
+  ...over,
+})
+
 const payload = (annotations: Annotation[] = [pin()], over: Partial<AnnotationPayload> = {}): AnnotationPayload => ({
   artifact_id: ID,
   revision: REV,
@@ -79,9 +98,11 @@ const payload = (annotations: Annotation[] = [pin()], over: Partial<AnnotationPa
 
 describe('validateAnnotationsPayload: valid shapes', () => {
   it('accepts a payload carrying each annotation kind and preserves every field', () => {
-    const value = payload([pin(), box(), md(), html(), video()])
+    const value = payload([pin(), box(), md(), html(), video(), codeLine(), reviewGlobal()])
     assert.deepEqual(validateAnnotationsPayload(value), value)
     assert.deepEqual(parseAnnotationsPayload(value), value)
+    assert.ok(ANNOTATION_KINDS.includes('code_line'))
+    assert.ok(ANNOTATION_KINDS.includes('review_global'))
   })
 
   it('accepts boundary normalized coordinates and offsets', () => {
@@ -286,7 +307,7 @@ describe('validateAnnotationsPayload: strict rejection', () => {
 
 describe('canonicalAnnotationsJson', () => {
   it('writes compact JSON with object keys sorted at every level', () => {
-    const value = payload([pin(), box(), md(), html()])
+    const value = payload([pin(), box(), md(), html(), codeLine(), reviewGlobal()])
     const text = canonicalAnnotationsJson(value)
     assert.equal(text, JSON.stringify(JSON.parse(text)))
     assert.deepEqual(JSON.parse(text), value)
@@ -299,6 +320,8 @@ describe('canonicalAnnotationsJson', () => {
     assert.deepEqual(Object.keys(JSON.parse(text).annotations[2].target), ['endOffset', 'quote', 'startOffset'])
     assert.deepEqual(Object.keys(JSON.parse(text).annotations[3].target), ['box', 'outerText', 'selector'])
     assert.deepEqual(Object.keys(JSON.parse(text).annotations[3].target.box), ['h', 'w', 'x', 'y'])
+    assert.deepEqual(Object.keys(JSON.parse(text).annotations[4].target), ['file', 'line', 'quote', 'side'])
+    assert.deepEqual(JSON.parse(text).annotations[5].target, {})
   })
 
   it('validates before serializing', () => {
@@ -437,6 +460,13 @@ describe('annotations round-trip (fast-check property)', () => {
       hexArb.map((hex) => `${hex}.png`),
     )
     .map(([timeSec, frameFile]) => ({ timeSec, frameFile }))
+  const codeLineArb = fc.record({
+    file: nonBlankArb,
+    line: fc.integer({ min: 1, max: 1_000_000 }),
+    side: fc.constantFrom('old' as const, 'new' as const),
+    quote: fc.string({ maxLength: 120 }),
+  })
+  const reviewGlobalArb = fc.constant({})
   const isoArb = fc.integer({ min: 0, max: 4102444800000 }).map((ms) => new Date(ms).toISOString())
   const bodyArb = fc.oneof(
     fc.record({ kind: fc.constant('image_pin' as const), target: pinArb }),
@@ -444,6 +474,8 @@ describe('annotations round-trip (fast-check property)', () => {
     fc.record({ kind: fc.constant('md_highlight' as const), target: mdArb }),
     fc.record({ kind: fc.constant('html_element' as const), target: htmlArb }),
     fc.record({ kind: fc.constant('video_frame' as const), target: videoArb }),
+    fc.record({ kind: fc.constant('code_line' as const), target: codeLineArb }),
+    fc.record({ kind: fc.constant('review_global' as const), target: reviewGlobalArb }),
   )
   const annotationArb = bodyArb.chain(({ kind, target }) =>
     fc.record({
@@ -590,5 +622,78 @@ describe('video_frame annotations', () => {
 
   it('rejects an unknown video_frame with a kind mismatch', () => {
     assert.throws(() => validateAnnotation({ ...video(), kind: 'video_comment' }), AnnotationValidationError)
+  })
+})
+
+describe('code_line and review_global annotations', () => {
+  it('serializes a line comment with its file, line, side, and quote, and a global comment without a target', () => {
+    const value = payload([codeLine(), reviewGlobal()])
+    const draft = serializeAnnotationsDraft(value, 'Checkout flow review')
+    const lines = draft.split('\n')
+    assert.equal(lines[0], '## Annotation feedback · Checkout flow review')
+    assert.equal(
+      lines[1],
+      '- **code_line** src/server/checkout.ts:14 (new) "const total = applyTax(subtotal)": Call the shared tax helper here.',
+    )
+    assert.equal(lines[2], '- **review_global**: Overall the split reads cleanly.')
+    assert.equal(lines[3], '```amaryl-annotations')
+    assert.deepEqual(parseAnnotationsDraft(draft), value)
+  })
+
+  it('collapses newlines in the file, quote, and comment so each comment stays one line', () => {
+    const flat = payload([
+      codeLine({
+        target: { file: 'src/a b.ts', line: 1, side: 'old', quote: 'one\ntwo' },
+        comment: 'first\nsecond',
+      }),
+      reviewGlobal({ comment: 'whole\nreview' }),
+    ])
+    const lines = serializeAnnotationsDraft(flat, 'Title').split('\n')
+    assert.equal(lines[1], '- **code_line** src/a b.ts:1 (old) "one two": first second')
+    assert.equal(lines[2], '- **review_global**: whole review')
+  })
+
+  it('rejects malformed code_line targets', () => {
+    for (const target of [
+      { file: '', line: 1, side: 'new', quote: 'x' },
+      { file: '   ', line: 1, side: 'new', quote: 'x' },
+      { file: 7, line: 1, side: 'new', quote: 'x' },
+      { file: 'a', line: 0, side: 'new', quote: 'x' },
+      { file: 'a', line: -1, side: 'new', quote: 'x' },
+      { file: 'a', line: 1.5, side: 'new', quote: 'x' },
+      { file: 'a', line: Number.NaN, side: 'new', quote: 'x' },
+      { file: 'a', line: Number.POSITIVE_INFINITY, side: 'new', quote: 'x' },
+      { file: 'a', line: '1', side: 'new', quote: 'x' },
+      { file: 'a', line: 1, side: 'both', quote: 'x' },
+      { file: 'a', line: 1, side: 'OLD', quote: 'x' },
+      { file: 'a', line: 1, side: 1, quote: 'x' },
+      { file: 'a', line: 1, side: 'new', quote: 12 },
+      { file: 'a', line: 1, side: 'new', quote: null },
+      { file: 'a', line: 1, side: 'new' },
+      { file: 'a', line: 1, side: 'new', quote: 'x', extra: true },
+      { file: 'a', line: 1, side: 'new', quote: 'x', __proto__: { polluted: true } },
+      [1, 'new'],
+      'nope',
+      null,
+    ]) {
+      assert.throws(
+        () => validateAnnotationsPayload(payload([{ ...codeLine(), target: target as never }])),
+        AnnotationValidationError,
+        JSON.stringify(target),
+      )
+      assert.equal(parseAnnotationsPayload(payload([{ ...codeLine(), target: target as never }])), null)
+    }
+  })
+
+  it('rejects any key on a review_global target and non-object targets', () => {
+    for (const target of [{ file: 'a' }, { line: 1 }, [], 'x', null, 7, JSON.parse('{"__proto__":{"polluted":true}}')]) {
+      assert.throws(
+        () => validateAnnotationsPayload(payload([{ ...reviewGlobal(), target: target as never }])),
+        AnnotationValidationError,
+        JSON.stringify(target),
+      )
+      assert.equal(parseAnnotationsPayload(payload([{ ...reviewGlobal(), target: target as never }])), null)
+    }
+    assert.deepEqual(validateAnnotation(reviewGlobal()), reviewGlobal())
   })
 })
