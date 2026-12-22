@@ -26,7 +26,7 @@
  *   GET  /__fixture/state                          what the server has streamed so far
  *   GET  /__fixture/frames?artifact=<id>           paused-frame PNGs stored beside an artifact
  *   POST /__fixture/reset                          clear streamed state (and switch the bound gates off)
- *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty>[&opencode=down]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict)
+ *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty|pool>[&opencode=down][&pool=split]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict; `pool=split` adds a reachable and an unreachable configured pool host)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
@@ -154,8 +154,11 @@ function shippingSpeed(url) {
  *   recent   the same five running, plus seven finished (gates the Recent cap)
  *   stalled  the same five running, plus one stalled worker that needs no input
  *   empty    no worker at all (gates the rail's empty state)
+ *   pool     nine active workers (three on the reachable synthetic pool-a) and no exceptions
  */
 let workerMix = 'default'
+/** '' = no configured pool hosts in /api/review-targets; 'split' = pool-a reachable, pool-b unreachable. */
+let poolHostsMode = ''
 /** Served as `opencode: 'down'` (the real backend's watchdog verdict) until the next mix pick. */
 let opencodeDown = false
 
@@ -163,6 +166,24 @@ function workersFor(repo) {
   const base = WORKERS[repo] ?? []
   if (workerMix === 'empty') return []
   if (workerMix === 'healthy') return base.map((w) => ({ ...w, needs_attention: '' }))
+  if (workerMix === 'pool') {
+    const healthy = base.map((w) => ({ ...w, needs_attention: '' }))
+    if (repo !== 'lumen-park') return healthy
+    return healthy.concat(
+      Array.from({ length: 3 }, (_, i) => ({
+        session_id: `w_pool_${i}`,
+        bead: `fx-5${i}1`,
+        title: `worker fx-5${i}1`,
+        active: true,
+        session_url: `/session/w_pool_${i}`,
+        updated_at: agoMin(60 + i * 5),
+        worker_host: 'pool-a',
+        worker_backend: 'colab',
+        remote: true,
+        repo: 'lumen-park',
+      })),
+    )
+  }
   if (workerMix === 'recent' && repo === 'orchid-bay') {
     return base.concat(
       Array.from({ length: 7 }, (_, i) => ({
@@ -1625,7 +1646,14 @@ const server = createServer(async (req, res) => {
       return json(res, r.body, r.status)
     }
     if (p === '/api/review-targets') {
-      return json(res, { available: true, session: 'fixture', opencode: opencodeDown ? 'down' : 'ok', opencode_restart: false, default_lead: '', pin_command: '', sidebar, targets: targets() })
+      const payload = { available: true, session: 'fixture', opencode: opencodeDown ? 'down' : 'ok', opencode_restart: false, default_lead: '', pin_command: '', sidebar, targets: targets() }
+      if (poolHostsMode === 'split') {
+        payload.worker_pool = [
+          { name: 'pool-a', backend: 'colab', state: 'ACTIVE', reachable: true },
+          { name: 'pool-b', backend: 'colab', state: 'ACTIVE', reachable: false },
+        ]
+      }
+      return json(res, payload)
     }
     if (p === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache': 'no-cache', connection: 'keep-alive' })
@@ -1880,7 +1908,8 @@ const server = createServer(async (req, res) => {
     if (p === '/__fixture/workers') {
       workerMix = url.searchParams.get('mix') || 'default'
       opencodeDown = url.searchParams.get('opencode') === 'down'
-      return json(res, { ok: true, mix: workerMix, opencode: opencodeDown ? 'down' : 'ok' })
+      poolHostsMode = url.searchParams.get('pool') || ''
+      return json(res, { ok: true, mix: workerMix, opencode: opencodeDown ? 'down' : 'ok', pool: poolHostsMode })
     }
     // Switch the bound (Group C) gates into the Needs Decision list (`on=1`) or out of it.
     if (p === '/__fixture/bound-gates') {
@@ -1895,6 +1924,7 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
+      poolHostsMode = ''
       opencodeDown = false
       boundGatesOn = false
       reviewFixture = 'valid'

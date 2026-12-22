@@ -329,3 +329,51 @@ test('sidebar: the collapsed rail keeps its repo dots', () => {
   const sidebar = read('shell/Sidebar.tsx')
   assert.match(sidebar, /groups\.map\(\(g\) => \{/)
 })
+
+test('active workers: an unreachable pool host replaces "all healthy" with a named warning', () => {
+  const healthy = [oc('lumen-park', [w('a', 'lumen-park'), w('b', 'lumen-park')])]
+  const pool = [
+    { name: 'pool-a', backend: 'colab', state: 'ACTIVE', reachable: true },
+    { name: 'pool-b', backend: 'colab', state: 'ACTIVE', reachable: false },
+  ]
+  const out = buildActiveWorkers(model({ web: healthy, workerPool: pool }))
+  assert.deepEqual(out.unreachableHosts, ['pool-b'])
+  assert.equal(out.summaryText, '2 workers · pool-b unreachable')
+  assert.equal(out.summaryText.includes('all healthy'), false)
+
+  // Reachable hosts alone keep the healthy summary and the healthy indicator.
+  const ok = buildActiveWorkers(model({ web: healthy, workerPool: [pool[0]] }))
+  assert.deepEqual(ok.unreachableHosts, [])
+  assert.equal(ok.summaryText, '2 workers · all healthy')
+
+  // Attention and an unreachable host both surface; the host is still named.
+  const both = buildActiveWorkers(model({ workerPool: [pool[1]] }))
+  assert.deepEqual(both.unreachableHosts, ['pool-b'])
+  assert.match(both.summaryText, /pool-b unreachable/)
+  assert.equal(both.summaryText.includes('all healthy'), false)
+
+  const render = (unreachableHosts: string[], summaryText: string, attention: typeof ok.attention = []) =>
+    renderToStaticMarkup(
+      createElement(
+        RailPrefsProvider as never,
+        { prefs: {}, toggle: () => {} } as never,
+        createElement(ActiveWorkers as never, {
+          running: ok.running,
+          attention,
+          summaryText,
+          unreachableHosts,
+          panes: { slots: [], activeSlot: -1, onScreenSlot: () => false } as never,
+          onOpenSession: () => {},
+          onOpenFleet: () => {},
+          emptyText: '',
+        } as never),
+      ),
+    )
+  const warning = render(out.unreachableHosts, out.summaryText)
+  assert.match(warning, /pool-b unreachable/)
+  assert.match(warning, /data-unreachable="pool-b"/)
+  assert.doesNotMatch(warning, /title="All healthy"/)
+  const fine = render([], ok.summaryText)
+  assert.match(fine, /title="All healthy"/)
+  assert.doesNotMatch(fine, /data-unreachable/)
+})

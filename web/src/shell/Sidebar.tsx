@@ -20,7 +20,7 @@ import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type { Route, RouteName } from '../app/route'
-import type { LeadRow, TelemetryOverdueRoute, UsageResponse } from '../types'
+import type { LeadRow, TelemetryOverdueRoute, UsageResponse, WorkerPoolHost } from '../types'
 import { isLive, targetLabel, type PaneSide, type SessionModel } from '../sessions/model'
 import type { Panes } from '../sessions/usePanes'
 import { OverdueNudges } from './OverdueNudges'
@@ -72,6 +72,8 @@ export interface SidebarProps {
   onIntent: () => void
   /** `/api/board`, for worker bead titles and the board's lead rows. */
   board?: BoardResponse | null
+  /** Configured worker-pool hosts from `/api/review-targets`, including unreachable ones. */
+  workerPool?: WorkerPoolHost[] | null
   onSync: () => void
   onHelp: () => void
   onSettings: () => void
@@ -176,6 +178,7 @@ export function Sidebar(props: SidebarProps) {
           config: model.sidebar,
           issueTitle,
           nowMs: nowMs,
+          workerPool: props.workerPool,
         },
         props.usage,
       ),
@@ -505,6 +508,7 @@ export function Sidebar(props: SidebarProps) {
               running={workers.running}
               attention={workers.attention}
               summaryText={workers.summaryText}
+              unreachableHosts={workers.unreachableHosts}
               panes={panes}
               onOpenSession={props.onOpenSession}
               onOpenFleet={() => props.onNavigate({ name: 'fleet' })}

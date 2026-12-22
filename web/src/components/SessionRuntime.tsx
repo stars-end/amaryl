@@ -8,7 +8,7 @@ import {
   ResponsiveSheetTitle,
 } from '@/components/ui/responsive-sheet'
 import { getReviewTargets } from '../api'
-import type { ReviewTarget, SidebarConfig } from '../types'
+import type { ReviewTarget, SidebarConfig, WorkerPoolHost } from '../types'
 import { DEFAULT_SIDEBAR_CONFIG, normalizeSidebarConfig } from '../shell/sidebarRailModel'
 
 export function useSessions() {
@@ -19,6 +19,7 @@ export function useSessions() {
   const [defaultLead, setDefaultLead] = useState('')
   const [pinCommand, setPinCommand] = useState('')
   const [sidebar, setSidebar] = useState<SidebarConfig>(DEFAULT_SIDEBAR_CONFIG)
+  const [workerPool, setWorkerPool] = useState<WorkerPoolHost[]>([])
   const refreshRef = useRef<() => Promise<void>>(async () => {})
   useEffect(() => {
     // One slow probe is not an outage: keep the last good sessions and recheck in 3s; only a
@@ -44,6 +45,7 @@ export function useSessions() {
           setRestartable(Boolean(value.opencode_restart))
           setDefaultLead(value.default_lead || '')
           setPinCommand(value.pin_command || '')
+          setWorkerPool(value.available ? (value.worker_pool ?? []) : [])
           if (value.sidebar) setSidebar(normalizeSidebarConfig(value.sidebar))
         }
       } catch {
@@ -51,6 +53,7 @@ export function useSessions() {
         recheck = true
         if (!disposed && failures > 1) {
           setTargets([])
+          setWorkerPool([])
           setAvailable(false)
         }
       } finally {
@@ -71,7 +74,7 @@ export function useSessions() {
     }
   }, [])
   const refresh = useCallback(() => refreshRef.current(), [])
-  return { targets, available, opencode, restartable, defaultLead, pinCommand, sidebar, refresh }
+  return { targets, available, opencode, restartable, defaultLead, pinCommand, sidebar, workerPool, refresh }
 }
 
 function PeekBody({ target, onRex }: { target: string; onRex: (target: string) => void }) {

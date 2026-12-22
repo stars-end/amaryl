@@ -508,6 +508,17 @@ jobs:
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
 
+      - name: Worker count screenshots (nine active workers, unreachable pool host; 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-count-shots-shard${{ matrix.shard }}
+          path: e2e-shots/worker-count-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
+
       # Phone layout (session full-screen, sessions sheet over every repo, Sessions tab sheet, tab bar, composer at 390x844) and the
       # unchanged desktop 2x1 at 1440x900 and 4x1 at 3440x1440.
       - name: Phone layout screenshots (session full-screen, sessions sheet, Sessions tab sheet, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)
@@ -690,7 +701,7 @@ jobs:
       # The final artifact names. Each is reassembled from the shards' `<name>-shard<N>` uploads.
       ARTIFACTS: >-
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
-        sidebar-simplify-shots phone-layout-shots settings-shots
+        sidebar-simplify-shots worker-count-shots phone-layout-shots settings-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots decision-artifacts-shots
         inbox-priority-shots
@@ -739,6 +750,14 @@ jobs:
         with:
           name: evals-shots
           path: evals-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Worker count screenshots (nine active workers, unreachable pool host; 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-count-shots
+          path: worker-count-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Phone layout screenshots (session full-screen, sessions sheet, Sessions tab sheet, tab bar, composer at 390x844; 2x1 at 1440x900 and 4x1 at 3440x1440)

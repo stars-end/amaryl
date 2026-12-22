@@ -216,6 +216,8 @@ export interface ActiveWorkersProps {
   /** The rows listed while collapsed: needs-you, stalled, stuck. */
   attention: ActiveWorkerRow[]
   summaryText: string
+  /** Configured pool hosts that did not answer; they replace the healthy claim with a warning. */
+  unreachableHosts?: string[]
   panes: Panes
   onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
   onOpenFleet: () => void
@@ -228,11 +230,11 @@ export interface ActiveWorkersProps {
   emptyText?: string
 }
 
-export function ActiveWorkers({ running, attention, summaryText, panes, onOpenSession, onOpenFleet, emptyText = '' }: ActiveWorkersProps) {
+export function ActiveWorkers({ running, attention, summaryText, unreachableHosts = [], panes, onOpenSession, onOpenFleet, emptyText = '' }: ActiveWorkersProps) {
   const [expanded, toggle] = useRailSection('workers', false)
   const open = (row: ActiveWorkerRow) => (side: PaneSide) =>
     onOpenSession(row.key, side, row.label, row.url)
-  const healthy = attention.length === 0
+  const healthy = attention.length === 0 && unreachableHosts.length === 0
   const empty = running.length === 0 && emptyText ? <p className="px-2 py-1 text-xs text-muted-foreground">{emptyText}</p> : null
   const rows = (list: ActiveWorkerRow[], withFleetLink = false) => (
     <>
@@ -262,15 +264,26 @@ export function ActiveWorkers({ running, attention, summaryText, panes, onOpenSe
       line={
         <>
           {/* The count is the heading: `Workers · 6 workers · 2 need attention` would not fit one line. */}
-          <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground" title={`Active Workers: ${summaryText}`} data-testid="active-workers-summary">
+          <span
+            className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground"
+            title={`Active Workers: ${summaryText}`}
+            data-testid="active-workers-summary"
+            data-unreachable={unreachableHosts.length ? unreachableHosts.join(',') : undefined}
+          >
             {summaryText}
           </span>
           {healthy ? (
-            <span className="sb-live-dot shrink-0" title="All healthy" />
-          ) : (
+            <span className="sb-live-dot shrink-0" title="All healthy" data-healthy-dot />
+          ) : attention.length > 0 ? (
             <span className="sb-count--needs-you shrink-0 rounded-sm px-1 font-mono text-[10px] font-semibold leading-4 tabular-nums" data-needs-you>
               {attention.length}
             </span>
+          ) : (
+            <span
+              className="sb-live-dot sb-live-dot--warn shrink-0"
+              data-unreachable={unreachableHosts.join(',')}
+              title={`Unreachable pool host${unreachableHosts.length === 1 ? '' : 's'}: ${unreachableHosts.join(', ')}`}
+            />
           )}
         </>
       }

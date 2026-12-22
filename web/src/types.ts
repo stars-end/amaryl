@@ -1247,6 +1247,14 @@ export interface HostStatusResponse {
   }
 }
 
+export interface WorkerPoolHost {
+  name: string
+  backend: string
+  state: string
+  /** False when the configured pool host did not answer the inventory probe. */
+  reachable?: boolean
+}
+
 export interface ReviewTargetsResponse {
   available: boolean
   session: string
@@ -1257,6 +1265,7 @@ export interface ReviewTargetsResponse {
   pin_command?: string
   sidebar?: SidebarConfig
   targets: ReviewTarget[]
+  worker_pool?: WorkerPoolHost[]
   error?: string
 }
 

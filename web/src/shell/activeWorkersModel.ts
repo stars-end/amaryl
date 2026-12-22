@@ -13,7 +13,7 @@
  */
 import { workerKey } from '../sessions/labels.ts'
 import { ADHOC_BUCKET, REPO_HUE_PALETTE, buildRepoGroups, repoOfTarget, resolveRepoHue, type RepoGroup } from './sidebarRepoModel.ts'
-import type { LeadRow, ReviewTarget, SidebarConfig, UsageResponse, WorkerSession } from '../types.ts'
+import type { LeadRow, ReviewTarget, SidebarConfig, UsageResponse, WorkerPoolHost, WorkerSession } from '../types.ts'
 
 /** Recent (finished / failed) rows listed at most; older ones are Fleet's to show. */
 export const RECENT_LIMIT = 5
@@ -61,6 +61,8 @@ export interface ActiveWorkersInput {
   /** The board's title for a bead id, when it knows one. */
   issueTitle: (beadId: string) => string | undefined
   nowMs: number
+  /** Configured worker-pool hosts; an unreachable one turns the healthy summary into a warning. */
+  workerPool?: WorkerPoolHost[] | null
 }
 
 export interface ActiveWorkersModel {
@@ -77,6 +79,8 @@ export interface ActiveWorkersModel {
   workerCount: number
   /** Rows the summary lists by default: needs-you, stalled or stuck. */
   attention: ActiveWorkerRow[]
+  /** Configured pool hosts that did not answer the inventory probe. */
+  unreachableHosts: string[]
   /** One-line health summary: `5 workers · all healthy` / `5 workers · 2 need attention`. */
   summaryText: string
 }
@@ -208,6 +212,7 @@ export function buildActiveWorkers(
   running.sort((a, b) => rank(a) - rank(b) || (orderOfRepo.get(a.repo) ?? 1e9) - (orderOfRepo.get(b.repo) ?? 1e9))
 
   const attention = running.filter((r) => r.needsAttention)
+  const unreachableHosts = unreachablePoolHosts(input.workerPool)
   return {
     running,
     recent: recent.slice(0, RECENT_LIMIT),
@@ -216,8 +221,18 @@ export function buildActiveWorkers(
     needsYouCount: running.filter((r) => r.needsYou).length,
     workerCount: running.length,
     attention,
-    summaryText: workerSummary(running.length, attention.length),
+    unreachableHosts,
+    summaryText: workerSummary(running.length, attention.length, unreachableHosts),
   }
+}
+
+function unreachablePoolHosts(pool: WorkerPoolHost[] | null | undefined): string[] {
+  const out: string[] = []
+  for (const host of pool ?? []) {
+    const name = String(host?.name || '').trim()
+    if (name && host.reachable === false && !out.includes(name)) out.push(name)
+  }
+  return out
 }
 
 /**
@@ -230,11 +245,14 @@ function needsAttention(w: WorkerSession, state: WorkerRowState): boolean {
   return w.active === true && state === 'failed'
 }
 
-/** `5 workers · all healthy` / `5 workers · 2 need attention`; `1 worker · all healthy`. */
-export function workerSummary(count: number, attention: number): string {
+/** `5 workers · all healthy` / `5 workers · 2 need attention` / `5 workers · pool-b unreachable`; `1 worker · all healthy`. */
+export function workerSummary(count: number, attention: number, unreachableHosts: string[] = []): string {
   const who = `${count} ${count === 1 ? 'worker' : 'workers'}`
-  if (attention === 0) return `${who} · all healthy`
-  return `${who} · ${attention} need${attention === 1 ? 's' : ''} attention`
+  const parts = [who]
+  if (attention > 0) parts.push(`${attention} need${attention === 1 ? 's' : ''} attention`)
+  if (unreachableHosts.length > 0) parts.push(`${unreachableHosts.join(', ')} unreachable`)
+  if (parts.length === 1) return `${who} · all healthy`
+  return parts.join(' · ')
 }
 
 function workerHostText(w: WorkerSession): string {

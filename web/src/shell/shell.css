@@ -360,8 +360,9 @@
 }
 .sb-section[data-open='true'] .sb-section__line .chevron { transform: rotate(90deg); }
 .sb-section > * + * { margin-top: 0; }
-/* The all-healthy pip on the summary line: a filled live dot, nothing else. */
+/* The all-healthy pip on the summary line: a filled live dot, nothing else. An unreachable pool host turns it amber. */
 .sb-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-live); }
+.sb-live-dot--warn { background: var(--color-attn); }
 
 /* Active Workers (no leads tree). The repo dot always keeps its repo hue (a repo is never re-coloured by
    attention); needs-you is the amber row background, via .sb-row--needs-you above. */

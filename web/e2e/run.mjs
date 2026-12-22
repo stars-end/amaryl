@@ -62,6 +62,7 @@ let code = 0
 const SPECS = [
   'sessions.e2e.mjs', 'paneChrome.e2e.mjs', 'sidebar.e2e.mjs', 'sidebarCollapse.e2e.mjs',
   'sidebarSimplify.e2e.mjs',
+  'workerCount.e2e.mjs',
   'schemes.e2e.mjs', 'sessionSwitcher.e2e.mjs',
   'layoutProfiles.e2e.mjs', 'laptopRules.e2e.mjs', 'founderTimezone.e2e.mjs',
   'evals.e2e.mjs', 'modelQuality.e2e.mjs', 'fleetSpeed.e2e.mjs',

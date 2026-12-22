@@ -738,7 +738,7 @@ export function App() {
     queueHealth === 'stale' && queue?.as_of ? Math.max(0, clockNow - Date.parse(queue.as_of)) : 0
   const queueBrieflyReconnecting = queueHealth === 'stale' && queueStaleMs < 5 * 60 * 1000
 
-  const { targets, available, opencode, restartable, defaultLead, pinCommand, sidebar: sessionSidebar, refresh: refreshSessions } = useSessions()
+  const { targets, available, opencode, restartable, defaultLead, pinCommand, sidebar: sessionSidebar, workerPool, refresh: refreshSessions } = useSessions()
   refreshSessionsRef.current = refreshSessions
 
   const handleSwitchAgyAccount = useCallback(
@@ -2788,6 +2788,7 @@ export function App() {
     version: board?.internals?.version,
     // Worker bead titles for the sidebar's Active Workers rows.
     board,
+    workerPool,
     unreadAgy: notifications.unreadAgy,
     unreadTargets: notifications.unreadTargets,
     unseenTurnRefs: notifications.unseenTurnRefs,
