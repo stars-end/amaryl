@@ -45,9 +45,6 @@ from .magpie_providers import (
     read_magpie_served,
 )
 
-_NO_FILES_SIG: tuple[tuple[int, int], ...] = tuple((-1, -1) for _ in range(3))
-
-
 def _files_sig(gdir: Path, names: tuple[str, ...]) -> tuple[tuple[int, int], ...]:
     """``((mtime_ns, size), ...)`` per file; ``(-1, -1)`` for a missing file. Cheap cache key, no I/O beyond stat."""
     sig: list[tuple[int, int]] = []
@@ -58,6 +55,7 @@ def _files_sig(gdir: Path, names: tuple[str, ...]) -> tuple[tuple[int, int], ...
         except OSError:
             sig.append((-1, -1))
     return tuple(sig)
+
 
 _PROVIDER_META: dict[str, tuple[str, int, bool]] = {
     # provider_id -> (short_label, sort_rank, default_primary_in_compact_view)
@@ -1908,14 +1906,25 @@ def _provider_key(provider: str) -> str:
     return re.sub(r"[\s\-_]+", "", str(provider or "").lower())
 
 
-def _active_notice_until(notices: list[dict[str, Any]], provider_id: str) -> tuple[str, str]:
-    """``(lockout_until, rest_until)`` for a provider from already-sanitized notices."""
+def _active_notice_until(
+    notices: list[dict[str, Any]],
+    provider_id: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[str, str]:
+    """``(lockout_until, rest_until)`` for a provider from already-sanitized notices that are still in force."""
+    ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     lockout_until = ""
     rest_until = ""
     for notice in notices:
-        if str(notice.get("provider") or "").lower() != provider_id.lower():
+        if _provider_key(notice.get("provider") or "") != _provider_key(provider_id):
             continue
         until = str(notice.get("until") or "")
+        # A notice whose end has passed no longer locks or rests anything, even when the
+        # file that recorded it has not been rewritten since (time-based expiry).
+        until_dt = _parse_iso(until)
+        if until_dt is not None and until_dt.astimezone(timezone.utc) <= ref:
+            continue
         why = str(notice.get("why") or "").lower()
         if why in {"rest", "resting", "cooldown", "cooling down", "paused", "plan pause"} or "rest" in why:
             rest_until = max(rest_until, until)
@@ -1985,7 +1994,7 @@ def build_provider_traffic(
         if stamp and stamp > entry["last_served_at"]:
             entry["last_served_at"] = stamp
     for pid, entry in by_id.items():
-        lockout_until, rest_until = _active_notice_until(limit_notices, pid)
+        lockout_until, rest_until = _active_notice_until(limit_notices, pid, now=now)
         entry["status"], entry["status_until"] = _traffic_status(
             pid,
             lockout_until=lockout_until,
@@ -2461,16 +2470,11 @@ class UsageTracker:
         self._cf_slot = _SwrSlot(
             data=_empty_cloudflare_usage(cfg, configured=False, reason="not_fetched"),
         )
-        # Pay-as-you-go / overflow providers: sidecar file cache + the bounded usage-log reader.
+        # Pay-as-you-go / overflow providers: the parsed sidecar files, cached on their
+        # mtimes, plus the bounded usage-log reader. Health is derived per call, not cached.
         self._usage_reader = UsageRollupReader()
-        self._traffic_sig: tuple[tuple[int, int], ...] = _NO_FILES_SIG
-        self._traffic_cache: dict[str, Any] = {
-            "available": False,
-            "configured": False,
-            "window": "24h",
-            "partial": False,
-            "items": [],
-        }
+        self._sidecar_sig: tuple[tuple[int, int], ...] | None = None  # nothing parsed yet
+        self._sidecar_cache: tuple[list[dict[str, Any]], dict[str, str]] = ([], {})
         self._sailbox_slot = _SwrSlot(
             data={
                 "available": False,
@@ -2903,18 +2907,32 @@ class UsageTracker:
         return self._get_swr(self._sailbox_slot, ttl, self._fetch_sailbox, force=force)
 
     def _get_provider_traffic(self, gateway: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
-        """Configured providers + 24h traffic + health, cached on the sidecar files' mtimes (like the gateway)."""
+        """Configured providers + 24h traffic + health.
+
+        Only the parsed sidecar files (``providers.json`` / ``served.json``) are cached,
+        on their mtimes. Health is *derived* on every call from the current limit
+        notices and the current time, so a lockout that expires, or a change to
+        ``limit-notices.json`` / ``rests.json``, shows up without any sidecar changing.
+        The usage-log rollup keeps its own incremental cache inside ``UsageRollupReader``.
+        """
         base: dict[str, Any] = {"available": False, "configured": False, "window": "24h", "partial": False, "items": []}
         gdir = self.cfg.resolved_usage_gateway_dir
         if not self.cfg.usage_gateway_enabled or gdir is None:
             return base
-        sig = _files_sig(gdir, (PROVIDERS_FILE, SERVED_FILE, USAGE_FILE))
-        if not force and sig == self._traffic_sig and sig != _NO_FILES_SIG:
-            return dict(self._traffic_cache)
-        providers = read_magpie_providers(gdir)
-        served = read_magpie_served(gdir)
-        rollup = self._usage_reader.read(gdir / USAGE_FILE)
-        data = build_provider_traffic(
+        sig = _files_sig(gdir, (PROVIDERS_FILE, SERVED_FILE))
+        with self._lock:
+            cached = not force and self._sidecar_sig == sig
+        if not cached:
+            parsed = (read_magpie_providers(gdir), read_magpie_served(gdir))
+            with self._lock:
+                self._sidecar_sig = sig
+                self._sidecar_cache = parsed
+        else:
+            with self._lock:
+                parsed = self._sidecar_cache
+        providers, served = parsed
+        rollup = self._usage_reader.read(gdir / USAGE_FILE, now=self._now())
+        return build_provider_traffic(
             providers=providers,
             rollup=rollup,
             served=served,
@@ -2922,10 +2940,6 @@ class UsageTracker:
             configured=bool(providers),
             now=self._now(),
         )
-        with self._lock:
-            self._traffic_sig = sig
-            self._traffic_cache = data
-            return dict(data)
 
     def snapshot(self, *, force: bool = False) -> dict[str, Any]:
         if self.cfg.demo:

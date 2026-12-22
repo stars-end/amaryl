@@ -21,7 +21,16 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from amaryl.config import BoardConfig
-from amaryl.magpie_providers import USAGE_MAX_SCAN_BYTES, UsageRollupReader, read_magpie_providers, read_magpie_served
+from amaryl.magpie_providers import (
+    PROVIDERS_FILE,
+    SERVED_FILE,
+    USAGE_FILE,
+    USAGE_MAX_SCAN_BYTES,
+    UsageRollupReader,
+    read_magpie_providers,
+    read_magpie_served,
+)
+from amaryl.usage import UsageTracker, _files_sig
 from amaryl.web.server import create_app
 
 NOW = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
@@ -492,6 +501,67 @@ def test_payg_provider_with_a_different_id_and_label_still_gets_one_row() -> Non
 
     assert [row["id"] for row in rows] == ["gw:ember-spark", "gw:harbor-tail"]
     assert [row["label"] for row in rows] == ["Ember Spark", "Harbor Tail"]
+
+
+def _tracker(gdir: Path, tmp_path: Path, clock: list[datetime]) -> UsageTracker:
+    """A non-demo tracker over a synthetic Magpie dir, driven by a controllable clock."""
+    cfg = _board_cfg(gdir, tmp_path)
+    cfg.usage_cloudflare_enabled = False
+    return UsageTracker(cfg, now_getter=lambda: clock[0])
+
+
+def _renew_lockout(gdir: Path, until: datetime) -> None:
+    (gdir / "limit-notices.json").write_text(
+        json.dumps([{"key": "ember-spark", "model": "ember-large", "why": "upstream 429 rate limit", "status": "active", "until": _iso(until)}]),
+        encoding="utf-8",
+    )
+
+
+def test_lockout_expires_as_time_passes_without_any_file_change(tmp_path: Path) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    clock = [now]
+    gdir = _write_magpie_dir(tmp_path, now=now)
+    tracker = _tracker(gdir, tmp_path, clock)
+    sig_before = _files_sig(gdir, (PROVIDERS_FILE, SERVED_FILE, USAGE_FILE))
+
+    locked = tracker.snapshot()["provider_traffic"]
+    assert {row["id"]: row["status"] for row in locked["items"]}["ember-spark"] == "locked_out"
+    logins = _gateway_logins(tracker.snapshot())
+    assert logins["gw:ember-spark"]["status"] == "locked_out"
+
+    # The 5h cap lifts. Nothing on disk changes: only the clock moves.
+    clock[0] = now + timedelta(hours=1, minutes=13)
+    assert _files_sig(gdir, (PROVIDERS_FILE, SERVED_FILE, USAGE_FILE)) == sig_before
+
+    traffic = tracker.snapshot()["provider_traffic"]
+    ember = {row["id"]: row for row in traffic["items"]}["ember-spark"]
+    assert ember["status"] == "healthy"  # it carried traffic in the last 24h
+    assert ember["status_until"] == ""
+    logins = _gateway_logins(tracker.snapshot())
+    assert logins["gw:ember-spark"]["status"] == "healthy"
+    assert logins["gw:ember-spark"]["account"] == "api key · active"
+
+
+def test_notice_file_changes_reach_the_traffic_section_without_sidecar_changes(tmp_path: Path) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    clock = [now]
+    gdir = _write_magpie_dir(tmp_path, now=now)
+    tracker = _tracker(gdir, tmp_path, clock)
+    assert {row["id"]: row["status"] for row in tracker.snapshot()["provider_traffic"]["items"]}["ember-spark"] == "locked_out"
+
+    # The lockout is cleared in limit-notices.json; providers/served/usage are untouched.
+    (gdir / "limit-notices.json").write_text("[]", encoding="utf-8")
+    traffic = tracker.snapshot()["provider_traffic"]
+    assert {row["id"]: row["status"] for row in traffic["items"]}["ember-spark"] == "healthy"
+
+    # And a fresh lockout lands the other way. Bump the mtime so the gateway cache sees it.
+    notices = gdir / "limit-notices.json"
+    notices.unlink()
+    _renew_lockout(gdir, now + timedelta(hours=2))
+    os.utime(notices, ns=(notices.stat().st_atime_ns, notices.stat().st_mtime_ns + 2_000_000_000))
+    traffic = tracker.snapshot()["provider_traffic"]
+    assert {row["id"]: row["status"] for row in traffic["items"]}["ember-spark"] == "locked_out"
+    assert _gateway_logins(tracker.snapshot())["gw:ember-spark"]["status"] == "locked_out"
 
 
 def test_quota_backed_providers_keep_one_login_row_and_gain_24h_chips(tmp_path: Path) -> None:
