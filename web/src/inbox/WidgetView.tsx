@@ -1136,7 +1136,7 @@ function ChartWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'chart' }> 
           })}
         </ul>
       ) : null}
-      <div className="min-w-0 max-w-full">
+      <div className="min-w-0 w-full max-w-[560px]">
         <svg
           role="img"
           aria-label={ariaLabel}
@@ -1265,6 +1265,10 @@ function ChartWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'chart' }> 
                 textAnchor="end"
                 fontSize={9.5}
                 fill="var(--muted-foreground)"
+                paintOrder="stroke"
+                stroke="var(--card)"
+                strokeWidth={3}
+                strokeLinejoin="round"
               >
                 {truncateChartLabel(widget.reference_line.label, 20)}
               </text>
