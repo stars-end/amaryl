@@ -330,6 +330,8 @@ export interface LeadRow {
   agy_alias?: string
   aliases?: string[]
   default?: boolean
+  /** Display-only label; routing and matching stay keyed on `slug`. */
+  display_name?: string
   current: {
     id: string
     title: string

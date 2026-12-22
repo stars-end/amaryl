@@ -1,5 +1,5 @@
 import { isTerminalPeer } from '../nativeTarget.ts'
-import type { ReviewTarget, WorkerSession } from '../types'
+import type { LeadRow, ReviewTarget, WorkerSession } from '../types'
 
 export const isAgy = (t: ReviewTarget | undefined) =>
   Boolean(t && (t.delivery_mode === 'agy-acp' || isTerminalPeer(t)))
@@ -10,6 +10,27 @@ export const isCfHarness = (t: ReviewTarget | undefined) =>
 export const isLive = (state?: string) => state === 'active' || state === 'working'
 
 export const leadBase = (name: string) => name.replace(/(:oc|:agy)$/, '')
+
+/**
+ * The label a lead is shown under: its configured `display_name` when set, else the
+ * repo, else the slug. Display only: every match, key, filter, link and route stays
+ * on the canonical slug (see `collectLeadMatchKeys`, `leadKeys`, `repoOfTarget`).
+ */
+export const leadDisplayName = (lead: Pick<LeadRow, 'slug' | 'repo' | 'display_name'> | undefined, fallback = ''): string =>
+  (lead?.display_name || '').trim() || (lead?.repo || '').trim() || (lead?.slug || '').trim() || fallback
+
+/**
+ * `targetLabel` (`X · agy`) with the lead's display name in place of its base — but only
+ * for a target that belongs to that lead (its base is the lead's repo or slug). Any other
+ * target is labelled untouched, so a display name can never leak onto another lead.
+ */
+export function targetDisplayLabel(name: string, lead: Pick<LeadRow, 'slug' | 'repo' | 'display_name'> | undefined): string {
+  const base = leadBase(name)
+  const display = (lead?.display_name || '').trim()
+  if (!display || !lead || ![lead.repo, lead.slug].filter(Boolean).includes(base)) return targetLabel(name)
+  const label = targetLabel(name)
+  return label.startsWith(base) ? display + label.slice(base.length) : label
+}
 
 export const workerKey = (w: WorkerSession) => `worker:${w.session_id}`
 
