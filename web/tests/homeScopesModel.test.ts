@@ -24,6 +24,7 @@ import {
   resolveProductDisplayName,
   resolveRepoShortNameForItem,
   resolveScopeChatTarget,
+  repoDisplayName,
   resolveTrackAttentionCallout,
   sortScopeChildren,
   STALE_SUMMARY_SECONDS,
@@ -251,6 +252,46 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     )
     assert.equal(resolveProductDisplayName('acme-app', products), 'Product Alpha')
     assert.equal(resolveProductDisplayName('unknown-repo', products), 'unknown-repo')
+  })
+
+  it('shows a lead display_name on chip labels while every resolver stays keyed on the canonical repo', () => {
+    const leads: LeadRow[] = [
+      {
+        slug: 'beta',
+        lead: 'lead-beta',
+        repo: 'acme-data',
+        agy_alias: 'beta:agy',
+        status: 'idle',
+        summary: '',
+        age: '',
+        display_name: 'Acme Data Platform',
+      },
+      { slug: 'gamma', lead: 'lead-gamma', repo: 'acme-gamma', status: 'idle', summary: '', age: '' },
+    ]
+    const products: ProductScope[] = []
+    // The display wrapper: a renamed lead, an unrenamed one, an unknown repo.
+    assert.equal(repoDisplayName('acme-data', leads), 'Acme Data Platform')
+    assert.equal(repoDisplayName('acme-gamma', leads), 'acme-gamma', 'unset -> canonical repo')
+    assert.equal(repoDisplayName('unknown-repo', leads), 'unknown-repo', 'unknown -> untouched')
+    assert.equal(repoDisplayName('', leads), '')
+    // The resolvers themselves are routing: they never return the display name.
+    const byLead = resolveRepoShortNameForItem({ repo: '', lead: 'lead-beta', products, leads })
+    assert.equal(byLead, 'acme-data')
+    const bySlug = resolveRepoShortNameForItem({ repo: '', lead: 'beta', products, leads })
+    assert.equal(bySlug, 'acme-data')
+    // A Bead whose metadata names the display label does not resolve to the repo (not a key).
+    assert.equal(resolveRepoShortNameForItem({ repo: '', lead: 'Acme Data Platform', products, leads }), 'Acme Data Platform')
+    // Chat-target resolution by canonical repo still lands on the renamed lead's agy session.
+    const targets: ReviewTarget[] = [
+      { target_name: 'beta:agy', window_label: 'beta', block_id: 'b4', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
+    ]
+    const resolved = resolveScopeChatTarget({ role: 'agy', repo: 'acme-data', products, targets, leads })
+    assert.equal(resolved?.targetName, 'beta:agy')
+    assert.equal(
+      resolveScopeChatTarget({ role: 'agy', repo: 'Acme Data Platform', products, targets, leads })?.targetName,
+      undefined,
+      'the display name is not a routing key',
+    )
   })
 
   it('sorts child tasks deterministically by status then natural alphanumeric ID', () => {
