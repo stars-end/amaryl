@@ -22,7 +22,7 @@ const response = (snapshot: ShippingSpeedResponse['snapshot'], window = '24h'): 
   window_rollup: snapshot?.windows?.[window] ?? null,
 })
 
-const render = (data: ShippingSpeedResponse): string =>
+const render = (data: ShippingSpeedResponse, extra: Record<string, unknown> = {}): string =>
   renderToStaticMarkup(
     createElement(FleetSpeedView as never, {
       data,
@@ -32,8 +32,33 @@ const render = (data: ShippingSpeedResponse): string =>
       error: null,
       onChangeWindow: () => {},
       onRefresh: () => {},
+      ...extra,
     } as never),
   )
+
+describe('Fleet speed repo labels honour a lead display_name (display only)', () => {
+  // The per-repo list lives on the waterfall panel.
+  const firstRepo = (): string => {
+    const prim = (response(fixture).snapshot?.primitives as Record<string, { repos?: unknown }>)?.waterfall
+    return String((prim?.repos as Array<{ repo: string }> | undefined)?.[0]?.repo ?? '')
+  }
+
+  it('labels a renamed lead with its display name, and leaves other repos untouched', () => {
+    const repo = firstRepo()
+    assert.ok(repo, 'the fixture has at least one repo')
+    const plain = render(response(fixture))
+    const leads = [
+      { slug: repo, lead: repo, repo, status: 'idle', summary: '', age: '', display_name: 'Shipping Speed Demo' },
+    ]
+    const renamed = render(response(fixture), { leads })
+    assert.match(renamed, /Shipping Speed Demo/)
+    assert.doesNotMatch(plain, /Shipping Speed Demo/, 'without leads, nothing changes')
+    // The title attribute (and the React key) keep the canonical repo; the display name is text only.
+    const titles = [...renamed.matchAll(/<span class="min-w-0 max-w-\[12rem\][^>]*title="([^"]+)"/g)].map((m) => m[1])
+    assert.ok(titles.includes(repo), 'the title attribute keeps the canonical repo')
+    assert.ok(!titles.includes('Shipping Speed Demo'), 'the display name is never a key or title')
+  })
+})
 
 describe('FleetSpeedView renders the live dx-shipping-speed shape cleanly', () => {
   it('renders all five panels with dict source_errors, object synthetic wakes and bead_id thrashing beads', () => {
