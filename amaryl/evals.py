@@ -481,9 +481,9 @@ class _TelemetryAccum:
         }
 
 
-def _routing_files_for_window(routing_dir: Path, cutoff_utc: datetime, now_utc: datetime) -> list[Path]:
+def _routing_files_for_window(routing_dir: Path | None, cutoff_utc: datetime, now_utc: datetime) -> list[Path]:
     """Return only `YYYY-MM-DD.jsonl(.gz)` files overlapping `[cutoff_utc, now_utc]`."""
-    if not routing_dir.is_dir():
+    if routing_dir is None or not routing_dir.is_dir():
         return []
     min_date = min(cutoff_utc.date(), cutoff_utc.astimezone().date())
     max_date = max(now_utc.date(), now_utc.astimezone().date())
@@ -1159,13 +1159,13 @@ def _load_routing_day_entry(path: Path) -> _RoutingDayEntry | None:
 
 
 def _collect_routing_telemetry(
-    routing_dir: Path,
+    routing_dir: Path | None,
     *,
     window: str,
     cutoff_utc: datetime,
     now_utc: datetime,
 ) -> dict[str, Any]:
-    configured = routing_dir.is_dir()
+    configured = routing_dir is not None and routing_dir.is_dir()
     files = _routing_files_for_window(routing_dir, cutoff_utc, now_utc) if configured else []
     bucket_grid = _build_bucket_grid(cutoff_utc, now_utc, window)
     cutoff_ts = cutoff_utc.timestamp()
@@ -3314,7 +3314,7 @@ def build_evals_snapshot(
             "summary": summary_data["meta"],
             "routing": {
                 "configured": routing_configured,
-                "path": str(routing_dir),
+                "path": str(routing_dir) if routing_dir is not None else "",
                 "files_scanned": routing_data["files_scanned"],
             },
         },
@@ -3559,7 +3559,7 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
             },
             "routing": {
                 "configured": True,
-                "path": "~/.config/magpie/routing",
+                "path": "~/.local/state/amaryl/evals-routing",
                 "files_scanned": len(bucket_grid),
             },
         },

@@ -1427,7 +1427,7 @@ def fetch_sailbox_usage(
         }
 
     api_key = _resolve_secret(
-        env_names=("SAILBOX_API_KEY", "AMARYL_SAILBOX_API_KEY"),
+        env_names=("AMARYL_SAILBOX_API_KEY",),
         file_path=cfg.usage_sailbox_api_key_file,
         cmd=cfg.usage_sailbox_api_key_cmd,
     )
@@ -1447,8 +1447,7 @@ def fetch_sailbox_usage(
         }
 
     base = (
-        os.environ.get("SAILBOX_API_BASE")
-        or os.environ.get("SAILBOX_API_URL")
+        os.environ.get("AMARYL_USAGE_SAILBOX_API_BASE")
         or cfg.usage_sailbox_api_base
         or "https://api.sailbox.dev"
     ).strip().rstrip("/")

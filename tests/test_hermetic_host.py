@@ -23,7 +23,7 @@ def test_ambient_opencode_and_amaryl_env_is_cleared() -> None:
         for n in os.environ
         if n.startswith(("OPENCODE_", "BEADS_", "BD_"))
         or (n.startswith("AMARYL_") and n not in _CONFTEST_OWNED)
-        or n == "WORKER_POOL_STATE"  # read by config.py without an AMARYL_ prefix
+        or n == "WORKER_POOL_STATE"  # legacy private-harness variable, ignored by Amaryl
     )
     assert leaked == [], leaked
     for owned in _CONFTEST_OWNED:

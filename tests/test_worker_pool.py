@@ -134,7 +134,9 @@ def test_worker_pool_config_optional_and_env_overrides(tmp_path: Path, monkeypat
     assert cfg.resolved_worker_pool_state == pool_from_toml
 
     pool_from_env = tmp_path / "env-hosts.json"
-    monkeypatch.setenv("WORKER_POOL_STATE", str(pool_from_env))
+    monkeypatch.setenv("WORKER_POOL_STATE", str(tmp_path / "legacy-hosts.json"))
+    assert load_config(toml_file).resolved_worker_pool_state == pool_from_toml
+    monkeypatch.setenv("AMARYL_WORKER_POOL_STATE", str(pool_from_env))
     cfg2 = load_config(toml_file)
     assert cfg2.resolved_worker_pool_state == pool_from_env
 

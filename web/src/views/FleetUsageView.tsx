@@ -513,7 +513,7 @@ export function FleetUsageView({
                   <div className="flex flex-col gap-2.5">
                     <p className="text-xs text-muted-foreground">
                       {sb?.reason === 'key_not_configured'
-                        ? 'Set SAILBOX_API_KEY (or [usage].sailbox_api_key_file) to query live Sailbox sandboxes.'
+                        ? 'Set AMARYL_SAILBOX_API_KEY (or [usage].sailbox_api_key_file) to query live Sailbox sandboxes.'
                         : sb?.error || `Sailbox API unavailable (${sb?.reason || 'unknown'}).`}
                     </p>
                     {sb?.telemetry_available && (

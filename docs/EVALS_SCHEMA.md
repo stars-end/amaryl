@@ -24,6 +24,8 @@ Environment overrides:
 - `AMARYL_EVALS_CACHE_TTL_SECONDS`
 
 If neither file nor directory exists, **Fleet → Evals** stays quiet with a clean setup hint.
+There is no default routing directory: if both `evals.magpie_routing_dir` and
+`AMARYL_MAGPIE_ROUTING_DIR` are unset, no routing telemetry path is read.
 
 ## Code-Quality Ledger (`evals-ledger.jsonl`)
 

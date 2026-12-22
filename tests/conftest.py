@@ -21,7 +21,8 @@ import pytest
 # every test so a developer shell (or a worker/CI runner with OPENCODE_* exported)
 # cannot turn a unit test into an integration test against the host.
 _ISOLATED_ENV_PREFIXES = ("OPENCODE_", "AMARYL_", "BEADS_", "BD_")
-# Variables with none of those prefixes that Amaryl still reads from the environment.
+# Legacy private-harness variable no longer read by Amaryl; cleared so tests stay blank
+# even when launched from an older host shell.
 _ISOLATED_ENV_EXACT = ("WORKER_POOL_STATE",)
 
 # CLIs whose presence on the host changes Amaryl's behaviour (auth mode, review targets,

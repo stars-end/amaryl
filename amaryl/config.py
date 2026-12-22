@@ -382,7 +382,7 @@ class BoardConfig:
     def resolved_worker_pool_state(self) -> Path:
         if self.web_worker_pool_state is not None:
             return self.web_worker_pool_state
-        env_raw = (os.environ.get("AMARYL_WORKER_POOL_STATE") or os.environ.get("WORKER_POOL_STATE") or "").strip()
+        env_raw = (os.environ.get("AMARYL_WORKER_POOL_STATE") or "").strip()
         if env_raw:
             return _expand(env_raw)
         return Path.home() / ".local/state/worker-pool/hosts.json"
@@ -401,10 +401,10 @@ class BoardConfig:
 
     @property
     def resolved_shipping_speed_dir(self) -> Path:
-        """Snapshot directory: config, then env, then ``$XDG_STATE_HOME/dx-shipping-speed``."""
+        """Snapshot directory: config, then ``AMARYL_SHIPPING_SPEED_DIR``, then ``$XDG_STATE_HOME/dx-shipping-speed``."""
         if self.shipping_speed_dir is not None:
             return self.shipping_speed_dir
-        env_dir = (os.environ.get("AMARYL_SHIPPING_SPEED_DIR") or os.environ.get("DX_SHIPPING_SPEED_STATE_DIR") or "").strip()
+        env_dir = (os.environ.get("AMARYL_SHIPPING_SPEED_DIR") or "").strip()
         if env_dir:
             return _expand(env_dir)
         xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
@@ -415,7 +415,7 @@ class BoardConfig:
     def resolved_alerts_dir(self) -> Path:
         if self.alerts_dir is not None:
             return self.alerts_dir
-        env_dir = (os.environ.get("AMARYL_ALERTS_DIR") or os.environ.get("DX_ALERTS_DIR") or "").strip()
+        env_dir = (os.environ.get("AMARYL_ALERTS_DIR") or "").strip()
         if env_dir:
             return _expand(env_dir)
         xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
@@ -423,13 +423,18 @@ class BoardConfig:
         return base / "dx-alerts"
 
     @property
-    def resolved_evals_magpie_routing_dir(self) -> Path:
+    def resolved_evals_magpie_routing_dir(self) -> Path | None:
+        """Explicit routing telemetry directory from config or ``AMARYL_MAGPIE_ROUTING_DIR``.
+
+        There is no built-in default path, so a public install with no config or env
+        never reads a private provider's routing directory.
+        """
         if self.evals_magpie_routing_dir is not None:
             return self.evals_magpie_routing_dir
         env_dir = (os.environ.get("AMARYL_MAGPIE_ROUTING_DIR") or "").strip()
         if env_dir:
             return _expand(env_dir)
-        return Path.home() / ".config/magpie/routing"
+        return None
 
     @property
     def resolved_evals_ledger_path(self) -> Path:
@@ -1197,7 +1202,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.sidebar_collapse_secondary_sections = _parse_env_bool(
             os.environ["AMARYL_SIDEBAR_COLLAPSE_SECONDARY_SECTIONS"]
         )
-    env_pool_state = (os.environ.get("AMARYL_WORKER_POOL_STATE") or os.environ.get("WORKER_POOL_STATE") or "").strip()
+    env_pool_state = (os.environ.get("AMARYL_WORKER_POOL_STATE") or "").strip()
     if env_pool_state:
         cfg.web_worker_pool_state = _expand(env_pool_state)
     if os.environ.get("AMARYL_PAIR_LAUNCHER_CLI"):
@@ -1267,11 +1272,6 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.usage_sailbox_api_base = _validate_http_origin_url(
             os.environ["AMARYL_USAGE_SAILBOX_API_BASE"], "AMARYL_USAGE_SAILBOX_API_BASE"
         )
-    elif os.environ.get("SAILBOX_API_BASE") or os.environ.get("SAILBOX_API_URL"):
-        cfg.usage_sailbox_api_base = _validate_http_origin_url(
-            os.environ.get("SAILBOX_API_BASE") or os.environ.get("SAILBOX_API_URL") or "",
-            "SAILBOX_API_BASE",
-        )
     if os.environ.get("AMARYL_USAGE_SAILBOX_API_KEY_FILE"):
         cfg.usage_sailbox_api_key_file = _expand(os.environ["AMARYL_USAGE_SAILBOX_API_KEY_FILE"])
     if os.environ.get("AMARYL_USAGE_SAILBOX_TELEMETRY_FILE"):
@@ -1332,7 +1332,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.needs_you_push_enabled = _parse_env_bool(os.environ["AMARYL_PUSH_NEEDS_YOU_ENABLED"])
     if os.environ.get("AMARYL_PUSH_REVIEW_HOLD_ENABLED"):
         cfg.review_hold_push_enabled = _parse_env_bool(os.environ["AMARYL_PUSH_REVIEW_HOLD_ENABLED"])
-    env_alerts_dir = (os.environ.get("AMARYL_ALERTS_DIR") or os.environ.get("DX_ALERTS_DIR") or "").strip()
+    env_alerts_dir = (os.environ.get("AMARYL_ALERTS_DIR") or "").strip()
     if env_alerts_dir:
         cfg.alerts_dir = _expand(env_alerts_dir)
     if os.environ.get("AMARYL_ALERTS_DEFAULT_TTL_SECONDS"):

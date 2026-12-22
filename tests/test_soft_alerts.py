@@ -48,15 +48,19 @@ def test_config_alerts_resolution_toml_and_env(tmp_path: Path, monkeypatch: pyte
     assert cfg.alerts_default_ttl_seconds == 3600
     assert cfg.alerts_push_enabled is False
 
-    # Env overrides TOML
+    # Env overrides TOML; the legacy private variable alone is ignored.
     env_dir = tmp_path / "env-alerts"
-    monkeypatch.setenv("DX_ALERTS_DIR", str(env_dir))
+    monkeypatch.setenv("DX_ALERTS_DIR", str(tmp_path / "legacy-alerts"))
+    monkeypatch.setenv("AMARYL_ALERTS_DIR", str(env_dir))
     monkeypatch.setenv("AMARYL_ALERTS_DEFAULT_TTL_SECONDS", "7200")
     monkeypatch.setenv("AMARYL_ALERTS_PUSH_ENABLED", "true")
     cfg_env = load_config(toml_path)
     assert cfg_env.resolved_alerts_dir == env_dir
     assert cfg_env.alerts_default_ttl_seconds == 7200
     assert cfg_env.alerts_push_enabled is True
+
+    monkeypatch.delenv("AMARYL_ALERTS_DIR", raising=False)
+    assert load_config(toml_path).resolved_alerts_dir == custom_dir
 
     monkeypatch.setenv("AMARYL_ALERTS_DIR", str(tmp_path / "amaryl-alerts"))
     assert load_config(toml_path).resolved_alerts_dir == tmp_path / "amaryl-alerts"

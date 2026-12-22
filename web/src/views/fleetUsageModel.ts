@@ -261,7 +261,7 @@ function buildSailboxBar(sb?: ComputeSailboxUsage | null): MicroBarModel {
       valueText: reason,
       pct: 0,
       tone: 'muted',
-      title: sb?.error || 'Sailbox unavailable (set SAILBOX_API_KEY)',
+      title: sb?.error || 'Sailbox unavailable (set AMARYL_SAILBOX_API_KEY)',
     }
   }
   const maxSb = sb.max_sandboxes || 10

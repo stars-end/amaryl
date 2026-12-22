@@ -252,7 +252,11 @@ Copy `config.example.toml` or run `amaryl init`. Every field can also be overrid
 | `web.allowed_node_keys` | `AMARYL_WEB_ALLOWED_NODE_KEYS` | `[]` |
 | `delivery.command` | `AMARYL_DELIVERY_COMMAND` | `"answer-deliver"` *(empty disables)* |
 | `usage.gateway_enabled` / `gateway_dir` | `AMARYL_USAGE_GATEWAY_DIR` | `false` *(opt-in Magpie adapter)* |
-| `evals.ledger_path` / `magpie_routing_dir` | `AMARYL_EVALS_LEDGER` / `AMARYL_MAGPIE_ROUTING_DIR` | *(unset; see [docs/EVALS_SCHEMA.md](docs/EVALS_SCHEMA.md))* |
+| `usage.sailbox_api_base` / `sailbox_api_key_file` | `AMARYL_USAGE_SAILBOX_API_BASE` / `AMARYL_SAILBOX_API_KEY` | `https://api.sailbox.dev` / *(unset)* |
+| `web.worker_pool_state` | `AMARYL_WORKER_POOL_STATE` | `~/.local/state/worker-pool/hosts.json` |
+| `alerts.dir` | `AMARYL_ALERTS_DIR` | `$XDG_STATE_HOME/dx-alerts` |
+| `shipping_speed.dir` | `AMARYL_SHIPPING_SPEED_DIR` | `$XDG_STATE_HOME/dx-shipping-speed` |
+| `evals.ledger_path` / `magpie_routing_dir` | `AMARYL_EVALS_LEDGER` / `AMARYL_MAGPIE_ROUTING_DIR` | *(unset; no routing default; see [docs/EVALS_SCHEMA.md](docs/EVALS_SCHEMA.md))* |
 | `rex.state_dir` | `AMARYL_STATE_DIR` | `~/.local/state/amaryl` |
 
 ## Documentation

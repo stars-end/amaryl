@@ -187,9 +187,9 @@ def main(argv: list[str]) -> int:
             }
             if pythonpath:
                 env["PYTHONPATH"] = os.pathsep.join(p for p in (pythonpath, os.environ.get("PYTHONPATH", "")) if p)
-            # Also export the prefix-less variable config.py reads for the pool state, so the
+            # Also export the AMARYL_* variable config.py reads for the pool state, so the
             # env route is hostile too, not just the HOME fallback.
-            env["WORKER_POOL_STATE"] = str(pool_dir / "hosts.json")
+            env["AMARYL_WORKER_POOL_STATE"] = str(pool_dir / "hosts.json")
             print(
                 "hermetic pytest: no amaryl/web_dist, OPENCODE_* exported, a connected fake tailscale "
                 f"on PATH, TMPDIR {len(str(tmpdir).encode())} bytes long, a worker pool with a live fake "

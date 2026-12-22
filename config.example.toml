@@ -109,6 +109,7 @@ default_lead = ""
 # Optional command template shown when a lead has no pinned conversation ({lead} is substituted).
 pin_lead_command = ""
 # Optional path to remote worker-pool hosts.json registry (defaults to ~/.local/state/worker-pool/hosts.json; no-ops when absent).
+# Env override: AMARYL_WORKER_POOL_STATE.
 # worker_pool_state = "~/.local/state/worker-pool/hosts.json"
 
 # Optional per-lead visual metadata, ordering, and dynamic role-lens aliases.
@@ -217,7 +218,10 @@ stale_hours = 36
 # cloudflare_api_token_file = "~/.config/amaryl/cloudflare-token"
 # cloudflare_workers_monthly_quota = 10000000
 # cloudflare_do_monthly_quota = 1000000
-# Optional Sailbox sandbox status (or set SAILBOX_API_KEY env var).
+# Optional Sailbox sandbox status. Credentials come from AMARYL_SAILBOX_API_KEY,
+# sailbox_api_key_file, or sailbox_api_key_cmd; the API base defaults to the public endpoint.
+# Env overrides: AMARYL_USAGE_SAILBOX_ENABLED, AMARYL_USAGE_SAILBOX_API_BASE,
+# AMARYL_SAILBOX_API_KEY, AMARYL_USAGE_SAILBOX_API_KEY_FILE, AMARYL_USAGE_SAILBOX_TELEMETRY_FILE.
 # sailbox_enabled = true
 # sailbox_api_base = "https://api.sailbox.dev"
 # sailbox_api_key_file = "~/.config/amaryl/sailbox-key"
@@ -255,7 +259,7 @@ needs_you_push_enabled = true
 
 [alerts]
 # Shared soft-amber blocker/alert dropbox directory (defaults to $XDG_STATE_HOME/dx-alerts or ~/.local/state/dx-alerts).
-# Env overrides: AMARYL_ALERTS_DIR, DX_ALERTS_DIR.
+# Env override: AMARYL_ALERTS_DIR.
 # dir = "~/.local/state/dx-alerts"
 default_ttl_seconds = 86400
 push_enabled = true
@@ -278,6 +282,7 @@ push_enabled = true
 
 [evals]
 # Optional read-only Model Evals sources (Fleet -> Model Evals tab).
+# There is no default routing directory: set magpie_routing_dir or AMARYL_MAGPIE_ROUTING_DIR explicitly.
 # Env overrides: AMARYL_MAGPIE_ROUTING_DIR, AMARYL_EVALS_LEDGER, AMARYL_EVALS_CACHE_TTL_SECONDS.
 # magpie_routing_dir = "~/.config/magpie/routing"
 # ledger_path = "~/.local/state/amaryl/evals-ledger.jsonl"
@@ -286,7 +291,7 @@ cache_ttl_seconds = 120
 [shipping_speed]
 # Fleet -> Shipping Speed tab: read-only pre-computed shipping snapshot (schema_version 1)
 # written by an external collector into latest.json (+ hourly history.jsonl).
-# Env overrides: AMARYL_SHIPPING_SPEED_DIR, DX_SHIPPING_SPEED_STATE_DIR.
+# Env override: AMARYL_SHIPPING_SPEED_DIR.
 # dir = "~/.local/state/dx-shipping-speed"
 
 [scopes]

@@ -319,7 +319,7 @@ def test_usage_tracker_swr_caching_never_blocks_lock_and_serves_api_usage(
 ) -> None:
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf-tok-cache-test")
     monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "cf-acct-cache-test")
-    monkeypatch.setenv("SAILBOX_API_KEY", "sb-key-cache-test")
+    monkeypatch.setenv("AMARYL_SAILBOX_API_KEY", "sb-key-cache-test")
 
     gate = threading.Event()
     calls = {"cf": 0, "sb": 0}
