@@ -7,6 +7,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from amaryl.agy_acp import BACKGROUND_WAKE_PROMPT, AgyAcpManager
 from amaryl.config import BoardConfig
 
@@ -18,7 +20,9 @@ from amaryl.config import BoardConfig
 #  * the task finishes later with `tool_call_update` status "completed" plus spontaneous
 #    agent output, with no session/prompt of ours in flight (AUTOFINISH marker);
 #  * a prompt sent while the task is still running reproduces the upstream bug: the task is
-#    force-cancelled and the agent stalls for a long time.
+#    force-cancelled and the agent stalls for a long time;
+#  * a prompt that is exactly CRON or DURATION replays agy's native Run schedule tool, which
+#    returns at once and whose tool_call never receives a terminal tool_call_update.
 FAKE_BG_ACP_SCRIPT = textwrap.dedent(
     """\
     import json, sys, threading, time
@@ -34,6 +38,11 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
 
     state = {"task_running": False, "turn": 0, "prompts": [], "cancels": 0}
 
+    SCHEDULE_INPUTS = {
+        "CRON": {"CronExpression": "*/15 * * * *"},
+        "DURATION": {"DurationSeconds": 900},
+    }
+
     def update(sid, **upd):
         emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": upd}})
 
@@ -41,6 +50,20 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
         state["task_running"] = False
         update(sid, sessionUpdate="tool_call_update", toolCallId="tc-bg-1", status=status,
                content=[{"type": "content", "content": {"type": "text", "text": text}}])
+
+    def schedule_turn(sid, mid, text):
+        # One turn per marker; the marker is the whole prompt so nothing else can match it.
+        schedule_input = SCHEDULE_INPUTS.get(text.strip())
+        if schedule_input is None:
+            return False
+        # agy's native Run schedule tool returns at once and never sends a terminal
+        # tool_call_update: the tool_call stays "in_progress" in the transcript.
+        update(sid, sessionUpdate="tool_call", toolCallId="tc-schedule-1", name="run_schedule", kind="other",
+               status="in_progress", title="Run schedule", rawInput=schedule_input,
+               content=[{"type": "content", "content": {"type": "text", "text": "Scheduled."}}])
+        update(sid, sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Scheduled it."})
+        emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        return True
 
     for raw in sys.stdin:
         raw = raw.strip()
@@ -65,6 +88,8 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
             text = " ".join(b.get("text", "") for b in (params.get("prompt") or []) if b.get("type") == "text")
             state["prompts"].append(text)
             state["turn"] += 1
+            if schedule_turn(sid, mid, text):
+                continue
             if "START_TASK" in text:
                 state["task_running"] = True
                 update(sid, sessionUpdate="tool_call", toolCallId="tc-bg-1", name="run_command", kind="execute",
@@ -133,24 +158,31 @@ async def _wait_for(mgr: AgyAcpManager, pred, *, timeout: float = 3.0):
     raise AssertionError(f"condition not reached within {timeout}s; last snapshot: {snap}")
 
 
-def test_native_schedule_tool_inputs_mark_background_task() -> None:
-    """Native agy schedule tool calls are visible as background work."""
-    from amaryl.agy_acp import _is_background_capable_tool_call
+def test_background_task_and_schedule_tool_inputs_are_told_apart() -> None:
+    """Background-task inputs latch background_pending; native schedule inputs never do."""
+    from amaryl.agy_acp import _is_background_capable_tool_call, _is_schedule_tool_call
 
-    for key, value in (("CronExpression", "*/15 * * * *"), ("DurationSeconds", 900)):
-        raw_update = {
-            "name": "schedule_task",
-            "rawInput": {key: value},
-            "status": "in_progress",
-        }
+    for key, value in (
+        ("WaitMsBeforeAsync", 10000),
+        ("NotificationTimeoutSeconds", 300),
+        ("run_in_background", True),
+    ):
+        raw_update = {"name": "run_command", "rawInput": {key: value}, "status": "in_progress"}
         assert _is_background_capable_tool_call(raw_update), key
-        args_update = {
-            "name": "schedule_task",
-            "args": {key: value},
-            "status": "in_progress",
-        }
+        args_update = {"name": "run_command", "args": {key: value}, "status": "in_progress"}
         assert _is_background_capable_tool_call(args_update), key
+        assert not _is_schedule_tool_call(raw_update), key
+    for key, value in (("CronExpression", "*/15 * * * *"), ("DurationSeconds", 900)):
+        raw_update = {"name": "run_schedule", "rawInput": {key: value}, "status": "in_progress"}
+        assert not _is_background_capable_tool_call(raw_update), key
+        args_update = {"name": "run_schedule", "args": {key: value}, "status": "in_progress"}
+        assert not _is_background_capable_tool_call(args_update), key
+        assert _is_schedule_tool_call(raw_update), key
+        assert _is_schedule_tool_call(args_update), key
     assert not _is_background_capable_tool_call(
+        {"name": "read_file", "rawInput": {"Path": "README.md"}, "status": "in_progress"}
+    )
+    assert not _is_schedule_tool_call(
         {"name": "read_file", "rawInput": {"Path": "README.md"}, "status": "in_progress"}
     )
 
@@ -162,6 +194,72 @@ def _waiting(snap) -> bool:
 
 def _user_texts(snap) -> list[str]:
     return [str(m.get("text") or "") for m in snap["messages"] if m.get("role") == "user"]
+
+
+def _schedule_tools(snap) -> list[dict]:
+    return [
+        t
+        for m in snap["messages"]
+        for t in (m.get("tools") or [])
+        if isinstance(t, dict) and t.get("id") == "tc-schedule-1"
+    ]
+
+
+async def _run_schedule_turn(mgr: AgyAcpManager, marker: str):
+    """Replay an agy native Run schedule turn whose tool_call never gets a terminal update."""
+    await mgr.get_session("ws:agy", wait_for_load=True)
+    await mgr.send_prompt("ws:agy", marker, source="web")
+    # The turn ends right away and the session must go idle, not wait on the schedule.
+    snap = await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+    assert snap["background_pending"] is False
+    assert snap["background_tasks"] == []
+    assert snap["held_prompt"] is None
+    assert snap["stalled"] is False
+    assert mgr.get_background_status("ws:agy")["background_pending"] is False
+    row = next(r for r in mgr.list_targets() if r["target_name"] == "ws:agy")
+    assert row["state"] == "idle" and "background_pending" not in row
+    return snap
+
+
+@pytest.mark.parametrize("marker", ["CRON", "DURATION"])
+def test_native_schedule_tool_call_does_not_latch_session_in_working(tmp_path: Path, marker: str) -> None:
+    """A Run schedule call returns at once: it must never hold the session or a prompt."""
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            snap = await _run_schedule_turn(mgr, marker)
+
+            # The schedule call is still in the pane data for display.
+            tools = _schedule_tools(snap)
+            assert len(tools) == 1
+            assert tools[0]["title"] == "Run schedule"
+            assert tools[0]["kind"] == "schedule"
+            assert "Scheduled." in str(tools[0].get("summary") or "")
+            assert "Scheduled it." in str(snap["messages"][-1].get("text") or "")
+            assert _user_texts(snap) == [marker]
+
+            # Left alone well past the idle window: still idle, nothing latched.
+            await asyncio.sleep(0.3)
+            snap = await mgr.get_session("ws:agy", ensure_loaded=False)
+            assert snap["state"] == "idle" and snap["background_pending"] is False
+
+            # A prompt sent now is delivered as a normal turn instead of being held.
+            res = await mgr.send_prompt("ws:agy", "FOLLOW_UP", source="web", allow_steer=False)
+            assert res["ok"] is True
+            assert res["status"] in ("queued", "steered")
+            assert res.get("held") is not True
+            snap = await _wait_for(
+                mgr,
+                lambda s: s["state"] == "idle" and any("Reply to: FOLLOW_UP" in str(m.get("text")) for m in s["messages"]),
+            )
+            assert _user_texts(snap).count("FOLLOW_UP") == 1
+            assert snap["background_pending"] is False and snap["held_prompt"] is None
+            assert mgr.get_background_status("ws:agy")["background_pending"] is False
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
 
 
 def test_background_task_keeps_session_waiting_after_end_turn_and_holds_prompts(tmp_path: Path) -> None:
