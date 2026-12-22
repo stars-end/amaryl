@@ -142,6 +142,28 @@ const ISSUE_TITLES = {
 
 const now = () => new Date().toISOString()
 
+/** Canonical work lanes for the Issues view: lane keys stay canonical, leads carry any display_name. */
+const fixtureLanes = [
+  {
+    lane: 'lumen-park',
+    in_flight: [{ why: 'fixture', at: agoMin(20), issue: { id: 'fx-201', title: ISSUE_TITLES['fx-201'], status: 'in_progress', priority: 2 } }],
+    stuck: [],
+    shipped: [],
+  },
+  {
+    lane: 'quill-ferry',
+    in_flight: [{ why: 'fixture', at: agoMin(30), issue: { id: 'fx-211', title: ISSUE_TITLES['fx-211'], status: 'in_progress', priority: 1 } }],
+    stuck: [],
+    shipped: [],
+  },
+  {
+    lane: 'orchid-bay',
+    in_flight: [{ why: 'fixture', at: agoMin(40), issue: { id: 'fx-212', title: ISSUE_TITLES['fx-212'], status: 'in_progress', priority: 1 } }],
+    stuck: [],
+    shipped: [],
+  },
+]
+
 /**
  * Fleet -> Shipping Speed: the same synthetic schema_version-1 snapshot the packaged `--demo`
  * mode serves (amaryl/fixtures/demo_shipping_speed.json), so the e2e, the smoke and the pytest
@@ -278,7 +300,7 @@ const sseClients = new Set()
 /** The queue as served right now: static fixture rows plus their posted comments. */
 const liveQueue = () => ({
   ...queue,
-  items: allGates().map((g) => gateWithComments(g.id)),
+  items: allGates().map((g) => withLeadDisplayQueue(gateWithComments(g.id))),
   counts: { needs_you: allGates().filter((g) => g.needs_you).length },
 })
 
@@ -1372,8 +1394,8 @@ widgetProduct.tracks = [
 // Refreshing a brief re-dates it: `updated_at` moves to "now" and the deltas reset.
 const briefRefreshes = new Map() // repo -> ISO time of the last refresh
 
-function productWithBrief(repo) {
-  const base = repo === 'acme/widgets' ? widgetProduct : product(repo, repo.split('/')[1] || repo, 3 * 3600)
+function productWithBrief(repo, name) {
+  const base = repo === 'acme/widgets' ? widgetProduct : product(repo, name || repo.split('/')[1] || repo, 3 * 3600)
   const refreshedAt = briefRefreshes.get(repo)
   if (!refreshedAt) return base
   return { ...base, updated_at: refreshedAt, summary_age_seconds: Math.max(0, (Date.now() - Date.parse(refreshedAt)) / 1000), deltas_since_summary: 0 }
@@ -1384,7 +1406,13 @@ const scopes = () => ({
   source_state: 'ok',
   scopes_dir: '/fixtures',
   pulse: {},
-  products: [productWithBrief('acme/widgets'), productWithBrief('orchid-bay/ledger')],
+  products: [
+    productWithBrief('acme/widgets'),
+    productWithBrief('orchid-bay/ledger'),
+    // With the lead display_name fixture on, the renamed lead's product scope carries the
+    // server's humanized repo name: the configured display_name must win over it.
+    ...(leadDisplayNames.on ? [productWithBrief('lumen-park', 'Lumen Park')] : []),
+  ],
 })
 
 const usage = {
@@ -1429,12 +1457,22 @@ const agyAccounts = { on: false, active: 'primary', spare: false, fail: false }
  * for a configured lead. Reset by `/__fixture/reset`.
  */
 const leadDisplayNames = { on: false }
+/** The answered gate becomes a stuck delivery with a renamed owner while the fixture is on. */
+const withLeadDisplayQueue = (gate) => {
+  if (!gate || !leadDisplayNames.on || gate.id !== 'fx-gate-answered') return gate
+  return {
+    ...gate,
+    owner_label: 'lumen-park worker',
+    delivery: { ...(gate.delivery || {}), state: 'failed', detail: 'Fixture delivery failed.' },
+  }
+}
 const boardWithLeadDisplayNames = () => {
   if (!leadDisplayNames.on) return emptyBoard
   const names = { 'lumen-park': 'Lumen Park Studio', 'quill-ferry': 'Quill Ferry' }
   return {
     ...emptyBoard,
     leads: emptyBoard.leads.map((row) => (names[row.slug] ? { ...row, display_name: names[row.slug] } : row)),
+    lanes: fixtureLanes,
   }
 }
 const agyAccountsPayload = () => accountFixture(agyAccounts.active, { withSpare: agyAccounts.spare })
@@ -1903,7 +1941,7 @@ const server = createServer(async (req, res) => {
       if (!duplicate) triageWrites.not_needed.push({ issue_id: id, label })
       return json(res, { ok: true, id, label, duplicate })
     }
-    if (p === '/api/work') return json(res, { entries: [], as_of: now() })
+    if (p === '/api/work') return json(res, leadDisplayNames.on ? { lanes: boardWithLeadDisplayNames().lanes, as_of: now() } : { entries: [], as_of: now() })
     if (p === '/api/scopes') return json(res, scopes())
     const scopeRefresh = /^\/api\/scopes\/([^/]+)\/refresh$/.exec(p)
     if (scopeRefresh) {

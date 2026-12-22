@@ -16,8 +16,18 @@
  *      `data-session` carries a display name, the canonical slug is still there, and the
  *      route hash keeps the slug;
  *   4. desktop: the lead is still found by typing its canonical slug into the switcher;
- *   5. phone (390x844): the title bar names the open session by its display name;
- *   6. with the fixture off, no display name is shown anywhere.
+ *   5. phone (390x844): the title bar names the open session by its display name, and the
+ *      phone switcher sheet's repo heading names the lead by its display name (its group
+ *      and row keys stay canonical);
+ *   6. with the fixture off, no display name is shown anywhere;
+ *   7. desktop: the empty-pane quick-pick names the lead by its display name, and picking
+ *      it opens the canonical target;
+ *   8. desktop: the Issues lane heading names the lead by its display name while the lane
+ *      section's aria-label stays the canonical slug;
+ *   9. desktop: Home's brief row and brief pane name the product by the lead's display
+ *      name (over the server's humanized product_name), with canonical row/pane keys;
+ *  10. desktop: the Feed drawer's owner labels follow the display name, leaving unrenamed
+ *      and role-suffixed labels intact.
  *
  * Writes PNGs (`lead-display-<state>-<WxH>.png`) to SHOTS_DIR for lead review; they are CI
  * artifacts, never committed.
@@ -25,7 +35,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
+import { openSeededSessions, seedSlots, slotsDoc } from './seedLayout.mjs'
 import { waitForSessionModel } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
@@ -201,6 +211,135 @@ for (const vp of DESKTOP) {
   })
 }
 
+await gate('7. the empty-pane quick-pick names each lead by its display name and opens the canonical target', async () => {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await displayOn()
+  // A stale target with no URL heals to an empty slot, so the empty canvas renders the quick-pick.
+  await seedSlots(
+    page,
+    slotsDoc({ visible: 1, preset: 'row', slots: [{ targetName: 'ghost:oc', url: null, kind: 'opencode' }] }),
+  )
+  await page.goto(`${BASE}/#/s`)
+  const pick = page.locator('.am-canvas button', { hasText: RENAMED_DISPLAY }).first()
+  await pick.waitFor({ state: 'visible', timeout: 15000 })
+  const pickText = await textOf(pick.locator('span.truncate').first())
+  if (pickText !== RENAMED_DISPLAY) fail(`quick-pick: renamed lead reads "${pickText}", expected "${RENAMED_DISPLAY}"`)
+  else log(`quick-pick: renamed lead reads "${pickText}"`)
+  const other = page.locator('.am-canvas button', { hasText: OTHER_DISPLAY }).first()
+  const otherText = await textOf(other.locator('span.truncate').first())
+  if (otherText !== OTHER_DISPLAY) fail(`quick-pick: second renamed lead reads "${otherText}"`)
+  else log(`quick-pick: second renamed lead reads "${otherText}"`)
+  const plainPick = page.locator('.am-canvas button', { hasText: PLAIN }).first()
+  const plainPickText = await textOf(plainPick.locator('span.truncate').first())
+  if (plainPickText !== PLAIN) fail(`quick-pick: unrenamed lead reads "${plainPickText}", expected ${PLAIN}`)
+  else log(`quick-pick: unrenamed lead reads "${plainPickText}"`)
+  const quickAttrs = await page
+    .locator('.am-canvas button')
+    .evaluateAll((els) => els.flatMap((el) => [...el.attributes].map((a) => a.value)))
+  if (quickAttrs.some((v) => displayNames.some((d) => v.includes(d)))) {
+    fail('quick-pick: a quick-pick button attribute carries the display name')
+  }
+  await shot(page, 'quickpick', '1440x900')
+  // Picking the renamed lead opens its canonical target, never the display name.
+  await pick.click()
+  const trigger = page.locator(`[data-pane-slot="0"] ${TRIGGER}`)
+  await trigger.waitFor({ state: 'visible', timeout: 8000 })
+  const opened = await trigger.getAttribute('data-session')
+  if (opened !== `${RENAMED}:oc`) fail(`quick-pick: picking the renamed lead opened "${opened}", expected ${RENAMED}:oc`)
+  else log(`quick-pick: picking the renamed lead opens the canonical target ${opened}`)
+  await assertKeysCanonical(page, 'quick-pick-opened-1440x900')
+  await ctx.close()
+})
+
+await gate('8. the Issues lane heading shows the display name; the lane key stays canonical', async () => {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await displayOn()
+  await page.goto(`${BASE}/#/issues`)
+  await page.locator('[data-route="issues"]').waitFor({ state: 'visible', timeout: 15000 })
+  const lane = page.locator(`.am-view section[aria-label="${RENAMED}"]`)
+  await lane.waitFor({ state: 'visible', timeout: 10000 })
+  const heading = await textOf(lane.locator('h3').first())
+  if (heading !== RENAMED_DISPLAY) fail(`issues lane: heading is "${heading}", expected "${RENAMED_DISPLAY}"`)
+  else log(`issues lane: heading reads "${heading}"`)
+  const second = page.locator(`.am-view section[aria-label="${OTHER_DISPLAY.toLowerCase()}"]`)
+  if ((await second.count()) !== 0) fail(`issues lane: a section aria-label carries the display name "${OTHER_DISPLAY}"`)
+  const plainLane = page.locator(`.am-view section[aria-label="${PLAIN}"]`)
+  const plainHeading = await textOf(plainLane.locator('h3').first())
+  if (plainHeading !== PLAIN) fail(`issues lane: unrenamed heading is "${plainHeading}", expected ${PLAIN}`)
+  else log(`issues lane: unrenamed heading stays "${plainHeading}"`)
+  const ariaLabels = await page.locator('.am-view section[aria-label]').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') || ''))
+  if (!ariaLabels.includes(RENAMED) || ariaLabels.some((l) => displayNames.some((d) => l.includes(d)))) {
+    fail(`issues lane: section aria-labels are ${JSON.stringify(ariaLabels)}`)
+  } else log(`issues lane: section aria-labels stay canonical (${JSON.stringify(ariaLabels)})`)
+  await assertKeysCanonical(page, 'issues-1440x900')
+  await shot(page, 'issues', '1440x900')
+  await ctx.close()
+})
+
+await gate('9. Home briefs name the product by the lead display name; row and pane keys stay canonical', async () => {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await displayOn()
+  await page.goto(`${BASE}/#/home`)
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  const row = page.locator(`[data-testid="inbox-brief-row"][data-repo="${RENAMED}"]`)
+  await row.waitFor({ state: 'visible', timeout: 10000 })
+  const rowTitle = (await row.locator('button').first().innerText()).split('\n')[0].trim()
+  if (rowTitle !== RENAMED_DISPLAY) fail(`home brief: row title is "${rowTitle}", expected "${RENAMED_DISPLAY}" (over the product_name)`)
+  else log(`home brief: row title reads "${rowTitle}"`)
+  const rowKey = await row.getAttribute('data-key')
+  if (rowKey !== `brief:${RENAMED}`) fail(`home brief: row key is "${rowKey}", expected brief:${RENAMED}`)
+  const refreshName = await row.locator('[data-testid="brief-row-refresh"]').getAttribute('aria-label')
+  if (refreshName !== `Refresh ${RENAMED_DISPLAY} brief`) fail(`home brief: refresh label is "${refreshName}"`)
+  const plainRow = page.locator('[data-testid="inbox-brief-row"][data-repo="orchid-bay/ledger"]')
+  const plainTitle = (await plainRow.locator('button').first().innerText()).split('\n')[0].trim()
+  if (plainTitle !== 'ledger') fail(`home brief: unrenamed product title is "${plainTitle}", expected ledger`)
+  else log(`home brief: unrenamed product title stays "${plainTitle}"`)
+  await row.locator('button').first().click()
+  const pane = page.locator(`[data-testid="brief-pane"][data-repo="${RENAMED}"]`)
+  await pane.waitFor({ state: 'visible', timeout: 5000 })
+  const paneName = await textOf(pane.locator('[data-testid="brief-name"]'))
+  if (paneName !== RENAMED_DISPLAY) fail(`home brief: pane name is "${paneName}", expected "${RENAMED_DISPLAY}"`)
+  else log(`home brief: pane name reads "${paneName}"`)
+  await assertKeysCanonical(page, 'home-brief-1440x900')
+  await shot(page, 'home-brief', '1440x900')
+  await ctx.close()
+})
+
+await gate('10. the Feed drawer owner labels follow the display name; unrenamed and suffixed labels stay intact', async () => {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await displayOn()
+  await page.goto(`${BASE}/#/home`)
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  await page.keyboard.press('Control+i')
+  const rail = page.locator('[data-testid="inbox-rail"]')
+  await rail.waitFor({ state: 'visible', timeout: 5000 })
+  await rail.locator('[data-testid="inbox-rail-tab-feed"]').click()
+  const feed = rail.locator('#inbox-rail-panel-feed')
+  await feed.waitFor({ state: 'visible', timeout: 5000 })
+  const needs = feed.locator('section[aria-label="Needs you"]')
+  await needs.waitFor({ state: 'visible', timeout: 5000 })
+  const renamedCard = await needs.locator('button', { hasText: 'Ship the retry patch behind a flag?' }).first().innerText()
+  if (!renamedCard.includes(RENAMED_DISPLAY) || renamedCard.includes(RENAMED)) {
+    fail(`feed needs: renamed owner label is ${JSON.stringify(renamedCard)}`)
+  } else log(`feed needs: owner label reads "${RENAMED_DISPLAY}"`)
+  const suffixedCard = await needs.locator('button', { hasText: 'Cut over the read replica?' }).first().innerText()
+  if (!suffixedCard.includes(`${OTHER_DISPLAY} owner`) || suffixedCard.includes('quill-ferry owner')) {
+    fail(`feed needs: suffixed owner label is ${JSON.stringify(suffixedCard)}`)
+  } else log(`feed needs: suffixed owner label reads "${OTHER_DISPLAY} owner"`)
+  const plainCard = await needs.locator('button', { hasText: 'Rename the feature flag?' }).first().innerText()
+  if (!plainCard.includes(`${PLAIN} owner`)) fail(`feed needs: unrenamed owner label is ${JSON.stringify(plainCard)}`)
+  else log(`feed needs: unrenamed owner label stays "${PLAIN} owner"`)
+  const stuck = feed.locator('section[aria-label="Stuck deliveries and review holds"]')
+  await stuck.waitFor({ state: 'visible', timeout: 5000 })
+  const stuckText = await stuck.innerText()
+  if (!stuckText.includes(`${RENAMED_DISPLAY} worker`) || stuckText.includes(`${RENAMED} worker`)) {
+    fail(`feed stuck: owner label is ${JSON.stringify(stuckText)}`)
+  } else log(`feed stuck: owner label reads "${RENAMED_DISPLAY} worker"`)
+  await assertKeysCanonical(page, 'feed-1440x900')
+  await shot(page, 'feed', '1440x900')
+  await ctx.close()
+})
+
 await gate(`${PHONE.tag}: 1. the phone title bar names the open session by its display name; 3. keys stay canonical`, async () => {
   const { ctx, page } = await newPage({ width: PHONE.width, height: PHONE.height })
   await displayOn()
@@ -211,8 +350,34 @@ await gate(`${PHONE.tag}: 1. the phone title bar names the open session by its d
   else fail(`${PHONE.tag}: the phone title reads "${title}" (open repo "${open}"), expected a display name`)
   // Whatever is open, its key is the canonical repo.
   if (open && displayNames.some((d) => open.includes(d))) fail(`${PHONE.tag}: the phone title's repo key is "${open}"`)
+  // The phone switcher sheet names each repo group by the lead's display name, keys canonical.
+  await page.locator('.oc-phone-bar [data-testid="session-switcher"]').click()
+  const sheet = page.locator('[data-testid="phone-repo-sheet"]')
+  await sheet.waitFor({ state: 'visible', timeout: 5000 })
+  const renamedGroup = sheet.locator(`[data-testid="phone-repo-sheet-group"][data-repo="${RENAMED}"]`)
+  await renamedGroup.waitFor({ state: 'visible', timeout: 5000 })
+  const renamedHeading = await textOf(renamedGroup.locator('[data-testid="phone-repo-sheet-group-name"]'))
+  if (renamedHeading !== RENAMED_DISPLAY) fail(`${PHONE.tag}: phone sheet group heading is "${renamedHeading}", expected "${RENAMED_DISPLAY}"`)
+  else log(`the phone sheet group heading reads "${renamedHeading}"`)
+  const otherHeading = await textOf(
+    sheet.locator(`[data-testid="phone-repo-sheet-group"][data-repo="quill-ferry"] [data-testid="phone-repo-sheet-group-name"]`),
+  )
+  if (otherHeading !== OTHER_DISPLAY) fail(`${PHONE.tag}: phone sheet second heading is "${otherHeading}"`)
+  else log(`the phone sheet second heading reads "${otherHeading}"`)
+  const plainHeading = await textOf(
+    sheet.locator(`[data-testid="phone-repo-sheet-group"][data-repo="${PLAIN}"] [data-testid="phone-repo-sheet-group-name"]`),
+  )
+  if (plainHeading !== PLAIN) fail(`${PHONE.tag}: phone sheet unrenamed heading is "${plainHeading}", expected ${PLAIN}`)
+  else log(`the phone sheet unrenamed heading stays "${plainHeading}"`)
+  const sheetKeys = await sheet
+    .locator('[data-testid="phone-repo-sheet-row"]')
+    .evaluateAll((els) => els.flatMap((el) => ['data-key', 'data-repo'].map((a) => el.getAttribute(a)).filter(Boolean)))
+  const leakedSheet = sheetKeys.filter((k) => displayNames.some((d) => k.includes(d)))
+  if (leakedSheet.length) fail(`${PHONE.tag}: a phone sheet key carries the display name: ${JSON.stringify(leakedSheet)}`)
+  else log(`the phone sheet row keys stay canonical (${sheetKeys.length} keys checked)`)
   await assertKeysCanonical(page, PHONE.tag)
   await shot(page, 'on', PHONE.tag)
+  await shot(page, 'sheet', PHONE.tag)
   await ctx.close()
 })
 
@@ -223,6 +388,16 @@ await gate('6. with the fixture off, no display name is shown', async () => {
   const label = await textOf(page.locator(`[data-pane-slot="0"] ${TRIGGER} [data-testid="switcher-repo"]`))
   if (displayNames.some((d) => label.includes(d))) fail(`off: the display name is shown with the fixture off ("${label}")`)
   else log(`no display name with the fixture off (column 1 reads "${label}")`)
+  await page.goto(`${BASE}/#/home`)
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  const homeText = await page.locator('body').innerText()
+  if (displayNames.some((d) => homeText.includes(d))) fail('off: a display name is shown on Home with the fixture off')
+  else log('off: Home shows no display name')
+  await page.goto(`${BASE}/#/issues`)
+  await page.locator('[data-route="issues"]').waitFor({ state: 'visible', timeout: 15000 })
+  const issuesText = await page.locator('body').innerText()
+  if (displayNames.some((d) => issuesText.includes(d))) fail('off: a display name is shown on Issues with the fixture off')
+  else log('off: Issues shows no display name')
   await shot(page, 'off', '1440x900')
   await control('')
   await ctx.close()
