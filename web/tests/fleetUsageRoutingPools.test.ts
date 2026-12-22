@@ -40,7 +40,7 @@ describe('fleetUsageModel: routing pools & overflow chains', () => {
     assert.equal(view.show, true)
     assert.deepEqual(
       view.rows.map((row: any) => row.id),
-      ['studio-flash', 'studio-worker'],
+      ['studio-flash', 'studio-worker', 'studio-long-hop'],
     )
     const flash = view.rows[0]
     assert.equal(flash.name, 'Studio Flash')
@@ -188,7 +188,7 @@ describe('fleetUsageModel: routing pools & overflow chains', () => {
     const view = model.buildRoutingPoolsModel(data, NOW)
     assert.deepEqual(
       view.rows.map((row: any) => row.id),
-      ['studio-flash', 'studio-worker'],
+      ['studio-flash', 'studio-worker', 'studio-long-hop'],
     )
     assert.equal(view.rows[0].hops.length, 6)
     assert.doesNotMatch(render(data), /someone\.example\.com|leak@example\.com/)
@@ -228,6 +228,30 @@ describe('FleetUsageView: Routing Pools & Overflow Chains card', () => {
     }
     assert.equal((card.match(/data-testid="routing-hop-pill"/g) || []).length > 10, true)
     assert.doesNotMatch(card, /@/)
+  })
+
+  it('wraps a long active-hop label instead of forcing the header badge past the card', () => {
+    const html = render(fleetUsageFixture())
+    const rowAt = html.indexOf('data-routing-group="studio-long-hop"')
+    assert.ok(rowAt >= 0, 'long-model group row missing')
+    const row = html.slice(rowAt, html.indexOf('data-card="llm-logins"'))
+    const badgeAt = row.indexOf('data-testid="routing-active-summary"')
+    assert.ok(badgeAt >= 0, 'long-model active summary badge missing')
+    const badgeTag = row.slice(row.lastIndexOf('<span', badgeAt), row.indexOf('>', badgeAt) + 1)
+    // The base badge is `w-fit shrink-0 whitespace-nowrap`; without a cap a long
+    // model id pushes the badge ~207px past the card edge on a 390px phone.
+    for (const cls of ['max-w-full', 'whitespace-normal', 'break-words']) {
+      assert.ok(badgeTag.includes(cls), `active summary badge missing "${cls}": ${badgeTag}`)
+    }
+    // The full label stays readable and is repeated in the tooltip.
+    const longId = 'lakeshore-quarry-ultra-long-context-reasoner-preview-2026-12-22-extended-thinking'
+    assert.ok(row.includes(`serving · Lakeshore Quarry · ${longId}`), 'long active hop label was cut')
+    assert.ok(badgeTag.includes(`title="Active hop: serving · Lakeshore Quarry · ${longId}"`), 'badge tooltip missing the full label')
+    const pillAt = row.indexOf('data-testid="routing-hop-pill"')
+    const pillTag = row.slice(row.lastIndexOf('<span', pillAt), row.indexOf('>', pillAt) + 1)
+    for (const cls of ['max-w-full', 'min-w-0', 'whitespace-normal', 'break-words', 'rounded-full']) {
+      assert.ok(pillTag.includes(cls), `hop pill missing "${cls}": ${pillTag}`)
+    }
   })
 
   it('is opt-in: no card when the backend sends no routing groups', () => {
