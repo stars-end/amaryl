@@ -30,6 +30,7 @@ const UL_LINE_RE = /^\s*[-*]\s+/
 const OL_LINE_RE = /^\s*\d+\.\s+/
 const OL_START_RE = /^\s*(\d+)\.\s+/
 const NESTED_INDENT_RE = /^\s{2,}/
+const INDENTED_LINE_RE = /^\s+/
 
 function pushText(out: InlineToken[], value: string) {
   if (!value) return
@@ -243,7 +244,7 @@ function parseList(
     }
 
     // Indented bullets inside an ordered item stay with that item as a sub-list.
-    if (ordered && UL_LINE_RE.test(line) && NESTED_INDENT_RE.test(line) && current) {
+    if (ordered && UL_LINE_RE.test(line) && INDENTED_LINE_RE.test(line) && current) {
       const subItems = (current.subItems ??= [])
       activeSub = { nested: false, text: line.replace(UL_LINE_RE, '') }
       subItems.push(activeSub)
@@ -267,7 +268,7 @@ function parseList(
       const followedByItem = k < lines.length && itemRe.test(lines[k])
       // A fence belongs to the current item when indented, directly attached,
       // or separating two items of the same list.
-      const owned = NESTED_INDENT_RE.test(line) || !previousWasBlank || followedByItem
+      const owned = INDENTED_LINE_RE.test(line) || !previousWasBlank || followedByItem
       if (owned) {
         const codeBlocks = (current.codeBlocks ??= [])
         codeBlocks.push({ lang: line.trimStart().slice(3).trim(), code: buf.join('\n') })
@@ -286,7 +287,7 @@ function parseList(
         break
       }
       const next = lines[k]
-      if (itemRe.test(next) || NESTED_INDENT_RE.test(next) || next.trimStart().startsWith('```')) {
+      if (itemRe.test(next) || INDENTED_LINE_RE.test(next) || next.trimStart().startsWith('```')) {
         // Next item, indented continuation, or a fence decided by its own branch.
         previousWasBlank = true
         i = k
@@ -297,18 +298,21 @@ function parseList(
       break
     }
 
-    // Unindented list marker of the other kind starts a separate list.
-    if ((ordered && UL_LINE_RE.test(line)) || (!ordered && OL_LINE_RE.test(line))) {
-      break
-    }
+    const indented = INDENTED_LINE_RE.test(line)
+    if (!indented) {
+      // Unindented list marker of the other kind starts a separate list.
+      if ((ordered && UL_LINE_RE.test(line)) || (!ordered && OL_LINE_RE.test(line))) {
+        break
+      }
 
-    if (
-      HEADING_LINE_RE.test(line) ||
-      HR_LINE_RE.test(line) ||
-      QUOTE_LINE_RE.test(line) ||
-      (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
-    ) {
-      break
+      if (
+        HEADING_LINE_RE.test(line) ||
+        HR_LINE_RE.test(line) ||
+        QUOTE_LINE_RE.test(line) ||
+        (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
+      ) {
+        break
+      }
     }
 
     // Indented paragraphs and lazy continuation lines belong to the current item.
