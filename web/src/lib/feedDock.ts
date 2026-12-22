@@ -197,3 +197,80 @@ export function saveRailTab(tab: RailTab, storage: WritableStorage | null = defa
     /* ignore */
   }
 }
+
+// ---- Published artifacts reviewed from the Inbox ----
+// A published artifact (GET /api/artifacts, status "ready") waits in the Inbox's
+// Discussions & Artifacts section until the founder has looked at it. Done, or
+// a draft queued from it, marks it reviewed. The mark is the client's alone: it
+// lives here, never on the server, and only hides the Inbox row. The artifact
+// itself stays in the Artifacts tab (#/artifacts) for good; nothing is deleted.
+export const ARTIFACT_REVIEWED_KEY = 'amaryl.inbox.artifacts.reviewed.v1'
+
+/** The store's opaque artifact id: exactly 64 lowercase hex characters (lib/artifactsGallery.ts). */
+const ARTIFACT_ID_RE = /^[0-9a-f]{64}$/
+
+/** The reviewed set from storage: only well-shaped ids survive, and nothing here ever throws. */
+export function loadReviewedArtifacts(storage: ReadableStorage | null = defaultStorage()): ReadonlySet<string> {
+  try {
+    const raw = storage?.getItem(ARTIFACT_REVIEWED_KEY)
+    if (!raw) return new Set()
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && ARTIFACT_ID_RE.test(id)))
+  } catch {
+    return new Set()
+  }
+}
+
+/** Persist the reviewed set. A storage that refuses (private mode, quota) is ignored: the Inbox still works for this session. */
+export function saveReviewedArtifacts(reviewed: ReadonlySet<string>, storage: WritableStorage | null = defaultStorage()): void {
+  try {
+    storage?.setItem(ARTIFACT_REVIEWED_KEY, JSON.stringify([...reviewed]))
+  } catch {
+    /* ignore */
+  }
+}
+
+// ---- Side-by-side Artifact pane width ----
+// Opening a published artifact shows it beside the session that owns it, so a
+// draft queued from it lands in a composer the founder can see. The pane is one
+// column of the workspace at these tiers:
+//   phone   (< 768px)       the whole screen, a sheet with a Back bar
+//   laptop  (768–2199px)    about 55%, with a Full option
+//   ultra   (>= ULTRA_PX)   about 45%, with a 1/3 · 1/2 · Full toggle
+// The phone tier's edge is the shell's own (sessions/layoutProfiles.ts
+// PHONE_SHELL_MAX_PX): below it the session canvas is already one full-screen pane.
+export const PHONE_PANE_MAX_PX = 767
+
+/** The compact width choices the pane offers, narrowest first. */
+export const ARTIFACT_PANE_CHOICES = ['third', 'half', 'full'] as const
+export type ArtifactPaneChoice = (typeof ARTIFACT_PANE_CHOICES)[number]
+
+/** The default choice at each tier: what the pane opens at before the founder widens it. */
+export const ARTIFACT_PANE_DEFAULT_CHOICE: ArtifactPaneChoice = 'half'
+
+/** Share of the workspace each non-full choice takes. */
+const ARTIFACT_PANE_SHARE: Record<Exclude<ArtifactPaneChoice, 'full'>, { phone: number; laptop: number; ultra: number }> = {
+  third: { phone: 1, laptop: 1 / 3, ultra: 1 / 3 },
+  half: { phone: 1, laptop: 0.55, ultra: 0.45 },
+}
+
+export type ArtifactPaneTier = 'phone' | 'laptop' | 'ultra'
+
+/** The width tier of a viewport: phone below 768, ultra at and above ULTRA_PX, laptop between. */
+export function artifactPaneTier(viewportWidth: number): ArtifactPaneTier {
+  if (viewportWidth <= PHONE_PANE_MAX_PX) return 'phone'
+  if (viewportWidth >= ULTRA_PX) return 'ultra'
+  return 'laptop'
+}
+
+/**
+ * The pane's width in px for a viewport and a width choice. Full is the whole
+ * workspace; on a phone every choice is the whole screen. Whole pixels, and
+ * never less than 1.
+ */
+export function artifactPaneWidth(viewportWidth: number, choice: ArtifactPaneChoice): number {
+  const tier = artifactPaneTier(viewportWidth)
+  if (choice === 'full' || tier === 'phone') return Math.max(1, Math.round(viewportWidth))
+  return Math.max(1, Math.round(viewportWidth * ARTIFACT_PANE_SHARE[choice][tier]))
+}

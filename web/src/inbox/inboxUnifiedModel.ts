@@ -15,6 +15,7 @@ import type {
 } from '../types'
 import type { FeedItem } from '../shell/feedModel.ts'
 import { partitionInbox } from '../lib/inboxModel.ts'
+import { parseArtifactManifest, type ArtifactManifest } from '../lib/artifactsGallery.ts'
 import { routeHash } from '../app/route.ts'
 import {
   formatTrackStatusWord,
@@ -83,6 +84,29 @@ export interface InboxArtifactItem {
   rejections: WidgetRejection[]
 }
 
+/**
+ * A published artifact (`GET /api/artifacts`, status `ready`) the founder has
+ * not reviewed yet. Unlike `InboxArtifactItem` (a session's latest inline
+ * widget) this is a stored file set: it opens in the side-by-side Artifact pane
+ * beside its owning session, and it carries a Done action. Done is client-side
+ * only (`lib/feedDock.ts`): it hides this row and never touches the artifact.
+ */
+export interface InboxPublishedArtifactItem {
+  kind: 'published'
+  key: string
+  /** The store's opaque id; the one handle the pane, the gallery and the reviewed set share. */
+  artifactId: string
+  /** The session that owns it, from the manifest: where a draft is queued. */
+  targetName: string
+  repo: string
+  title: string
+  createdAt: string
+  manifest: ArtifactManifest
+}
+
+/** Anything in the Discussions & Artifacts section: a session widget or a published artifact. */
+export type InboxArtifactRow = InboxArtifactItem | InboxPublishedArtifactItem
+
 export interface InboxBriefItem {
   kind: 'brief'
   key: string
@@ -109,7 +133,8 @@ export interface InboxData {
   waiting: QueueItem[]
   /** Open gates a lead asked to withdraw; collapsed into one strip, never counted as live. */
   withdrawn: QueueItem[]
-  artifacts: InboxArtifactItem[]
+  /** Discussions & Artifacts: each session's latest widget, then published artifacts not yet reviewed. */
+  artifacts: InboxArtifactRow[]
   briefs: InboxBriefItem[]
   alerts: InboxUpdateItem[]
   updates: InboxUpdateItem[]
@@ -128,7 +153,7 @@ export interface InboxSessionBundle {
 }
 
 export interface InboxSelection {
-  kind: 'ask' | 'artifact' | 'brief' | 'update' | 'none'
+  kind: 'ask' | 'artifact' | 'published' | 'brief' | 'update' | 'none'
   key: string | null
 }
 
@@ -137,6 +162,10 @@ export function askKey(id: string): string {
 }
 export function artifactKey(targetName: string, messageId: string): string {
   return `artifact:${targetName}:${messageId}`
+}
+/** The Inbox key of a published artifact. `published:` keeps it apart from a session widget's `artifact:` key. */
+export function publishedArtifactKey(artifactId: string): string {
+  return `published:${artifactId}`
 }
 export function briefKey(repo: string): string {
   return `brief:${repo}`
@@ -154,6 +183,8 @@ export function parseSelectionKey(key: string | null | undefined): InboxSelectio
       return { kind: 'ask', key }
     case 'artifact':
       return { kind: 'artifact', key }
+    case 'published':
+      return { kind: 'published', key }
     case 'brief':
       return { kind: 'brief', key }
     case 'update':
@@ -227,6 +258,46 @@ export function buildArtifactItems(sessions: InboxSessionBundle[]): InboxArtifac
     if (byLabel !== 0) return byLabel
     return a.targetName.localeCompare(b.targetName)
   })
+}
+
+/** True for a published artifact: the server's own status word, case-insensitive; anything else is not waiting on the founder. */
+function isReadyArtifact(manifest: Pick<ArtifactManifest, 'status'>): boolean {
+  return manifest.status.trim().toLowerCase() === 'ready'
+}
+
+/**
+ * The published artifacts waiting in the Inbox: every `ready` manifest of the
+ * listing that is not yet reviewed, newest first, ties by id.
+ *
+ * The listing is agent-produced and untrusted, so it is read through the
+ * gallery's own `parseArtifactManifest`: a manifest that is not shaped like one
+ * never becomes a row, and a listing that repeats an id is listed once.
+ * `reviewed` is the client's reviewed set (lib/feedDock.ts); a reviewed
+ * artifact is left out here and nowhere else, so it stays in `#/artifacts`.
+ */
+export function buildPublishedArtifactItems(
+  listing: readonly unknown[] | null | undefined,
+  reviewed: ReadonlySet<string> = new Set(),
+): InboxPublishedArtifactItem[] {
+  const seen = new Set<string>()
+  const items: InboxPublishedArtifactItem[] = []
+  for (const entry of Array.isArray(listing) ? listing : []) {
+    const manifest = parseArtifactManifest(entry)
+    if (!manifest || !isReadyArtifact(manifest) || reviewed.has(manifest.id) || seen.has(manifest.id)) continue
+    seen.add(manifest.id)
+    items.push({
+      kind: 'published',
+      key: publishedArtifactKey(manifest.id),
+      artifactId: manifest.id,
+      targetName: manifest.ownerTarget,
+      repo: manifest.repo,
+      title: manifest.title,
+      createdAt: manifest.createdAt,
+      manifest,
+    })
+  }
+  // Newest first, ties by id: the gallery's own order, so the Inbox and #/artifacts agree.
+  return items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.artifactId < b.artifactId ? 1 : -1))
 }
 
 export function buildBriefItems(products: ProductScope[] = []): InboxBriefItem[] {
@@ -390,8 +461,11 @@ export interface HomeInboxData {
   withdrawn: QueueItem[]
   /** Open gates in the server's flat order (one list). */
   gates: QueueItem[]
-  /** Latest session widget per session, one row each. */
-  artifacts: InboxArtifactItem[]
+  /**
+   * Discussions & Artifacts: each session's latest widget, then the published
+   * artifacts not yet reviewed. One list, so the section badge is its length.
+   */
+  artifacts: InboxArtifactRow[]
   /** One brief per repo, in product order. */
   briefs: InboxBriefItem[]
   /** Active error/critical alerts, newest first; rendered above Updates. */
@@ -406,6 +480,7 @@ export interface HomeInboxData {
 export type HomeInboxSelection =
   | { kind: 'gate'; key: string; item: QueueItem; bucket: 'priority' | 'other' | 'answered' | 'withdrawn' }
   | { kind: 'artifact'; key: string; item: InboxArtifactItem }
+  | { kind: 'published'; key: string; item: InboxPublishedArtifactItem }
   | { kind: 'brief'; key: string; item: InboxBriefItem }
   | { kind: 'update'; key: string; item: InboxUpdateItem }
   | { kind: 'none'; key: null; item: null }
@@ -423,6 +498,14 @@ export function buildHomeInboxData(input: {
   needs: QueueItem[]
   waiting?: QueueItem[]
   sessions?: InboxSessionBundle[]
+  /**
+   * The `/api/artifacts` listing, as the app already loaded it for the
+   * Artifacts tab. Only `ready` manifests not in `reviewedArtifacts` become
+   * rows (`buildPublishedArtifactItems`); no listing means no published rows.
+   */
+  artifacts?: readonly unknown[] | null
+  /** The client's reviewed set (lib/feedDock.ts): a reviewed artifact is not waiting in the Inbox. */
+  reviewedArtifacts?: ReadonlySet<string>
   products?: ProductScope[]
   feed?: FeedItem[]
   alerts?: SoftAlert[]
@@ -435,7 +518,8 @@ export function buildHomeInboxData(input: {
     waiting,
     withdrawn,
     gates: [...priority, ...other],
-    artifacts: buildArtifactItems(input.sessions || []),
+    // Session widgets first: they belong to a live turn. Published artifacts follow, newest first.
+    artifacts: [...buildArtifactItems(input.sessions || []), ...buildPublishedArtifactItems(input.artifacts, input.reviewedArtifacts)],
     briefs: buildBriefItems(input.products || []),
     alerts: buildAlertItems(input.alerts || []),
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
@@ -443,6 +527,16 @@ export function buildHomeInboxData(input: {
     gateCount,
     gatesPill: gateCount === 0 ? gatePillLabel(0) : null,
   }
+}
+
+/**
+ * The session widget the default selection falls through to, or null. Only a
+ * session widget: a published artifact (`kind: 'published'`) is never the
+ * default, because selecting one opens the side-by-side Artifact pane beside
+ * its owning session, and that workspace change should happen only on purpose.
+ */
+function defaultArtifactKey(artifacts: readonly InboxArtifactRow[]): string | null {
+  return artifacts.find((i): i is InboxArtifactItem => i.kind === 'artifact')?.key ?? null
 }
 
 /**
@@ -459,7 +553,8 @@ export function defaultHomeInboxSelection(
   if (data.priority[0]) return askKey(data.priority[0].id)
   if (data.other[0]) return askKey(data.other[0].id)
   if (data.waiting[0]) return askKey(data.waiting[0].id)
-  if (data.artifacts[0]) return data.artifacts[0].key
+  const artifact = defaultArtifactKey(data.artifacts)
+  if (artifact) return artifact
   if (data.briefs[0]) return data.briefs[0].key
   if ((data.alerts || [])[0]) return data.alerts![0].key
   if (data.updates[0]) return data.updates[0].key
@@ -482,8 +577,13 @@ export function findHomeInboxSelection(data: HomeInboxLookup, key: string | null
     if (withdrawn) return { kind: 'gate', key: sel.key, item: withdrawn, bucket: 'withdrawn' }
   }
   if (sel.kind === 'artifact' && sel.key) {
-    const artifact = data.artifacts.find((i) => i.key === sel.key)
+    // The predicate is a type guard, so a hit is a session widget and nothing else.
+    const artifact = data.artifacts.find((i): i is InboxArtifactItem => i.kind === 'artifact' && i.key === sel.key)
     if (artifact) return { kind: 'artifact', key: sel.key, item: artifact }
+  }
+  if (sel.kind === 'published' && sel.key) {
+    const published = data.artifacts.find((i): i is InboxPublishedArtifactItem => i.kind === 'published' && i.key === sel.key)
+    if (published) return { kind: 'published', key: sel.key, item: published }
   }
   if (sel.kind === 'brief' && sel.key) {
     const brief = data.briefs.find((i) => i.key === sel.key)
@@ -547,7 +647,8 @@ export function defaultInboxSelection(data: InboxData, opts?: { routeAskId?: str
   if (data.priority[0]) return askKey(data.priority[0].id)
   if (data.other[0]) return askKey(data.other[0].id)
   if (data.waiting[0]) return askKey(data.waiting[0].id)
-  if (data.artifacts[0]) return data.artifacts[0].key
+  const artifact = defaultArtifactKey(data.artifacts)
+  if (artifact) return artifact
   if (data.briefs[0]) return data.briefs[0].key
   if ((data.alerts || [])[0]) return data.alerts![0].key
   if (data.updates[0]) return data.updates[0].key
@@ -557,7 +658,7 @@ export function defaultInboxSelection(data: InboxData, opts?: { routeAskId?: str
 export function findInboxSelection(
   data: InboxData,
   key: string | null,
-): InboxAskRow | InboxArtifactItem | InboxBriefItem | InboxUpdateItem | null {
+): InboxAskRow | InboxArtifactItem | InboxPublishedArtifactItem | InboxBriefItem | InboxUpdateItem | null {
   if (!key) return null
   if (key.startsWith('ask:')) {
     const id = key.slice(4)
@@ -571,7 +672,8 @@ export function findInboxSelection(
     if (hitWithdrawn) return { kind: 'ask', key, item: hitWithdrawn, bucket: 'withdrawn' }
     return null
   }
-  if (key.startsWith('artifact:')) return data.artifacts.find((i) => i.key === key) || null
+  if (key.startsWith('published:')) return data.artifacts.find((i): i is InboxPublishedArtifactItem => i.kind === 'published' && i.key === key) || null
+  if (key.startsWith('artifact:')) return data.artifacts.find((i): i is InboxArtifactItem => i.kind === 'artifact' && i.key === key) || null
   if (key.startsWith('brief:')) return data.briefs.find((i) => i.key === key) || null
   if (key.startsWith('update:')) {
     return data.updates.find((i) => i.key === key) || (data.alerts || []).find((i) => i.key === key) || null

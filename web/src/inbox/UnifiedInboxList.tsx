@@ -4,7 +4,7 @@
 // Answered state belongs to the caller, so it survives the list unmounting (a
 // phone shows the list or the pane, never both).
 import type { CSSProperties, ReactNode } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight, GitPullRequest, MessageSquare, RefreshCw, ScrollText, Settings } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, GitPullRequest, MessageSquare, RefreshCw, ScrollText, Settings } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -18,7 +18,7 @@ import { formatBriefTime, resolveProductDisplayName } from '../views/homeScopesM
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { reviewForInboxItem } from '../lib/reviewLinks'
 import { OpenReviewAction } from '../components/OpenReviewAction'
-import type { HomeInboxData, HomeInboxSectionId, HomeInboxSelection, InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
+import type { HomeInboxData, HomeInboxSectionId, HomeInboxSelection, InboxArtifactItem, InboxArtifactRow, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
 import {
   alertInboxSeverity,
   askKey,
@@ -28,6 +28,7 @@ import {
   emptySectionCopy,
   gatePillLabel,
   HOME_INBOX_SECTION_LABELS,
+  inboxRelativeTime,
 } from './inboxUnifiedModel'
 
 export interface UnifiedInboxListProps {
@@ -72,10 +73,15 @@ export interface UnifiedInboxListProps {
   /** The published reviews, by owning session: an artifact row offers Open review when its session has one. */
   reviewLinks?: ReviewLinkIndex
   onOpenReview?: (artifactId: string) => void
+  /**
+   * Marks a published artifact reviewed (client-side, lib/feedDock.ts): its row
+   * leaves the Inbox and the artifact stays in `#/artifacts`. Nothing is sent.
+   */
+  onDoneArtifact?: (artifactId: string) => void
 }
 
 /** A reading row of the list: anything selectable that is not a gate. */
-export type UnifiedInboxReadingItem = InboxArtifactItem | InboxBriefItem | InboxUpdateItem
+export type UnifiedInboxReadingItem = InboxArtifactRow | InboxBriefItem | InboxUpdateItem
 
 export interface UnifiedInboxRowProps {
   item: UnifiedInboxReadingItem
@@ -90,6 +96,8 @@ export interface UnifiedInboxRowProps {
   /** The published reviews, by owning session: an artifact row offers Open review when its session has one. */
   reviewLinks?: ReviewLinkIndex
   onOpenReview?: (artifactId: string) => void
+  /** Marks a published artifact reviewed: Done on its row. */
+  onDoneArtifact?: (artifactId: string) => void
 }
 
 /** Selected border, else a hover rule: every reading row shares this tone. */
@@ -160,8 +168,53 @@ function RowButton({
  * One reading row, rendered by its kind. The testid, the data attributes and
  * the class strings are the e2e gates' contract: change them there too.
  */
-export function UnifiedInboxRow({ item, selected, repoHues, leads = [], refreshingBriefs, briefRefreshErrors, onSelect, onRefreshBrief, reviewLinks, onOpenReview }: UnifiedInboxRowProps) {
+export function UnifiedInboxRow({ item, selected, repoHues, leads = [], refreshingBriefs, briefRefreshErrors, onSelect, onRefreshBrief, reviewLinks, onOpenReview, onDoneArtifact }: UnifiedInboxRowProps) {
   const isSelected = selected.kind === item.kind && selected.key === item.key
+  if (item.kind === 'published') {
+    // A published artifact: a stored file set, not a session's widget. It opens beside its
+    // owning session in the Artifact pane; Done is the one action, and it is the client's alone.
+    const age = inboxRelativeTime(item.createdAt)
+    return (
+      <div
+        className={cn('mb-1 flex items-center rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
+        data-selected={isSelected ? 'true' : undefined}
+        data-testid="inbox-published-artifact-row"
+        data-key={item.key}
+        data-artifact-id={item.artifactId}
+        data-repo={item.repo}
+      >
+        <RowButton isSelected={isSelected} onClick={() => onSelect(item.key)} mark={<ArtifactDot harness="opencode" hue={repoHues?.[item.repo]} />} markTop="mt-1" className="min-w-0 flex-1">
+          <span className="line-clamp-2 text-[12.5px] leading-4.5 font-medium text-foreground">{item.title}</span>
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+            <span className="min-w-0 truncate">
+              {item.repo} · Published
+            </span>
+            {age && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="shrink-0 font-mono tabular-nums">{age}</span>
+              </>
+            )}
+          </span>
+        </RowButton>
+        {onDoneArtifact && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="mr-1.5 h-7 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+            data-testid="inbox-artifact-done"
+            aria-label={`Mark ${item.title} reviewed`}
+            title="Done: it leaves the Inbox and stays in Artifacts"
+            onClick={() => onDoneArtifact(item.artifactId)}
+          >
+            <Check size={11} aria-hidden />
+            <span className="max-sm:hidden">Done</span>
+          </Button>
+        )}
+      </div>
+    )
+  }
   if (item.kind === 'artifact') {
     const meta = artifactMeta(item)
     return (
@@ -378,6 +431,7 @@ export function UnifiedInboxList({
   onRefreshBrief,
   reviewLinks,
   onOpenReview,
+  onDoneArtifact,
 }: UnifiedInboxListProps) {
   const selectedGateId = selected.kind === 'gate' ? selected.item.id : null
   // The bucket is stated, not inferred from the tone: a withdrawn row is muted, but it is not answered.
@@ -514,6 +568,7 @@ export function UnifiedInboxList({
         onSelect={onSelect}
         reviewLinks={reviewLinks}
         onOpenReview={onOpenReview}
+        onDoneArtifact={onDoneArtifact}
       />
       <ReadingSection
         section="briefings"
