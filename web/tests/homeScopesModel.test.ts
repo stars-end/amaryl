@@ -270,8 +270,9 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     ]
     const products: ProductScope[] = []
     // The display wrapper: a renamed lead, an unrenamed one, an unknown repo.
-    // The product label is the terminal display step: with no product name it falls back to the
-    // lead's display_name, then the bare repo. It never changes the `repo` flowing into chips.
+    // A configured lead display_name is the terminal display step and wins over a product
+    // scope name; without one, the product name, then the bare repo, are the fallbacks. It
+    // never changes the `repo` flowing into chips.
     assert.equal(resolveProductDisplayName('acme-data', products), 'acme-data', 'no leads passed: unchanged')
     assert.equal(resolveProductDisplayName('acme-data', products, leads), 'Acme Data Platform')
     assert.equal(resolveProductDisplayName('acme-gamma', products, leads), 'acme-gamma', 'unrenamed lead: bare repo')
@@ -279,8 +280,11 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     assert.equal(resolveProductDisplayName('', products, leads), 'Workspace')
     const named: ProductScope[] = [
       { repo: 'acme-data', product_name: 'Data Product', tracks: [], recently_completed_tracks: [], unmapped_active: [] } as ProductScope,
+      { repo: 'acme-gamma', product_name: 'Gamma Product', tracks: [], recently_completed_tracks: [], unmapped_active: [] } as ProductScope,
     ]
-    assert.equal(resolveProductDisplayName('acme-data', named, leads), 'Data Product', 'a product scope name still wins')
+    assert.equal(resolveProductDisplayName('acme-data', named, leads), 'Acme Data Platform', 'configured lead display_name wins over product scope name')
+    assert.equal(resolveProductDisplayName('acme-data', named), 'Data Product', 'without leads the product scope name is used')
+    assert.equal(resolveProductDisplayName('acme-gamma', named, leads), 'Gamma Product', 'unrenamed lead falls back to the product scope name')
     assert.equal(repoDisplayName('acme-data', leads), 'Acme Data Platform')
     assert.equal(repoDisplayName('acme-gamma', leads), 'acme-gamma', 'unset -> canonical repo')
     assert.equal(repoDisplayName('unknown-repo', leads), 'unknown-repo', 'unknown -> untouched')
