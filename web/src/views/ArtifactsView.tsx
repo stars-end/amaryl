@@ -266,8 +266,10 @@ function ViewerFileList({ manifest, file, onOpenFile }: { manifest: ArtifactMani
  *
  * A failed read is reported, never swallowed: an empty `<pre>` says "this file is blank",
  * which is a different and wrong thing for the founder to conclude.
+ *
+ * Shared by the gallery viewer and the side-by-side Artifact pane.
  */
-function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile | null, override?: string): { text: string | null; loading: boolean; error: string | null } {
+export function useArtifactText(manifest: ArtifactManifest | null, file: ArtifactFile | null, override?: string): { text: string | null; loading: boolean; error: string | null } {
   const artifactId = manifest?.id ?? null
   const fileName = file?.name ?? null
   // Only a text kind is ever read here: HTML is read by SandboxedArtifactFrame alone
@@ -335,8 +337,14 @@ function parseReviewCard(
   }
 }
 
-/** How one file is shown. Decided by the sniffed kind alone. */
-function ViewerBody({
+/**
+ * How one file is shown. Decided by the sniffed kind alone.
+ *
+ * The one renderer the gallery viewer and the side-by-side Artifact pane
+ * share, so there is still a single place where artifact HTML reaches the
+ * page (the sandboxed frame inside it) and never a third copy of the rules.
+ */
+export function ViewerBody({
   manifest,
   file,
   text,
