@@ -274,3 +274,18 @@ export function artifactPaneWidth(viewportWidth: number, choice: ArtifactPaneCho
   if (choice === 'full' || tier === 'phone') return Math.max(1, Math.round(viewportWidth))
   return Math.max(1, Math.round(viewportWidth * ARTIFACT_PANE_SHARE[choice][tier]))
 }
+
+/**
+ * Whether the full-screen phone Artifact sheet closes because the route changed
+ * after it opened. `openRoute` is where opening the pane landed (the owning
+ * session when one exists, else the route the founder was reading); it closes
+ * only when a later navigation moves to a different route name. An artifact
+ * with no live owning session opens without navigating, so it stays open.
+ */
+export function phoneSheetClosesOnRouteChange(
+  openRoute: string,
+  previousRoute: string,
+  currentRoute: string,
+): boolean {
+  return currentRoute !== previousRoute && currentRoute !== openRoute
+}

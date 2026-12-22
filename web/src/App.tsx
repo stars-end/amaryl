@@ -109,7 +109,7 @@ import {
 import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
 import { ArtifactSidePane } from './components/artifacts/ArtifactSidePane'
-import { ARTIFACT_PANE_DEFAULT_CHOICE, artifactPaneTier, loadReviewedArtifacts, saveReviewedArtifacts, type ArtifactPaneChoice } from './lib/feedDock'
+import { ARTIFACT_PANE_DEFAULT_CHOICE, artifactPaneTier, loadReviewedArtifacts, phoneSheetClosesOnRouteChange, saveReviewedArtifacts, type ArtifactPaneChoice } from './lib/feedDock'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
@@ -1104,6 +1104,11 @@ export function App() {
   // `pendingDraftByTarget`, which the composer claims (and so empties) at once. Set when a
   // draft is queued from the artifact, cleared when the pane closes or another opens.
   const [draftQueuedForArtifactId, setDraftQueuedForArtifactId] = useState<string | null>(null)
+  // The route opening the pane landed on (the owning session when there is one, else the
+  // route the founder was reading) and the route on the previous render: the phone sheet
+  // closes only when a later navigation actually changes the route after opening.
+  const sidePaneRouteRef = useRef<string | null>(null)
+  const previousRouteNameRef = useRef(route.name)
   const sidePaneManifest = useMemo(
     () => (sidePaneArtifactId ? artifacts.find((a) => a.id === sidePaneArtifactId) ?? null : null),
     [artifacts, sidePaneArtifactId],
@@ -1130,7 +1135,15 @@ export function App() {
   // would land on a route the founder cannot see. Beside a session it stays: it is a column
   // of the workspace, and the route underneath it is the founder's to change.
   useEffect(() => {
-    if (sidePaneTakesOver && route.name !== 'session') setSidePaneArtifactId(null)
+    const previousRoute = previousRouteNameRef.current
+    previousRouteNameRef.current = route.name
+    const openedOnRoute = sidePaneRouteRef.current
+    if (!sidePaneTakesOver || openedOnRoute === null) return
+    if (phoneSheetClosesOnRouteChange(openedOnRoute, previousRoute, route.name)) {
+      setSidePaneArtifactId(null)
+      setDraftQueuedForArtifactId(null)
+      sidePaneRouteRef.current = null
+    }
   }, [sidePaneTakesOver, route.name])
   // The header's expand toggle holds the docked rail at ~720px for the session only:
   // never stored (a reload starts docked) and never written into the docked width
@@ -3207,14 +3220,18 @@ export function App() {
    * would replace that with an empty canvas just to host the pane.
    */
   const openSidePane = (manifest: ArtifactManifest) => {
+    const targetName = pickDraftTarget(manifest, targets)
     setSidePaneArtifactId(manifest.id)
     // A fresh pane carries no draft banner: the mark belongs to a draft queued while it was open.
     setDraftQueuedForArtifactId(null)
-    if (pickDraftTarget(manifest, targets)) openInboxSession(manifest.ownerTarget)
+    // Opening lands on the owning session when there is one; otherwise it stays on this route.
+    sidePaneRouteRef.current = targetName ? 'session' : route.name
+    if (targetName) openInboxSession(manifest.ownerTarget)
   }
   const closeSidePane = () => {
     setSidePaneArtifactId(null)
     setDraftQueuedForArtifactId(null)
+    sidePaneRouteRef.current = null
   }
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
