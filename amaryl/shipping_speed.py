@@ -77,6 +77,8 @@ METRIC_UNITS: dict[str, str] = {
     "oldest_open_pr_age_s": "seconds",
     "stale_in_progress": "count",
     "pool_saturated_events": "count",
+    "pool_full_events": "count",
+    "local_needs_busy_events": "count",
     # friction
     "blocked_pct": "percent",
     "queued_while_busy": "count",
@@ -130,6 +132,8 @@ RULE_METRIC_KEYS: dict[str, str] = {
     "no_queue_samples": "no_queue_samples",
     "oldest_open_pr_age": "oldest_open_pr_age_s",
     "pool_saturated": "pool_saturated_events",
+    "pool_full": "pool_full_events",
+    "local_needs_busy": "local_needs_busy_events",
     "queued_while_busy": "queued_while_busy",
     "source_unavailable": "source_unavailable",
     "stale_in_progress": "stale_in_progress",

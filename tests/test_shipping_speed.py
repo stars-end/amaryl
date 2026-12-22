@@ -177,6 +177,20 @@ def test_every_live_collector_reason_rule_has_an_explicit_unit() -> None:
         assert metric_unit_for_rule(rule) == expected, rule
 
 
+def test_pool_full_and_local_needs_busy_rules_map_to_count() -> None:
+    for rule in (
+        "pool_full",
+        "pool_full_warn",
+        "pool_full_red",
+        "local_needs_busy",
+        "local_needs_busy_warn",
+        "local_needs_busy_red",
+    ):
+        stem = rule.rsplit("_", 1)[0] if rule.endswith(("_warn", "_red")) else rule
+        assert stem in RULE_METRIC_KEYS, rule
+        assert metric_unit_for_rule(rule) == "count", rule
+
+
 def test_status_reasons_carry_the_metric_unit(tmp_path: Path) -> None:
     snap = _snapshot()
     snap["primitives"]["queue_capacity"]["status_reasons"] = [

@@ -152,8 +152,10 @@ def test_read_colab_usage_burn_24h_from_cu_deltas_and_active_hours_fallback(tmp_
     assert res["active_vms"] == 1
     assert res["draining_vms"] == 1
     assert res["stopped_vms"] == 1
-    assert res["remote_active_workers"] == 3
-    assert res["remote_capacity"] == 8
+    assert res["remote_active_workers"] == 2
+    assert res["remote_capacity"] == 4
+    assert res["draining_active_workers"] == 1
+    assert res["draining_capacity"] == 4
     assert res["max_capacity"] == 12
     assert "4101" not in json.dumps(res)
     assert "99911" not in json.dumps(res)

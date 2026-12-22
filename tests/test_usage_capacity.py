@@ -169,6 +169,56 @@ def test_colab_pool_saturation_stats_from_sessions_tail(tmp_path: Path) -> None:
     assert out["allocation_refused_24h"] == 1
 
 
+def test_colab_capacity_counts_active_vms_only_and_tracks_draining_separately(tmp_path: Path) -> None:
+    hosts = tmp_path / "hosts.json"
+
+    def read(hosts_map: dict[str, Any]) -> dict[str, Any]:
+        hosts.write_text(
+            json.dumps({
+                "backend": "colab",
+                "cu_floor": 150.0,
+                "max_vms": 2,
+                "max_workers_per_host": 8,
+                "hosts": hosts_map,
+            }),
+            encoding="utf-8",
+        )
+        return read_colab_usage(hosts, tmp_path / "missing-sessions.jsonl", now=NOW)
+
+    mixed = read({
+        "pool-a": {"state": "ACTIVE", "active_workers": 7, "max_workers": 8},
+        "pool-b": {"state": "DRAINING", "active_workers": 3, "max_workers": 8},
+    })
+    assert mixed["active_vms"] == 1 and mixed["draining_vms"] == 1
+    assert mixed["remote_active_workers"] == 7
+    assert mixed["remote_capacity"] == 8
+    assert mixed["draining_active_workers"] == 3
+    assert mixed["draining_capacity"] == 8
+    assert mixed["max_capacity"] == 16
+
+    all_active = read({
+        "pool-a": {"state": "ACTIVE", "active_workers": 4, "max_workers": 8},
+        "pool-b": {"state": "ACTIVE", "active_workers": 2, "max_workers": 8},
+    })
+    assert all_active["active_vms"] == 2 and all_active["draining_vms"] == 0
+    assert all_active["remote_active_workers"] == 6
+    assert all_active["remote_capacity"] == 16
+    assert all_active["draining_active_workers"] == 0
+    assert all_active["draining_capacity"] == 0
+    assert all_active["max_capacity"] == 16
+
+    all_draining = read({
+        "pool-a": {"state": "DRAINING", "active_workers": 3, "max_workers": 8},
+        "pool-b": {"state": "DRAINING", "active_workers": 1, "max_workers": 8},
+    })
+    assert all_draining["active_vms"] == 0 and all_draining["draining_vms"] == 2
+    assert all_draining["remote_active_workers"] == 0
+    assert all_draining["remote_capacity"] == 0
+    assert all_draining["draining_active_workers"] == 4
+    assert all_draining["draining_capacity"] == 16
+    assert all_draining["max_capacity"] == 16
+
+
 def test_colab_pool_stats_absent_rows_return_null_and_zeros(tmp_path: Path) -> None:
     no_files = read_colab_usage(tmp_path / "missing-hosts.json", tmp_path / "missing-sessions.jsonl", now=NOW)
     assert no_files["pct_time_high_util"] is None
@@ -176,6 +226,8 @@ def test_colab_pool_stats_absent_rows_return_null_and_zeros(tmp_path: Path) -> N
     assert no_files["pool_saturated_24h"] == 0
     assert no_files["pool_full_24h"] == 0
     assert no_files["allocation_refused_24h"] == 0
+    assert no_files["draining_active_workers"] == 0
+    assert no_files["draining_capacity"] == 0
 
     sessions = tmp_path / "sessions.jsonl"
     _write_sessions(sessions, [{"ts": _iso(NOW - timedelta(hours=1)), "kind": "vm_stop", "uptime_min": 30}])

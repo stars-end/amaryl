@@ -1105,6 +1105,8 @@ def read_colab_usage(
         "max_vms": 0,
         "remote_active_workers": 0,
         "remote_capacity": 0,
+        "draining_active_workers": 0,
+        "draining_capacity": 0,
         "max_capacity": 0,
         "updated_at": "",
         "pool_samples_24h": 0,
@@ -1164,8 +1166,8 @@ def read_colab_usage(
                     out["remote_capacity"] += cap
                 elif state == "DRAINING":
                     out["draining_vms"] += 1
-                    out["remote_active_workers"] += active_cnt
-                    out["remote_capacity"] += cap
+                    out["draining_active_workers"] += active_cnt
+                    out["draining_capacity"] += cap
                 elif state == "STOPPED":
                     out["stopped_vms"] += 1
                 elif state == "BOOTING":
@@ -1969,6 +1971,8 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                 "max_vms": 3,
                 "remote_active_workers": 2,
                 "remote_capacity": 4,
+                "draining_active_workers": 0,
+                "draining_capacity": 0,
                 "max_capacity": 12,
                 "updated_at": now_iso,
                 "pool_samples_24h": 288,
