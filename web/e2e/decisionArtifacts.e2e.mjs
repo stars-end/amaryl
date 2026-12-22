@@ -18,19 +18,24 @@
  *      kpi_strip inline artifact renders typed headline metrics on a responsive grid,
  *      plus bar (multi-series + dashed reference line + null gap) and line (null gap,
  *      long multi-word labels) chart artifacts render offline SVG with no overlapping
- *      axis labels, SVG width <= 560px and a card-halo reference label;
+ *      axis labels, SVG width <= 560px and a card-halo reference label, and unified,
+ *      before/after, long-line and collapsed diff artifacts render with markers, line
+ *      numbers, calm tones, literal line text, a Show all disclosure, no gate controls
+ *      and a 960px width cap;
  *   3. 390x844 phone deep link: the full-screen card stacks every GridRow to one
  *      column, charts keep their axis labels apart, stay within the SVG width cap
- *      and halo their reference label with zero horizontal overflow;
+ *      and halo their reference label, diffs cap at 960px with before/after stacked
+ *      and long lines scrolling inside the block, with zero horizontal overflow;
  *   4. legal legacy card untouched: a gate without decision_view renders the v1.1
  *      card and no decision-artifacts region;
  *   5. invalid layout falls back to one column in artifact order with a warning;
  *   6. review PNGs across 3440x1440 (Home + docked rail), 1440x900 and 390x844:
  *      decision-artifacts-3440x1440.png, decision-artifacts-1440x900.png,
  *      decision-artifacts-390x844.png, the live_quota notice card at
- *      decision-artifacts-live-quota-1440x900.png / -390x844.png, and dedicated
+ *      decision-artifacts-live-quota-1440x900.png / -390x844.png, dedicated
  *      chart element PNGs decision-artifacts-chart-bar-<vp>.png /
- *      decision-artifacts-chart-line-<vp>.png (locator scrolled into view).
+ *      decision-artifacts-chart-line-<vp>.png and dedicated diff element PNGs
+ *      decision-artifacts-diff-<state>-<vp>.png (locator scrolled into view).
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -149,6 +154,198 @@ async function captureChartShots(root, page, vpName) {
   }
 }
 
+/** Dedicated diff element PNGs (locator scrolled into view; never a full-page crop). */
+async function captureDiffShots(root, page, vpName) {
+  if (!SHOTS) return
+  for (const [name, id] of [
+    ['unified', 'fx-diff-unified'],
+    ['before-after', 'fx-diff-before-after'],
+    ['long-lines', 'fx-diff-long'],
+    ['collapsed', 'fx-diff-collapsed'],
+  ]) {
+    const diff = root.locator(`[data-testid="decision-artifact"][data-artifact-id="${id}"] [data-testid="widget-diff"]`)
+    if ((await diff.count()) !== 1) continue
+    await diff.scrollIntoViewIfNeeded()
+    await settle(page)
+    await diff.screenshot({ path: path.join(SHOTS, `decision-artifacts-diff-${name}-${vpName}.png`) })
+  }
+}
+
+/**
+ * Shared diff artifact checks: unified markers/line numbers/tones/literal text,
+ * before/after responsive side-by-side vs stacked, long-line inner scroll,
+ * collapsed default state, 960px width cap and no gate controls.
+ */
+async function diffArtifactIssues(root) {
+  const issues = []
+  const diffs = root.locator('[data-testid="widget-diff"]')
+  if ((await diffs.count()) !== 4) return [`expected 4 diff artifacts, got ${await diffs.count()}`]
+  const unified = root.locator('[data-testid="decision-artifact"][data-artifact-id="fx-diff-unified"] [data-testid="widget-diff"]')
+  const beforeAfter = root.locator(
+    '[data-testid="decision-artifact"][data-artifact-id="fx-diff-before-after"] [data-testid="widget-diff"]',
+  )
+  const longDiff = root.locator('[data-testid="decision-artifact"][data-artifact-id="fx-diff-long"] [data-testid="widget-diff"]')
+  const collapsed = root.locator(
+    '[data-testid="decision-artifact"][data-artifact-id="fx-diff-collapsed"] [data-testid="widget-diff"]',
+  )
+  for (const [name, diff] of [
+    ['unified', unified],
+    ['before/after', beforeAfter],
+    ['long', longDiff],
+    ['collapsed', collapsed],
+  ]) {
+    if ((await diff.count()) !== 1) {
+      issues.push(`${name} diff artifact did not render via WidgetView`)
+      continue
+    }
+    const box = await diff.evaluate((el) => ({
+      width: el.getBoundingClientRect().width,
+      client: el.clientWidth,
+      scroll: el.scrollWidth,
+    }))
+    if (box.width > 960 + 1) issues.push(`${name} diff is ${box.width.toFixed(1)}px wide (cap 960px)`)
+    if (box.scroll > box.client + 1) issues.push(`${name} diff overflows its own box (${box.scroll} > ${box.client})`)
+    if ((await diff.locator('[data-testid="ask-approve"]').count()) !== 0) issues.push(`${name} diff rendered gate controls`)
+  }
+  if (issues.length) return issues
+
+  if ((await unified.getAttribute('data-diff-mode')) !== 'unified') issues.push('unified diff mode attr is wrong')
+  const unifiedText = await unified.innerText()
+  const unifiedPath = (await unified.locator('[data-testid="diff-path"]').innerText()).trim()
+  const unifiedLanguage = await unified.locator('[data-testid="diff-language"]').getAttribute('data-language')
+  if (unifiedPath !== 'src/retry.py' || unifiedLanguage !== 'python' || !/python/i.test(unifiedText)) {
+    issues.push('unified diff path/language label missing')
+  }
+  if (!unifiedText.includes('<script>alert(1)</script>')) issues.push('unified diff lost its literal script line text')
+  if ((await root.locator('script').count()) !== 0) issues.push('literal script line text became a script element')
+  const unifiedSummary = (await unified.locator('[data-testid="diff-summary"]').innerText()).trim()
+  if (unifiedSummary !== '2 added · 1 removed') issues.push(`unified diff summary is ${JSON.stringify(unifiedSummary)}`)
+  const lineOps = await unified
+    .locator('[data-testid="diff-line"]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-op')))
+  if (JSON.stringify(lineOps) !== JSON.stringify(['ctx', 'del', 'add', 'add'])) {
+    issues.push(`unified diff ops are ${JSON.stringify(lineOps)}`)
+  }
+  const markers = await unified
+    .locator('[data-testid="diff-marker"]')
+    .evaluateAll((els) => els.map((el) => el.textContent))
+  if (JSON.stringify(markers) !== JSON.stringify([' ', '-', '+', '+'])) {
+    issues.push(`unified diff markers are ${JSON.stringify(markers)}`)
+  }
+  const oldNumbers = await unified
+    .locator('[data-testid="diff-old-line"]')
+    .evaluateAll((els) => els.map((el) => el.textContent))
+  const newNumbers = await unified
+    .locator('[data-testid="diff-new-line"]')
+    .evaluateAll((els) => els.map((el) => el.textContent))
+  if (JSON.stringify(oldNumbers) !== JSON.stringify(['1', '2', '', ''])) {
+    issues.push(`unified diff old line numbers are ${JSON.stringify(oldNumbers)}`)
+  }
+  if (JSON.stringify(newNumbers) !== JSON.stringify(['1', '', '2', '3'])) {
+    issues.push(`unified diff new line numbers are ${JSON.stringify(newNumbers)}`)
+  }
+  const toneRows = await unified.locator('[data-testid="diff-line"]').evaluateAll((els) =>
+    els.map((el) => ({
+      op: el.getAttribute('data-op'),
+      bg: getComputedStyle(el).backgroundColor,
+      cls: el.getAttribute('class') || '',
+    })),
+  )
+  const addTone = toneRows.find((row) => row.op === 'add')
+  const delTone = toneRows.find((row) => row.op === 'del')
+  if (
+    !addTone ||
+    !delTone ||
+    !addTone.cls.includes('bg-[var(--live-bg)]') ||
+    !delTone.cls.includes('bg-[var(--risk-bg)]')
+  ) {
+    issues.push('unified diff add/del tones do not use the diff tokens')
+  } else if (!addTone.bg || !delTone.bg || addTone.bg === delTone.bg) {
+    issues.push(`unified diff add/del backgrounds are not distinct (${addTone.bg} vs ${delTone.bg})`)
+  }
+  const groupLabel = (await unified.getAttribute('aria-label')) || ''
+  if (
+    (await unified.getAttribute('role')) !== 'group' ||
+    !groupLabel.includes('2 added') ||
+    !groupLabel.includes('1 removed')
+  ) {
+    issues.push('unified diff accessible summary is missing')
+  }
+  if ((await unified.locator('button, a, input, select, textarea').count()) !== 0) {
+    issues.push('unified diff rendered interactive controls')
+  }
+
+  if ((await beforeAfter.getAttribute('data-diff-mode')) !== 'before_after') {
+    issues.push('before/after diff mode attr is wrong')
+  }
+  const beforeText = await beforeAfter.locator('[data-testid="diff-before"]').innerText()
+  const afterText = await beforeAfter.locator('[data-testid="diff-after"]').innerText()
+  if (!beforeText.includes('"attempts": 1') || !afterText.includes('"exponential"')) {
+    issues.push('before/after diff panes lost their content')
+  }
+  const baSummary = (await beforeAfter.locator('[data-testid="diff-summary"]').innerText()).trim()
+  if (baSummary !== '2 added · 2 removed') issues.push(`before/after diff summary is ${JSON.stringify(baSummary)}`)
+  const ba = await beforeAfter.evaluate((el) => {
+    const grid = el.querySelector('[data-testid="diff-before-after-grid"]')
+    const before = el.querySelector('[data-testid="diff-before"]')
+    const after = el.querySelector('[data-testid="diff-after"]')
+    if (!grid || !before || !after) return null
+    const br = before.getBoundingClientRect()
+    const ar = after.getBoundingClientRect()
+    const gr = grid.getBoundingClientRect()
+    return {
+      tracks: getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length,
+      width: gr.width,
+      beforeX: br.x,
+      afterX: ar.x,
+      beforeY: br.y,
+      afterY: ar.y,
+    }
+  })
+  if (!ba) {
+    issues.push('before/after diff grid or panes missing')
+  } else {
+    const expectedTracks = ba.width >= 560 ? 2 : 1
+    if (ba.tracks !== expectedTracks) {
+      issues.push(`before/after diff rendered ${ba.tracks} column(s) at ${ba.width.toFixed(0)}px, expected ${expectedTracks}`)
+    }
+    if (expectedTracks === 2 && (Math.abs(ba.beforeY - ba.afterY) > 1 || ba.afterX <= ba.beforeX)) {
+      issues.push('before/after panes are not side-by-side on desktop')
+    }
+    if (expectedTracks === 1 && (Math.abs(ba.beforeX - ba.afterX) > 1 || ba.afterY <= ba.beforeY)) {
+      issues.push('before/after panes are not stacked at narrow width')
+    }
+  }
+  if ((await beforeAfter.locator('button, a, input, select, textarea').count()) !== 0) {
+    issues.push('before/after diff rendered interactive controls')
+  }
+
+  const longScroll = await longDiff.locator('[data-testid="diff-scroll"]').evaluate((el) => ({
+    clientWidth: el.clientWidth,
+    scrollWidth: el.scrollWidth,
+    overflowX: getComputedStyle(el).overflowX,
+  }))
+  if (longScroll.scrollWidth <= longScroll.clientWidth) issues.push('long-line diff did not scroll inside its block')
+  if (longScroll.overflowX !== 'auto' && longScroll.overflowX !== 'scroll') {
+    issues.push(`long-line diff overflow-x is ${longScroll.overflowX}`)
+  }
+
+  const showAll = collapsed.locator('[data-testid="diff-show-all"]')
+  if ((await showAll.count()) !== 1) {
+    issues.push('collapsed diff has no Show all disclosure')
+  } else {
+    if ((await showAll.getAttribute('aria-expanded')) !== 'false') issues.push('Show all does not start collapsed')
+    if ((await showAll.innerText()).trim() !== 'Show all') issues.push('Show all disclosure label is wrong')
+    const collapsedLines = await collapsed.locator('[data-testid="diff-line"]').count()
+    if (collapsedLines !== 20) issues.push(`collapsed diff shows ${collapsedLines} lines, expected 20`)
+    const collapsedText = await collapsed.innerText()
+    if (!collapsedText.includes('line 20:') || collapsedText.includes('line 21:')) {
+      issues.push('collapsed diff shows the wrong line window')
+    }
+  }
+  return issues
+}
+
 const browser = await chromium.launch()
 
 async function newPage(viewport) {
@@ -212,11 +409,11 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 12) fail(`3440x1440 rail: expected 12 artifacts, got ${count}`)
-    else log('3440x1440 rail: all 12 artifacts render')
+    if (count !== 16) fail(`3440x1440 rail: expected 16 artifacts, got ${count}`)
+    else log('3440x1440 rail: all 16 artifacts render')
 
     const rows = await gridRowFacts(root)
-    if (rows.length !== 8) fail(`3440x1440 rail: expected 8 GridRows, got ${rows.length}`)
+    if (rows.length !== 6) fail(`3440x1440 rail: expected 6 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -226,7 +423,7 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 8 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('3440x1440 rail: every 2-column GridRow stacks to one column in the 460px rail')
     }
     const railKpi = root.locator('[data-testid="widget-kpi-strip"]')
@@ -261,6 +458,13 @@ const reportErrors = (label, errors) => {
       log(`3440x1440 rail: bar and line chart artifacts render with no label overlap or overflow, SVG width <= ${CHART_SVG_MAX_WIDTH}px and labelled reference halo`)
     }
 
+    const railDiffIssues = await diffArtifactIssues(root)
+    if (railDiffIssues.length) {
+      for (const issue of railDiffIssues) fail(`3440x1440 rail: ${issue}`)
+    } else {
+      log('3440x1440 rail: unified, before/after, long-line and collapsed diff artifacts render with capped width, inner scroll and no gate controls')
+    }
+
     const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
     const unavailableTexts = await root.locator('[data-testid="decision-live-unavailable"]').allInnerTexts()
     if (liveTexts.length !== 4 || !liveTexts.every((t) => t.includes('Live · 2026-12-19T12:00:00Z'))) {
@@ -272,12 +476,12 @@ const reportErrors = (label, errors) => {
       log('3440x1440 rail: distinct Live · as_of and Unavailable chrome render')
     }
     const provenance = await root.locator('[data-testid="decision-artifact-provenance"]').allInnerTexts()
-    if (provenance.length !== 7 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
+    if (provenance.length !== 11 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
       fail(`3440x1440 rail: inline provenance mismatch: ${JSON.stringify(provenance)}`)
     } else if (!provenance.every((t) => t.trim() === 'per orchid-bay owner · 40m')) {
       fail(`3440x1440 rail: provenance is not the fixture owner/age: ${JSON.stringify(provenance)}`)
     } else {
-      log('3440x1440 rail: 7 inline artifacts carry per <owner> · <age> provenance')
+      log('3440x1440 rail: 11 inline artifacts carry per <owner> · <age> provenance')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`3440x1440: horizontal overflow (${overflow})`)
@@ -287,6 +491,7 @@ const reportErrors = (label, errors) => {
     await settle(page)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-3440x1440.png') })
     await captureChartShots(root, page, '3440x1440')
+    await captureDiffShots(root, page, '3440x1440')
   } finally {
     reportErrors('3440x1440', errors)
     await ctx.close()
@@ -310,7 +515,7 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 12) fail(`1440x900: expected 12 artifacts, got ${count}`)
+    if (count !== 16) fail(`1440x900: expected 16 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
     const expectedTracks = rows.map((r) => (r.declared === '2' ? 2 : 1))
     const actualTracks = rows.map((r) => r.tracks.length)
@@ -526,6 +731,36 @@ const reportErrors = (label, errors) => {
       log('1440x900: bar and line chart artifacts render offline SVG with legend, hidden table, dashed reference line and no controls')
     }
 
+    const diffIssues = await diffArtifactIssues(root)
+    if (diffIssues.length) {
+      for (const issue of diffIssues) fail(`1440x900: ${issue}`)
+    } else {
+      log('1440x900: unified, before/after (side-by-side), long-line and collapsed diff artifacts render with no gate controls')
+    }
+    const collapsedDiff = root.locator(
+      '[data-testid="decision-artifact"][data-artifact-id="fx-diff-collapsed"] [data-testid="widget-diff"]',
+    )
+    const expandShowAll = collapsedDiff.locator('[data-testid="diff-show-all"]')
+    if ((await expandShowAll.count()) === 1) {
+      await expandShowAll.click()
+      await settle(page)
+      const expandedCount = await collapsedDiff.locator('[data-testid="diff-line"]').count()
+      if (expandedCount !== 30 || (await expandShowAll.getAttribute('aria-expanded')) !== 'true') {
+        fail(
+          `1440x900: Show all expanded to ${expandedCount} lines (aria-expanded=${await expandShowAll.getAttribute('aria-expanded')})`,
+        )
+      } else if (!(await collapsedDiff.innerText()).includes('line 30:')) {
+        fail('1440x900: expanded diff lost the final line')
+      } else {
+        log('1440x900: Show all expands the collapsed diff to all 30 lines')
+      }
+      await expandShowAll.click()
+      await settle(page)
+      if ((await expandShowAll.getAttribute('aria-expanded')) !== 'false') {
+        fail('1440x900: Show less did not collapse the diff again')
+      }
+    }
+
     const overflow = await overflowReport(page)
     if (overflow) fail(`1440x900: horizontal overflow (${overflow})`)
     else log('1440x900: zero horizontal overflow')
@@ -541,6 +776,7 @@ const reportErrors = (label, errors) => {
         .screenshot({ path: path.join(SHOTS, 'decision-artifacts-live-quota-1440x900.png') })
     }
     await captureChartShots(root, page, '1440x900')
+    await captureDiffShots(root, page, '1440x900')
   } finally {
     reportErrors('1440x900', errors)
     await ctx.close()
@@ -559,9 +795,9 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 12) fail(`390x844: expected 12 artifacts, got ${count}`)
+    if (count !== 16) fail(`390x844: expected 16 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
-    if (rows.length !== 8) fail(`390x844: expected 8 GridRows, got ${rows.length}`)
+    if (rows.length !== 6) fail(`390x844: expected 6 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -571,7 +807,7 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 8 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('390x844: every 2-column GridRow stacks to one column on the phone')
     }
     const phoneKpi = root.locator('[data-testid="widget-kpi-strip"]')
@@ -603,6 +839,12 @@ const reportErrors = (label, errors) => {
       }
       log(`390x844: bar and line charts keep axis labels apart with no overflow, SVG width <= ${CHART_SVG_MAX_WIDTH}px and labelled reference halo on the phone`)
     }
+    const phoneDiffIssues = await diffArtifactIssues(root)
+    if (phoneDiffIssues.length) {
+      for (const issue of phoneDiffIssues) fail(`390x844: ${issue}`)
+    } else {
+      log('390x844: diffs cap at 960px, stack before/after, scroll long lines inside the block and stay collapsed with no overflow')
+    }
     if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 4) {
       fail('390x844: live chrome missing on the phone card')
     }
@@ -620,7 +862,7 @@ const reportErrors = (label, errors) => {
     } else {
       log('390x844: live_quota object notice renders readable text on the phone')
     }
-    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 7) {
+    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 11) {
       fail('390x844: inline provenance missing on the phone card')
     }
     const overflow = await overflowReport(page)
@@ -636,6 +878,7 @@ const reportErrors = (label, errors) => {
         .screenshot({ path: path.join(SHOTS, 'decision-artifacts-live-quota-390x844.png') })
     }
     await captureChartShots(root, page, '390x844')
+    await captureDiffShots(root, page, '390x844')
   } finally {
     reportErrors('390x844', errors)
     await ctx.close()
@@ -707,12 +950,12 @@ const reportErrors = (label, errors) => {
       fail(`invalid-layout: missing 1-column fallback warning (got ${JSON.stringify(warnText.slice(0, 160))})`)
     }
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 12) fail(`invalid-layout: expected all 12 artifacts in fallback, got ${count}`)
+    if (count !== 16) fail(`invalid-layout: expected all 16 artifacts in fallback, got ${count}`)
     const rows = await gridRowFacts(root)
     if (rows.some((r) => r.tracks.length !== 1)) {
       fail(`invalid-layout: fallback is not one column (tracks=${JSON.stringify(rows.map((r) => r.tracks.length))})`)
     } else {
-      log('invalid-layout: warning + all 12 artifacts render in a one-column fallback')
+      log('invalid-layout: warning + all 16 artifacts render in a one-column fallback')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`invalid-layout: horizontal overflow (${overflow})`)

@@ -125,6 +125,78 @@ export const ALL_KINDS_TAIL = {
             reference_line: { value: 10, label: 'Alert threshold' },
           },
         },
+        {
+          index: 8,
+          widget: {
+            kind: 'diff',
+            title: 'Retry policy',
+            path: 'src/retry.py',
+            language: 'python',
+            mode: 'unified',
+            hunks: [
+              {
+                header: '@@ -1,4 +1,5 @@',
+                lines: [
+                  { op: 'ctx', text: 'def retry(attempt):' },
+                  { op: 'del', text: '    return attempt' },
+                  { op: 'add', text: '    payload = "<script>alert(1)</script>"' },
+                  { op: 'add', text: '    return min(attempt, 3)' },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          index: 9,
+          widget: {
+            kind: 'diff',
+            title: 'Retry config',
+            path: 'config/retry.json',
+            language: 'json',
+            mode: 'before_after',
+            before: '{\n  "attempts": 1,\n  "backoff": "none"\n}',
+            after: '{\n  "attempts": 3,\n  "backoff": "exponential"\n}',
+          },
+        },
+        {
+          index: 10,
+          widget: {
+            kind: 'diff',
+            title: 'Long lines',
+            path: 'src/long-lines.ts',
+            language: 'js',
+            mode: 'unified',
+            hunks: [
+              {
+                header: '@@ -10,3 +10,3 @@',
+                lines: [
+                  { op: 'ctx', text: `const fixture = "${'lorem-ipsum-dolor-sit-amet-'.repeat(12)}end"` },
+                  { op: 'del', text: `const legacy = "${'a'.repeat(160)}"` },
+                  { op: 'add', text: `const next = "${'b'.repeat(220)}"` },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          index: 11,
+          widget: {
+            kind: 'diff',
+            title: 'Collapsed diff',
+            path: 'src/rows.ts',
+            language: 'plain',
+            mode: 'unified',
+            hunks: [
+              {
+                header: '@@ -1,30 +1,30 @@',
+                lines: Array.from({ length: 30 }, (_, i) => ({
+                  op: i === 10 ? 'del' : i === 11 ? 'add' : 'ctx',
+                  text: `line ${String(i + 1).padStart(2, '0')}: fixture context`,
+                })),
+              },
+            ],
+          },
+        },
       ],
     },
   ],
@@ -187,6 +259,15 @@ export const HOSTILE_TAIL = {
             chart_type: 'bar',
             labels: ['A', 'B', 'C'],
             series: [{ name: 'Short series', values: [1, 2] }],
+          },
+        },
+        {
+          index: 7,
+          widget: {
+            kind: 'diff',
+            title: '<script>alert(1)</script>',
+            mode: 'unified',
+            hunks: [{ lines: [{ op: 'ctx', text: 'safe' }] }],
           },
         },
       ],

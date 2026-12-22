@@ -27,13 +27,19 @@
  *      with null gaps and long multi-word labels, no overlap at 390x844, SVG
  *      width <= 560px, a card-halo reference label, and no gate controls;
  *      dedicated element PNGs widget-shots-chart-<type>-<vp>.png;
+ *   4d. diff: unified diffs with markers, line numbers, calm add/del tones and
+ *      literal line text (including an escaped <script> line), before/after
+ *      panes side-by-side on desktop and stacked on phone, long lines that
+ *      scroll inside the block only, collapsed long diffs behind a Show all
+ *      disclosure, a 960px width cap and no gate controls; dedicated element
+ *      PNGs widget-shots-diff-<state>-<vp>.png;
  *   5. hostile payloads (markup in cells, oversized tables, scriptable diagram
  *      source, non-https image sources, too-wide compare, oversized kpi_strip,
- *      malformed chart) fall back to inert content: nothing is injected as
- *      markup or executed;
+ *      malformed chart, malformed diff) fall back to inert content: nothing is
+ *      injected as markup or executed;
  *   6. zero horizontal overflow at 3440x1440, 1440x900 and 390x844, and the
  *      review PNGs widget-shots-<width>x<height>.png plus the dedicated chart
- *      element PNGs.
+ *      and diff element PNGs.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -215,8 +221,8 @@ function interceptPrompts(ctx) {
   try {
     await gate('kinds', async () => {
       const kinds = await pane.locator('[data-widget-kind]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
-      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery', 'kpi_strip', 'chart', 'chart'])) {
-        fail(`kinds: expected choices, compare, table, diagram, gallery, kpi_strip, chart, chart in order, got ${JSON.stringify(kinds)}`)
+      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery', 'kpi_strip', 'chart', 'chart', 'diff', 'diff', 'diff', 'diff'])) {
+        fail(`kinds: expected choices, compare, table, diagram, gallery, kpi_strip, chart, chart, diff, diff, diff, diff in order, got ${JSON.stringify(kinds)}`)
       } else {
         log('reading pane: every widget kind renders, choices first')
       }
@@ -517,8 +523,161 @@ function interceptPrompts(ctx) {
       }
       log('chart: bar (2 series, ref line, null gap) and line (null gap, long labels) render offline SVG with legend, hidden table and no controls')
     })
+
+    await gate('diff', async () => {
+      const diffs = pane.locator('[data-testid="widget-diff"]')
+      if ((await diffs.count()) !== 4) {
+        fail(`diff: expected 4 diff widgets, got ${await diffs.count()}`)
+        return
+      }
+      const unified = diffs.nth(0)
+      const beforeAfter = diffs.nth(1)
+      const longDiff = diffs.nth(2)
+      const collapsed = diffs.nth(3)
+
+      // Unified: markers, line numbers, calm tones, summary and literal line text.
+      if ((await unified.getAttribute('data-diff-mode')) !== 'unified') {
+        fail(`diff: unified mode attr is ${await unified.getAttribute('data-diff-mode')}`)
+      }
+      const unifiedText = await unified.innerText()
+      const unifiedPath = (await unified.locator('[data-testid="diff-path"]').innerText()).trim()
+      const unifiedLanguage = await unified.locator('[data-testid="diff-language"]').getAttribute('data-language')
+      if (unifiedPath !== 'src/retry.py' || unifiedLanguage !== 'python' || !/python/i.test(unifiedText)) {
+        fail('diff: unified path/language label missing')
+      }
+      if (!unifiedText.includes('<script>alert(1)</script>')) {
+        fail('diff: literal script line text missing from unified diff')
+      }
+      if ((await pane.locator('script').count()) !== 0) {
+        fail('diff: literal script line text became a script element')
+      }
+      const summary = (await unified.locator('[data-testid="diff-summary"]').innerText()).trim()
+      if (summary !== '2 added · 1 removed') fail(`diff: unified summary is ${JSON.stringify(summary)}`)
+      const lineOps = await unified
+        .locator('[data-testid="diff-line"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-op')))
+      if (JSON.stringify(lineOps) !== JSON.stringify(['ctx', 'del', 'add', 'add'])) {
+        fail(`diff: unified ops are ${JSON.stringify(lineOps)}`)
+      }
+      const markers = await unified
+        .locator('[data-testid="diff-marker"]')
+        .evaluateAll((els) => els.map((el) => el.textContent))
+      if (JSON.stringify(markers) !== JSON.stringify([' ', '-', '+', '+'])) {
+        fail(`diff: unified markers are ${JSON.stringify(markers)}`)
+      }
+      const oldNumbers = await unified
+        .locator('[data-testid="diff-old-line"]')
+        .evaluateAll((els) => els.map((el) => el.textContent))
+      const newNumbers = await unified
+        .locator('[data-testid="diff-new-line"]')
+        .evaluateAll((els) => els.map((el) => el.textContent))
+      if (JSON.stringify(oldNumbers) !== JSON.stringify(['1', '2', '', ''])) {
+        fail(`diff: old line numbers are ${JSON.stringify(oldNumbers)}`)
+      }
+      if (JSON.stringify(newNumbers) !== JSON.stringify(['1', '', '2', '3'])) {
+        fail(`diff: new line numbers are ${JSON.stringify(newNumbers)}`)
+      }
+      const toneRows = await unified
+        .locator('[data-testid="diff-line"]')
+        .evaluateAll((els) =>
+          els.map((el) => ({ op: el.getAttribute('data-op'), bg: getComputedStyle(el).backgroundColor, cls: el.getAttribute('class') || '' })),
+        )
+      const addTone = toneRows.find((row) => row.op === 'add')
+      const delTone = toneRows.find((row) => row.op === 'del')
+      if (
+        !addTone ||
+        !delTone ||
+        !addTone.cls.includes('bg-[var(--live-bg)]') ||
+        !delTone.cls.includes('bg-[var(--risk-bg)]')
+      ) {
+        fail(`diff: add/del tones do not use the diff tokens (${JSON.stringify(toneRows)})`)
+      } else if (!addTone.bg || !delTone.bg || addTone.bg === delTone.bg) {
+        fail(`diff: add and del backgrounds are not distinct (${addTone.bg} vs ${delTone.bg})`)
+      }
+      const groupLabel = (await unified.getAttribute('aria-label')) || ''
+      if (
+        (await unified.getAttribute('role')) !== 'group' ||
+        !groupLabel.includes('2 added') ||
+        !groupLabel.includes('1 removed')
+      ) {
+        fail(`diff: accessible summary is missing (role=${await unified.getAttribute('role')}, label=${JSON.stringify(groupLabel)})`)
+      }
+      if ((await unified.locator('button, a, input, select, textarea').count()) !== 0) {
+        fail('diff: unified diff rendered interactive controls')
+      }
+
+      // Before/after: labelled panes side-by-side on desktop.
+      if ((await beforeAfter.getAttribute('data-diff-mode')) !== 'before_after') {
+        fail(`diff: before_after mode attr is ${await beforeAfter.getAttribute('data-diff-mode')}`)
+      }
+      const beforeText = await beforeAfter.locator('[data-testid="diff-before"]').innerText()
+      const afterText = await beforeAfter.locator('[data-testid="diff-after"]').innerText()
+      if (!beforeText.includes('"attempts": 1') || !afterText.includes('"exponential"')) {
+        fail('diff: before/after panes lost their content')
+      }
+      const beforeAfterSummary = (await beforeAfter.locator('[data-testid="diff-summary"]').innerText()).trim()
+      if (beforeAfterSummary !== '2 added · 2 removed') {
+        fail(`diff: before/after summary is ${JSON.stringify(beforeAfterSummary)}`)
+      }
+      const baFacts = await beforeAfter.locator('[data-testid="diff-before-after-grid"]').evaluate((el) => ({
+        tracks: getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length,
+        width: el.getBoundingClientRect().width,
+      }))
+      if (baFacts.tracks !== 2) {
+        fail(`diff: 1440 before/after rendered ${baFacts.tracks} column(s), expected 2 side-by-side`)
+      }
+      if ((await beforeAfter.locator('button, a, input, select, textarea').count()) !== 0) {
+        fail('diff: before/after diff rendered interactive controls')
+      }
+
+      // Long lines: horizontal scroll stays inside the block.
+      const longScroll = await longDiff.locator('[data-testid="diff-scroll"]').evaluate((el) => ({
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+        overflowX: getComputedStyle(el).overflowX,
+      }))
+      if (longScroll.scrollWidth <= longScroll.clientWidth) {
+        fail(`diff: long line did not scroll inside its block (${JSON.stringify(longScroll)})`)
+      }
+      const longBox = await longDiff.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
+      if (longBox.scroll > longBox.width + 1) {
+        fail(`diff: long-line diff overflows its own box (${longBox.scroll} > ${longBox.width})`)
+      }
+
+      // Collapsed: disclosure toggles the hidden tail; not a gate action.
+      const showAll = collapsed.locator('[data-testid="diff-show-all"]')
+      if ((await showAll.count()) !== 1) {
+        fail('diff: collapsed diff has no Show all disclosure')
+      } else {
+        if ((await showAll.getAttribute('aria-expanded')) !== 'false') {
+          fail(`diff: Show all starts with aria-expanded=${await showAll.getAttribute('aria-expanded')}`)
+        }
+        if ((await showAll.innerText()).trim() !== 'Show all') {
+          fail(`diff: disclosure label is ${JSON.stringify((await showAll.innerText()).trim())}`)
+        }
+        const collapsedCount = await collapsed.locator('[data-testid="diff-line"]').count()
+        if (collapsedCount !== 20) fail(`diff: collapsed diff shows ${collapsedCount} lines, expected 20`)
+        const collapsedText = await collapsed.innerText()
+        if (!collapsedText.includes('line 20:') || collapsedText.includes('line 21:')) {
+          fail('diff: collapsed diff shows the wrong line window')
+        }
+        await showAll.click()
+        await settle(page)
+        const expandedCount = await collapsed.locator('[data-testid="diff-line"]').count()
+        if (expandedCount !== 30) fail(`diff: Show all expanded to ${expandedCount} lines, expected 30`)
+        if ((await showAll.getAttribute('aria-expanded')) !== 'true') {
+          fail('diff: Show all did not set aria-expanded=true')
+        }
+        if (!(await collapsed.innerText()).includes('line 30:')) fail('diff: expanded diff lost the final line')
+        else {
+          log(
+            `diff: unified (+/- markers, line numbers, tones, escaped text), before/after side-by-side, long-line scroll and collapsed Show all (20 -> ${expandedCount} lines) work with no gate controls`,
+          )
+        }
+      }
+    })
   } finally {
-    reportErrors('table/gallery/diagram/kpi_strip/chart', errors)
+    reportErrors('table/gallery/diagram/kpi_strip/chart/diff', errors)
     await ctx.close()
   }
 }
@@ -547,16 +706,25 @@ function interceptPrompts(ctx) {
         log('hostile: markup in table cells and titles renders as escaped text')
       }
       const fallbacks = await pane.locator('[data-testid="widget-fallback"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
-      if (!fallbacks.includes('table') || !fallbacks.includes('compare') || !fallbacks.includes('kpi_strip') || !fallbacks.includes('chart')) {
-        fail(`hostile: the oversized table, too-wide compare, oversized kpi_strip or malformed chart missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
+      if (
+        !fallbacks.includes('table') ||
+        !fallbacks.includes('compare') ||
+        !fallbacks.includes('kpi_strip') ||
+        !fallbacks.includes('chart') ||
+        !fallbacks.includes('diff')
+      ) {
+        fail(`hostile: the oversized table, too-wide compare, oversized kpi_strip, malformed chart or malformed diff missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
       } else {
-        log('hostile: oversized table, too-wide compare, oversized kpi_strip and malformed chart show the safe fallback')
+        log('hostile: oversized table, too-wide compare, oversized kpi_strip, malformed chart and malformed diff show the safe fallback')
       }
       if ((await pane.locator('[data-testid="widget-kpi-strip"]').count()) !== 0) {
         fail('hostile: the oversized kpi_strip rendered as a live widget')
       }
       if ((await pane.locator('[data-testid="widget-chart"]').count()) !== 0) {
         fail('hostile: the malformed chart rendered as a live widget')
+      }
+      if ((await pane.locator('[data-testid="widget-diff"]').count()) !== 0) {
+        fail('hostile: the malformed diff rendered as a live widget')
       }
       const diagram = pane.locator('[data-testid="widget-diagram"]')
       if ((await diagram.locator('[data-testid="widget-diagram-svg"]').count()) !== 0) fail('hostile: the scriptable diagram was rendered')
@@ -618,6 +786,55 @@ for (const vp of VIEWPORTS) {
         }
         log(`${vp.name}: bar and line charts render with no axis label overlap or box overflow, SVG width <= ${CHART_SVG_MAX_WIDTH}px and labelled reference halo`)
       }
+      const diffs = pane.locator('[data-testid="widget-diff"]')
+      if ((await diffs.count()) !== 4) {
+        fail(`${vp.name}: expected 4 diff widgets, got ${await diffs.count()}`)
+      } else {
+        const diffStates = [
+          ['unified', diffs.nth(0)],
+          ['before-after', diffs.nth(1)],
+          ['long-lines', diffs.nth(2)],
+          ['collapsed', diffs.nth(3)],
+        ]
+        for (const [name, diff] of diffStates) {
+          const box = await diff.evaluate((el) => ({
+            width: el.getBoundingClientRect().width,
+            client: el.clientWidth,
+            scroll: el.scrollWidth,
+          }))
+          if (box.width > 960 + 1) fail(`${vp.name}: ${name} diff is ${box.width.toFixed(1)}px wide (cap 960px)`)
+          if (box.scroll > box.client + 1) {
+            fail(`${vp.name}: ${name} diff overflows its own box (${box.scroll} > ${box.client})`)
+          }
+        }
+        const baFacts = await diffs.nth(1).locator('[data-testid="diff-before-after-grid"]').evaluate((el) => ({
+          tracks: getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length,
+          width: el.getBoundingClientRect().width,
+        }))
+        const expectedTracks = baFacts.width >= 560 ? 2 : 1
+        if (baFacts.tracks !== expectedTracks) {
+          fail(
+            `${vp.name}: before/after rendered ${baFacts.tracks} column(s) at ${baFacts.width.toFixed(0)}px, expected ${expectedTracks}`,
+          )
+        }
+        const longScroll = await diffs.nth(2).locator('[data-testid="diff-scroll"]').evaluate((el) => ({
+          clientWidth: el.clientWidth,
+          scrollWidth: el.scrollWidth,
+        }))
+        if (longScroll.scrollWidth <= longScroll.clientWidth) {
+          fail(`${vp.name}: long-line diff did not scroll inside its block`)
+        }
+        const collapsed = diffs.nth(3)
+        const collapsedCount = await collapsed.locator('[data-testid="diff-line"]').count()
+        const showAll = collapsed.locator('[data-testid="diff-show-all"]')
+        if (collapsedCount !== 20 || (await showAll.getAttribute('aria-expanded')) !== 'false') {
+          fail(`${vp.name}: collapsed diff is not in its default 20-line state (lines=${collapsedCount})`)
+        } else {
+          log(
+            `${vp.name}: diffs cap at 960px, scroll long lines inside the block, stack before/after at narrow widths and stay collapsed`,
+          )
+        }
+      }
       const overflow = await overflowReport(page)
       if (overflow) fail(`${vp.name}: horizontal overflow (${overflow})`)
       else log(`${vp.name}: zero horizontal overflow with every widget kind`)
@@ -627,6 +844,18 @@ for (const vp of VIEWPORTS) {
           await chart.scrollIntoViewIfNeeded()
           await settle(page)
           await chart.screenshot({ path: path.join(SHOTS, `widget-shots-chart-${type}-${vp.name}.png`) })
+        }
+        if ((await diffs.count()) === 4) {
+          for (const [name, diff] of [
+            ['unified', diffs.nth(0)],
+            ['before-after', diffs.nth(1)],
+            ['long-lines', diffs.nth(2)],
+            ['collapsed', diffs.nth(3)],
+          ]) {
+            await diff.scrollIntoViewIfNeeded()
+            await settle(page)
+            await diff.screenshot({ path: path.join(SHOTS, `widget-shots-diff-${name}-${vp.name}.png`) })
+          }
         }
       }
     })

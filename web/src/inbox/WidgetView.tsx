@@ -1632,7 +1632,10 @@ function DiffWidget({ widget }: { widget: WidgetDiff }) {
           ) : null}
         </>
       ) : (
-        <div className="grid min-w-0 grid-cols-1 gap-2 @[560px]:grid-cols-2">
+        <div
+          data-testid="diff-before-after-grid"
+          className="grid min-w-0 grid-cols-1 gap-2 @[560px]:grid-cols-2"
+        >
           <div data-testid="diff-before" className="flex min-w-0 flex-col gap-1">
             <span className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">Before</span>
             <div className="min-w-0 max-w-full overflow-x-auto rounded-md border border-border bg-[var(--risk-bg)]">
