@@ -231,7 +231,7 @@ function renderRoutingHopPill(pill: RoutingHopPillModel) {
     >
       <Badge
         variant={toneToBadgeVariant(pill.tone)}
-        className="max-w-full shrink whitespace-normal break-words rounded-full font-mono text-[10px]"
+        className="max-w-full min-w-0 shrink whitespace-normal break-words rounded-full text-left font-mono text-[10px]"
         data-testid="routing-hop-pill"
         data-hop-id={pill.id}
         data-hop-status={pill.status}
@@ -901,12 +901,12 @@ export function FleetUsageView({
                       data-routing-group={row.id}
                       className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-md border border-border bg-muted/50 p-2.5"
                     >
-                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <span className="break-words text-xs font-semibold text-foreground">{row.name}</span>
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                          <span className="min-w-0 break-words text-xs font-semibold text-foreground">{row.name}</span>
                           <Badge
                             variant="outline"
-                            className="font-mono text-[10px]"
+                            className="max-w-full font-mono text-[10px] whitespace-normal break-words text-left"
                             data-testid="routing-mode-badge"
                             title={`Routing mode: ${row.modeLabel}`}
                           >
@@ -915,8 +915,9 @@ export function FleetUsageView({
                         </span>
                         <Badge
                           variant={toneToBadgeVariant(row.tone)}
-                          className="font-mono text-[10px]"
+                          className="max-w-full font-mono text-[10px] whitespace-normal break-words text-left"
                           data-testid="routing-active-summary"
+                          title={`Active hop: ${row.summaryLabel}`}
                         >
                           {row.summaryLabel}
                         </Badge>

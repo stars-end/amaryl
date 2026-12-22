@@ -12,9 +12,13 @@
  *
  * Writes full-page PNGs `fleet-usage-routing-pools-<WxH>.png` plus scrolled-in
  * element screenshots of the card (`fleet-usage-routing-pools-card-<WxH>.png`),
- * the flat group row (`fleet-usage-routing-pools-flash-<WxH>.png`) and the
- * nested group row (`fleet-usage-routing-pools-nested-<WxH>.png`) at all three
+ * the flat group row (`fleet-usage-routing-pools-flash-<WxH>.png`), the nested
+ * group row (`fleet-usage-routing-pools-nested-<WxH>.png`) and the long-model-id
+ * active hop row (`fleet-usage-routing-pools-long-hop-<WxH>.png`) at all three
  * viewports into SHOTS_DIR, which the existing e2e-shots CI artifact uploads.
+ *
+ * One group serves a hop with a long (invented) model id: its header badge and
+ * pill must wrap inside the card on a 390px phone instead of running past the edge.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -96,21 +100,26 @@ for (const viewport of VIEWPORTS) {
   const groupIds = await page
     .locator('[data-routing-group]')
     .evaluateAll((els) => els.map((e) => e.getAttribute('data-routing-group')))
-  if (groupIds.join(',') !== 'studio-flash,studio-worker') {
-    fail(`${tag}: routing groups ${groupIds.join(',')} != studio-flash,studio-worker`)
+  if (groupIds.join(',') !== 'studio-flash,studio-worker,studio-long-hop') {
+    fail(`${tag}: routing groups ${groupIds.join(',')} != studio-flash,studio-worker,studio-long-hop`)
   }
 
   const modeBadges = await page
     .locator('[data-routing-group] [data-testid="routing-mode-badge"]')
     .evaluateAll((els) => els.map((e) => (e.textContent ?? '').trim()))
-  if (modeBadges.join('|') !== 'order · session|weight · session') {
-    fail(`${tag}: routing mode badges ${modeBadges.join('|')} != order · session|weight · session`)
+  if (modeBadges.join('|') !== 'order · session|weight · session|order · session') {
+    fail(`${tag}: routing mode badges ${modeBadges.join('|')} != order · session|weight · session|order · session`)
   }
   const summaries = await page
     .locator('[data-routing-group] > div [data-testid="routing-active-summary"]')
     .evaluateAll((els) => els.map((e) => (e.textContent ?? '').trim()))
   if (!summaries.includes('serving · Gemini') || !summaries.includes('serving · Studio Flash')) {
     fail(`${tag}: active summaries missing: ${summaries.join(' | ')}`)
+  }
+  // The long active hop must reach the header badge in full (no silent truncation of the label).
+  const longSummary = summaries.find((text) => text.startsWith('serving · Lakeshore Quarry'))
+  if (!longSummary || !longSummary.includes('lakeshore-quarry-ultra-long-context-reasoner-preview-2026-12-22-extended-thinking')) {
+    fail(`${tag}: long-model active summary missing or cut: ${longSummary ?? 'none'}`)
   }
 
   // Flat group row: 6 ordered hops, each marked with its status and reason.
@@ -162,21 +171,52 @@ for (const viewport of VIEWPORTS) {
     fail(`${tag}: nested model hop missing lockout countdown`)
   }
 
-  // Calm layout gate: nothing clips, nothing overflows horizontally, all pills stay inside the card.
+  // Long active hop: the pill and the header badge both carry the full long label and must wrap, not clip.
+  const longRow = page.locator('[data-routing-group="studio-long-hop"]')
+  const longPill = longRow.locator('[data-testid="routing-hop-pill"]')
+  if ((await longPill.count()) !== 1) fail(`${tag}: long-model serving hop pill missing`)
+  else if (!((await longPill.textContent()) ?? '').includes('serving · 64% left')) {
+    fail(`${tag}: long-model serving pill missing % left`)
+  }
+  const longSummaryBadge = longRow.locator('[data-testid="routing-active-summary"]')
+  if ((await longSummaryBadge.count()) !== 1) fail(`${tag}: long-model active summary badge missing`)
+  else if (!(await longSummaryBadge.getAttribute('title') ?? '').includes('lakeshore-quarry-ultra-long')) {
+    fail(`${tag}: long-model active summary badge missing its full-label title tooltip`)
+  }
+
+  // Calm layout gate: nothing clips, nothing overflows horizontally, every badge and pill stays inside the card.
+  // The header badges are measured too (against the card edge), not only the hop pills.
   const layout = await card.evaluate((el) => {
     const cardRect = el.getBoundingClientRect()
     const pills = [...el.querySelectorAll('[data-testid="routing-hop-pill"]')]
     const clipped = [...el.querySelectorAll('*')].filter(
       (node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).textOverflow !== 'ellipsis',
     )
-    const outside = pills.filter((pill) => {
-      const r = pill.getBoundingClientRect()
+    const spills = (node) => {
+      const r = node.getBoundingClientRect()
       return r.width < 1 || r.height < 1 || r.left < cardRect.left - 1 || r.right > cardRect.right + 1
+    }
+    const outside = pills.filter(spills)
+    const badges = [...el.querySelectorAll('[data-routing-group] [data-slot="badge"]')]
+    const badgesOutside = badges.filter(spills)
+    const rows = [...el.querySelectorAll('[data-routing-group]')].map((row) => {
+      const rowRect = row.getBoundingClientRect()
+      return {
+        id: row.getAttribute('data-routing-group'),
+        rowOverflow: row.scrollWidth > row.clientWidth + 1,
+        inside: [...row.querySelectorAll('[data-slot="badge"]')].every((badge) => {
+          const r = badge.getBoundingClientRect()
+          return r.left >= rowRect.left - 1 && r.right <= rowRect.right + 1
+        }),
+      }
     })
     return {
       clipped: clipped.map((node) => (node.getAttribute('data-testid') || node.className || node.tagName).toString().slice(0, 80)),
       outside: outside.length,
+      badgesOutside: badgesOutside.map((badge) => `${badge.getAttribute('data-testid') ?? 'badge'}:${(badge.textContent ?? '').trim().slice(0, 40)}`),
+      rows: rows.filter((row) => row.rowOverflow || !row.inside).map((row) => row.id),
       pills: pills.length,
+      badges: badges.length,
       cardOverflow: el.scrollWidth > el.clientWidth + 1,
       pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
     }
@@ -185,7 +225,12 @@ for (const viewport of VIEWPORTS) {
   if (layout.cardOverflow) fail(`${tag}: Routing Pools card overflows horizontally`)
   if (layout.clipped.length) fail(`${tag}: ${layout.clipped.length} routing element(s) clip text: ${layout.clipped.slice(0, 3).join(' / ')}`)
   if (layout.outside) fail(`${tag}: ${layout.outside} hop pill(s) spill outside the card`)
-  if (layout.pills < 12) fail(`${tag}: expected at least 12 hop pills, got ${layout.pills}`)
+  if (layout.badgesOutside.length) {
+    fail(`${tag}: ${layout.badgesOutside.length} badge(s) spill outside the card: ${layout.badgesOutside.join(' | ')}`)
+  }
+  if (layout.rows.length) fail(`${tag}: badge(s) spill outside their pool row: ${layout.rows.join(', ')}`)
+  if (layout.pills < 13) fail(`${tag}: expected at least 13 hop pills, got ${layout.pills}`)
+  if (layout.badges < 8) fail(`${tag}: expected at least 8 badges in the card, got ${layout.badges}`)
 
   if (SHOTS) {
     await page.screenshot({
@@ -206,9 +251,13 @@ for (const viewport of VIEWPORTS) {
     await workerRow.screenshot({
       path: path.join(SHOTS, `fleet-usage-routing-pools-nested-${tag}.png`),
     })
+    await longRow.scrollIntoViewIfNeeded()
+    await longRow.screenshot({
+      path: path.join(SHOTS, `fleet-usage-routing-pools-long-hop-${tag}.png`),
+    })
   }
 
-  log(`${tag}: 2 groups, 6 flat hops, nested 6+3 hops, overflow=0`)
+  log(`${tag}: 3 groups, 6 flat hops, nested 6+3 hops, long-model active hop, overflow=0`)
   await ctx.close()
 }
 

@@ -334,6 +334,24 @@ export function fleetUsageFixture(nowMs = Date.now()) {
       unlimited: true,
     }),
   ]
+  /**
+   * Phone-clipping guard: the active hop carries a long (invented) provider
+   * label and model id, the way `provider/<model-id>` refs resolve on the
+   * backend. The pool header badge and the hop pill must both stay inside the
+   * card at 390px instead of running past its edge.
+   */
+  const longModelHop = routingHop({
+    id: 'lakeshore-quarry/lakeshore-quarry-ultra-long-context-reasoner-preview-2026-12-22-extended-thinking',
+    label:
+      'Lakeshore Quarry · lakeshore-quarry-ultra-long-context-reasoner-preview-2026-12-22-extended-thinking',
+    provider: 'lakeshore-quarry',
+    model: 'lakeshore-quarry-ultra-long-context-reasoner-preview-2026-12-22-extended-thinking',
+    status: 'serving',
+    reason: '',
+    health: 'healthy',
+    left_pct: 64,
+    calls_24h: 310,
+  })
   const routingPools = {
     available: true,
     configured: true,
@@ -387,6 +405,15 @@ export function fleetUsageFixture(nowMs = Date.now()) {
             health: 'idle',
           }),
         ],
+      },
+      {
+        id: 'studio-long-hop',
+        name: 'Studio Long Hop',
+        routing: 'order',
+        affinity: 'session',
+        note: 'Long model id on the active hop',
+        active_hop: longModelHop.id,
+        hops: [longModelHop],
       },
     ],
   }
