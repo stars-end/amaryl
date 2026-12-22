@@ -530,6 +530,17 @@ def _iter_jsonl_lines(path: Path):
 _ACCOUNT_LABEL_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*@\s*[^\s@]+@[^\s@]+\s*(.*)$")
 
 
+def _provider_display_name(slug: str) -> str:
+    """Display label for a provider slug: known label when there is one, else the slug title-cased."""
+    try:  # lazy: avoids an import cycle (usage imports host_status lazily, which imports usage)
+        from .usage import _PROVIDER_META
+
+        meta = _PROVIDER_META.get(slug.lower())
+    except Exception:  # noqa: BLE001 - a label lookup must never break telemetry
+        meta = None
+    return meta[0] if meta else slug.title()
+
+
 def _clean_provider_name(raw: str) -> str:
     """Strip a `slug@login-email` account part from a provider label, keeping any trailing note.
 
@@ -542,9 +553,9 @@ def _clean_provider_name(raw: str) -> str:
         return text
     slug = m.group(1).strip()
     note = m.group(2).strip()
-    if not slug or not note.endswith((")", "]", "}")):
+    if not slug:
         return text
-    return f"{slug.title()} {note}".strip()
+    return f"{_provider_display_name(slug)} {note}".strip()
 
 
 def _try_provider_name(try_obj: Mapping[str, Any], fallback: str) -> str:

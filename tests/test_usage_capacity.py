@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any
 
 from amaryl.config import BoardConfig
-from amaryl.evals import EvalsTracker, _collect_routing_telemetry, _sweep_peak_inflight, build_evals_snapshot
+from amaryl.evals import (
+    EvalsTracker,
+    _clean_provider_name,
+    _collect_routing_telemetry,
+    _sweep_peak_inflight,
+    build_evals_snapshot,
+)
 from amaryl.usage import UsageTracker, read_colab_usage, read_gateway_usage
 
 NOW = datetime(2026, 12, 16, 12, 0, 0, tzinfo=timezone.utc)
@@ -121,6 +127,24 @@ def test_capacity_provider_names_strip_login_email_but_logins_keep_account(tmp_p
     kiro_login = next(item for item in snap["logins"]["items"] if item["id"] == "gw:kiro")
     assert kiro_login["account"] == raw_label
     assert kiro_login["label"] == "Kiro"
+
+
+def test_clean_provider_name_strips_login_email_and_keeps_note() -> None:
+    clean = _clean_provider_name
+    # The account part goes, the note stays, and known slugs get their display label.
+    assert clean("kiro@someone@example.com (IAM Identity Center)") == "Kiro (IAM Identity Center)"
+    assert clean("zcode@dev@example.com [beta]") == "ZCode [beta]"
+    assert clean("fireworks-nexus@x@example.com (note)") == "Fireworks Nexus (note)"
+    assert clean("  kiro@a@example.com (x)  ") == "Kiro (x)"
+    # With no note at all the address is still stripped, leaving a bare clean label.
+    assert clean("kiro@someone@example.com") == "Kiro"
+    assert clean("unknown-slug@a@example.com") == "Unknown-Slug"
+    # Labels without a login-email account part are returned untouched.
+    assert clean("Claude") == "Claude"
+    assert clean("provider-a") == "provider-a"
+    assert clean("us-west@foo") == "us-west@foo"
+    assert clean("my @ handle") == "my @ handle"
+    assert clean("") == ""
 
 
 def test_routing_capacity_explicit_try_start_overrides_row_timestamp() -> None:
