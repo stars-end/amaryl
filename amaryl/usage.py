@@ -29,7 +29,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 import httpx
 
@@ -41,6 +41,8 @@ from .magpie_providers import (
     SERVED_FILE,
     USAGE_FILE,
     UsageRollupReader,
+    _provider_label,
+    read_magpie_groups,
     read_magpie_providers,
     read_magpie_served,
 )
@@ -2017,6 +2019,305 @@ def build_provider_traffic(
     }
 
 
+_GROUP_REF_PREFIX = "group/"
+_MAX_GROUP_DEPTH = 4  # root group + 4 nested groups; a deeper hop stays as a skipped "depth" stub.
+_GROUP_HEALTH = frozenset({"locked_out", "resting", "exhausted", "off"})
+
+
+def _routing_public_text(raw: Any, *, limit: int = 120) -> str:
+    """Sanitize free text that leaves the routing-pools builder (defense in depth)."""
+    text = _sanitize_public_text(raw, limit=limit * 2)
+    text = re.sub(r"[@#]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _routing_index(rows: Any) -> dict[str, dict[str, Any]]:
+    """Map normalized provider id AND display label -> row; exact ids win over labels."""
+    out: dict[str, dict[str, Any]] = {}
+    entries = [row for row in (rows or []) if isinstance(row, dict)]
+    for row in entries:
+        key = _provider_key(row.get("id"))
+        if key:
+            out.setdefault(key, row)
+    for row in entries:
+        key = _provider_key(row.get("label"))
+        if key:
+            out.setdefault(key, row)
+    return out
+
+
+def _routing_provider_state(
+    provider_id: str,
+    *,
+    providers_by_key: Mapping[str, dict[str, Any]],
+    gateway_by_key: Mapping[str, dict[str, Any]],
+    traffic_by_key: Mapping[str, dict[str, Any]],
+    notices: list[dict[str, Any]],
+    now: datetime,
+) -> dict[str, Any]:
+    """Resolve one provider against configured state, quotas, lockouts/rests and 24h traffic."""
+    key = _provider_key(provider_id)
+    provider_row = providers_by_key.get(key)
+    gateway_row = gateway_by_key.get(key)
+    traffic_row = traffic_by_key.get(key)
+    ref = now.astimezone(timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+
+    label = ""
+    for row in (provider_row, gateway_row, traffic_row):
+        if row and row.get("label"):
+            label = str(row["label"])
+            break
+    label = _routing_public_text(label or _provider_label(provider_id), limit=60)
+    calls = int(traffic_row.get("calls") or 0) if traffic_row else 0
+
+    unlimited = bool(gateway_row.get("unlimited")) if gateway_row else False
+    left_pct: int | None = None
+    if gateway_row:
+        windows = [w for w in (gateway_row.get("windows") or []) if isinstance(w, dict)]
+        if windows and all(w.get("unlimited") for w in windows):
+            unlimited = True
+        values: list[int] = []
+        for window in windows:
+            if window.get("unlimited"):
+                continue
+            lp = window.get("left_pct")
+            if isinstance(lp, (int, float)) and not isinstance(lp, bool):
+                values.append(max(0, min(100, int(lp))))
+        if unlimited:
+            left_pct = None
+        elif values:
+            left_pct = min(values)
+
+    lockout_until, rest_until = _active_notice_until(notices, provider_id, now=ref)
+    traffic_locked = False
+    traffic_resting = False
+    if traffic_row:
+        traffic_status = str(traffic_row.get("status") or "")
+        traffic_until = str(traffic_row.get("status_until") or "")
+        until_dt = _parse_iso(traffic_until)
+        # A traffic row built for an older clock must not keep a provider locked/resting past its end.
+        live = not traffic_until or until_dt is None or until_dt.astimezone(timezone.utc) > ref
+        if traffic_status == "locked_out" and live:
+            traffic_locked = True
+            if traffic_until > lockout_until:
+                lockout_until = traffic_until
+        elif traffic_status == "resting" and live:
+            traffic_resting = True
+            if traffic_until > rest_until:
+                rest_until = traffic_until
+
+    locked = bool(lockout_until) or traffic_locked
+    resting = bool(rest_until) or traffic_resting
+    reason = ""
+    health = "healthy"
+    status_until = ""
+    if provider_row is not None and not provider_row.get("enabled", True):
+        reason, health = "off", "off"
+    elif locked:
+        reason, health, status_until = "locked_out", "locked_out", lockout_until
+    elif resting:
+        reason, health, status_until = "resting", "resting", rest_until
+    elif left_pct is not None and left_pct <= 0:
+        reason, health = "exhausted", "exhausted"
+    elif provider_row is None and gateway_row is None and traffic_row is None:
+        reason, health = "off", "off"
+    else:
+        traffic_status = str(traffic_row.get("status") or "") if traffic_row else ""
+        if traffic_status in {"healthy", "idle"}:
+            health = traffic_status
+        elif traffic_status in {"locked_out", "resting"}:
+            health = "healthy"  # the recorded lockout/rest has expired
+    return {
+        "label": label,
+        "health": health,
+        "reason": reason,
+        "status_until": status_until,
+        "left_pct": left_pct,
+        "unlimited": unlimited,
+        "calls_24h": calls,
+    }
+
+
+def build_routing_pools(
+    *,
+    groups: list[dict[str, Any]],
+    providers: list[dict[str, Any]],
+    gateway: dict[str, Any],
+    traffic: dict[str, Any],
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Resolve ``providers.json`` routing groups into ordered hop chains with the active hop marked.
+
+    Each member is matched against already-computed provider quotas, lockouts/rests and
+    24h traffic. Nested ``group/<id>`` members expand recursively (depth-limited, cycle-
+    guarded). The first available hop is ``serving``; earlier unavailable hops are
+    ``skipped`` with a reason; later hops are ``overflow`` standby (keeping any reason
+    when they are also unavailable).
+    """
+    clean_groups: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for raw in groups or []:
+        if not isinstance(raw, dict):
+            continue
+        group_id = str(raw.get("id") or "").strip()
+        if not group_id or group_id in seen_ids:
+            continue
+        members = [str(m).strip() for m in (raw.get("members") or []) if str(m or "").strip()]
+        if not members:
+            continue
+        seen_ids.add(group_id)
+        clean_groups.append(
+            {
+                "id": group_id,
+                "name": _routing_public_text(raw.get("name") or group_id.replace("-", " ").title(), limit=60),
+                "routing": str(raw.get("routing") or "order"),
+                "affinity": str(raw.get("affinity") or ""),
+                "members": members,
+                "note": _routing_public_text(raw.get("note"), limit=160),
+            }
+        )
+    if not clean_groups:
+        return {"available": False, "configured": False, "groups": []}
+
+    ref_now = now or datetime.now(timezone.utc)
+    gateway_map = gateway if isinstance(gateway, dict) else {}
+    traffic_map = traffic if isinstance(traffic, dict) else {}
+    providers_by_key = _routing_index(providers)
+    gateway_by_key = _routing_index(gateway_map.get("providers"))
+    traffic_by_key = _routing_index(traffic_map.get("items"))
+    notices = [row for row in (gateway_map.get("limit_notices") or []) if isinstance(row, dict)]
+    groups_by_key = {_provider_key(group["id"]): group for group in clean_groups}
+
+    def _provider_hop(ref: str) -> tuple[dict[str, Any], bool]:
+        provider_id, _, model = ref.partition("/")
+        state = _routing_provider_state(
+            provider_id,
+            providers_by_key=providers_by_key,
+            gateway_by_key=gateway_by_key,
+            traffic_by_key=traffic_by_key,
+            notices=notices,
+            now=ref_now,
+        )
+        label = state["label"]
+        if model:
+            label = f"{label} · {_routing_public_text(model, limit=64)}"
+        hop = {
+            "id": ref,
+            "kind": "provider",
+            "label": label,
+            "provider": provider_id,
+            "model": model,
+            "status": "skipped",
+            "reason": state["reason"],
+            "health": state["health"],
+            "status_until": state["status_until"],
+            "left_pct": state["left_pct"],
+            "unlimited": state["unlimited"],
+            "calls_24h": state["calls_24h"],
+            "children": [],
+        }
+        return hop, state["reason"] == ""
+
+    def _group_stub(ref_gid: str, target: dict[str, Any] | None, reason: str) -> tuple[dict[str, Any], bool]:
+        label = target["name"] if target else ref_gid.replace("-", " ").title()
+        hop = {
+            "id": f"{_GROUP_REF_PREFIX}{target['id'] if target else ref_gid}",
+            "kind": "group",
+            "label": label,
+            "provider": "",
+            "model": "",
+            "status": "skipped",
+            "reason": reason,
+            "health": reason if reason in _GROUP_HEALTH else "exhausted",
+            "status_until": "",
+            "left_pct": None,
+            "unlimited": False,
+            "calls_24h": 0,
+            "children": [],
+        }
+        return hop, False
+
+    def _resolve_group(
+        group: dict[str, Any],
+        path: frozenset[str],
+        depth: int,
+    ) -> tuple[list[dict[str, Any]], bool, str]:
+        hops: list[dict[str, Any]] = []
+        available: list[bool] = []
+        for member in group["members"]:
+            if member.lower().startswith(_GROUP_REF_PREFIX):
+                ref_gid = member[len(_GROUP_REF_PREFIX) :]
+                key = _provider_key(ref_gid)
+                target = groups_by_key.get(key)
+                canonical = _provider_key(target["id"]) if target else key
+                if canonical in path:
+                    hop, ok = _group_stub(ref_gid, target, "cycle")
+                elif target is None:
+                    hop, ok = _group_stub(ref_gid, None, "off")
+                elif depth >= _MAX_GROUP_DEPTH:
+                    hop, ok = _group_stub(ref_gid, target, "depth")
+                else:
+                    children, child_ok, child_reason = _resolve_group(target, path | {canonical}, depth + 1)
+                    hop = {
+                        "id": f"{_GROUP_REF_PREFIX}{target['id']}",
+                        "kind": "group",
+                        "label": target["name"],
+                        "provider": "",
+                        "model": "",
+                        "status": "overflow",
+                        "reason": "" if child_ok else child_reason,
+                        "health": "healthy" if child_ok else (child_reason if child_reason in _GROUP_HEALTH else "exhausted"),
+                        "status_until": "",
+                        "left_pct": None,
+                        "unlimited": False,
+                        "calls_24h": sum(int(child.get("calls_24h") or 0) for child in children),
+                        "children": children,
+                    }
+                    ok = child_ok
+                hops.append(hop)
+                available.append(ok)
+            else:
+                hop, ok = _provider_hop(member)
+                hops.append(hop)
+                available.append(ok)
+
+        active_idx = next((idx for idx, ok in enumerate(available) if ok), -1)
+        for idx, hop in enumerate(hops):
+            if idx == active_idx:
+                hop["status"] = "serving"
+                hop["reason"] = ""
+                hop["health"] = "healthy"
+                hop["status_until"] = ""
+            elif idx > active_idx >= 0:
+                hop["status"] = "overflow"
+            else:
+                hop["status"] = "skipped"
+                if not hop["reason"]:
+                    hop["reason"] = "exhausted"
+                    hop["health"] = "exhausted"
+        if active_idx >= 0:
+            return hops, True, ""
+        first_reason = next((hop["reason"] for hop in hops if hop["reason"]), "exhausted")
+        return hops, False, first_reason
+
+    out_groups: list[dict[str, Any]] = []
+    for group in clean_groups:
+        hops, _ok, _reason = _resolve_group(group, frozenset({_provider_key(group["id"])}), 0)
+        active_hop = next((hop["id"] for hop in hops if hop["status"] == "serving"), "")
+        out_groups.append(
+            {
+                "id": group["id"],
+                "name": group["name"],
+                "routing": group["routing"],
+                "affinity": group["affinity"],
+                "note": group["note"],
+                "active_hop": active_hop,
+                "hops": hops,
+            }
+        )
+    return {"available": True, "configured": True, "groups": out_groups}
+
+
 def _empty_traffic_counts() -> dict[str, int]:
     return {
         "calls": 0,
@@ -2186,6 +2487,53 @@ def _demo_provider_traffic(now_dt: datetime) -> dict[str, Any]:
     return traffic
 
 
+def _demo_routing_pools(
+    now_dt: datetime, gateway: dict[str, Any], traffic: dict[str, Any]
+) -> dict[str, Any]:
+    """Synthetic routing pools exercising nested groups, a lockout and overflow standby hops."""
+    providers = [
+        {"id": "claude", "label": "Claude", "enabled": True},
+        {"id": "openai", "label": "OpenAI", "enabled": True},
+        {"id": "copilot", "label": "Copilot", "enabled": True},
+        {"id": "ember-spark", "label": "Ember Spark", "enabled": True},
+        {"id": "harbor-tail", "label": "Harbor Tail", "enabled": True},
+        {"id": "quiet-relay", "label": "Quiet Relay", "enabled": True},
+    ]
+    groups = [
+        {
+            "id": "studio-flash",
+            "name": "Studio Flash",
+            "routing": "order",
+            "affinity": "session",
+            "members": ["ember-spark", "openai", "harbor-tail", "quiet-relay"],
+            "note": "Primary fast lane",
+        },
+        {
+            "id": "studio-lean",
+            "name": "Studio Lean",
+            "routing": "weight",
+            "affinity": "session",
+            "members": ["quiet-relay", "copilot"],
+            "note": "Cheap overflow lane",
+        },
+        {
+            "id": "studio-worker",
+            "name": "Studio Worker",
+            "routing": "order",
+            "affinity": "session",
+            "members": ["group/studio-flash", "group/studio-lean", "harbor-tail"],
+            "note": "Nested worker chain",
+        },
+    ]
+    return build_routing_pools(
+        groups=groups,
+        providers=providers,
+        gateway=gateway,
+        traffic=traffic,
+        now=now_dt,
+    )
+
+
 def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2193,7 +2541,7 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
     r7d = (now_dt + timedelta(days=4, hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     month_start = now_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
     cached_iso = (now_dt - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {
+    snapshot = {
         "as_of": now_iso,
         "unit": "left",
         "gateway": {
@@ -2390,6 +2738,8 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
         "capacity": _demo_capacity(now_iso=r5h),
         "provider_traffic": _demo_provider_traffic(now_dt),
     }
+    snapshot["routing_pools"] = _demo_routing_pools(now_dt, snapshot["gateway"], snapshot["provider_traffic"])
+    return snapshot
 
 
 def _demo_logins(now_dt: datetime) -> dict[str, Any]:
@@ -2476,7 +2826,7 @@ class UsageTracker:
         # mtimes, plus the bounded usage-log reader. Health is derived per call, not cached.
         self._usage_reader = UsageRollupReader()
         self._sidecar_sig: tuple[tuple[int, int], ...] | None = None  # nothing parsed yet
-        self._sidecar_cache: tuple[list[dict[str, Any]], dict[str, str]] = ([], {})
+        self._sidecar_cache: tuple[list[dict[str, Any]], dict[str, str], list[dict[str, Any]]] = ([], {}, [])
         self._sailbox_slot = _SwrSlot(
             data={
                 "available": False,
@@ -2908,6 +3258,23 @@ class UsageTracker:
         ttl = max(60, min(600, self.cfg.usage_remote_refresh_seconds))
         return self._get_swr(self._sailbox_slot, ttl, self._fetch_sailbox, force=force)
 
+    def _load_sidecars(
+        self, *, force: bool = False
+    ) -> tuple[list[dict[str, Any]], dict[str, str], list[dict[str, Any]]]:
+        """Parsed ``providers.json`` (providers + groups) and ``served.json``, cached on their mtimes."""
+        gdir = self.cfg.resolved_usage_gateway_dir
+        if not self.cfg.usage_gateway_enabled or gdir is None:
+            return [], {}, []
+        sig = _files_sig(gdir, (PROVIDERS_FILE, SERVED_FILE))
+        with self._lock:
+            if not force and self._sidecar_sig == sig:
+                return self._sidecar_cache
+        parsed = (read_magpie_providers(gdir), read_magpie_served(gdir), read_magpie_groups(gdir))
+        with self._lock:
+            self._sidecar_sig = sig
+            self._sidecar_cache = parsed
+            return parsed
+
     def _get_provider_traffic(self, gateway: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
         """Configured providers + 24h traffic + health.
 
@@ -2921,18 +3288,7 @@ class UsageTracker:
         gdir = self.cfg.resolved_usage_gateway_dir
         if not self.cfg.usage_gateway_enabled or gdir is None:
             return base
-        sig = _files_sig(gdir, (PROVIDERS_FILE, SERVED_FILE))
-        with self._lock:
-            cached = not force and self._sidecar_sig == sig
-        if not cached:
-            parsed = (read_magpie_providers(gdir), read_magpie_served(gdir))
-            with self._lock:
-                self._sidecar_sig = sig
-                self._sidecar_cache = parsed
-        else:
-            with self._lock:
-                parsed = self._sidecar_cache
-        providers, served = parsed
+        providers, served, _groups = self._load_sidecars(force=force)
         rollup = self._usage_reader.read(gdir / USAGE_FILE, now=self._now())
         return build_provider_traffic(
             providers=providers,
@@ -2940,6 +3296,17 @@ class UsageTracker:
             served=served,
             limit_notices=list(gateway.get("limit_notices") or []),
             configured=bool(providers),
+            now=self._now(),
+        )
+
+    def _get_routing_pools(self, gateway: dict[str, Any], traffic: dict[str, Any]) -> dict[str, Any]:
+        """Routing pools resolved against the current gateway quotas and traffic snapshot."""
+        providers, _served, groups = self._load_sidecars()
+        return build_routing_pools(
+            groups=groups,
+            providers=providers,
+            gateway=gateway,
+            traffic=traffic,
             now=self._now(),
         )
 
@@ -2957,6 +3324,7 @@ class UsageTracker:
         cloudflare = self._get_cloudflare(force=force)
         sailbox = self._get_sailbox(force=force)
         traffic = self._get_provider_traffic(gateway, force=force)
+        routing_pools = self._get_routing_pools(gateway, traffic)
         logins = build_logins_summary(
             self.cfg,
             gateway_data=gateway,
@@ -2981,6 +3349,7 @@ class UsageTracker:
             "logins": logins,
             "capacity": self._get_capacity(),
             "provider_traffic": traffic,
+            "routing_pools": routing_pools,
         }
 
     def _empty_capacity(self) -> dict[str, Any]:

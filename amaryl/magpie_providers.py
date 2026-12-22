@@ -154,6 +154,176 @@ def read_magpie_providers(gateway_dir: Path | None) -> list[dict[str, Any]]:
     return out
 
 
+_GROUP_REF_PREFIX = "group/"
+_MAX_GROUP_DEPTH = 4  # root group + 4 nested groups; a deeper hop stays as a skipped/depth stub.
+_GROUP_HEALTH = frozenset({"locked_out", "resting", "exhausted", "off"})
+
+
+def _clean_slug(raw: Any, *, default: str = "", limit: int = 24) -> str:
+    """Lowercase routing / affinity slug, or ``default`` when empty or unrecognised."""
+    if isinstance(raw, bool):
+        return "sticky" if raw else default
+    text = re.sub(r"[^a-z0-9_-]+", "-", str(raw or "").strip().lower()).strip("-")
+    return text[:limit] or default
+
+
+def _clean_group_note(raw: Any, *, limit: int = 160) -> str:
+    """Group note with emails / secret-shaped tokens / address separators removed."""
+    text = str(raw or "").replace("\n", " ").strip()
+    if not text:
+        return ""
+    text = _EMAIL_RE.sub("", text)
+    text = _SECRET_TOKEN_RE.sub("", text)
+    text = _ACCOUNT_TOKEN_RE.sub("", text)
+    text = re.sub(r"[@#]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _clean_model_ref(raw: Any) -> str:
+    """Model part of a ``provider/model`` hop ref, PII-safe and free of ``@`` / ``#`` suffixes."""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text or _EMAIL_RE.fullmatch(text) or _SECRET_TOKEN_RE.search(text) or _ACCOUNT_TOKEN_RE.search(text):
+        return ""
+    for sep in ("@", "#"):
+        if sep in text:
+            text = text.split(sep, 1)[0].strip()
+    text = re.sub(r"[^A-Za-z0-9._:/+-]+", "-", text).strip("-")
+    return text[:64]
+
+
+def _clean_member_ref(raw: Any) -> str:
+    """Clean one routing member ref: ``provider``, ``provider/model`` or ``group/<id>``.
+
+    ``@account`` and ``#key-id`` suffixes are stripped, emails and secret-shaped values
+    are dropped, and a nested group keeps its ``group/`` prefix.
+    """
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text or _EMAIL_RE.fullmatch(text) or _SECRET_TOKEN_RE.search(text) or _ACCOUNT_TOKEN_RE.search(text):
+        return ""
+    for sep in ("@", "#"):
+        if sep in text:
+            text = text.split(sep, 1)[0].strip()
+    if not text:
+        return ""
+    if text.lower().startswith(_GROUP_REF_PREFIX):
+        group_id = _clean_provider_id(text[len(_GROUP_REF_PREFIX) :])
+        return f"{_GROUP_REF_PREFIX}{group_id}" if group_id else ""
+    if "/" in text:
+        provider_raw, model_raw = text.split("/", 1)
+        provider_id = _clean_provider_id(provider_raw)
+        if not provider_id:
+            return ""
+        model = _clean_model_ref(model_raw)
+        return f"{provider_id}/{model}" if model else provider_id
+    return _clean_provider_id(text)
+
+
+def _member_ref_from_entry(entry: Mapping[str, Any]) -> str:
+    """Routing member ref from a mapping member (``provider``/``model``, ``ref``, ``member``, ...)."""
+    provider_raw = entry.get("provider") or entry.get("provider_id")
+    if provider_raw:
+        provider_ref = _clean_member_ref(provider_raw)
+        if not provider_ref or provider_ref.lower().startswith(_GROUP_REF_PREFIX):
+            return provider_ref
+        model_raw = entry.get("model") if entry.get("model") is not None else entry.get("served")
+        model = _clean_model_ref(model_raw) if model_raw else ""
+        if "/" in provider_ref or not model:
+            return provider_ref
+        return f"{provider_ref}/{model}"
+    for key in ("ref", "member", "id", "name"):
+        val = entry.get(key)
+        if val is not None:
+            ref = _clean_member_ref(val)
+            if ref:
+                return ref
+    return ""
+
+
+def _group_routing(entry: Mapping[str, Any]) -> tuple[str, str]:
+    """``(routing, affinity)`` from a group entry across ``routing`` / ``strategy`` / ``stickiness`` variants."""
+    routing_raw = entry.get("routing")
+    affinity_raw = entry.get("affinity")
+    if affinity_raw is None:
+        affinity_raw = entry.get("stickiness")
+    if isinstance(routing_raw, Mapping):
+        inner_affinity = routing_raw.get("affinity")
+        if inner_affinity is None:
+            inner_affinity = routing_raw.get("stickiness")
+        if inner_affinity is not None and affinity_raw is None:
+            affinity_raw = inner_affinity
+        routing_raw = (
+            routing_raw.get("strategy")
+            or routing_raw.get("mode")
+            or routing_raw.get("type")
+            or routing_raw.get("kind")
+            or routing_raw.get("name")
+        )
+    if routing_raw is None or routing_raw == "":
+        routing_raw = entry.get("strategy")
+    if routing_raw is None or routing_raw == "":
+        routing_raw = entry.get("mode")
+    return _clean_slug(routing_raw, default="order"), _clean_slug(affinity_raw, default="")
+
+
+def read_magpie_groups(gateway_dir: Path | None) -> list[dict[str, Any]]:
+    """Read ``providers.json`` ``groups`` as routing pools, allow-listing only non-secret fields.
+
+    Copies ``id``, ``name``, ``routing``, ``affinity``, ordered ``members`` and ``note`` only;
+    keys, tokens, auth headers, base URLs and account addresses never leave this reader.
+    A missing/malformed file or a config without groups yields ``[]``.
+    """
+    if gateway_dir is None:
+        return []
+    raw = _load_json(gateway_dir / PROVIDERS_FILE)
+    if not isinstance(raw, Mapping):
+        return []
+    raw_groups = raw.get("groups")
+    if isinstance(raw_groups, Mapping):
+        items: list[tuple[Any, Any]] = list(raw_groups.items())
+    elif isinstance(raw_groups, list):
+        items = [(None, entry) for entry in raw_groups]
+    else:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for key, entry in items:
+        if not isinstance(entry, Mapping):
+            continue
+        group_id = _clean_provider_id(entry.get("id") or entry.get("group") or key)
+        if not group_id or group_id in seen:
+            continue
+        raw_members = entry.get("members")
+        if not isinstance(raw_members, list):
+            continue
+        members: list[str] = []
+        seen_members: set[str] = set()
+        for item in raw_members:
+            ref = _member_ref_from_entry(item) if isinstance(item, Mapping) else _clean_member_ref(item)
+            if not ref or ref in seen_members:
+                continue
+            seen_members.add(ref)
+            members.append(ref)
+        if not members:
+            continue
+        routing, affinity = _group_routing(entry)
+        seen.add(group_id)
+        out.append(
+            {
+                "id": group_id,
+                "name": _clean_label(entry.get("name"), group_id),
+                "routing": routing,
+                "affinity": affinity,
+                "members": members,
+                "note": _clean_group_note(entry.get("note")),
+            }
+        )
+    return out
+
+
 def _parse_ts(raw: Any) -> datetime | None:
     """Epoch seconds/milliseconds or ISO-8601 -> aware UTC datetime."""
     if raw is None or isinstance(raw, bool):
