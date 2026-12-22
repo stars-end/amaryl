@@ -37,7 +37,8 @@ in copy props (`title`, `label`, `placeholder`, `aria-label`, `alt`,
 `description`, `tooltip`, `message`, ...), and the first string argument of
 toast/message calls. The JSX text scanner matches complete JSX elements, so
 TypeScript code between `>` and `<` (generics, arrows, comparisons) is not
-read as copy.
+read as copy. It skips comments and regex literals itself, and reads JSX
+nested inside prop expressions (for example `line={<span>Slots</span>}`).
 
 The CI job skips its lint step when a pull request or push changes no UI copy
 path. When a UI copy path does change it lints the whole scoped tree, so main

@@ -167,6 +167,36 @@ class TestExtraction:
         assert [text for _, text in strings] == ["Visible"]
         assert lc.lint_strings(strings) == []
 
+    def test_jsx_apostrophes_regex_literals_and_attribute_jsx(self) -> None:
+        source = (
+            "const re = /[<>{}()`]/i\n"
+            "export function P() {\n"
+            "  // comment with isn't a problem\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <p>OpenCode isn't responding</p>\n"
+            "      <ActiveWorkers\n"
+            "        // The section draws the rail's one empty-state line.\n"
+            "        emptyText=\"No workers running\"\n"
+            "      />\n"
+            "      <Section line={<span className=\"a\">Slots</span>} label=\"Session slots\" />\n"
+            "      {items.length === 0 ? (\n"
+            "        <p>No displayable images.</p>\n"
+            "      ) : null}\n"
+            "    </div>\n"
+            "  )\n"
+            "}\n"
+        )
+        values = [text for _, text in lc.extract_copy_strings(source)]
+        assert "OpenCode isn't responding" in values
+        assert "Slots" in values
+        assert "No displayable images." in values
+        assert "Session slots" in values
+        assert "No workers running" in values
+        # The comment inside the opening tag is not copy, and its apostrophes
+        # must not hide the rest of the file.
+        assert not any("empty-state" in value for value in values)
+
     def test_banned_word_is_whole_phrase_and_case_insensitive(self) -> None:
         findings = lc.lint_strings([(1, "A Seamless experience")], banned=["seamless"])
         assert [f["rule"] for f in findings] == ["BANNED_WORD"]

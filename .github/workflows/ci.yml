@@ -286,8 +286,12 @@ jobs:
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "push" ]; then
             # Fall back to the fork point from main when the base commit is not
             # reachable (force-push, newly created branch).
-            base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" 2>/dev/null || git merge-base HEAD origin/main)"
-            changed="$(git diff --no-renames --name-only "$base" HEAD -- web/src)"
+            base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null || true)"
+            if [ -n "$base" ]; then
+              changed="$(git diff --no-renames --name-only "$base" HEAD -- web/src)"
+            else
+              changed="$(git ls-files -- web/src)"
+            fi
           else
             # Manual dispatch: no diff to check, lint everything in scope.
             changed="$(git ls-files -- web/src)"
@@ -307,8 +311,8 @@ jobs:
         run: |
           set -euo pipefail
           # scripts/lint-copy applies the scope globs from .qa/lint-copy.json.
-          git ls-files -z -- 'web/src/*.ts' 'web/src/*.tsx' > ui-copy-files.nul
-          python3 scripts/lint-copy/lint-copy --repo . --changed-files-file ui-copy-files.nul
+          git ls-files -z -- 'web/src/*.ts' 'web/src/*.tsx' > "$RUNNER_TEMP/ui-copy-files.nul"
+          python3 scripts/lint-copy/lint-copy --repo . --changed-files-file "$RUNNER_TEMP/ui-copy-files.nul"
 
   # The Cloudflare edge worker has its own lockfile, independent of web/.
   # Node 24 LTS matches the worker toolchain (engines floor is >= 22.19, set by

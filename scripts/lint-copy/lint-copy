@@ -225,53 +225,16 @@ def is_ui_copy_path(path: str, ui_copy_paths: tuple[str, ...] | list[str], exclu
     return any(fnmatch.fnmatch(normalized, pattern) for pattern in ui_copy_paths)
 
 
-def _strip_js_comments(text: str) -> str:
-    """Blank out // and /* */ comments while preserving newlines and offsets."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch in "'\"`":
-            quote = ch
-            out.append(ch)
-            i += 1
-            while i < n and text[i] != quote:
-                if text[i] == "\\":
-                    out.append(text[i:i + 2])
-                    i += 2
-                    continue
-                out.append("\n" if text[i] == "\n" else text[i])
-                i += 1
-            if i < n:
-                out.append(quote)
-                i += 1
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
-        elif text.startswith("/*", i):
-            i += 2
-            while i < n and not text.startswith("*/", i):
-                out.append("\n" if text[i] == "\n" else "")
-                i += 1
-            i = min(i + 2, n)
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+# Characters and keywords after which a `/` starts a regex literal rather than
+# a division operator.
+_REGEX_ALLOWED_PREV_CHARS = set("([{,:=?;!&|~+-*%^>")
+_REGEX_ALLOWED_PREV_WORDS = {
+    "return", "default", "yield", "await", "case", "else", "typeof",
+    "instanceof", "in", "of", "new", "throw", "delete", "void", "do",
+}
 
 
-def _line_of(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
-
-
-# JSX tags start with a name (or are a fragment `<>`), and a JSX element can
-# only appear after one of these significant characters or keywords.
-_TAG_NAME_RE = re.compile(r"[A-Za-z_$][\w$.:-]*")
-_JSX_ALLOWED_PREV_CHARS = set("([{,:=?>!&|;")
-_JSX_ALLOWED_PREV_WORDS = {"return", "default", "yield", "await", "case", "else"}
-
-
-def _skip_quoted(text: str, i: int) -> int:
+def _skip_quoted(text: str, i: int, comments: list[tuple[int, int]] | None = None) -> int:
     """i points at a quote char; return the index just past the closing quote."""
     quote = text[i]
     i += 1
@@ -284,20 +247,74 @@ def _skip_quoted(text: str, i: int) -> int:
         if ch == quote:
             return i + 1
         if quote == "`" and ch == "$" and i + 1 < n and text[i + 1] == "{":
-            i = _skip_braces(text, i + 1)
+            i = _skip_braces(text, i + 1, comments)
             continue
         i += 1
     return n
 
 
-def _skip_braces(text: str, i: int) -> int:
+def _skip_regex(text: str, i: int) -> int:
+    """i points at the opening `/` of a regex literal; return index past flags."""
+    n = len(text)
+    i += 1
+    in_class = False
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "\n":
+            return i
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            i += 1
+            while i < n and text[i].isalpha():
+                i += 1
+            return i
+        i += 1
+    return n
+
+
+def _skip_braces(
+    text: str,
+    i: int,
+    comments: list[tuple[int, int]] | None = None,
+) -> int:
     """i points at '{'; return the index just past its matching '}'."""
     depth = 0
     n = len(text)
+    prev_sig = ""
+    prev_word = ""
     while i < n:
         ch = text[i]
         if ch in "'\"`":
-            i = _skip_quoted(text, i)
+            i = _skip_quoted(text, i, comments)
+            prev_sig, prev_word = "str", ""
+            continue
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            end = n if end == -1 else end
+            if comments is not None:
+                comments.append((i, end))
+            i = end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            if comments is not None:
+                comments.append((i, end))
+            i = end
+            continue
+        if ch == "/" and (
+            prev_sig in _REGEX_ALLOWED_PREV_CHARS
+            or prev_sig == ""
+            or prev_word in _REGEX_ALLOWED_PREV_WORDS
+        ):
+            i = _skip_regex(text, i)
+            prev_sig, prev_word = "str", ""
             continue
         if ch == "{":
             depth += 1
@@ -305,8 +322,47 @@ def _skip_braces(text: str, i: int) -> int:
             depth -= 1
             if depth == 0:
                 return i + 1
+        if ch.isalpha() or ch in "_$":
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "_$"):
+                j += 1
+            prev_word, prev_sig = text[i:j], "id"
+            i = j
+            continue
+        if not ch.isspace():
+            prev_sig, prev_word = ch, ""
         i += 1
     return n
+
+
+def _blank_comments(text: str, comments: list[tuple[int, int]]) -> str:
+    """Blank comment spans while keeping every offset and newline in place."""
+    if not comments:
+        return text
+    chars = list(text)
+    for start, end in comments:
+        for k in range(start, min(end, len(chars))):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def _strip_js_comments(text: str) -> str:
+    """Blank out comments while preserving newlines and offsets (JSX-aware)."""
+    scanner = _JsxTextScanner(text)
+    scanner.collect()
+    return _blank_comments(text, scanner.comments)
+
+
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+# JSX tags start with a name (or are a fragment `<>`), and a JSX element can
+# only appear after one of these significant characters or keywords.
+_TAG_NAME_RE = re.compile(r"[A-Za-z_$][\w$.:-]*")
+_JSX_ALLOWED_PREV_CHARS = set("([{,:=?>!&|;")
+_JSX_ALLOWED_PREV_WORDS = {"return", "default", "yield", "await", "case", "else"}
 
 
 class _JsxTextScanner:
@@ -322,6 +378,21 @@ class _JsxTextScanner:
         self.text = text
         self.n = len(text)
         self.nodes: list[tuple[int, str]] = []
+        self.comments: list[tuple[int, int]] = []
+
+    def _skip_comment(self, i: int, limit: int) -> int:
+        """i points at // or /*; record the span and return its end (or 0)."""
+        text = self.text
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            end = limit if end == -1 or end > limit else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = limit if end == -1 else min(end + 2, limit)
+        else:
+            return 0
+        self.comments.append((i, end))
+        return end
 
     def parse_element(self, i: int, limit: int) -> tuple[int, bool]:
         text, n = self.text, self.n
@@ -342,11 +413,18 @@ class _JsxTextScanner:
             closed = False
             while j < limit:
                 ch = text[j]
-                if ch in "'\"`":
-                    j = _skip_quoted(text, j)
+                if ch == "'\"`":
+                    j = _skip_quoted(text, j, self.comments)
                     continue
+                if ch == "/" and j + 1 < limit and text[j + 1] in "/*":
+                    end = self._skip_comment(j, limit)
+                    if end:
+                        j = end
+                        continue
                 if ch == "{":
-                    j = _skip_braces(text, j)
+                    end = min(_skip_braces(text, j, self.comments), limit)
+                    self.scan_code(j + 1, end - 1)
+                    j = end
                     continue
                 if ch == "/" and j + 1 < limit and text[j + 1] == ">":
                     return j + 2, True
@@ -364,7 +442,7 @@ class _JsxTextScanner:
         while j < min(limit, n):
             ch = text[j]
             if ch == "{":
-                end = min(_skip_braces(text, j), limit)
+                end = min(_skip_braces(text, j, self.comments), limit)
                 self.scan_code(j + 1, end - 1)
                 j = end
                 continue
@@ -411,7 +489,21 @@ class _JsxTextScanner:
         while i < limit:
             ch = text[i]
             if ch in "'\"`":
-                i = min(_skip_quoted(text, i), limit)
+                i = min(_skip_quoted(text, i, self.comments), limit)
+                prev_sig = "str"
+                prev_word = ""
+                continue
+            if ch == "/" and i + 1 < limit and text[i + 1] in "/*":
+                end = self._skip_comment(i, limit)
+                if end:
+                    i = end
+                    continue
+            if ch == "/" and (
+                prev_sig in _REGEX_ALLOWED_PREV_CHARS
+                or prev_sig == ""
+                or prev_word in _REGEX_ALLOWED_PREV_WORDS
+            ):
+                i = min(_skip_regex(text, i), limit)
                 prev_sig = "str"
                 prev_word = ""
                 continue
@@ -443,7 +535,7 @@ class _JsxTextScanner:
                 i += 1
                 continue
             if ch == "{":
-                end = min(_skip_braces(text, i), limit)
+                end = min(_skip_braces(text, i, self.comments), limit)
                 self.scan_code(i + 1, end - 1)
                 i = end
                 prev_sig = "}"
@@ -467,10 +559,12 @@ def extract_copy_strings(text: str) -> list[tuple[int, str]]:
     - string literals (or template literals) in common copy props;
     - the first string argument of common toast/message calls.
     """
-    source = _strip_js_comments(text)
+    scanner = _JsxTextScanner(text)
+    nodes = scanner.collect()
+    source = _blank_comments(text, scanner.comments)
     found: list[tuple[int, str]] = []
     # 1. JSX text nodes from real JSX elements only (see _JsxTextScanner).
-    for offset, rendered in _JsxTextScanner(source).collect():
+    for offset, rendered in nodes:
         found.append((_line_of(source, offset), rendered))
     # 2. String literals in copy props and toast calls.
     prop_re = re.compile(
