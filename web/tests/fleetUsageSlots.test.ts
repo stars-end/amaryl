@@ -61,8 +61,8 @@ describe('Colab worker slot card model', () => {
         max_capacity: 16,
       }),
     )
-    assert.equal(m.schedulableText, '0/16 schedulable')
-    assert.equal(m.maxNote, '')
+    assert.equal(m.schedulableText, '0/0 schedulable')
+    assert.equal(m.maxNote, ' · max 16')
     assert.equal(m.drainingText, '2 VMs draining · 4 workers')
     assert.equal(m.drainingReduced, true)
     assert.equal(m.tone, 'attn')

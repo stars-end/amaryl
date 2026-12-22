@@ -220,7 +220,7 @@ export function colabSlotsModel(colab?: ComputeColabQuota | null): ColabSlotsMod
   const drainingWorkers = numberOrZero(colab.draining_active_workers)
   const drainingCapacity = numberOrZero(colab.draining_capacity)
   const draining = drainingVms > 0
-  const slotCap = capacity > 0 ? capacity : maxCapacity
+  const slotCap = draining || capacity > 0 ? capacity : maxCapacity
   const pct = slotCap > 0 ? Math.min(100, Math.round((active / slotCap) * 100)) : 0
   const drainingReduced = draining && (maxCapacity <= 0 || capacity < maxCapacity)
   const vmWord = drainingVms === 1 ? 'VM' : 'VMs'
