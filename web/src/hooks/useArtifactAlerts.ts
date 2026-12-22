@@ -1,0 +1,113 @@
+/**
+ * Unread published artifacts and their live arrival alert.
+ *
+ * One owner for the client's "seen" mark and its arrival baseline
+ * (lib/artifactAlerts.ts), beside the listing `App` already reads. It answers:
+ *   - `unreadArtifactsCount`: for the Artifacts badge on the rail.
+ *   - `markSeen(id)`: every path that opens an artifact calls it.
+ *   - an arrival alert, once per artifact that joins the listing after the
+ *     device's baseline.
+ *
+ * The alert respects the same two settings as the session cues, read live
+ * through a ref so a toggle takes effect at the next arrival with no resubscribe:
+ *   Chime          plays the gentle chime while unmuted.
+ *   In-tab alerts  a browser Notification, only when enabled AND the tab is
+ *                  hidden; a visible tab gets the in-app toast instead, which
+ *                  is the calm path and needs no permission.
+ *
+ * Baseline seeding is what keeps a fresh device quiet: its first listing is
+ * history, never an arrival. So `listingReady` must be false until a read has
+ * really succeeded: the empty state before the first read is not a baseline, or
+ * every historical artifact would count as an arrival on the first real one.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  artifactArrivalDecision,
+  diffArrivedArtifacts,
+  loadKnownArtifacts,
+  loadSeenArtifacts,
+  markArtifactSeen,
+  saveKnownArtifacts,
+  saveSeenArtifacts,
+  unreadArtifactIds,
+  type ArrivedArtifact,
+  type ArtifactAlertChannel,
+  type ArtifactAlertPrefs,
+} from '../lib/artifactAlerts.ts'
+import { playSubtleChime } from './useSessionNotifications.ts'
+
+export interface UseArtifactAlertsOptions {
+  /** The `/api/artifacts` listing, as `App` loaded it. Untrusted; parsed by the model. */
+  listing: readonly unknown[] | null | undefined
+  /** True once a read has succeeded. Until then nothing is diffed and nothing is a baseline. */
+  listingReady: boolean
+  /** The client's reviewed set (lib/feedDock.ts). Done is read. */
+  reviewed: ReadonlySet<string>
+  isHidden: boolean
+  prefs: ArtifactAlertPrefs
+  storage?: { getItem(key: string): string | null; setItem(key: string, value: string): void } | null
+  /** One arrival alert. The toast carries an Open action; a browser Notification carries its own click. */
+  onArrival: (arrived: ArrivedArtifact, channel: ArtifactAlertChannel) => void
+}
+
+export interface ArtifactAlertsHandle {
+  /** Ready artifacts not yet opened or marked Done: what the Artifacts badge shows. */
+  unreadArtifactsCount: number
+  /** The unread ids, for a row that wants to say so. */
+  unreadArtifacts: ReadonlySet<string>
+  /** The founder opened an artifact: it is read from here on, on this device. */
+  markSeen: (artifactId: string) => void
+}
+
+function defaultStorage(): { getItem(key: string): string | null; setItem(key: string, value: string): void } | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function useArtifactAlerts(opts: UseArtifactAlertsOptions): ArtifactAlertsHandle {
+  const { listing, listingReady, reviewed } = opts
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => loadSeenArtifacts(opts.storage ?? defaultStorage()))
+  // The baseline is read once from storage, like the seen set above (a lazy initializer), and
+  // then lives in a ref: it changes on a poll, and a poll must not re-render the whole app on
+  // its own. Only the unread count it produces does.
+  const [baseline] = useState(() => loadKnownArtifacts(opts.storage ?? defaultStorage()))
+  const knownRef = useRef<ReadonlySet<string> | null>(baseline)
+  // The prefs and the callback are read live at the moment an arrival lands, so a toggle
+  // or a new callback never re-runs the effect below (which would re-seed the baseline).
+  const liveRef = useRef(opts)
+  liveRef.current = opts
+
+  // The arrival diff. One effect, keyed on the listing alone: it runs once per read.
+  useEffect(() => {
+    if (!listingReady) return
+    const { arrived, known } = diffArrivedArtifacts(knownRef.current, listing)
+    const grew = knownRef.current === null || known.size !== knownRef.current.size
+    knownRef.current = known
+    // Written only when an id joined, so an unchanged poll writes nothing to storage.
+    if (grew) saveKnownArtifacts(known, liveRef.current.storage ?? defaultStorage())
+    if (arrived.length === 0) return
+    const { channel, chime } = artifactArrivalDecision(liveRef.current.prefs, liveRef.current.isHidden)
+    // One chime for the batch, one alert per artifact: two artifacts landing together
+    // are two things to open, and the badge counts both.
+    if (chime) playSubtleChime()
+    for (const artifact of arrived) liveRef.current.onArrival(artifact, channel)
+  }, [listing, listingReady])
+
+  const markSeen = useCallback((artifactId: string) => {
+    setSeen((prev) => {
+      const next = markArtifactSeen(prev, artifactId)
+      if (next !== prev) saveSeenArtifacts(next, liveRef.current.storage ?? defaultStorage())
+      return next
+    })
+  }, [])
+
+  const unreadArtifacts = useMemo(() => new Set(unreadArtifactIds(listing, { reviewed, seen })), [listing, reviewed, seen])
+  return {
+    unreadArtifactsCount: unreadArtifacts.size,
+    unreadArtifacts,
+    markSeen,
+  }
+}

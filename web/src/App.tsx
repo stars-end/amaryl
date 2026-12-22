@@ -75,6 +75,8 @@ import {
 } from './hooks/softAlertModel'
 import { performFullReload, resolveBootBuildId, shouldReloadOnRefresh } from './hooks/refreshModel'
 import { useSessionNotifications } from './hooks/useSessionNotifications'
+import { useArtifactAlerts } from './hooks/useArtifactAlerts'
+import { artifactArrivalCopy, type ArrivedArtifact } from './lib/artifactAlerts'
 import {
   loadTurnSeenMap,
   recordTurnSeen,
@@ -1035,6 +1037,10 @@ export function App() {
   const [artifacts, setArtifacts] = useState<ArtifactManifest[]>([])
   const [artifactsLoading, setArtifactsLoading] = useState(false)
   const [artifactsError, setArtifactsError] = useState<string | null>(null)
+  // True once a read has SUCCEEDED. Before that `artifacts` is the empty initial state, not
+  // an answer: the arrival alert must not take that empty list for a baseline, or every
+  // historical artifact would register as an arrival on the first real read.
+  const [artifactsLoaded, setArtifactsLoaded] = useState(false)
   const artifactsReqSeqRef = useRef(0)
   const refreshArtifacts = useCallback(async () => {
     const seq = ++artifactsReqSeqRef.current
@@ -1044,6 +1050,7 @@ export function App() {
       if (seq !== artifactsReqSeqRef.current) return
       setArtifacts(listing)
       setArtifactsError(null)
+      setArtifactsLoaded(true)
     } catch (err) {
       if (seq !== artifactsReqSeqRef.current) return
       // A failed read keeps whatever was listed before; the view shows the error instead
@@ -1092,8 +1099,7 @@ export function App() {
       saveReviewedArtifacts(next)
       return next
     })
-  }, [])
-  // The artifact open beside its owning session (components/artifacts/ArtifactSidePane).
+  }, [])  // The artifact open beside its owning session (components/artifacts/ArtifactSidePane).
   // It is held by id and resolved against the listing, so a refreshed listing is what the
   // pane shows and an artifact that leaves the listing closes the pane rather than leaving
   // a stale frame on screen.
@@ -1777,6 +1783,48 @@ export function App() {
   const webPush = useWebPush(showToast)
   sessionEventHandlerRef.current = notifications.handleSessionEvent
   unreadForPanesRef.current = notifications.unreadTargets
+
+  // Unread published artifacts and their live arrival alert (hooks/useArtifactAlerts).
+  // The seen mark and the arrival baseline are the hook's own; Done is read too, so the
+  // reviewed set is handed in. The opener is read through a ref because `openSidePane`
+  // is declared further down and an arrival lands asynchronously, never mid-render.
+  const openArtifactByIdRef = useRef<(artifactId: string) => void>(() => {})
+  const artifactAlerts = useArtifactAlerts({
+    listing: artifacts,
+    // Only a listing the server actually answered with diffs against the baseline.
+    listingReady: artifactsLoaded,
+    reviewed: reviewedArtifacts,
+    isHidden: isTabHidden,
+    prefs: { browserEnabled: notifications.browserEnabled, chimeEnabled: notifications.chimeEnabled },
+    onArrival: (arrived: ArrivedArtifact, channel) => {
+      const copy = artifactArrivalCopy(arrived.title)
+      if (channel === 'browser') {
+        // The same guard the session cues use: only with the permission in hand.
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try {
+            const n = new Notification(copy.title, { body: copy.body, tag: `amaryl:artifact:${arrived.id}` })
+            n.onclick = () => {
+              window.focus()
+              openArtifactByIdRef.current(arrived.id)
+              n.close()
+            }
+          } catch {
+            /* ignore notification failure */
+          }
+        }
+        return
+      }
+      showToast(copy.toastText, { action: { label: copy.actionLabel, onClick: () => openArtifactByIdRef.current(arrived.id) } })
+    },
+  })
+  const markArtifactSeen = artifactAlerts.markSeen
+  // A deep link to one artifact (`#/artifacts?artifact=<id>`) is opening it as surely as
+  // selecting it in the gallery: the viewer is showing it, so the badge clears for it.
+  // Observed from the route, so every way of arriving there counts.
+  const routeArtifactId = route.name === 'artifacts' ? route.artifactId : undefined
+  useEffect(() => {
+    if (routeArtifactId) markArtifactSeen(routeArtifactId)
+  }, [routeArtifactId, markArtifactSeen])
 
   const markTurnSeen = useCallback(
     (refOrTarget: TargetTurnRef | string) => {
@@ -3225,12 +3273,20 @@ export function App() {
    */
   const openSidePane = (manifest: ArtifactManifest) => {
     const targetName = pickDraftTarget(manifest, targets)
+    // Opening an artifact is reading it: the Artifacts badge clears for it at once.
+    markArtifactSeen(manifest.id)
     setSidePaneArtifactId(manifest.id)
     // A fresh pane carries no draft banner: the mark belongs to a draft queued while it was open.
     setDraftQueuedForArtifactId(null)
     // Opening lands on the owning session when there is one; otherwise it stays on this route.
     sidePaneRouteRef.current = targetName ? 'session' : route.name
     if (targetName) openInboxSession(manifest.ownerTarget)
+  }
+  // The arrival alert's Open: the artifact by id, straight into the pane. An id the
+  // listing no longer holds (removed in the meantime) opens nothing.
+  openArtifactByIdRef.current = (artifactId: string) => {
+    const manifest = artifacts.find((a) => a.id === artifactId)
+    if (manifest) openSidePane(manifest)
   }
   const closeSidePane = () => {
     setSidePaneArtifactId(null)
@@ -3366,7 +3422,11 @@ export function App() {
         error={artifactsError}
         narrow={isPhone}
         onRepoChange={(repo) => navigate({ name: 'artifacts', ...(repo ? { repo } : {}), ...(route.artifactId ? { artifactId: route.artifactId } : {}) })}
-        onSelect={(id) => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}), ...(id ? { artifactId: id } : {}) })}
+        // Selecting an artifact in the gallery is opening it: the badge clears for it.
+        onSelect={(id) => {
+          if (id) markArtifactSeen(id)
+          navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}), ...(id ? { artifactId: id } : {}) })
+        }}
         onClose={() => navigate({ name: 'artifacts', ...(route.repo ? { repo: route.repo } : {}) })}
         onPick={pickArtifact}
         onSendAnnotations={onSendAnnotations}
@@ -3587,6 +3647,7 @@ export function App() {
           onOpenArtifacts={() => navigate({ name: 'artifacts' })}
           artifactsCurrent={onArtifactsRoute}
           needsCount={needs.length}
+          unreadArtifactsCount={artifactAlerts.unreadArtifactsCount}
           // The FeedDrawer is built only while its tab is showing. On the Inbox tab there is
           // nothing to mount: building it to return null still ran the component on every
           // render of the rail, which is every keystroke in a note.

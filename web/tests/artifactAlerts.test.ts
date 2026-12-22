@@ -17,6 +17,7 @@ import {
   ARTIFACT_KNOWN_KEY,
   ARTIFACT_SEEN_KEY,
   artifactArrivalCopy,
+  artifactArrivalDecision,
   diffArrivedArtifacts,
   loadKnownArtifacts,
   loadSeenArtifacts,
@@ -238,6 +239,34 @@ describe('the marks survive a reload', () => {
     const refusing = { setItem: () => { throw new Error('quota') } }
     assert.doesNotThrow(() => saveSeenArtifacts(new Set([hex(1)]), refusing as never))
     assert.doesNotThrow(() => saveKnownArtifacts(new Set([hex(1)]), refusing as never))
+  })
+})
+
+describe('the channel respects the Notification settings', () => {
+  const on = { browserEnabled: true, chimeEnabled: true }
+  const chimeOnly = { browserEnabled: false, chimeEnabled: true }
+  const alertsOnly = { browserEnabled: true, chimeEnabled: false }
+  const off = { browserEnabled: false, chimeEnabled: false }
+
+  it('is the in-app toast on a visible tab, whatever the settings', () => {
+    // The toast is the calm path: no permission, and it carries the Open button.
+    for (const prefs of [on, chimeOnly, alertsOnly, off]) {
+      assert.equal(artifactArrivalDecision(prefs, false).channel, 'toast')
+    }
+  })
+
+  it('is a browser Notification only when In-tab alerts are on AND the tab is hidden', () => {
+    assert.equal(artifactArrivalDecision(on, true).channel, 'browser')
+    // Hidden but alerts off: still the toast, never a Notification.
+    assert.equal(artifactArrivalDecision(chimeOnly, true).channel, 'toast')
+    assert.equal(artifactArrivalDecision(off, true).channel, 'toast')
+  })
+
+  it('chimes only while Chime is unmuted, on either channel', () => {
+    assert.equal(artifactArrivalDecision(on, true).chime, true)
+    assert.equal(artifactArrivalDecision(chimeOnly, false).chime, true)
+    assert.equal(artifactArrivalDecision(alertsOnly, true).chime, false)
+    assert.equal(artifactArrivalDecision(off, false).chime, false)
   })
 })
 

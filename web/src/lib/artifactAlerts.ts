@@ -164,6 +164,38 @@ export function diffArrivedArtifacts(
   return { arrived, known }
 }
 
+// ---- Channel ----
+
+/** The two Notification settings the arrival alert respects. */
+export interface ArtifactAlertPrefs {
+  /** In-tab alerts, on. A browser Notification goes out only while the tab is hidden. */
+  browserEnabled: boolean
+  /** Chime, unmuted. */
+  chimeEnabled: boolean
+}
+
+/** How one arrival reaches the founder. */
+export type ArtifactAlertChannel = 'toast' | 'browser'
+
+/**
+ * Which channel an arrival takes, and whether it chimes: the session cues' own
+ * rule (hooks/sessionNotificationModel.ts), so every alert in the app behaves
+ * the same way.
+ *
+ * A browser Notification only when In-tab alerts are on AND the tab is hidden.
+ * A visible tab always gets the in-app toast: it is the calm path, needs no
+ * permission, and carries the Open button. The chime follows its setting alone.
+ */
+export function artifactArrivalDecision(
+  prefs: ArtifactAlertPrefs,
+  isHidden: boolean,
+): { channel: ArtifactAlertChannel; chime: boolean } {
+  return {
+    channel: isHidden && prefs.browserEnabled ? 'browser' : 'toast',
+    chime: prefs.chimeEnabled,
+  }
+}
+
 // ---- Copy ----
 
 /** Longest artifact title the toast shows; the rest is the gallery's to display. */

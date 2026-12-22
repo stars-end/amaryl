@@ -30,6 +30,8 @@ interface Props {
   artifactsCurrent?: boolean
   /** Open asks, for the Inbox tab's badge. */
   needsCount?: number
+  /** Published artifacts not yet opened or marked Done, for the Artifacts link's count pill. */
+  unreadArtifactsCount?: number
   onTabChange: (tab: RailTab) => void
   /** Overlay only: close on a pointer press outside the rail. */
   autoHide?: boolean
@@ -104,6 +106,7 @@ export function InboxRail({
   onOpenArtifacts,
   artifactsCurrent = false,
   needsCount = 0,
+  unreadArtifactsCount = 0,
   onTabChange,
   autoHide = true,
   prefs,
@@ -269,6 +272,15 @@ export function InboxRail({
           className={cn(tabClass, artifactsCurrent ? tabActiveClass : tabIdleClass)}
         >
           <span>Artifacts</span>
+            {/* A calm count pill, the Inbox tab badge's own. aria-hidden so the link keeps
+                its name "Artifacts" (the aria-label above): the count is a glance, not a word.
+                Capped at 99+, and never shrunk, so a long count can never crowd the rail's
+                controls out of the header on a narrow or phone width. */}
+            {unreadArtifactsCount > 0 && (
+              <Badge variant="risk" className="px-1 py-0 text-[10px]" data-testid="inbox-rail-artifacts-unread" aria-hidden>
+                {unreadArtifactsCount > 99 ? '99+' : unreadArtifactsCount}
+              </Badge>
+            )}
         </a>
         {!overlay && (
           <Button

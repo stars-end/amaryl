@@ -1,0 +1,400 @@
+/**
+ * Binding gate for unread published artifacts: the count pill on the rail's
+ * Artifacts link, and the live arrival toast when an agent publishes a new one.
+ *
+ *   node e2e/artifactAlerts.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Runs against the synthetic fixture backend (e2e/fixture-server.mjs): made-up
+ * repositories and artifacts only. Two artifacts are published through its
+ * ingest endpoint, owned by a live session: the draft prototype fixture
+ * (artifactFixture.mjs) at the baseline, and a second one that arrives later.
+ *
+ * Gates:
+ *   1. baseline: on a fresh device the listing's history raises no toast and no
+ *      badge (nothing is unread before anything has been opened);
+ *   2. arrival: an artifact published after the baseline shows the toast
+ *      `New artifact: <title>` with an Open button, and the Artifacts badge
+ *      counts it; an unchanged re-read shows no second toast;
+ *   3. Open: the toast's Open opens the artifact in the side-by-side pane (the
+ *      full-screen sheet on a phone) and the badge clears for it;
+ *   4. Done on an Inbox row clears the badge too, and opening survives a reload;
+ *   5. a hidden tab with In-tab alerts on gets a browser Notification and no
+ *      toast; with the chime muted nothing chimes (no AudioContext is made);
+ *   6. PNGs at 3440x1440, 1440x900 and 390x844 into SHOTS_DIR
+ *      (`inbox-artifacts-*.png`, the existing inbox-artifacts screenshot
+ *      artifact), with the rail header never clipped and no horizontal overflow.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { ARTIFACT_DRAFT_HTML_PATH } from './artifactFixture.mjs'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+const browser = await chromium.launch()
+const hostErrors = []
+
+const BASELINE_TITLE = 'Checkout flow baseline'
+const ARRIVAL_TITLE = 'Pricing spec draft'
+const INBOX = 'main.am-main [data-testid="unified-inbox"]'
+const RAIL = '[data-testid="inbox-rail"]'
+const LINK = '[data-testid="inbox-rail-artifacts"]'
+const PILL = '[data-testid="inbox-rail-artifacts-unread"]'
+const TOAST = '[data-testid="app-toast"]'
+const PANE = '[data-testid="artifact-side-pane"]'
+const FRAME = '[data-testid="sandboxed-artifact-frame"] iframe'
+const DONE = 'main.am-main [data-testid="inbox-artifact-done"]'
+const ROW = 'main.am-main [data-testid="inbox-published-artifact-row"]'
+
+const VIEWPORTS = {
+  ultra: { width: 3440, height: 1440 },
+  laptop: { width: 1440, height: 900 },
+  phone: { width: 390, height: 844 },
+}
+
+/** On an ultrawide the rail is docked and open by default; below it, the overlay opens with Ctrl+I. */
+async function openRail(page, name) {
+  if (name === 'ultra') {
+    await page.locator(RAIL).first().waitFor({ state: 'visible', timeout: 15000 })
+    return
+  }
+  await page.locator('main.am-main').first().click({ position: { x: 5, y: 5 } }).catch(() => {})
+  await page.keyboard.press('Control+i')
+  await page.locator(RAIL).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${name}: the rail did not open`))
+}
+
+async function newPage(viewport, init) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+  if (init) await ctx.addInitScript(init)
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => hostErrors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') hostErrors.push(`console: ${m.text()}`)
+  })
+  return { ctx, page }
+}
+
+const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `inbox-artifacts-${name}.png`) }) : Promise.resolve())
+
+/** Publish one artifact through the fixture's ingest endpoint. */
+async function publishArtifact(body) {
+  const ingest = await fetch(`${BASE}/api/artifacts`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!ingest.ok) {
+    fail(`fixture: ingest answered ${ingest.status} (${await ingest.text()})`)
+    return null
+  }
+  const manifest = await ingest.json()
+  if (!manifest?.id) {
+    fail('fixture: the artifact manifest is missing')
+    return null
+  }
+  return manifest
+}
+
+/** Reset the fixture store, then publish the baseline artifact: the history a fresh device reads. */
+async function resetAndSeedBaseline() {
+  const reset = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+  if (!reset.ok) fail(`fixture: reset answered ${reset.status}`)
+  return publishArtifact({
+    repo: 'lumen-park',
+    title: BASELINE_TITLE,
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+}
+
+/**
+ * Nudge the app to re-read `/api/artifacts` now, through its own wake path: the
+ * listing is re-read on a window `focus`, so a test never waits on its 30s timer.
+ */
+async function wakeListing(page) {
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.waitForTimeout(500)
+}
+
+const pillCount = async (page) => {
+  const pill = page.locator(`${RAIL} ${PILL}`).first()
+  if ((await pill.count()) === 0) return 0
+  return Number(((await pill.textContent()) || '').trim())
+}
+
+async function loadHome(page) {
+  await page.goto(`${BASE}/#/home`)
+  await page.locator(INBOX).waitFor({ state: 'visible', timeout: 15000 })
+  // Let the listing land, then the rows it makes.
+  await page.locator(ROW).first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {})
+  await page.waitForTimeout(400)
+}
+
+/** The rail header's layout: the link, its pill and the header box, for the clipping gate. */
+const headerLayout = (page) =>
+  page.evaluate(
+    ({ rail, link, pill }) => {
+      const box = (el) => {
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height), right: Math.round(r.right) }
+      }
+      const header = document.querySelector(`${rail} header`)
+      const l = document.querySelector(`${rail} ${link}`)
+      const p = document.querySelector(`${rail} ${pill}`)
+      const controls = header ? [...header.querySelectorAll('button')] : []
+      const headerBox = box(header)
+      // A control is clipped when its box leaves the header's, or is squeezed to nothing.
+      const clipped = controls.filter((b) => {
+        const bb = box(b)
+        return !bb || bb.width < 1 || bb.height < 1 || (headerBox && (bb.x < headerBox.x - 1 || bb.right > headerBox.right + 1))
+      }).length
+      // Whether the link's own text is cut off: its scroll width must fit its client width.
+      const label = l ? l.querySelector('span') : null
+      const labelClipped = label ? label.scrollWidth > label.clientWidth + 1 : false
+      return {
+        viewport: window.innerWidth,
+        header: headerBox,
+        link: box(l),
+        pill: box(p),
+        pillRightOfLabel: Boolean(p && label && p.getBoundingClientRect().left >= label.getBoundingClientRect().right - 1),
+        controls: controls.length,
+        clippedControls: clipped,
+        labelClipped,
+        pillFont: p ? getComputedStyle(p).fontVariantNumeric : null,
+      }
+    },
+    { rail: RAIL, link: LINK, pill: PILL },
+  )
+
+/** Open the rail (overlay below ultrawide), and make sure the overlay has not auto-hidden. */
+async function withRail(page, name, fn) {
+  await openRail(page, name)
+  await page.waitForTimeout(250)
+  await fn()
+}
+
+// ---- 1 + 2 + 3 + 6: baseline, arrival, Open, and the badge, at three viewports ----
+const baseline = await resetAndSeedBaseline()
+if (!baseline) {
+  await browser.close()
+  console.error('\nartifactAlerts: FAILED (fixture)')
+  process.exit(1)
+}
+
+for (const [name, vp] of Object.entries(VIEWPORTS)) {
+  const label = name
+  const { ctx, page } = await newPage({ width: vp.width, height: vp.height })
+  await resetAndSeedBaseline()
+
+  // 1. Baseline: the listing's history raises nothing on a fresh device.
+  await loadHome(page)
+  if (await page.locator(TOAST).count()) fail(`${label}: a toast showed on a fresh device's first load`)
+  else log(`${label}: no toast on the first load (the baseline is silent)`)
+  if (await page.locator(ROW, { hasText: BASELINE_TITLE }).count()) log(`${label}: the historical artifact is in the Inbox, as history`)
+  else fail(`${label}: the historical artifact is missing from the Inbox`)
+  await withRail(page, name, async () => {
+    const before = await pillCount(page)
+    if (before !== 0) fail(`${label}: the badge reads ${before} before anything arrived, expected no badge`)
+    else log(`${label}: no badge before anything arrived`)
+
+    // 2. Arrival: a new artifact is published, and the app re-reads the listing.
+    const arrival = await publishArtifact({
+      repo: 'lumen-park',
+      title: ARRIVAL_TITLE,
+      ownerTarget: 'lumen-park:oc',
+      ownerHarness: 'opencode',
+      files: [ARTIFACT_DRAFT_HTML_PATH],
+    })
+    if (!arrival) {
+      fail(`${label}: the fixture did not publish the arriving artifact`)
+      return
+    }
+    await wakeListing(page)
+    const toast = page.locator(TOAST)
+    await toast.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: the arrival toast did not show`))
+    if (await toast.count()) {
+      const text = (await toast.textContent()) || ''
+      if (!text.includes(`New artifact: ${ARRIVAL_TITLE}`)) fail(`${label}: the toast reads ${JSON.stringify(text.trim())}`)
+      else log(`${label}: the toast names the new artifact`)
+      const open = toast.getByRole('button', { name: 'Open' })
+      if ((await open.count()) !== 1) fail(`${label}: the toast has no Open button`)
+    }
+    const afterArrival = await pillCount(page)
+    if (afterArrival !== 1) fail(`${label}: the badge reads ${afterArrival} after one arrival, expected 1`)
+    else log(`${label}: the badge counts the arrival (1)`)
+
+    // An unchanged re-read is not another arrival: one toast, and no second one.
+    await wakeListing(page)
+    await page.waitForTimeout(300)
+    if ((await page.locator(TOAST).count()) > 1) fail(`${label}: an unchanged re-read raised a second toast`)
+    else log(`${label}: an unchanged re-read shows no second toast`)
+
+    // 6. The header: the pill sits beside the label, nothing is clipped, digits are tabular.
+    const h = await headerLayout(page)
+    if (h.pill && !h.pillRightOfLabel) fail(`${label}: the pill is not beside the Artifacts label`)
+    if (h.clippedControls) fail(`${label}: ${h.clippedControls} rail header control(s) are clipped with the badge showing`)
+    if (h.labelClipped) fail(`${label}: the Artifacts label is cut off with the badge showing`)
+    if (h.pillFont && !/tabular-nums/.test(h.pillFont)) fail(`${label}: the badge digits are not tabular-nums (${h.pillFont})`)
+    if (h.pill && !h.clippedControls && !h.labelClipped) log(`${label}: the badge sits beside Artifacts, header whole (${h.controls} controls)`)
+    if (await noHorizontalOverflow(page)) log(`${label}: no horizontal overflow with the badge`)
+    else fail(`${label}: the page overflows horizontally with the badge`)
+    await shot(page, `${name}-arrival-toast`)
+
+    // 3. Open: the toast's Open opens the pane, and the badge clears.
+    await page.locator(`${TOAST}`).getByRole('button', { name: 'Open' }).click()
+    await page.locator(PANE).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: Open did not open the Artifact pane`))
+    await page.locator(`${PANE} ${FRAME}`).waitFor({ state: 'attached', timeout: 8000 }).catch(() => {})
+    await page.waitForTimeout(400)
+    const afterOpen = await pillCount(page)
+    if (afterOpen !== 0) fail(`${label}: the badge reads ${afterOpen} after Open, expected it cleared`)
+    else log(`${label}: Open opens the pane and the badge clears`)
+    if (name === 'phone') {
+      const b = await page.locator('[data-testid="artifact-pane-back"] button').first().boundingBox().catch(() => null)
+      if (!b) fail(`${label}: the phone sheet has no Back bar`)
+      else log(`${label}: the phone sheet opened from the toast, Back bar ${Math.round(b.height)}px`)
+    }
+    await shot(page, `${name}-opened-badge-cleared`)
+  })
+  await ctx.close()
+}
+
+// ---- 4: Done on an Inbox row clears the badge; opening survives a reload ----
+{
+  const label = 'done + reload'
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await resetAndSeedBaseline()
+  await loadHome(page)
+  await openRail(page, 'laptop')
+  await publishArtifact({
+    repo: 'lumen-park',
+    title: ARRIVAL_TITLE,
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+  await wakeListing(page)
+  await page.locator(TOAST).waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+  // Dismiss the toast without opening: Done on the row instead.
+  await page.waitForTimeout(5800)
+  const row = page.locator(ROW, { hasText: ARRIVAL_TITLE })
+  await row.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: the arriving artifact is not in the Inbox`))
+  const beforeDone = await pillCount(page)
+  if (beforeDone !== 1) fail(`${label}: the badge reads ${beforeDone} before Done, expected 1`)
+  await row.getByTestId('inbox-artifact-done').first().click()
+  await page.waitForTimeout(400)
+  const afterDone = await pillCount(page)
+  if (afterDone !== 0) fail(`${label}: the badge reads ${afterDone} after Done, expected it cleared`)
+  else log(`${label}: Done on the Inbox row clears the badge`)
+
+  // A reload keeps the marks: the artifact that arrived is reviewed, and nothing is
+  // announced again, because its id is in the device's baseline.
+  await page.reload()
+  await loadHome(page)
+  await openRail(page, 'laptop')
+  if (await page.locator(TOAST).count()) fail(`${label}: a reload re-announced an old arrival`)
+  else log(`${label}: a reload re-announces nothing`)
+  const afterReload = await pillCount(page)
+  if (afterReload !== 0) fail(`${label}: the badge reads ${afterReload} after a reload, expected it stayed cleared`)
+  else log(`${label}: the marks survive a reload`)
+  await ctx.close()
+}
+
+// ---- 5: a hidden tab with In-tab alerts on gets a browser Notification, not a toast ----
+{
+  const label = 'hidden tab'
+  const stub = () => {
+    // The same stub the settings gate uses: permission granted, no real prompt.
+    let currentSub = null
+    Object.defineProperty(window, 'Notification', {
+      configurable: true,
+      value: {
+        permission: 'granted',
+        requestPermission: async () => 'granted',
+        // Recorded on window so the test can read back what was posted.
+        instances: [],
+        construct: undefined,
+      },
+    })
+    const Original = window.Notification
+    const Recorded = function Recorded(title, opts) {
+      const n = { title, body: opts?.body ?? '', tag: opts?.tag ?? '', closed: false, onclick: null, close() { this.closed = true } }
+      Original.instances.push(n)
+      return n
+    }
+    Recorded.permission = 'granted'
+    Recorded.requestPermission = async () => 'granted'
+    Recorded.instances = Original.instances
+    Object.defineProperty(window, 'Notification', { configurable: true, value: Recorded })
+    window.__amarylAudioContexts = 0
+    const AC = window.AudioContext
+    if (AC) {
+      window.AudioContext = function (...args) {
+        window.__amarylAudioContexts += 1
+        return new AC(...args)
+      }
+    }
+    void currentSub
+  }
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, stub)
+  // In-tab alerts on, chime muted: a browser Notification, and no AudioContext made.
+  await page.addInitScript(() => {
+    localStorage.setItem('amaryl.notify.browser.v1', '1')
+    localStorage.setItem('amaryl.notify.chime.v1', '0')
+  })
+  await resetAndSeedBaseline()
+  await loadHome(page)
+  await openRail(page, 'laptop')
+  // The tab reads as hidden, as a background tab would.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.waitForTimeout(200)
+  await publishArtifact({
+    repo: 'lumen-park',
+    title: ARRIVAL_TITLE,
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+  await wakeListing(page)
+  await page.waitForTimeout(600)
+  const posted = await page.evaluate(() => (window.Notification.instances || []).map((n) => ({ title: n.title, body: n.body })))
+  if (posted.length !== 1) fail(`${label}: expected one browser Notification, got ${posted.length}`)
+  else if (posted[0].title !== 'New artifact' || posted[0].body !== ARRIVAL_TITLE) fail(`${label}: the Notification reads ${JSON.stringify(posted[0])}`)
+  else log(`${label}: a hidden tab with In-tab alerts on gets one browser Notification`)
+  if (await page.locator(TOAST).count()) fail(`${label}: a hidden tab with alerts on also showed the in-app toast`)
+  else log(`${label}: no in-app toast on the hidden tab`)
+  const chimes = await page.evaluate(() => window.__amarylAudioContexts)
+  if (chimes !== 0) fail(`${label}: the muted chime made ${chimes} AudioContext(s)`)
+  else log(`${label}: the muted chime stays silent`)
+  // The badge still counts it: an alert is not reading.
+  const hiddenCount = await pillCount(page)
+  if (hiddenCount !== 1) fail(`${label}: the badge reads ${hiddenCount} on the hidden tab, expected 1`)
+  else log(`${label}: the badge still counts the arrival`)
+  await ctx.close()
+}
+
+await browser.close()
+
+const relevantErrors = hostErrors.filter((e) => !/favicon|ERR_ABORTED/.test(e))
+if (relevantErrors.length) fail(`the host logged errors (${relevantErrors.slice(0, 4).join(' | ')})`)
+
+if (failures.length) {
+  console.error(`\nartifactAlerts: ${failures.length} FAILED`)
+  process.exit(1)
+}
+console.log('\nartifactAlerts: all gates passed')

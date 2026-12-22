@@ -41,7 +41,8 @@ function currentBrowserPermission(): NotificationPermission | 'unsupported' {
   return Notification.permission
 }
 
-function playSubtleChime(): void {
+/** The one gentle chime. Shared by every cue that respects the Chime setting, so they sound alike. */
+export function playSubtleChime(): void {
   try {
     const AudioCtx =
       window.AudioContext ||
