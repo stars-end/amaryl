@@ -3918,7 +3918,7 @@ export function App() {
           {toast.action && (
             <button
               type="button"
-              className="cursor-pointer rounded-sm border border-[var(--color-accent-border)] bg-[var(--accent-ink-bg)] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-foreground"
+              className="cursor-pointer rounded-sm border border-[var(--color-accent-border)] bg-[var(--accent-ink-bg)] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-foreground max-sm:min-h-[36px] max-sm:px-3"
               onClick={() => {
                 const fn = toast.action?.onClick
                 setToast(null)

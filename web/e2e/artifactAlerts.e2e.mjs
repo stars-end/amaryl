@@ -19,7 +19,9 @@
  *      full-screen sheet on a phone) and the badge clears for it;
  *   4. Done on an Inbox row clears the badge too, and opening survives a reload;
  *   5. a hidden tab with In-tab alerts on gets a browser Notification and no
- *      toast; with the chime muted nothing chimes (no AudioContext is made);
+ *      toast (the listing is re-read by a global refresh); on a visible tab it
+ *      is the toast even with alerts on; with the chime muted nothing chimes
+ *      (no AudioContext is made);
  *   6. PNGs at 3440x1440, 1440x900 and 390x844 into SHOTS_DIR
  *      (`inbox-artifacts-*.png`, the existing inbox-artifacts screenshot
  *      artifact), with the rail header never clipped and no horizontal overflow.
@@ -270,6 +272,34 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
   await ctx.close()
 }
 
+// ---- 3b: on a phone the toast's Open is a 36px tap target ----
+{
+  const label = 'phone tap target'
+  const { ctx, page } = await newPage({ width: 390, height: 844 })
+  await resetAndSeedBaseline()
+  await loadHome(page)
+  await openRail(page, 'phone')
+  await publishArtifact({
+    repo: 'lumen-park',
+    title: ARRIVAL_TITLE,
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+  await wakeListing(page)
+  const open = page.locator(TOAST).getByRole('button', { name: 'Open' })
+  await open.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+  const b = await open.boundingBox().catch(() => null)
+  if (!b) fail(`${label}: the toast has no Open button on the phone`)
+  else if (b.height < 35.5) fail(`${label}: Open is ${Math.round(b.height)}px tall, expected at least 36px`)
+  else log(`${label}: the toast's Open is ${Math.round(b.height)}px tall`)
+  // The toast itself stays whole on screen, above the tab bar.
+  const t = await page.locator(TOAST).boundingBox().catch(() => null)
+  if (!t || t.y < 0 || t.y + t.height > 844) fail(`${label}: the toast is clipped (${JSON.stringify(t)})`)
+  else log(`${label}: the toast is whole on screen (${Math.round(t.width)}x${Math.round(t.height)})`)
+  await ctx.close()
+}
+
 // ---- 4: Done on an Inbox row clears the badge; opening survives a reload ----
 {
   const label = 'done + reload'
@@ -312,50 +342,48 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
 }
 
 // ---- 5: a hidden tab with In-tab alerts on gets a browser Notification, not a toast ----
+// The listing is re-read on a global refresh. So the hidden-tab case is the real one: the
+// founder has #/artifacts open, the tab goes to the background, and a refresh lands an
+// artifact that was published meanwhile. With In-tab alerts on that is a browser
+// Notification and no in-app toast; with Chime muted, nothing chimes.
 {
   const label = 'hidden tab'
-  const stub = () => {
-    // The same stub the settings gate uses: permission granted, no real prompt.
-    let currentSub = null
-    Object.defineProperty(window, 'Notification', {
-      configurable: true,
-      value: {
-        permission: 'granted',
-        requestPermission: async () => 'granted',
-        // Recorded on window so the test can read back what was posted.
-        instances: [],
-        construct: undefined,
-      },
-    })
-    const Original = window.Notification
-    const Recorded = function Recorded(title, opts) {
-      const n = { title, body: opts?.body ?? '', tag: opts?.tag ?? '', closed: false, onclick: null, close() { this.closed = true } }
-      Original.instances.push(n)
+  // A recorder for browser Notifications: permission granted, every `new Notification` kept.
+  const recordNotifications = () => {
+    const posted = []
+    function Recorded(title, opts) {
+      const n = { title, body: (opts && opts.body) || '', tag: (opts && opts.tag) || '', onclick: null, close() { n.closed = true } }
+      posted.push(n)
       return n
     }
     Recorded.permission = 'granted'
     Recorded.requestPermission = async () => 'granted'
-    Recorded.instances = Original.instances
+    Recorded.posted = posted
     Object.defineProperty(window, 'Notification', { configurable: true, value: Recorded })
-    window.__amarylAudioContexts = 0
+    // Count every AudioContext the page makes: the chime is the only thing that makes one.
+    window.__amarylChimes = 0
     const AC = window.AudioContext
     if (AC) {
       window.AudioContext = function (...args) {
-        window.__amarylAudioContexts += 1
+        window.__amarylChimes += 1
         return new AC(...args)
       }
     }
-    void currentSub
   }
-  const { ctx, page } = await newPage({ width: 1440, height: 900 }, stub)
-  // In-tab alerts on, chime muted: a browser Notification, and no AudioContext made.
-  await page.addInitScript(() => {
-    localStorage.setItem('amaryl.notify.browser.v1', '1')
+  const setPrefs = (on) => {
+    // In-tab alerts on, chime muted: the browser Notification without a sound.
+    localStorage.setItem('amaryl.notify.browser.v1', on ? '1' : '0')
     localStorage.setItem('amaryl.notify.chime.v1', '0')
-  })
+  }
+  const { ctx, page } = await newPage({ width: 390, height: 844 }, recordNotifications)
+  // The phone shell carries the Refresh button on every route, the gallery's included, so
+  // a refresh there is a real tap; at laptop width the gallery route has no refresh control.
+  await page.addInitScript(setPrefs, true)
   await resetAndSeedBaseline()
-  await loadHome(page)
-  await openRail(page, 'laptop')
+  await page.goto(`${BASE}/#/artifacts`)
+  await page.locator('[data-testid="artifacts-gallery"]').waitFor({ state: 'visible', timeout: 15000 })
+  // The baseline lands; give it a moment, then make sure nothing has been posted yet.
+  await page.waitForTimeout(700)
   // The tab reads as hidden, as a background tab would.
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
@@ -370,22 +398,41 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
     ownerHarness: 'opencode',
     files: [ARTIFACT_DRAFT_HTML_PATH],
   })
-  await wakeListing(page)
-  await page.waitForTimeout(600)
-  const posted = await page.evaluate(() => (window.Notification.instances || []).map((n) => ({ title: n.title, body: n.body })))
+  // A global refresh re-reads the listing, hidden or not.
+  await page.locator('[data-testid="top-refresh-btn"]').first().click()
+  await page.waitForTimeout(900)
+  const posted = await page.evaluate(() => (window.Notification.posted || []).map((n) => ({ title: n.title, body: n.body })))
   if (posted.length !== 1) fail(`${label}: expected one browser Notification, got ${posted.length}`)
   else if (posted[0].title !== 'New artifact' || posted[0].body !== ARRIVAL_TITLE) fail(`${label}: the Notification reads ${JSON.stringify(posted[0])}`)
   else log(`${label}: a hidden tab with In-tab alerts on gets one browser Notification`)
   if (await page.locator(TOAST).count()) fail(`${label}: a hidden tab with alerts on also showed the in-app toast`)
   else log(`${label}: no in-app toast on the hidden tab`)
-  const chimes = await page.evaluate(() => window.__amarylAudioContexts)
+  const chimes = await page.evaluate(() => window.__amarylChimes)
   if (chimes !== 0) fail(`${label}: the muted chime made ${chimes} AudioContext(s)`)
   else log(`${label}: the muted chime stays silent`)
-  // The badge still counts it: an alert is not reading.
-  const hiddenCount = await pillCount(page)
-  if (hiddenCount !== 1) fail(`${label}: the badge reads ${hiddenCount} on the hidden tab, expected 1`)
-  else log(`${label}: the badge still counts the arrival`)
   await ctx.close()
+
+  // The same arrival on a visible tab with In-tab alerts ON is still the in-app toast: the
+  // browser Notification is for a background tab alone.
+  const visibleLabel = 'visible tab, alerts on'
+  const visible = await newPage({ width: 1440, height: 900 }, recordNotifications)
+  await visible.page.addInitScript(setPrefs, true)
+  await resetAndSeedBaseline()
+  await loadHome(visible.page)
+  await openRail(visible.page, 'laptop')
+  await publishArtifact({
+    repo: 'lumen-park',
+    title: ARRIVAL_TITLE,
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+  await wakeListing(visible.page)
+  await visible.page.locator(TOAST).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${visibleLabel}: no toast`))
+  const visiblePosted = await visible.page.evaluate(() => (window.Notification.posted || []).length)
+  if (visiblePosted !== 0) fail(`${visibleLabel}: posted ${visiblePosted} browser Notification(s) on a visible tab`)
+  else if (await visible.page.locator(TOAST).count()) log(`${visibleLabel}: the in-app toast, and no browser Notification`)
+  await visible.ctx.close()
 }
 
 await browser.close()

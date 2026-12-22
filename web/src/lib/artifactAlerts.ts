@@ -132,14 +132,19 @@ export interface ArrivedArtifact {
 }
 
 /**
- * The artifacts that arrived since the last read, and the baseline to carry
- * forward. `previousKnown` is what the last call returned; `null` means this
- * is the first read, which IS the baseline and arrives nothing.
+ * The artifacts that arrived since the last read, the baseline to carry forward,
+ * and the history to seed as read. `previousKnown` is what the last call
+ * returned; `null` means this is the first read, which IS the baseline.
  *
  * The baseline is the set of ids this device has ever listed. It answers one
- * question alone: has this id arrived before? It is not the seen set, and an
- * arrival is never added to the seen set here. An arrival stays unread until
- * the founder opens it (`markArtifactSeen`); announcing it is not reading it.
+ * question alone: has this id arrived before? A first read arrives nothing, and
+ * every id on it is `seedSeen`: a fresh device's history is READ, so it raises
+ * neither a toast nor a badge. (A badge of every old artifact on a new device
+ * would be the same false alert as a toast for each.)
+ *
+ * On a later read an arrival joins the baseline, which is what announces it
+ * once, but never the seen set: an arrival stays unread until the founder opens
+ * it (`markArtifactSeen`). Announcing it is not reading it.
  *
  * The baseline only grows, so an artifact that leaves the listing and returns
  * is not announced twice. Only a ready manifest arrives: a draft that shows up
@@ -148,7 +153,7 @@ export interface ArrivedArtifact {
 export function diffArrivedArtifacts(
   previousKnown: ReadonlySet<string> | null,
   listing: readonly unknown[] | null | undefined,
-): { arrived: ArrivedArtifact[]; known: ReadonlySet<string> } {
+): { arrived: ArrivedArtifact[]; known: ReadonlySet<string>; baseline: boolean; seedSeen: ReadonlySet<string> } {
   const ready: ArtifactManifest[] = []
   const listed = new Set<string>()
   for (const entry of Array.isArray(listing) ? listing : []) {
@@ -159,9 +164,9 @@ export function diffArrivedArtifacts(
   }
   // The baseline, and every later read, remembers every id it lists.
   const known = previousKnown ? new Set([...previousKnown, ...listed]) : listed
-  if (!previousKnown) return { arrived: [], known }
+  if (!previousKnown) return { arrived: [], known, baseline: true, seedSeen: listed }
   const arrived = ready.filter((manifest) => !previousKnown.has(manifest.id)).map((manifest) => ({ id: manifest.id, title: manifest.title }))
-  return { arrived, known }
+  return { arrived, known, baseline: false, seedSeen: new Set() }
 }
 
 // ---- Channel ----

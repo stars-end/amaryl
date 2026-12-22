@@ -26,7 +26,6 @@ import {
   diffArrivedArtifacts,
   loadKnownArtifacts,
   loadSeenArtifacts,
-  markArtifactSeen,
   saveKnownArtifacts,
   saveSeenArtifacts,
   unreadArtifactIds,
@@ -80,29 +79,41 @@ export function useArtifactAlerts(opts: UseArtifactAlertsOptions): ArtifactAlert
   const liveRef = useRef(opts)
   liveRef.current = opts
 
+  // One writer for the seen set. Adding ids that are already in it returns the same set,
+  // so a re-render or a repeated open persists and re-renders nothing.
+  const markSeenAll = useCallback((ids: Iterable<string>) => {
+    setSeen((prev) => {
+      const next = new Set(prev)
+      let grew = false
+      for (const id of ids) {
+        if (next.has(id)) continue
+        next.add(id)
+        grew = true
+      }
+      if (!grew) return prev
+      saveSeenArtifacts(next, liveRef.current.storage ?? defaultStorage())
+      return next
+    })
+  }, [])
   // The arrival diff. One effect, keyed on the listing alone: it runs once per read.
   useEffect(() => {
     if (!listingReady) return
-    const { arrived, known } = diffArrivedArtifacts(knownRef.current, listing)
+    const { arrived, known, seedSeen } = diffArrivedArtifacts(knownRef.current, listing)
     const grew = knownRef.current === null || known.size !== knownRef.current.size
     knownRef.current = known
     // Written only when an id joined, so an unchanged poll writes nothing to storage.
     if (grew) saveKnownArtifacts(known, liveRef.current.storage ?? defaultStorage())
+    // The baseline read seeds its history as read: a fresh device starts with no badge.
+    if (seedSeen.size > 0) markSeenAll(seedSeen)
     if (arrived.length === 0) return
     const { channel, chime } = artifactArrivalDecision(liveRef.current.prefs, liveRef.current.isHidden)
     // One chime for the batch, one alert per artifact: two artifacts landing together
     // are two things to open, and the badge counts both.
     if (chime) playSubtleChime()
     for (const artifact of arrived) liveRef.current.onArrival(artifact, channel)
-  }, [listing, listingReady])
+  }, [listing, listingReady, markSeenAll])
 
-  const markSeen = useCallback((artifactId: string) => {
-    setSeen((prev) => {
-      const next = markArtifactSeen(prev, artifactId)
-      if (next !== prev) saveSeenArtifacts(next, liveRef.current.storage ?? defaultStorage())
-      return next
-    })
-  }, [])
+  const markSeen = useCallback((artifactId: string) => markSeenAll([artifactId]), [markSeenAll])
 
   const unreadArtifacts = useMemo(() => new Set(unreadArtifactIds(listing, { reviewed, seen })), [listing, reviewed, seen])
   return {

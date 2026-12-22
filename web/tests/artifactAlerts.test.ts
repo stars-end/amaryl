@@ -60,6 +60,7 @@ describe('arrival diff (edge-triggered)', () => {
     // the first read is the baseline, and it raises no toast.
     const first = diffArrivedArtifacts(null, [manifest({ id: hex(1) }), manifest({ id: hex(2) })])
     assert.deepEqual(first.arrived, [])
+    assert.equal(first.baseline, true, 'the first read is the baseline')
     assert.deepEqual([...first.known].sort(), [hex(1), hex(2)].sort())
   })
 
@@ -132,22 +133,24 @@ describe('unread count', () => {
   })
 
   it('is empty on a fresh device after its baseline is seeded: history is not unread', () => {
-    // The first read is the baseline and arrives nothing, so nothing is unread.
+    // The first read is the baseline: it arrives nothing, and every id on it is seeded as
+    // read. A badge of every old artifact on a new device would be the same false alert as
+    // a toast for each. (The browser gate caught this: a fresh device showed 4.)
     const listing = [manifest({ id: hex(1) }), manifest({ id: hex(2) })]
     const baseline = diffArrivedArtifacts(null, listing)
     assert.deepEqual(baseline.arrived, [])
-    assert.deepEqual(unreadArtifactIds(listing, { reviewed: new Set(), seen: new Set() }), [hex(1), hex(2)])
+    assert.equal(baseline.baseline, true)
+    assert.deepEqual([...baseline.seedSeen].sort(), [hex(1), hex(2)].sort())
+    assert.deepEqual(unreadArtifactIds(listing, { reviewed: new Set(), seen: baseline.seedSeen }), [])
   })
 
-  it('counts exactly the arrivals, and stops counting one once it is opened', () => {
-    // History: one artifact at the baseline. Then two arrive on a later read.
-    const listing = [manifest({ id: hex(1) }), manifest({ id: hex(2) }), manifest({ id: hex(3) })]
-    const baseline = diffArrivedArtifacts(null, [listing[0]])
-    const later = diffArrivedArtifacts(baseline.known, listing)
-    assert.deepEqual(later.arrived.map((a) => a.id), [hex(2), hex(3)])
-    // The arrivals are the unread ones: the history is not, because nothing was opened.
-    const arrivedIds = new Set(later.arrived.map((a) => a.id))
-    assert.deepEqual(unreadArtifactIds(listing, { reviewed: new Set(), seen: new Set() }).filter((id) => arrivedIds.has(id)), [hex(2), hex(3)])
+  it('seeds nothing as read on a later read: an arrival is unread until it is opened', () => {
+    const first = diffArrivedArtifacts(null, [manifest({ id: hex(1) })])
+    const later = diffArrivedArtifacts(first.known, [manifest({ id: hex(1) }), manifest({ id: hex(2) })])
+    assert.equal(later.baseline, false)
+    assert.deepEqual([...later.seedSeen], [])
+    // With only the baseline history read, the arrival is the one unread artifact.
+    assert.deepEqual(unreadArtifactIds([manifest({ id: hex(1) }), manifest({ id: hex(2) })], { reviewed: new Set(), seen: first.seedSeen }), [hex(2)])
   })
 })
 
