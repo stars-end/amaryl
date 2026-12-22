@@ -59,8 +59,14 @@ function renderReadingPane(widgets: unknown[]): string {
 }
 
 describe('inbox widget rendering from the published schema examples', () => {
-  it('renders the table, compare, diagram and gallery examples in the reading pane', () => {
-    const html = renderReadingPane([examples.table, examples.compare, examples.diagram, examples.gallery])
+  it('renders the table, compare, diagram, gallery and kpi_strip examples in the reading pane', () => {
+    const html = renderReadingPane([
+      examples.table,
+      examples.compare,
+      examples.diagram,
+      examples.gallery,
+      examples.kpi_strip,
+    ])
     assert.match(html, /data-testid="inbox-reading-pane"/)
     assert.match(html, /data-testid="artifact-pane"/)
     assert.match(html, /data-testid="widget-table"/)
@@ -163,7 +169,7 @@ describe('inbox widget rendering from the published schema examples', () => {
       'every numeric value carries tabular-nums',
     )
     assert.match(html, /@container/)
-    assert.match(html, /class="[^"]*grid-cols-2[^"]*@\[520px\]:grid-cols-3[^"]*@\[1040px\]:grid-cols-4/)
+    assert.match(html, /class="[^"]*grid-cols-2[^"]*@\[380px\]:grid-cols-3[^"]*@\[760px\]:grid-cols-4/)
     assert.doesNotMatch(html, /<(?:button|a|input|select|textarea)\b/)
   })
 })

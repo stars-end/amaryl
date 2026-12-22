@@ -2,7 +2,7 @@
  * Renderer for session widgets (widget protocol v1, `amaryl-widget` blocks).
  *
  * A widget is a discussion artifact an agent put in its reply: a choice list, a
- * comparison, a table, a diagram or a gallery. The server has already validated
+ * comparison, a table, a diagram, a gallery or a KPI strip. The server has already validated
  * and parsed it (amaryl/widgets.py) and attached it to the assistant message;
  * the client never parses widget fences itself.
  *
@@ -25,18 +25,29 @@ import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermai
 import { isSafeImageSrc } from '@/components/chat-blocks/schema'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import type { WidgetChoiceOption, WidgetChoices, WidgetColumnUnit, WidgetV1 } from '../types'
+import type {
+  WidgetChoiceOption,
+  WidgetChoices,
+  WidgetColumnUnit,
+  WidgetKpiTone,
+  WidgetKpiUnit,
+  WidgetV1,
+} from '../types'
 
 const COLUMN_UNITS: readonly WidgetColumnUnit[] = ['usd', 'percent', 'count', 'duration_ms']
+const KPI_UNITS: readonly WidgetKpiUnit[] = COLUMN_UNITS
+const KPI_TONES: readonly WidgetKpiTone[] = ['neutral', 'live', 'attn', 'risk']
 
 const MAX_DIAGRAM_CHARS = 8_000
 const MAX_WIDGET_CHARS = 32_000
 const MAX_TITLE_CHARS = 120
 const MAX_TEXT_CHARS = 500
+const MAX_SHORT_CHARS = 120
 const MAX_URL_CHARS = 2_000
 const MAX_ROWS = 50
 const MAX_COLS = 8
 const MAX_GALLERY_ITEMS = 12
+const MAX_KPI_ITEMS = 6
 
 /** Server-side rules mirrored defensively: hostile payloads reaching the client stay inert. */
 type UnknownRecord = Record<string, unknown>
@@ -113,6 +124,49 @@ function galleryFits(widget: Extract<WidgetV1, { kind: 'gallery' }>): boolean {
 function diagramFits(widget: Extract<WidgetV1, { kind: 'diagram' }>): boolean {
   if (!widgetFits(widget)) return false
   return typeof widget.source === 'string' && widget.source.length > 0 && widget.source.length <= MAX_DIAGRAM_CHARS
+}
+
+const KPI_STRIP_KEYS = new Set(['kind', 'title', 'items'])
+const KPI_ITEM_KEYS = new Set(['label', 'value', 'unit', 'delta', 'tone', 'detail'])
+
+function kpiText(value: unknown, maxChars = MAX_SHORT_CHARS): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxChars
+}
+
+function onlyKeys(record: UnknownRecord, allowed: Set<string>): boolean {
+  return Object.keys(record).every((key) => allowed.has(key))
+}
+
+function kpiStripFits(widget: Extract<WidgetV1, { kind: 'kpi_strip' }>): boolean {
+  if (!widgetFits(widget)) return false
+  if (!onlyKeys(widget as unknown as UnknownRecord, KPI_STRIP_KEYS)) return false
+  if (widget.title !== undefined && !kpiText(widget.title, MAX_TITLE_CHARS)) return false
+  if (!Array.isArray(widget.items) || widget.items.length < 1 || widget.items.length > MAX_KPI_ITEMS) return false
+  return widget.items.every((item) => {
+    if (!isRecord(item) || !onlyKeys(item, KPI_ITEM_KEYS)) return false
+    if (!kpiText(item.label, MAX_SHORT_CHARS)) return false
+    const value = item.value
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return false
+    } else if (!kpiText(value, MAX_TEXT_CHARS)) {
+      return false
+    }
+    if (
+      item.unit !== undefined &&
+      !(typeof item.unit === 'string' && (KPI_UNITS as readonly string[]).includes(item.unit))
+    ) {
+      return false
+    }
+    if (
+      item.tone !== undefined &&
+      !(typeof item.tone === 'string' && (KPI_TONES as readonly string[]).includes(item.tone))
+    ) {
+      return false
+    }
+    if (item.delta !== undefined && !kpiText(item.delta, MAX_SHORT_CHARS)) return false
+    if (item.detail !== undefined && !kpiText(item.detail, MAX_SHORT_CHARS)) return false
+    return true
+  })
 }
 
 function WidgetFallback({ kind }: { kind: Exclude<WidgetV1['kind'], 'choices'> }) {
@@ -281,7 +335,18 @@ function WidgetTitle({ title, kind }: { title?: string; kind: WidgetV1['kind'] }
   if (title) {
     return <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">{title}</h3>
   }
-  const label = kind === 'compare' ? 'Comparison' : kind === 'table' ? 'Table' : kind === 'diagram' ? 'Diagram' : kind === 'gallery' ? 'Gallery' : 'Choices'
+  const label =
+    kind === 'compare'
+      ? 'Comparison'
+      : kind === 'table'
+        ? 'Table'
+        : kind === 'diagram'
+          ? 'Diagram'
+          : kind === 'gallery'
+            ? 'Gallery'
+            : kind === 'kpi_strip'
+              ? 'KPI strip'
+              : 'Choices'
   return <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">{label}</h3>
 }
 
@@ -801,6 +866,85 @@ function DiagramWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'diagram'
   )
 }
 
+function kpiToneClass(tone: WidgetKpiTone): string {
+  switch (tone) {
+    case 'live':
+      return 'border-[var(--live-bg)] bg-[var(--live-bg)] text-[var(--color-live)]'
+    case 'attn':
+      return 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-[var(--color-attn)]'
+    case 'risk':
+      return 'border-[var(--risk-border)] bg-[var(--risk-bg)] text-[var(--color-risk)]'
+    default:
+      return 'border-border bg-muted/60 text-muted-foreground'
+  }
+}
+
+function KpiStripWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'kpi_strip' }> }) {
+  return (
+    <div
+      data-testid="widget-kpi-strip"
+      data-widget-kind="kpi_strip"
+      className="@container flex min-w-0 flex-col gap-2"
+    >
+      <WidgetTitle title={widget.title} kind="kpi_strip" />
+      <div
+        data-testid="kpi-strip-grid"
+        className="grid min-w-0 grid-cols-2 gap-2 @[380px]:grid-cols-3 @[760px]:grid-cols-4"
+      >
+        {widget.items.map((item, i) => {
+          const tone = item.tone ?? 'neutral'
+          const formatted = formatUnitCell(item.value, item.unit)
+          const numeric = formatted.numeric || (typeof item.value === 'number' && Number.isFinite(item.value))
+          return (
+            <div
+              key={`${item.label}-${i}`}
+              data-testid="kpi-strip-item"
+              data-tone={tone}
+              data-unit={item.unit}
+              className="flex min-w-0 flex-col gap-1 rounded-md border border-border bg-muted/40 px-2.5 py-2"
+            >
+              <span
+                data-testid="kpi-strip-label"
+                className="min-w-0 break-words text-[10.5px] leading-4 font-medium tracking-wide text-muted-foreground uppercase"
+              >
+                {item.label}
+              </span>
+              <span
+                data-testid="kpi-strip-value"
+                className={cn(
+                  'min-w-0 break-words font-mono text-[15px] leading-5 font-semibold text-foreground',
+                  numeric && 'tabular-nums',
+                )}
+              >
+                {formatted.text}
+              </span>
+              {item.delta ? (
+                <span
+                  data-testid="kpi-strip-delta"
+                  className={cn(
+                    'inline-block max-w-full self-start whitespace-normal break-words rounded border px-1.5 py-0.5 text-[10.5px] leading-4 font-medium',
+                    kpiToneClass(tone),
+                  )}
+                >
+                  {item.delta}
+                </span>
+              ) : null}
+              {item.detail ? (
+                <span
+                  data-testid="kpi-strip-detail"
+                  className="min-w-0 break-words text-[10.5px] leading-4 text-muted-foreground"
+                >
+                  {item.detail}
+                </span>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 /** One validated widget, by kind. Unknown kinds render nothing rather than guessing. */
 export function WidgetView({
   widget,
@@ -820,6 +964,8 @@ export function WidgetView({
       return diagramFits(widget) ? <DiagramWidget widget={widget} /> : <WidgetFallback kind="diagram" />
     case 'gallery':
       return galleryFits(widget) ? <GalleryWidget widget={widget} /> : <WidgetFallback kind="gallery" />
+    case 'kpi_strip':
+      return kpiStripFits(widget) ? <KpiStripWidget widget={widget} /> : <WidgetFallback kind="kpi_strip" />
     default:
       return null
   }

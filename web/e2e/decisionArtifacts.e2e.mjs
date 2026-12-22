@@ -14,7 +14,8 @@
  *      overflow;
  *   2. 1440x900 main reading pane: GridRow keeps its declared columns and 2:1 ratio,
  *      inline WidgetView controls work client-side (compare diff highlight, table
- *      sort, gallery before/after scrub) without writing to `/api/answer`;
+ *      sort, gallery before/after scrub) without writing to `/api/answer`, and the
+ *      kpi_strip inline artifact renders typed headline metrics on a responsive grid;
  *   3. 390x844 phone deep link: the full-screen card stacks every GridRow to one
  *      column and has zero horizontal overflow;
  *   4. legal legacy card untouched: a gate without decision_view renders the v1.1
@@ -150,11 +151,11 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 9) fail(`3440x1440 rail: expected 9 artifacts, got ${count}`)
-    else log('3440x1440 rail: all 9 artifacts render')
+    if (count !== 10) fail(`3440x1440 rail: expected 10 artifacts, got ${count}`)
+    else log('3440x1440 rail: all 10 artifacts render')
 
     const rows = await gridRowFacts(root)
-    if (rows.length !== 5) fail(`3440x1440 rail: expected 5 GridRows, got ${rows.length}`)
+    if (rows.length !== 6) fail(`3440x1440 rail: expected 6 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -164,8 +165,18 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 5 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('3440x1440 rail: every 2-column GridRow stacks to one column in the 460px rail')
+    }
+    const railKpi = root.locator('[data-testid="widget-kpi-strip"]')
+    if ((await railKpi.count()) !== 1) {
+      fail('3440x1440 rail: kpi_strip artifact did not render')
+    } else {
+      const railTracks = await railKpi
+        .locator('[data-testid="kpi-strip-grid"]')
+        .evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length)
+      if (railTracks < 2 || railTracks > 4) fail(`3440x1440 rail: kpi_strip rendered ${railTracks} columns`)
+      else log(`3440x1440 rail: kpi_strip renders ${railTracks} columns in the ~460px rail`)
     }
 
     const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
@@ -179,12 +190,12 @@ const reportErrors = (label, errors) => {
       log('3440x1440 rail: distinct Live · as_of and Unavailable chrome render')
     }
     const provenance = await root.locator('[data-testid="decision-artifact-provenance"]').allInnerTexts()
-    if (provenance.length !== 4 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
+    if (provenance.length !== 5 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
       fail(`3440x1440 rail: inline provenance mismatch: ${JSON.stringify(provenance)}`)
     } else if (!provenance.every((t) => t.trim() === 'per orchid-bay owner · 40m')) {
       fail(`3440x1440 rail: provenance is not the fixture owner/age: ${JSON.stringify(provenance)}`)
     } else {
-      log('3440x1440 rail: 4 inline artifacts carry per <owner> · <age> provenance')
+      log('3440x1440 rail: 5 inline artifacts carry per <owner> · <age> provenance')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`3440x1440: horizontal overflow (${overflow})`)
@@ -216,14 +227,15 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 9) fail(`1440x900: expected 9 artifacts, got ${count}`)
+    if (count !== 10) fail(`1440x900: expected 10 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
     const expectedTracks = rows.map((r) => (r.declared === '2' ? 2 : 1))
     const actualTracks = rows.map((r) => r.tracks.length)
+    const ratioRow = rows.find((r) => r.declared === '2' && r.ratio === '2:1')
     if (JSON.stringify(actualTracks) !== JSON.stringify(expectedTracks)) {
       fail(`1440x900: GridRows do not keep their declared columns (expected ${JSON.stringify(expectedTracks)}, got ${JSON.stringify(actualTracks)})`)
-    } else if (rows[0]?.ratio !== '2:1' || !(parseFloat(rows[0].tracks[0]) > parseFloat(rows[0].tracks[1]) * 1.5)) {
-      fail(`1440x900: first GridRow did not honor the 2:1 ratio (${JSON.stringify(rows[0])})`)
+    } else if (!ratioRow || !(parseFloat(ratioRow.tracks[0]) > parseFloat(ratioRow.tracks[1]) * 1.5)) {
+      fail(`1440x900: the 2:1 GridRow did not honor its ratio (${JSON.stringify(ratioRow)})`)
     } else {
       log('1440x900: GridRows keep 2 columns with the declared 2:1 ratio in the 880px pane')
     }
@@ -314,6 +326,40 @@ const reportErrors = (label, errors) => {
       fail('1440x900: diagram widget missing')
     }
 
+    // KPI strip: typed metrics, tone badges, tabular-nums values and responsive columns.
+    const kpi = root.locator('[data-testid="widget-kpi-strip"]')
+    if ((await kpi.count()) !== 1) {
+      fail('1440x900: kpi_strip artifact did not render via WidgetView')
+    } else {
+      const kpiItems = kpi.locator('[data-testid="kpi-strip-item"]')
+      if ((await kpiItems.count()) !== 6) fail(`1440x900: expected 6 kpi_strip items, got ${await kpiItems.count()}`)
+      const kpiText = (await kpi.innerText()).toLowerCase()
+      for (const expected of ['$1,840.50', '0.35%', '1.5 s', 'rollout', 'staged', '-4.2% vs last']) {
+        if (!kpiText.includes(expected)) fail(`1440x900: kpi_strip text is missing ${JSON.stringify(expected)}`)
+      }
+      const kpiTones = await kpiItems.evaluateAll((els) => els.map((el) => el.getAttribute('data-tone')))
+      if (JSON.stringify(kpiTones) !== JSON.stringify(['live', 'attn', 'neutral', 'risk', 'neutral', 'live'])) {
+        fail(`1440x900: kpi_strip tones are ${JSON.stringify(kpiTones)}`)
+      }
+      const kpiNumericals = await kpi
+        .locator('[data-testid="kpi-strip-value"]')
+        .evaluateAll((els) => els.map((el) => el.classList.contains('tabular-nums')))
+      if (JSON.stringify(kpiNumericals) !== JSON.stringify([true, true, true, true, false, true])) {
+        fail(`1440x900: kpi_strip tabular-nums values are ${JSON.stringify(kpiNumericals)}`)
+      }
+      const kpiTracks = await kpi
+        .locator('[data-testid="kpi-strip-grid"]')
+        .evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length)
+      if (kpiTracks < 3 || kpiTracks > 4) {
+        fail(`1440x900: kpi_strip rendered ${kpiTracks} grid columns, expected 3-4`)
+      } else {
+        log(`1440x900: kpi_strip renders 6 typed metrics on ${kpiTracks} responsive columns`)
+      }
+      if ((await kpi.locator('[data-testid="ask-approve"]').count()) !== 0) {
+        fail('1440x900: kpi_strip rendered gate controls')
+      }
+    }
+
     const overflow = await overflowReport(page)
     if (overflow) fail(`1440x900: horizontal overflow (${overflow})`)
     else log('1440x900: zero horizontal overflow')
@@ -346,9 +392,9 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 9) fail(`390x844: expected 9 artifacts, got ${count}`)
+    if (count !== 10) fail(`390x844: expected 10 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
-    if (rows.length !== 5) fail(`390x844: expected 5 GridRows, got ${rows.length}`)
+    if (rows.length !== 6) fail(`390x844: expected 6 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -358,8 +404,20 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 5 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('390x844: every 2-column GridRow stacks to one column on the phone')
+    }
+    const phoneKpi = root.locator('[data-testid="widget-kpi-strip"]')
+    if ((await phoneKpi.count()) !== 1) {
+      fail('390x844: kpi_strip artifact did not render on the phone card')
+    } else {
+      const phoneTracks = await phoneKpi
+        .locator('[data-testid="kpi-strip-grid"]')
+        .evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length)
+      if (phoneTracks !== 2) fail(`390x844: kpi_strip rendered ${phoneTracks} grid columns, expected 2 on the phone`)
+      else log('390x844: kpi_strip renders 2 responsive columns on the phone')
+      const kpiOverflow = await phoneKpi.evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+      if (kpiOverflow) fail('390x844: kpi_strip overflows its own box')
     }
     if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 4) {
       fail('390x844: live chrome missing on the phone card')
@@ -378,7 +436,7 @@ const reportErrors = (label, errors) => {
     } else {
       log('390x844: live_quota object notice renders readable text on the phone')
     }
-    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 4) {
+    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 5) {
       fail('390x844: inline provenance missing on the phone card')
     }
     const overflow = await overflowReport(page)
@@ -464,12 +522,12 @@ const reportErrors = (label, errors) => {
       fail(`invalid-layout: missing 1-column fallback warning (got ${JSON.stringify(warnText.slice(0, 160))})`)
     }
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 9) fail(`invalid-layout: expected all 9 artifacts in fallback, got ${count}`)
+    if (count !== 10) fail(`invalid-layout: expected all 10 artifacts in fallback, got ${count}`)
     const rows = await gridRowFacts(root)
     if (rows.some((r) => r.tracks.length !== 1)) {
       fail(`invalid-layout: fallback is not one column (tracks=${JSON.stringify(rows.map((r) => r.tracks.length))})`)
     } else {
-      log('invalid-layout: warning + all 9 artifacts render in a one-column fallback')
+      log('invalid-layout: warning + all 10 artifacts render in a one-column fallback')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`invalid-layout: horizontal overflow (${overflow})`)

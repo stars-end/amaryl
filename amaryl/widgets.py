@@ -2,7 +2,7 @@
 
 A widget is a small, declarative JSON object an agent puts in its reply so the
 board can show it as a structured block (a choice list, a comparison, a table,
-a diagram, a gallery). The wire format is one fenced code block:
+a diagram, a gallery, a KPI strip). The wire format is one fenced code block:
 
     ```amaryl-widget
     {"kind": "choices", "prompt": "Ship it?", "options": [{"label": "Ship"}, {"label": "Hold"}]}
@@ -11,7 +11,7 @@ a diagram, a gallery). The wire format is one fenced code block:
 Rules, all enforced here on the server:
 
 - Exactly one JSON object per block; nothing but the block inside the fence.
-- ``kind`` is one of the five known kinds and every other field must be one the
+- ``kind`` is one of the six known kinds and every other field must be one the
   kind declares (no extra fields, at any depth).
 - Block size is capped in bytes, and so is the number of widgets per message.
 - Text fields are plain text: no HTML tags, no ``javascript:`` URLs, no
@@ -31,6 +31,7 @@ cannot drift apart silently.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,14 +44,19 @@ WIDGET_BLOCK_MAX_BYTES = 16 * 1024
 WIDGETS_PER_MESSAGE_MAX = 4
 MAX_TEXT_CHARS = 500
 MAX_TITLE_CHARS = 120
+MAX_SHORT_CHARS = 120
 MAX_ROWS = 50
 MAX_COLS = 8
 MAX_OPTIONS = 6
 MAX_ITEMS = 12
+MAX_KPI_ITEMS = 6
 MAX_DIAGRAM_CHARS = 8_000
 MAX_URL_CHARS = 2_000
 
-WIDGET_KINDS: tuple[str, ...] = ("choices", "compare", "table", "diagram", "gallery")
+KPI_UNITS = ("usd", "percent", "count", "duration_ms")
+KPI_TONES = ("neutral", "live", "attn", "risk")
+
+WIDGET_KINDS: tuple[str, ...] = ("choices", "compare", "table", "diagram", "gallery", "kpi_strip")
 
 # Field sets per kind. `required` must be present; `optional` may be. Anything else is an error.
 _SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
@@ -59,6 +65,7 @@ _SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "table": (frozenset({"kind", "columns", "rows"}), frozenset({"title"})),
     "diagram": (frozenset({"kind", "source"}), frozenset({"title"})),
     "gallery": (frozenset({"kind", "items"}), frozenset({"title"})),
+    "kpi_strip": (frozenset({"kind", "items"}), frozenset({"title"})),
 }
 
 # A tag opening (`<script`, `</div>`, `<!--`, `<!DOCTYPE`, `<?php`) or a comment close. Text such
@@ -168,8 +175,13 @@ def _check_keys(obj: dict[str, Any], allowed: set[str], where: str) -> None:
 
 
 def _check_title(obj: dict[str, Any], where: str) -> None:
-    if "title" in obj and not _is_text(obj["title"], max_chars=MAX_TITLE_CHARS):
-        raise WidgetError(f"{where}.title must be a non-empty string of at most {MAX_TITLE_CHARS} characters")
+    if "title" in obj:
+        title = obj["title"]
+        if not _is_text(title, max_chars=MAX_TITLE_CHARS):
+            raise WidgetError(f"{where}.title must be a non-empty string of at most {MAX_TITLE_CHARS} characters")
+        bad = _plain_text_ok(title)
+        if bad:
+            raise WidgetError(f"{where}.title contains {bad} content")
 
 
 def _check_text_field(value: Any, where: str) -> None:
@@ -178,6 +190,60 @@ def _check_text_field(value: Any, where: str) -> None:
     bad = _plain_text_ok(value)
     if bad:
         raise WidgetError(f"{where} contains {bad} content")
+
+
+_KPI_ITEM_FIELDS = frozenset({"label", "value", "unit", "delta", "tone", "detail"})
+
+
+def _check_plain_text(
+    value: Any,
+    where: str,
+    *,
+    max_chars: int = MAX_SHORT_CHARS,
+    error_cls: type[Exception] = WidgetError,
+) -> None:
+    if not isinstance(value, str) or not value.strip() or len(value) > max_chars:
+        raise error_cls(f"{where} must be a non-empty string of at most {max_chars} characters")
+    bad = _plain_text_ok(value)
+    if bad:
+        raise error_cls(f"{where} contains {bad} content")
+
+
+def _check_kpi_value(value: Any, where: str, *, error_cls: type[Exception] = WidgetError) -> None:
+    if isinstance(value, bool):
+        raise error_cls(f"{where} must be a finite number or plain text")
+    if isinstance(value, (int, float)):
+        if not math.isfinite(float(value)):
+            raise error_cls(f"{where} must be a finite number")
+        return
+    if not isinstance(value, str):
+        raise error_cls(f"{where} must be a finite number or plain text")
+    _check_plain_text(value, where, max_chars=MAX_TEXT_CHARS, error_cls=error_cls)
+
+
+def validate_kpi_items(items: Any, where: str, *, error_cls: type[Exception] = WidgetError) -> None:
+    """Shared closed-shape validation for ``kpi_strip.items`` (widget + decision artifact)."""
+    if not isinstance(items, list) or not (1 <= len(items) <= MAX_KPI_ITEMS):
+        raise error_cls(f"{where} must be a list of 1 to {MAX_KPI_ITEMS} items")
+    for i, item in enumerate(items):
+        iw = f"{where}[{i}]"
+        if not isinstance(item, dict):
+            raise error_cls(f"{iw} must be an object")
+        extra = set(item) - _KPI_ITEM_FIELDS
+        if extra:
+            raise error_cls(f"{iw}: unexpected field(s) {sorted(extra)}")
+        missing = {"label", "value"} - set(item)
+        if missing:
+            raise error_cls(f"{iw}: missing field(s) {sorted(missing)}")
+        _check_plain_text(item["label"], f"{iw}.label", error_cls=error_cls)
+        _check_kpi_value(item["value"], f"{iw}.value", error_cls=error_cls)
+        if "unit" in item and item["unit"] not in KPI_UNITS:
+            raise error_cls(f"{iw}.unit must be usd, percent, count or duration_ms")
+        for field_name in ("delta", "detail"):
+            if field_name in item:
+                _check_plain_text(item[field_name], f"{iw}.{field_name}", error_cls=error_cls)
+        if "tone" in item and item["tone"] not in KPI_TONES:
+            raise error_cls(f"{iw}.tone must be neutral, live, attn or risk")
 
 
 def _check_cell(value: Any, where: str) -> None:
@@ -274,6 +340,11 @@ def _validate_gallery(obj: dict[str, Any]) -> None:
             _check_text_field(item["caption"], f"{iw}.caption")
 
 
+def _validate_kpi_strip(obj: dict[str, Any]) -> None:
+    _check_title(obj, "kpi_strip")
+    validate_kpi_items(obj["items"], "kpi_strip.items")
+
+
 def _is_https_url(src: str) -> bool:
     from urllib.parse import urlsplit
 
@@ -307,6 +378,7 @@ _VALIDATORS = {
     "table": lambda o: _validate_columns_rows(o, "table"),
     "diagram": _validate_diagram,
     "gallery": _validate_gallery,
+    "kpi_strip": _validate_kpi_strip,
 }
 
 

@@ -19,9 +19,12 @@
  *      scrolls inside its own container without widening the page;
  *   3. gallery: an item opens the lightbox and Escape closes it;
  *   4. diagram: renders a sanitized Mermaid SVG (or its inert source fallback);
+ *   4b. kpi_strip: renders 1-6 headline metrics with typed units, tones,
+ *      tabular-nums numeric values, a responsive 2-4 column grid and no gate
+ *      controls, and an oversized strip falls back inertly;
  *   5. hostile payloads (markup in cells, oversized tables, scriptable diagram
- *      source, non-https image sources, too-wide compare) fall back to inert
- *      content: nothing is injected as markup or executed;
+ *      source, non-https image sources, too-wide compare, oversized kpi_strip)
+ *      fall back to inert content: nothing is injected as markup or executed;
  *   6. zero horizontal overflow at 3440x1440, 1440x900 and 390x844, and the
  *      review PNGs widget-shots-<width>x<height>.png.
  */
@@ -162,8 +165,8 @@ function interceptPrompts(ctx) {
   try {
     await gate('kinds', async () => {
       const kinds = await pane.locator('[data-widget-kind]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
-      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery'])) {
-        fail(`kinds: expected choices, compare, table, diagram, gallery in order, got ${JSON.stringify(kinds)}`)
+      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery', 'kpi_strip'])) {
+        fail(`kinds: expected choices, compare, table, diagram, gallery, kpi_strip in order, got ${JSON.stringify(kinds)}`)
       } else {
         log('reading pane: every widget kind renders, choices first')
       }
@@ -339,8 +342,41 @@ function interceptPrompts(ctx) {
         else log(`diagram: renders a sanitized Mermaid SVG (${facts.nodes} nodes, no script or handler)`)
       }
     })
+
+    await gate('kpi_strip', async () => {
+      // Headline metrics render as muted cards with typed values, subtler tone
+      // badges on deltas, tabular-nums numbers and a responsive container grid.
+      const strip = pane.locator('[data-testid="widget-kpi-strip"]')
+      if ((await strip.count()) !== 1) {
+        fail('kpi_strip: widget did not render')
+        return
+      }
+      const items = strip.locator('[data-testid="kpi-strip-item"]')
+      if ((await items.count()) !== 6) fail(`kpi_strip: expected 6 items, got ${await items.count()}`)
+      const text = (await strip.innerText()).toLowerCase()
+      for (const expected of ['$1,234.50', '0.7%', '1.5 s', '-8.1% vs last', 'status', 'green']) {
+        if (!text.includes(expected)) fail(`kpi_strip: rendered text is missing ${JSON.stringify(expected)}`)
+      }
+      const tones = await items.evaluateAll((els) => els.map((el) => el.getAttribute('data-tone')))
+      if (JSON.stringify(tones) !== JSON.stringify(['live', 'attn', 'neutral', 'risk', 'neutral', 'live'])) {
+        fail(`kpi_strip: tones are ${JSON.stringify(tones)}`)
+      }
+      const numericals = await strip
+        .locator('[data-testid="kpi-strip-value"]')
+        .evaluateAll((els) => els.map((el) => el.classList.contains('tabular-nums')))
+      if (JSON.stringify(numericals) !== JSON.stringify([true, true, true, true, false, true])) {
+        fail(`kpi_strip: tabular-nums values are ${JSON.stringify(numericals)}`)
+      }
+      if ((await strip.locator('[data-testid="ask-approve"]').count()) !== 0) {
+        fail('kpi_strip: rendered gate approval controls')
+      }
+      const grid = strip.locator('[data-testid="kpi-strip-grid"]')
+      const tracks = await grid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length)
+      if (tracks < 2 || tracks > 4) fail(`kpi_strip: 1440 reading pane rendered ${tracks} grid columns, expected 2-4`)
+      else log(`kpi_strip: 6 metrics render with units, tones and ${tracks} responsive columns, no gate controls`)
+    })
   } finally {
-    reportErrors('table/gallery/diagram', errors)
+    reportErrors('table/gallery/diagram/kpi_strip', errors)
     await ctx.close()
   }
 }
@@ -369,10 +405,13 @@ function interceptPrompts(ctx) {
         log('hostile: markup in table cells and titles renders as escaped text')
       }
       const fallbacks = await pane.locator('[data-testid="widget-fallback"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
-      if (!fallbacks.includes('table') || !fallbacks.includes('compare')) {
-        fail(`hostile: the oversized table or too-wide compare missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
+      if (!fallbacks.includes('table') || !fallbacks.includes('compare') || !fallbacks.includes('kpi_strip')) {
+        fail(`hostile: the oversized table, too-wide compare or oversized kpi_strip missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
       } else {
-        log('hostile: oversized table and too-wide compare show the safe fallback')
+        log('hostile: oversized table, too-wide compare and oversized kpi_strip show the safe fallback')
+      }
+      if ((await pane.locator('[data-testid="widget-kpi-strip"]').count()) !== 0) {
+        fail('hostile: the oversized kpi_strip rendered as a live widget')
       }
       const diagram = pane.locator('[data-testid="widget-diagram"]')
       if ((await diagram.locator('[data-testid="widget-diagram-svg"]').count()) !== 0) fail('hostile: the scriptable diagram was rendered')
@@ -400,6 +439,23 @@ for (const vp of VIEWPORTS) {
     await gate(vp.name, async () => {
       await pane.locator('[data-testid="widget-diagram-svg"], [data-testid="widget-diagram-fallback"]').first().waitFor({ state: 'visible', timeout: 15000 })
       await settle(page)
+      const strip = pane.locator('[data-testid="widget-kpi-strip"]')
+      if ((await strip.count()) !== 1) {
+        fail(`${vp.name}: kpi_strip did not render`)
+      } else {
+        const tracks = await strip
+          .locator('[data-testid="kpi-strip-grid"]')
+          .evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length)
+        const expected = vp.width <= 430 ? 2 : vp.width >= 1440 ? [3, 4] : [2, 3, 4]
+        const ok = Array.isArray(expected) ? expected.includes(tracks) : tracks === expected
+        if (!ok) fail(`${vp.name}: kpi_strip rendered ${tracks} grid column(s), expected ${JSON.stringify(expected)}`)
+        else log(`${vp.name}: kpi_strip renders ${tracks} responsive grid column(s)`)
+        const box = await strip.evaluate((el) => {
+          const r = el.getBoundingClientRect()
+          return { right: r.right, width: r.width, scroll: el.scrollWidth }
+        })
+        if (box.scroll > box.width + 1) fail(`${vp.name}: kpi_strip overflows its own box (${box.scroll} > ${box.width})`)
+      }
       const overflow = await overflowReport(page)
       if (overflow) fail(`${vp.name}: horizontal overflow (${overflow})`)
       else log(`${vp.name}: zero horizontal overflow with every widget kind`)

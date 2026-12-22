@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/stars-end/amaryl/main/amaryl/schemas/decision-artifact-v1.schema.json",
   "title": "Amaryl decision artifact v1",
-  "description": "One validated decision artifact on a human gate. The gate metadata key decision_artifacts holds a compact sorted JSON array of 1-8 of these (<= 24576 bytes); decision_layout holds an optional layout JSON (<= 4096 bytes, <= 24 nodes). Every object is closed at every depth. Text fields are plain text: no HTML tags, entities, script or javascript:/data: URLs. Inline artifacts (table, compare, diagram, gallery) render client-side; live refs (live_pool, live_quota, live_evals, live_shipping, live_bead_tree) hydrate server-side from local readers only; Group C artifacts (param_picker, approval_matrix, at most one per card) validate and pass through display-only.",
+  "description": "One validated decision artifact on a human gate. The gate metadata key decision_artifacts holds a compact sorted JSON array of 1-8 of these (<= 24576 bytes); decision_layout holds an optional layout JSON (<= 4096 bytes, <= 24 nodes). Every object is closed at every depth. Text fields are plain text: no HTML tags, entities, script or javascript:/data: URLs. Inline artifacts (table, compare, diagram, gallery, kpi_strip) render client-side; live refs (live_pool, live_quota, live_evals, live_shipping, live_bead_tree) hydrate server-side from local readers only; Group C artifacts (param_picker, approval_matrix, at most one per card) validate and pass through display-only.",
   "type": "object",
   "oneOf": [
     {
@@ -37,6 +37,9 @@
     },
     {
       "$ref": "#/$defs/approval_matrix"
+    },
+    {
+      "$ref": "#/$defs/kpi_strip"
     }
   ],
   "$defs": {
@@ -886,6 +889,86 @@
             "approve",
             "hold"
           ]
+        }
+      }
+    },
+    "kpiUnit": {
+      "enum": [
+        "usd",
+        "percent",
+        "count",
+        "duration_ms"
+      ]
+    },
+    "kpiTone": {
+      "enum": [
+        "neutral",
+        "live",
+        "attn",
+        "risk"
+      ]
+    },
+    "kpiItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "value"
+      ],
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/shortText"
+        },
+        "value": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/plainText"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "unit": {
+          "$ref": "#/$defs/kpiUnit"
+        },
+        "delta": {
+          "$ref": "#/$defs/shortText"
+        },
+        "tone": {
+          "$ref": "#/$defs/kpiTone"
+        },
+        "detail": {
+          "$ref": "#/$defs/shortText"
+        }
+      }
+    },
+    "kpi_strip": {
+      "description": "A compact strip of 1-6 headline metrics (label + value, optional unit, delta, tone and detail). Display only; never a gate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "items"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/artifactId"
+        },
+        "kind": {
+          "const": "kpi_strip"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/kpiItem"
+          }
         }
       }
     }

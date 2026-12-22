@@ -83,6 +83,21 @@ export const ALL_KINDS_TAIL = {
             ],
           },
         },
+        {
+          index: 5,
+          widget: {
+            kind: 'kpi_strip',
+            title: 'Cut-over pulse',
+            items: [
+              { label: 'Deploy cost', value: 1234.5, unit: 'usd', delta: '-8.1% vs last', tone: 'live' },
+              { label: 'Error rate', value: 0.7, unit: 'percent', delta: '+0.2 pt', tone: 'attn' },
+              { label: 'Smoke runs', value: 128, unit: 'count', delta: 'steady', tone: 'neutral', detail: 'last 24h' },
+              { label: 'p95 latency', value: 1500, unit: 'duration_ms', delta: '+300 ms', tone: 'risk' },
+              { label: 'Status', value: 'green', delta: 'all clear' },
+              { label: 'Coverage', value: 87.4, unit: 'percent', delta: '+1.2 pt', tone: 'live', detail: 'unit + e2e' },
+            ],
+          },
+        },
       ],
     },
   ],
@@ -129,6 +144,14 @@ export const HOSTILE_TAIL = {
           },
         },
         { index: 4, widget: { kind: 'compare', title: 'Too wide', columns: Array.from({ length: 9 }, (_, i) => ({ label: `C${i}` })), rows: [[1]] } },
+        {
+          index: 5,
+          widget: {
+            kind: 'kpi_strip',
+            title: 'Oversized KPI strip',
+            items: Array.from({ length: 7 }, (_, i) => ({ label: `Metric ${i + 1}`, value: i + 1 })),
+          },
+        },
       ],
     },
   ],

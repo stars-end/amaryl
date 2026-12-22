@@ -1119,6 +1119,19 @@ const decisionArtifactsFixture = [
     compare_slider: true,
   },
   {
+    id: 'fx-kpi',
+    kind: 'kpi_strip',
+    title: 'Cut-over pulse',
+    items: [
+      { label: 'Deploy cost', value: 1840.5, unit: 'usd', delta: '-4.2% vs last', tone: 'live' },
+      { label: 'Error rate', value: 0.35, unit: 'percent', delta: '+0.1 pt', tone: 'attn' },
+      { label: 'Smoke runs', value: 48, unit: 'count', delta: 'steady', tone: 'neutral', detail: 'last 24h' },
+      { label: 'p95 latency', value: 1500, unit: 'duration_ms', delta: '+300 ms', tone: 'risk' },
+      { label: 'Rollout', value: 'staged', delta: 'waiting' },
+      { label: 'Coverage', value: 91.2, unit: 'percent', delta: '+1.4 pt', tone: 'live', detail: 'unit + e2e' },
+    ],
+  },
+  {
     id: 'fx-diagram',
     kind: 'diagram',
     title: 'Retry flow',
@@ -1154,7 +1167,9 @@ const decisionLayoutFixture = {
   catalog_version: 'decision-card-layout.v1',
   root: 'root',
   elements: {
-    root: { type: 'Canvas', children: ['row-compare', 'row-media', 'row-ops', 'row-live', 'row-quota'] },
+    root: { type: 'Canvas', children: ['row-kpi', 'row-compare', 'row-media', 'row-ops', 'row-live', 'row-quota'] },
+    'row-kpi': { type: 'GridRow', columns: 1, children: ['n-kpi'] },
+    'n-kpi': { type: 'Artifact', artifact_ref: 'fx-kpi', span: 1, children: [] },
     'row-compare': { type: 'GridRow', columns: 2, ratio: '2:1', children: ['n-compare', 'n-evals'] },
     'n-compare': { type: 'Artifact', artifact_ref: 'fx-compare', span: 1, children: [] },
     'n-evals': { type: 'Artifact', artifact_ref: 'fx-evals', span: 1, children: [] },
@@ -2076,6 +2091,21 @@ const server = createServer(async (req, res) => {
                         { label: 'p95 query', left: '1.2s', right: '0.4s' },
                         { label: 'Rows scanned', left: 410000, right: 1200 },
                         { label: 'Cost', left: null, right: 'unchanged' },
+                      ],
+                    },
+                  },
+                  {
+                    index: 2,
+                    widget: {
+                      kind: 'kpi_strip',
+                      title: 'Cut-over pulse',
+                      items: [
+                        { label: 'Deploy cost', value: 1234.5, unit: 'usd', delta: '-8.1% vs last', tone: 'live' },
+                        { label: 'Error rate', value: 0.7, unit: 'percent', delta: '+0.2 pt', tone: 'attn' },
+                        { label: 'Smoke runs', value: 128, unit: 'count', delta: 'steady', tone: 'neutral', detail: 'last 24h' },
+                        { label: 'p95 latency', value: 1500, unit: 'duration_ms', delta: '+300 ms', tone: 'risk' },
+                        { label: 'Status', value: 'green', delta: 'all clear' },
+                        { label: 'Coverage', value: 87.4, unit: 'percent', delta: '+1.2 pt', tone: 'live', detail: 'unit + e2e' },
                       ],
                     },
                   },

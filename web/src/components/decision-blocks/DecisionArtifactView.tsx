@@ -113,6 +113,12 @@ function asWidget(artifact: DecisionArtifact): WidgetV1 | null {
       return artifact as DecisionDiagramArtifact as unknown as WidgetV1
     case 'gallery':
       return artifact as DecisionGalleryArtifact as unknown as WidgetV1
+    case 'kpi_strip':
+      return {
+        kind: 'kpi_strip',
+        ...(artifact.title !== undefined ? { title: artifact.title } : {}),
+        items: artifact.items,
+      }
     default:
       return null
   }

@@ -592,6 +592,8 @@ export function widgetKindLabel(kind: WidgetKind, widget?: WidgetV1): string {
       return 'Diagram'
     case 'gallery':
       return 'Gallery'
+    case 'kpi_strip':
+      return 'KPI strip'
     default:
       return 'Artifact'
   }

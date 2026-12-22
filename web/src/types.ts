@@ -669,7 +669,31 @@ export interface WidgetGallery {
   compare_slider?: boolean
 }
 
-export type WidgetV1 = WidgetChoices | WidgetCompare | WidgetTable | WidgetDiagram | WidgetGallery
+export type WidgetKpiUnit = WidgetColumnUnit
+export type WidgetKpiTone = 'neutral' | 'live' | 'attn' | 'risk'
+
+export interface WidgetKpiItem {
+  label: string
+  value: string | number
+  unit?: WidgetKpiUnit
+  delta?: string
+  tone?: WidgetKpiTone
+  detail?: string
+}
+
+export interface WidgetKpiStrip {
+  kind: 'kpi_strip'
+  title?: string
+  items: WidgetKpiItem[]
+}
+
+export type WidgetV1 =
+  | WidgetChoices
+  | WidgetCompare
+  | WidgetTable
+  | WidgetDiagram
+  | WidgetGallery
+  | WidgetKpiStrip
 export type WidgetKind = WidgetV1['kind']
 
 // --- Decision Artifact v1 (decision-card-layout.v1 + live refs) ---
@@ -706,6 +730,11 @@ export interface DecisionGalleryArtifact extends DecisionArtifactBase {
   kind: 'gallery'
   items: Array<{ src: string; caption?: string; role?: 'before' | 'after' }>
   compare_slider?: boolean
+}
+
+export interface DecisionKpiStripArtifact extends DecisionArtifactBase {
+  kind: 'kpi_strip'
+  items: WidgetKpiItem[]
 }
 
 export interface DecisionLivePoolArtifact extends DecisionArtifactBase {
@@ -791,6 +820,7 @@ export type DecisionArtifact =
   | DecisionCompareArtifact
   | DecisionDiagramArtifact
   | DecisionGalleryArtifact
+  | DecisionKpiStripArtifact
   | DecisionLivePoolArtifact
   | DecisionLiveQuotaArtifact
   | DecisionLiveEvalsArtifact
