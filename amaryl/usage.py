@@ -521,6 +521,20 @@ def _parse_gateway_window(
     window_unlimited = bool(window.get("unlimited")) or (
         bool(quota.get("unlimited")) and used is None and not (amount is not None and limit is not None and limit > 0)
     )
+    has_amount = amount is not None and limit is not None and limit > 0
+    display = ""
+    if has_amount:
+        explicit_display = window.get("display")
+        if isinstance(explicit_display, str) and explicit_display.strip():
+            display = _sanitize_public_text(explicit_display, limit=60)
+        elif unit.upper() in {"USD", "$"}:
+            display = f"${_format_amount(amount)} / ${_format_amount(limit)}"
+            if unit and unit != "$":
+                display += f" {unit}"
+        else:
+            display = f"{_format_amount(amount)} / {_format_amount(limit)}"
+            if unit:
+                display += f" {unit}"
     span_seconds = _quota_window_span_seconds(quota, raw_windows, win_idx, wname, window)
     win_out: dict[str, Any]
     if used is not None:
@@ -533,19 +547,14 @@ def _parse_gateway_window(
             "resets_at": _clean_reset(resets_raw),
             "pace": _compute_burn_pace(used_pct, resets_dt, span_seconds, ref_now),
         }
-    elif amount is not None and limit is not None and limit > 0:
+        if has_amount and display:
+            win_out["display"] = display
+            win_out["amount"] = amount
+            win_out["limit"] = limit
+            if unit:
+                win_out["unit"] = unit
+    elif has_amount:
         used_pct = _clamp_pct((amount / limit) * 100.0)
-        if isinstance(window.get("display"), str) and window["display"].strip():
-            display = _sanitize_public_text(window["display"], limit=60)
-        else:
-            if unit.upper() in {"USD", "$"}:
-                display = f"${_format_amount(amount)} / ${_format_amount(limit)}"
-                if unit and unit != "$":
-                    display += f" {unit}"
-            else:
-                display = f"{_format_amount(amount)} / {_format_amount(limit)}"
-                if unit:
-                    display += f" {unit}"
         win_out = {
             "id": wid,
             "label": wlabel,

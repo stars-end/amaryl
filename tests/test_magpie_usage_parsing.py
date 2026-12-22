@@ -229,6 +229,46 @@ def test_read_gateway_usage_renders_balance_unlimited_plan_and_skips_text_rows(t
     assert "example.com" not in dump
 
 
+def test_parse_gateway_window_with_used_and_amount_keeps_display(tmp_path: Path) -> None:
+    fresh = NOW - timedelta(minutes=1)
+    r5h = NOW + timedelta(hours=3)
+    quotas = {
+        "vercel/alpha@example.com": {
+            "at": fresh.isoformat(),
+            "quota": {
+                "provider": "vercel",
+                "name": "Vercel",
+                "plan": "Pro",
+                "balance": "$5.00",
+                "windows": [
+                    {
+                        "name": "Token Pass · 5 hours",
+                        "aside": True,
+                        "apart": True,
+                        "used": 9.43,
+                        "amount": 0.09,
+                        "limit": 1,
+                        "unit": "USD",
+                        "resetsAt": r5h.isoformat(),
+                    },
+                ],
+            },
+        },
+    }
+    (tmp_path / "quotas.json").write_text(json.dumps(quotas), encoding="utf-8")
+
+    out = read_gateway_usage(tmp_path, label="Magpie", stale_hours=36, now=NOW)
+    providers = {p["id"]: p for p in out["providers"]}
+    window = providers["vercel"]["windows"][0]
+    assert "Token Pass" in window["label"]
+    assert window["used_pct"] == 9
+    assert window["left_pct"] == 91
+    assert window["display"] == "$0.09 / $1 USD"
+    assert window["amount"] == 0.09
+    assert window["limit"] == 1
+    assert window["unit"] == "USD"
+
+
 def test_read_limit_notices_and_rests_strip_account_suffixes_and_pii(tmp_path: Path) -> None:
     future = NOW + timedelta(hours=2)
     past = NOW - timedelta(minutes=5)
