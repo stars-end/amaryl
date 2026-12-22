@@ -378,6 +378,7 @@ for (const vp of VIEWPORTS) {
   try {
     await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
     if (await waitSettingsOpen(page, 'tabs open')) {
+      await waitAnimations(page)
       const dialog = settingsDialog(page)
       const tablist = dialog.locator('[role="tablist"][aria-label="Settings sections"]')
       if ((await tablist.count()) !== 1) fail('tabs: vertical tablist missing')
@@ -408,7 +409,7 @@ for (const vp of VIEWPORTS) {
 
       // Active pane header and fixed modal height across tabs.
       const dialogHeight = () =>
-        dialog.evaluate((el) => el.closest('[data-slot="dialog-content"]').getBoundingClientRect().height)
+        dialog.evaluate((el) => el.closest('[data-slot="dialog-content"]').offsetHeight)
       const heightBefore = await dialogHeight()
       for (const tabId of TABS) {
         if (!(await selectSettingsTab(page, tabId, 'tabs walk'))) continue
@@ -424,7 +425,7 @@ for (const vp of VIEWPORTS) {
         const roving = await dialog.locator('[role="tab"][tabindex="0"]').count()
         if (roving !== 1) fail(`tabs: expected one roving tabindex=0 tab, got ${roving}`)
         const height = await dialogHeight()
-        if (Math.abs(height - heightBefore) > 1) fail(`tabs: modal height jumped on ${tabId} (${heightBefore} -> ${height})`)
+        if (height !== heightBefore) fail(`tabs: modal height jumped on ${tabId} (${heightBefore} -> ${height})`)
         if (!(await noHorizontalOverflow(page))) fail(`tabs: horizontal overflow on ${tabId}`)
       }
       log('tabs: grouped sidebar, icons, active title/subtitle and fixed modal height hold across all six tabs')
