@@ -12,7 +12,8 @@
  * stepper, the 5s undo toast for Defer / Not needed only, and typed units),
  * then the session widgets in the inbox reading pane, then ordered-list numbering in
  * session panes, then the artifact gallery, its series version stepper, and its
- * full-window carousel with Pick and its viewer's Annotate mode, then the guided
+ * full-window carousel with Pick and its viewer's Annotate mode, the draft-only
+ * bridge from sandboxed HTML frames (`window.amaryl.sendDraft`), then the guided
  * code review viewer (#/review) and its verdict gate (Approve / Send feedback, the
  * fail-closed Approve gate, the passkey path for a linked Red Zone gate), then
  * opening a stored review artifact from the gallery (#/review?artifact=<id>), then
@@ -96,6 +97,7 @@ const SPECS = [
   'reviewVerdict.e2e.mjs',
   // Appended last so every earlier spec keeps its CI shard (the shards take every n-th spec).
   'leadDisplayName.e2e.mjs',
+  'artifactsDraft.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

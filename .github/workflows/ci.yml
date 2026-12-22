@@ -425,7 +425,20 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: artifacts-shots-shard${{ matrix.shard }}
-          path: e2e-shots/artifacts-*.png
+          path: |
+            e2e-shots/artifacts-*.png
+            !e2e-shots/artifacts-draft-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
+      # The draft-only bridge from sandboxed HTML frames (`window.amaryl.sendDraft`).
+      - name: Artifact draft screenshots (unsent draft in the composer at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-draft-shots-shard${{ matrix.shard }}
+          path: e2e-shots/artifacts-draft-*.png
           # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
@@ -742,7 +755,7 @@ jobs:
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots markdown-lists-shots decision-artifacts-shots
         inbox-priority-shots
-        artifacts-shots review-shots
+        artifacts-shots artifacts-draft-shots review-shots
         widget-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
         scheme-high-contrast scheme-tokyo-night scheme-nord scheme-light
@@ -928,6 +941,14 @@ jobs:
         with:
           name: artifacts-shots
           path: artifacts-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Artifact draft screenshots (unsent draft in the composer at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-draft-shots
+          path: artifacts-draft-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Guided review screenshots (walkthrough, all files, invalid guide; 3440x1440, 1440x900@2x, 390x844)

@@ -177,12 +177,55 @@ export const ARTIFACT_ERRORS_20_HTML = Buffer.from(
 
 export const ARTIFACT_ERRORS_20_HTML_PATH = 'worktrees/lumen-park/.amaryl-artifacts/twenty-errors.html'
 
+/**
+ * Synthetic HTML fixture for the artifact-draft e2e: a small prototype whose
+ * button hands text to `window.amaryl.sendDraft`, plus buttons that try
+ * payloads the shim must refuse (blank text, an extra key). Its script only
+ * touches its own document, so the host can tell the frame ran without the
+ * artifact ever reaching the page.
+ */
+export const ARTIFACT_DRAFT_HTML = Buffer.from(
+  [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8"><title>Draft prototype</title>',
+    '<style>body{font-family:sans-serif;padding:24px}button{padding:8px 16px;margin:0 8px 8px 0}</style></head>',
+    '<body>',
+    '<h1>Draft prototype</h1>',
+    '<p>This checkout panel can hand copy to the host composer. It never sends anything.</p>',
+    '<button id="draft-valid">Draft checkout copy</button>',
+    '<button id="draft-blank">Try blank draft</button>',
+    '<button id="draft-extra">Try extra key</button>',
+    '<p id="draft-result" data-testid="draft-result">No draft requested yet.</p>',
+    '<script>',
+    "  document.body.dataset.ran = 'yes';",
+    '  function report(label, ok) {',
+    "    document.getElementById('draft-result').textContent = label + ': ' + (ok ? 'accepted' : 'refused');",
+    '  }',
+    "  document.getElementById('draft-valid').addEventListener('click', function () {",
+    "    var ok = window.amaryl.sendDraft({ title: 'Checkout copy', text: 'Your cart is saved for 24 hours.\\nReview the total before you pay.' });",
+    "    report('valid', ok);",
+    '  });',
+    "  document.getElementById('draft-blank').addEventListener('click', function () {",
+    "    report('blank', window.amaryl.sendDraft('   '));",
+    '  });',
+    "  document.getElementById('draft-extra').addEventListener('click', function () {",
+    "    report('extra', window.amaryl.sendDraft({ text: 'hello', extra: true }));",
+    '  });',
+    '</script>',
+    '</body></html>',
+    '',
+  ].join('\n'),
+)
+
+export const ARTIFACT_DRAFT_HTML_PATH = 'worktrees/lumen-park/.amaryl-artifacts/draft-prototype.html'
+
 export const ARTIFACT_FIXTURE_TEXT_PATHS = {
   'checkout-flow.html': { path: 'worktrees/harbor-lane/.amaryl-artifacts/checkout-flow.html', body: ARTIFACT_FIXTURE_HTML, kind: 'html', mime: 'text/html' },
   'pricing-spec.md': { path: 'worktrees/lumen-park/.amaryl-artifacts/pricing-spec.md', body: ARTIFACT_FIXTURE_MD, kind: 'md', mime: 'text/markdown' },
   'annotate-panel.html': { path: ARTIFACT_ANNOTATE_HTML_PATH, body: ARTIFACT_ANNOTATE_HTML, kind: 'html', mime: 'text/html' },
   'broken-checkout.html': { path: ARTIFACT_ERRORS_HTML_PATH, body: ARTIFACT_ERRORS_HTML, kind: 'html', mime: 'text/html' },
   'twenty-errors.html': { path: ARTIFACT_ERRORS_20_HTML_PATH, body: ARTIFACT_ERRORS_20_HTML, kind: 'html', mime: 'text/html' },
+  'draft-prototype.html': { path: ARTIFACT_DRAFT_HTML_PATH, body: ARTIFACT_DRAFT_HTML, kind: 'html', mime: 'text/html' },
 }
 
 

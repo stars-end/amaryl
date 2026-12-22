@@ -317,6 +317,24 @@ artifact, so both survive a reload; the bare route lists every repository.
   controls preload="metadata" playsinline>` built the same way; text is escaped
   React text in a `<pre>`, and a failed text read shows an error instead of an
   empty page.
+- **Draft bridge (`window.amaryl.sendDraft`).** HTML frames expose one frozen
+  `window.amaryl = Object.freeze({ sendDraft(payload) })`. The payload is text
+  only: a non-blank string or a plain object with exact keys `text` and
+  optional `title`. Blank or over-long text (8,000 characters), a title over
+  120 collapsed characters, over 32 KiB of JSON, nesting depth over 16,
+  symbols, extra keys, own `__proto__` and exotic prototypes are refused
+  without posting. An accepted payload posts one
+  `{type: "amaryl-artifact-message", sha, kind: "draft", text}` message on the
+  same channel as frame errors, where `text` is canonical JSON of
+  `{text, title?}`, at most five per 10 seconds per frame. The parent accepts
+  only drafts from that frame's own `contentWindow` naming the sha the frame
+  was built from, applies the same validation and burst limit, serializes an
+  `## Artifact draft · <title>` block labelled as untrusted text from the
+  sandboxed artifact frame with a fenced `amaryl-artifact-draft` JSON block,
+  and queues it into the owning session's composer through the Pick owner
+  resolution. It never sends and makes no non-GET request. When no live session
+  owns the artifact, nothing is queued, a visible note says why, and the bridge
+  turns off for that file.
 - **Video.** `mp4`, `webm` and `mov` are content-sniffed at ingest (ISO BMFF
   `ftyp`/media atoms for MP4/MOV, EBML DocType `webm` for WebM), never by
   extension, and admitted up to 100 MB. Stored video is served inline with its
@@ -656,11 +674,11 @@ file.
 *Check:* `web/tests/` — `artifactsGalleryModel`, `artifactsGallery`,
 `artifactsRoute`, `railTabs`, `artifactCarousel`, `annotations`,
 `annotationGeometry`, `annotationMessages`, `artifactSrcDoc`,
-`sandboxedArtifactFrame` and `annotationViewer`; browser gates
+`sandboxedArtifactFrame`, `annotationViewer` and `artifactDraft`; browser gates
 `artifactsGallery.e2e.mjs`, `artifactCarousel.e2e.mjs`,
-`artifactsAnnotate.e2e.mjs`, `artifactsVideo.e2e.mjs`,
-`guidedReview.e2e.mjs` and `reviewArtifact.e2e.mjs` at `3440×1440`,
-`1440×900` and `390×844`.
+`artifactsAnnotate.e2e.mjs`, `artifactsDraft.e2e.mjs`,
+`artifactsVideo.e2e.mjs`, `guidedReview.e2e.mjs` and
+`reviewArtifact.e2e.mjs` at `3440×1440`, `1440×900` and `390×844`.
 
 ## 7. Configuration (`[web]` in `config.toml`)
 
