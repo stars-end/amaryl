@@ -755,7 +755,9 @@ export function ArtifactsView({
           data-newest={selected.isNewest ? 'true' : 'false'}
         >
           <header className="flex shrink-0 flex-col border-b border-border">
-            <div className="flex h-9 min-w-0 items-center gap-2 px-2">
+            {/* The bar row: title, errors pill and the viewer's actions. The version
+                stepper, when there is one, is a row of its own under it. */}
+            <div className="flex h-9 min-w-0 items-center gap-2 px-2" data-testid="artifact-viewer-bar">
             {narrow && (
               <Button type="button" variant="ghost" size="icon" className="size-6" aria-label="Back to artifacts" data-testid="artifact-viewer-back" onClick={() => onSelect(null)}>
                 <ArrowLeft size={13} />

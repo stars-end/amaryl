@@ -517,8 +517,17 @@ describe('ArtifactsView source: frame errors surface in the bar and draft only t
   // the view's wiring is pinned on its source here, the parts on artifactErrorPanel.test.ts,
   // and the whole path in artifactsErrors.e2e.mjs.
   const source = readFileSync(new URL('../src/views/ArtifactsView.tsx', import.meta.url), 'utf8')
-  // The viewer's bar: the `px-2` one. The gallery list's bar is `px-3`.
-  const header = /<header className="flex h-9[^"]*px-2">[\s\S]*?<\/header>/.exec(source)?.[0] || ''
+  // The viewer's header is a column: the bar row (title, errors pill, actions), then the
+  // version stepper as a row of its own when the artifact is one of a series. The bar row
+  // is found by its testid, so the pill is pinned to the row whatever the header wraps.
+  const bar = /<div\b[^>]*data-testid="artifact-viewer-bar"[^>]*>/.exec(source)?.[0] || ''
+  const barAt = source.indexOf('data-testid="artifact-viewer-bar"')
+  const headerAt = source.lastIndexOf('<header', barAt)
+  const headerEndAt = source.indexOf('</header>', barAt)
+  // The whole header: its bar row and, under it, the optional version row.
+  const header = barAt > 0 && headerEndAt > barAt ? source.slice(headerAt, headerEndAt) : ''
+  // The bar row's own extent: where it opens to where the version row or the header ends.
+  const barRow = barAt > 0 && headerEndAt > barAt ? source.slice(barAt, headerEndAt) : ''
   const viewer = /data-testid="artifact-viewer"[\s\S]*?<\/section>/.exec(source)?.[0] || ''
   const frames = source.match(/<(SandboxedArtifactFrame|ArtifactAnnotator)\b[\s\S]*?\/>/g) || []
 
@@ -529,12 +538,23 @@ describe('ArtifactsView source: frame errors surface in the bar and draft only t
   })
 
   it('puts the pill in the bar and the list in a row of its own under it', () => {
-    assert.ok(header && viewer, 'the viewer and its bar are there')
-    assert.match(header, /errorsPanelPill\(/, 'the pill belongs in the bar')
+    assert.ok(bar && header && viewer, 'the viewer and its bar are there')
+    assert.ok(header.startsWith('<header'), 'the bar row belongs to the viewer header')
+    // The bar row is the header's first child, and the version row, when there is one,
+    // is a sibling under it rather than a neighbour inside it.
+    assert.doesNotMatch(source.slice(headerAt, barAt), /data-testid="artifact-viewer-series"/, 'no version row above the bar')
+    const seriesAt = header.indexOf('data-testid="artifact-viewer-series"')
+    if (seriesAt > 0) assert.ok(seriesAt > header.indexOf('data-testid="artifact-viewer-bar"'), 'the version row is under the bar')
+    assert.match(barRow, /errorsPanelPill\(/, 'the pill belongs in the bar')
+    assert.match(bar, /\bh-9\b/, 'the bar keeps its single-row height')
     assert.doesNotMatch(header, /errorsPanelList\(/, 'the list would wrap the bar on a phone')
-    const pillAt = header.indexOf('errorsPanelPill(')
-    const endAt = header.indexOf('</header>')
-    assert.ok(pillAt > 0 && pillAt < endAt, 'the pill is rendered before the bar closes')
+    const pillAt = barRow.indexOf('errorsPanelPill(')
+    const seriesInBarAt = barRow.indexOf('data-testid="artifact-viewer-series"')
+    assert.ok(pillAt > 0, 'the pill is rendered in the bar row')
+    // Before the version row starts (when there is one) and before the bar closes.
+    assert.ok(seriesInBarAt < 0 || pillAt < seriesInBarAt, 'the pill sits in the bar, above the version row')
+    const closeTagAt = barRow.indexOf('data-testid="artifact-viewer-expand"')
+    assert.ok(closeTagAt > 0 && pillAt < closeTagAt, 'the pill is rendered before the bar closes')
     const listAt = viewer.indexOf('errorsPanelList(')
     assert.ok(listAt > viewer.indexOf('</header>'), 'the list is a sibling after the bar')
     assert.match(viewer.slice(listAt - 120, listAt), /errorsOpenKey === /, 'only while it is open')
