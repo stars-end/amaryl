@@ -199,8 +199,8 @@ function isArtifactError(value: ArtifactError | null): value is ArtifactError {
  * The Markdown a "Send errors to draft" queues into the owning session's
  * composer. It says out loud what it is (untrusted output of the sandboxed
  * frame), names the artifact and its file by title only (no path, host or id),
- * lists the errors one per line with their kind, and ends with a colon and a
- * space so the founder's own words follow on the same line.
+ * lists the errors one per line with their kind, and ends on a bare colon so
+ * the founder's own words follow on the same line.
  *
  * Every string is collapsed to one line before it is placed, so artifact text
  * can never open a heading, a fence, or a second list item. Throws when there is
