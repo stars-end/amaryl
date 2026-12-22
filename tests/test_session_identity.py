@@ -364,6 +364,8 @@ def test_list_loopback_workers_groups_active_and_recent_children(
     def fake_open(req, timeout=5):
         if req.full_url.endswith("/api/session/active"):
             return _Resp({"data": {"ses_w1": {"type": "running"}}})
+        if req.full_url.endswith("/api/experimental/job"):
+            return _Resp({"data": []})
         if req.full_url.endswith(("/api/permission", "/api/question")):
             return _Resp({"data": []})
         if req.full_url.endswith("/api/session"):
@@ -431,6 +433,8 @@ def test_loopback_inventory_caches_404_on_legacy_v1_prompt_endpoints(
             )
         if req.full_url.endswith("/api/session/active"):
             return _Resp({"data": {}})
+        if req.full_url.endswith("/api/experimental/job"):
+            return _Resp({"data": []})
         if req.full_url.endswith("/api/session"):
             return _Resp({"data": []})
         raise AssertionError(f"unexpected url: {req.full_url}")
@@ -445,3 +449,141 @@ def test_loopback_inventory_caches_404_on_legacy_v1_prompt_endpoints(
     session_identity.list_loopback_workers("http://127.0.0.1:4096", {"ses_lead"}, pw_file)
     assert sum(1 for u in calls if u.endswith("/api/permission")) == 1
     assert sum(1 for u in calls if u.endswith("/api/question")) == 1
+
+
+def test_list_loopback_workers_keeps_all_active_children_over_eight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_identity._WORKERS_CACHE.clear()
+    pw_file = tmp_path / "password"
+    pw_file.write_text("demo-secret\n", encoding="utf-8")
+
+    class _Resp:
+        def __init__(self, payload: object) -> None:
+            self._payload = payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *_exc):
+            return False
+        def read(self) -> bytes:
+            return json.dumps(self._payload).encode("utf-8")
+
+    sessions = [
+        {
+            "id": f"ses_a{i:02d}",
+            "parentID": "ses_lead",
+            "title": f"worker bd-a{i:02d}",
+            "metadata": {"bead": f"bd-a{i:02d}"},
+            "time": {"updated": 500 - i},
+        }
+        for i in range(12)
+    ] + [
+        {
+            "id": f"ses_r{i:02d}",
+            "parentID": "ses_lead",
+            "title": f"worker bd-r{i:02d}",
+            "metadata": {"bead": f"bd-r{i:02d}"},
+            "time": {"updated": 100 - i},
+        }
+        for i in range(5)
+    ]
+
+    def fake_open(req, timeout=5):
+        if req.full_url.endswith("/api/session/active"):
+            return _Resp({"data": {f"ses_a{i:02d}": {"type": "running"} for i in range(12)}})
+        if req.full_url.endswith("/api/experimental/job"):
+            return _Resp({"data": []})
+        if req.full_url.endswith(("/api/permission", "/api/question")):
+            return _Resp({"data": []})
+        if req.full_url.endswith("/api/session"):
+            return _Resp({"data": sessions})
+        raise AssertionError(f"unexpected url: {req.full_url}")
+
+    monkeypatch.setattr(session_identity.urllib.request, "urlopen", fake_open)
+    grouped = session_identity.list_loopback_workers("http://127.0.0.1:4096", {"ses_lead"}, pw_file)
+    rows = grouped["ses_lead"]
+    assert sum(1 for w in rows if w["active"]) == 12
+    assert sum(1 for w in rows if not w["active"]) == 3
+    assert len(rows) == 15
+
+
+def test_loopback_inventory_unions_running_job_sessions_into_active_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_identity._WORKERS_CACHE.clear()
+    pw_file = tmp_path / "password"
+    pw_file.write_text("demo-secret\n", encoding="utf-8")
+
+    class _Resp:
+        def __init__(self, payload: object) -> None:
+            self._payload = payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *_exc):
+            return False
+        def read(self) -> bytes:
+            return json.dumps(self._payload).encode("utf-8")
+
+    def fake_open(req, timeout=5):
+        if req.full_url.endswith("/api/session/active"):
+            # The job endpoint reports a running worker that /api/session/active omits.
+            return _Resp({"data": {"ses_w1": {"type": "running"}}})
+        if req.full_url.endswith("/api/experimental/job"):
+            return _Resp({"data": [
+                {"id": "job_1", "sessionID": "ses_job_running", "status": "running"},
+                {"id": "job_2", "sessionID": "ses_job_done", "status": "completed"},
+            ]})
+        if req.full_url.endswith(("/api/permission", "/api/question")):
+            return _Resp({"data": []})
+        if req.full_url.endswith("/api/session"):
+            return _Resp({"data": [
+                {"id": "ses_w1", "parentID": "ses_lead", "title": "worker bd-one", "metadata": {"bead": "bd-one"}, "time": {"updated": 300}},
+                {"id": "ses_job_running", "parentID": "ses_lead", "title": "worker bd-two", "metadata": {"bead": "bd-two"}, "time": {"updated": 200}},
+                {"id": "ses_job_done", "parentID": "ses_lead", "title": "worker bd-three", "metadata": {"bead": "bd-three"}, "time": {"updated": 100}},
+            ]})
+        raise AssertionError(f"unexpected url: {req.full_url}")
+
+    monkeypatch.setattr(session_identity.urllib.request, "urlopen", fake_open)
+    grouped = session_identity.list_loopback_workers("http://127.0.0.1:4096", {"ses_lead"}, pw_file)
+    by_sid = {w["session_id"]: w for w in grouped["ses_lead"]}
+    assert by_sid["ses_w1"]["active"] is True
+    assert by_sid["ses_job_running"]["active"] is True
+    assert by_sid["ses_job_done"]["active"] is False
+
+
+def test_loopback_inventory_ignores_job_endpoint_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_identity._WORKERS_CACHE.clear()
+    pw_file = tmp_path / "password"
+    pw_file.write_text("demo-secret\n", encoding="utf-8")
+
+    class _Resp:
+        def __init__(self, payload: object) -> None:
+            self._payload = payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *_exc):
+            return False
+        def read(self) -> bytes:
+            return json.dumps(self._payload).encode("utf-8")
+
+    def fake_open(req, timeout=5):
+        if req.full_url.endswith("/api/session/active"):
+            return _Resp({"data": {"ses_w1": {"type": "running"}}})
+        if req.full_url.endswith("/api/experimental/job"):
+            raise session_identity.urllib.error.HTTPError(
+                req.full_url, 404, "Not Found", hdrs=None, fp=None
+            )
+        if req.full_url.endswith(("/api/permission", "/api/question")):
+            return _Resp({"data": []})
+        if req.full_url.endswith("/api/session"):
+            return _Resp({"data": [
+                {"id": "ses_w1", "parentID": "ses_lead", "title": "worker bd-one", "metadata": {"bead": "bd-one"}, "time": {"updated": 300}},
+            ]})
+        raise AssertionError(f"unexpected url: {req.full_url}")
+
+    monkeypatch.setattr(session_identity.urllib.request, "urlopen", fake_open)
+    grouped = session_identity.list_loopback_workers("http://127.0.0.1:4096", {"ses_lead"}, pw_file)
+    assert [w["session_id"] for w in grouped["ses_lead"]] == ["ses_w1"]
+    assert grouped["ses_lead"][0]["active"] is True

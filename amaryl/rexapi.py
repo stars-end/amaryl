@@ -1173,7 +1173,20 @@ def _merge_worker_lists(existing: list[dict[str, Any]], extra: list[dict[str, An
     rows.sort(key=lambda r: not bool(r.get("active")))
     active_items = [r for r in rows if r.get("active")]
     recent_items = [r for r in rows if not r.get("active")][:3]
-    return [*active_items, *recent_items][:8]
+    # Never truncate active workers: only finished ones are capped.
+    return [*active_items, *recent_items]
+
+
+def _worker_pool_entries(pool_hosts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": h["name"],
+            "backend": h["backend"],
+            "state": h["state"],
+            "reachable": bool(h.get("reachable", True)),
+        }
+        for h in pool_hosts
+    ]
 
 
 def _pool_state_for_cfg(cfg: BoardConfig) -> Path | None:
@@ -1259,10 +1272,7 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
             "error": rex_error,
         }
         if pool_hosts:
-            res["worker_pool"] = [
-                {"name": h["name"], "backend": h["backend"], "state": h["state"]}
-                for h in pool_hosts
-            ]
+            res["worker_pool"] = _worker_pool_entries(pool_hosts)
         return res
 
     # A hung server makes every per-session read wait out its timeout: probe once first.
@@ -1378,14 +1388,20 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
     if remote_workers:
         r_origin, r_key = (origin, key) if can_route_web else _worker_web_origin(cfg)
         unmatched_remote: list[dict[str, Any]] = []
+        # Collect per owner first so every target is merged once, never incrementally.
+        remote_by_owner: dict[int, list[dict[str, Any]]] = {}
         for rw in remote_workers:
             formatted = _format_worker_entry(rw, origin=r_origin, key=r_key)
             owner_target = _match_remote_worker_target(rw, targets, cfg)
             if owner_target is not None:
-                existing_workers = list(owner_target.get("workers") or [])
-                owner_target["workers"] = _merge_worker_lists(existing_workers, [formatted])
+                remote_by_owner.setdefault(id(owner_target), []).append(formatted)
             else:
                 unmatched_remote.append(formatted)
+        for target in targets:
+            extra = remote_by_owner.get(id(target))
+            if extra:
+                existing_workers = list(target.get("workers") or [])
+                target["workers"] = _merge_worker_lists(existing_workers, extra)
         if unmatched_remote:
             merged_unmatched = _merge_worker_lists([], unmatched_remote)
             targets.append({
@@ -1411,10 +1427,7 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
         "targets": targets,
     }
     if pool_hosts:
-        out["worker_pool"] = [
-            {"name": h["name"], "backend": h["backend"], "state": h["state"]}
-            for h in pool_hosts
-        ]
+        out["worker_pool"] = _worker_pool_entries(pool_hosts)
     return out
 
 

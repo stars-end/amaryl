@@ -327,7 +327,7 @@ def test_review_targets_discovers_and_groups_remote_pool_workers(tmp_path: Path)
 
         inv = rexapi.review_targets(cfg)
         assert inv["available"] is True
-        assert inv["worker_pool"] == [{"name": "worker-1", "backend": "colab", "state": "ACTIVE"}]
+        assert inv["worker_pool"] == [{"name": "worker-1", "backend": "colab", "state": "ACTIVE", "reachable": True}]
 
         by_name = {t["target_name"]: t for t in inv["targets"]}
         alpha_workers = by_name["alpha"]["workers"]
@@ -637,3 +637,208 @@ def test_session_event_monitor_emits_remote_worker_turn_complete_and_attention()
 
     # Repeating unchanged state emits nothing
     assert mon.observe_targets(t1, now="2026-12-08T00:05:05Z") == []
+
+
+def test_merge_worker_lists_keeps_all_active_workers_and_caps_only_recent() -> None:
+    active = [
+        {"session_id": f"ses_active_{i:02d}", "active": True, "updated": 1000 - i}
+        for i in range(12)
+    ]
+    recent = [
+        {"session_id": f"ses_recent_{i:02d}", "active": False, "updated": 500 - i}
+        for i in range(5)
+    ]
+    merged = rexapi._merge_worker_lists(active, recent)
+    active_ids = [w["session_id"] for w in merged if w["active"]]
+    recent_ids = [w["session_id"] for w in merged if not w["active"]]
+    assert active_ids == [f"ses_active_{i:02d}" for i in range(12)]
+    assert len(recent_ids) == 3
+    assert set(recent_ids) == {f"ses_recent_{i:02d}" for i in range(3)}
+    assert len(merged) == 15
+
+
+def test_review_targets_keeps_all_active_remote_workers_per_lead(tmp_path: Path) -> None:
+    primary_srv, primary_url, _ = _start_fake_opencode(
+        sessions=[
+            {
+                "id": "ses_lead_pool",
+                "title": "Pool Lead",
+                "location": {"directory": "/workspace/pool-repo"},
+                "time": {"updated": 1765140000000},
+            }
+        ],
+        active={},
+    )
+    remote_sessions: list[dict[str, Any]] = []
+    for i in range(12):
+        remote_sessions.append({
+            "id": f"ses_remote_active_{i:02d}",
+            "agent": "worker",
+            "title": f"worker bd-{300 + i}",
+            "location": {"directory": "/content/wt"},
+            "metadata": {
+                "bead": f"bd-{300 + i}",
+                "repo": "pool-repo",
+                "owner_session": "ses_lead_pool",
+            },
+            "time": {"updated": 1765141200000 - i},
+        })
+    for i in range(5):
+        remote_sessions.append({
+            "id": f"ses_remote_recent_{i:02d}",
+            "agent": "worker",
+            "title": f"worker bd-{400 + i}",
+            "location": {"directory": "/content/wt"},
+            "metadata": {
+                "bead": f"bd-{400 + i}",
+                "repo": "pool-repo",
+                "owner_session": "ses_lead_pool",
+            },
+            "time": {"updated": 1765141000000 - i},
+        })
+    remote_srv, remote_url, _ = _start_fake_opencode(
+        sessions=remote_sessions,
+        active={f"ses_remote_active_{i:02d}": True for i in range(12)},
+    )
+    try:
+        session_identity._WORKERS_CACHE.clear()
+        session_identity._CACHE.clear()
+        pins = tmp_path / "tab-sessions"
+        pins.write_text("pool=ses_lead_pool\n", encoding="utf-8")
+        pool_file = tmp_path / "hosts.json"
+        pool_file.write_text(
+            json.dumps({
+                "version": 1,
+                "hosts": {
+                    "pool-a": {
+                        "name": "pool-a",
+                        "backend": "colab",
+                        "state": "ACTIVE",
+                        "healthy": True,
+                        "slot": 1,
+                        "url": remote_url,
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        cfg = BoardConfig(
+            review_command="",
+            web_origin="https://board.example:8445",
+            web_session_web_url="https://board.example:8446",
+            web_session_server=primary_url,
+            web_session_pins_file=pins,
+            web_worker_pool_state=pool_file,
+        )
+        inv = rexapi.review_targets(cfg)
+        by_name = {t["target_name"]: t for t in inv["targets"]}
+        workers = by_name["pool"]["workers"]
+        assert sum(1 for w in workers if w["active"]) == 12
+        assert sum(1 for w in workers if not w["active"]) == 3
+        assert len(workers) == 15
+    finally:
+        primary_srv.shutdown()
+        primary_srv.server_close()
+        remote_srv.shutdown()
+        remote_srv.server_close()
+        session_identity._WORKERS_CACHE.clear()
+        session_identity._CACHE.clear()
+
+
+def test_review_targets_surfaces_unreachable_configured_pool_host(tmp_path: Path) -> None:
+    reachable_srv, reachable_url, _ = _start_fake_opencode(
+        sessions=[
+            {
+                "id": "ses_pool_a_worker",
+                "agent": "worker",
+                "title": "worker bd-701",
+                "location": {"directory": "/workspace/pool-repo"},
+                "metadata": {"bead": "bd-701", "repo": "pool-repo"},
+                "time": {"updated": 1765141200000},
+            }
+        ],
+        active={"ses_pool_a_worker": True},
+    )
+    # Bind then release a loopback port so the configured host refuses connections.
+    import socket
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    dead_port = sock.getsockname()[1]
+    sock.close()
+    dead_url = f"http://127.0.0.1:{dead_port}"
+
+    try:
+        session_identity._WORKERS_CACHE.clear()
+        session_identity._CACHE.clear()
+        session_identity._POOL_HOSTS_JSON_CACHE.clear()
+        pool_file = tmp_path / "hosts.json"
+        pool_file.write_text(
+            json.dumps({
+                "version": 1,
+                "hosts": {
+                    "pool-a": {
+                        "name": "pool-a",
+                        "backend": "colab",
+                        "state": "ACTIVE",
+                        "healthy": True,
+                        "slot": 1,
+                        "url": reachable_url,
+                    },
+                    "pool-b": {
+                        "name": "pool-b",
+                        "backend": "colab",
+                        "state": "ACTIVE",
+                        "healthy": True,
+                        "slot": 2,
+                        "url": dead_url,
+                    },
+                },
+            }),
+            encoding="utf-8",
+        )
+        cfg = BoardConfig(
+            review_command="",
+            web_origin="https://board.example:8445",
+            web_session_web_url="https://board.example:8446",
+            web_worker_pool_state=pool_file,
+        )
+        inv = rexapi.review_targets(cfg)
+        pool = {h["name"]: h for h in inv["worker_pool"]}
+        assert pool["pool-a"]["reachable"] is True
+        assert pool["pool-b"]["reachable"] is False
+
+        # The early-return path (no rex, no pins, no remote workers) keeps the unreachable flag.
+        unreachable_only = tmp_path / "unreachable-only.json"
+        unreachable_only.write_text(
+            json.dumps({
+                "version": 1,
+                "hosts": {
+                    "pool-b": {
+                        "name": "pool-b",
+                        "backend": "colab",
+                        "state": "ACTIVE",
+                        "healthy": True,
+                        "slot": 2,
+                        "url": dead_url,
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        session_identity._WORKERS_CACHE.clear()
+        cfg2 = BoardConfig(
+            review_command="",
+            web_worker_pool_state=unreachable_only,
+        )
+        inv2 = rexapi.review_targets(cfg2)
+        assert inv2["available"] is False
+        assert inv2["worker_pool"] == [
+            {"name": "pool-b", "backend": "colab", "state": "ACTIVE", "reachable": False}
+        ]
+    finally:
+        reachable_srv.shutdown()
+        reachable_srv.server_close()
+        session_identity._WORKERS_CACHE.clear()
+        session_identity._CACHE.clear()
+        session_identity._POOL_HOSTS_JSON_CACHE.clear()

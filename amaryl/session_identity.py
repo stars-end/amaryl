@@ -297,8 +297,9 @@ def opencode_answers(origin: str, timeout: float = 3.0) -> bool:
 _LEAD_PIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _WORKERS_CACHE: TtlCache[
     str,
-    tuple[set[str], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, str]]],
+    tuple[set[str], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, str]], bool],
 ] = TtlCache(ttl_seconds=5.0)
+_RUNNING_JOB_STATUSES = frozenset({"running", "active", "busy", "in_progress", "working", "started"})
 _V1_PROMPT_UNSUPPORTED_CACHE: TtlCache[str, bool] = TtlCache(ttl_seconds=600.0)
 _POOL_HOSTS_LOCK = threading.Lock()
 _POOL_HOSTS_JSON_CACHE: dict[str, tuple[int, int, int, dict[str, Any]]] = {}
@@ -332,33 +333,101 @@ def _loopback_origin(server_url: str) -> str | None:
     return normalize_loopback_origin(server_url, require_port=True, allow_ipv6=True)
 
 
-def _fetch_loopback_inventory(
+def _job_session_id(item: dict[str, Any]) -> str:
+    for key in ("sessionID", "session_id", "sessionId"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    sess = item.get("session")
+    if isinstance(sess, dict):
+        for key in ("id", "sessionID", "session_id", "sessionId"):
+            val = sess.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    elif isinstance(sess, str) and sess.strip():
+        return sess.strip()
+    val = item.get("id")
+    if isinstance(val, str) and val.strip().startswith("ses_"):
+        return val.strip()
+    return ""
+
+
+def _is_running_job(item: dict[str, Any]) -> bool:
+    for holder in (item, item.get("info"), item.get("job")):
+        if not isinstance(holder, dict):
+            continue
+        for key in ("status", "state", "type"):
+            val = holder.get(key)
+            if isinstance(val, str) and val.strip().lower() in _RUNNING_JOB_STATUSES:
+                return True
+    return False
+
+
+def _parse_running_job_session_ids(payload: Any) -> set[str]:
+    """Extract session IDs of running jobs from tolerant /api/experimental/job shapes."""
+    raw = payload.get("data", payload) if isinstance(payload, dict) else payload
+    if isinstance(raw, dict):
+        for key in ("jobs", "items", "sessions", "running"):
+            inner = raw.get(key)
+            if isinstance(inner, (list, dict)):
+                raw = inner
+                break
+    out: set[str] = set()
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and _is_running_job(item):
+                sid = _job_session_id(item)
+                if sid:
+                    out.add(sid)
+    elif isinstance(raw, dict):
+        for key, value in raw.items():
+            sid = str(key).strip()
+            if isinstance(value, dict):
+                if _is_running_job(value):
+                    candidate = _job_session_id(value) or sid
+                    if candidate:
+                        out.add(candidate)
+            elif isinstance(value, str) and value.strip().lower() in _RUNNING_JOB_STATUSES:
+                if sid:
+                    out.add(sid)
+            elif value is True and SESSION_ID_RE.fullmatch(sid):
+                out.add(sid)
+    return out
+
+
+def _fetch_loopback_inventory_status(
     server_url: str,
     password_file: Path | None = None,
     *,
     timeout: float = 4.0,
-) -> tuple[set[str], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, str]]]:
-    """Fetch and cache active IDs, worker rows, sessions, and pending prompts from loopback OpenCode."""
+) -> tuple[
+    tuple[set[str], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, str]]],
+    bool,
+]:
+    """Fetch and cache loopback inventory plus whether the server answered."""
     origin = _loopback_origin(server_url)
     if origin is None:
-        return set(), [], {}, {}
+        return (set(), [], {}, {}), False
     pw_key = str(password_file.expanduser()) if password_file is not None else ""
     cache_key = f"{origin}|{pw_key}"
     now = time.monotonic()
     hit, cached = _WORKERS_CACHE.get(cache_key, now=now)
     if hit and cached is not None:
-        return cached
+        active_ids, worker_rows, sessions_by_id, attention_by_sid, reachable = cached
+        return (active_ids, worker_rows, sessions_by_id, attention_by_sid), reachable
 
     req_timeout = max(0.5, float(timeout))
     prompt_timeout = min(req_timeout, 2.0)
 
     active_ids: set[str] = set()
+    active_ok = False
     try:
         adata = fetch_json(
             f"{origin}/api/session/active",
             password_file=password_file,
             timeout=req_timeout,
         )
+        active_ok = True
         raw_act = adata.get("data") if isinstance(adata, dict) else adata
         if isinstance(raw_act, dict):
             active_ids = {str(k) for k in raw_act.keys()}
@@ -366,6 +435,18 @@ def _fetch_loopback_inventory(
             active_ids = {str(x.get("id") if isinstance(x, dict) else x) for x in raw_act}
     except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError, ValueError, UnicodeError, json.JSONDecodeError):
         active_ids = set()
+
+    # Newer servers track some running sessions as jobs that /api/session/active omits.
+    # Best-effort: legacy servers answer 404 and the active set above stands alone.
+    try:
+        jdata = fetch_json(
+            f"{origin}/api/experimental/job",
+            password_file=password_file,
+            timeout=prompt_timeout,
+        )
+        active_ids.update(_parse_running_job_session_ids(jdata))
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError, ValueError, UnicodeError, json.JSONDecodeError):
+        pass
 
     attention_by_sid: dict[str, dict[str, str]] = {}
     for endpoint, kind in (("/api/permission", "permission"), ("/api/question", "question")):
@@ -391,12 +472,14 @@ def _fetch_loopback_inventory(
 
     worker_rows: list[dict[str, Any]] = []
     sessions_by_id: dict[str, dict[str, Any]] = {}
+    sessions_ok = False
     try:
         sdata = fetch_json(
             f"{origin}/api/session",
             password_file=password_file,
             timeout=req_timeout,
         )
+        sessions_ok = True
         raw_sessions = sdata.get("data") if isinstance(sdata, dict) else sdata
         if isinstance(raw_sessions, list):
             for s in raw_sessions:
@@ -467,10 +550,21 @@ def _fetch_loopback_inventory(
         worker_rows = []
         sessions_by_id = {}
 
-    entry = (active_ids, worker_rows, sessions_by_id, attention_by_sid)
+    reachable = active_ok or sessions_ok
+    entry = (active_ids, worker_rows, sessions_by_id, attention_by_sid, reachable)
     _WORKERS_CACHE.set(cache_key, entry, ttl=5.0, now=now)
-    return entry
+    return (active_ids, worker_rows, sessions_by_id, attention_by_sid), reachable
 
+
+def _fetch_loopback_inventory(
+    server_url: str,
+    password_file: Path | None = None,
+    *,
+    timeout: float = 4.0,
+) -> tuple[set[str], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, str]]]:
+    """Fetch and cache active IDs, worker rows, sessions, and pending prompts from loopback OpenCode."""
+    entry, _ = _fetch_loopback_inventory_status(server_url, password_file, timeout=timeout)
+    return entry
 
 def list_loopback_sessions(
     server_url: str,
@@ -525,7 +619,7 @@ def list_loopback_workers(
         # Keep all active workers plus up to 3 most recent finished workers
         active_items = [r for r in items if r["active"]]
         recent_items = [r for r in items if not r["active"]][:3]
-        by_parent[pid] = [*active_items, *recent_items][:8]
+        by_parent[pid] = [*active_items, *recent_items]
     return by_parent
 
 
@@ -668,11 +762,13 @@ def resolve_pool_host_password_file(
 def _collect_host_workers(
     host: dict[str, Any],
     password_file: Path | None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
     effective_pw = resolve_pool_host_password_file(host, fallback=password_file)
-    _, _, sessions_by_id, _ = _fetch_loopback_inventory(host["url"], effective_pw, timeout=2.0)
+    (_, _, sessions_by_id, _), reachable = _fetch_loopback_inventory_status(
+        host["url"], effective_pw, timeout=2.0
+    )
     if not sessions_by_id:
-        return []
+        return [], reachable
     host_sids = set(sessions_by_id.keys())
     rows: list[dict[str, Any]] = []
     for sid, s in sessions_by_id.items():
@@ -700,7 +796,7 @@ def _collect_host_workers(
             "worker_state": str(host["state"]),
             "worker_server": str(host["url"]),
         })
-    return rows
+    return rows, reachable
 
 
 def list_remote_pool_workers(
@@ -718,14 +814,18 @@ def list_remote_pool_workers(
         return [], []
     all_rows: list[dict[str, Any]] = []
     if len(hosts) == 1:
-        all_rows.extend(_collect_host_workers(hosts[0], password_file))
+        rows, reachable = _collect_host_workers(hosts[0], password_file)
+        hosts[0]["reachable"] = reachable
+        all_rows.extend(rows)
     else:
         with ThreadPoolExecutor(max_workers=min(4, len(hosts))) as pool:
-            futures = [pool.submit(_collect_host_workers, h, password_file) for h in hosts]
-            for fut in futures:
+            futures = [(h, pool.submit(_collect_host_workers, h, password_file)) for h in hosts]
+            for host, fut in futures:
                 try:
-                    all_rows.extend(fut.result())
+                    rows, reachable = fut.result()
                 except Exception:
-                    continue
+                    rows, reachable = [], False
+                host["reachable"] = reachable
+                all_rows.extend(rows)
     all_rows.sort(key=lambda r: (not r["active"], -r["updated"]))
     return hosts, all_rows
