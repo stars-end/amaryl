@@ -87,6 +87,7 @@ const SPECS = [
   'artifactsSeries.e2e.mjs',
   'artifactCarousel.e2e.mjs',
   'artifactsAnnotate.e2e.mjs',
+  'artifactsErrors.e2e.mjs',
   'artifactsDiagram.e2e.mjs',
   'artifactsVideo.e2e.mjs',
   'guidedReview.e2e.mjs',

@@ -609,6 +609,9 @@ export function ArtifactsView({
   const [frameErrors, setFrameErrors] = useState<ReadonlyMap<string, readonly ArtifactError[]>>(new Map())
   const [errorsOpenKey, setErrorsOpenKey] = useState<string | null>(null)
   const [errorsNoteKey, setErrorsNoteKey] = useState<{ key: string; note: string } | null>(null)
+  // The artifact file whose last Send found no live owner: Send stays off, and says so,
+  // until the founder moves on (the next file may well have a live owner).
+  const [errorsUnownedKey, setErrorsUnownedKey] = useState<string | null>(null)
   const artifactViewerErrorsId = useId()
   const errorsFor = (artifactId: string, fileName: string): readonly ArtifactError[] => frameErrors.get(`${artifactId}/${fileName}`) ?? []
   const onFrameError = (artifactId: string, fileName: string, error: ArtifactError) => {
@@ -642,6 +645,9 @@ export function ArtifactsView({
       }
     }
     setErrorsNoteKey({ key, note })
+    // Remember an owner that is not live, so Send says so up front from now on
+    // rather than only after the click. Keyed on the artifact file, like the note.
+    if (!drafted) setErrorsUnownedKey(key)
     return drafted
   }
   const errorsPanelPill = (manifest: ArtifactManifest, fileName: string, listId: string) => (
@@ -652,14 +658,21 @@ export function ArtifactsView({
       listId={listId}
     />
   )
-  const errorsPanelList = (manifest: ArtifactManifest, fileName: string, listId: string) => (
-    <ArtifactErrorsList
-      errors={errorsFor(manifest.id, fileName)}
-      listId={listId}
-      onSend={typeof onSendArtifactErrors === 'function' ? () => sendErrors(manifest, fileName) : undefined}
-      sendNote={errorsNoteKey?.key === `${manifest.id}/${fileName}` ? errorsNoteKey.note : null}
-    />
-  )
+  const errorsPanelList = (manifest: ArtifactManifest, fileName: string, listId: string) => {
+    const key = `${manifest.id}/${fileName}`
+    // Send is off only when there is provably nowhere to draft: no callback at all,
+    // or a draft that just found no live owner. It never goes dark for a maybe.
+    const unowned = errorsUnownedKey === key
+    return (
+      <ArtifactErrorsList
+        errors={errorsFor(manifest.id, fileName)}
+        listId={listId}
+        onSend={typeof onSendArtifactErrors === 'function' && !unowned ? () => sendErrors(manifest, fileName) : undefined}
+        sendNote={errorsNoteKey?.key === key ? errorsNoteKey.note : null}
+        unavailableReason={unowned ? 'No live session owns this artifact, so there is nowhere to draft the errors.' : undefined}
+      />
+    )
+  }
   // The carousel is local to this view: closing it is the viewer's own Close-like
   // step back to the split view, with the stepped-to artifact left selected. The
   // Full screen button is remembered so closing can hand focus back to it.
@@ -955,8 +968,17 @@ export function ArtifactsView({
           onErrorsToggle={() => {
             if (selected && file) toggleErrors(`${selected.manifest.id}/${file.name}`)
           }}
-          onSendErrors={typeof onSendArtifactErrors === 'function' && selected && file ? () => sendErrors(selected.manifest, file.name) : undefined}
+          onSendErrors={
+            typeof onSendArtifactErrors === 'function' && selected && file && errorsUnownedKey !== `${selected.manifest.id}/${file.name}`
+              ? () => sendErrors(selected.manifest, file.name)
+              : undefined
+          }
           errorsNote={selected && file && errorsNoteKey?.key === `${selected.manifest.id}/${file.name}` ? errorsNoteKey.note : null}
+          errorsUnavailableReason={
+            selected && file && errorsUnownedKey === `${selected.manifest.id}/${file.name}`
+              ? 'No live session owns this artifact, so there is nowhere to draft the errors.'
+              : undefined
+          }
         />
       )}
     </div>

@@ -36,12 +36,14 @@ export interface ArtifactErrorsPillProps extends ArtifactErrorsBaseProps {
 export interface ArtifactErrorsListProps extends ArtifactErrorsBaseProps {
   /**
    * Queue the errors into the owning session's composer as a Markdown block.
-   * Absent when no session is wired here: Send stays visible but says why it is off.
-   * Never sends.
+   * Absent when there is nowhere to draft: Send stays visible but says why it is
+   * off. Never sends.
    */
   onSend?: () => boolean
   /** What the last Send attempt came to, when there was one. */
   sendNote?: string | null
+  /** Why Send is off, when it is: said on the button, so a disabled control is accounted for. */
+  unavailableReason?: string
 }
 
 const KIND_LABELS: Readonly<Record<ArtifactError['kind'], string>> = {
@@ -85,10 +87,11 @@ export function ArtifactErrorsPill({ errors, open, onToggle, listId }: ArtifactE
   )
 }
 
-export function ArtifactErrorsList({ errors, listId, onSend, sendNote = null }: ArtifactErrorsListProps) {
+export function ArtifactErrorsList({ errors, listId, onSend, sendNote = null, unavailableReason }: ArtifactErrorsListProps) {
   const shown = shownErrors(errors)
   if (shown.length === 0) return null
   const canSend = typeof onSend === 'function'
+  const offReason = unavailableReason ?? 'No session owns this artifact, so there is nowhere to draft the errors.'
   return (
     <div
       role="region"
@@ -125,7 +128,7 @@ export function ArtifactErrorsList({ errors, listId, onSend, sendNote = null }: 
           title={
             canSend
               ? 'Queue these errors into the composer of the session that made this artifact. Nothing is sent until you press Send.'
-              : 'No session owns this artifact, so there is nowhere to draft the errors.'
+              : offReason
           }
           onClick={() => onSend?.()}
           className={cn(

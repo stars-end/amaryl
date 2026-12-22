@@ -103,6 +103,13 @@ describe('ArtifactErrorsList', () => {
     assert.match(send, /title="No session owns this artifact, so there is nowhere to draft the errors\."/)
   })
 
+  it('says a caller-supplied reason when the owner was found not to be live', () => {
+    const html = list({ errors: ERRORS, unavailableReason: 'No live session owns this artifact, so there is nowhere to draft the errors.' })
+    const send = /<button\b[^>]*data-testid="artifact-errors-send"[^>]*>/i.exec(html)?.[0] ?? ''
+    assert.match(send, /\sdisabled=""/)
+    assert.match(send, /title="No live session owns this artifact, so there is nowhere to draft the errors\."/)
+  })
+
   it('shows the note from a send attempt, and nothing when there was none', () => {
     const withNote = list({ errors: ERRORS, onSend: () => true, sendNote: 'Draft queued in the owning session’s composer. Nothing was sent.' })
     assert.match(withNote, /role="status"[^>]*data-testid="artifact-errors-note"/)

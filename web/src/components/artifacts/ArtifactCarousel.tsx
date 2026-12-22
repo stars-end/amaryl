@@ -200,9 +200,11 @@ export interface ArtifactCarouselProps {
   errors?: readonly ArtifactError[]
   errorsOpen?: boolean
   onErrorsToggle?: () => void
-  /** Queue the errors into the owning session's composer. Never sends. Absent when no session is wired. */
+  /** Queue the errors into the owning session's composer. Never sends. Absent when there is nowhere to draft. */
   onSendErrors?: () => boolean
   errorsNote?: string | null
+  /** Why Send is off, when it is: said on the button. */
+  errorsUnavailableReason?: string
 }
 
 export function ArtifactCarousel({
@@ -220,6 +222,7 @@ export function ArtifactCarousel({
   onErrorsToggle,
   onSendErrors,
   errorsNote = null,
+  errorsUnavailableReason,
 }: ArtifactCarouselProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
@@ -376,7 +379,7 @@ export function ArtifactCarousel({
           </header>
           {onErrorsToggle && errorsOpen && (
             // The list under the bar, never in it: the bar is one row that must not wrap.
-            <ArtifactErrorsList errors={errors} listId={errorsListId} onSend={onSendErrors} sendNote={errorsNote} />
+            <ArtifactErrorsList errors={errors} listId={errorsListId} onSend={onSendErrors} sendNote={errorsNote} unavailableReason={errorsUnavailableReason} />
           )}
           {viewable.length > 1 && (
             <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-1.5" role="group" aria-label="Files in this artifact">

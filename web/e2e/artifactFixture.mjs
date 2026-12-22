@@ -115,11 +115,46 @@ export const ARTIFACT_ANNOTATE_HTML = Buffer.from(
 
 export const ARTIFACT_ANNOTATE_HTML_PATH = 'worktrees/lumen-park/.amaryl-artifacts/annotate-panel.html'
 
-/** Synthetic configured worktree roots, by file name, for the gallery's text fixtures. */
+/**
+ * Synthetic HTML fixture for the artifact-errors e2e: a prototype that fails the
+ * four ways the parent-injected shim reports, so each kind can be gated in the
+ * host. The fetch is to a host that does not exist and is blocked by the frame's
+ * own Content Security Policy (`connect-src 'none'`) before any network is tried,
+ * so the gate needs no network either. The script also leaves a marker so the
+ * spec can tell a frame that ran from one that did not.
+ *
+ * FORGED_MESSAGE is what a hostile script would post to the top window to file a
+ * fake error against an artifact; it names a sha that is not any real file's, so
+ * the parent must drop it even if it were to arrive from the frame's window.
+ */
+export const ARTIFACT_ERRORS_HTML = Buffer.from(
+  [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8"><title>Broken checkout</title>',
+    '<style>body{font-family:sans-serif;padding:24px}button{padding:8px 16px}</style></head>',
+    '<body>',
+    '<h1>Broken checkout</h1>',
+    '<p>This prototype fails on load. The host should say so.</p>',
+    '<button id="pay">Pay</button>',
+    '<script>',
+    "  document.body.dataset.ran = 'yes';",
+    "  console.error('Cart total is not a number');",
+    "  Promise.reject(new Error('Coupon service did not answer'));",
+    "  fetch('https://api.example.test/cart').catch(function () {});",
+    "  setTimeout(function () { throw new TypeError(\"Cannot read properties of undefined (reading 'total')\") }, 0);",
+    '</script>',
+    '</body></html>',
+    '',
+  ].join('\n'),
+)
+
+export const ARTIFACT_ERRORS_HTML_PATH = 'worktrees/lumen-park/.amaryl-artifacts/broken-checkout.html'
+
 export const ARTIFACT_FIXTURE_TEXT_PATHS = {
   'checkout-flow.html': { path: 'worktrees/harbor-lane/.amaryl-artifacts/checkout-flow.html', body: ARTIFACT_FIXTURE_HTML, kind: 'html', mime: 'text/html' },
   'pricing-spec.md': { path: 'worktrees/lumen-park/.amaryl-artifacts/pricing-spec.md', body: ARTIFACT_FIXTURE_MD, kind: 'md', mime: 'text/markdown' },
   'annotate-panel.html': { path: ARTIFACT_ANNOTATE_HTML_PATH, body: ARTIFACT_ANNOTATE_HTML, kind: 'html', mime: 'text/html' },
+  'broken-checkout.html': { path: ARTIFACT_ERRORS_HTML_PATH, body: ARTIFACT_ERRORS_HTML, kind: 'html', mime: 'text/html' },
 }
 
 

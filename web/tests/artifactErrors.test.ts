@@ -257,6 +257,7 @@ describe('buildArtifactErrorReport: the draft Send errors to draft queues', () =
     assert.match(lines[2], /checkout\.html/)
     assert.equal(lines[4], '1. [Uncaught error] TypeError: boom')
     assert.equal(lines[5], '2. [Content Security Policy] connect-src blocked')
+    assert.equal(lines[7], 'Please fix these errors in the artifact:')
   })
 
   it('is exactly the draft a composer receives (every line, in order)', () => {
@@ -270,13 +271,15 @@ describe('buildArtifactErrorReport: the draft Send errors to draft queues', () =
         '1. [Uncaught error] TypeError: boom',
         '2. [Content Security Policy] connect-src blocked',
         '',
-        'Please fix these errors in the artifact: ',
+        'Please fix these errors in the artifact:',
       ].join('\n'),
     )
   })
 
-  it('ends with a colon and a space so the founder\'s words follow on the same line', () => {
-    assert.ok(buildArtifactErrorReport({ title: 'T', fileName: 'a.html', errors }).endsWith(': '))
+  it('ends on a bare colon: the composer trims a queued draft, so a trailing space would never reach the founder', () => {
+    const report = buildArtifactErrorReport({ title: 'T', fileName: 'a.html', errors })
+    assert.ok(report.endsWith('the artifact:'), JSON.stringify(report.slice(-24)))
+    assert.equal(report === report.trim(), true, 'nothing for the composer to trim')
   })
 
   it('collapses whitespace in the title, file name and every error to one line each', () => {

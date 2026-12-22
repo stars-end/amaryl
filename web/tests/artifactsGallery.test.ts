@@ -512,6 +512,42 @@ describe('ArtifactsView source: the viewer cannot render artifact HTML itself', 
   })
 })
 
+describe('ArtifactsView source: frame errors surface in the bar and draft only through the handoff', () => {
+  // Errors arrive from the frame's postMessage, in an effect a static render never fires, so
+  // the view's wiring is pinned on its source here, the parts on artifactErrorPanel.test.ts,
+  // and the whole path in artifactsErrors.e2e.mjs.
+  const source = readFileSync(new URL('../src/views/ArtifactsView.tsx', import.meta.url), 'utf8')
+  // The viewer's bar: the `px-2` one. The gallery list's bar is `px-3`.
+  const header = /<header className="flex h-9[^"]*px-2">[\s\S]*?<\/header>/.exec(source)?.[0] || ''
+  const viewer = /data-testid="artifact-viewer"[\s\S]*?<\/section>/.exec(source)?.[0] || ''
+  const frames = source.match(/<(SandboxedArtifactFrame|ArtifactAnnotator)\b[\s\S]*?\/>/g) || []
+
+  it('gives every surface that can mount the artifact frame a way to report its errors', () => {
+    assert.ok(frames.length >= 2, 'the body and the annotator both render the frame')
+    for (const tag of frames) assert.match(tag, /onArtifactError=\{/, `${tag.slice(0, 40)} would drop its errors`)
+    assert.match(source, /onArtifactError=\{\(manifest, fileName, error\) => onFrameError\(manifest\.id, fileName, error\)\}/, 'the carousel too')
+  })
+
+  it('puts the pill in the bar and the list in a row of its own under it', () => {
+    assert.ok(header && viewer, 'the viewer and its bar are there')
+    assert.match(header, /errorsPanelPill\(/, 'the pill belongs in the bar')
+    assert.doesNotMatch(header, /errorsPanelList\(/, 'the list would wrap the bar on a phone')
+    const pillAt = header.indexOf('errorsPanelPill(')
+    const endAt = header.indexOf('</header>')
+    assert.ok(pillAt > 0 && pillAt < endAt, 'the pill is rendered before the bar closes')
+    const listAt = viewer.indexOf('errorsPanelList(')
+    assert.ok(listAt > viewer.indexOf('</header>'), 'the list is a sibling after the bar')
+    assert.match(viewer.slice(listAt - 120, listAt), /errorsOpenKey === /, 'only while it is open')
+  })
+
+  it('drafts the errors only through onSendArtifactErrors, and keeps the list to text', () => {
+    assert.match(source, /drafted = onSendArtifactErrors\(manifest, fileName, errors\)/)
+    assert.doesNotMatch(source, /dangerouslySetInnerHTML/, 'no error text may become markup')
+    assert.doesNotMatch(source, /\/api\/answer|fetch\(/, 'the view never sends; it hands the draft to the app')
+    assert.match(source, /if \(!drafted\) setErrorsUnownedKey\(key\)/, 'an owner that is not live turns Send off, with its reason')
+  })
+})
+
 describe('ArtifactsView source: a text file that cannot be read says so', () => {
   // The read runs in an effect, which a static render never fires, so the hook's failure
   // path is pinned on its source here and on its behaviour in the gallery's e2e (a routed

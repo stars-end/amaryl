@@ -206,6 +206,9 @@ function isArtifactError(value: ArtifactError | null): value is ArtifactError {
  * can never open a heading, a fence, or a second list item. Throws when there is
  * nothing to report or an error is not a valid message: a draft that says
  * nothing, or repeats something the frame never validated, would be a lie.
+ *
+ * It ends on a bare colon (not a colon and a space): the composer trims a
+ * queued draft before it shows it, so a trailing space would never survive.
  */
 export function buildArtifactErrorReport({ title, fileName, errors }: ArtifactErrorReport): string {
   const valid = errors.map(validateArtifactError)
@@ -221,7 +224,9 @@ export function buildArtifactErrorReport({ title, fileName, errors }: ArtifactEr
     '',
     ...reported.map((entry, index) => `${index + 1}. [${KIND_LABELS[entry.kind]}] ${oneLine(entry.text)}`),
     '',
-    'Please fix these errors in the artifact: ',
+    // Ends on a colon: the founder's own words follow. No trailing space, because the
+    // composer trims a queued draft (so a space here would never reach them anyway).
+    'Please fix these errors in the artifact:',
   ]
   return lines.join('\n')
 }
