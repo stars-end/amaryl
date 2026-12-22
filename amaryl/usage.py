@@ -1785,30 +1785,50 @@ def build_logins_summary(
 
     gw_dir = cfg.resolved_usage_gateway_dir
     gw_pid_dead = bool(gw_dir is not None and (gw_dir / "gateway.json").is_file() and not gateway_data.get("gateway_alive"))
-    traffic_by_id = {str(row.get("id") or ""): row for row in (provider_traffic or []) if isinstance(row, dict)}
+    # Traffic rows are matched on a normalised key so an id (`opencode-go`) meets its
+    # display label (`OpenCode Go`); every id *and* label a traffic row is known under is
+    # recorded, so the quota loop below can claim it and the traffic loop never re-adds it.
+    traffic_by_key: dict[str, dict[str, Any]] = {}
+    keys_by_row: dict[int, set[str]] = {}
+    for row in provider_traffic or []:
+        if not isinstance(row, dict):
+            continue
+        keys = {_provider_key(name) for name in (str(row.get("id") or ""), str(row.get("label") or ""))} - {""}
+        keys_by_row[id(row)] = keys
+        for key in keys:
+            traffic_by_key.setdefault(key, row)
     seen_providers: set[str] = set()
+
+    def _claim_traffic(pname: str) -> dict[str, Any] | None:
+        """Mark the quota-backed provider ``pname`` (and any traffic row of its) as emitted; return that row."""
+        key = _provider_key(pname)
+        seen_providers.add(key)
+        traffic_row = traffic_by_key.get(key)
+        if traffic_row is not None:
+            seen_providers.update(keys_by_row[id(traffic_row)])
+        return traffic_row
+
     for row in gateway_provider_states:
         pname = str(row.get("provider") or "").strip()
-        if not pname or pname.lower() in seen_providers:
+        if not pname or _provider_key(pname) in seen_providers:
             continue
-        seen_providers.add(pname.lower())
         fresh = bool(row.get("fresh"))
         acct = str(row.get("account") or "active").strip()
         # A quota-backed provider can still be locked out or resting right now: that
         # is the more actionable state than "healthy because its snapshot is fresh".
         # `gateway_provider_states` carries the display label, so match on id or label.
-        low = pname.lower()
-        traffic_row = next(
-            (t for pid, t in traffic_by_id.items() if pid.lower() == low or str(t.get("label") or "").lower() == low),
-            None,
-        )
+        traffic_row = _claim_traffic(pname)
         if traffic_row is not None and traffic_row.get("status") in {"locked_out", "resting"}:
             items.append(_login_row_for_traffic(traffic_row, now=ref_now))
             continue
+        # The row keeps the provider id when its traffic row has one (`opencode-go`, not
+        # the label `OpenCode Go`), so both sections always name a provider the same way.
+        row_id = str(traffic_row.get("id") or "") if traffic_row is not None else ""
+        row_label = str(traffic_row.get("label") or "") if traffic_row is not None else ""
         if gw_pid_dead:
             items.append({
-                "id": f"gw:{pname.lower()}",
-                "label": pname,
+                "id": f"gw:{row_id or pname.lower()}",
+                "label": row_label or pname,
                 "account": acct,
                 "healthy": False,
                 "status": "offline",
@@ -1816,8 +1836,8 @@ def build_logins_summary(
             })
         elif not fresh:
             items.append({
-                "id": f"gw:{pname.lower()}",
-                "label": pname,
+                "id": f"gw:{row_id or pname.lower()}",
+                "label": row_label or pname,
                 "account": acct,
                 "healthy": False,
                 "status": "expired",
@@ -1825,8 +1845,8 @@ def build_logins_summary(
             })
         else:
             items.append({
-                "id": f"gw:{pname.lower()}",
-                "label": pname,
+                "id": f"gw:{row_id or pname.lower()}",
+                "label": row_label or pname,
                 "account": acct,
                 "healthy": True,
                 "status": "healthy",
@@ -1834,10 +1854,11 @@ def build_logins_summary(
             })
 
     # Pay-as-you-go / overflow providers have no quota snapshot, so they only exist here.
-    for pid, traffic_row in traffic_by_id.items():
-        if pid.lower() in seen_providers:
+    # A traffic row lives under two keys (id and label); emitting it marks both.
+    for key, traffic_row in list(traffic_by_key.items()):
+        if key in seen_providers:
             continue
-        seen_providers.add(pid.lower())
+        seen_providers |= keys_by_row[id(traffic_row)]
         items.append(_login_row_for_traffic(traffic_row, now=ref_now))
 
     healthy_count = sum(1 for item in items if item["healthy"])

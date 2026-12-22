@@ -408,6 +408,92 @@ def test_api_usage_lists_payg_and_overflow_providers_with_traffic_and_health(tmp
     assert "invented-group" not in text
 
 
+def _traffic_entry(pid: str, label: str, status: str = "healthy") -> dict[str, Any]:
+    return {
+        "id": pid,
+        "label": label,
+        "preset": "",
+        "auth": "api_key",
+        "enabled": True,
+        "configured": True,
+        "calls": 1,
+        "ok": 1,
+        "rate_limited_429": 0,
+        "errors": 0,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0,
+        "last_served_at": _iso(NOW - timedelta(minutes=5)),
+        "status": status,
+        "status_until": _iso(LOCKOUT_UNTIL) if status == "locked_out" else "",
+    }
+
+
+def _logins_for(states: list[dict[str, Any]], traffic: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from amaryl.usage import build_logins_summary
+
+    cfg = BoardConfig(credential_file=Path("unused-token"), web_webauthn_file=Path("unused-webauthn"), usage_agy_enabled=False)
+    out = build_logins_summary(
+        cfg,
+        gateway_data={"available": True, "gateway_alive": True, "limit_notices": []},
+        agy_quota={},
+        agy_login={},
+        opencode_info={},
+        gateway_provider_states=states,
+        provider_traffic=traffic,
+        now=NOW,
+    )
+    return [row for row in out["items"] if row["id"].startswith("gw:")]
+
+
+def test_logins_keep_one_row_when_provider_id_differs_from_its_display_label() -> None:
+    """`gateway_provider_states` carries the display label; traffic rows carry the id."""
+    states = [
+        {"provider": "OpenCode Go", "account": "active", "fresh": True},
+        {"provider": "Fireworks Nexus", "account": "active", "fresh": True},
+        {"provider": "Command Code", "account": "active", "fresh": True},
+    ]
+    traffic = [
+        _traffic_entry("opencode-go", "OpenCode Go"),
+        _traffic_entry("fireworks-nexus", "Fireworks Nexus"),
+        _traffic_entry("commandcode", "Command Code"),
+    ]
+
+    rows = _logins_for(states, traffic)
+
+    assert [row["id"] for row in rows] == ["gw:opencode-go", "gw:fireworks-nexus", "gw:commandcode"]
+    assert [row["label"] for row in rows] == ["OpenCode Go", "Fireworks Nexus", "Command Code"]
+    assert all(row["status"] == "healthy" for row in rows)
+
+
+def test_traffic_row_replaces_the_quota_row_for_a_locked_out_or_resting_provider() -> None:
+    states = [
+        {"provider": "OpenCode Go", "account": "active", "fresh": True},
+        {"provider": "Fireworks Nexus", "account": "active", "fresh": True},
+    ]
+    traffic = [
+        _traffic_entry("opencode-go", "OpenCode Go", "locked_out"),
+        _traffic_entry("fireworks-nexus", "Fireworks Nexus", "resting"),
+    ]
+
+    rows = _logins_for(states, traffic)
+
+    assert [row["id"] for row in rows] == ["gw:opencode-go", "gw:fireworks-nexus"]  # one row each, not a healthy + a degraded copy
+    assert [row["status"] for row in rows] == ["locked_out", "resting"]
+    assert [row["account"] for row in rows] == ["api key · locked out", "api key · resting"]
+    assert [row["healthy"] for row in rows] == [False, False]
+
+
+def test_payg_provider_with_a_different_id_and_label_still_gets_one_row() -> None:
+    """The traffic row is indexed under both its id and its label; neither may emit a second row."""
+    traffic = [_traffic_entry("ember-spark", "Ember Spark"), _traffic_entry("harbor-tail", "Harbor Tail")]
+
+    rows = _logins_for([], traffic)
+
+    assert [row["id"] for row in rows] == ["gw:ember-spark", "gw:harbor-tail"]
+    assert [row["label"] for row in rows] == ["Ember Spark", "Harbor Tail"]
+
+
 def test_quota_backed_providers_keep_one_login_row_and_gain_24h_chips(tmp_path: Path) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     gdir = _write_magpie_dir(tmp_path, now=now)
