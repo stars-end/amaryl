@@ -2,7 +2,7 @@
  * Renderer for session widgets (widget protocol v1, `amaryl-widget` blocks).
  *
  * A widget is a discussion artifact an agent put in its reply: a choice list, a
- * comparison, a table, a diagram, a gallery, a KPI strip or a chart. The server has already validated
+ * comparison, a table, a diagram, a gallery, a KPI strip, a chart or a diff. The server has already validated
  * and parsed it (amaryl/widgets.py) and attached it to the assistant message;
  * the client never parses widget fences itself.
  *
@@ -32,6 +32,11 @@ import type {
   WidgetChoiceOption,
   WidgetChoices,
   WidgetColumnUnit,
+  WidgetDiff,
+  WidgetDiffHunk,
+  WidgetDiffLanguage,
+  WidgetDiffMode,
+  WidgetDiffOp,
   WidgetKpiTone,
   WidgetKpiUnit,
   WidgetV1,
@@ -44,6 +49,14 @@ const CHART_TYPES: readonly WidgetChartType[] = ['bar', 'line']
 const CHART_TONES: readonly WidgetChartTone[] = ['accent', 'live', 'attn', 'risk', 'muted']
 const MAX_CHART_POINTS = 24
 const MAX_CHART_SERIES = 4
+const DIFF_MODES: readonly WidgetDiffMode[] = ['unified', 'before_after']
+const DIFF_OPS: readonly WidgetDiffOp[] = ['add', 'del', 'ctx']
+const DIFF_LANGUAGES: readonly WidgetDiffLanguage[] = ['js', 'python', 'json', 'css', 'shell', 'yaml', 'sql', 'plain']
+const MAX_DIFF_HUNKS = 20
+const MAX_DIFF_LINES = 200
+const MAX_DIFF_LINE_CHARS = 400
+const MAX_DIFF_TEXT_CHARS = 4_000
+const DIFF_COLLAPSE_THRESHOLD = 20
 
 const MAX_DIAGRAM_CHARS = 8_000
 const MAX_WIDGET_CHARS = 32_000
@@ -217,6 +230,64 @@ function chartFits(widget: Extract<WidgetV1, { kind: 'chart' }>): boolean {
     if (typeof ref.value !== 'number' || !Number.isFinite(ref.value)) return false
   }
   return true
+}
+
+const DIFF_UNIFIED_KEYS = new Set(['kind', 'title', 'path', 'language', 'mode', 'hunks'])
+const DIFF_BEFORE_AFTER_KEYS = new Set(['kind', 'title', 'path', 'language', 'mode', 'before', 'after'])
+const DIFF_HUNK_KEYS = new Set(['header', 'lines'])
+const DIFF_LINE_KEYS = new Set(['op', 'text'])
+// Mirrors the server plain-text rule for labels (title, path, hunk header).
+const DIFF_UNSAFE_LABEL_RE = /<\s*\/?\s*[a-zA-Z!?]|&#?\w+;|javascript\s*:|\bdata\s*:/i
+
+function isPlainLabel(value: unknown, maxChars = MAX_SHORT_CHARS): value is string {
+  if (!kpiText(value, maxChars)) return false
+  if (DIFF_UNSAFE_LABEL_RE.test(value)) return false
+  if (/\bscript\b/i.test(value) && /[<>{}()`]/.test(value)) return false
+  return true
+}
+
+/** Diff line text is rendered literally as text, so markup-looking characters are allowed. */
+function isDiffLineText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_DIFF_LINE_CHARS
+}
+
+function isDiffTextBlock(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_DIFF_TEXT_CHARS
+}
+
+function diffFits(widget: Extract<WidgetV1, { kind: 'diff' }>): boolean {
+  if (!widgetFits(widget)) return false
+  const raw = widget as unknown as UnknownRecord
+  if (raw.kind !== 'diff') return false
+  if (!DIFF_MODES.includes(raw.mode as WidgetDiffMode)) return false
+  if (raw.title !== undefined && !isPlainLabel(raw.title, MAX_TITLE_CHARS)) return false
+  if (raw.path !== undefined && !isPlainLabel(raw.path, MAX_SHORT_CHARS)) return false
+  if (
+    raw.language !== undefined &&
+    !(typeof raw.language === 'string' && (DIFF_LANGUAGES as readonly string[]).includes(raw.language))
+  ) {
+    return false
+  }
+  if (raw.mode === 'unified') {
+    if (!onlyKeys(raw, DIFF_UNIFIED_KEYS)) return false
+    if (!Array.isArray(raw.hunks) || raw.hunks.length < 1 || raw.hunks.length > MAX_DIFF_HUNKS) return false
+    let totalLines = 0
+    for (const hunk of raw.hunks) {
+      if (!isRecord(hunk) || !onlyKeys(hunk, DIFF_HUNK_KEYS)) return false
+      if (hunk.header !== undefined && !isPlainLabel(hunk.header, MAX_SHORT_CHARS)) return false
+      if (!Array.isArray(hunk.lines) || hunk.lines.length < 1) return false
+      totalLines += hunk.lines.length
+      if (totalLines > MAX_DIFF_LINES) return false
+      for (const line of hunk.lines) {
+        if (!isRecord(line) || !onlyKeys(line, DIFF_LINE_KEYS)) return false
+        if (typeof line.op !== 'string' || !(DIFF_OPS as readonly string[]).includes(line.op)) return false
+        if (!isDiffLineText(line.text)) return false
+      }
+    }
+    return true
+  }
+  if (!onlyKeys(raw, DIFF_BEFORE_AFTER_KEYS)) return false
+  return isDiffTextBlock(raw.before) && isDiffTextBlock(raw.after)
 }
 
 function WidgetFallback({ kind }: { kind: Exclude<WidgetV1['kind'], 'choices'> }) {
@@ -398,7 +469,9 @@ function WidgetTitle({ title, kind }: { title?: string; kind: WidgetV1['kind'] }
               ? 'KPI strip'
               : kind === 'chart'
                 ? 'Chart'
-                : 'Choices'
+                : kind === 'diff'
+                  ? 'Diff'
+                  : 'Choices'
   return <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">{label}</h3>
 }
 
@@ -1333,6 +1406,255 @@ function ChartWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'chart' }> 
   )
 }
 
+interface NumberedDiffLine {
+  op: WidgetDiffOp
+  text: string
+  oldNo: number | null
+  newNo: number | null
+}
+
+interface NumberedDiffHunk {
+  header?: string
+  lines: NumberedDiffLine[]
+}
+
+function hunkStarts(header?: string): { oldStart: number; newStart: number } {
+  if (header) {
+    const match = /^@@\s*-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s*@@/.exec(header)
+    if (match) return { oldStart: Number(match[1]), newStart: Number(match[2]) }
+  }
+  return { oldStart: 1, newStart: 1 }
+}
+
+function numberUnifiedHunks(hunks: WidgetDiffHunk[]): NumberedDiffHunk[] {
+  return hunks.map((hunk) => {
+    const { oldStart, newStart } = hunkStarts(hunk.header)
+    let oldNo = oldStart
+    let newNo = newStart
+    const lines = hunk.lines.map((line): NumberedDiffLine => {
+      if (line.op === 'ctx') {
+        const out = { op: line.op, text: line.text, oldNo, newNo }
+        oldNo += 1
+        newNo += 1
+        return out
+      }
+      if (line.op === 'del') {
+        const out = { op: line.op, text: line.text, oldNo, newNo: null }
+        oldNo += 1
+        return out
+      }
+      const out = { op: line.op, text: line.text, oldNo: null, newNo }
+      newNo += 1
+      return out
+    })
+    return { ...(hunk.header !== undefined ? { header: hunk.header } : {}), lines }
+  })
+}
+
+function splitDiffLines(text: string): string[] {
+  if (!text) return []
+  const lines = text.split('\n')
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+function beforeAfterCounts(before: string, after: string): { added: number; removed: number } {
+  if (before === after) return { added: 0, removed: 0 }
+  const a = splitDiffLines(before)
+  const b = splitDiffLines(after)
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1
+  let endA = a.length
+  let endB = b.length
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1
+    endB -= 1
+  }
+  return { added: endB - start, removed: endA - start }
+}
+
+function diffLineClass(op: WidgetDiffOp): string {
+  if (op === 'add') return 'bg-[var(--live-bg)]'
+  if (op === 'del') return 'bg-[var(--risk-bg)]'
+  return ''
+}
+
+function diffMarker(op: WidgetDiffOp): string {
+  if (op === 'add') return '+'
+  if (op === 'del') return '-'
+  return ' '
+}
+
+function diffMarkerClass(op: WidgetDiffOp): string {
+  if (op === 'add') return 'text-[var(--color-diff-add)]'
+  if (op === 'del') return 'text-[var(--color-diff-del)]'
+  return 'text-muted-foreground'
+}
+
+/**
+ * Display-only diff. Line and before/after text is rendered as a React text
+ * node (never markup). Long unified diffs collapse behind a Show all
+ * disclosure; horizontal overflow stays inside the block.
+ */
+function DiffWidget({ widget }: { widget: WidgetDiff }) {
+  const [expanded, setExpanded] = useState(false)
+  const unified = widget.mode === 'unified'
+  const hunks = unified ? numberUnifiedHunks(widget.hunks) : []
+  const totalLines = unified ? hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0) : 0
+  const counts = unified
+    ? widget.hunks.reduce(
+        (acc, hunk) => {
+          for (const line of hunk.lines) {
+            if (line.op === 'add') acc.added += 1
+            else if (line.op === 'del') acc.removed += 1
+          }
+          return acc
+        },
+        { added: 0, removed: 0 },
+      )
+    : beforeAfterCounts(widget.before, widget.after)
+  const canCollapse = unified && totalLines > DIFF_COLLAPSE_THRESHOLD
+  const visibleLimit = canCollapse && !expanded ? DIFF_COLLAPSE_THRESHOLD : Number.POSITIVE_INFINITY
+  const summary = `${counts.added} added · ${counts.removed} removed`
+  const ariaLabel = `Diff${widget.title ? `: ${widget.title}` : ''}. ${summary}.`
+  let cursor = 0
+  const renderedHunks = hunks.map((hunk, hi) => {
+    const offset = cursor
+    cursor += hunk.lines.length
+    return { hunk, hi, visibleCount: Math.max(0, Math.min(hunk.lines.length, visibleLimit - offset)) }
+  })
+  const hasMeta = widget.path !== undefined || widget.language !== undefined
+
+  return (
+    <div
+      data-testid="widget-diff"
+      data-widget-kind="diff"
+      data-diff-mode={widget.mode}
+      role="group"
+      aria-label={ariaLabel}
+      className="@container flex min-w-0 max-w-[960px] flex-col gap-2"
+    >
+      <WidgetTitle title={widget.title} kind="diff" />
+      {hasMeta ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          {widget.path !== undefined ? (
+            <span
+              data-testid="diff-path"
+              className="min-w-0 break-all font-mono text-[11.5px] text-foreground"
+            >
+              {widget.path}
+            </span>
+          ) : null}
+          {widget.language !== undefined ? (
+            <span
+              data-testid="diff-language"
+              data-language={widget.language}
+              className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] tracking-wide text-muted-foreground uppercase"
+            >
+              {widget.language}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      <span data-testid="diff-summary" className="text-[11px] text-muted-foreground">
+        {summary}
+      </span>
+      {unified ? (
+        <>
+          <div
+            data-testid="diff-scroll"
+            className="min-w-0 max-w-full overflow-x-auto rounded-md border border-border bg-card"
+          >
+            <div className="w-max min-w-full">
+              {renderedHunks.map(({ hunk, hi, visibleCount }) => {
+                if (visibleCount === 0) return null
+                return (
+                  <div key={`hunk-${hi}`} data-testid="diff-hunk" className="min-w-0">
+                    {hunk.header !== undefined ? (
+                      <div
+                        data-testid="diff-hunk-header"
+                        className="whitespace-pre border-y border-border bg-muted/50 px-2 py-0.5 font-mono text-[10.5px] leading-5 text-muted-foreground"
+                      >
+                        {hunk.header}
+                      </div>
+                    ) : null}
+                    {hunk.lines.slice(0, visibleCount).map((line, li) => (
+                      <div
+                        key={`line-${li}`}
+                        data-testid="diff-line"
+                        data-op={line.op}
+                        className={cn(
+                          'flex w-max min-w-full items-start gap-2 px-2 font-mono text-[11.5px] leading-[1.55]',
+                          diffLineClass(line.op),
+                        )}
+                      >
+                        <span
+                          data-testid="diff-old-line"
+                          aria-hidden="true"
+                          className="w-7 shrink-0 text-right text-[10.5px] leading-[1.55] text-muted-foreground tabular-nums select-none"
+                        >
+                          {line.oldNo ?? ''}
+                        </span>
+                        <span
+                          data-testid="diff-new-line"
+                          aria-hidden="true"
+                          className="w-7 shrink-0 text-right text-[10.5px] leading-[1.55] text-muted-foreground tabular-nums select-none"
+                        >
+                          {line.newNo ?? ''}
+                        </span>
+                        <span
+                          data-testid="diff-marker"
+                          aria-hidden="true"
+                          className={cn('w-3 shrink-0 text-center font-semibold select-none', diffMarkerClass(line.op))}
+                        >
+                          {diffMarker(line.op)}
+                        </span>
+                        <span data-testid="diff-line-text" className="whitespace-pre text-foreground">
+                          {line.text}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+          {canCollapse ? (
+            <button
+              type="button"
+              data-testid="diff-show-all"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+              className="self-start rounded-md border border-border bg-muted/60 px-2 py-1 text-[11px] leading-4 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {expanded ? 'Show less' : 'Show all'}
+            </button>
+          ) : null}
+        </>
+      ) : (
+        <div className="grid min-w-0 grid-cols-1 gap-2 @[560px]:grid-cols-2">
+          <div data-testid="diff-before" className="flex min-w-0 flex-col gap-1">
+            <span className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">Before</span>
+            <div className="min-w-0 max-w-full overflow-x-auto rounded-md border border-border bg-[var(--risk-bg)]">
+              <pre className="m-0 w-max min-w-full whitespace-pre px-2 py-1.5 font-mono text-[11.5px] leading-[1.55] text-foreground">
+                {widget.before}
+              </pre>
+            </div>
+          </div>
+          <div data-testid="diff-after" className="flex min-w-0 flex-col gap-1">
+            <span className="text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">After</span>
+            <div className="min-w-0 max-w-full overflow-x-auto rounded-md border border-border bg-[var(--live-bg)]">
+              <pre className="m-0 w-max min-w-full whitespace-pre px-2 py-1.5 font-mono text-[11.5px] leading-[1.55] text-foreground">
+                {widget.after}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** One validated widget, by kind. Unknown kinds render nothing rather than guessing. */
 export function WidgetView({
   widget,
@@ -1356,6 +1678,8 @@ export function WidgetView({
       return kpiStripFits(widget) ? <KpiStripWidget widget={widget} /> : <WidgetFallback kind="kpi_strip" />
     case 'chart':
       return chartFits(widget) ? <ChartWidget widget={widget} /> : <WidgetFallback kind="chart" />
+    case 'diff':
+      return diffFits(widget) ? <DiffWidget widget={widget} /> : <WidgetFallback kind="diff" />
     default:
       return null
   }

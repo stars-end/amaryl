@@ -711,6 +711,42 @@ export interface WidgetChart {
   reference_line?: WidgetChartReferenceLine
 }
 
+export type WidgetDiffMode = 'unified' | 'before_after'
+export type WidgetDiffOp = 'add' | 'del' | 'ctx'
+export type WidgetDiffLanguage = 'js' | 'python' | 'json' | 'css' | 'shell' | 'yaml' | 'sql' | 'plain'
+
+export interface WidgetDiffLine {
+  op: WidgetDiffOp
+  text: string
+}
+
+export interface WidgetDiffHunk {
+  header?: string
+  lines: WidgetDiffLine[]
+}
+
+export interface WidgetDiffBase {
+  kind: 'diff'
+  title?: string
+  /** File or path label shown above the diff (plain text). */
+  path?: string
+  /** Optional syntax hint from a closed list. */
+  language?: WidgetDiffLanguage
+}
+
+export interface WidgetDiffUnified extends WidgetDiffBase {
+  mode: 'unified'
+  hunks: WidgetDiffHunk[]
+}
+
+export interface WidgetDiffBeforeAfter extends WidgetDiffBase {
+  mode: 'before_after'
+  before: string
+  after: string
+}
+
+export type WidgetDiff = WidgetDiffUnified | WidgetDiffBeforeAfter
+
 export type WidgetV1 =
   | WidgetChoices
   | WidgetCompare
@@ -719,6 +755,7 @@ export type WidgetV1 =
   | WidgetGallery
   | WidgetKpiStrip
   | WidgetChart
+  | WidgetDiff
 export type WidgetKind = WidgetV1['kind']
 
 // --- Decision Artifact v1 (decision-card-layout.v1 + live refs) ---
@@ -770,6 +807,27 @@ export interface DecisionChartArtifact extends DecisionArtifactBase {
   series: WidgetChartSeries[]
   reference_line?: WidgetChartReferenceLine
 }
+
+export interface DecisionDiffUnifiedArtifact extends DecisionArtifactBase {
+  kind: 'diff'
+  title?: string
+  path?: string
+  language?: WidgetDiffLanguage
+  mode: 'unified'
+  hunks: WidgetDiffHunk[]
+}
+
+export interface DecisionDiffBeforeAfterArtifact extends DecisionArtifactBase {
+  kind: 'diff'
+  title?: string
+  path?: string
+  language?: WidgetDiffLanguage
+  mode: 'before_after'
+  before: string
+  after: string
+}
+
+export type DecisionDiffArtifact = DecisionDiffUnifiedArtifact | DecisionDiffBeforeAfterArtifact
 
 export interface DecisionLivePoolArtifact extends DecisionArtifactBase {
   kind: 'live_pool'
@@ -856,6 +914,7 @@ export type DecisionArtifact =
   | DecisionGalleryArtifact
   | DecisionKpiStripArtifact
   | DecisionChartArtifact
+  | DecisionDiffArtifact
   | DecisionLivePoolArtifact
   | DecisionLiveQuotaArtifact
   | DecisionLiveEvalsArtifact
