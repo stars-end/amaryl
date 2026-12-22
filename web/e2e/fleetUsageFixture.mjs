@@ -189,7 +189,7 @@ export function fleetUsageFixture(nowMs = Date.now()) {
     degraded: [],
     items: [
       { id: 'agy', label: 'agy', account: 'acct-agy', healthy: true, status: 'healthy', detail: '' },
-      { id: 'opencode', label: 'OpenCode', account: 'v2.4.0', healthy: true, status: 'healthy', detail: '' },
+      { id: 'opencode', label: 'OpenCode', account: 'acct-opencode', healthy: true, status: 'healthy', detail: '' },
       ...loginLabels.map((p) => ({
         id: `gw:${p.id}`,
         label: p.label,
