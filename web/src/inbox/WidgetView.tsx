@@ -1037,7 +1037,7 @@ const CHART_LEFT = 54
 const CHART_RIGHT = 332
 const CHART_TOP = 14
 const CHART_BOTTOM = 138
-const CHART_MAX_AXIS_LABELS = 5
+const CHART_MAX_AXIS_LABELS = 4
 
 function ChartWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'chart' }> }) {
   const n = widget.labels.length
@@ -1081,15 +1081,12 @@ function ChartWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'chart' }> 
   const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4)
   const seriesTone = (series: WidgetChartSeries): WidgetChartTone => series.tone ?? 'accent'
 
-  const visibleLabelIndexes = new Set<number>()
-  if (n <= CHART_MAX_AXIS_LABELS) {
-    for (let i = 0; i < n; i += 1) visibleLabelIndexes.add(i)
-  } else {
-    for (let step = 0; step < CHART_MAX_AXIS_LABELS; step += 1) {
-      visibleLabelIndexes.add(Math.round((step * (n - 1)) / (CHART_MAX_AXIS_LABELS - 1)))
-    }
-  }
-  const rotateLabels = Array.from(visibleLabelIndexes).some((i) => widget.labels[i].length > 5)
+  // Thin x labels with a fixed stride so neighbours stay at least ~70 viewBox
+  // units apart, then rotate longer labels: at 390x844 the axis never collides.
+  const labelStep = Math.max(1, Math.ceil(n / CHART_MAX_AXIS_LABELS))
+  const visibleLabelIndexes: number[] = []
+  for (let i = 0; i < n; i += labelStep) visibleLabelIndexes.push(i)
+  const rotateLabels = visibleLabelIndexes.some((i) => widget.labels[i].length > 5)
   const labelY = CHART_BOTTOM + 12
   const rangeText = dataValues.length
     ? `${formatUnitCell(dataMin, unit).text} to ${formatUnitCell(dataMax, unit).text}`
@@ -1273,9 +1270,7 @@ function ChartWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'chart' }> 
               </text>
             </g>
           ) : null}
-          {Array.from(visibleLabelIndexes)
-            .sort((a, b) => a - b)
-            .map((i) => {
+          {visibleLabelIndexes.map((i) => {
               const label = widget.labels[i]
               const x = xAt(i)
               return (

@@ -15,16 +15,21 @@
  *   2. 1440x900 main reading pane: GridRow keeps its declared columns and 2:1 ratio,
  *      inline WidgetView controls work client-side (compare diff highlight, table
  *      sort, gallery before/after scrub) without writing to `/api/answer`, and the
- *      kpi_strip inline artifact renders typed headline metrics on a responsive grid;
+ *      kpi_strip inline artifact renders typed headline metrics on a responsive grid,
+ *      plus bar (multi-series + dashed reference line + null gap) and line (null gap,
+ *      long multi-word labels) chart artifacts render offline SVG with no overlapping
+ *      axis labels;
  *   3. 390x844 phone deep link: the full-screen card stacks every GridRow to one
- *      column and has zero horizontal overflow;
+ *      column, charts keep their axis labels apart and have zero horizontal overflow;
  *   4. legal legacy card untouched: a gate without decision_view renders the v1.1
  *      card and no decision-artifacts region;
  *   5. invalid layout falls back to one column in artifact order with a warning;
  *   6. review PNGs across 3440x1440 (Home + docked rail), 1440x900 and 390x844:
  *      decision-artifacts-3440x1440.png, decision-artifacts-1440x900.png,
- *      decision-artifacts-390x844.png, plus the live_quota notice card at
- *      decision-artifacts-live-quota-1440x900.png / -390x844.png.
+ *      decision-artifacts-390x844.png, the live_quota notice card at
+ *      decision-artifacts-live-quota-1440x900.png / -390x844.png, and dedicated
+ *      chart element PNGs decision-artifacts-chart-bar-<vp>.png /
+ *      decision-artifacts-chart-line-<vp>.png (locator scrolled into view).
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -87,6 +92,37 @@ const gridRowFacts = (root) =>
       return { declared: row.getAttribute('data-columns'), ratio: row.getAttribute('data-ratio'), tracks, children }
     }),
   )
+
+/** Axis label pairs whose rendered boxes intersect. */
+const axisOverlapReport = (chart) =>
+  chart.locator('[data-testid="chart-axis-label"]').evaluateAll((labels) => {
+    const boxes = labels.map((el) => ({ text: el.textContent || '', r: el.getBoundingClientRect() }))
+    const issues = []
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i].r
+        const b = boxes[j].r
+        const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+        const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+        if (overlapX > 0.5 && overlapY > 0.5) {
+          issues.push(`${boxes[i].text} overlaps ${boxes[j].text} (${overlapX.toFixed(1)}x${overlapY.toFixed(1)})`)
+        }
+      }
+    }
+    return issues.join('; ')
+  })
+
+/** Dedicated chart element PNGs (locator scrolled into view; never a full-page crop). */
+async function captureChartShots(root, page, vpName) {
+  if (!SHOTS) return
+  for (const [type, id] of [['bar', 'fx-chart-bar'], ['line', 'fx-chart-line']]) {
+    const chart = root.locator(`[data-testid="decision-artifact"][data-artifact-id="${id}"] [data-testid="widget-chart"]`)
+    if ((await chart.count()) !== 1) continue
+    await chart.scrollIntoViewIfNeeded()
+    await settle(page)
+    await chart.screenshot({ path: path.join(SHOTS, `decision-artifacts-chart-${type}-${vpName}.png`) })
+  }
+}
 
 const browser = await chromium.launch()
 
@@ -151,11 +187,11 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 10) fail(`3440x1440 rail: expected 10 artifacts, got ${count}`)
-    else log('3440x1440 rail: all 10 artifacts render')
+    if (count !== 12) fail(`3440x1440 rail: expected 12 artifacts, got ${count}`)
+    else log('3440x1440 rail: all 12 artifacts render')
 
     const rows = await gridRowFacts(root)
-    if (rows.length !== 6) fail(`3440x1440 rail: expected 6 GridRows, got ${rows.length}`)
+    if (rows.length !== 8) fail(`3440x1440 rail: expected 8 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -165,7 +201,7 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 8 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('3440x1440 rail: every 2-column GridRow stacks to one column in the 460px rail')
     }
     const railKpi = root.locator('[data-testid="widget-kpi-strip"]')
@@ -177,6 +213,23 @@ const reportErrors = (label, errors) => {
         .evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length)
       if (railTracks < 2 || railTracks > 4) fail(`3440x1440 rail: kpi_strip rendered ${railTracks} columns`)
       else log(`3440x1440 rail: kpi_strip renders ${railTracks} columns in the ~460px rail`)
+    }
+    const railCharts = root.locator('[data-testid="widget-chart"]')
+    if ((await railCharts.count()) !== 2) {
+      fail(`3440x1440 rail: expected 2 chart artifacts, got ${await railCharts.count()}`)
+    } else {
+      const railTypes = await railCharts.evaluateAll((els) => els.map((el) => el.getAttribute('data-chart-type')))
+      if (JSON.stringify(railTypes) !== JSON.stringify(['bar', 'line'])) {
+        fail(`3440x1440 rail: chart types are ${JSON.stringify(railTypes)}`)
+      }
+      for (const [type, id] of [['bar', 'fx-chart-bar'], ['line', 'fx-chart-line']]) {
+        const chart = root.locator(`[data-testid="decision-artifact"][data-artifact-id="${id}"] [data-testid="widget-chart"]`)
+        const overlap = await axisOverlapReport(chart)
+        if (overlap) fail(`3440x1440 rail: ${type} chart axis labels overlap (${overlap})`)
+        const box = await chart.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
+        if (box.scroll > box.width + 1) fail(`3440x1440 rail: ${type} chart overflows its own box (${box.scroll} > ${box.width})`)
+      }
+      log('3440x1440 rail: bar and line chart artifacts render with no label overlap or overflow')
     }
 
     const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
@@ -190,12 +243,12 @@ const reportErrors = (label, errors) => {
       log('3440x1440 rail: distinct Live · as_of and Unavailable chrome render')
     }
     const provenance = await root.locator('[data-testid="decision-artifact-provenance"]').allInnerTexts()
-    if (provenance.length !== 5 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
+    if (provenance.length !== 7 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
       fail(`3440x1440 rail: inline provenance mismatch: ${JSON.stringify(provenance)}`)
     } else if (!provenance.every((t) => t.trim() === 'per orchid-bay owner · 40m')) {
       fail(`3440x1440 rail: provenance is not the fixture owner/age: ${JSON.stringify(provenance)}`)
     } else {
-      log('3440x1440 rail: 5 inline artifacts carry per <owner> · <age> provenance')
+      log('3440x1440 rail: 7 inline artifacts carry per <owner> · <age> provenance')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`3440x1440: horizontal overflow (${overflow})`)
@@ -204,6 +257,7 @@ const reportErrors = (label, errors) => {
     await root.scrollIntoViewIfNeeded()
     await settle(page)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-3440x1440.png') })
+    await captureChartShots(root, page, '3440x1440')
   } finally {
     reportErrors('3440x1440', errors)
     await ctx.close()
@@ -227,7 +281,7 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 10) fail(`1440x900: expected 10 artifacts, got ${count}`)
+    if (count !== 12) fail(`1440x900: expected 12 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
     const expectedTracks = rows.map((r) => (r.declared === '2' ? 2 : 1))
     const actualTracks = rows.map((r) => r.tracks.length)
@@ -360,6 +414,81 @@ const reportErrors = (label, errors) => {
       }
     }
 
+    // Charts: bar (2 series, dashed reference line, null gap) and line (null gap,
+    // long multi-word labels) render offline SVG via WidgetView, no gate controls.
+    const barChart = root.locator('[data-testid="widget-chart"][data-chart-type="bar"]')
+    const lineChart = root.locator('[data-testid="widget-chart"][data-chart-type="line"]')
+    if ((await barChart.count()) !== 1) {
+      fail('1440x900: bar chart artifact did not render via WidgetView')
+    } else {
+      const svg = barChart.locator('[data-testid="chart-svg"]')
+      if ((await svg.getAttribute('role')) !== 'img') fail('1440x900: bar chart svg lacks role=img')
+      const aria = (await svg.getAttribute('aria-label')) || ''
+      for (const expected of ['Plan', 'Actual', '$365.00', '$470.00']) {
+        if (!aria.includes(expected)) fail(`1440x900: bar chart aria-label is missing ${JSON.stringify(expected)} (${aria})`)
+      }
+      const legend = barChart.locator('[data-testid="chart-legend-item"]')
+      if ((await legend.count()) !== 2) fail(`1440x900: bar chart legend has ${await legend.count()} item(s), expected 2`)
+      const tones = await legend.evaluateAll((els) => els.map((el) => el.getAttribute('data-tone')))
+      if (JSON.stringify(tones) !== JSON.stringify(['muted', 'live'])) fail(`1440x900: bar chart legend tones are ${JSON.stringify(tones)}`)
+      const liveClass = (await legend.nth(1).getAttribute('class')) || ''
+      if (!liveClass.includes('border-[var(--color-live)]/30')) {
+        fail(`1440x900: live legend border does not match badge.tsx (${liveClass})`)
+      }
+      if ((await barChart.locator('[data-testid="chart-bar"]').count()) !== 7) {
+        fail(`1440x900: expected 7 bars (null skipped), got ${await barChart.locator('[data-testid="chart-bar"]').count()}`)
+      }
+      const ref = barChart.locator('[data-testid="chart-reference-line"]')
+      if ((await ref.count()) !== 1 || !(await ref.getAttribute('stroke-dasharray'))) fail('1440x900: bar chart dashed reference line missing')
+      const barText = (await barChart.textContent()) || ''
+      for (const expected of ['Budget', 'Plan', 'Actual', '$420.00', '$450.00', '$365.00', '$470.00']) {
+        if (!barText.includes(expected)) fail(`1440x900: bar chart text is missing ${JSON.stringify(expected)}`)
+      }
+      const hidden = (await barChart.locator('[data-testid="chart-data-table"]').getAttribute('class')) || ''
+      if (!hidden.includes('sr-only')) fail(`1440x900: bar chart data table is not sr-only (${hidden})`)
+      const numerical = await barChart
+        .locator('[data-testid="chart-data-value"]')
+        .evaluateAll((els) => els.map((el) => el.classList.contains('tabular-nums')))
+      if (!numerical.some(Boolean)) fail('1440x900: bar chart numeric values lack tabular-nums')
+      if ((await barChart.locator('button, a, input, select, textarea, [data-testid="ask-approve"]').count()) !== 0) {
+        fail('1440x900: bar chart rendered interactive controls')
+      }
+      const overlap = await axisOverlapReport(barChart)
+      if (overlap) fail(`1440x900: bar chart axis labels overlap (${overlap})`)
+    }
+    if ((await lineChart.count()) !== 1) {
+      fail('1440x900: line chart artifact did not render via WidgetView')
+    } else {
+      if ((await lineChart.locator('[data-testid="chart-legend"]').count()) !== 0) fail('1440x900: single-series line chart rendered a legend')
+      const pathEl = lineChart.locator('[data-testid="chart-line"]')
+      const d = (await pathEl.count()) === 1 ? (await pathEl.getAttribute('d')) || '' : ''
+      if ((d.match(/M/g) || []).length !== 2) fail(`1440x900: line chart with a null gap should have 2 segments, got ${JSON.stringify(d)}`)
+      if ((await lineChart.locator('[data-testid="chart-line-point"]').count()) !== 4) fail('1440x900: line chart should render 4 points around the null gap')
+      const svg = lineChart.locator('[data-testid="chart-svg"]')
+      if ((await svg.getAttribute('role')) !== 'img') fail('1440x900: line chart svg lacks role=img')
+      const aria = (await svg.getAttribute('aria-label')) || ''
+      if (!aria.includes('Queue depth') || !aria.includes('9') || !aria.includes('18')) fail(`1440x900: line chart aria-label is wrong (${aria})`)
+      const lineText = (await lineChart.textContent()) || ''
+      if (!lineText.includes('Monday morning') || !lineText.includes('Wednesday morning')) {
+        fail('1440x900: line chart lost a long multi-word label')
+      }
+      if (!lineText.includes('Alert threshold')) fail('1440x900: line chart reference line label missing')
+      if ((await lineChart.locator('[data-testid="chart-reference-line"]').count()) !== 1) fail('1440x900: line chart dashed reference line missing')
+      const labels = lineChart.locator('[data-testid="chart-axis-label"]')
+      const rotated = await labels.evaluateAll((els) => els.some((el) => (el.getAttribute('transform') || '').includes('rotate')))
+      if ((await labels.count()) < 2 || !rotated) {
+        fail(`1440x900: long multi-word labels were not thinned and rotated (count=${await labels.count()}, rotated=${rotated})`)
+      }
+      if ((await lineChart.locator('button, a, input, select, textarea, [data-testid="ask-approve"]').count()) !== 0) {
+        fail('1440x900: line chart rendered interactive controls')
+      }
+      const overlap = await axisOverlapReport(lineChart)
+      if (overlap) fail(`1440x900: line chart axis labels overlap (${overlap})`)
+    }
+    if ((await barChart.count()) === 1 && (await lineChart.count()) === 1) {
+      log('1440x900: bar and line chart artifacts render offline SVG with legend, hidden table, dashed reference line and no controls')
+    }
+
     const overflow = await overflowReport(page)
     if (overflow) fail(`1440x900: horizontal overflow (${overflow})`)
     else log('1440x900: zero horizontal overflow')
@@ -374,6 +503,7 @@ const reportErrors = (label, errors) => {
         .locator('[data-testid="decision-artifact"][data-artifact-id="fx-quota-notices"]')
         .screenshot({ path: path.join(SHOTS, 'decision-artifacts-live-quota-1440x900.png') })
     }
+    await captureChartShots(root, page, '1440x900')
   } finally {
     reportErrors('1440x900', errors)
     await ctx.close()
@@ -392,9 +522,9 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 10) fail(`390x844: expected 10 artifacts, got ${count}`)
+    if (count !== 12) fail(`390x844: expected 12 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
-    if (rows.length !== 6) fail(`390x844: expected 6 GridRows, got ${rows.length}`)
+    if (rows.length !== 8) fail(`390x844: expected 8 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
@@ -404,7 +534,7 @@ const reportErrors = (label, errors) => {
         }
       }
     }
-    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 8 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('390x844: every 2-column GridRow stacks to one column on the phone')
     }
     const phoneKpi = root.locator('[data-testid="widget-kpi-strip"]')
@@ -418,6 +548,19 @@ const reportErrors = (label, errors) => {
       else log('390x844: kpi_strip renders 2 responsive columns on the phone')
       const kpiOverflow = await phoneKpi.evaluate((el) => el.scrollWidth > el.clientWidth + 1)
       if (kpiOverflow) fail('390x844: kpi_strip overflows its own box')
+    }
+    const phoneCharts = root.locator('[data-testid="widget-chart"]')
+    if ((await phoneCharts.count()) !== 2) {
+      fail(`390x844: expected 2 chart artifacts on the phone card, got ${await phoneCharts.count()}`)
+    } else {
+      for (const [type, id] of [['bar', 'fx-chart-bar'], ['line', 'fx-chart-line']]) {
+        const chart = root.locator(`[data-testid="decision-artifact"][data-artifact-id="${id}"] [data-testid="widget-chart"]`)
+        const overlap = await axisOverlapReport(chart)
+        if (overlap) fail(`390x844: ${type} chart axis labels overlap (${overlap})`)
+        const box = await chart.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
+        if (box.scroll > box.width + 1) fail(`390x844: ${type} chart overflows its own box (${box.scroll} > ${box.width})`)
+      }
+      log('390x844: bar and line charts keep axis labels apart with no overflow on the phone')
     }
     if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 4) {
       fail('390x844: live chrome missing on the phone card')
@@ -436,7 +579,7 @@ const reportErrors = (label, errors) => {
     } else {
       log('390x844: live_quota object notice renders readable text on the phone')
     }
-    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 5) {
+    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 7) {
       fail('390x844: inline provenance missing on the phone card')
     }
     const overflow = await overflowReport(page)
@@ -451,6 +594,7 @@ const reportErrors = (label, errors) => {
         .locator('[data-testid="decision-artifact"][data-artifact-id="fx-quota-notices"]')
         .screenshot({ path: path.join(SHOTS, 'decision-artifacts-live-quota-390x844.png') })
     }
+    await captureChartShots(root, page, '390x844')
   } finally {
     reportErrors('390x844', errors)
     await ctx.close()
@@ -522,12 +666,12 @@ const reportErrors = (label, errors) => {
       fail(`invalid-layout: missing 1-column fallback warning (got ${JSON.stringify(warnText.slice(0, 160))})`)
     }
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 10) fail(`invalid-layout: expected all 10 artifacts in fallback, got ${count}`)
+    if (count !== 12) fail(`invalid-layout: expected all 12 artifacts in fallback, got ${count}`)
     const rows = await gridRowFacts(root)
     if (rows.some((r) => r.tracks.length !== 1)) {
       fail(`invalid-layout: fallback is not one column (tracks=${JSON.stringify(rows.map((r) => r.tracks.length))})`)
     } else {
-      log('invalid-layout: warning + all 10 artifacts render in a one-column fallback')
+      log('invalid-layout: warning + all 12 artifacts render in a one-column fallback')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`invalid-layout: horizontal overflow (${overflow})`)

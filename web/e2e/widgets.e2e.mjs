@@ -22,11 +22,17 @@
  *   4b. kpi_strip: renders 1-6 headline metrics with typed units, tones,
  *      tabular-nums numeric values, a responsive 2-4 column grid and no gate
  *      controls, and an oversized strip falls back inertly;
+ *   4c. chart: renders responsive offline SVG bars (multi-series, dashed
+ *      reference line, null gaps, legend + hidden data table) and a line chart
+ *      with null gaps and long multi-word labels, no overlap at 390x844, and no
+ *      gate controls; dedicated element PNGs widget-shots-chart-<type>-<vp>.png;
  *   5. hostile payloads (markup in cells, oversized tables, scriptable diagram
- *      source, non-https image sources, too-wide compare, oversized kpi_strip)
- *      fall back to inert content: nothing is injected as markup or executed;
+ *      source, non-https image sources, too-wide compare, oversized kpi_strip,
+ *      malformed chart) fall back to inert content: nothing is injected as
+ *      markup or executed;
  *   6. zero horizontal overflow at 3440x1440, 1440x900 and 390x844, and the
- *      review PNGs widget-shots-<width>x<height>.png.
+ *      review PNGs widget-shots-<width>x<height>.png plus the dedicated chart
+ *      element PNGs.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -83,6 +89,25 @@ const overflowReport = (page) =>
       return `reading pane [${box.left.toFixed(0)},${box.right.toFixed(0)}] outside ${window.innerWidth}`
     }
     return ''
+  })
+
+/** Axis label pairs whose rendered (rotated) boxes intersect. */
+const axisOverlapReport = (chart) =>
+  chart.locator('[data-testid="chart-axis-label"]').evaluateAll((labels) => {
+    const boxes = labels.map((el) => ({ text: el.textContent || '', r: el.getBoundingClientRect() }))
+    const issues = []
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i].r
+        const b = boxes[j].r
+        const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+        const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+        if (overlapX > 0.5 && overlapY > 0.5) {
+          issues.push(`${boxes[i].text} overlaps ${boxes[j].text} (${overlapX.toFixed(1)}x${overlapY.toFixed(1)})`)
+        }
+      }
+    }
+    return issues.join('; ')
   })
 
 const browser = await chromium.launch()
@@ -165,8 +190,8 @@ function interceptPrompts(ctx) {
   try {
     await gate('kinds', async () => {
       const kinds = await pane.locator('[data-widget-kind]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
-      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery', 'kpi_strip'])) {
-        fail(`kinds: expected choices, compare, table, diagram, gallery, kpi_strip in order, got ${JSON.stringify(kinds)}`)
+      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery', 'kpi_strip', 'chart', 'chart'])) {
+        fail(`kinds: expected choices, compare, table, diagram, gallery, kpi_strip, chart, chart in order, got ${JSON.stringify(kinds)}`)
       } else {
         log('reading pane: every widget kind renders, choices first')
       }
@@ -375,8 +400,92 @@ function interceptPrompts(ctx) {
       if (tracks < 2 || tracks > 4) fail(`kpi_strip: 1440 reading pane rendered ${tracks} grid columns, expected 2-4`)
       else log(`kpi_strip: 6 metrics render with units, tones and ${tracks} responsive columns, no gate controls`)
     })
+
+    await gate('chart', async () => {
+      // Offline SVG charts: bar with 2 series + dashed reference line + null gap,
+      // and a line chart with a null gap and long multi-word labels.
+      const bar = pane.locator('[data-testid="widget-chart"][data-chart-type="bar"]')
+      const line = pane.locator('[data-testid="widget-chart"][data-chart-type="line"]')
+      if ((await bar.count()) !== 1) {
+        fail('chart: bar widget did not render')
+      } else {
+        const svg = bar.locator('[data-testid="chart-svg"]')
+        if ((await svg.getAttribute('role')) !== 'img') fail('chart: bar svg lacks role=img')
+        const aria = (await svg.getAttribute('aria-label')) || ''
+        for (const expected of ['Plan', 'Actual', '$365.00', '$470.00']) {
+          if (!aria.includes(expected)) fail(`chart: bar aria-label is missing ${JSON.stringify(expected)} (${aria})`)
+        }
+        const legend = bar.locator('[data-testid="chart-legend-item"]')
+        if ((await legend.count()) !== 2) fail(`chart: bar legend has ${await legend.count()} item(s), expected 2`)
+        const tones = await legend.evaluateAll((els) => els.map((el) => el.getAttribute('data-tone')))
+        if (JSON.stringify(tones) !== JSON.stringify(['muted', 'live'])) fail(`chart: bar legend tones are ${JSON.stringify(tones)}`)
+        const liveClass = (await legend.nth(1).getAttribute('class')) || ''
+        if (!liveClass.includes('border-[var(--color-live)]/30')) {
+          fail(`chart: live legend border does not match badge.tsx (${liveClass})`)
+        }
+        if ((await bar.locator('[data-testid="chart-bar"]').count()) !== 7) {
+          fail(`chart: expected 7 bars (null skipped), got ${await bar.locator('[data-testid="chart-bar"]').count()}`)
+        }
+        const ref = bar.locator('[data-testid="chart-reference-line"]')
+        if ((await ref.count()) !== 1 || !(await ref.getAttribute('stroke-dasharray'))) fail('chart: dashed reference line missing')
+        if (!(await bar.textContent()).includes('Budget')) fail('chart: reference line label missing')
+        const table = bar.locator('[data-testid="chart-data-table"]')
+        if ((await table.count()) !== 1) {
+          fail('chart: hidden data table missing')
+        } else {
+          const hidden = (await table.getAttribute('class')) || ''
+          if (!hidden.includes('sr-only')) fail(`chart: data table is not sr-only (${hidden})`)
+          const tableText = (await table.textContent()) || ''
+          for (const expected of ['Plan', 'Actual', 'Week 3', '$420.00', '$450.00', '$365.00', '$470.00']) {
+            if (!tableText.includes(expected)) fail(`chart: hidden table is missing ${JSON.stringify(expected)}`)
+          }
+          const numeric = await table
+            .locator('[data-testid="chart-data-value"]')
+            .evaluateAll((els) => els.map((el) => el.classList.contains('tabular-nums')))
+          if (!numeric.some(Boolean)) fail('chart: hidden numeric values lack tabular-nums')
+        }
+        if ((await bar.locator('button, a, input, select, textarea').count()) !== 0) fail('chart: bar widget rendered interactive controls')
+        const overlap = await axisOverlapReport(bar)
+        if (overlap) fail(`chart: bar axis labels overlap (${overlap})`)
+        const box = await bar.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
+        if (box.scroll > box.width + 1) fail(`chart: bar overflows its own box (${box.scroll} > ${box.width})`)
+      }
+      if ((await line.count()) !== 1) {
+        fail('chart: line widget did not render')
+      } else {
+        if ((await line.locator('[data-testid="chart-legend"]').count()) !== 0) fail('chart: single-series line rendered a legend')
+        const path = line.locator('[data-testid="chart-line"]')
+        const d = (await path.count()) === 1 ? (await path.getAttribute('d')) || '' : ''
+        if ((d.match(/M/g) || []).length !== 2) fail(`chart: line with a null gap should have 2 segments, got ${JSON.stringify(d)}`)
+        if ((await line.locator('[data-testid="chart-line-point"]').count()) !== 4) fail('chart: line should render 4 points around the null gap')
+        const svg = line.locator('[data-testid="chart-svg"]')
+        if ((await svg.getAttribute('role')) !== 'img') fail('chart: line svg lacks role=img')
+        const aria = (await svg.getAttribute('aria-label')) || ''
+        if (!aria.includes('Queue depth') || !aria.includes('9') || !aria.includes('18')) {
+          fail(`chart: line aria-label is wrong (${aria})`)
+        }
+        const labels = line.locator('[data-testid="chart-axis-label"]')
+        const rotated = await labels.evaluateAll((els) => els.some((el) => (el.getAttribute('transform') || '').includes('rotate')))
+        if ((await labels.count()) < 2 || !rotated) {
+          fail(`chart: long multi-word labels were not thinned and rotated (count=${await labels.count()}, rotated=${rotated})`)
+        }
+        const overlap = await axisOverlapReport(line)
+        if (overlap) fail(`chart: line axis labels overlap (${overlap})`)
+        const lineText = (await line.textContent()) || ''
+        if (!lineText.includes('Alert threshold')) fail('chart: line reference line label missing')
+        if ((await line.locator('[data-testid="chart-reference-line"]').count()) !== 1) fail('chart: line dashed reference line missing')
+        if ((await line.locator('button, a, input, select, textarea').count()) !== 0) fail('chart: line widget rendered interactive controls')
+        const tableText = (await line.locator('[data-testid="chart-data-table"]').textContent()) || ''
+        if (!tableText.includes('Monday morning') || !tableText.includes('Wednesday morning')) {
+          fail('chart: line hidden table lost a long label')
+        }
+        const box = await line.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
+        if (box.scroll > box.width + 1) fail(`chart: line overflows its own box (${box.scroll} > ${box.width})`)
+      }
+      log('chart: bar (2 series, ref line, null gap) and line (null gap, long labels) render offline SVG with legend, hidden table and no controls')
+    })
   } finally {
-    reportErrors('table/gallery/diagram/kpi_strip', errors)
+    reportErrors('table/gallery/diagram/kpi_strip/chart', errors)
     await ctx.close()
   }
 }
@@ -405,13 +514,16 @@ function interceptPrompts(ctx) {
         log('hostile: markup in table cells and titles renders as escaped text')
       }
       const fallbacks = await pane.locator('[data-testid="widget-fallback"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
-      if (!fallbacks.includes('table') || !fallbacks.includes('compare') || !fallbacks.includes('kpi_strip')) {
-        fail(`hostile: the oversized table, too-wide compare or oversized kpi_strip missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
+      if (!fallbacks.includes('table') || !fallbacks.includes('compare') || !fallbacks.includes('kpi_strip') || !fallbacks.includes('chart')) {
+        fail(`hostile: the oversized table, too-wide compare, oversized kpi_strip or malformed chart missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
       } else {
-        log('hostile: oversized table, too-wide compare and oversized kpi_strip show the safe fallback')
+        log('hostile: oversized table, too-wide compare, oversized kpi_strip and malformed chart show the safe fallback')
       }
       if ((await pane.locator('[data-testid="widget-kpi-strip"]').count()) !== 0) {
         fail('hostile: the oversized kpi_strip rendered as a live widget')
+      }
+      if ((await pane.locator('[data-testid="widget-chart"]').count()) !== 0) {
+        fail('hostile: the malformed chart rendered as a live widget')
       }
       const diagram = pane.locator('[data-testid="widget-diagram"]')
       if ((await diagram.locator('[data-testid="widget-diagram-svg"]').count()) !== 0) fail('hostile: the scriptable diagram was rendered')
@@ -456,10 +568,30 @@ for (const vp of VIEWPORTS) {
         })
         if (box.scroll > box.width + 1) fail(`${vp.name}: kpi_strip overflows its own box (${box.scroll} > ${box.width})`)
       }
+      const barChart = pane.locator('[data-testid="widget-chart"][data-chart-type="bar"]')
+      const lineChart = pane.locator('[data-testid="widget-chart"][data-chart-type="line"]')
+      if ((await barChart.count()) !== 1 || (await lineChart.count()) !== 1) {
+        fail(`${vp.name}: charts did not render (bar=${await barChart.count()}, line=${await lineChart.count()})`)
+      } else {
+        for (const [type, chart] of [['bar', barChart], ['line', lineChart]]) {
+          const overlap = await axisOverlapReport(chart)
+          if (overlap) fail(`${vp.name}: ${type} chart axis labels overlap (${overlap})`)
+          const box = await chart.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
+          if (box.scroll > box.width + 1) fail(`${vp.name}: ${type} chart overflows its own box (${box.scroll} > ${box.width})`)
+        }
+        log(`${vp.name}: bar and line charts render with no axis label overlap or box overflow`)
+      }
       const overflow = await overflowReport(page)
       if (overflow) fail(`${vp.name}: horizontal overflow (${overflow})`)
       else log(`${vp.name}: zero horizontal overflow with every widget kind`)
-      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `widget-shots-${vp.name}.png`) })
+      if (SHOTS) {
+        await page.screenshot({ path: path.join(SHOTS, `widget-shots-${vp.name}.png`) })
+        for (const [type, chart] of [['bar', barChart], ['line', lineChart]]) {
+          await chart.scrollIntoViewIfNeeded()
+          await settle(page)
+          await chart.screenshot({ path: path.join(SHOTS, `widget-shots-chart-${type}-${vp.name}.png`) })
+        }
+      }
     })
   } finally {
     reportErrors(vp.name, errors)
