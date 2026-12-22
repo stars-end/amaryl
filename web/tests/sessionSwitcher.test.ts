@@ -86,8 +86,8 @@ describe('lead display_name: group heading label, canonical repo kept as the key
 
   it('still finds a renamed lead by typing its canonical repo, and by its display name', () => {
     const list = buildSwitcherList(named, layout(['bravo:oc', ''], 1))
-    assert.equal(filterSwitcherRows(list.rows, 'bravo').some((r) => r.key === 'bravo:oc'), true)
-    assert.equal(filterSwitcherRows(list.rows, 'prime').some((r) => r.key === 'bravo:oc'), true)
+    assert.equal(filterSwitcherRows(list.rows, 'bravo', list.groups).some((r) => r.key === 'bravo:oc'), true)
+    assert.equal(filterSwitcherRows(list.rows, 'prime', list.groups).some((r) => r.key === 'bravo:oc'), true)
   })
 
   it('the pane header product badge uses the display name', async () => {

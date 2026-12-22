@@ -211,7 +211,10 @@ export type RepoLeaf =
   | { kind: 'cf'; key: string; repo: string; target: ReviewTarget; attention: Attention }
 
 export interface RepoGroup {
+  /** Canonical repo slug: the grouping, order, hue and pinning key. Never a display name. */
   repo: string
+  /** Display-only heading: the lead's `display_name` when set, else `repo`. */
+  label: string
   hue: number
   /** Stable within the sidebar, 0-based, in config order. Also the palette index. */
   index: number
@@ -269,7 +272,7 @@ export function buildRepoGroups(input: RepoGroupsInput): RepoGroup[] {
       l = []
       leavesOf.set(repo, l)
       workersOf.set(repo, [])
-      groups.set(repo, { repo, hue: 0, index: 0, leaves: l, attention: 'idle', needsYou: 0 })
+      groups.set(repo, { repo, label: repo, hue: 0, index: 0, leaves: l, attention: 'idle', needsYou: 0 })
     }
     return l
   }
@@ -288,6 +291,13 @@ export function buildRepoGroups(input: RepoGroupsInput): RepoGroup[] {
     const agy = input.agyPeer(w.target_name)
     const row = input.leadRow(w.target_name) || (agy ? input.leadRow(agy.target_name) : undefined)
     const repo = repoOfTarget(w, row, leadBase(w.target_name))
+    // Display heading only (`repo` above stays the key): first lead in the repo with a display name names it.
+    const display = (row as { display_name?: string } | undefined)?.display_name
+    if (display?.trim()) {
+      groupFor(repo)
+      const group = groups.get(repo)!
+      if (group.label === group.repo) group.label = display.trim()
+    }
     if (agy) {
       paired.add(agy.target_name)
       add({ kind: 'agy', key: agy.target_name, repo, target: agy, attention: attAgy(agy) })

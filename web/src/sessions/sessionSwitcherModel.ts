@@ -39,7 +39,10 @@ export interface SwitcherRow {
 }
 
 export interface SwitcherGroup {
+  /** Canonical repo slug: the order, hue and pinning key. */
   repo: string
+  /** Display-only heading (the lead's `display_name`, else `repo`). */
+  label: string
   hue: number
   rows: SwitcherRow[]
 }
@@ -136,17 +139,20 @@ export function buildSwitcherList(
         live: leaf.attention === 'working',
       })
     }
-    return { repo: g.repo, hue: g.hue, rows }
+    return { repo: g.repo, label: g.label, hue: g.hue, rows }
   })
   return { groups, rows: groups.flatMap((g) => g.rows) }
 }
 
-/** Case-insensitive filter: every whitespace-separated word must appear in repo, label or pill. */
-export function filterSwitcherRows(rows: readonly SwitcherRow[], query: string): SwitcherRow[] {
+/** Case-insensitive filter: every whitespace-separated word must appear in repo, label or pill.
+ *  The group's display name is searchable too, so a renamed lead is found by either name. */
+export function filterSwitcherRows(rows: readonly SwitcherRow[], query: string, groups?: readonly { repo: string; label: string }[]): SwitcherRow[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   if (words.length === 0) return [...rows]
+  const displayOf = new Map((groups ?? []).map((g) => [g.repo, g.label]))
   return rows.filter((r) => {
-    const hay = `${r.repo} ${r.label} ${r.pill}`.toLowerCase()
+    const display = displayOf.get(r.repo) ?? ''
+    const hay = `${r.repo} ${display} ${r.label} ${r.pill}`.toLowerCase()
     return words.every((w) => hay.includes(w))
   })
 }
