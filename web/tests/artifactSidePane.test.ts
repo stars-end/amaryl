@@ -122,6 +122,13 @@ describe('Artifact side pane tiers', () => {
     assert.match(html, /aria-label="Back"/)
   })
 
+  it('renders nothing until the workspace is measured, so a desktop never flashes the phone sheet', () => {
+    // Width 0 is "not measured yet" (the first frame after mount). tier(0) would be phone,
+    // so guessing there would show a Back bar and a dialog role for a frame on a desktop.
+    const html = render({ viewportWidth: 0 })
+    assert.equal(html, '')
+  })
+
   it('is a landmark named as a dialog only on a phone, where it is the whole screen', () => {
     assert.match(rootTag(render({ viewportWidth: 390 })), /role="dialog"/)
     assert.match(rootTag(render({ viewportWidth: 390 })), /aria-modal="true"/)

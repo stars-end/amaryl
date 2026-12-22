@@ -149,3 +149,16 @@ export function pickDraftTarget(manifest: ArtifactManifest, targets: readonly Pi
   const lead = list.find((t) => norm(t.target_name).split(':')[0] === repo)
   return lead ? lead.target_name : null
 }
+
+/**
+ * Whether a draft queued from this artifact counts as the founder having
+ * reviewed it. It does exactly when a draft was queued, which is exactly when
+ * `pickDraftTarget` resolves: every way a draft leaves an artifact
+ * (`window.amaryl.sendDraft`, a Pick, annotations, a diagram export, an error
+ * report) queues through that one target or not at all. With no live session
+ * to own the artifact nothing is drafted, so nothing is reviewed, and the
+ * Inbox row stays: the artifact still waits.
+ */
+export function draftReviewsArtifact(manifest: ArtifactManifest, targets: readonly PickTarget[] | null | undefined): boolean {
+  return pickDraftTarget(manifest, targets) !== null
+}

@@ -62,6 +62,8 @@ interface Props {
   reviewLinks?: ReviewLinkIndex
   /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
   onOpenReview?: (artifactId: string) => void
+  /** Marks a published artifact reviewed (Done on its row): it leaves the Inbox, nothing is sent. */
+  onDoneArtifact?: (artifactId: string) => void
   onPrefsChange: (next: RailPrefs) => void
   /** Docked only: expand, or restore the docked width. Keeps the card mounted, so it prompts nothing. */
   onToggleExpanded?: () => void
@@ -125,6 +127,7 @@ export function InboxRail({
   onWidgetChoice,
   reviewLinks,
   onOpenReview,
+  onDoneArtifact,
   onPrefsChange,
   onToggleExpanded,
   onClose,
@@ -336,6 +339,7 @@ export function InboxRail({
               onWidgetChoice={onWidgetChoice}
               reviewLinks={reviewLinks}
               onOpenReview={onOpenReview}
+              onDoneArtifact={onDoneArtifact}
             />
           </div>
         ) : (

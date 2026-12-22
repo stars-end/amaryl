@@ -56,6 +56,8 @@ export interface UnifiedInboxViewProps {
   reviewLinks?: ReviewLinkIndex
   /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
   onOpenReview?: (artifactId: string) => void
+  /** Marks a published artifact reviewed (Done on its row): it leaves the Inbox, nothing is sent. */
+  onDoneArtifact?: (artifactId: string) => void
 }
 
 /**
@@ -90,6 +92,7 @@ export function UnifiedInboxView({
   onWidgetChoice,
   reviewLinks,
   onOpenReview,
+  onDoneArtifact,
 }: UnifiedInboxViewProps) {
   // Owned here rather than by the list: the list unmounts on a phone whenever a
   // pane opens, and Answered should stay as the founder left it after Back.
@@ -159,6 +162,7 @@ export function UnifiedInboxView({
           onRefreshBrief={onRefreshBrief}
           reviewLinks={reviewLinks}
           onOpenReview={onOpenReview}
+          onDoneArtifact={onDoneArtifact}
         />
       )}
 

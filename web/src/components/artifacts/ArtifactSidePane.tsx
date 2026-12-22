@@ -23,7 +23,12 @@ import { useArtifactText, ViewerBody } from '@/views/ArtifactsView'
 
 export interface ArtifactSidePaneProps {
   manifest: ArtifactManifest
-  /** The workspace's width in px. The pane's tier and width are a pure function of it. */
+  /**
+   * The workspace's width in px. The pane's tier and width are a pure function
+   * of it. `0` means not measured yet (the first frame after mount): the pane
+   * renders nothing rather than guess a tier, so a desktop never flashes the
+   * phone sheet for a frame.
+   */
   viewportWidth: number
   /** The chosen width. Defaults to `half`. */
   choice?: ArtifactPaneChoice
@@ -68,11 +73,14 @@ export function ArtifactSidePane({
   onArtifactError,
   onSendDiagramDraft,
 }: ArtifactSidePaneProps) {
+  const file = useMemo(() => primaryArtifactFile(manifest), [manifest])
+  const { text, loading: textLoading, error: textError } = useArtifactText(manifest, file)
+  // Not measured yet: no tier can be chosen, so nothing is shown for that one frame. This
+  // sits after the hooks on purpose: they run on every render, whatever the width.
+  if (viewportWidth <= 0) return null
   const tier = artifactPaneTier(viewportWidth)
   const phone = tier === 'phone'
   const width = artifactPaneWidth(viewportWidth, choice)
-  const file = useMemo(() => primaryArtifactFile(manifest), [manifest])
-  const { text, loading: textLoading, error: textError } = useArtifactText(manifest, file)
   const choices = CHOICES_FOR_TIER[tier]
   // A draft the frame hands over is the owning session's to queue; it also marks the
   // artifact reviewed (App does both), so nothing is decided here.

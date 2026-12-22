@@ -15,6 +15,7 @@ import {
   pickDraftFileName,
   pickDraftText,
   pickDraftTarget,
+  draftReviewsArtifact,
   stepFrom,
 } from '../src/lib/artifactCarousel.ts'
 import type { ArtifactFile, ArtifactManifest } from '../src/lib/artifactsGallery.ts'
@@ -258,5 +259,32 @@ describe('pickDraftText', () => {
   it('names no file for an artifact with nothing the viewer can show', () => {
     assert.equal(pickDraftFileName(manifest(1, { files: [] }), null), null)
     assert.equal(pickDraftFileName(manifest(1, { files: [] }), 'a1.html'), null)
+  })
+})
+
+describe('draftReviewsArtifact (a queued draft is a review)', () => {
+  const live = [{ target_name: 'lumen-park:oc' }]
+
+  it('marks the artifact reviewed when a draft was queued into a live owning session', () => {
+    // window.amaryl.sendDraft, Pick, annotations, diagram export, errors: all queue through
+    // the one path, so all count. The founder has acted on the artifact.
+    assert.equal(draftReviewsArtifact(manifest(1), live), true)
+  })
+
+  it('marks nothing when no live session owns the artifact: no draft was queued', () => {
+    // With nothing queued the Inbox row must stay: there is nothing the founder has seen
+    // yet, and the artifact still waits. A dead session must not silently clear the row.
+    const orphan = manifest(2, { repo: 'quill-ferry', ownerTarget: 'quill-ferry:oc' })
+    assert.equal(draftReviewsArtifact(orphan, live), false)
+    assert.equal(draftReviewsArtifact(orphan, []), false)
+    assert.equal(draftReviewsArtifact(orphan, null), false)
+    assert.equal(draftReviewsArtifact(orphan, undefined), false)
+  })
+
+  it('agrees with pickDraftTarget exactly: reviewed when and only when a target resolves', () => {
+    const m = manifest(3)
+    for (const targets of [live, [], null, undefined, [{ target_name: 'other:agy' }]]) {
+      assert.equal(draftReviewsArtifact(m, targets), pickDraftTarget(m, targets) !== null)
+    }
   })
 })

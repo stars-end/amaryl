@@ -108,12 +108,14 @@ import {
 } from './lib/feedDock'
 import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
+import { ArtifactSidePane } from './components/artifacts/ArtifactSidePane'
+import { ARTIFACT_PANE_DEFAULT_CHOICE, loadReviewedArtifacts, saveReviewedArtifacts, type ArtifactPaneChoice } from './lib/feedDock'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
-import { normalizeRepoFilter, type ArtifactManifest } from './lib/artifactsGallery'
+import { normalizeRepoFilter, primaryArtifactFile, type ArtifactManifest } from './lib/artifactsGallery'
 import { buildReviewLinks } from './lib/reviewLinks'
-import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
+import { draftReviewsArtifact, pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
 import { serializeAnnotationsDraft, type AnnotationPayload } from './lib/annotations'
 import { serializeDiagramDraft, type DiagramJson } from './lib/diagramJson'
 import { buildArtifactDraftReport, buildArtifactErrorReport, type ArtifactDraft, type ArtifactError } from './lib/artifactMessages'
@@ -1079,6 +1081,42 @@ export function App() {
   // Which published review an Inbox item or a PR link opens. The entries are untrusted and
   // are parsed by the index, never matched raw.
   const reviewLinks = useMemo(() => buildReviewLinks(artifacts), [artifacts])
+  // Published artifacts the founder has reviewed (Done, or a draft queued from one). The
+  // mark is the client's alone and outlives a reload (lib/feedDock.ts); it only hides the
+  // Inbox row, so the artifact stays in #/artifacts. One writer: markArtifactReviewed.
+  const [reviewedArtifacts, setReviewedArtifacts] = useState<ReadonlySet<string>>(() => loadReviewedArtifacts())
+  const markArtifactReviewed = useCallback((artifactId: string) => {
+    setReviewedArtifacts((prev) => {
+      if (prev.has(artifactId)) return prev
+      const next = new Set([...prev, artifactId])
+      saveReviewedArtifacts(next)
+      return next
+    })
+  }, [])
+  // The artifact open beside its owning session (components/artifacts/ArtifactSidePane).
+  // It is held by id and resolved against the listing, so a refreshed listing is what the
+  // pane shows and an artifact that leaves the listing closes the pane rather than leaving
+  // a stale frame on screen.
+  const [sidePaneArtifactId, setSidePaneArtifactId] = useState<string | null>(null)
+  const [sidePaneChoice, setSidePaneChoice] = useState<ArtifactPaneChoice>(ARTIFACT_PANE_DEFAULT_CHOICE)
+  const sidePaneManifest = useMemo(
+    () => (sidePaneArtifactId ? artifacts.find((a) => a.id === sidePaneArtifactId) ?? null : null),
+    [artifacts, sidePaneArtifactId],
+  )
+  // The workspace's own width (the main column, without the sidebar): the pane's tier and
+  // width are taken from the room it actually shares with the session, not the window.
+  const [workspaceWidth, setWorkspaceWidth] = useState(0)
+  const workspaceRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = workspaceRef.current
+    if (!el) return
+    const measure = () => setWorkspaceWidth(el.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   // The header's expand toggle holds the docked rail at ~720px for the session only:
   // never stored (a reload starts docked) and never written into the docked width
   // preference, so Esc restores the founder's own width.
@@ -1384,6 +1422,10 @@ export function App() {
     (manifest: ArtifactManifest, text: string, label: string): boolean => {
       const targetName = pickDraftTarget(manifest, targets)
       if (!targetName) return false
+      // A draft the founder queued from this artifact is a review of it. The rule is the
+      // pure model's (lib/artifactCarousel.ts): it is true exactly when a target resolved,
+      // which is the line above, so nothing is ever marked without a queued draft.
+      if (draftReviewsArtifact(manifest, targets)) markArtifactReviewed(manifest.id)
       const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       setPendingDraftByTarget((prev) => ({
         ...prev,
@@ -1400,7 +1442,7 @@ export function App() {
       openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
       return true
     },
-    [targets, captureReturnOrigin, openSession],
+    [targets, captureReturnOrigin, openSession, markArtifactReviewed],
   )
 
   const pickArtifact = useCallback(
@@ -1815,11 +1857,13 @@ export function App() {
         needs,
         waiting,
         sessions: inboxTails,
+        artifacts,
+        reviewedArtifacts,
         products: scopes?.products,
         feed: recentFeed,
         alerts,
       }),
-    [needs, waiting, inboxTails, scopes?.products, recentFeed, alerts],
+    [needs, waiting, inboxTails, artifacts, reviewedArtifacts, scopes?.products, recentFeed, alerts],
   )
 
   // The repo hues the sidebar already resolved, keyed by repo for the artifact rows' dots.
@@ -3137,6 +3181,18 @@ export function App() {
     if (origin) setSessionReturnOrigin(origin)
     openSession(targetName, 'left', undefined, undefined, { preserveReturnOrigin: Boolean(origin) })
   }
+  /**
+   * Open an artifact beside the session that owns it, from wherever it was asked for (an
+   * Inbox row, the gallery). The owning session opens the way the Inbox opens one (its
+   * return origin is kept, so Back comes back here). With no live session to own it the
+   * pane opens on its own, beside whatever the founder is reading: a bare session route
+   * would replace that with an empty canvas just to host the pane.
+   */
+  const openSidePane = (manifest: ArtifactManifest) => {
+    setSidePaneArtifactId(manifest.id)
+    if (pickDraftTarget(manifest, targets)) openInboxSession(manifest.ownerTarget)
+  }
+  const closeSidePane = () => setSidePaneArtifactId(null)
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
     view = (
@@ -3161,8 +3217,14 @@ export function App() {
           if (parsed.kind === 'ask' && parsed.key) {
             setInboxSelectedKey(null)
             openAsk(parsed.key.slice(4))
+          } else if (parsed.kind === 'published' && parsed.key) {
+            // A published artifact opens beside its owning session in the side pane, not
+            // in the reading pane; the Inbox stays as it was, so the next click is where it was.
+            const manifest = homeInboxData.artifacts.find((a): a is Extract<typeof a, { kind: 'published' }> => a.kind === 'published' && a.key === parsed.key)?.manifest
+            if (manifest) openSidePane(manifest)
           } else setInboxSelectedKey(key)
         }}
+        onDoneArtifact={markArtifactReviewed}
         onBack={() => {
           setInboxSelectedKey(null)
           if (routeAskId) navigate({ name: 'home' })
@@ -3355,6 +3417,10 @@ export function App() {
           </div>
         ) : null}
 
+        {/* The stage: whichever of the view or the session canvas is showing, and the
+            side-by-side Artifact pane beside it when one is open. A row, so the pane is a
+            column of the workspace and the session beside it stays live. */}
+        <div className="am-stage flex min-h-0 min-w-0 flex-1" ref={workspaceRef} data-artifact-pane={sidePaneManifest ? 'true' : undefined}>
         <div className="am-view" hidden={route.name === 'session'}>
           {view}
         </div>
@@ -3402,6 +3468,34 @@ export function App() {
               }}
             />
           </ComposerContext.Provider>
+        </div>
+
+        {sidePaneManifest && (
+          <ArtifactSidePane
+            key={sidePaneManifest.id}
+            manifest={sidePaneManifest}
+            viewportWidth={workspaceWidth}
+            choice={sidePaneChoice}
+            onChoice={setSidePaneChoice}
+            onClose={closeSidePane}
+            onDone={() => markArtifactReviewed(sidePaneManifest.id)}
+            // On a phone the composer is off screen, so a queued draft is announced. It is
+            // the owning session's draft, read from the same queue the composer drains.
+            draftQueued={Boolean(pendingDraftByTarget[pickDraftTarget(sidePaneManifest, targets) ?? ''])}
+            onOpenSession={() => {
+              const targetName = pickDraftTarget(sidePaneManifest, targets)
+              if (targetName) openInboxSession(targetName)
+            }}
+            // A frame's draft and runtime errors go where the gallery's go: into the owning
+            // session's composer as an unsent draft, through App's own validators.
+            onArtifactDraft={(draft) => onSendArtifactDraft(sidePaneManifest, primaryArtifactFile(sidePaneManifest)?.name ?? '', draft)}
+            onArtifactError={(error) => {
+              const fileName = primaryArtifactFile(sidePaneManifest)?.name
+              if (fileName) onSendArtifactErrors(sidePaneManifest, fileName, [error])
+            }}
+            onSendDiagramDraft={onSendDiagramDraft}
+          />
+        )}
         </div>
 
         {/* Phone: the bottom tab bar stays on every route, the session included, so the
@@ -3492,12 +3586,20 @@ export function App() {
           // registers the guard while a decision is mounted; any other row reads unguarded.
           onSelect={(key) => {
             const proceed = () => {
+              // A published artifact opens in the main workspace's side pane, beside its
+              // owning session; it is a file set, too wide for the rail's reading pane.
+              if (parseSelectionKey(key).kind === 'published') {
+                const manifest = homeInboxData.artifacts.find((a): a is Extract<typeof a, { kind: 'published' }> => a.kind === 'published' && a.key === key)?.manifest
+                if (manifest) openSidePane(manifest)
+                return
+              }
               setRailSelectedKey(key)
               if (routeAskId) navigate({ name: 'home' })
             }
             if (railNavGuardRef.current) railNavGuardRef.current(proceed)
             else proceed()
           }}
+          onDoneArtifact={markArtifactReviewed}
           onBack={() => {
             setRailSelectedKey(null)
             if (routeAskId) navigate({ name: 'home' })
