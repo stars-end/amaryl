@@ -540,6 +540,18 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      # Antigravity account switcher in Fleet > Usage & Quotas: two accounts, switching, error,
+      # switched and signed-out states at 3440x1440, 1440x900 and 390x844.
+      - name: Antigravity accounts screenshots (two accounts, switching, error, switched at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-accounts-shots-shard${{ matrix.shard }}
+          path: e2e-shots/agy-accounts-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       - name: Laptop rules screenshots (overlay open/closed, disabled 4x1 tooltip, 3440x1440 / 1440x900 / 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -702,6 +714,7 @@ jobs:
       ARTIFACTS: >-
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
         sidebar-simplify-shots worker-count-shots phone-layout-shots settings-shots
+        agy-accounts-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots decision-artifacts-shots
         inbox-priority-shots
@@ -798,6 +811,14 @@ jobs:
         with:
           name: settings-shots
           path: settings-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Antigravity accounts screenshots (two accounts, switching, error, switched at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-accounts-shots
+          path: agy-accounts-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Shipping Speed screenshots (3440x1440, 1440x900, 390x844)
