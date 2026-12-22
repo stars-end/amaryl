@@ -18,9 +18,10 @@
  *      kpi_strip inline artifact renders typed headline metrics on a responsive grid,
  *      plus bar (multi-series + dashed reference line + null gap) and line (null gap,
  *      long multi-word labels) chart artifacts render offline SVG with no overlapping
- *      axis labels;
+ *      axis labels, SVG width <= 560px and a card-halo reference label;
  *   3. 390x844 phone deep link: the full-screen card stacks every GridRow to one
- *      column, charts keep their axis labels apart and have zero horizontal overflow;
+ *      column, charts keep their axis labels apart, stay within the SVG width cap
+ *      and halo their reference label with zero horizontal overflow;
  *   4. legal legacy card untouched: a gate without decision_view renders the v1.1
  *      card and no decision-artifacts region;
  *   5. invalid layout falls back to one column in artifact order with a warning;
@@ -109,6 +110,30 @@ const axisOverlapReport = (chart) =>
         }
       }
     }
+    return issues.join('; ')
+  })
+
+const CHART_SVG_MAX_WIDTH = 560
+
+/** The rendered SVG must stay at or below the desktop width cap. */
+const chartSvgWidthReport = (chart) =>
+  chart.locator('[data-testid="chart-svg"]').evaluateAll((svgs, max) => {
+    if (svgs.length !== 1) return `expected 1 chart-svg, got ${svgs.length}`
+    const width = svgs[0].getBoundingClientRect().width
+    return width > max + 0.5 ? `svg is ${width.toFixed(1)}px wide (cap ${max}px)` : ''
+  }, CHART_SVG_MAX_WIDTH)
+
+/** The reference label must carry a card-colored halo so it reads over bars/lines. */
+const chartReferenceHaloReport = (chart) =>
+  chart.locator('[data-testid="chart-reference-label"]').evaluateAll((labels) => {
+    if (labels.length !== 1) return `expected 1 chart-reference-label, got ${labels.length}`
+    const label = labels[0]
+    const attr = (name) => (label.getAttribute(name) || '').trim()
+    const issues = []
+    if (attr('paint-order') !== 'stroke') issues.push(`paint-order=${JSON.stringify(attr('paint-order'))}`)
+    if (attr('stroke') !== 'var(--card)') issues.push(`stroke=${JSON.stringify(attr('stroke'))}`)
+    if (Number(attr('stroke-width')) !== 3) issues.push(`stroke-width=${JSON.stringify(attr('stroke-width'))}`)
+    if (attr('stroke-linejoin') !== 'round') issues.push(`stroke-linejoin=${JSON.stringify(attr('stroke-linejoin'))}`)
     return issues.join('; ')
   })
 
@@ -228,8 +253,12 @@ const reportErrors = (label, errors) => {
         if (overlap) fail(`3440x1440 rail: ${type} chart axis labels overlap (${overlap})`)
         const box = await chart.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
         if (box.scroll > box.width + 1) fail(`3440x1440 rail: ${type} chart overflows its own box (${box.scroll} > ${box.width})`)
+        const svgWidth = await chartSvgWidthReport(chart)
+        if (svgWidth) fail(`3440x1440 rail: ${type} chart ${svgWidth}`)
+        const halo = await chartReferenceHaloReport(chart)
+        if (halo) fail(`3440x1440 rail: ${type} chart reference label halo is wrong (${halo})`)
       }
-      log('3440x1440 rail: bar and line chart artifacts render with no label overlap or overflow')
+      log(`3440x1440 rail: bar and line chart artifacts render with no label overlap or overflow, SVG width <= ${CHART_SVG_MAX_WIDTH}px and labelled reference halo`)
     }
 
     const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
@@ -455,6 +484,10 @@ const reportErrors = (label, errors) => {
       }
       const overlap = await axisOverlapReport(barChart)
       if (overlap) fail(`1440x900: bar chart axis labels overlap (${overlap})`)
+      const barHalo = await chartReferenceHaloReport(barChart)
+      if (barHalo) fail(`1440x900: bar chart reference label halo is wrong (${barHalo})`)
+      const barSvgWidth = await chartSvgWidthReport(barChart)
+      if (barSvgWidth) fail(`1440x900: bar chart ${barSvgWidth}`)
     }
     if ((await lineChart.count()) !== 1) {
       fail('1440x900: line chart artifact did not render via WidgetView')
@@ -484,6 +517,10 @@ const reportErrors = (label, errors) => {
       }
       const overlap = await axisOverlapReport(lineChart)
       if (overlap) fail(`1440x900: line chart axis labels overlap (${overlap})`)
+      const lineHalo = await chartReferenceHaloReport(lineChart)
+      if (lineHalo) fail(`1440x900: line chart reference label halo is wrong (${lineHalo})`)
+      const lineSvgWidth = await chartSvgWidthReport(lineChart)
+      if (lineSvgWidth) fail(`1440x900: line chart ${lineSvgWidth}`)
     }
     if ((await barChart.count()) === 1 && (await lineChart.count()) === 1) {
       log('1440x900: bar and line chart artifacts render offline SVG with legend, hidden table, dashed reference line and no controls')
@@ -559,8 +596,12 @@ const reportErrors = (label, errors) => {
         if (overlap) fail(`390x844: ${type} chart axis labels overlap (${overlap})`)
         const box = await chart.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
         if (box.scroll > box.width + 1) fail(`390x844: ${type} chart overflows its own box (${box.scroll} > ${box.width})`)
+        const svgWidth = await chartSvgWidthReport(chart)
+        if (svgWidth) fail(`390x844: ${type} chart ${svgWidth}`)
+        const halo = await chartReferenceHaloReport(chart)
+        if (halo) fail(`390x844: ${type} chart reference label halo is wrong (${halo})`)
       }
-      log('390x844: bar and line charts keep axis labels apart with no overflow on the phone')
+      log(`390x844: bar and line charts keep axis labels apart with no overflow, SVG width <= ${CHART_SVG_MAX_WIDTH}px and labelled reference halo on the phone`)
     }
     if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 4) {
       fail('390x844: live chrome missing on the phone card')

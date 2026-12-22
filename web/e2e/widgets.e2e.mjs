@@ -24,8 +24,9 @@
  *      controls, and an oversized strip falls back inertly;
  *   4c. chart: renders responsive offline SVG bars (multi-series, dashed
  *      reference line, null gaps, legend + hidden data table) and a line chart
- *      with null gaps and long multi-word labels, no overlap at 390x844, and no
- *      gate controls; dedicated element PNGs widget-shots-chart-<type>-<vp>.png;
+ *      with null gaps and long multi-word labels, no overlap at 390x844, SVG
+ *      width <= 560px, a card-halo reference label, and no gate controls;
+ *      dedicated element PNGs widget-shots-chart-<type>-<vp>.png;
  *   5. hostile payloads (markup in cells, oversized tables, scriptable diagram
  *      source, non-https image sources, too-wide compare, oversized kpi_strip,
  *      malformed chart) fall back to inert content: nothing is injected as
@@ -107,6 +108,30 @@ const axisOverlapReport = (chart) =>
         }
       }
     }
+    return issues.join('; ')
+  })
+
+const CHART_SVG_MAX_WIDTH = 560
+
+/** The rendered SVG must stay at or below the desktop width cap. */
+const chartSvgWidthReport = (chart) =>
+  chart.locator('[data-testid="chart-svg"]').evaluateAll((svgs, max) => {
+    if (svgs.length !== 1) return `expected 1 chart-svg, got ${svgs.length}`
+    const width = svgs[0].getBoundingClientRect().width
+    return width > max + 0.5 ? `svg is ${width.toFixed(1)}px wide (cap ${max}px)` : ''
+  }, CHART_SVG_MAX_WIDTH)
+
+/** The reference label must carry a card-colored halo so it reads over bars/lines. */
+const chartReferenceHaloReport = (chart) =>
+  chart.locator('[data-testid="chart-reference-label"]').evaluateAll((labels) => {
+    if (labels.length !== 1) return `expected 1 chart-reference-label, got ${labels.length}`
+    const label = labels[0]
+    const attr = (name) => (label.getAttribute(name) || '').trim()
+    const issues = []
+    if (attr('paint-order') !== 'stroke') issues.push(`paint-order=${JSON.stringify(attr('paint-order'))}`)
+    if (attr('stroke') !== 'var(--card)') issues.push(`stroke=${JSON.stringify(attr('stroke'))}`)
+    if (Number(attr('stroke-width')) !== 3) issues.push(`stroke-width=${JSON.stringify(attr('stroke-width'))}`)
+    if (attr('stroke-linejoin') !== 'round') issues.push(`stroke-linejoin=${JSON.stringify(attr('stroke-linejoin'))}`)
     return issues.join('; ')
   })
 
@@ -429,6 +454,10 @@ function interceptPrompts(ctx) {
         const ref = bar.locator('[data-testid="chart-reference-line"]')
         if ((await ref.count()) !== 1 || !(await ref.getAttribute('stroke-dasharray'))) fail('chart: dashed reference line missing')
         if (!(await bar.textContent()).includes('Budget')) fail('chart: reference line label missing')
+        const barHalo = await chartReferenceHaloReport(bar)
+        if (barHalo) fail(`chart: bar reference label halo is wrong (${barHalo})`)
+        const barSvgWidth = await chartSvgWidthReport(bar)
+        if (barSvgWidth) fail(`chart: bar ${barSvgWidth}`)
         const table = bar.locator('[data-testid="chart-data-table"]')
         if ((await table.count()) !== 1) {
           fail('chart: hidden data table missing')
@@ -474,6 +503,10 @@ function interceptPrompts(ctx) {
         const lineText = (await line.textContent()) || ''
         if (!lineText.includes('Alert threshold')) fail('chart: line reference line label missing')
         if ((await line.locator('[data-testid="chart-reference-line"]').count()) !== 1) fail('chart: line dashed reference line missing')
+        const lineHalo = await chartReferenceHaloReport(line)
+        if (lineHalo) fail(`chart: line reference label halo is wrong (${lineHalo})`)
+        const lineSvgWidth = await chartSvgWidthReport(line)
+        if (lineSvgWidth) fail(`chart: line ${lineSvgWidth}`)
         if ((await line.locator('button, a, input, select, textarea').count()) !== 0) fail('chart: line widget rendered interactive controls')
         const tableText = (await line.locator('[data-testid="chart-data-table"]').textContent()) || ''
         if (!tableText.includes('Monday morning') || !tableText.includes('Wednesday morning')) {
@@ -578,8 +611,12 @@ for (const vp of VIEWPORTS) {
           if (overlap) fail(`${vp.name}: ${type} chart axis labels overlap (${overlap})`)
           const box = await chart.evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }))
           if (box.scroll > box.width + 1) fail(`${vp.name}: ${type} chart overflows its own box (${box.scroll} > ${box.width})`)
+          const svgWidth = await chartSvgWidthReport(chart)
+          if (svgWidth) fail(`${vp.name}: ${type} chart ${svgWidth}`)
+          const halo = await chartReferenceHaloReport(chart)
+          if (halo) fail(`${vp.name}: ${type} chart reference label halo is wrong (${halo})`)
         }
-        log(`${vp.name}: bar and line charts render with no axis label overlap or box overflow`)
+        log(`${vp.name}: bar and line charts render with no axis label overlap or box overflow, SVG width <= ${CHART_SVG_MAX_WIDTH}px and labelled reference halo`)
       }
       const overflow = await overflowReport(page)
       if (overflow) fail(`${vp.name}: horizontal overflow (${overflow})`)

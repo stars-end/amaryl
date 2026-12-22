@@ -239,6 +239,24 @@ describe('inbox widget rendering from the published schema examples', () => {
     assert.match(html, /data-testid="chart-data-table"/)
     assert.doesNotMatch(html, /<(?:button|a|input|select|textarea)\b/)
   })
+
+  it('caps the chart SVG wrapper width and gives the reference label a card halo', () => {
+    const html = renderWidget(examples.chart)
+    const { document } = parseHTML(`<html><body>${html}</body></html>`)
+    const svg = document.querySelector('[data-testid="chart-svg"]')
+    assert.ok(svg, 'chart svg renders')
+    const wrapper = svg.parentElement
+    assert.ok(wrapper, 'chart svg has a wrapper')
+    assert.ok(wrapper.classList.contains('min-w-0'), 'chart wrapper constrains flex overflow')
+    assert.ok(wrapper.classList.contains('w-full'), 'chart wrapper fills its column')
+    assert.ok(wrapper.classList.contains('max-w-[560px]'), 'chart wrapper caps desktop width at 560px')
+    const label = document.querySelector('[data-testid="chart-reference-label"]')
+    assert.ok(label, 'reference line label renders')
+    assert.equal(label.getAttribute('paint-order'), 'stroke')
+    assert.equal(label.getAttribute('stroke'), 'var(--card)')
+    assert.equal(label.getAttribute('stroke-width'), '3')
+    assert.equal(label.getAttribute('stroke-linejoin'), 'round')
+  })
 })
 
 describe('inbox widgets keep hostile payloads inert', () => {
