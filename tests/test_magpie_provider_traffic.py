@@ -578,6 +578,30 @@ def test_rollup_reader_accepts_magpie_usage_dialects_and_drops_secret_rows(tmp_p
     assert SECRET not in json.dumps(out)
 
 
+def test_rollup_reader_counts_real_magpie_usage_rows_with_t_and_short_token_keys(tmp_path: Path) -> None:
+    """The live log's row shape: ``t`` (ISO-8601, nanoseconds, a non-UTC offset), top-level ``in`` / ``cache_read`` / ``out``."""
+    path = tmp_path / "usage.jsonl"
+    rows = [
+        {"t": "2026-12-22T20:56:58.383923442+01:00", "provider": "ember-spark", "model": "invented-model", "in": 1200, "cache_read": 3400, "out": 210, "status": 200},
+        {"t": "2026-12-22T20:55:02.000000001+01:00", "provider": "ember-spark", "model": "invented-model", "in": 800, "cache_read": 0, "out": 90, "status": 429},
+        {"t": "2026-12-22T20:50:10.5+01:00", "provider": "ember-spark", "model": "invented-model", "in": 0, "cache_read": 0, "out": 0, "status": 500},
+        {"t": "2026-12-22T20:40:00+01:00", "provider": "harbor-tail", "model": "invented-model", "in": 300, "cache_read": 600, "out": 45, "status": 200},
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    now = datetime(2026, 12, 22, 21, 0, 0, tzinfo=timezone.utc)  # 20:00 UTC: every row is inside the 24h window
+
+    out = UsageRollupReader().read(path, now=now)
+
+    providers = out["providers"]
+    assert out["available"] is True
+    ember = providers["ember-spark"]
+    assert (ember["calls"], ember["ok"], ember["rate_limited_429"], ember["errors"]) == (3, 1, 1, 1)
+    assert (ember["input_tokens"], ember["cache_read_tokens"], ember["output_tokens"]) == (2000, 3400, 300)
+    assert ember["last_served_at"] == "2026-12-22T19:56:00Z"  # minute bucket, with the +01:00 stamp rolled up to UTC
+    harbor = providers["harbor-tail"]
+    assert (harbor["calls"], harbor["input_tokens"], harbor["cache_read_tokens"], harbor["output_tokens"]) == (1, 300, 600, 45)
+
+
 def test_relative_labels_use_the_injected_clock() -> None:
     from amaryl.usage import _format_ago, _format_countdown, _login_row_for_traffic
 

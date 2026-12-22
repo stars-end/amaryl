@@ -13,7 +13,11 @@ gateway dir:
 * ``served.json`` — last-served time per provider, with ``@account`` and ``#key-id``
   suffixes stripped.
 * ``usage.jsonl`` — append-only per-call log, read as a bounded tail and rolled up
-  into 24h per-provider ``calls`` / ``ok`` / 429s / errors / tokens.
+  into 24h per-provider ``calls`` / ``ok`` / 429s / errors / tokens. A live row is
+  ``{"t": "2026-12-22T20:56:58.383923442+01:00", "provider": "...", "in": ..,
+  "cache_read": .., "out": .., "status": ..}``: the timestamp key is ``t`` (ISO-8601
+  with nanoseconds and any offset) and the token counts are top-level ``in`` /
+  ``cache_read`` / ``out``.
 
 Nothing here holds a lock across disk I/O beyond the scan itself (the scan is
 capped in bytes and lines) so a multi-MB log never blocks a request for long, and
@@ -244,7 +248,11 @@ def _row_provider(row: Mapping[str, Any]) -> str:
 
 
 def _row_tokens(row: Mapping[str, Any]) -> tuple[int, int, int]:
-    """``(input, cache_read, output)`` tokens of a usage row across schema variants."""
+    """``(input, cache_read, output)`` tokens of a usage row across schema variants.
+
+    The live log writes the short keys (``in`` / ``cache_read`` / ``out``) at the top
+    level of the row; nested ``usage`` / ``tokens`` objects are older dialects.
+    """
     inp = cache = out = 0
 
     def _add(src: Mapping[str, Any]) -> None:
@@ -510,7 +518,7 @@ class UsageRollupReader:
             return
         if not isinstance(row, dict):
             return
-        ts = _parse_ts(row.get("ts") or row.get("at") or row.get("timestamp") or row.get("time"))
+        ts = _parse_ts(row.get("t") or row.get("ts") or row.get("at") or row.get("timestamp") or row.get("time"))
         if ts is None:
             return
         ts_s = ts.timestamp()
