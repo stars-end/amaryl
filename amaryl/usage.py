@@ -1787,13 +1787,10 @@ def build_logins_summary(
     # display label (`OpenCode Go`); every id *and* label a traffic row is known under is
     # recorded, so the quota loop below can claim it and the traffic loop never re-adds it.
     traffic_by_key: dict[str, dict[str, Any]] = {}
-    keys_by_row: dict[int, set[str]] = {}
     for row in provider_traffic or []:
         if not isinstance(row, dict):
             continue
-        keys = {_provider_key(name) for name in (str(row.get("id") or ""), str(row.get("label") or ""))} - {""}
-        keys_by_row[id(row)] = keys
-        for key in keys:
+        for key in _traffic_keys(row):
             traffic_by_key.setdefault(key, row)
     seen_providers: set[str] = set()
 
@@ -1803,7 +1800,7 @@ def build_logins_summary(
         seen_providers.add(key)
         traffic_row = traffic_by_key.get(key)
         if traffic_row is not None:
-            seen_providers.update(keys_by_row[id(traffic_row)])
+            seen_providers.update(_traffic_keys(traffic_row))
         return traffic_row
 
     for row in gateway_provider_states:
@@ -1856,7 +1853,7 @@ def build_logins_summary(
     for key, traffic_row in list(traffic_by_key.items()):
         if key in seen_providers:
             continue
-        seen_providers |= keys_by_row[id(traffic_row)]
+        seen_providers.update(_traffic_keys(traffic_row))
         items.append(_login_row_for_traffic(traffic_row, now=ref_now))
 
     healthy_count = sum(1 for item in items if item["healthy"])
@@ -1896,7 +1893,7 @@ def _traffic_status(
     return "idle", ""
 
 
-def _provider_key(provider: str) -> str:
+def _provider_key(provider: Any) -> str:
     """Normalised match key for a provider id or display label: lowercase, no spaces / hyphens / underscores.
 
     ``providers.json`` ids and the gateway's display labels drift (``opencode-go`` vs
@@ -1904,6 +1901,11 @@ def _provider_key(provider: str) -> str:
     compared on this key rather than on raw strings.
     """
     return re.sub(r"[\s\-_]+", "", str(provider or "").lower())
+
+
+def _traffic_keys(row: dict[str, Any]) -> set[str]:
+    """Every normalised key a traffic row is known under: its provider id and its display label."""
+    return {key for key in (_provider_key(row.get("id")), _provider_key(row.get("label"))) if key}
 
 
 def _active_notice_until(
