@@ -253,6 +253,48 @@ def test_read_magpie_served_strips_account_and_key_suffixes(tmp_path: Path) -> N
     assert read_magpie_served(tmp_path, now=NOW) == {}
 
 
+def test_read_magpie_served_keeps_the_latest_stamp_across_account_keys(tmp_path: Path) -> None:
+    """Several account / key suffixed keys collapse to one provider id; the newest stamp must win, whatever the order."""
+    (tmp_path / "served.json").write_text(
+        json.dumps(
+            {
+                # Oldest first: a plain overwrite would leave the *stale* 40m stamp behind.
+                "ember-spark@ops@example.com": _iso(NOW - timedelta(minutes=40)),
+                "ember-spark#key-1": _iso(NOW - timedelta(minutes=30)),
+                "ember-spark": _iso(NOW - timedelta(minutes=2)),
+                "ember-spark@second@example.com#key-3": _iso(NOW - timedelta(minutes=12)),
+                "harbor-tail@ops@example.com": _iso(NOW - timedelta(minutes=5)),
+                "harbor-tail@second@example.com": _iso(NOW - timedelta(minutes=90)),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    served = read_magpie_served(tmp_path, now=NOW)
+
+    assert served == {
+        "ember-spark": _iso(NOW - timedelta(minutes=2)),
+        "harbor-tail": _iso(NOW - timedelta(minutes=5)),
+    }
+    assert "@" not in json.dumps(served)
+    assert "#" not in json.dumps(served)
+
+
+def test_read_magpie_served_treats_a_future_stamp_as_just_now_per_provider(tmp_path: Path) -> None:
+    """Clock skew clamps a future stamp to now, and that clamp must not let an older key win."""
+    (tmp_path / "served.json").write_text(
+        json.dumps(
+            {
+                "ember-spark@a@example.com": _iso(NOW + timedelta(hours=2)),  # skewed future: clamps to now
+                "ember-spark@b@example.com": _iso(NOW - timedelta(minutes=9)),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert read_magpie_served(tmp_path, now=NOW) == {"ember-spark": _iso(NOW)}
+
+
 def test_usage_rollups_count_24h_calls_tokens_429s_and_errors_per_provider(tmp_path: Path) -> None:
     gdir = _write_magpie_dir(tmp_path)
 

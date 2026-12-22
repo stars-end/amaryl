@@ -192,7 +192,9 @@ def read_magpie_served(gateway_dir: Path | None, *, now: datetime | None = None)
     if not isinstance(raw, Mapping):
         return {}
     ref_now = now or datetime.now(timezone.utc)
-    out: dict[str, str] = {}
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    latest: dict[str, datetime] = {}
     for key, val in raw.items():
         provider_id = _clean_provider_id(key)
         if not provider_id:
@@ -201,9 +203,16 @@ def read_magpie_served(gateway_dir: Path | None, *, now: datetime | None = None)
         dt = _parse_ts(stamp)
         if dt is None:
             continue
+        dt = dt.astimezone(timezone.utc)
+        # Several account / key suffixed keys collapse onto one provider id: keep the
+        # newest stamp of them all, never whichever key happened to be read last.
+        if provider_id not in latest or dt > latest[provider_id]:
+            latest[provider_id] = dt
+    out: dict[str, str] = {}
+    for provider_id, dt in latest.items():
         if dt > ref_now + timedelta(minutes=5):
             dt = ref_now  # clock skew: a future stamp reads as "just now"
-        out[provider_id] = dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out[provider_id] = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     return out
 
 
