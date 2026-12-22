@@ -48,6 +48,15 @@ const rootTag = (html: string): string => {
   return html.slice(start, html.indexOf('>', start) + 1)
 }
 
+/** The opening tag of the button carrying `marker`. */
+const buttonTag = (html: string, marker: string): string => {
+  const at = html.indexOf(marker)
+  assert.ok(at >= 0, `the markup carries ${marker}`)
+  const start = html.lastIndexOf('<button', at)
+  assert.ok(start >= 0, `${marker} belongs to a button`)
+  return html.slice(start, html.indexOf('>', start) + 1)
+}
+
 /**
  * Render with every action wired. An action only renders when its handler is
  * passed (Done, the width toggle, Open session), so the default render stands
@@ -107,19 +116,22 @@ describe('Artifact side pane tiers', () => {
     assert.match(rootTag(render({ viewportWidth: 1440, choice: 'full' })), /style="width:1440px"/)
   })
 
-  it('is the whole screen on a 390 phone, a sheet with a Back bar and no width toggle', () => {
+  it('is the whole screen on a 390 phone, a sheet with a Back bar, Done and no width toggle', () => {
     const html = render({ viewportWidth: 390 })
     const tag = rootTag(html)
     assert.match(tag, /data-tier="phone"/)
     assert.match(tag, /style="width:390px"/)
     assert.match(html, /data-testid="artifact-pane-back"/)
     assert.doesNotMatch(html, /data-testid="artifact-pane-choices"/)
-    // The Back bar is the one way out on a phone: no second X, and no Done to tap by
-    // accident. It is a visible button because a click inside the sandboxed frame makes
-    // Escape dead to the host.
+    // The Back bar is the one way out on a phone: no second X. It is a visible button
+    // because a click inside the sandboxed frame makes Escape dead to the host.
     assert.doesNotMatch(html, /data-testid="artifact-pane-close"/)
-    assert.doesNotMatch(html, /data-testid="artifact-pane-done"/)
+    assert.match(html, /data-testid="artifact-pane-done"/)
     assert.match(html, /aria-label="Back"/)
+    // The phone Back and Done controls are thumb-sized: pinned to 36px, not a rem class
+    // that lands at 29px at this app's 13px root.
+    assert.match(buttonTag(html, 'aria-label="Back"'), /h-\[36px\]/)
+    assert.match(buttonTag(html, 'data-testid="artifact-pane-done"'), /h-\[36px\]/)
   })
 
   it('renders nothing until the workspace is measured, so a desktop never flashes the phone sheet', () => {
@@ -177,6 +189,8 @@ describe('Artifact side pane draft banner', () => {
     assert.match(banner, /Nothing has been sent/)
     assert.match(banner, /data-testid="artifact-pane-open-session"/)
     assert.match(banner, /Open session/)
+    // Thumb-sized on a phone: pinned to 36px.
+    assert.match(buttonTag(html, 'data-testid="artifact-pane-open-session"'), /h-\[36px\]/)
   })
 
   it('is not shown on a laptop or ultrawide, where the session is already beside it', () => {

@@ -107,13 +107,15 @@ export function ArtifactSidePane({
     >
       {phone ? (
         // A visible Back button, not a key: a click inside the sandboxed frame makes
-        // Escape dead to the host, so the way out must be on screen.
+        // Escape dead to the host, so the way out must be on screen. These controls only
+        // render on the phone tier, and are pinned to 36px for a thumb: at this app's
+        // 13px root rem, h-9 would only be 29px.
         <div className="am-artifact-pane__bar flex h-11 shrink-0 items-center gap-1 border-b border-border bg-card px-1.5" data-testid="artifact-pane-back">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-8 shrink-0 gap-1.5 px-2 text-[13px] text-foreground"
+            className="h-[36px] shrink-0 gap-1.5 px-2 text-[13px] text-foreground"
             aria-label="Back"
             onClick={onClose}
           >
@@ -123,7 +125,23 @@ export function ArtifactSidePane({
           <span className="min-w-0 flex-1 truncate text-center text-[13px] font-medium text-foreground" data-testid="artifact-pane-title">
             {manifest.title}
           </span>
-          <span className="w-[72px] shrink-0" aria-hidden />
+          {onDone ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-[36px] shrink-0 gap-1 px-2 text-[12px] text-muted-foreground hover:text-foreground"
+              data-testid="artifact-pane-done"
+              aria-label={`Mark ${manifest.title} reviewed`}
+              title="Done: it leaves the Inbox and stays in Artifacts"
+              onClick={onDone}
+            >
+              <Check size={14} aria-hidden />
+              <span>Done</span>
+            </Button>
+          ) : (
+            <span className="w-[72px] shrink-0" aria-hidden />
+          )}
         </div>
       ) : (
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-card pl-3 pr-1.5">
@@ -194,7 +212,7 @@ export function ArtifactSidePane({
             type="button"
             variant="outline"
             size="sm"
-            className="h-7 shrink-0 gap-1 px-2 text-[11.5px]"
+            className="h-[36px] shrink-0 gap-1 px-2 text-[11.5px]"
             data-testid="artifact-pane-open-session"
             onClick={onOpenSession}
           >

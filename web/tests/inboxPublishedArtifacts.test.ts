@@ -226,7 +226,10 @@ describe('published artifacts in the Inbox', () => {
     )
     const section = html.slice(html.indexOf('data-testid="inbox-section-discussions"'), html.indexOf('data-testid="inbox-section-briefings"'))
     assert.match(section, new RegExp(`data-testid="inbox-published-artifact-row"[^>]*data-key="${publishedArtifactKey(hex(1))}"`))
-    assert.match(section, /data-testid="inbox-artifact-done"/)
+    const doneTag = /<button[^>]*data-testid="inbox-artifact-done"[^>]*>/.exec(section)?.[0] ?? ''
+    assert.ok(doneTag, 'the row renders a Done button')
+    // A 36px tap target on the phone tier.
+    assert.match(doneTag, /max-md:h-\[36px\]/)
     assert.match(section, />Checkout flow</)
     assert.match(section, /Discussions &amp; Artifacts/)
     // The badge counts the published row.

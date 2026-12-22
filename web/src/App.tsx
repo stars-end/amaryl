@@ -3528,7 +3528,10 @@ export function App() {
             choice={sidePaneChoice}
             onChoice={setSidePaneChoice}
             onClose={closeSidePane}
-            onDone={() => markArtifactReviewed(sidePaneManifest.id)}
+            onDone={() => {
+              markArtifactReviewed(sidePaneManifest.id)
+              closeSidePane()
+            }}
             // On a phone the composer is off screen, so a queued draft is announced. Durable,
             // not read from the pending queue: the composer claims that at once.
             draftQueued={draftQueuedForArtifactId === sidePaneManifest.id}
