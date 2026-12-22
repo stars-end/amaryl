@@ -15,12 +15,14 @@ import {
   REVIEW_JSON_KIND,
   artifactFileLabel,
   artifactKindLabel,
+  artifactSeriesKey,
   buildArtifactsGallery,
   galleryRepoOptions,
   gallerySummary,
   hasReviewFile,
   isViewableFile,
   normalizeRepoFilter,
+  normalizeSeriesStem,
   primaryArtifactFile,
   viewerFile,
   type ArtifactManifest,
@@ -201,6 +203,156 @@ describe('buildArtifactsGallery', () => {
     const b = manifest({ id: hex('bb'), repo: 'harbor-lane' })
     const g = buildArtifactsGallery([a, b], { repo: 'lumen-park', selectedId: b.id })
     assert.equal(g.selected, null)
+  })
+})
+
+describe('normalizeSeriesStem', () => {
+  it('strips common version suffixes from a title stem', () => {
+    for (const title of [
+      'Checkout flow',
+      'Checkout flow v2',
+      'Checkout flow V3',
+      'Checkout flow v1.2',
+      'Checkout flow version 2',
+      'Checkout flow ver. 3',
+      'Checkout flow (2)',
+      'Checkout flow (v2)',
+      'Checkout flow [3]',
+      'Checkout flow #4',
+      'Checkout flow - rev 5',
+      'Checkout flow revision 6',
+      'Checkout flow iteration 2',
+      'Checkout flow 2',
+      'Checkout flow_2',
+      'Checkout flow v2 (2)',
+    ]) {
+      assert.equal(normalizeSeriesStem(title), 'checkout flow', title)
+    }
+  })
+
+  it('normalizes case, whitespace, punctuation and accents deterministically', () => {
+    assert.equal(normalizeSeriesStem('  Checkout   Flow  '), 'checkout flow')
+    assert.equal(normalizeSeriesStem('Café—Flow_v2'), 'cafe flow')
+    assert.equal(normalizeSeriesStem('Checkout/Flow: prototype'), 'checkout flow prototype')
+    assert.equal(normalizeSeriesStem('Checkout flow 2026'), 'checkout flow 2026')
+  })
+
+  it('returns empty when a title has no stem left', () => {
+    assert.equal(normalizeSeriesStem(''), '')
+    assert.equal(normalizeSeriesStem('   '), '')
+    assert.equal(normalizeSeriesStem('v2'), '')
+    assert.equal(normalizeSeriesStem('(3)'), '')
+  })
+})
+
+describe('artifactSeriesKey', () => {
+  it('groups same repo + session + normalized stem, including version-suffixed titles', () => {
+    const k1 = artifactSeriesKey(manifest({ title: 'Checkout flow prototype' }))
+    const k2 = artifactSeriesKey(manifest({ title: 'Checkout flow prototype v2' }))
+    const k3 = artifactSeriesKey(manifest({ title: 'Checkout flow prototype (3)' }))
+    assert.ok(k1)
+    assert.equal(k1, k2)
+    assert.equal(k1, k3)
+  })
+
+  it('separates repos, owning sessions, and different stems', () => {
+    const base = artifactSeriesKey(manifest({ title: 'Checkout flow' }))
+    assert.ok(base)
+    assert.notEqual(base, artifactSeriesKey(manifest({ title: 'Checkout flow', repo: 'harbor-lane' })))
+    assert.notEqual(base, artifactSeriesKey(manifest({ title: 'Checkout flow', ownerTarget: 'lumen-park:other' })))
+    assert.notEqual(base, artifactSeriesKey(manifest({ title: 'Pricing spec' })))
+    assert.equal(
+      artifactSeriesKey(manifest({ title: 'Checkout flow v2', repo: 'harbor-lane' })),
+      artifactSeriesKey(manifest({ title: 'Checkout flow', repo: 'harbor-lane' })),
+    )
+  })
+
+  it('falls back to the primary file stem when the title has no stem, and refuses a nameless manifest', () => {
+    const byFile = manifest({ title: 'v2', files: [png('checkout-flow-v2.png')] })
+    assert.equal(
+      artifactSeriesKey(byFile),
+      artifactSeriesKey(manifest({ title: 'Checkout flow', files: [png('checkout-flow.png')] })),
+    )
+    assert.equal(artifactSeriesKey(manifest({ title: '', files: [] })), null)
+    assert.equal(artifactSeriesKey(manifest({ title: 'v2', files: [] })), null)
+  })
+})
+
+describe('buildArtifactsGallery series', () => {
+  const v1 = manifest({ id: hex('a1'), title: 'Checkout flow prototype', createdAt: '2026-06-01T10:00:00Z', files: [png('v1.png')] })
+  const v2 = manifest({ id: hex('b2'), title: 'Checkout flow prototype v2', createdAt: '2026-06-02T10:00:00Z', files: [png('v2.png')] })
+  const v3 = manifest({ id: hex('c3'), title: 'Checkout flow prototype (3)', createdAt: '2026-06-03T10:00:00Z', files: [png('v3.png')] })
+  const other = manifest({ id: hex('d4'), title: 'Pricing spec', createdAt: '2026-06-02T12:00:00Z', files: [png('p.png')] })
+  const foreign = manifest({ id: hex('e5'), title: 'Checkout flow prototype', repo: 'harbor-lane', createdAt: '2026-06-04T10:00:00Z', files: [png('f.png')] })
+
+  it('collapses versions into one newest-first row carrying the whole series oldest first', () => {
+    const g = buildArtifactsGallery([v1, v2, v3, other, foreign], { repo: null })
+    // Newest first: foreign (Jun 4), the series (Jun 3), then the other standalone artifact (Jun 2).
+    assert.deepEqual(
+      g.rows.map((r) => r.manifest.title),
+      ['Checkout flow prototype', 'Checkout flow prototype (3)', 'Pricing spec'],
+    )
+    const row = g.rows.find((r) => r.manifest.id === v3.id)
+    assert.ok(row)
+    assert.equal(row.versionCount, 3)
+    assert.deepEqual(row.versions.map((v) => v.id), [v1.id, v2.id, v3.id])
+    assert.equal(row.version, 3)
+    assert.equal(row.isNewest, true)
+    assert.equal(row.primary?.name, 'v3.png')
+    // Standalone artifacts stay one-version rows.
+    const standalone = g.rows.find((r) => r.manifest.id === other.id)
+    assert.ok(standalone)
+    assert.equal(standalone.versionCount, 1)
+    assert.deepEqual(standalone.versions.map((v) => v.id), [other.id])
+    assert.equal(standalone.version, 1)
+    assert.equal(standalone.isNewest, true)
+    // total still counts every admitted manifest, not the collapsed rows.
+    assert.equal(g.total, 5)
+    assert.equal(g.all.length, 5)
+  })
+
+  it('orders tied versions deterministically by id, oldest first', () => {
+    const a = manifest({ id: hex('11'), title: 'Series', createdAt: '2026-06-01T10:00:00Z' })
+    const b = manifest({ id: hex('22'), title: 'Series v2', createdAt: '2026-06-01T10:00:00Z' })
+    const g = buildArtifactsGallery([b, a], { repo: null })
+    assert.equal(g.rows.length, 1)
+    assert.deepEqual(g.rows[0].versions.map((v) => v.id), [a.id, b.id])
+    assert.equal(g.rows[0].manifest.id, b.id)
+  })
+
+  it('selects the newest version by default and an older version with its series context', () => {
+    const gNewest = buildArtifactsGallery([v1, v2, v3], { repo: null, selectedId: v3.id })
+    assert.equal(gNewest.selected?.manifest.id, v3.id)
+    assert.equal(gNewest.selected?.version, 3)
+    assert.equal(gNewest.selected?.isNewest, true)
+    assert.equal(gNewest.rows.length, 1)
+    assert.equal(gNewest.rows[0].selected, true)
+
+    const gOlder = buildArtifactsGallery([v1, v2, v3], { repo: null, selectedId: v2.id })
+    assert.equal(gOlder.selected?.manifest.id, v2.id)
+    assert.equal(gOlder.selected?.version, 2)
+    assert.equal(gOlder.selected?.versionCount, 3)
+    assert.equal(gOlder.selected?.isNewest, false)
+    assert.deepEqual(gOlder.selected?.versions.map((v) => v.id), [v1.id, v2.id, v3.id])
+    // The collapsed gallery row stays selected and still represents the newest version.
+    assert.equal(gOlder.rows.length, 1)
+    assert.equal(gOlder.rows[0].manifest.id, v3.id)
+    assert.equal(gOlder.rows[0].selected, true)
+  })
+
+  it('does not select an older version hidden by the repo filter', () => {
+    const g = buildArtifactsGallery([v1, v2, v3, other], { repo: 'harbor-lane', selectedId: v2.id })
+    assert.equal(g.selected, null)
+    assert.equal(g.rows.some((r) => r.selected), false)
+  })
+
+  it('groups by normalized title stem, falling back to the primary file stem when untitled', () => {
+    const a = manifest({ id: hex('a1'), title: 'v2', files: [png('checkout-flow-v2.png')], createdAt: '2026-06-01T10:00:00Z' })
+    const b = manifest({ id: hex('b2'), title: 'Checkout flow', files: [png('checkout-flow.png')], createdAt: '2026-06-02T10:00:00Z' })
+    const g = buildArtifactsGallery([a, b], { repo: null })
+    assert.equal(g.rows.length, 1)
+    assert.equal(g.rows[0].versionCount, 2)
+    assert.equal(g.rows[0].manifest.id, b.id)
   })
 })
 

@@ -435,6 +435,56 @@ def test_retention_prunes_age_and_count_but_keeps_source_files(tmp_path: Path) -
     assert all(p.is_file() for p in sources)
 
 
+def test_series_versions_keep_their_own_immutable_sha256_dirs(tmp_path: Path) -> None:
+    cfg, worktrees, _ = _base_cfg(tmp_path)
+    wt_art = worktrees / "wt-1" / ".amaryl-artifacts"
+    store = ArtifactStore(cfg)
+    titles = ("Checkout flow", "Checkout flow v2", "Checkout flow (3)")
+    versions: list[tuple[Path, bytes, dict[str, Any]]] = []
+    for n, title in enumerate(titles, start=1):
+        src = wt_art / f"checkout-v{n}.html"
+        body = f"<!doctype html><html><body><h1>Version {n}</h1></body></html>\n".encode("utf-8")
+        src.write_bytes(body)
+        manifest = store.ingest(
+            repo="lumen-park",
+            files=[str(src)],
+            title=title,
+            owner_target="lumen-park:oc",
+            owner_harness="opencode",
+        )
+        versions.append((src, body, manifest))
+
+    ids = [m["id"] for _src, _body, m in versions]
+    assert len(set(ids)) == 3
+    assert all(set(m) == _manifest_keys() for _src, _body, m in versions)
+    assert [m["title"] for _src, _body, m in versions] == list(titles)
+
+    repo_dir = cfg.state_dir / "artifacts" / "lumen-park"
+    snapshot: dict[str, tuple[bytes, bytes]] = {}
+    for src, body, manifest in versions:
+        digest = hashlib.sha256(body).hexdigest()
+        assert manifest["files"][0]["sha256"] == digest
+        assert manifest["files"][0]["path"] == f"files/{digest}"
+        artifact_dir = repo_dir / manifest["id"]
+        stored_file = artifact_dir / manifest["files"][0]["path"]
+        assert stored_file.is_file()
+        assert stored_file.read_bytes() == body
+        manifest_bytes = (artifact_dir / "manifest.json").read_bytes()
+        snapshot[manifest["id"]] = (manifest_bytes, stored_file.read_bytes())
+        # Editing the source after ingest never mutates the stored copy.
+        src.write_bytes(b"changed after ingest\n")
+        assert stored_file.read_bytes() == body
+        assert (artifact_dir / "manifest.json").read_bytes() == manifest_bytes
+
+    # Each version's immutable directory and bytes survived every later ingest untouched.
+    for _src, _body, manifest in versions:
+        artifact_dir = repo_dir / manifest["id"]
+        assert (artifact_dir / "manifest.json").read_bytes() == snapshot[manifest["id"]][0]
+        assert (artifact_dir / manifest["files"][0]["path"]).read_bytes() == snapshot[manifest["id"]][1]
+    # The server lists every version; collapsing the series is the client's job.
+    assert {m["id"] for m in store.list(repo="lumen-park")} == set(ids)
+
+
 # --- /api/artifacts ----------------------------------------------------------
 
 
@@ -554,6 +604,46 @@ def test_api_ingest_list_detail_fetch_and_safe_serving(tmp_path: Path) -> None:
     got_agy = _post_ingest(client, str(agy_png), repo="demo-repo")
     assert got_agy.status_code == 200
     assert got_agy.json()["files"][0]["kind"] == "png"
+
+
+def test_api_lists_every_series_version_with_its_own_bytes(tmp_path: Path) -> None:
+    app, _cfg, worktrees, _agy = _demo_app(tmp_path)
+    wt_art = worktrees / "wt-1" / ".amaryl-artifacts"
+    client = TestClient(app)
+    bodies: dict[str, bytes] = {}
+    manifests: list[dict[str, Any]] = []
+    for n, title in enumerate(("Checkout flow", "Checkout flow", "Checkout flow (3)"), start=1):
+        body = f"<!doctype html><html><body><h1>Version {n}</h1></body></html>\n".encode("utf-8")
+        src = wt_art / f"checkout-v{n}.html"
+        src.write_bytes(body)
+        resp = _post_ingest(
+            client,
+            str(src),
+            repo="lumen-park",
+            title=title,
+            ownerTarget="lumen-park:oc",
+            ownerHarness="opencode",
+        )
+        assert resp.status_code == 200, resp.text
+        manifest = resp.json()
+        assert set(manifest) == _manifest_keys()
+        assert manifest["files"][0]["sha256"] == hashlib.sha256(body).hexdigest()
+        manifests.append(manifest)
+        bodies[manifest["id"]] = body
+
+    assert len({m["id"] for m in manifests}) == 3
+    listing = client.get("/api/artifacts", params={"repo": "lumen-park"})
+    assert listing.status_code == 200
+    listed = {m["id"]: m for m in listing.json()["artifacts"]}
+    assert set(listed) == set(bodies)
+    for mid, body in bodies.items():
+        manifest = listed[mid]
+        assert set(manifest) == _manifest_keys()
+        file_name = manifest["files"][0]["name"]
+        assert manifest["files"][0]["sha256"] == hashlib.sha256(body).hexdigest()
+        served = client.get(f"/api/artifacts/{mid}/files/{file_name}")
+        assert served.status_code == 200
+        assert served.content == body
 
 
 def test_api_rejections_403_413_and_404(tmp_path: Path) -> None:
