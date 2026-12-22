@@ -2,7 +2,7 @@
  * Renderer for session widgets (widget protocol v1, `amaryl-widget` blocks).
  *
  * A widget is a discussion artifact an agent put in its reply: a choice list, a
- * comparison, a table, a diagram, a gallery or a KPI strip. The server has already validated
+ * comparison, a table, a diagram, a gallery, a KPI strip or a chart. The server has already validated
  * and parsed it (amaryl/widgets.py) and attached it to the assistant message;
  * the client never parses widget fences itself.
  *
@@ -26,6 +26,9 @@ import { isSafeImageSrc } from '@/components/chat-blocks/schema'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import type {
+  WidgetChartSeries,
+  WidgetChartTone,
+  WidgetChartType,
   WidgetChoiceOption,
   WidgetChoices,
   WidgetColumnUnit,
@@ -37,6 +40,10 @@ import type {
 const COLUMN_UNITS: readonly WidgetColumnUnit[] = ['usd', 'percent', 'count', 'duration_ms']
 const KPI_UNITS: readonly WidgetKpiUnit[] = COLUMN_UNITS
 const KPI_TONES: readonly WidgetKpiTone[] = ['neutral', 'live', 'attn', 'risk']
+const CHART_TYPES: readonly WidgetChartType[] = ['bar', 'line']
+const CHART_TONES: readonly WidgetChartTone[] = ['accent', 'live', 'attn', 'risk', 'muted']
+const MAX_CHART_POINTS = 24
+const MAX_CHART_SERIES = 4
 
 const MAX_DIAGRAM_CHARS = 8_000
 const MAX_WIDGET_CHARS = 32_000
@@ -167,6 +174,49 @@ function kpiStripFits(widget: Extract<WidgetV1, { kind: 'kpi_strip' }>): boolean
     if (item.detail !== undefined && !kpiText(item.detail, MAX_SHORT_CHARS)) return false
     return true
   })
+}
+
+const CHART_KEYS = new Set(['kind', 'title', 'chart_type', 'unit', 'labels', 'series', 'reference_line'])
+const CHART_SERIES_KEYS = new Set(['name', 'values', 'tone'])
+const CHART_REFERENCE_KEYS = new Set(['value', 'label'])
+
+function chartFits(widget: Extract<WidgetV1, { kind: 'chart' }>): boolean {
+  if (!widgetFits(widget)) return false
+  if (!onlyKeys(widget as unknown as UnknownRecord, CHART_KEYS)) return false
+  if (widget.title !== undefined && !kpiText(widget.title, MAX_TITLE_CHARS)) return false
+  if (!(CHART_TYPES as readonly string[]).includes(widget.chart_type)) return false
+  if (widget.unit !== undefined && !(KPI_UNITS as readonly string[]).includes(widget.unit)) return false
+  if (!Array.isArray(widget.labels) || widget.labels.length < 2 || widget.labels.length > MAX_CHART_POINTS) {
+    return false
+  }
+  if (!widget.labels.every((label) => kpiText(label, MAX_SHORT_CHARS))) return false
+  if (!Array.isArray(widget.series) || widget.series.length < 1 || widget.series.length > MAX_CHART_SERIES) {
+    return false
+  }
+  const pointCount = widget.labels.length
+  const seriesOk = widget.series.every((item) => {
+    if (!isRecord(item) || !onlyKeys(item, CHART_SERIES_KEYS)) return false
+    if (!kpiText(item.name, MAX_SHORT_CHARS)) return false
+    if (!Array.isArray(item.values) || item.values.length !== pointCount) return false
+    if (!item.values.every((value) => value === null || (typeof value === 'number' && Number.isFinite(value)))) {
+      return false
+    }
+    if (
+      item.tone !== undefined &&
+      !(typeof item.tone === 'string' && (CHART_TONES as readonly string[]).includes(item.tone))
+    ) {
+      return false
+    }
+    return true
+  })
+  if (!seriesOk) return false
+  if (widget.reference_line !== undefined) {
+    const ref = widget.reference_line
+    if (!isRecord(ref) || !onlyKeys(ref, CHART_REFERENCE_KEYS)) return false
+    if (!kpiText(ref.label, MAX_SHORT_CHARS)) return false
+    if (typeof ref.value !== 'number' || !Number.isFinite(ref.value)) return false
+  }
+  return true
 }
 
 function WidgetFallback({ kind }: { kind: Exclude<WidgetV1['kind'], 'choices'> }) {
@@ -346,7 +396,9 @@ function WidgetTitle({ title, kind }: { title?: string; kind: WidgetV1['kind'] }
             ? 'Gallery'
             : kind === 'kpi_strip'
               ? 'KPI strip'
-              : 'Choices'
+              : kind === 'chart'
+                ? 'Chart'
+                : 'Choices'
   return <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">{label}</h3>
 }
 
@@ -945,6 +997,343 @@ function KpiStripWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'kpi_str
   )
 }
 
+function chartToneClass(tone: WidgetChartTone): string {
+  switch (tone) {
+    case 'live':
+      return 'border-[var(--color-live)]/30 bg-[var(--live-bg)] text-[var(--color-live)]'
+    case 'attn':
+      return 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-[var(--color-attn)]'
+    case 'risk':
+      return 'border-[var(--risk-border)] bg-[var(--risk-bg)] text-destructive'
+    case 'accent':
+      return 'border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)]'
+    default:
+      return 'border-border bg-muted/60 text-muted-foreground'
+  }
+}
+
+function chartToneStroke(tone: WidgetChartTone): string {
+  switch (tone) {
+    case 'live':
+      return 'var(--color-live)'
+    case 'attn':
+      return 'var(--color-attn)'
+    case 'risk':
+      return 'var(--color-risk)'
+    case 'accent':
+      return 'var(--color-accent-ink)'
+    default:
+      return 'var(--muted-foreground)'
+  }
+}
+
+function truncateChartLabel(label: string, maxChars: number): string {
+  return label.length > maxChars ? `${label.slice(0, Math.max(1, maxChars - 1))}…` : label
+}
+
+const CHART_WIDTH = 340
+const CHART_HEIGHT = 190
+const CHART_LEFT = 54
+const CHART_RIGHT = 332
+const CHART_TOP = 14
+const CHART_BOTTOM = 138
+const CHART_MAX_AXIS_LABELS = 5
+
+function ChartWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'chart' }> }) {
+  const n = widget.labels.length
+  const unit = widget.unit
+  const plotWidth = CHART_RIGHT - CHART_LEFT
+  const plotHeight = CHART_BOTTOM - CHART_TOP
+  const dataValues: number[] = []
+  for (const series of widget.series) {
+    for (const value of series.values) {
+      if (value !== null && Number.isFinite(value)) dataValues.push(value)
+    }
+  }
+  const dataMin = dataValues.length ? Math.min(...dataValues) : 0
+  const dataMax = dataValues.length ? Math.max(...dataValues) : 0
+  const scaleValues = [...dataValues]
+  if (widget.reference_line) scaleValues.push(widget.reference_line.value)
+  let lo: number
+  let hi: number
+  if (widget.chart_type === 'bar') {
+    lo = scaleValues.length ? Math.min(0, ...scaleValues) : 0
+    hi = scaleValues.length ? Math.max(0, ...scaleValues) : 1
+    if (lo === hi) hi = lo + 1
+  } else if (scaleValues.length) {
+    lo = Math.min(...scaleValues)
+    hi = Math.max(...scaleValues)
+    if (lo === hi) {
+      const pad = Math.abs(lo) > 0 ? Math.abs(lo) * 0.1 : 1
+      lo -= pad
+      hi += pad
+    } else {
+      const pad = (hi - lo) * 0.1
+      lo -= pad
+      hi += pad
+    }
+  } else {
+    lo = 0
+    hi = 1
+  }
+  const yAt = (value: number) => CHART_TOP + ((hi - value) / (hi - lo)) * plotHeight
+  const xAt = (index: number) => CHART_LEFT + (plotWidth / n) * (index + 0.5)
+  const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4)
+  const seriesTone = (series: WidgetChartSeries): WidgetChartTone => series.tone ?? 'accent'
+
+  const visibleLabelIndexes = new Set<number>()
+  if (n <= CHART_MAX_AXIS_LABELS) {
+    for (let i = 0; i < n; i += 1) visibleLabelIndexes.add(i)
+  } else {
+    for (let step = 0; step < CHART_MAX_AXIS_LABELS; step += 1) {
+      visibleLabelIndexes.add(Math.round((step * (n - 1)) / (CHART_MAX_AXIS_LABELS - 1)))
+    }
+  }
+  const rotateLabels = Array.from(visibleLabelIndexes).some((i) => widget.labels[i].length > 5)
+  const labelY = CHART_BOTTOM + 12
+  const rangeText = dataValues.length
+    ? `${formatUnitCell(dataMin, unit).text} to ${formatUnitCell(dataMax, unit).text}`
+    : 'no values'
+  const referenceText = widget.reference_line
+    ? `. Reference line ${widget.reference_line.label} at ${formatUnitCell(widget.reference_line.value, unit).text}`
+    : ''
+  const ariaLabel =
+    `${widget.chart_type === 'bar' ? 'Bar' : 'Line'} chart${widget.title ? `: ${widget.title}` : ''}. ` +
+    `Series: ${widget.series.map((s) => s.name).join(', ')}. Range: ${rangeText}${referenceText}.`
+  const barGroupWidth = plotWidth / n
+  const barSlotWidth = (barGroupWidth * 0.72) / widget.series.length
+  const barBaseY = yAt(0)
+  const refY = widget.reference_line ? yAt(widget.reference_line.value) : null
+
+  return (
+    <div
+      data-testid="widget-chart"
+      data-widget-kind="chart"
+      data-chart-type={widget.chart_type}
+      data-unit={widget.unit}
+      className="@container flex min-w-0 flex-col gap-2"
+    >
+      <WidgetTitle title={widget.title} kind="chart" />
+      {widget.series.length > 1 ? (
+        <ul data-testid="chart-legend" className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+          {widget.series.map((series, i) => {
+            const tone = seriesTone(series)
+            return (
+              <li
+                key={`${series.name}-${i}`}
+                data-testid="chart-legend-item"
+                data-tone={tone}
+                className={cn(
+                  'inline-flex max-w-full items-center gap-1.5 rounded-sm border px-1.5 py-0.5 text-[11px] leading-4 font-medium',
+                  chartToneClass(tone),
+                )}
+              >
+                <span
+                  aria-hidden
+                  className="inline-block size-2 shrink-0 rounded-full"
+                  style={{ background: chartToneStroke(tone) }}
+                />
+                <span className="min-w-0 break-words">{series.name}</span>
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
+      <div className="min-w-0 max-w-full">
+        <svg
+          role="img"
+          aria-label={ariaLabel}
+          data-testid="chart-svg"
+          viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+          preserveAspectRatio="xMidYMid meet"
+          className="block h-auto w-full max-w-full"
+        >
+          {ticks.map((tick, i) => {
+            const y = yAt(tick)
+            return (
+              <g key={`y-${i}`}>
+                <line x1={CHART_LEFT} x2={CHART_RIGHT} y1={y} y2={y} stroke="var(--border)" strokeWidth={0.75} />
+                <text
+                  data-testid="chart-y-tick"
+                  x={CHART_LEFT - 5}
+                  y={y + 3}
+                  textAnchor="end"
+                  fontSize={9.5}
+                  fill="var(--muted-foreground)"
+                  className="tabular-nums"
+                >
+                  {formatUnitCell(Math.round(tick * 100) / 100, unit).text}
+                </text>
+              </g>
+            )
+          })}
+          <line
+            x1={CHART_LEFT}
+            x2={CHART_RIGHT}
+            y1={CHART_BOTTOM}
+            y2={CHART_BOTTOM}
+            stroke="var(--border)"
+            strokeWidth={0.75}
+          />
+          {widget.chart_type === 'bar'
+            ? widget.series.map((series, si) => {
+                const tone = seriesTone(series)
+                const color = chartToneStroke(tone)
+                return (
+                  <g key={`bars-${series.name}-${si}`} data-tone={tone}>
+                    {series.values.map((value, i) => {
+                      if (value === null) return null
+                      const x =
+                        CHART_LEFT + barGroupWidth * i + barGroupWidth * 0.14 + barSlotWidth * si
+                      const y = yAt(value)
+                      const top = Math.min(y, barBaseY)
+                      const height = Math.max(1, Math.abs(barBaseY - y))
+                      return (
+                        <rect
+                          key={`bar-${si}-${i}`}
+                          data-testid="chart-bar"
+                          data-tone={tone}
+                          x={x}
+                          y={top}
+                          width={Math.max(1, barSlotWidth - 1)}
+                          height={height}
+                          rx={1.5}
+                          fill={color}
+                        />
+                      )
+                    })}
+                  </g>
+                )
+              })
+            : widget.series.map((series, si) => {
+                const tone = seriesTone(series)
+                const color = chartToneStroke(tone)
+                const commands: string[] = []
+                let penDown = false
+                series.values.forEach((value, i) => {
+                  if (value === null) {
+                    penDown = false
+                    return
+                  }
+                  const x = xAt(i)
+                  const y = yAt(value)
+                  commands.push(`${penDown ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`)
+                  penDown = true
+                })
+                return (
+                  <g key={`line-${series.name}-${si}`} data-tone={tone}>
+                    <path
+                      data-testid="chart-line"
+                      data-tone={tone}
+                      d={commands.join(' ')}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={2}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                    {series.values.map((value, i) => {
+                      if (value === null) return null
+                      return (
+                        <circle
+                          key={`point-${si}-${i}`}
+                          data-testid="chart-line-point"
+                          data-tone={tone}
+                          cx={xAt(i)}
+                          cy={yAt(value)}
+                          r={2.5}
+                          fill={color}
+                        />
+                      )
+                    })}
+                  </g>
+                )
+              })}
+          {refY !== null && widget.reference_line ? (
+            <g data-testid="chart-reference">
+              <line
+                data-testid="chart-reference-line"
+                x1={CHART_LEFT}
+                x2={CHART_RIGHT}
+                y1={refY}
+                y2={refY}
+                stroke="var(--muted-foreground)"
+                strokeWidth={1}
+                strokeDasharray="4 3"
+              />
+              <text
+                data-testid="chart-reference-label"
+                x={CHART_RIGHT - 2}
+                y={refY - 3}
+                textAnchor="end"
+                fontSize={9.5}
+                fill="var(--muted-foreground)"
+              >
+                {truncateChartLabel(widget.reference_line.label, 20)}
+              </text>
+            </g>
+          ) : null}
+          {Array.from(visibleLabelIndexes)
+            .sort((a, b) => a - b)
+            .map((i) => {
+              const label = widget.labels[i]
+              const x = xAt(i)
+              return (
+                <text
+                  key={`x-${i}`}
+                  data-testid="chart-axis-label"
+                  data-label={label}
+                  x={x}
+                  y={labelY}
+                  textAnchor={rotateLabels ? 'end' : 'middle'}
+                  transform={rotateLabels ? `rotate(-35 ${x} ${labelY})` : undefined}
+                  fontSize={9.5}
+                  fill="var(--muted-foreground)"
+                >
+                  {truncateChartLabel(label, rotateLabels ? 10 : 14)}
+                </text>
+              )
+            })}
+        </svg>
+      </div>
+      <div className="sr-only" data-testid="chart-data-table">
+        <table>
+          <caption>{widget.title ?? (widget.chart_type === 'bar' ? 'Bar chart' : 'Line chart')}</caption>
+          <thead>
+            <tr>
+              <th scope="col">Label</th>
+              {widget.series.map((series, i) => (
+                <th scope="col" key={`head-${series.name}-${i}`}>
+                  {series.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {widget.labels.map((label, rowIndex) => (
+              <tr key={`row-${label}-${rowIndex}`}>
+                <th scope="row">{label}</th>
+                {widget.series.map((series, si) => {
+                  const formatted = formatUnitCell(series.values[rowIndex] ?? null, unit)
+                  return (
+                    <td
+                      key={`cell-${si}`}
+                      data-testid="chart-data-value"
+                      className={cn(formatted.numeric && 'tabular-nums')}
+                    >
+                      {formatted.text}
+                    </td>
+                  )
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 /** One validated widget, by kind. Unknown kinds render nothing rather than guessing. */
 export function WidgetView({
   widget,
@@ -966,6 +1355,8 @@ export function WidgetView({
       return galleryFits(widget) ? <GalleryWidget widget={widget} /> : <WidgetFallback kind="gallery" />
     case 'kpi_strip':
       return kpiStripFits(widget) ? <KpiStripWidget widget={widget} /> : <WidgetFallback kind="kpi_strip" />
+    case 'chart':
+      return chartFits(widget) ? <ChartWidget widget={widget} /> : <WidgetFallback kind="chart" />
     default:
       return null
   }

@@ -33,6 +33,7 @@ import { WidgetView } from '../../inbox/WidgetView'
 import type {
   DecisionArtifact,
   DecisionApprovalMatrixArtifact,
+  DecisionChartArtifact,
   DecisionCompareArtifact,
   DecisionDiagramArtifact,
   DecisionGalleryArtifact,
@@ -119,6 +120,18 @@ function asWidget(artifact: DecisionArtifact): WidgetV1 | null {
         ...(artifact.title !== undefined ? { title: artifact.title } : {}),
         items: artifact.items,
       }
+    case 'chart': {
+      const chart = artifact as DecisionChartArtifact
+      return {
+        kind: 'chart',
+        ...(chart.title !== undefined ? { title: chart.title } : {}),
+        chart_type: chart.chart_type,
+        ...(chart.unit !== undefined ? { unit: chart.unit } : {}),
+        labels: chart.labels,
+        series: chart.series,
+        ...(chart.reference_line !== undefined ? { reference_line: chart.reference_line } : {}),
+      }
+    }
     default:
       return null
   }
