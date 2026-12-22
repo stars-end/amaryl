@@ -110,7 +110,7 @@ function SettingsRow({
         )}
       </div>
       {children !== undefined && (
-        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">{children}</div>
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5">{children}</div>
       )}
     </div>
   )
@@ -545,7 +545,7 @@ function SystemSection({
       <SettingsHeading>Diagnostics</SettingsHeading>
       <SettingsCard className="divide-y divide-border">
         <SettingsRow title="Version &amp; refresh">
-          <span className="font-mono text-[11px] text-muted-foreground" data-testid="settings-internals">
+          <span className="font-mono text-[11px] break-words text-muted-foreground" data-testid="settings-internals">
             {`Amaryl ${internals?.version || ''} · ${demo ? 'demo' : 'live'} · auth ${authMode} · ${refresh}`}
           </span>
         </SettingsRow>

@@ -154,6 +154,11 @@ describe('Settings two-pane tabbed dialog source contracts', () => {
     assert.match(settings, /setPhoneView\('detail'\)/)
   })
 
+  it('wraps row controls and the version/refresh internals inside their cards', () => {
+    assert.match(settings, /ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1\.5/)
+    assert.match(settings, /font-mono text-\[11px\] break-words text-muted-foreground" data-testid="settings-internals"/)
+  })
+
   it('keeps every existing section and control testid in its new functional tab', () => {
     assert.match(settings, /data-testid="general-section"/)
     assert.match(settings, /aria-label="General"/)
