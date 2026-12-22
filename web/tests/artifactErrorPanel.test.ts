@@ -84,6 +84,14 @@ describe('ArtifactErrorsList', () => {
     assert.equal((list({ errors: many }).match(/data-testid="artifact-errors-row"/g) ?? []).length, 20)
   })
 
+  it('caps the list height and scrolls internally so twenty errors cannot push the frame away', () => {
+    const html = list({ errors: ERRORS, onSend: () => true })
+    const ol = /<ol\b[^>]*data-testid="artifact-errors-list"[^>]*>/i.exec(html)?.[0] ?? ''
+    assert.match(ol, /max-h-\[40vh\]/)
+    assert.match(ol, /overflow-y-auto/)
+    assert.match(ol, /overscroll-contain/)
+  })
+
   it('offers Send errors to draft, saying that nothing is sent', () => {
     const html = list({ errors: ERRORS, onSend: () => true })
     const send = /<button\b[^>]*data-testid="artifact-errors-send"[^>]*>/i.exec(html)?.[0] ?? ''

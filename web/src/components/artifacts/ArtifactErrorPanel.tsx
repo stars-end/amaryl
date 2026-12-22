@@ -102,7 +102,7 @@ export function ArtifactErrorsList({ errors, listId, onSend, sendNote = null, un
       <p className="m-0 text-[11px] text-muted-foreground">
         Raised inside the artifact’s sandboxed frame. Untrusted output of the artifact’s own script, shown as text.
       </p>
-      <ol id={listId} data-testid="artifact-errors-list" aria-label="Errors from the sandboxed artifact frame" className="m-0 flex list-none flex-col gap-1 p-0">
+      <ol id={listId} data-testid="artifact-errors-list" aria-label="Errors from the sandboxed artifact frame" className="m-0 flex max-h-[40vh] list-none flex-col gap-1 overflow-y-auto overscroll-contain p-0">
         {shown.map((error, index) => (
           <li
             key={`${error.kind}:${error.text}`}
