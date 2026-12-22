@@ -255,6 +255,61 @@ jobs:
         if: env.DOCS_ONLY != 'true'
         run: npm --prefix web test
 
+  # Lints human-facing UI copy in web/src with the vendored script under
+  # scripts/lint-copy (scope and banned words: .qa/lint-copy.json). The job
+  # always reports like the other web jobs; its lint step is gated on a
+  # changed-paths check so non-UI PRs skip it. When it does run it lints the
+  # whole scoped tree, not just changed files, so main stays clean.
+  lint-copy:
+    name: UI copy lint
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the base commit must be resolvable for the diff
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Detect changed UI copy paths
+        id: scope
+        env:
+          # pull_request: base branch tip. push: previous tip of the branch
+          # (all zeros when the branch is created).
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          ui_copy=false
+          if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "push" ]; then
+            # Fall back to the fork point from main when the base commit is not
+            # reachable (force-push, newly created branch).
+            base="$(git rev-parse -q --verify "$BASE_SHA^{commit}" 2>/dev/null || git merge-base HEAD origin/main)"
+            changed="$(git diff --no-renames --name-only "$base" HEAD -- web/src)"
+          else
+            # Manual dispatch: no diff to check, lint everything in scope.
+            changed="$(git ls-files -- web/src)"
+          fi
+          # Mirrors the scope in .qa/lint-copy.json: TypeScript/TSX under
+          # web/src, excluding tests, specs, mocks, fixtures and stories.
+          while IFS= read -r file; do
+            case "$file" in
+              *.test.*|*.spec.*|*/__tests__/*|*/__mocks__/*|*/fixtures/*|*.stories.*) continue ;;
+              web/src/*.ts|web/src/*.tsx) ui_copy=true; break ;;
+            esac
+          done <<< "$changed"
+          echo "ui_copy=$ui_copy" >> "$GITHUB_OUTPUT"
+          echo "UI copy paths changed: $ui_copy"
+      - name: Run UI copy lint
+        if: steps.scope.outputs.ui_copy == 'true'
+        run: |
+          set -euo pipefail
+          # scripts/lint-copy applies the scope globs from .qa/lint-copy.json.
+          git ls-files -z -- 'web/src/*.ts' 'web/src/*.tsx' > ui-copy-files.nul
+          python3 scripts/lint-copy/lint-copy --repo . --changed-files-file ui-copy-files.nul
+
   # The Cloudflare edge worker has its own lockfile, independent of web/.
   # Node 24 LTS matches the worker toolchain (engines floor is >= 22.19, set by
   # wrangler; vitest requires ^22.12 or ^24) and installs strictly from the
