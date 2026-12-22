@@ -497,6 +497,17 @@ jobs:
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
 
+      - name: Ordered list numbering screenshots (3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdown-lists-shots-shard${{ matrix.shard }}
+          path: e2e-shots/markdown-lists-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
+
       - name: Simplified sidebar screenshots (default/expanded 3440x1440 and 1440x900, phone 390x844)
         if: always() && env.DOCS_ONLY != 'true'
         uses: actions/upload-artifact@v4
@@ -716,7 +727,7 @@ jobs:
         sidebar-simplify-shots worker-count-shots phone-layout-shots settings-shots
         agy-accounts-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
-        needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots decision-artifacts-shots
+        needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots markdown-lists-shots decision-artifacts-shots
         inbox-priority-shots
         artifacts-shots review-shots
         widget-shots
@@ -871,6 +882,15 @@ jobs:
           name: schedules-shots
           path: schedules-shots/
           # The schedules gate writes all three on every green run.
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Ordered list numbering screenshots (3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdown-lists-shots
+          path: markdown-lists-shots/
+          # The markdown-lists gate writes all three on every green run.
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Decision artifacts screenshots (3440x1440 Home + docked rail, 1440x900, 390x844)

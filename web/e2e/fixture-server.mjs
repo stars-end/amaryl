@@ -560,15 +560,68 @@ async function handleArtifactFrameUpload(req, res, artifactId) {
 const SEED_TEXT = 'Here is the plan for this step. '
 const streams = new Map() // target -> { messages, chunks, clients:Set<res> }
 
+/**
+ * A synthetic conversation for the ordered-list numbering gate: a multi-line
+ * numbered user prompt, an assistant list interrupted by a paragraph, and
+ * nested bullets/continuations/fenced code inside a list starting at 4.
+ */
+function orderedListMessages(target) {
+  return [
+    {
+      id: `${target}-m0`,
+      role: 'user',
+      text: '1. foo\n2. Alerts\nline2\n3. bar',
+      at: now(),
+    },
+    {
+      id: `${target}-m1`,
+      role: 'assistant',
+      text: [
+        '1. First step',
+        '2. Second step',
+        '',
+        'Interrupting paragraph between steps.',
+        '',
+        '3. Third step',
+        '',
+        '```ts',
+        'const answer = 42',
+        '```',
+        '',
+        '4. Fourth step',
+      ].join('\n'),
+      at: now(),
+    },
+    {
+      id: `${target}-m2`,
+      role: 'assistant',
+      text: [
+        '4. Starts at four',
+        '   continuation detail',
+        '   - nested bullet',
+        '   - second bullet',
+        '   ```sh',
+        '   npm test',
+        '   ```',
+        '5. Continues at five',
+      ].join('\n'),
+      at: now(),
+    },
+  ]
+}
+
 function streamFor(target) {
   let s = streams.get(target)
   if (!s) {
-    const messages = Array.from({ length: 24 }, (_, i) => ({
-      id: `${target}-m${i}`,
-      role: i % 2 === 0 ? 'user' : 'assistant',
-      text: `${SEED_TEXT}(${i + 1}) `.repeat(6).trim(),
-      at: now(),
-    }))
+    const messages =
+      target === 'sable-ridge:agy'
+        ? orderedListMessages(target)
+        : Array.from({ length: 24 }, (_, i) => ({
+            id: `${target}-m${i}`,
+            role: i % 2 === 0 ? 'user' : 'assistant',
+            text: `${SEED_TEXT}(${i + 1}) `.repeat(6).trim(),
+            at: now(),
+          }))
     s = { messages, chunks: 0, clients: new Set() }
     streams.set(target, s)
   }
