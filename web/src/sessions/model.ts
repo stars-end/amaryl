@@ -6,6 +6,7 @@ import {
   isLive,
   leadBase,
   rawWorkerLabel,
+  targetDisplayLabel,
   targetLabel,
   visibleWorkers,
   workerHostTag,
@@ -14,7 +15,7 @@ import {
 import { DEFAULT_SIDEBAR_CONFIG, normalizeSidebarConfig } from '../shell/sidebarRailModel.ts'
 import type { LeadRow, ReviewTarget, SidebarConfig, WorkerSession } from '../types'
 
-export { isAgy, isCfHarness, isLive, leadBase, targetLabel, visibleWorkers, workerHostTag, workerKey }
+export { isAgy, isCfHarness, isLive, leadBase, targetDisplayLabel, targetLabel, visibleWorkers, workerHostTag, workerKey }
 
 export type PaneSide = 'left' | 'right'
 export type PaneState = { targetName: string; url: string | null; label?: string }

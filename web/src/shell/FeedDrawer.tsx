@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils'
 import { DeliveryTag } from '../components/Delivery'
 import { formatAlertRelativeAge, formatAlertSource } from '../hooks/softAlertModel'
 import type { BoardResponse, LeadRow, ProductScope, QueueItem, SoftAlert } from '../types'
-import { repoDisplayName, resolveRepoShortNameForItem } from '../views/homeScopesModel'
+import { ownerDisplayLabel, repoDisplayName, resolveRepoShortNameForItem } from '../views/homeScopesModel'
 import { formatPTTooltip } from '../utils/time'
 import { AgyStar } from './Emblem'
 import type { FeedItem } from './feedModel'
@@ -83,6 +83,7 @@ function InlineAskCard({
   expanded,
   passkey,
   repoLabel,
+  leads,
   onToggle,
   onSubmitAnswer,
   onDiscussAgy,
@@ -92,6 +93,7 @@ function InlineAskCard({
   expanded: boolean
   passkey: boolean
   repoLabel: string
+  leads: LeadRow[]
   onToggle: () => void
   onSubmitAnswer: (id: string, body: string) => Promise<boolean>
   onDiscussAgy?: () => void
@@ -156,7 +158,7 @@ function InlineAskCard({
           </span>
           <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
             {item.red_zone && <Badge variant="risk">Red Zone</Badge>}
-            {item.owner_label && item.owner_label !== 'No owner' && <span>{item.owner_label}</span>}
+            {item.owner_label && item.owner_label !== 'No owner' && <span>{ownerDisplayLabel(item.owner_label, leads)}</span>}
             {item.age && <span className="font-mono">{item.age}</span>}
           </span>
         </span>
@@ -460,6 +462,7 @@ export function FeedDrawer(props: Props) {
                   expanded={expandedAsk === item.id}
                   passkey={props.passkey}
                   repoLabel={repoDisplayName(repoLabel, leads)}
+                  leads={leads}
                   onToggle={() => setExpandedAsk((cur) => (cur === item.id ? null : item.id))}
                   onSubmitAnswer={async (id, body) => {
                     const ok = await props.onSubmitAnswer(id, body)
@@ -672,7 +675,7 @@ export function FeedDrawer(props: Props) {
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                     <DeliveryTag delivery={w.delivery} />
-                    {w.owner_label && w.owner_label !== 'No owner' && <span>{w.owner_label}</span>}
+                    {w.owner_label && w.owner_label !== 'No owner' && <span>{ownerDisplayLabel(w.owner_label, leads)}</span>}
                   </span>
                 </span>
               </button>

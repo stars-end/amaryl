@@ -6,6 +6,7 @@ import type { MenuItem } from '../shell/RowMenu'
 import { FeedButton } from '../shell/FeedButton'
 import { RefreshButton } from '../shell/RefreshButton'
 import type { BeadActionParams, IntentItem, LeadRow, WorkEntry, WorkLane } from '../types'
+import { repoDisplayName } from '../views/homeScopesModel'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import { EmptyState, ListSkeleton } from './issues/EmptyState'
 import { IssueRow } from './issues/IssueRow'
@@ -130,7 +131,7 @@ export function WorkView({
             <section key={lane.lane} aria-label={lane.lane}>
               <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-border bg-muted px-5 py-2 max-md:px-2.5">
                 <h3 className="truncate text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  {lane.lane}
+                  {repoDisplayName(lane.lane, leads)}
                 </h3>
                 <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
                   {lane.in_flight.length} active · {lane.stuck.length} stuck · {lane.shipped.length} shipped

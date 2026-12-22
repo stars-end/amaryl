@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
-import type { SoftAlert } from '../types'
+import type { LeadRow, SoftAlert } from '../types'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatTodayLabel, getDisplayTimeZone } from '../utils/time'
 import type { HomeInboxData, HomeInboxSelection } from './inboxUnifiedModel'
@@ -33,6 +33,8 @@ export interface UnifiedInboxViewProps {
   briefRefreshErrors?: Record<string, string>
   /** Repo name -> OKLCH hue in degrees, the same hue the sidebar gives that repo. */
   repoHues?: Record<string, number>
+  /** Lead rows, for a configured display_name on a brief's product label. Display only. */
+  leads?: LeadRow[]
   /** Defaults to `split`. */
   layout?: UnifiedInboxLayout
   onSelect: (key: string) => void
@@ -76,6 +78,7 @@ export function UnifiedInboxView({
   refreshingBriefs,
   briefRefreshErrors,
   repoHues,
+  leads = [],
   layout = 'split',
   onSelect,
   onBack,
@@ -148,6 +151,7 @@ export function UnifiedInboxView({
           refreshingBriefs={refreshingBriefs}
           briefRefreshErrors={briefRefreshErrors}
           repoHues={repoHues}
+          leads={leads}
           divided={showDetail}
           dividedFrom={stacked ? 'below' : 'right'}
           titleBar={!stacked}
@@ -165,6 +169,7 @@ export function UnifiedInboxView({
           ask={ask}
           refreshingBriefs={refreshingBriefs}
           briefRefreshErrors={briefRefreshErrors}
+          leads={leads}
           onBack={onBack}
           onOpenSession={onOpenSession}
           onDetail={onDetail}

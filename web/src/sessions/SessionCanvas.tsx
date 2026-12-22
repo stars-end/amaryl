@@ -28,6 +28,7 @@ import {
   isLive,
   leadBase,
   paneProblem,
+  targetDisplayLabel,
   targetLabel,
   targetPaneUrl,
   workerHostTag,
@@ -1114,7 +1115,7 @@ function PhoneRepoSheet({ open, groups, current, onPick, onClose }: {
             >
               <p className="flex items-center gap-1.5 px-1.5 pt-1.5 pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 <span className="am-switcher__dot size-2 shrink-0 rounded-full" aria-hidden />
-                <span className="truncate" data-testid="phone-repo-sheet-group-name">{g.repo}</span>
+                <span className="truncate" data-testid="phone-repo-sheet-group-name">{g.label}</span>
               </p>
               {g.rows.map((r) => (
                 <button
@@ -1192,7 +1193,7 @@ function EmptyCanvas({
                 <span className="oc-glyph" data-tone={vis.tone}>
                   {vis.glyph}
                 </span>
-                <span className="truncate">{targetLabel(t.target_name)}</span>
+                <span className="truncate">{targetDisplayLabel(t.target_name, model.leadRow(t.target_name))}</span>
                 {isLive(t.state) && <span className="oc-dot oc-dot--live ml-auto" />}
               </Button>
             )

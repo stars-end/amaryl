@@ -7,9 +7,9 @@ import { ArrowLeft, Check, ExternalLink, MessageSquare, RefreshCw, ScrollText } 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { formatBriefTime } from '../views/homeScopesModel'
+import { formatBriefTime, resolveProductDisplayName } from '../views/homeScopesModel'
 import { formatPTTooltip } from '../utils/time'
-import type { SoftAlert } from '../types'
+import type { LeadRow, SoftAlert } from '../types'
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { reviewForInboxItem } from '../lib/reviewLinks'
 import type { InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
@@ -35,6 +35,8 @@ export interface UnifiedInboxPaneProps {
   refreshingBriefs?: ReadonlySet<string>
   /** Per-repo brief refresh failure copy. */
   briefRefreshErrors?: Record<string, string>
+  /** Lead rows, for a configured display_name on a brief's product label. Display only. */
+  leads?: LeadRow[]
   onBack: () => void
   onOpenSession: (targetName: string) => void
   onDetail: (issueId: string) => void
@@ -274,6 +276,7 @@ function BriefPane({
   isNarrow,
   refreshing,
   refreshError,
+  leads,
   onBack,
   onRefresh,
 }: {
@@ -281,6 +284,7 @@ function BriefPane({
   isNarrow: boolean
   refreshing: boolean
   refreshError?: string
+  leads: LeadRow[]
   onBack: () => void
   onRefresh?: () => void
 }) {
@@ -288,6 +292,7 @@ function BriefPane({
   const stale = briefStale(product)
   const briefClock = formatBriefTime(product.updated_at)
   const tracks = briefTracks(product)
+  const name = resolveProductDisplayName(item.repo, [product], leads)
   const clock = refreshing
     ? `Brief · ${briefClock} · writing new brief…`
     : stale
@@ -298,8 +303,8 @@ function BriefPane({
 
   return (
     <div data-testid="brief-pane" data-repo={item.repo} className="flex h-full min-h-0 flex-col overflow-y-auto bg-background">
-      <PaneHeader label={product.product_name || item.repo} isNarrow={isNarrow} onBack={onBack}>
-        {product.product_name || item.repo}
+      <PaneHeader label={name} isNarrow={isNarrow} onBack={onBack}>
+        {name}
       </PaneHeader>
       <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-5 py-5 max-sm:px-4">
         <header className="flex flex-col gap-2">
@@ -320,7 +325,7 @@ function BriefPane({
             )}
           </div>
           <h2 className="m-0 text-[19px] leading-snug font-semibold tracking-tight text-foreground">
-            <span data-testid="brief-name">{product.product_name || item.repo}</span>
+            <span data-testid="brief-name">{name}</span>
             {product.is_platform && (
               <span className="ml-2 align-middle text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">Platform</span>
             )}
@@ -332,7 +337,7 @@ function BriefPane({
                 variant="outline"
                 size="sm"
                 data-testid="brief-refresh"
-                aria-label={`Refresh ${product.product_name || item.repo} brief`}
+                aria-label={`Refresh ${name} brief`}
                 disabled={refreshing}
                 onClick={onRefresh}
               >
@@ -456,6 +461,7 @@ export function UnifiedInboxPane({
   ask,
   refreshingBriefs,
   briefRefreshErrors,
+  leads = [],
   onBack,
   onOpenSession,
   onDetail,
@@ -488,6 +494,7 @@ export function UnifiedInboxPane({
           isNarrow={isNarrow}
           refreshing={refreshingBriefs?.has(selected.item.repo) ?? false}
           refreshError={briefRefreshErrors?.[selected.item.repo]}
+          leads={leads}
           onBack={onBack}
           onRefresh={onRefreshBrief ? () => onRefreshBrief(selected.item.repo) : undefined}
         />

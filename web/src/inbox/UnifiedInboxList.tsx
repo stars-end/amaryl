@@ -13,7 +13,8 @@ import { AgyStar } from '../shell/Emblem'
 import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import type { WebPushHandle } from '../hooks/useWebPush'
-import { formatBriefTime } from '../views/homeScopesModel'
+import type { LeadRow } from '../types'
+import { formatBriefTime, resolveProductDisplayName } from '../views/homeScopesModel'
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { reviewForInboxItem } from '../lib/reviewLinks'
 import { OpenReviewAction } from '../components/OpenReviewAction'
@@ -53,6 +54,8 @@ export interface UnifiedInboxListProps {
   briefRefreshErrors?: Record<string, string>
   /** Repo name -> OKLCH hue in degrees, the same hue the sidebar gives that repo. */
   repoHues?: Record<string, number>
+  /** Lead rows, for a configured display_name on a brief's product label. Display only. */
+  leads?: LeadRow[]
   /** A reading pane shares this view with the list: the list carries the rule between them. */
   divided?: boolean
   /** Which edge of the list the pane is on. Defaults to `right`. */
@@ -78,6 +81,8 @@ export interface UnifiedInboxRowProps {
   item: UnifiedInboxReadingItem
   selected: HomeInboxSelection
   repoHues?: Record<string, number>
+  /** Lead rows, for a configured display_name on a brief's product label. Display only. */
+  leads?: LeadRow[]
   refreshingBriefs?: ReadonlySet<string>
   briefRefreshErrors?: Record<string, string>
   onSelect: (key: string) => void
@@ -155,7 +160,7 @@ function RowButton({
  * One reading row, rendered by its kind. The testid, the data attributes and
  * the class strings are the e2e gates' contract: change them there too.
  */
-export function UnifiedInboxRow({ item, selected, repoHues, refreshingBriefs, briefRefreshErrors, onSelect, onRefreshBrief, reviewLinks, onOpenReview }: UnifiedInboxRowProps) {
+export function UnifiedInboxRow({ item, selected, repoHues, leads = [], refreshingBriefs, briefRefreshErrors, onSelect, onRefreshBrief, reviewLinks, onOpenReview }: UnifiedInboxRowProps) {
   const isSelected = selected.kind === item.kind && selected.key === item.key
   if (item.kind === 'artifact') {
     const meta = artifactMeta(item)
@@ -206,7 +211,7 @@ export function UnifiedInboxRow({ item, selected, repoHues, refreshingBriefs, br
     const refreshing = refreshingBriefs?.has(item.repo) ?? false
     const refreshError = briefRefreshErrors?.[item.repo]
     const stale = briefStale(item.product)
-    const name = item.product.product_name || item.repo
+    const name = resolveProductDisplayName(item.repo, [item.product], leads)
     return (
       <div
         className={cn('mb-1 flex items-center rounded-lg border border-transparent transition-colors', rowTone(isSelected))}
@@ -365,6 +370,7 @@ export function UnifiedInboxList({
   refreshingBriefs,
   briefRefreshErrors,
   repoHues,
+  leads = [],
   divided = false,
   dividedFrom = 'right',
   titleBar = true,
@@ -515,6 +521,8 @@ export function UnifiedInboxList({
         items={data.briefs}
         emptyCopy={emptySectionCopy('briefings')}
         selected={selected}
+        repoHues={repoHues}
+        leads={leads}
         refreshingBriefs={refreshingBriefs}
         briefRefreshErrors={briefRefreshErrors}
         onSelect={onSelect}

@@ -503,10 +503,36 @@ export function repoDisplayName(repo: string, leads: LeadRow[]): string {
 export function resolveProductDisplayName(repo: string, products: ProductScope[] = [], leads: LeadRow[] = []): string {
   const clean = repo.trim()
   if (!clean) return 'Workspace'
+  const row = leads.find((l) =>
+    [l.repo, l.slug].some((key) => (key || '').trim().toLowerCase() === clean.toLowerCase()),
+  )
+  // A configured lead display_name is the terminal display step and wins over a product
+  // scope's name; else the product name, else the bare repo. The canonical `repo` itself
+  // is never changed.
+  const configured = row?.display_name?.trim()
+  if (configured) return configured
   const hit = products.find((p) => p.repo.toLowerCase() === clean.toLowerCase())
-  // Terminal display step only: a product scope's name wins, else the lead's display_name
-  // (`repoDisplayName`), else the bare repo. The canonical `repo` itself is never changed.
-  return hit?.product_name?.trim() || repoDisplayName(clean, leads)
+  return hit?.product_name?.trim() || clean
+}
+
+/**
+ * The owner label a Feed row shows: a leading canonical repo or slug is rewritten to the
+ * owning lead's configured `display_name`, keeping any trailing role suffix (`owner`,
+ * `worker`, ...). Labels that do not start with a renamed lead's repo/slug are untouched.
+ * Display only: every key, filter and link stays canonical.
+ */
+export function ownerDisplayLabel(label: string, leads: LeadRow[] = []): string {
+  const raw = (label || '').trim()
+  if (!raw) return raw
+  const match = /^(\S+)([\s\S]*)$/.exec(raw)
+  if (!match) return raw
+  const [, token, rest] = match
+  const row = leads.find((l) =>
+    [l.repo, l.slug].some((key) => (key || '').trim().toLowerCase() === token.toLowerCase()),
+  )
+  const display = row?.display_name?.trim()
+  if (!display) return raw
+  return display + rest
 }
 
 const CHILD_STATUS_ORDER: Record<string, number> = {
