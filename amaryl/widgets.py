@@ -2,7 +2,8 @@
 
 A widget is a small, declarative JSON object an agent puts in its reply so the
 board can show it as a structured block (a choice list, a comparison, a table,
-a diagram, a gallery, a KPI strip). The wire format is one fenced code block:
+a diagram, a gallery, a KPI strip, a chart). The wire format is one fenced code
+block:
 
     ```amaryl-widget
     {"kind": "choices", "prompt": "Ship it?", "options": [{"label": "Ship"}, {"label": "Hold"}]}
@@ -11,7 +12,7 @@ a diagram, a gallery, a KPI strip). The wire format is one fenced code block:
 Rules, all enforced here on the server:
 
 - Exactly one JSON object per block; nothing but the block inside the fence.
-- ``kind`` is one of the six known kinds and every other field must be one the
+- ``kind`` is one of the seven known kinds and every other field must be one the
   kind declares (no extra fields, at any depth).
 - Block size is capped in bytes, and so is the number of widgets per message.
 - Text fields are plain text: no HTML tags, no ``javascript:`` URLs, no
@@ -55,8 +56,14 @@ MAX_URL_CHARS = 2_000
 
 KPI_UNITS = ("usd", "percent", "count", "duration_ms")
 KPI_TONES = ("neutral", "live", "attn", "risk")
+CHART_TYPES = ("bar", "line")
+CHART_TONES = ("accent", "live", "attn", "risk", "muted")
+MAX_CHART_POINTS = 24
+MAX_CHART_SERIES = 4
 
-WIDGET_KINDS: tuple[str, ...] = ("choices", "compare", "table", "diagram", "gallery", "kpi_strip")
+WIDGET_KINDS: tuple[str, ...] = (
+    "choices", "compare", "table", "diagram", "gallery", "kpi_strip", "chart",
+)
 
 # Field sets per kind. `required` must be present; `optional` may be. Anything else is an error.
 _SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
@@ -66,6 +73,10 @@ _SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "diagram": (frozenset({"kind", "source"}), frozenset({"title"})),
     "gallery": (frozenset({"kind", "items"}), frozenset({"title"})),
     "kpi_strip": (frozenset({"kind", "items"}), frozenset({"title"})),
+    "chart": (
+        frozenset({"kind", "chart_type", "labels", "series"}),
+        frozenset({"title", "unit", "reference_line"}),
+    ),
 }
 
 # A tag opening (`<script`, `</div>`, `<!--`, `<!DOCTYPE`, `<?php`) or a comment close. Text such
@@ -246,6 +257,64 @@ def validate_kpi_items(items: Any, where: str, *, error_cls: type[Exception] = W
             raise error_cls(f"{iw}.tone must be neutral, live, attn or risk")
 
 
+_CHART_SERIES_FIELDS = frozenset({"name", "values", "tone"})
+_CHART_REFERENCE_FIELDS = frozenset({"value", "label"})
+
+
+def _check_chart_number(value: Any, where: str, *, error_cls: type[Exception]) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise error_cls(f"{where} must be a finite number")
+
+
+def validate_chart(obj: dict[str, Any], where: str, *, error_cls: type[Exception] = WidgetError) -> None:
+    """Shared closed-shape validation for ``chart`` (widget + decision artifact)."""
+    if obj["chart_type"] not in CHART_TYPES:
+        raise error_cls(f"{where}.chart_type must be bar or line")
+    if "unit" in obj and obj["unit"] not in KPI_UNITS:
+        raise error_cls(f"{where}.unit must be usd, percent, count or duration_ms")
+    labels = obj["labels"]
+    if not isinstance(labels, list) or not (2 <= len(labels) <= MAX_CHART_POINTS):
+        raise error_cls(f"{where}.labels must be a list of 2 to {MAX_CHART_POINTS} labels")
+    for i, label in enumerate(labels):
+        _check_plain_text(label, f"{where}.labels[{i}]", error_cls=error_cls)
+    series = obj["series"]
+    if not isinstance(series, list) or not (1 <= len(series) <= MAX_CHART_SERIES):
+        raise error_cls(f"{where}.series must be a list of 1 to {MAX_CHART_SERIES} series")
+    for i, item in enumerate(series):
+        iw = f"{where}.series[{i}]"
+        if not isinstance(item, dict):
+            raise error_cls(f"{iw} must be an object")
+        extra = set(item) - _CHART_SERIES_FIELDS
+        if extra:
+            raise error_cls(f"{iw}: unexpected field(s) {sorted(extra)}")
+        missing = {"name", "values"} - set(item)
+        if missing:
+            raise error_cls(f"{iw}: missing field(s) {sorted(missing)}")
+        _check_plain_text(item["name"], f"{iw}.name", error_cls=error_cls)
+        values = item["values"]
+        if not isinstance(values, list) or len(values) != len(labels):
+            raise error_cls(f"{iw}.values must be a list of exactly {len(labels)} values")
+        for j, value in enumerate(values):
+            if value is None:
+                continue
+            _check_chart_number(value, f"{iw}.values[{j}]", error_cls=error_cls)
+        if "tone" in item and item["tone"] not in CHART_TONES:
+            raise error_cls(f"{iw}.tone must be accent, live, attn, risk or muted")
+    if "reference_line" in obj:
+        ref = obj["reference_line"]
+        rw = f"{where}.reference_line"
+        if not isinstance(ref, dict):
+            raise error_cls(f"{rw} must be an object")
+        extra = set(ref) - _CHART_REFERENCE_FIELDS
+        if extra:
+            raise error_cls(f"{rw}: unexpected field(s) {sorted(extra)}")
+        missing = {"value", "label"} - set(ref)
+        if missing:
+            raise error_cls(f"{rw}: missing field(s) {sorted(missing)}")
+        _check_chart_number(ref["value"], f"{rw}.value", error_cls=error_cls)
+        _check_plain_text(ref["label"], f"{rw}.label", error_cls=error_cls)
+
+
 def _check_cell(value: Any, where: str) -> None:
     if value is None or isinstance(value, bool) or (isinstance(value, (int, float)) and value == value):
         return
@@ -345,6 +414,11 @@ def _validate_kpi_strip(obj: dict[str, Any]) -> None:
     validate_kpi_items(obj["items"], "kpi_strip.items")
 
 
+def _validate_chart(obj: dict[str, Any]) -> None:
+    _check_title(obj, "chart")
+    validate_chart(obj, "chart")
+
+
 def _is_https_url(src: str) -> bool:
     from urllib.parse import urlsplit
 
@@ -379,6 +453,7 @@ _VALIDATORS = {
     "diagram": _validate_diagram,
     "gallery": _validate_gallery,
     "kpi_strip": _validate_kpi_strip,
+    "chart": _validate_chart,
 }
 
 

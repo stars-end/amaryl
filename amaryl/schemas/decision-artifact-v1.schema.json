@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/stars-end/amaryl/main/amaryl/schemas/decision-artifact-v1.schema.json",
   "title": "Amaryl decision artifact v1",
-  "description": "One validated decision artifact on a human gate. The gate metadata key decision_artifacts holds a compact sorted JSON array of 1-8 of these (<= 24576 bytes); decision_layout holds an optional layout JSON (<= 4096 bytes, <= 24 nodes). Every object is closed at every depth. Text fields are plain text: no HTML tags, entities, script or javascript:/data: URLs. Inline artifacts (table, compare, diagram, gallery, kpi_strip) render client-side; live refs (live_pool, live_quota, live_evals, live_shipping, live_bead_tree) hydrate server-side from local readers only; Group C artifacts (param_picker, approval_matrix, at most one per card) validate and pass through display-only.",
+  "description": "One validated decision artifact on a human gate. The gate metadata key decision_artifacts holds a compact sorted JSON array of 1-8 of these (<= 24576 bytes); decision_layout holds an optional layout JSON (<= 4096 bytes, <= 24 nodes). Every object is closed at every depth. Text fields are plain text: no HTML tags, entities, script or javascript:/data: URLs. Inline artifacts (table, compare, diagram, gallery, kpi_strip, chart) render client-side; live refs (live_pool, live_quota, live_evals, live_shipping, live_bead_tree) hydrate server-side from local readers only; Group C artifacts (param_picker, approval_matrix, at most one per card) validate and pass through display-only.",
   "type": "object",
   "oneOf": [
     {
@@ -40,6 +40,9 @@
     },
     {
       "$ref": "#/$defs/kpi_strip"
+    },
+    {
+      "$ref": "#/$defs/chart"
     }
   ],
   "$defs": {
@@ -969,6 +972,119 @@
           "items": {
             "$ref": "#/$defs/kpiItem"
           }
+        }
+      }
+    },
+    "chartType": {
+      "enum": [
+        "bar",
+        "line"
+      ]
+    },
+    "chartTone": {
+      "enum": [
+        "accent",
+        "live",
+        "attn",
+        "risk",
+        "muted"
+      ]
+    },
+    "chartValue": {
+      "oneOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "chartSeries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "values"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/shortText"
+        },
+        "values": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 24,
+          "items": {
+            "$ref": "#/$defs/chartValue"
+          }
+        },
+        "tone": {
+          "$ref": "#/$defs/chartTone"
+        }
+      }
+    },
+    "chartReferenceLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "label"
+      ],
+      "properties": {
+        "value": {
+          "type": "number"
+        },
+        "label": {
+          "$ref": "#/$defs/shortText"
+        }
+      }
+    },
+    "chart": {
+      "description": "A pure declarative SVG chart: 2-24 labels and 1-4 named series of numeric values (null leaves a gap); optional unit formats values via the typed cell formatter, and optional reference_line draws a dashed labelled line. series[].tone styles that series (legend chip and mark colour): accent, live, attn, risk or muted. Display only; never a gate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "chart_type",
+        "labels",
+        "series"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/artifactId"
+        },
+        "kind": {
+          "const": "chart"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "chart_type": {
+          "$ref": "#/$defs/chartType"
+        },
+        "unit": {
+          "$ref": "#/$defs/kpiUnit"
+        },
+        "labels": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 24,
+          "items": {
+            "$ref": "#/$defs/shortText"
+          }
+        },
+        "series": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/chartSeries"
+          }
+        },
+        "reference_line": {
+          "$ref": "#/$defs/chartReferenceLine"
         }
       }
     }
