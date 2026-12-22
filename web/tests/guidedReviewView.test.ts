@@ -352,16 +352,24 @@ function routingFetch(review: unknown, prStatus: { status: number; body: unknown
   const calls: { url: string; method: string }[] = []
   const realNow = Date.now
   let clockOffset = 0
+  let throwAttempts = 0
+  let markThrowSettled: () => void = () => {}
+  const throwSettled = new Promise<void>((resolve) => {
+    markThrowSettled = resolve
+  })
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     calls.push({ url, method: init?.method ?? 'GET' })
     if (url.includes('/api/review/pr-status')) {
       if (prStatus === 'throw') {
         // `fetchRetry` retries a thrown read with backoff for 8s. Jump the
-        // clock past that budget so the throw fails fast and leaves no timer
-        // that could call the next test's fetch mock.
+        // clock past that budget so the retry fails fast; `throwSettled`
+        // resolves on that second attempt so the test can wait it out before
+        // cleanup, leaving no timer that could call the next test's fetch mock.
+        throwAttempts += 1
         clockOffset += 10_000
         Date.now = () => realNow() + clockOffset
+        if (throwAttempts >= 2) markThrowSettled()
         throw new TypeError('network down')
       }
       if (prStatus === 'hang') return new Promise<Response>(() => {})
@@ -378,6 +386,7 @@ function routingFetch(review: unknown, prStatus: { status: number; body: unknown
   return {
     fetch: fetch as typeof globalThis.fetch,
     calls,
+    settled: prStatus === 'throw' ? throwSettled : Promise.resolve(),
     restore: () => {
       Date.now = realNow
     },
@@ -406,6 +415,7 @@ async function mountRouting(
   return {
     host,
     calls: routed.calls,
+    settled: routed.settled,
     cleanup: async () => {
       try {
         await act(async () => root.unmount())
@@ -502,8 +512,13 @@ describe('ReviewView: live PR status', () => {
   })
 
   it('fails closed with "Could not check" when the read throws', async () => {
-    const { host, cleanup } = await mountRouting(REVIEW_WITH_PR, 'throw')
+    const { host, cleanup, settled } = await mountRouting(REVIEW_WITH_PR, 'throw')
     try {
+      // Wait out the retry's 400ms backoff so no timer outlives this test's fetch mock.
+      await act(async () => {
+        await settled
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
       const approve = host.querySelector('[data-testid="review-approve"]')
       assert.ok(approve)
       assert.equal(approve.hasAttribute('disabled'), true)
