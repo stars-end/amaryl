@@ -12,6 +12,7 @@ import type { BeadActionParams, CompactIssue, IntentItem, LeadRow, TriageItem, T
 import { BatchActionBar } from './issues/BatchActionBar'
 import { EmptyState, ListSkeleton } from './issues/EmptyState'
 import { IssueRow } from './issues/IssueRow'
+import { repoDisplayName } from '../views/homeScopesModel'
 import {
   countCrossFilterMatches,
   pruneSelection,
@@ -381,7 +382,7 @@ export function TriageView({
                       !isCollapsed && 'rotate-90',
                     )}
                   />
-                  <span className="min-w-0 truncate">{name}</span>
+                  <span className="min-w-0 truncate">{repoDisplayName(name, leads)}</span>
                   <span className="font-mono text-[10px] font-medium tabular-nums">
                     · {rows.length}
                   </span>

@@ -194,6 +194,27 @@ describe('ArtifactsView (static render)', () => {
     assert.match(html, /data-repo="harbor-lane"/)
   })
 
+  it('shows a lead display_name on the repo chip, while the filter key stays the canonical repo', () => {
+    const leads = [
+      {
+        slug: 'lumen-park', lead: 'lead-lumen', repo: 'lumen-park', status: 'idle', summary: '', age: '',
+        display_name: 'Lumen Park Studio',
+      },
+      { slug: 'harbor-lane', lead: 'lead-harbor', repo: 'harbor-lane', status: 'idle', summary: '', age: '' },
+    ]
+    const picked: Array<string | null> = []
+    const html = render({ ...base, leads, onRepoChange: (r: string | null) => picked.push(r) })
+    const options = [...html.matchAll(/<button\b[^>]*data-testid="gallery-repo-option"[^>]*>([\s\S]*?)<\/button>/g)]
+    const textOf = (repo: string) => options.find((m) => attr(m[0], 'data-repo') === repo)?.[1].replace(/<[^>]+>/g, '').trim()
+    // The visible label carries the display name; the unrenamed repo is untouched.
+    assert.match(textOf('lumen-park') ?? '', /Lumen Park Studio/)
+    assert.match(textOf('harbor-lane') ?? '', /harbor-lane/)
+    assert.doesNotMatch(textOf('harbor-lane') ?? '', /Lumen/)
+    // The key never changes: the option's data-repo is the canonical slug.
+    assert.ok(options.some((m) => attr(m[0], 'data-repo') === 'lumen-park'))
+    assert.ok(!options.some((m) => attr(m[0], 'data-repo') === 'Lumen Park Studio'))
+  })
+
   it('shows only the one repo when filtered, and marks that option active', () => {
     const html = render({ ...base, repo: 'lumen-park' })
     assert.equal(rows(html).length, 2)
