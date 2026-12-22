@@ -3215,6 +3215,7 @@ export function App() {
           void refreshSpeed(next)
         }}
         onRefreshSpeed={(force) => void refreshSpeed(speedWindowRef.current, Boolean(force))}
+        leads={board?.leads}
         alertsCount={blockerAlertsCount}
         unreadFeed={hasUnreadFeed}
         onToggleFeed={() => toggleFeed()}
@@ -3231,6 +3232,7 @@ export function App() {
     view = (
       <ArtifactsView
         artifacts={artifacts}
+        leads={board?.leads}
         repo={normalizeRepoFilter(route.repo)}
         selectedId={route.artifactId ?? null}
         loading={artifactsLoading}

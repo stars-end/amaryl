@@ -8,7 +8,7 @@
  * the snapshot, `null` renders as "unknown" (never 0), and a panel with no data
  * collapses to one muted line instead of an empty card.
  */
-import { useMemo } from 'react'
+import { createContext, useContext, useMemo } from 'react'
 import { Activity, Clock3, Cpu, GitPullRequest, Server } from 'lucide-react'
 import { ListSkeleton } from '../components/issues/EmptyState'
 import { Badge } from '@/components/ui/badge'
@@ -17,8 +17,16 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { cn } from '@/lib/utils'
 import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
-import type { ShippingSpeedPrimitive, ShippingSpeedResponse } from '../types'
+import type { LeadRow, ShippingSpeedPrimitive, ShippingSpeedResponse } from '../types'
 import { formatPT } from '../utils/time'
+import { repoDisplayName } from './homeScopesModel'
+
+/**
+ * Board lead rows for the repo labels' display text. Provided once by `FleetSpeedView` and read
+ * only where a repo name is rendered, so the five panel bodies keep their `prim` / `data` props.
+ * Keys, titles and every value stay on the canonical repo.
+ */
+const LeadRowsContext = createContext<LeadRow[]>([])
 import {
   PRIMITIVE_LABELS,
   PRIMITIVE_ORDER,
@@ -61,6 +69,8 @@ export interface FleetSpeedViewProps {
   error: string | null
   onChangeWindow: (window: SpeedWindow) => void
   onRefresh: (force?: boolean) => void
+  /** Board lead rows, for repo labels' display text only (keys and titles stay on the repo). */
+  leads?: LeadRow[]
 }
 
 const PRIMITIVE_ICONS: Record<PrimitiveName, typeof Activity> = {
@@ -198,6 +208,7 @@ const BAR_TONE_BY_STATUS: Record<SpeedStatus, 'default' | 'live' | 'attn' | 'ris
 }
 
 function WaterfallBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: ShippingSpeedResponse | null }) {
+  const leads = useContext(LeadRowsContext)
   const stages = stageDurations(prim.stages)
   const scale = waterfallScale(stages)
   const repos = asArray<NonNullable<ShippingSpeedPrimitive['repos']>[number]>(prim.repos)
@@ -246,7 +257,7 @@ function WaterfallBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Shi
               return (
                 <li key={repo.repo} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 py-1.5 text-xs first:pt-0 last:pb-0">
                   <span className="min-w-0 max-w-[12rem] truncate font-mono font-medium text-foreground" title={repo.repo}>
-                    {repo.repo}
+                    {repoDisplayName(repo.repo, leads)}
                   </span>
                   <span className="min-w-0 font-mono tabular-nums text-muted-foreground">
                     {STAGE_ORDER.map((s) =>
@@ -270,6 +281,7 @@ function WaterfallBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Shi
 }
 
 function CiBurnBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: ShippingSpeedResponse | null }) {
+  const leads = useContext(LeadRowsContext)
   const workflows = asArray<NonNullable<ShippingSpeedPrimitive['top_workflows']>[number]>(prim.top_workflows)
   const steps = asArray<NonNullable<ShippingSpeedPrimitive['slowest_steps']>[number]>(prim.slowest_steps)
   const maxMinutes = Math.max(0, ...workflows.map((w) => w.minutes ?? 0))
@@ -308,7 +320,7 @@ function CiBurnBody({ prim, data }: { prim: ShippingSpeedPrimitive; data: Shippi
         ) : (
           steps.map((entry) => (
             <div key={entry.repo} className="flex min-w-0 flex-col gap-1">
-              <span className="font-mono text-[11px] font-medium text-foreground">{entry.repo}</span>
+              <span className="font-mono text-[11px] font-medium text-foreground">{repoDisplayName(entry.repo, leads)}</span>
               <TopN
                 items={entry.steps}
                 render={(s) => (
@@ -647,7 +659,7 @@ function PrimitiveStrip({ data }: { data: ShippingSpeedResponse | null }) {
   )
 }
 
-export function FleetSpeedView({ data, window, loading, refreshing: _refreshing, error, onChangeWindow, onRefresh }: FleetSpeedViewProps) {
+export function FleetSpeedView({ data, window, loading, refreshing: _refreshing, error, onChangeWindow, onRefresh, leads = [] }: FleetSpeedViewProps) {
   const status = bannerStatus(data)
   const pick = useMemo(() => bottleneck(data), [data])
   const generatedAt = data?.snapshot?.generated_at ?? null
@@ -753,13 +765,15 @@ export function FleetSpeedView({ data, window, loading, refreshing: _refreshing,
         </section>
 
         {/* The five universal primitive panels */}
-        <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
-          {PRIMITIVE_ORDER.map((name) => (
-            <Panel key={name} name={name} data={data}>
-              {PANEL_BODIES[name]}
-            </Panel>
-          ))}
-        </div>
+        <LeadRowsContext.Provider value={leads}>
+          <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
+            {PRIMITIVE_ORDER.map((name) => (
+              <Panel key={name} name={name} data={data}>
+                {PANEL_BODIES[name]}
+              </Panel>
+            ))}
+          </div>
+        </LeadRowsContext.Provider>
       </div>
     </div>
   )

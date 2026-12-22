@@ -17,6 +17,7 @@ import type {
   EvalsResponse,
   EvalsWindow,
   FleetActivityResponse,
+  LeadRow,
   ShippingSpeedResponse,
   UsageResponse,
 } from '../types'
@@ -69,6 +70,8 @@ interface Props {
   speedError?: string | null
   onChangeSpeedWindow?: (window: SpeedWindow) => void
   onRefreshSpeed?: (force?: boolean) => void
+  /** Board lead rows, for repo labels' display text only (keys stay on the canonical repo). */
+  leads?: LeadRow[]
   alertsCount?: number
   unreadFeed?: boolean
   onToggleFeed?: () => void
@@ -134,6 +137,7 @@ export function FleetView({
   speedError = null,
   onChangeSpeedWindow,
   onRefreshSpeed,
+  leads = [],
   alertsCount = 0,
   unreadFeed = false,
   onToggleFeed,
@@ -334,6 +338,7 @@ export function FleetView({
             error={speedError}
             onChangeWindow={onChangeSpeedWindow ?? (() => {})}
             onRefresh={onRefreshSpeed ?? (() => {})}
+            leads={leads}
           />
         </ViewErrorBoundary>
       ) : tab === 'usage' ? (

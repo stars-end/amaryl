@@ -51,6 +51,8 @@ import {
   type ArtifactFile,
   type ArtifactManifest,
 } from '@/lib/artifactsGallery'
+import { repoDisplayName } from './homeScopesModel'
+import type { LeadRow } from '../types'
 import { isAnnotatableFileKind } from '@/lib/annotationGeometry'
 import { validateAnnotationsPayload, type Annotation, type AnnotationPayload } from '@/lib/annotations'
 import type { DiagramJson } from '@/lib/diagramJson'
@@ -65,6 +67,8 @@ const VIDEO_FILE_KINDS: ReadonlySet<string> = new Set(['mp4', 'webm', 'mov'])
 export interface ArtifactsViewProps {
   /** The whole `/api/artifacts` listing. Filtered here, so the repo choices cover every repository. */
   artifacts: ArtifactManifest[]
+  /** Board lead rows, for a repo chip's display label only (the filter itself stays on the repo). */
+  leads?: LeadRow[]
   /** The repository filter, or null for every repository. */
   repo: string | null
   /** The open artifact's id, or null when the list alone is shown. */
@@ -147,7 +151,7 @@ const EMPTY_ANNOTATION_STATE: AnnotationStoreState = {
   sendNote: null,
 }
 
-function RepoFilter({ repo, all, onRepoChange }: { repo: string | null; all: ArtifactManifest[]; onRepoChange: (r: string | null) => void }) {
+function RepoFilter({ repo, all, onRepoChange, leads = [] }: { repo: string | null; all: ArtifactManifest[]; onRepoChange: (r: string | null) => void; leads?: LeadRow[] }) {
   const options = galleryRepoOptions(all)
   if (options.length <= 2) return null
   return (
@@ -168,7 +172,8 @@ function RepoFilter({ repo, all, onRepoChange }: { repo: string | null; all: Art
               active ? 'border-input bg-accent text-foreground' : 'border-border bg-transparent text-muted-foreground hover:bg-accent/50 hover:text-foreground',
             )}
           >
-            {option.repo || 'All repos'}
+            {/* Display label only: key, data-repo and onRepoChange stay on the canonical repo (it is the route). */}
+            {(option.repo && repoDisplayName(option.repo, leads)) || 'All repos'}
             <span className="tabular-nums text-muted-foreground">{option.count}</span>
           </button>
         )
@@ -476,6 +481,7 @@ function ViewerBody({
 
 export function ArtifactsView({
   artifacts,
+  leads = [],
   repo,
   selectedId,
   loading = false,
@@ -717,7 +723,7 @@ export function ArtifactsView({
               </span>
             )}
           </header>
-          {!error && <RepoFilter repo={repo} all={gallery.all} onRepoChange={onRepoChange} />}
+          {!error && <RepoFilter repo={repo} all={gallery.all} onRepoChange={onRepoChange} leads={leads} />}
           {error ? (
             // A failed read owns the list body: nothing above it that may be stale.
             <div className="m-3 rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-2 text-[12px] text-foreground" role="alert" data-testid="gallery-error">

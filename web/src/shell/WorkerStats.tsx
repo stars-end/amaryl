@@ -9,12 +9,15 @@ import { cn } from '@/lib/utils'
 import type { ActiveWorkersModel } from './activeWorkersModel'
 import { RailSectionShell, useRailSection } from './ActiveWorkers'
 import type { SidebarPoolMetrics } from './sidebarRailModel'
+import type { LeadRow } from '../types'
 
 export interface WorkerStatsProps {
   model: ActiveWorkersModel
   pool: SidebarPoolMetrics
   /** Tall desktop sidebars open the stats by default; short ones stay one line until clicked. */
   tall: boolean
+  /** Board lead lookup, for a repo row's display text only (`data-repo`, keys and titles stay on the repo). */
+  leadRow?: (targetName: string) => LeadRow | undefined
   onOpenUsage: () => void
 }
 
@@ -27,7 +30,7 @@ const ROW = 'sb-stat-row flex h-5 min-w-0 shrink-0 items-center gap-1.5 overflow
 const KEY = 'shrink-0 font-semibold tracking-wider uppercase'
 const VALUE = 'shrink-0 font-mono tabular-nums text-foreground'
 
-export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps) {
+export function WorkerStats({ model, pool, tall, leadRow, onOpenUsage }: WorkerStatsProps) {
   const hasAny = Boolean(model.slotsText) || model.perRepo.length > 0 || Boolean(pool.host.available) || pool.colab.available
   const [open, toggle] = useRailSection('stats', tall)
   if (!hasAny) return null
@@ -64,7 +67,7 @@ export function WorkerStats({ model, pool, tall, onOpenUsage }: WorkerStatsProps
       {model.perRepo.map((r) => (
         <div className={ROW} key={r.repo} data-stat="repo-count" data-repo={r.repo} title={`${r.running} running in ${r.repo}`}>
           <span className="sb-repo__swatch shrink-0" style={{ '--repo-h': Math.round(model.running.find((w) => w.repo === r.repo)?.repoHue ?? 260) } as CSSProperties} aria-hidden />
-          <span className="min-w-0 flex-1 truncate">{r.repo}</span>
+          <span className="min-w-0 flex-1 truncate">{leadRow?.(`${r.repo}:oc`)?.display_name?.trim() || r.repo}</span>
           <span className={VALUE} data-stat="repo-running">
             {r.running}
           </span>
