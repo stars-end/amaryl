@@ -20,6 +20,7 @@ import {
   type ActiveWorkerInput,
 } from '../src/shell/activeWorkersModel.ts'
 import { REPO_HUE_PALETTE, buildRepoGroups } from '../src/shell/sidebarRepoModel.ts'
+import { buildQuotaPoolMetrics } from '../src/shell/sidebarRailModel.ts'
 import type { LeadRow, ReviewTarget, UsageResponse, WorkerSession } from '../src/types.ts'
 import { loadTsx } from './helpers/loadTsx.ts'
 
@@ -181,6 +182,41 @@ test('active workers: no worker on the books is exactly one empty-state line, ow
   const after = sidebar.slice(workers, sidebar.indexOf('<WorkerStats', workers))
   assert.match(after, /emptyText=/, 'the sidebar passes the empty-state wording to the section')
   assert.doesNotMatch(after, /<p[\s>]/, 'Sidebar renders its own empty-state paragraph beside the section')
+})
+
+test('active workers: a per-repo stat row shows a lead display_name; data-repo, title and the model stay canonical', async () => {
+  const { WorkerStats } = (await loadTsx('src/shell/WorkerStats.tsx')) as { WorkerStats: (p: never) => unknown }
+  const usage = { compute: { colab: { available: true, remote_active_workers: 3, remote_capacity: 8 } } } as never
+  const base = buildActiveWorkers(model(), usage)
+  // The model is unchanged: `repo` is the canonical key, with no display field bolted on.
+  assert.deepEqual(base.perRepo, [
+    { repo: 'lumen-park', running: 1 },
+    { repo: 'quill-ferry', running: 2 },
+  ])
+  const row: LeadRow = {
+    slug: 'lumen-park', lead: 'lead-lumen', repo: 'lumen-park', state: 'idle', receipt_age: '',
+    active_workers_estimate: false, stale_workers: 0, is_stale: false, current: null, display_name: 'Lumen Park Studio',
+  }
+  const renderHtml = (leadRow?: (name: string) => LeadRow | undefined) =>
+    String(
+      renderToStaticMarkup(
+        createElement(WorkerStats as never, {
+          model: base,
+          pool: buildQuotaPoolMetrics(null),
+          tall: true, // a tall desktop sidebar opens the stats, so the per-repo rows are in the markup
+          leadRow,
+          onOpenUsage: () => {},
+        } as never),
+      ),
+    )
+  const html = renderHtml((name) => (name.replace(/:(oc|agy)$/, '') === 'lumen-park' ? row : undefined))
+  const statRow = /<div\b[^>]*data-stat="repo-count"[^>]*data-repo="lumen-park"[^>]*>([\s\S]*?)<\/div>/.exec(html)
+  assert.ok(statRow, 'the lumen-park stat row renders')
+  assert.match(statRow[0], /Lumen Park Studio/, 'the visible text is the display name')
+  assert.match(statRow[0], /title="1 running in lumen-park"/, 'the title keeps the canonical repo')
+  // The other repo, and the whole component without a lead lookup, are untouched.
+  assert.match(html, />quill-ferry</)
+  assert.doesNotMatch(renderHtml(), /Lumen Park Studio/)
 })
 
 test('active workers: label is the bead title when the board knows it, else the bead id; host and elapsed from the payload', () => {
