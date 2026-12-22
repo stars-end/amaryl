@@ -90,6 +90,32 @@ describe('lead display_name: group heading label, canonical repo kept as the key
     assert.equal(filterSwitcherRows(list.rows, 'prime', list.groups).some((r) => r.key === 'bravo:oc'), true)
   })
 
+  it('the trigger prefix shows the display name, while dedup stays on the canonical repo', async () => {
+    const { formatTriggerLabel, triggerDisplay, withTriggerDisplay } = await import('../src/sessions/sessionSwitcherModel.ts')
+    const list = buildSwitcherList(named, layout(['bravo:oc', ''], 1))
+    const identity = triggerIdentity(list.rows, 'bravo:oc')
+    assert.equal(identity.repo, 'bravo', 'identity stays on the canonical repo (dedup, hue, pinning)')
+    const display = triggerDisplay(list.groups, identity.repo)
+    assert.equal(display, 'Bravo Prime')
+    // No session title: the trigger collapses to the bare (display) name, with no title part.
+    const bare = withTriggerDisplay(formatTriggerLabel(identity.repo, identity.title), display)
+    assert.equal(bare.text, 'Bravo Prime')
+    assert.equal(bare.title, '')
+    // With a session title the `<repo> /` prefix becomes the display name; the title part is untouched.
+    const titled = withTriggerDisplay(formatTriggerLabel(identity.repo, 'fix flaky spec'), display)
+    assert.equal(titled.prefix, 'Bravo Prime /')
+    assert.equal(titled.text, 'Bravo Prime / fix flaky spec')
+    assert.equal(titled.title, 'fix flaky spec')
+    // A title that merely contains the repo mid-word is not rewritten.
+    const midWord = withTriggerDisplay(formatTriggerLabel('bravo', 'fix bravo-web restart'), display)
+    assert.equal(midWord.text, 'Bravo Prime / fix bravo-web restart')
+    // A lead with no display name: nothing to swap (same object, nothing re-formatted).
+    assert.equal(triggerDisplay(list.groups, 'alpha'), '')
+    const plain = triggerIdentity(list.rows, 'alpha:oc')
+    const plainLabel = formatTriggerLabel(plain.repo, plain.title)
+    assert.equal(withTriggerDisplay(plainLabel, ''), plainLabel)
+  })
+
   it('the pane header product badge uses the display name', async () => {
     const { paneIdentity } = await import('../src/sessions/paneIdentity.ts')
     const identity = paneIdentity({ targetName: 'bravo:oc', lead: { ...leadRows['bravo:oc'] } })
@@ -486,10 +512,11 @@ describe('the dropdown is legible: one trigger per slot, an opaque anchored list
     // The repo prefix is shrink-0, never truncated; the title alone gives way with an ellipsis.
     assert.match(switcher, /am-switcher__repo-name shrink-0 whitespace-nowrap/)
     assert.match(switcher, /am-switcher__title min-w-0 flex-1 truncate/)
-    assert.match(switcher, /formatTriggerLabel\(identity\.repo, identity\.title\)/)
+    // One formatter on the canonical repo (dedup), wrapped by the display-only label swap.
+    assert.match(switcher, /withTriggerDisplay\(formatTriggerLabel\(identity\.repo, identity\.title\), triggerDisplay\(list\.groups, identity\.repo\)\)/)
     // The desktop pane header and the phone title use the same formatter and structure.
-    assert.match(canvas, /import \{ formatTriggerLabel \} from '\.\/sessionSwitcherModel'/)
-    assert.match(canvas, /formatTriggerLabel\(repo, title\)/)
+    assert.match(canvas, /import \{ formatTriggerLabel, triggerDisplay, withTriggerDisplay \} from '\.\/sessionSwitcherModel'/)
+    assert.match(canvas, /withTriggerDisplay\(formatTriggerLabel\(repo, title\), triggerDisplay\(ctx\.list\.groups, repo\)\)/)
     const phone = canvas.slice(canvas.indexOf('function PhoneRepoSheetTrigger('), canvas.indexOf('function PhoneRepoSheet('))
     assert.match(phone, /am-switcher__repo-name shrink-0 whitespace-nowrap/)
     assert.match(phone, /am-switcher__title min-w-0 flex-1 truncate/)

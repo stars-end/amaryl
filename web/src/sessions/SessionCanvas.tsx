@@ -40,7 +40,7 @@ import { LAYOUT_CHOICES, LEGACY_PANELS_AUTOSAVE_KEY as PANELS_AUTOSAVE_KEY, MAX_
 import { planQuad } from './quadLayout'
 import type { Panes } from './usePanes'
 import { PaneSessionSwitcher, titleRepeatsTrigger, triggerIdentity } from './PaneSessionSwitcher'
-import { formatTriggerLabel } from './sessionSwitcherModel'
+import { formatTriggerLabel, triggerDisplay, withTriggerDisplay } from './sessionSwitcherModel'
 import { buildSwitcherList, pinnedGroups } from './sessionSwitcherModel'
 import { PaneChromeContext, PaneMetaContext, PaneSessionSwitcherContext, type HandoffDraft, type PaneChrome } from './paneMeta'
 import { createSlotMetaStore } from './paneMetaStore'
@@ -1019,7 +1019,7 @@ function PhoneRepoSheetTrigger({ onOpen }: { onOpen: () => void }) {
   if (!ctx) return null
   const targetName = ctx.slotNames[active] ?? ''
   const { repo, hue, pill, title } = triggerIdentity(ctx.list.rows, targetName)
-  const label = formatTriggerLabel(repo, title)
+  const label = withTriggerDisplay(formatTriggerLabel(repo, title), triggerDisplay(ctx.list.groups, repo))
   return (
     <button
       type="button"

@@ -23,7 +23,7 @@ import { ChevronDown, Search } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { PaneChromeContext, PaneSessionSwitcherContext } from './paneMeta'
-import { filterSwitcherRows, formatTriggerLabel, switcherRollup, triggerIdentity, type SwitcherList } from './sessionSwitcherModel'
+import { filterSwitcherRows, formatTriggerLabel, switcherRollup, triggerDisplay, triggerIdentity, withTriggerDisplay, type SwitcherList } from './sessionSwitcherModel'
 
 export { triggerIdentity, titleRepeatsTrigger } from './sessionSwitcherModel'
 
@@ -37,9 +37,12 @@ export function PaneSessionSwitcher({ slot }: { slot: number }) {
   const current = chrome?.targetName ?? ''
   const list = ctx?.list ?? EMPTY_LIST
   const identity = useMemo(() => triggerIdentity(list.rows, current), [list, current])
-  const label = useMemo(() => formatTriggerLabel(identity.repo, identity.title), [identity])
+  const label = useMemo(
+    () => withTriggerDisplay(formatTriggerLabel(identity.repo, identity.title), triggerDisplay(list.groups, identity.repo)),
+    [list, identity],
+  )
   const rollup = useMemo(() => switcherRollup(list.rows), [list])
-  const shown = useMemo(() => filterSwitcherRows(list.rows, query), [list, query])
+  const shown = useMemo(() => filterSwitcherRows(list.rows, query, list.groups), [list, query])
   // Desktop only. A trigger that was merely CSS-hidden on the phone would still open its list,
   // anchored to the hidden trigger at the viewport's origin, over the top bar. (After every hook:
   // the width can change under a mounted component.)
@@ -145,7 +148,7 @@ export function PaneSessionSwitcher({ slot }: { slot: number }) {
               <div key={g.repo} className="am-switcher__group mb-0.5" data-repo-group={g.repo} style={{ '--repo-h': Math.round(g.hue) } as CSSProperties}>
                 <p className="flex items-center gap-1.5 px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                   <span className="am-switcher__dot size-2 shrink-0 rounded-full" aria-hidden />
-                  <span className="truncate">{g.repo}</span>
+                  <span className="truncate">{g.label}</span>
                 </p>
                 {rows.map((r) => (
                   <button

@@ -288,7 +288,7 @@ export function Sidebar(props: SidebarProps) {
                     style={{ '--repo-h': Math.round(g.hue) } as CSSProperties}
                     data-attention={g.attention}
                     data-needs-you={isNeedsYou(g.attention) || undefined}
-                    aria-label={g.repo}
+                    aria-label={g.label}
                     onClick={() => openTarget && props.onOpenSession(openTarget, 'left', g.repo)}
                   >
                     <span className="sb-repo__swatch" aria-hidden />
@@ -299,7 +299,7 @@ export function Sidebar(props: SidebarProps) {
                     ) : null}
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent side="right">{g.repo}</TooltipContent>
+                <TooltipContent side="right">{g.label}</TooltipContent>
               </Tooltip>
             )
           })}

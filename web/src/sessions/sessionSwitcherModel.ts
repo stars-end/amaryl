@@ -245,6 +245,26 @@ export function triggerIdentity(rows: readonly SwitcherRow[], targetName: string
   return { repo, hue: own ? own.hue : null, pill: own?.pill ?? '', title: title && title.trim().toLowerCase() !== repo.trim().toLowerCase() ? title : '' }
 }
 
+/** The lead's display name for a repo, only when it differs from the canonical repo (else `''`). */
+export function triggerDisplay(groups: readonly { repo: string; label: string }[], repo: string): string {
+  const display = groups.find((g) => g.repo === repo)?.label ?? ''
+  return display && display !== repo ? display : ''
+}
+
+/**
+ * The trigger's `<repo> / <title>` with the lead's display name in the repo's place. Display only:
+ * `formatTriggerLabel` still runs on the canonical repo (so a title that repeats the repo is still
+ * de-duplicated), and this swaps the name in the already-formatted result. Only the repo at the
+ * *start* of a segment is swapped (never a mid-word occurrence inside the title).
+ */
+export function withTriggerDisplay<T extends TriggerLabel>(label: T, display?: string | null): T {
+  const name = (display ?? '').trim()
+  const repo = (label.repo ?? '').trim()
+  if (!name || !repo) return label
+  const swap = (s: string) => (s.startsWith(repo) ? name + s.slice(repo.length) : s)
+  return { ...label, repo: name, prefix: swap(label.prefix), text: swap(label.text) }
+}
+
 /**
  * The header's adjacent title is redundant with its switcher trigger (the trigger already paints the
  * same words at 15px): the pane then drops the copy that would only truncate beside it.
