@@ -629,4 +629,93 @@ describe('DecisionArtifactView', () => {
     assert.match(bad, /data-testid="widget-fallback"/)
     assert.doesNotMatch(bad, /data-testid="widget-chart"/)
   })
+
+  it('renders a diff artifact via WidgetView without gate controls and escapes literal line text', () => {
+    const artifact = {
+      id: 'diff',
+      kind: 'diff',
+      title: 'Retry policy',
+      path: 'src/retry.py',
+      language: 'python',
+      mode: 'unified',
+      hunks: [
+        {
+          header: '@@ -1,2 +1,2 @@',
+          lines: [
+            { op: 'ctx', text: 'def retry(attempt):' },
+            { op: 'del', text: '    return attempt' },
+            { op: 'add', text: '<script>alert(1)</script>' },
+          ],
+        },
+      ],
+    }
+    const layout = {
+      catalog_version: 'decision-card-layout.v1',
+      root: 'root',
+      elements: {
+        root: { type: 'Canvas', children: ['row'] },
+        row: { type: 'GridRow', columns: 1, children: ['a'] },
+        a: { type: 'Artifact', artifact_ref: 'diff', children: [] },
+      },
+    }
+    const html = render({
+      view: fixtureView({ artifacts: [artifact], warnings: [], resolved_live: {}, layout }),
+      provenance: 'per helios · 5m',
+    })
+    assert.match(html, /data-artifact-kind="diff"/)
+    assert.match(html, /data-testid="widget-diff"/)
+    assert.match(html, /data-testid="diff-summary"[^>]*>1 added · 1 removed/)
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+    assert.doesNotMatch(html, /<script/i)
+    assert.match(html, /per helios · 5m/)
+    const start = html.indexOf('data-testid="decision-artifact" data-artifact-id="diff"')
+    assert.ok(start >= 0)
+    const slice = html.slice(start)
+    assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
+    assert.doesNotMatch(slice, /Approve|Send|Defer/)
+
+    const malformed = render({
+      view: fixtureView({
+        artifacts: [{ ...artifact, before: 'old' }],
+        warnings: [],
+        resolved_live: {},
+        layout,
+      }),
+    })
+    assert.match(malformed, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(malformed, /data-testid="widget-diff"/)
+  })
+
+  it('renders a before/after diff artifact as two labelled panes', () => {
+    const artifact = {
+      id: 'diff',
+      kind: 'diff',
+      title: 'Config change',
+      path: 'config/retry.json',
+      language: 'json',
+      mode: 'before_after',
+      before: '{"attempts": 1}',
+      after: '{"attempts": 3}',
+    }
+    const html = render({
+      view: fixtureView({
+        artifacts: [artifact],
+        warnings: [],
+        resolved_live: {},
+        layout: {
+          catalog_version: 'decision-card-layout.v1',
+          root: 'root',
+          elements: {
+            root: { type: 'Canvas', children: ['row'] },
+            row: { type: 'GridRow', columns: 1, children: ['a'] },
+            a: { type: 'Artifact', artifact_ref: 'diff', children: [] },
+          },
+        },
+      }),
+    })
+    assert.match(html, /data-diff-mode="before_after"/)
+    assert.match(html, /data-testid="diff-before"/)
+    assert.match(html, /data-testid="diff-after"/)
+    assert.match(html, /@\[560px\]:grid-cols-2/)
+  })
 })

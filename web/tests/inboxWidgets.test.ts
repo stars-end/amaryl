@@ -59,7 +59,7 @@ function renderReadingPane(widgets: unknown[]): string {
 }
 
 describe('inbox widget rendering from the published schema examples', () => {
-  it('renders the table, compare, diagram, gallery, kpi_strip and chart examples in the reading pane', () => {
+  it('renders the table, compare, diagram, gallery, kpi_strip, chart and diff examples in the reading pane', () => {
     const html = renderReadingPane([
       examples.table,
       examples.compare,
@@ -67,6 +67,7 @@ describe('inbox widget rendering from the published schema examples', () => {
       examples.gallery,
       examples.kpi_strip,
       examples.chart,
+      examples.diff,
     ])
     assert.match(html, /data-testid="inbox-reading-pane"/)
     assert.match(html, /data-testid="artifact-pane"/)
@@ -86,6 +87,8 @@ describe('inbox widget rendering from the published schema examples', () => {
     assert.match(html, /Answer flow/)
     assert.match(html, /Screenshots/)
     assert.match(html, /https:\/\/example\.com\/screens\/before\.png/)
+    assert.match(html, /data-testid="widget-diff"/)
+    assert.match(html, /src\/retry\.py/)
     assert.doesNotMatch(html, /ask-approve/)
   })
 
@@ -667,5 +670,125 @@ describe('chart defensive validation and safe rendering', () => {
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
     assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
     assert.match(html, /&lt;b&gt;Actual&lt;\/b&gt;/)
+  })
+})
+
+describe('diff defensive validation and safe rendering', () => {
+  const validDiff = () => ({
+    kind: 'diff',
+    title: 'Retry policy',
+    path: 'src/retry.py',
+    language: 'python',
+    mode: 'unified',
+    hunks: [
+      {
+        header: '@@ -1,3 +1,4 @@',
+        lines: [
+          { op: 'ctx', text: 'def retry(attempt):' },
+          { op: 'del', text: '    return attempt' },
+          { op: 'add', text: '    return min(attempt, 3)' },
+        ],
+      },
+    ],
+  })
+
+  it('renders a unified diff with markers, line numbers, tones, summary and literal line text', () => {
+    const widget = validDiff()
+    widget.hunks[0].lines[2].text = '<script>alert(1)</script>'
+    const html = renderWidget(widget)
+    assert.match(html, /data-testid="widget-diff"/)
+    assert.match(html, /data-diff-mode="unified"/)
+    assert.match(html, /data-testid="diff-path"[^>]*>src\/retry\.py/)
+    assert.match(html, /data-testid="diff-summary"[^>]*>1 added · 1 removed/)
+    assert.match(html, /data-testid="diff-line"[^>]*data-op="add"/)
+    assert.match(html, /data-testid="diff-line"[^>]*data-op="del"/)
+    assert.match(html, /data-testid="diff-line"[^>]*data-op="ctx"/)
+    assert.match(html, /data-testid="diff-marker"[^>]*>\+/)
+    assert.match(html, /data-testid="diff-marker"[^>]*>-/)
+    assert.match(html, /live-bg/)
+    assert.match(html, /risk-bg/)
+    assert.match(html, /diff-old-line/)
+    assert.match(html, /diff-new-line/)
+    assert.match(html, /overflow-x-auto/)
+    assert.match(html, /whitespace-pre/)
+    const { document } = parseHTML(`<html><body>${html}</body></html>`)
+    assert.equal(document.querySelectorAll('script').length, 0)
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+    assert.doesNotMatch(html, /<button|<input|<a\s|<select|<textarea/)
+    assert.doesNotMatch(html, /Approve|Send|Defer/)
+  })
+
+  it('renders before/after as two labelled panes with an accessible summary', () => {
+    const html = renderWidget({
+      kind: 'diff',
+      title: 'Config change',
+      path: 'config/retry.json',
+      language: 'json',
+      mode: 'before_after',
+      before: '{"attempts": 1, "note": "<b>old</b>"}',
+      after: '{"attempts": 3, "note": "<script>alert(1)</script>"}',
+    })
+    assert.match(html, /data-testid="widget-diff"/)
+    assert.match(html, /data-diff-mode="before_after"/)
+    assert.match(html, /data-testid="diff-before"/)
+    assert.match(html, /data-testid="diff-after"/)
+    assert.match(html, /@\[560px\]:grid-cols-2/)
+    assert.match(html, /data-testid="diff-summary"[^>]*>1 added · 1 removed/)
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+    assert.doesNotMatch(html, /<script|<b>/i)
+    assert.doesNotMatch(html, /<button|<input|<a\s|<select|<textarea/)
+  })
+
+  it('collapses long unified diffs behind a Show all disclosure', () => {
+    const lines = Array.from({ length: 30 }, (_, i) => ({ op: 'ctx' as const, text: `line ${i + 1}` }))
+    const html = renderWidget({
+      kind: 'diff',
+      mode: 'unified',
+      hunks: [{ lines }],
+    })
+    assert.match(html, /data-testid="widget-diff"/)
+    assert.match(html, /data-testid="diff-show-all"/)
+    assert.match(html, />Show all</)
+    assert.match(html, /aria-expanded="false"/)
+    assert.match(html, /line 20/)
+    assert.doesNotMatch(html, /line 21/)
+    assert.doesNotMatch(html, /Approve|Send|Defer/)
+  })
+
+  it('falls back for extra keys at every depth, bad shapes, oversize input and booleans', () => {
+    const cases = [
+      { ...validDiff(), onclick: 'alert(1)' },
+      { ...validDiff(), hunks: [{ ...validDiff().hunks[0], extra: true }] },
+      { ...validDiff(), hunks: [{ ...validDiff().hunks[0], lines: [{ ...validDiff().hunks[0].lines[0], html: '<b>x</b>' }] }] },
+      { ...validDiff(), mode: 'side_by_side' },
+      { kind: 'diff', mode: 'unified', hunks: [{ lines: [{ op: 'modify', text: 'x' }] }] },
+      { kind: 'diff', mode: 'unified', language: 'rust', hunks: [{ lines: [{ op: 'ctx', text: 'x' }] }] },
+      { kind: 'diff', mode: 'unified' },
+      { kind: 'diff', mode: 'unified', hunks: [] },
+      { kind: 'diff', mode: 'unified', hunks: [{ lines: [] }] },
+      { kind: 'diff', mode: 'unified', hunks: Array.from({ length: 21 }, () => ({ lines: [{ op: 'ctx', text: 'x' }] })) },
+      { kind: 'diff', mode: 'unified', hunks: [{ lines: [{ op: 'ctx', text: 'x' }] }, { lines: [{ op: 'ctx', text: 'y' }] }].map((h, i) => i === 0 ? { lines: Array.from({ length: 100 }, () => ({ op: 'ctx', text: 'x' })) } : { lines: Array.from({ length: 101 }, () => ({ op: 'ctx', text: 'y' })) }) },
+      { kind: 'diff', mode: 'unified', hunks: [{ lines: [{ op: 'ctx', text: 'x'.repeat(401) }] }] },
+      { kind: 'diff', mode: 'unified', hunks: [{ lines: [{ op: 'ctx', text: true }] }] },
+      { kind: 'diff', mode: 'unified', hunks: [{ lines: [{ op: 'ctx', text: 7 }] }] },
+      { kind: 'diff', mode: 'before_after', before: 'old' },
+      { kind: 'diff', mode: 'before_after', after: 'new' },
+      { kind: 'diff', mode: 'before_after', before: true, after: 'new' },
+      { kind: 'diff', mode: 'before_after', before: '', after: 'new' },
+      { kind: 'diff', mode: 'before_after', before: '   ', after: 'new' },
+      { kind: 'diff', mode: 'before_after', before: 'x'.repeat(4001), after: 'new' },
+      { kind: 'diff', mode: 'before_after', before: 'old', after: 'new', hunks: [] },
+      { ...validDiff(), before: 'old' },
+      { ...validDiff(), title: '<script>alert(1)</script>' },
+      { ...validDiff(), path: '<img src=x onerror=alert(1)>' },
+      { ...validDiff(), hunks: [{ ...validDiff().hunks[0], header: '<b>@@ -1 +1 @@</b>' }] },
+      { ...validDiff(), title: true },
+    ]
+    for (const widget of cases) {
+      const html = renderWidget(widget)
+      assert.match(html, /data-testid="widget-fallback"/)
+      assert.match(html, /data-widget-kind="diff"/)
+      assert.doesNotMatch(html, /data-testid="widget-diff"/)
+    }
   })
 })

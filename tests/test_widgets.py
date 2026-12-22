@@ -58,6 +58,23 @@ VALID: dict[str, dict] = {
         ],
         "reference_line": {"value": 2000, "label": "SLO"},
     },
+    "diff": {
+        "kind": "diff",
+        "title": "Retry policy",
+        "path": "src/retry.py",
+        "language": "python",
+        "mode": "unified",
+        "hunks": [
+            {
+                "header": "@@ -1,3 +1,4 @@",
+                "lines": [
+                    {"op": "ctx", "text": "def retry(attempt):"},
+                    {"op": "del", "text": "    return attempt"},
+                    {"op": "add", "text": "    return min(attempt, 3)"},
+                ],
+            }
+        ],
+    },
 }
 
 
@@ -403,6 +420,139 @@ def test_chart_is_validated_through_extraction() -> None:
     )
     assert rejected.widgets == []
     assert rejected.rejections[0].reason == "schema"
+
+
+def test_diff_accepts_each_mode_op_and_language() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for language in W.DIFF_LANGUAGES:
+        obj = {
+            "kind": "diff",
+            "mode": "unified",
+            "language": language,
+            "hunks": [{"lines": [{"op": "ctx", "text": "unchanged"}]}],
+        }
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], language
+    for op in W.DIFF_OPS:
+        obj = {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": op, "text": "line"}]}]}
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], op
+    before_after = {
+        "kind": "diff",
+        "title": "Config",
+        "path": "config/retry.json",
+        "language": "json",
+        "mode": "before_after",
+        "before": '{"attempts": 1}',
+        "after": '{"attempts": 3}',
+    }
+    assert W.validate_widget(before_after) == before_after
+    assert W.validate_against_schema(before_after, schema) == []
+
+
+def test_diff_is_closed_at_every_depth() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = json.loads(json.dumps(VALID["diff"]))
+    before_after = {
+        "kind": "diff",
+        "mode": "before_after",
+        "before": "old",
+        "after": "new",
+    }
+    bad = [
+        {**good, "onclick": "alert(1)"},
+        {**good, "hunks": [{**good["hunks"][0], "extra": 1}]},
+        {**good, "hunks": [{**good["hunks"][0], "lines": [{**good["hunks"][0]["lines"][0], "html": "<b>x</b>"}]}]},
+        {**good, "mode": "side_by_side"},
+        {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "modify", "text": "x"}]}]},
+        {"kind": "diff", "mode": "unified", "language": "rust", "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}]},
+        {"kind": "diff", "mode": "unified"},
+        {"kind": "diff", "mode": "unified", "hunks": []},
+        {"kind": "diff", "mode": "unified", "hunks": [{"lines": []}]},
+        {
+            "kind": "diff",
+            "mode": "unified",
+            "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}] * 21,
+        },
+        {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": "x" * 401}]}]},
+        {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": True}]}]},
+        {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": 7}]}]},
+        {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": None}]}]},
+        {"kind": "diff", "mode": "before_after", "before": "old"},
+        {"kind": "diff", "mode": "before_after", "after": "new"},
+        {"kind": "diff", "mode": "before_after", "before": True, "after": "new"},
+        {"kind": "diff", "mode": "before_after", "before": "old", "after": 1},
+        {"kind": "diff", "mode": "before_after", "before": "", "after": "new"},
+        {"kind": "diff", "mode": "before_after", "before": "   ", "after": "new"},
+        {"kind": "diff", "mode": "before_after", "before": "x" * 4001, "after": "new"},
+        {"kind": "diff", "mode": "before_after", "before": "old", "after": "new", "hunks": []},
+        {**before_after, "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}]},
+        {**good, "before": "old"},
+        {**good, "after": "new"},
+        {**good, "title": "<script>alert(1)</script>"},
+        {**good, "title": "&amp;"},
+        {**good, "path": "<img src=x onerror=alert(1)>"},
+        {**good, "path": "see javascript:alert(1)"},
+        {**good, "hunks": [{**good["hunks"][0], "header": "<b>@@ -1 +1 @@"}]},
+        {**good, "title": True},
+        {**good, "path": 7},
+    ]
+    for obj in bad:
+        assert W.validate_against_schema(obj, schema), obj
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+    # Total lines across hunks (<= 200) is a cross-field rule JSON Schema cannot state.
+    too_many = {
+        "kind": "diff",
+        "mode": "unified",
+        "hunks": [
+            {"lines": [{"op": "ctx", "text": "x"}] * 100},
+            {"lines": [{"op": "ctx", "text": "y"}] * 101},
+        ],
+    }
+    with pytest.raises(W.WidgetError):
+        W.validate_widget(too_many)
+
+
+def test_diff_line_text_and_before_after_allow_literal_markup() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    unified = {
+        "kind": "diff",
+        "mode": "unified",
+        "hunks": [
+            {
+                "lines": [
+                    {"op": "del", "text": "<script>alert(1)</script>"},
+                    {"op": "add", "text": "<img src=x onerror=alert(1)>"},
+                    {"op": "ctx", "text": "see javascript:alert(1) &amp;"},
+                ]
+            }
+        ],
+    }
+    before_after = {
+        "kind": "diff",
+        "mode": "before_after",
+        "before": "<b>before</b>",
+        "after": "<script>alert(1)</script>",
+    }
+    for obj in (unified, before_after):
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], obj
+
+
+def test_diff_is_validated_through_extraction() -> None:
+    text = "Patch.\n\n" + fence(VALID["diff"]) + "\n\n"
+    res = W.extract_widgets(text)
+    assert [w.widget["kind"] for w in res.widgets] == ["diff"]
+    assert res.rejections == []
+    for obj in (
+        {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "add"}]}]},
+        {"kind": "diff", "mode": "before_after", "before": "old"},
+        {"kind": "diff", "mode": "unified", "title": "<b>bad</b>", "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}]},
+    ):
+        rejected = W.extract_widgets(fence(obj))
+        assert rejected.widgets == []
+        assert rejected.rejections[0].reason in ("schema", "raw_html")
 
 
 def test_fence_scan_matches_the_markdown_parser() -> None:

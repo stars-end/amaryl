@@ -61,5 +61,22 @@
       {"src": "https://example.com/screens/before.png", "caption": "Before"},
       {"src": "https://example.com/screens/after.png", "caption": "After"}
     ]
+  },
+  "diff": {
+    "kind": "diff",
+    "title": "Retry policy",
+    "path": "src/retry.py",
+    "language": "python",
+    "mode": "unified",
+    "hunks": [
+      {
+        "header": "@@ -1,3 +1,4 @@",
+        "lines": [
+          {"op": "ctx", "text": "def retry(attempt):"},
+          {"op": "del", "text": "    return attempt"},
+          {"op": "add", "text": "    return min(attempt, 3)"}
+        ]
+      }
+    ]
   }
 }

@@ -150,6 +150,24 @@ VALID = {
         ],
         "reference_line": {"value": 2000, "label": "SLO"},
     },
+    "diff": {
+        "id": "diff1",
+        "kind": "diff",
+        "title": "Retry policy",
+        "path": "src/retry.py",
+        "language": "python",
+        "mode": "unified",
+        "hunks": [
+            {
+                "header": "@@ -1,3 +1,4 @@",
+                "lines": [
+                    {"op": "ctx", "text": "def retry(attempt):"},
+                    {"op": "del", "text": "    return attempt"},
+                    {"op": "add", "text": "    return min(attempt, 3)"},
+                ],
+            }
+        ],
+    },
 }
 
 # Card option metadata as the producer/Amaryl store it: pipe-delimited labels (or a
@@ -404,6 +422,145 @@ def test_chart_rejects_non_finite_numbers() -> None:
         }
         with pytest.raises(D.DecisionArtifactError, match="finite number"):
             D.validate_artifact(with_ref)
+
+
+def test_diff_accepts_each_mode_op_and_language() -> None:
+    from amaryl import decision_artifacts as D
+    from amaryl import widgets as W
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for language in W.DIFF_LANGUAGES:
+        artifact = {
+            "id": "diff1",
+            "kind": "diff",
+            "mode": "unified",
+            "language": language,
+            "hunks": [{"lines": [{"op": "ctx", "text": "unchanged"}]}],
+        }
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], language
+    for op in W.DIFF_OPS:
+        artifact = {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": op, "text": "line"}]}]}
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], op
+    before_after = {
+        "id": "diff1",
+        "kind": "diff",
+        "path": "config/retry.json",
+        "language": "json",
+        "mode": "before_after",
+        "before": '{"attempts": 1}',
+        "after": '{"attempts": 3}',
+    }
+    assert D.validate_artifact(before_after) == before_after
+    assert D.validate_against_schema(before_after, schema) == []
+
+
+def test_diff_is_closed_and_rejects_bad_shapes_and_markup() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = copy.deepcopy(VALID["diff"])
+    before_after = {
+        "id": "diff2",
+        "kind": "diff",
+        "mode": "before_after",
+        "before": "old",
+        "after": "new",
+    }
+    bad = [
+        {key: val for key, val in good.items() if key != "id"},
+        {**good, "onclick": "alert(1)"},
+        {**good, "hunks": [{**good["hunks"][0], "extra": 1}]},
+        {**good, "hunks": [{**good["hunks"][0], "lines": [{**good["hunks"][0]["lines"][0], "html": "<b>x</b>"}]}]},
+        {**good, "mode": "side_by_side"},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "modify", "text": "x"}]}]},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "language": "rust", "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}]},
+        {"id": "diff1", "kind": "diff", "mode": "unified"},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": []},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": []}]},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}] * 21},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": "x" * 401}]}]},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": True}]}]},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": 7}]}]},
+        {"id": "diff1", "kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "ctx", "text": None}]}]},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "before": "old"},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "after": "new"},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "before": True, "after": "new"},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "before": "old", "after": 1},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "before": "", "after": "new"},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "before": "   ", "after": "new"},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "before": "x" * 4001, "after": "new"},
+        {"id": "diff1", "kind": "diff", "mode": "before_after", "before": "old", "after": "new", "hunks": []},
+        {**before_after, "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}]},
+        {**good, "before": "old"},
+        {**good, "after": "new"},
+        {**good, "title": "<script>alert(1)</script>"},
+        {**good, "title": "&amp;"},
+        {**good, "path": "<img src=x onerror=alert(1)>"},
+        {**good, "path": "see javascript:alert(1)"},
+        {**good, "hunks": [{**good["hunks"][0], "header": "<b>@@ -1 +1 @@"}]},
+        {**good, "title": True},
+        {**good, "path": 7},
+        {**good, "id": "Bad-ID"},
+    ]
+    for obj in bad:
+        assert D.validate_against_schema(obj, schema), obj
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(obj)
+    too_many = {
+        "id": "diff1",
+        "kind": "diff",
+        "mode": "unified",
+        "hunks": [
+            {"lines": [{"op": "ctx", "text": "x"}] * 100},
+            {"lines": [{"op": "ctx", "text": "y"}] * 101},
+        ],
+    }
+    with pytest.raises(D.DecisionArtifactError):
+        D.validate_artifact(too_many)
+
+
+def test_diff_line_text_and_before_after_allow_literal_markup() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for artifact in (
+        {
+            "id": "diff1",
+            "kind": "diff",
+            "mode": "unified",
+            "hunks": [
+                {
+                    "lines": [
+                        {"op": "del", "text": "<script>alert(1)</script>"},
+                        {"op": "add", "text": "<img src=x onerror=alert(1)>"},
+                        {"op": "ctx", "text": "see javascript:alert(1) &amp;"},
+                    ]
+                }
+            ],
+        },
+        {
+            "id": "diff2",
+            "kind": "diff",
+            "mode": "before_after",
+            "before": "<b>before</b>",
+            "after": "<script>alert(1)</script>",
+        },
+    ):
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], artifact
+
+
+def test_diff_artifact_renders_in_decision_view() -> None:
+    from amaryl import decision_artifacts as D
+
+    cfg = BoardConfig(demo=False)
+    artifacts = [copy.deepcopy(VALID["diff"])]
+    view = D.build_decision_view(cfg, _issue(artifacts, _layout_one_row(["diff1"])), issue_id="gate-1")
+    assert view is not None
+    assert [a["kind"] for a in view["artifacts"]] == ["diff"]
+    assert view["warnings"] == []
 
 
 def test_boolean_cells_are_valid_in_table_and_compare() -> None:
