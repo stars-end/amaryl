@@ -1757,7 +1757,7 @@ export function HomeView({
                           products,
                           leads,
                         })
-                        const productLabel = resolveProductDisplayName(repoLabel, products)
+                        const productLabel = resolveProductDisplayName(repoLabel, products, leads)
                         const chip = decisionToContextChip(item, repoLabel)
                         const isSel = selectedChips.has(chip.key)
                         const isBusy = approvingId === item.id
@@ -1930,7 +1930,7 @@ export function HomeView({
                           products,
                           leads,
                         })
-                        const productLabel = resolveProductDisplayName(repoLabel, products)
+                        const productLabel = resolveProductDisplayName(repoLabel, products, leads)
                         const chip = blockerToContextChip(al, repoLabel)
                         const isSel = selectedChips.has(chip.key)
                         const alertAge = formatAlertRelativeAge(al.updated_at)

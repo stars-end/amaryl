@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils'
 import { DeliveryTag } from '../components/Delivery'
 import { formatAlertRelativeAge, formatAlertSource } from '../hooks/softAlertModel'
 import type { BoardResponse, LeadRow, ProductScope, QueueItem, SoftAlert } from '../types'
-import { resolveRepoShortNameForItem } from '../views/homeScopesModel'
+import { repoDisplayName, resolveRepoShortNameForItem } from '../views/homeScopesModel'
 import { formatPTTooltip } from '../utils/time'
 import { AgyStar } from './Emblem'
 import type { FeedItem } from './feedModel'
@@ -459,7 +459,7 @@ export function FeedDrawer(props: Props) {
                   item={item}
                   expanded={expandedAsk === item.id}
                   passkey={props.passkey}
-                  repoLabel={repoLabel}
+                  repoLabel={repoDisplayName(repoLabel, leads)}
                   onToggle={() => setExpandedAsk((cur) => (cur === item.id ? null : item.id))}
                   onSubmitAnswer={async (id, body) => {
                     const ok = await props.onSubmitAnswer(id, body)
@@ -533,10 +533,10 @@ export function FeedDrawer(props: Props) {
                           className="h-6 max-sm:h-9 border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] px-2 text-[11px] text-[var(--color-accent-ink)] hover:border-[var(--color-accent-border)] hover:bg-[var(--accent-bg)] hover:text-foreground"
                           data-testid="feed-discuss-agy-alert"
                           onClick={() => jump(() => props.onDiscussAlertAgy?.(al))}
-                          title={`Discuss with ${repoLabel} · agy`}
+                          title={`Discuss with ${repoDisplayName(repoLabel, leads)} · agy`}
                         >
                           <MessageSquare size={11} aria-hidden />
-                          <span>Discuss with {repoLabel} · agy</span>
+                          <span>Discuss with {repoDisplayName(repoLabel, leads)} · agy</span>
                         </Button>
                       )}
                       {props.onResolveAlert && (

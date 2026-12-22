@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { DeliveryTag } from '../components/Delivery'
 import { RefreshButton } from '../shell/RefreshButton'
 import type { LeadRow, ProductScope, QueueItem } from '../types'
-import { resolveRepoShortNameForItem } from './homeScopesModel'
+import { repoDisplayName, resolveRepoShortNameForItem } from './homeScopesModel'
 import { inboxRowAge, inboxRowHeadline, inboxTagOf, partitionInbox } from '../lib/inboxModel'
 
 interface Props {
@@ -168,7 +168,8 @@ export function InboxList({
       products,
       leads,
     })
-    return `Discuss with ${repoLabel} · agy`
+    // Display label only: the resolved repo stays canonical (the discuss handler takes the item).
+    return `Discuss with ${repoDisplayName(repoLabel, leads)} · agy`
   }
 
   return (

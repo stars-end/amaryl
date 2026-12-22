@@ -270,6 +270,17 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     ]
     const products: ProductScope[] = []
     // The display wrapper: a renamed lead, an unrenamed one, an unknown repo.
+    // The product label is the terminal display step: with no product name it falls back to the
+    // lead's display_name, then the bare repo. It never changes the `repo` flowing into chips.
+    assert.equal(resolveProductDisplayName('acme-data', products), 'acme-data', 'no leads passed: unchanged')
+    assert.equal(resolveProductDisplayName('acme-data', products, leads), 'Acme Data Platform')
+    assert.equal(resolveProductDisplayName('acme-gamma', products, leads), 'acme-gamma', 'unrenamed lead: bare repo')
+    assert.equal(resolveProductDisplayName('unknown-repo', products, leads), 'unknown-repo')
+    assert.equal(resolveProductDisplayName('', products, leads), 'Workspace')
+    const named: ProductScope[] = [
+      { repo: 'acme-data', product_name: 'Data Product', tracks: [], recently_completed_tracks: [], unmapped_active: [] } as ProductScope,
+    ]
+    assert.equal(resolveProductDisplayName('acme-data', named, leads), 'Data Product', 'a product scope name still wins')
     assert.equal(repoDisplayName('acme-data', leads), 'Acme Data Platform')
     assert.equal(repoDisplayName('acme-gamma', leads), 'acme-gamma', 'unset -> canonical repo')
     assert.equal(repoDisplayName('unknown-repo', leads), 'unknown-repo', 'unknown -> untouched')
@@ -281,17 +292,21 @@ describe('Home Live Product Scopes Model (bd-qxtwc.2)', () => {
     assert.equal(bySlug, 'acme-data')
     // A Bead whose metadata names the display label does not resolve to the repo (not a key).
     assert.equal(resolveRepoShortNameForItem({ repo: '', lead: 'Acme Data Platform', products, leads }), 'Acme Data Platform')
-    // Chat-target resolution by canonical repo still lands on the renamed lead's agy session.
+    // Chat-target resolution by canonical repo lands on the renamed lead's agy session.
+    const other: ReviewTarget = {
+      target_name: 'gamma:agy', window_label: 'gamma', block_id: 'b9', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp',
+    }
     const targets: ReviewTarget[] = [
+      other,
       { target_name: 'beta:agy', window_label: 'beta', block_id: 'b4', app: 'antigravity', state: 'idle', delivery_mode: 'agy-acp' },
     ]
-    const resolved = resolveScopeChatTarget({ role: 'agy', repo: 'acme-data', products, targets, leads })
+    const resolved = resolveScopeChatTarget({ role: 'agy', repo: 'acme-data', products, leads, targets })
     assert.equal(resolved?.targetName, 'beta:agy')
-    assert.equal(
-      resolveScopeChatTarget({ role: 'agy', repo: 'Acme Data Platform', products, targets, leads })?.targetName,
-      undefined,
-      'the display name is not a routing key',
-    )
+    assert.equal(resolved?.displayLabel, 'Acme Data Platform · agy', 'the resolved label shows the display name')
+    // The display name is NOT a key: it does not select the renamed lead. (An unknown repo falls
+    // through to the first desired target, the pre-existing opt-in fallback, i.e. the other lead.)
+    const byDisplayName = resolveScopeChatTarget({ role: 'agy', repo: 'Acme Data Platform', products, leads, targets })
+    assert.equal(byDisplayName?.targetName, 'gamma:agy', 'fell through to the other lead, not the renamed one')
   })
 
   it('sorts child tasks deterministically by status then natural alphanumeric ID', () => {

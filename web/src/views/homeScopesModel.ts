@@ -1,4 +1,4 @@
-import { isAgy, isCfHarness, leadBase } from '../sessions/labels.ts'
+import { isAgy, isCfHarness, leadBase, leadDisplayName } from '../sessions/labels.ts'
 import { getDisplayTimeZone } from '../utils/time.ts'
 import type {
   ComposerContextItem,
@@ -404,7 +404,7 @@ export function resolveScopeChatTarget(opts: {
       if (role === 'agy' && l.agy_alias && byName.has(l.agy_alias)) {
         return {
           targetName: l.agy_alias,
-          displayLabel: `${l.repo || l.slug || leadBase(l.agy_alias)} · agy`,
+          displayLabel: `${leadDisplayName(l, l.repo || l.slug || leadBase(l.agy_alias))} · agy`,
         }
       }
     }
@@ -485,12 +485,28 @@ export function resolveRepoShortNameForItem(opts: {
   return cleanRepo
 }
 
+/**
+ * The label a repo chip / button shows for a canonical repo: the owning lead's
+ * `display_name` when it set one, else the repo itself. Display only. Every resolver
+ * (`resolveRepoShortNameForItem`, `resolveScopeChatTarget`) and every route, filter and
+ * link keeps the canonical repo; wrap the result at the point it is rendered.
+ */
+export function repoDisplayName(repo: string, leads: LeadRow[]): string {
+  const clean = repo.trim()
+  if (!clean) return clean
+  const row = leads.find((l) => (l.repo || l.slug).toLowerCase() === clean.toLowerCase())
+  // Only a configured display name changes the label: an unrenamed or unknown repo is returned untouched.
+  return row?.display_name?.trim() || clean
+}
+
 /** Resolve human-readable product name for a repo slug, falling back to the slug itself. */
-export function resolveProductDisplayName(repo: string, products: ProductScope[] = []): string {
+export function resolveProductDisplayName(repo: string, products: ProductScope[] = [], leads: LeadRow[] = []): string {
   const clean = repo.trim()
   if (!clean) return 'Workspace'
   const hit = products.find((p) => p.repo.toLowerCase() === clean.toLowerCase())
-  return hit?.product_name?.trim() || clean
+  // Terminal display step only: a product scope's name wins, else the lead's display_name
+  // (`repoDisplayName`), else the bare repo. The canonical `repo` itself is never changed.
+  return hit?.product_name?.trim() || repoDisplayName(clean, leads)
 }
 
 const CHILD_STATUS_ORDER: Record<string, number> = {
