@@ -7,7 +7,7 @@ import { ArrowLeft, Check, ExternalLink, MessageSquare, RefreshCw, ScrollText } 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { formatBriefTime, resolveProductDisplayName } from '../views/homeScopesModel'
+import { formatBriefTime, repoDisplayName, resolveProductDisplayName } from '../views/homeScopesModel'
 import { formatPTTooltip } from '../utils/time'
 import type { LeadRow, SoftAlert } from '../types'
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
@@ -96,6 +96,7 @@ function updateJump(item: InboxUpdateItem): UpdateJump | null {
 function UpdateReceipt({
   item,
   isNarrow,
+  leads,
   onBack,
   onOpenSession,
   onDetail,
@@ -104,6 +105,7 @@ function UpdateReceipt({
 }: {
   item: InboxUpdateItem
   isNarrow: boolean
+  leads: LeadRow[]
   onBack: () => void
   onOpenSession: (targetName: string) => void
   onDetail: (issueId: string) => void
@@ -189,11 +191,11 @@ function UpdateReceipt({
                 size="sm"
                 className="border-[var(--accent-ink-line)] bg-[var(--accent-ink-bg)] text-[var(--color-accent-ink)] hover:border-[var(--accent-color-border)] hover:bg-[var(--accent-bg)] hover:text-foreground"
                 data-testid="update-discuss-agy-alert"
-                title={`Discuss with ${alert.repo || 'workspace'} · agy`}
+                title={`Discuss with ${repoDisplayName(alert.repo || 'workspace', leads)} · agy`}
                 onClick={() => onDiscussAlertAgy(alert)}
               >
                 <MessageSquare className="size-3.5" aria-hidden />
-                <span>Discuss with {alert.repo || 'workspace'} · agy</span>
+                <span>Discuss with {repoDisplayName(alert.repo || 'workspace', leads)} · agy</span>
               </Button>
             )}
             {alertKey && onResolveAlert && (
@@ -482,6 +484,7 @@ export function UnifiedInboxPane({
         <UpdateReceipt
           item={selected.item}
           isNarrow={isNarrow}
+          leads={leads}
           onBack={onBack}
           onOpenSession={onOpenSession}
           onDetail={onDetail}
