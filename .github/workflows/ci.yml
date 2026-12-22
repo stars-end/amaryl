@@ -556,7 +556,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: settings-tabs-shots-shard${{ matrix.shard }}
-          path: e2e-shots/settings-tabs-*.png
+          path: |
+            e2e-shots/settings-tabs-*.png
+            e2e-shots/settings-phone-list-*.png
           # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.

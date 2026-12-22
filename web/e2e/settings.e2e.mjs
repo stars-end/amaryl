@@ -31,11 +31,15 @@
  *   8. the Feed rail no longer renders the persistent Push alerts card;
  *   9. the System tab hosts the board timezone, version / refresh cadence
  *      internals and the usage-telemetry export/wipe controls, while the
- *      Shortcuts dialog lists keyboard shortcuts only.
+ *      Shortcuts dialog lists keyboard shortcuts only;
+ *  10. every Appearance colour-scheme swatch and the System version / refresh
+ *      internals stay inside their Settings card at 3440x1440, 1440x900 and
+ *      390x844.
  *
  * Writes PNGs (settings-tabs-<tab>-<width>x<height>.png for every tab at
- * 3440x1440, 1440x900 and 390x844, plus the legacy settings-* shots) to
- * SHOTS_DIR for lead review; they are CI artifacts, never committed.
+ * 3440x1440, 1440x900 and 390x844, settings-phone-list-390x844.png, plus the
+ * legacy settings-* shots) to SHOTS_DIR for lead review; they are CI
+ * artifacts, never committed.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -209,6 +213,9 @@ async function waitAnimations(page) {
 
 /** Walk every tab, capturing the settings-tabs-* shots plus the legacy per-area names. */
 async function captureSettingsTabShots(page, vp, label) {
+  if (SHOTS && (await isPhonePage(page))) {
+    await page.screenshot({ path: path.join(SHOTS, `settings-phone-list-${vp.width}x${vp.height}.png`) })
+  }
   const legacy = {
     general: 'settings-general',
     layout: 'settings-sidebar-layout',
@@ -1277,6 +1284,105 @@ for (const vp of VIEWPORTS) {
       }
       await page.keyboard.press('Escape')
       await help.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+    }
+  } finally {
+    await ctx.close()
+  }
+}
+
+// ---- Appearance swatches and System internals stay inside their cards at every viewport ----
+async function settingsControlsContainment(page) {
+  return page.evaluate(() => {
+    const cardFor = (el) => {
+      let node = el.parentElement
+      while (node) {
+        if (
+          node.classList.contains('overflow-hidden') &&
+          node.classList.contains('rounded-lg') &&
+          node.classList.contains('border')
+        ) {
+          return node
+        }
+        node = node.parentElement
+      }
+      return null
+    }
+    const check = (el) => {
+      const card = cardFor(el)
+      const rect = el.getBoundingClientRect()
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48)
+      if (!card) return { text, missingCard: true }
+      const box = card.getBoundingClientRect()
+      const eps = 0.5
+      return {
+        text,
+        card: (card.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48),
+        rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+        box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
+        contained:
+          rect.left >= box.left - eps &&
+          rect.right <= box.right + eps &&
+          rect.top >= box.top - eps &&
+          rect.bottom <= box.bottom + eps,
+      }
+    }
+    const dialog = document.querySelector('[data-testid="settings-dialog"]')
+    if (!dialog) return { swatches: [], internals: null, missingDialog: true }
+    return {
+      swatches: [...dialog.querySelectorAll('[data-swatch]')].map(check),
+      internals: dialog.querySelector('[data-testid="settings-internals"]')
+        ? check(dialog.querySelector('[data-testid="settings-internals"]'))
+        : null,
+    }
+  })
+}
+
+function reportContainment(label, kind, results) {
+  if (!results.length) {
+    fail(`${label}: no ${kind} controls found`)
+    return
+  }
+  for (const item of results) {
+    if (item.missingCard) {
+      fail(`${label}: ${kind} ${JSON.stringify(item.text)} has no Settings card ancestor`)
+    } else if (!item.contained) {
+      fail(
+        `${label}: ${kind} ${JSON.stringify(item.text)} overflows its Settings card ` +
+          `(element ${JSON.stringify(item.rect)} vs card ${JSON.stringify(item.box)})`,
+      )
+    }
+  }
+}
+
+for (const vp of VIEWPORTS) {
+  console.log(`\n== Settings control containment (${vp.name} ${vp.width}x${vp.height}) ==`)
+  const { ctx, page } = await openPage({ width: vp.width, height: vp.height })
+  try {
+    const phone = vp.width <= 390
+    if (phone) {
+      await page.locator(`${phoneGear}:visible`).first().click()
+    } else {
+      await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
+    }
+    if (await waitSettingsOpen(page, `${vp.name} containment`)) {
+      await selectSettingsTab(page, 'appearance', `${vp.name} containment appearance`)
+      const appearanceFacts = await settingsControlsContainment(page)
+      reportContainment(vp.name, 'colour-scheme swatch', appearanceFacts.swatches)
+
+      await selectSettingsTab(page, 'system', `${vp.name} containment system`)
+      const systemFacts = await settingsControlsContainment(page)
+      reportContainment(
+        vp.name,
+        'settings-internals',
+        systemFacts.internals ? [systemFacts.internals] : [],
+      )
+
+      const badSwatches = appearanceFacts.swatches.filter((item) => !item.contained || item.missingCard)
+      const badInternals = !systemFacts.internals || !systemFacts.internals.contained || systemFacts.internals.missingCard
+      if (badSwatches.length === 0 && !badInternals) {
+        log(`${vp.name}: all ${appearanceFacts.swatches.length} colour-scheme swatches and settings-internals sit inside their cards`)
+      }
+      await escapeClose(page, `${vp.name} containment close`)
     }
   } finally {
     await ctx.close()
