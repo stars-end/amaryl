@@ -87,7 +87,7 @@ import {
 import { useWebPush } from './hooks/useWebPush'
 import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
 import { describeNotNeeded } from './lib/notNeededModel'
-import { createTriageUndoQueue, type UndoableTriageKind, type TriageUndoQueue } from './lib/triageUndo'
+import { createTriageUndoQueue, describePendingTriage, type UndoableTriageKind, type TriageUndoQueue } from './lib/triageUndo'
 import {
   initialFeedState,
   loadFeedAutoHide,
@@ -925,7 +925,7 @@ export function App() {
 
   const markNotNeededFor = useCallback(
     (id: string) =>
-      scheduleTriageUndo('not_needed', id, 'Marked Not needed.', async () => {
+      scheduleTriageUndo('not_needed', id, describePendingTriage('not_needed', id), async () => {
         try {
           const result = await markNotNeeded(id)
           return { ok: Boolean(result.ok), text: describeNotNeeded(result) }
@@ -3537,7 +3537,7 @@ export function App() {
           void scheduleTriageUndo(
             'defer',
             item.id,
-            `Deferred ${item.id}.`,
+            describePendingTriage('defer', item.id),
             async () => {
               try {
                 const r = await submitParkOrDefer('defer', item.id, reason, opts)

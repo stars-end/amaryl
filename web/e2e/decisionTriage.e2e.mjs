@@ -456,7 +456,7 @@ async function waitForTriage(predicate, timeout = 8000) {
     // Undo cancels: no challenge and no defer before or after the 5s window.
     await openDefer('undo this defer')
     const toastText = await toast.innerText()
-    if (!/Deferred fx-gate-p0\./.test(toastText)) fail(`defer undo: unexpected toast ${JSON.stringify(toastText)}`)
+    if (!/Deferring fx-gate-p0 in 5s/.test(toastText)) fail(`defer undo: unexpected pending toast ${JSON.stringify(toastText)}`)
     if ((await toast.getByRole('button', { name: /Undo/ }).count()) !== 1) fail('defer undo: toast has no Undo button')
     await page.waitForTimeout(500)
     if (deferReqs !== 0 || challengeReqs !== 0) {
@@ -489,6 +489,9 @@ async function waitForTriage(predicate, timeout = 8000) {
     await page.waitForTimeout(1200)
     if ((await triageState()).defer.length !== 1) fail('defer commit: the deferred write replayed')
     const finalToast = await toast.innerText().catch(() => '')
+    if (!/Deferred fx-gate-p0\./.test(finalToast)) {
+      fail(`defer commit: expected past-tense toast after the write, got ${JSON.stringify(finalToast)}`)
+    }
     if (/Undo/.test(finalToast)) fail('defer commit: the toast kept an Undo action after the write landed')
   } finally {
     reportErrors('defer undo', errors)
@@ -579,7 +582,7 @@ async function waitForTriage(predicate, timeout = 8000) {
     const toast = page.locator('[data-testid="app-toast"]')
     await notNeeded.click()
     await toast.waitFor({ state: 'visible', timeout: 3000 })
-    if (!/Not needed/.test(await toast.innerText())) fail(`not needed: unexpected toast ${JSON.stringify(await toast.innerText())}`)
+    if (!/Marking Not needed in 5s/.test(await toast.innerText())) fail(`not needed: unexpected pending toast ${JSON.stringify(await toast.innerText())}`)
     if ((await toast.getByRole('button', { name: /Undo/ }).count()) !== 1) fail('not needed: toast has no Undo button')
     if (!(await notNeeded.isDisabled())) fail('not needed: the button did not show the pending label as applied')
     await page.waitForTimeout(400)
@@ -601,6 +604,19 @@ async function waitForTriage(predicate, timeout = 8000) {
       fail(`not needed commit: unexpected request ${JSON.stringify(labelWrites)}`)
     } else {
       log('not needed commit: one label write lands after the full 5s, never a replay')
+    }
+    await page
+      .waitForFunction(
+        () => (document.querySelector('[data-testid="app-toast"]')?.textContent || '').includes('Marked Not needed.'),
+        null,
+        { timeout: 3000 },
+      )
+      .catch(() => {})
+    const committedToast = await toast.innerText().catch(() => '')
+    if (!/Marked Not needed\./.test(committedToast)) {
+      fail(`not needed commit: expected past-tense toast after the write, got ${JSON.stringify(committedToast)}`)
+    } else {
+      log('not needed commit: past-tense toast appears only after the write lands')
     }
     await page.waitForTimeout(800)
     if ((await triageState()).not_needed.length !== 1) fail('not needed commit: the label replayed')

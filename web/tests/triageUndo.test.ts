@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import {
   TRIAGE_UNDO_MS,
   createTriageUndoQueue,
+  describePendingTriage,
   isUndoableTriageKind,
 } from '../src/lib/triageUndo.ts'
 
@@ -48,6 +49,11 @@ describe('triage undo window', () => {
     for (const kind of ['answer', 'approve', 'approval', 'park', 'dismiss', 'question', 'red_zone', '']) {
       assert.equal(isUndoableTriageKind(kind), false, kind)
     }
+  })
+
+  it('uses pending-tense toast copy while the 5s undo window is open', () => {
+    assert.equal(describePendingTriage('defer', 'fx-gate-p0'), 'Deferring fx-gate-p0 in 5s')
+    assert.equal(describePendingTriage('not_needed', 'fx-gate-p0'), 'Marking Not needed in 5s')
   })
 
   it('sends only after the full 5s pass without undo, and exactly once', () => {

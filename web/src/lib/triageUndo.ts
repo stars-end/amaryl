@@ -12,6 +12,14 @@ export function isUndoableTriageKind(kind: string): kind is UndoableTriageKind {
   return kind === 'defer' || kind === 'not_needed'
 }
 
+/**
+ * Toast copy while the 5s undo window is still open. Pending tense only: the
+ * past tense belongs to the toast shown after the write actually runs.
+ */
+export function describePendingTriage(kind: UndoableTriageKind, key: string): string {
+  return kind === 'defer' ? `Deferring ${key} in 5s` : 'Marking Not needed in 5s'
+}
+
 export interface UndoTimerHandles {
   setTimeout: (fn: () => void, ms: number) => number
   clearTimeout: (handle: number) => void
