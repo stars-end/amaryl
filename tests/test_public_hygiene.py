@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import re
+import struct
+import zlib
 from pathlib import Path
 
 import pytest
@@ -410,6 +413,167 @@ def test_audit_public_tree_repo_has_no_internal_tracker_ids(monkeypatch) -> None
     ):
         monkeypatch.delenv(name, raising=False)
     assert mod.main(["--working-tree"]) == 0
+
+
+def _assembled(*parts: str) -> str:
+    return "".join(parts)
+
+
+def _private_ip(*octets: str) -> str:
+    return ".".join(octets)
+
+
+def test_audit_flags_hardened_secret_path_session_and_private_ip_patterns() -> None:
+    mod = _load_audit_module("audit_public_tree_hardened")
+    patterns = mod.load_patterns()[0] + mod.load_patterns()[1]
+    leaks = [
+        ("private-home-path", _assembled("home/", "fixtureuser", "/project")),
+        ("private-home-path", _assembled("Users/", "fixtureuser", "/project")),
+        (
+            "jwt-token",
+            _assembled(
+                "eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiJ0ZXN0In0.", "c2lnbmF0dXJlX2RlbW8"
+            ),
+        ),
+        ("anthropic-key", _assembled("sk-", "ant-", "api03-", "A" * 24)),
+        ("npm-token", _assembled("npm_", "B" * 36)),
+        ("google-api-key", _assembled("AIza", "Sy", "C" * 33)),
+        ("agent-session-id", _assembled("ses_", "D1e2F3g4H5i6J7k8L9m0")),
+        ("rfc1918-ipv4", _private_ip("10", "20", "30", "40")),
+        ("rfc1918-ipv4", _private_ip("172", "16", "0", "1")),
+        ("rfc1918-ipv4", _private_ip("172", "31", "255", "254")),
+        ("rfc1918-ipv4", _private_ip("192", "168", "1", "10")),
+    ]
+    for expected, leak in leaks:
+        hits = mod.scan_text("amaryl/example.py", f'value = "{leak}"\n', patterns)
+        assert any(f"[{expected}]" in h for h in hits), (expected, hits)
+        assert leak not in "".join(hits)
+
+
+def test_audit_hardened_rules_leave_public_values_clean() -> None:
+    mod = _load_audit_module("audit_public_tree_hardened_clean")
+    patterns = mod.load_patterns()[0] + mod.load_patterns()[1]
+    clean_values = [
+        _assembled("home/", "yourname", "/project"),
+        _assembled("Users/", "yourname", "/project"),
+        _assembled("notahome/", "fixtureuser", "/project"),
+        _assembled("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiJ0ZXN0In0"),
+        _assembled("sk-", "ant-", "demo"),
+        _assembled("npm_", "demo"),
+        _assembled("AIza", "demo"),
+        _assembled("ses_", "demo", "_session"),
+        _assembled("ses_", "expired123"),
+        _private_ip("172", "15", "0", "1"),
+        _private_ip("172", "32", "0", "1"),
+        _private_ip("192", "169", "1", "1"),
+        _private_ip("203", "0", "113", "5"),
+    ]
+    for clean in clean_values:
+        assert mod.scan_text("amaryl/example.py", clean, patterns) == [], clean
+
+
+def test_audit_rfc1918_allowance_is_narrow_to_synthetic_loopback_fixture() -> None:
+    mod = _load_audit_module("audit_public_tree_rfc1918_allowance")
+    patterns = mod.load_patterns()[0] + mod.load_patterns()[1]
+    ip = _private_ip("10", "0", "0", "1")
+    allowed_line = (
+        '    assert session_identity.read_loopback_session("http://'
+        + ip
+        + ':4096", "ses_demo", pw_file) == {}'
+    )
+    assert mod.scan_text("tests/test_session_identity.py", allowed_line, patterns) == []
+    assert mod.scan_text("tests/other_test.py", allowed_line, patterns)
+    other_line = f'    url = "http://{ip}:4096"\n'
+    assert mod.scan_text("tests/test_session_identity.py", other_line, patterns)
+
+
+def _png_chunk(kind: bytes, body: bytes) -> bytes:
+    return (
+        struct.pack(">I", len(body))
+        + kind
+        + body
+        + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+    )
+
+
+def _png_with_chunk(kind: bytes, body: bytes) -> bytes:
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(kind, body) + _png_chunk(b"IEND", b"")
+
+
+def _jpeg_with_exif(tiff: bytes) -> bytes:
+    app1 = b"Exif\x00\x00" + tiff
+    segment = b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1
+    return b"\xff\xd8" + segment + b"\xff\xd9"
+
+
+def test_audit_scans_png_text_chunks_for_leaks(tmp_path: Path, capsys) -> None:
+    mod = _load_audit_module("audit_public_tree_png_text")
+    ip = _private_ip("10", "20", "30", "40").encode()
+    payloads = [
+        (b"tEXt", b"Comment\x00" + ip),
+        (b"iTXt", b"Comment\x00\x00\x00\x00\x00" + ip),
+        (b"iTXt", b"Comment\x00\x01\x00\x00\x00" + zlib.compress(ip)),
+        (b"zTXt", b"Comment\x00\x00" + zlib.compress(ip)),
+    ]
+    for index, (kind, body) in enumerate(payloads):
+        path = tmp_path / f"fixture-{index}.png"
+        path.write_bytes(_png_with_chunk(kind, body))
+        assert mod.main(["--paths", str(path)]) == 1, kind
+        out = capsys.readouterr().out
+        assert "[rfc1918-ipv4]" in out
+        assert ip.decode() not in out
+
+
+def test_audit_scans_image_exif_metadata(tmp_path: Path, capsys) -> None:
+    mod = _load_audit_module("audit_public_tree_exif")
+    token = _assembled("sk-", "ant-", "api03-", "E" * 24).encode()
+    tiff = b"II*\x00\x08\x00\x00\x00" + token
+    webp_size = 4 + 8 + len(tiff)
+    fixtures = {
+        "exif.png": _png_with_chunk(b"eXIf", tiff),
+        "exif.jpg": _jpeg_with_exif(tiff),
+        "exif.tiff": tiff,
+        "exif.webp": (
+            b"RIFF"
+            + struct.pack("<I", webp_size)
+            + b"WEBP"
+            + b"EXIF"
+            + struct.pack("<I", len(tiff))
+            + tiff
+        ),
+    }
+    for name, data in fixtures.items():
+        path = tmp_path / name
+        path.write_bytes(data)
+        assert mod.main(["--paths", str(path)]) == 1, name
+        out = capsys.readouterr().out
+        assert "[anthropic-key]" in out
+        assert token.decode() not in out
+
+
+def test_audit_ignores_clean_images_without_metadata(tmp_path: Path) -> None:
+    mod = _load_audit_module("audit_public_tree_clean_image")
+    path = tmp_path / "clean.png"
+    path.write_bytes(_png_with_chunk(b"IDAT", b"\x00\x01\x02\x03"))
+    assert mod.main(["--paths", str(path)]) == 0
+
+
+def test_scheduled_workflow_runs_all_refs_audit() -> None:
+    repo = Path(__file__).resolve().parent.parent
+    workflow_dir = repo / ".github" / "workflows"
+    workflows = sorted(list(workflow_dir.glob("*.yml")) + list(workflow_dir.glob("*.yaml")))
+    matching = [
+        path
+        for path in workflows
+        if "scripts/audit_public_tree.py --all-refs" in path.read_text(encoding="utf-8")
+    ]
+    assert matching, "expected a workflow that runs the all-refs public-tree audit"
+    text = matching[0].read_text(encoding="utf-8")
+    assert "schedule:" in text
+    assert "workflow_dispatch:" in text
+    cron = re.search(r"cron:\s*['\"]?([^'\"\n]+)", text)
+    assert cron, "scheduled audit workflow must declare a cron schedule"
+    assert len(cron.group(1).split()) == 5
 
 
 def test_sidebar_config_parsing_and_health_exposure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

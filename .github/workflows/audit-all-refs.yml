@@ -1,0 +1,25 @@
+name: Public-tree audit (all refs)
+
+on:
+  schedule:
+    # Weekly sweep of every ref in the repository, not just the checked-out branch.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-all-refs:
+    name: Public-tree audit (working tree and all refs history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # all-refs history audit needs every branch and tag
+      - name: Public-tree audit (all refs)
+        env:
+          AUDIT_BLOCKLIST: ${{ secrets.AUDIT_BLOCKLIST }}
+          AUDIT_TARGET_BLOCKLIST: ${{ secrets.AUDIT_TARGET_BLOCKLIST }}
+        run: python scripts/audit_public_tree.py --all-refs
