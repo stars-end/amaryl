@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from amaryl.agy_acp import BACKGROUND_WAKE_PROMPT, AgyAcpManager
+from amaryl.agy_acp import BACKGROUND_WAKE_PROMPT, AgyAcpManager, SessionBusyError
 from amaryl.config import BoardConfig
 
 # Fake `agy acp` that mirrors the real 1.5.31 behaviour observed over ACP:
@@ -511,6 +511,47 @@ def test_cancel_while_waiting_on_background_drops_held_prompt_and_goes_idle(tmp_
             )
             assert snap["background_pending"] is False
             assert snap["held_prompt"] is None
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_second_prompt_while_one_is_held_is_refused_not_overwritten(tmp_path: Path) -> None:
+    """A second prompt while a held prompt exists must never silently replace the first."""
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "START_TASK AUTOFINISH", source="web")
+            await _wait_for(mgr, _waiting)
+
+            first = await mgr.send_prompt("ws:agy", "FIRST_HELD", source="review-ping", allow_steer=False)
+            assert first["ok"] is True
+            assert first["status"] == "held" and first["held"] is True and first["queued"] is True
+
+            # The second caller must get an explicit busy error, not a second OK held
+            # that overwrites the first prompt.
+            with pytest.raises(SessionBusyError) as excinfo:
+                await mgr.send_prompt("ws:agy", "SECOND_PROMPT", source="agent-nudge", allow_steer=False)
+            assert "held prompt" in str(excinfo.value)
+
+            snap = await mgr.get_session("ws:agy", ensure_loaded=False)
+            assert snap["held_prompt"]["text"] == "FIRST_HELD"
+
+            # Task finishes on its own: the first held prompt is delivered exactly once and
+            # the refused second prompt never reaches agy.
+            snap = await _wait_for(
+                mgr,
+                lambda s: s["state"] == "idle" and not s["background_pending"],
+                timeout=4.0,
+            )
+            assert snap["held_prompt"] is None
+            texts = _user_texts(snap)
+            assert texts.count("FIRST_HELD") == 1
+            assert "SECOND_PROMPT" not in texts
+            assert any("Reply to: FIRST_HELD" in str(m.get("text")) for m in snap["messages"])
         finally:
             await mgr.stop()
 
