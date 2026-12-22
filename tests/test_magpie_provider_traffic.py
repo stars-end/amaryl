@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -286,6 +287,11 @@ def _board_cfg(gdir: Path, tmp_path: Path) -> BoardConfig:
     )
 
 
+def _gateway_logins(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The gateway (`gw:*`) login rows only; the agy/opencode rows are unrelated to this reader."""
+    return {row["id"]: row for row in data["logins"]["items"] if row["id"].startswith("gw:")}
+
+
 def _api_usage(cfg: BoardConfig) -> dict[str, Any]:
     """Real `/api/usage` round-trip through the FastAPI app (non-demo, local-token auth)."""
     app = create_app(cfg, start_poller=False)
@@ -321,20 +327,24 @@ def test_api_usage_lists_payg_and_overflow_providers_with_traffic_and_health(tmp
     assert (items["quill-metered"]["auth"], items["quill-metered"]["calls"]) == ("subscription", 0)
     assert items["lone-bucket"]["label"] == "Lone Bucket"
 
-    logins = {row["id"]: row for row in data["logins"]["items"]}
+    logins = _gateway_logins(data)
     assert set(logins) == {"gw:ember-spark", "gw:harbor-tail", "gw:quill-metered", "gw:lone-bucket"}
     assert logins["gw:ember-spark"]["status"] == "locked_out"
     assert logins["gw:ember-spark"]["account"] == "api key · locked out"
     assert logins["gw:ember-spark"]["healthy"] is False
-    assert "resets" in logins["gw:ember-spark"]["detail"]
+    assert logins["gw:ember-spark"]["detail"].startswith("active lockout · resets in ")
+    assert re.fullmatch(r"active lockout · resets in 1h1[12]m", logins["gw:ember-spark"]["detail"])
     assert logins["gw:harbor-tail"]["status"] == "healthy"
     assert logins["gw:harbor-tail"]["account"] == "api key · active"
     assert logins["gw:harbor-tail"]["detail"] == "last served 1h ago"
     assert logins["gw:quill-metered"]["status"] == "resting"
     assert logins["gw:quill-metered"]["account"] == "subscription · resting"
     assert logins["gw:quill-metered"]["healthy"] is False
-    assert data["logins"]["healthy_count"] == 2
-    assert data["logins"]["total_count"] == 4
+    assert re.fullmatch(r"active rest · lifts in 4[12]m", logins["gw:quill-metered"]["detail"])
+    assert sorted(row["id"] for row in data["logins"]["degraded"] if row["id"].startswith("gw:")) == [
+        "gw:ember-spark",
+        "gw:quill-metered",
+    ]
 
     # Strict redaction: nothing secret- or account-shaped from the three files reaches the API.
     assert SECRET not in text
@@ -371,43 +381,56 @@ def test_quota_backed_providers_keep_one_login_row_and_gain_24h_chips(tmp_path: 
     items = {row["id"]: row for row in data["provider_traffic"]["items"]}
     assert items["quill-metered"]["calls"] == 1
     assert [p["id"] for p in data["gateway"]["providers"]] == ["quill-metered"]
-    logins = {row["id"]: row for row in data["logins"]["items"]}
+    logins = _gateway_logins(data)
+    assert set(logins) == {"gw:ember-spark", "gw:harbor-tail", "gw:quill-metered", "gw:lone-bucket"}  # one row per provider
     assert logins["gw:quill-metered"]["status"] == "resting"  # the active rest wins over a fresh quota snapshot
-    assert data["logins"]["total_count"] == 4
+    assert logins["gw:quill-metered"]["account"] == "subscription · resting"
     assert ACCOUNT not in json.dumps(data)
 
 
-def test_usage_rolls_off_and_goes_idle_without_a_providers_config(tmp_path: Path) -> None:
+def test_configured_providers_that_went_quiet_show_as_idle(tmp_path: Path) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    gdir = tmp_path / "magpie"
-    gdir.mkdir()
+    gdir = _write_magpie_dir(tmp_path, now=now)
+    # Every call and the served stamps are 30h old: all of it has rolled out of the 24h window.
     (gdir / "usage.jsonl").write_text(
         "\n".join(
-            [
-                _row("ember-spark", now - timedelta(hours=30), tokens=(1, 0, 1)),  # rolled off
-                _row("harbor-tail", now - timedelta(hours=30), tokens=(1, 0, 1)),  # rolled off
-            ]
+            _row(pid, now - timedelta(hours=30), tokens=(1, 0, 1)) for pid in ("ember-spark", "harbor-tail", "quill-metered")
         )
         + "\n",
         encoding="utf-8",
     )
-    (gdir / "served.json").write_text(json.dumps({"harbor-tail": _iso(now - timedelta(hours=30))}), encoding="utf-8")
+    (gdir / "served.json").write_text(json.dumps({"ember-spark": _iso(now - timedelta(hours=30))}), encoding="utf-8")
+    (gdir / "limit-notices.json").unlink()
+    (gdir / "rests.json").unlink()
+
     data = _api_usage(_board_cfg(gdir, tmp_path))
 
     traffic = data["provider_traffic"]
-    assert traffic["configured"] is False
+    assert traffic["configured"] is True
     assert traffic["available"] is True
     items = {row["id"]: row for row in traffic["items"]}
-    assert set(items) == {"ember-spark", "harbor-tail"}
-    assert items["ember-spark"]["calls"] == 0
+    assert set(items) == {"ember-spark", "harbor-tail", "quill-metered"}  # the disabled relay stays hidden
+    assert all(row["calls"] == 0 and row["status"] == "idle" for row in items.values())
     assert items["ember-spark"]["label"] == "Ember Spark"
-    assert items["harbor-tail"]["status"] == "idle"
-    logins = {row["id"]: row for row in data["logins"]["items"]}
-    assert logins["gw:harbor-tail"]["status"] == "idle"
+    logins = _gateway_logins(data)
+    assert all(row["status"] == "idle" and row["healthy"] for row in logins.values())
     assert logins["gw:harbor-tail"]["account"] == "api key · idle"
     assert logins["gw:harbor-tail"]["detail"] == "no calls in 24h"
-    assert logins["gw:harbor-tail"]["healthy"] is True
-    assert data["logins"]["healthy_count"] == 2
+
+
+def test_nothing_configured_and_nothing_served_stays_hidden(tmp_path: Path) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    gdir = tmp_path / "magpie"
+    gdir.mkdir()
+    # Only traffic that has rolled out of the window: nothing to show.
+    (gdir / "usage.jsonl").write_text(_row("ember-spark", now - timedelta(hours=30)) + "\n", encoding="utf-8")
+    cfg = _board_cfg(gdir, tmp_path)
+    cfg.usage_cloudflare_enabled = False
+
+    data = _api_usage(cfg)
+
+    assert data["provider_traffic"] == {"available": False, "configured": False, "window": "24h", "partial": False, "items": []}
+    assert _gateway_logins(data) == {}
 
 
 def test_provider_traffic_is_hidden_when_the_gateway_is_not_configured(tmp_path: Path) -> None:
@@ -438,7 +461,7 @@ def test_demo_usage_exercises_metered_unlimited_and_payg_providers(tmp_path: Pat
     assert any(row["rate_limited_429"] > 0 for row in payg.values())
     locked = [row for row in payg.values() if row["status"] == "locked_out"]
     assert all(row["status_until"] for row in locked)
-    login_ids = {row["id"] for row in data["logins"]["items"]}
+    login_ids = set(_gateway_logins(data))
     assert {f"gw:{pid}" for pid in payg} <= login_ids
 
 
@@ -553,3 +576,23 @@ def test_rollup_reader_accepts_magpie_usage_dialects_and_drops_secret_rows(tmp_p
     assert providers["lone-bucket"]["input_tokens"] == 9
     assert ACCOUNT not in providers
     assert SECRET not in json.dumps(out)
+
+
+def test_relative_labels_use_the_injected_clock() -> None:
+    from amaryl.usage import _format_ago, _format_countdown, _login_row_for_traffic
+
+    ago = _format_ago(_iso(NOW - timedelta(minutes=2)), now=NOW)
+    assert ago == "2m ago"
+    assert _format_ago(_iso(NOW - timedelta(seconds=20)), now=NOW) == "just now"
+    assert _format_ago(_iso(NOW - timedelta(hours=3)), now=NOW) == "3h ago"
+    assert _format_ago("", now=NOW) == ""
+    assert _format_countdown(_iso(NOW + timedelta(hours=1, minutes=12)), now=NOW) == "1h12m"
+    assert _format_countdown(_iso(NOW + timedelta(minutes=40)), now=NOW) == "40m"
+    assert _format_countdown(_iso(NOW + timedelta(hours=3)), now=NOW) == "3h"
+    assert _format_countdown(_iso(NOW - timedelta(minutes=1)), now=NOW) == ""
+
+    base = {"id": "ember-spark", "label": "Ember Spark", "auth": "api_key", "last_served_at": _iso(NOW - timedelta(minutes=2))}
+    row = _login_row_for_traffic({**base, "status": "healthy", "status_until": ""}, now=NOW)
+    assert (row["account"], row["detail"], row["healthy"]) == ("api key · active", "last served 2m ago", True)
+    row = _login_row_for_traffic({**base, "status": "locked_out", "status_until": _iso(LOCKOUT_UNTIL)}, now=NOW)
+    assert (row["account"], row["detail"], row["healthy"]) == ("api key · locked out", "active lockout · resets in 1h12m", False)

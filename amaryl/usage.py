@@ -36,6 +36,28 @@ import httpx
 from .agy_accounts import read_active_account_id, resolve_active_account, resolve_agy_bin
 from .backend import parse_time, stamp_now
 from .config import AgyAccountConfig, BoardConfig, validate_agy_app_data_dir
+from .magpie_providers import (
+    PROVIDERS_FILE,
+    SERVED_FILE,
+    USAGE_FILE,
+    UsageRollupReader,
+    read_magpie_providers,
+    read_magpie_served,
+)
+
+_NO_FILES_SIG: tuple[tuple[int, int], ...] = tuple((-1, -1) for _ in range(3))
+
+
+def _files_sig(gdir: Path, names: tuple[str, ...]) -> tuple[tuple[int, int], ...]:
+    """``((mtime_ns, size), ...)`` per file; ``(-1, -1)`` for a missing file. Cheap cache key, no I/O beyond stat."""
+    sig: list[tuple[int, int]] = []
+    for name in names:
+        try:
+            st = (gdir / name).stat()
+            sig.append((int(st.st_mtime_ns), int(st.st_size)))
+        except OSError:
+            sig.append((-1, -1))
+    return tuple(sig)
 
 _PROVIDER_META: dict[str, tuple[str, int, bool]] = {
     # provider_id -> (short_label, sort_rank, default_primary_in_compact_view)
@@ -1698,9 +1720,12 @@ def build_logins_summary(
     agy_login: dict[str, Any],
     opencode_info: dict[str, Any],
     gateway_provider_states: list[dict[str, Any]],
+    provider_traffic: list[dict[str, Any]] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Compute normalized login health summary (`healthy_count`, `total_count`, `degraded`, `items`)."""
     items: list[dict[str, Any]] = []
+    ref_now = now or datetime.now(timezone.utc)
 
     if cfg.agy_enabled or cfg.usage_agy_enabled or agy_login.get("account"):
         acct = str(agy_login.get("account") or "").strip()
@@ -1760,6 +1785,7 @@ def build_logins_summary(
 
     gw_dir = cfg.resolved_usage_gateway_dir
     gw_pid_dead = bool(gw_dir is not None and (gw_dir / "gateway.json").is_file() and not gateway_data.get("gateway_alive"))
+    traffic_by_id = {str(row.get("id") or ""): row for row in (provider_traffic or []) if isinstance(row, dict)}
     seen_providers: set[str] = set()
     for row in gateway_provider_states:
         pname = str(row.get("provider") or "").strip()
@@ -1768,6 +1794,17 @@ def build_logins_summary(
         seen_providers.add(pname.lower())
         fresh = bool(row.get("fresh"))
         acct = str(row.get("account") or "active").strip()
+        # A quota-backed provider can still be locked out or resting right now: that
+        # is the more actionable state than "healthy because its snapshot is fresh".
+        # `gateway_provider_states` carries the display label, so match on id or label.
+        low = pname.lower()
+        traffic_row = next(
+            (t for pid, t in traffic_by_id.items() if pid.lower() == low or str(t.get("label") or "").lower() == low),
+            None,
+        )
+        if traffic_row is not None and traffic_row.get("status") in {"locked_out", "resting"}:
+            items.append(_login_row_for_traffic(traffic_row, now=ref_now))
+            continue
         if gw_pid_dead:
             items.append({
                 "id": f"gw:{pname.lower()}",
@@ -1796,6 +1833,13 @@ def build_logins_summary(
                 "detail": "",
             })
 
+    # Pay-as-you-go / overflow providers have no quota snapshot, so they only exist here.
+    for pid, traffic_row in traffic_by_id.items():
+        if pid.lower() in seen_providers:
+            continue
+        seen_providers.add(pid.lower())
+        items.append(_login_row_for_traffic(traffic_row, now=ref_now))
+
     healthy_count = sum(1 for item in items if item["healthy"])
     degraded = [dict(item) for item in items if not item["healthy"]]
     return {
@@ -1803,6 +1847,209 @@ def build_logins_summary(
         "total_count": len(items),
         "degraded": degraded,
         "items": items,
+    }
+
+
+def _traffic_status(
+    provider_id: str,
+    *,
+    lockout_until: str,
+    rest_until: str,
+    calls_24h: int,
+    last_served_at: str,
+    now: datetime | None = None,
+) -> tuple[str, str]:
+    """``(status, status_until)`` for a configured provider: locked_out > resting > healthy > idle.
+
+    A served stamp only counts as activity while it is inside the 24h window.
+    """
+    if lockout_until:
+        return "locked_out", lockout_until
+    if rest_until:
+        return "resting", rest_until
+    served_recently = False
+    if last_served_at:
+        served_dt = _parse_iso(last_served_at)
+        ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        served_recently = served_dt is not None and (ref - served_dt.astimezone(timezone.utc)) <= timedelta(hours=24)
+    if calls_24h > 0 or served_recently:
+        return "healthy", ""
+    return "idle", ""
+
+
+def _active_notice_until(notices: list[dict[str, Any]], provider_id: str) -> tuple[str, str]:
+    """``(lockout_until, rest_until)`` for a provider from already-sanitized notices."""
+    lockout_until = ""
+    rest_until = ""
+    for notice in notices:
+        if str(notice.get("provider") or "").lower() != provider_id.lower():
+            continue
+        until = str(notice.get("until") or "")
+        why = str(notice.get("why") or "").lower()
+        if why in {"rest", "resting", "cooldown", "cooling down", "paused", "plan pause"} or "rest" in why:
+            rest_until = max(rest_until, until)
+        else:
+            lockout_until = max(lockout_until, until)
+    return lockout_until, rest_until
+
+
+def build_provider_traffic(
+    *,
+    providers: list[dict[str, Any]],
+    rollup: dict[str, Any],
+    served: dict[str, str],
+    limit_notices: list[dict[str, Any]],
+    configured: bool,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Merge configured providers, served stamps and 24h rollups into one health list.
+
+    Every enabled configured provider appears, plus any provider that carried traffic
+    in the last 24h even if it is absent from ``providers.json`` (older Magpie
+    versions). Disabled providers are hidden unless they still have traffic.
+    """
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in providers:
+        if not row.get("enabled"):
+            continue
+        pid = str(row.get("id") or "")
+        if not pid:
+            continue
+        by_id[pid] = {
+            "id": pid,
+            "label": row.get("label") or pid,
+            "preset": row.get("preset") or "",
+            "auth": row.get("auth") or "api_key",
+            "enabled": True,
+            "configured": True,
+            **_empty_traffic_counts(),
+            "last_served_at": served.get(pid, ""),
+            "status": "idle",
+            "status_until": "",
+        }
+    for pid, counts in (rollup.get("providers") or {}).items():
+        entry = by_id.get(pid)
+        if entry is None:
+            entry = by_id[pid] = {
+                "id": pid,
+                "label": counts.get("label") or pid,
+                "preset": "",
+                "auth": "api_key",
+                "enabled": True,
+                "configured": False,
+                **_empty_traffic_counts(),
+                "last_served_at": served.get(pid, ""),
+                "status": "idle",
+                "status_until": "",
+            }
+        for key in _TRAFFIC_COUNT_KEYS:
+            entry[key] = int(counts.get(key) or 0)
+        # The newest 24h call is the freshest "last served" signal when served.json is older/missing.
+        stamp = str(counts.get("last_served_at") or "")
+        if stamp and stamp > entry["last_served_at"]:
+            entry["last_served_at"] = stamp
+    for pid, entry in by_id.items():
+        lockout_until, rest_until = _active_notice_until(limit_notices, pid)
+        entry["status"], entry["status_until"] = _traffic_status(
+            pid,
+            lockout_until=lockout_until,
+            rest_until=rest_until,
+            calls_24h=entry["calls"],
+            last_served_at=entry["last_served_at"],
+            now=now,
+        )
+        if entry["status"] == "idle":
+            entry["last_served_at"] = ""  # a stamp older than the window is noise on a 24h card
+    items = sorted(by_id.values(), key=lambda row: (-row["calls"], row["id"]))
+    return {
+        "available": bool(items),
+        "configured": configured,
+        "window": "24h",
+        "partial": bool(rollup.get("partial")),
+        "items": items,
+    }
+
+
+def _empty_traffic_counts() -> dict[str, int]:
+    return {
+        "calls": 0,
+        "ok": 0,
+        "rate_limited_429": 0,
+        "errors": 0,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0,
+    }
+
+
+_TRAFFIC_COUNT_KEYS = tuple(_empty_traffic_counts())
+
+
+def _format_countdown(iso: str, *, now: datetime | None = None) -> str:
+    """`1h 12m` / `40m` until an ISO-8601 UTC stamp (empty when already past or unparsable)."""
+    dt = _parse_iso(iso)
+    if dt is None:
+        return ""
+    ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    secs = int((dt.astimezone(timezone.utc) - ref).total_seconds())
+    if secs <= 0:
+        return ""
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins}m"
+    hrs, mins = divmod(mins, 60)
+    if hrs < 48:
+        return f"{hrs}h{mins}m" if mins else f"{hrs}h"
+    return f"{hrs // 24}d"
+
+
+def _format_ago(iso: str, *, now: datetime | None = None) -> str:
+    """`2m ago` / `3h ago` for an ISO-8601 UTC stamp relative to ``now`` (empty when unparsable)."""
+    dt = _parse_iso(iso)
+    if dt is None:
+        return ""
+    ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    secs = max(0, int((ref - dt.astimezone(timezone.utc)).total_seconds()))
+    if secs < 60:
+        return "just now"
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins}m ago"
+    hrs = mins // 60
+    if hrs < 48:
+        return f"{hrs}h ago"
+    return f"{hrs // 24}d ago"
+
+
+def _login_row_for_traffic(entry: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """Login-health row for a pay-as-you-go / overflow provider (redacted `api key` labels only)."""
+    status = entry["status"]
+    auth = "subscription" if entry.get("auth") == "subscription" else "api key"
+    last = entry.get("last_served_at") or ""
+    if status == "locked_out":
+        account = f"{auth} · locked out"
+        until = entry.get("status_until") or ""
+        countdown = _format_countdown(until, now=now)
+        detail = f"active lockout · resets in {countdown}" if countdown else "active lockout"
+    elif status == "resting":
+        account = f"{auth} · resting"
+        until = entry.get("status_until") or ""
+        countdown = _format_countdown(until, now=now)
+        detail = f"active rest · lifts in {countdown}" if countdown else "active rest"
+    elif status == "healthy":
+        account = f"{auth} · active"
+        ago = _format_ago(last, now=now)
+        detail = f"last served {ago}" if ago else "served in the last 24h"
+    else:
+        account = f"{auth} · idle"
+        detail = "no calls in 24h"
+    return {
+        "id": f"gw:{entry['id']}",
+        "label": entry["label"],
+        "account": account,
+        "healthy": status in {"healthy", "idle"},
+        "status": status,
+        "detail": detail,
     }
 
 
@@ -1829,6 +2076,67 @@ def _demo_capacity(*, now_iso: str | None = None) -> dict[str, Any]:
         ],
         "burn_pace": 1.42,
     }
+
+
+def _demo_provider_traffic(now_dt: datetime) -> dict[str, Any]:
+    """Synthetic 24h provider traffic: metered, pay-as-you-go and overflow buckets, through the real merge code."""
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ago = lambda minutes: (now_dt - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    providers = [
+        {"id": "claude", "label": "Claude", "preset": "claude-pro", "auth": "subscription", "enabled": True},
+        {"id": "openai", "label": "OpenAI", "preset": "openai-plus", "auth": "subscription", "enabled": True},
+        {"id": "copilot", "label": "Copilot", "preset": "copilot-business", "auth": "subscription", "enabled": True},
+        # Pay-as-you-go API key: no upstream quota API, so it never has a percentage bar.
+        {"id": "ember-spark", "label": "Ember Spark", "preset": "ember", "auth": "api_key", "enabled": True},
+        # Tail overflow bucket: only serves when the primary providers are exhausted or locked out.
+        {"id": "harbor-tail", "label": "Harbor Tail", "preset": "harbor", "auth": "api_key", "enabled": True},
+        {"id": "quiet-relay", "label": "Quiet Relay", "preset": "quiet", "auth": "api_key", "enabled": True},
+    ]
+    rollup_providers = {}
+    for pid, calls, ok, limited, errors, inp, cache, out, last in (
+        ("claude", 812, 799, 9, 4, 4_210_000, 2_900_000, 310_000, ago(1)),
+        ("openai", 1_104, 1_081, 21, 2, 5_600_000, 3_100_000, 402_000, ago(0)),
+        ("ember-spark", 16_513, 16_402, 97, 14, 88_400_000, 61_200_000, 2_950_000, ago(2)),
+        ("harbor-tail", 143, 143, 0, 0, 610_000, 210_000, 44_000, ago(38)),
+    ):
+        rollup_providers[pid] = {
+            "id": pid,
+            "label": pid,
+            "calls": calls,
+            "ok": ok,
+            "rate_limited_429": limited,
+            "errors": errors,
+            "input_tokens": inp,
+            "cache_read_tokens": cache,
+            "output_tokens": out,
+            "last_served_at": last,
+        }
+    r5h = (now_dt + timedelta(hours=1, minutes=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    traffic = build_provider_traffic(
+        providers=providers,
+        rollup={"available": True, "window": "24h", "partial": False, "providers": rollup_providers},
+        served={"copilot": ago(4), "quiet-relay": ago(60 * 30)},
+        limit_notices=[
+            {
+                "provider": "ember-spark",
+                "model": "ember-large",
+                "why": "upstream 429 rate limit",
+                "status": "active",
+                "until": r5h,
+            },
+            {
+                "provider": "openai",
+                "model": "gpt-demo",
+                "why": "quota lockout: 429 rate limit",
+                "status": "active",
+                "until": r5h,
+            },
+        ],
+        configured=True,
+        now=now_dt,
+    )
+    traffic["as_of"] = now_iso
+    return traffic
 
 
 def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
@@ -1894,6 +2202,19 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                     "windows": [
                         {"id": "5h", "label": "5h", "left_pct": 100, "used_pct": 0, "resets_at": r5h, "pace": 0.0},
                         {"id": "7d", "label": "7d", "left_pct": 98, "used_pct": 2, "resets_at": r7d, "pace": 0.11},
+                    ],
+                },
+                {
+                    # Unlimited plan: windows carry no percentage bar.
+                    "id": "copilot",
+                    "label": "Copilot",
+                    "primary": False,
+                    "updated_at": now_iso,
+                    "plan": "Business",
+                    "unlimited": True,
+                    "windows": [
+                        {"id": "chat-requests", "label": "Chat requests", "left_pct": 100, "used_pct": 0, "resets_at": "", "unlimited": True},
+                        {"id": "completions", "label": "Completions", "left_pct": 100, "used_pct": 0, "resets_at": "", "unlimited": True},
                     ],
                 },
             ],
@@ -2018,18 +2339,36 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
                 "error": "",
             },
         },
-        "logins": {
-            "healthy_count": 4,
-            "total_count": 4,
-            "degraded": [],
-            "items": [
-                {"id": "agy", "label": "agy", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
-                {"id": "opencode", "label": "OpenCode", "account": "v2.4.0", "healthy": True, "status": "healthy", "detail": ""},
-                {"id": "gw:claude", "label": "Claude", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
-                {"id": "gw:openai", "label": "OpenAI", "account": "active", "healthy": True, "status": "healthy", "detail": ""},
-            ],
-        },
+        "logins": _demo_logins(now_dt),
         "capacity": _demo_capacity(now_iso=r5h),
+        "provider_traffic": _demo_provider_traffic(now_dt),
+    }
+
+
+def _demo_logins(now_dt: datetime) -> dict[str, Any]:
+    """Demo login health: fixed subscription rows plus every provider from the traffic block.
+
+    The traffic block is the single source of truth for lockout / rest / idle state, so
+    the demo rows can never drift from what the Pay-as-you-go section renders.
+    """
+    items: list[dict[str, Any]] = [
+        {"id": "agy", "label": "agy", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
+        {"id": "opencode", "label": "OpenCode", "account": "v2.4.0", "healthy": True, "status": "healthy", "detail": ""},
+        {"id": "gw:claude", "label": "Claude", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
+    ]
+    for entry in _demo_provider_traffic(now_dt)["items"]:
+        row = _login_row_for_traffic(entry, now=now_dt)
+        if entry["id"] == "claude":
+            continue  # already listed above with its subscription account
+        if entry["status"] == "healthy" and entry["auth"] == "subscription" and entry["id"] != "copilot":
+            row = {**row, "account": "active", "detail": ""}
+        items.append(row)
+    degraded = [dict(row) for row in items if not row["healthy"]]
+    return {
+        "healthy_count": len(items) - len(degraded),
+        "total_count": len(items),
+        "degraded": degraded,
+        "items": items,
     }
 
 
@@ -2051,12 +2390,15 @@ class UsageTracker:
         http_client: httpx.Client | None = None,
         active_account_getter: Callable[[], str] | None = None,
         capacity_getter: Callable[[], dict[str, Any] | None] | None = None,
+        now_getter: Callable[[], datetime] | None = None,
     ) -> None:
         self.cfg = cfg
         self._http_client = http_client
         self._active_account_getter = active_account_getter
         # Reuses the EvalsTracker 120s routing cache so routing logs are never scanned twice.
         self._capacity_getter = capacity_getter
+        # Test seam for relative labels ("last served 2m ago", lockout countdowns).
+        self._now_getter = now_getter
         self._lock = threading.Lock()
         self._gateway_mtime: tuple[float, float] = (-1.0, -1.0)
         self._gateway_cache: dict[str, Any] = {
@@ -2083,6 +2425,16 @@ class UsageTracker:
         self._cf_slot = _SwrSlot(
             data=_empty_cloudflare_usage(cfg, configured=False, reason="not_fetched"),
         )
+        # Pay-as-you-go / overflow providers: sidecar file cache + the bounded usage-log reader.
+        self._usage_reader = UsageRollupReader()
+        self._traffic_sig: tuple[tuple[int, int], ...] = _NO_FILES_SIG
+        self._traffic_cache: dict[str, Any] = {
+            "available": False,
+            "configured": False,
+            "window": "24h",
+            "partial": False,
+            "items": [],
+        }
         self._sailbox_slot = _SwrSlot(
             data={
                 "available": False,
@@ -2208,6 +2560,9 @@ class UsageTracker:
             threading.Thread(target=_execute, daemon=True).start()
             return prior_copy
         return _execute()
+
+    def _now(self) -> datetime:
+        return self._now_getter() if self._now_getter is not None else datetime.now(timezone.utc)
 
     def _active_account_id(self) -> str:
         if self._active_account_getter is not None:
@@ -2511,6 +2866,31 @@ class UsageTracker:
         ttl = max(60, min(600, self.cfg.usage_remote_refresh_seconds))
         return self._get_swr(self._sailbox_slot, ttl, self._fetch_sailbox, force=force)
 
+    def _get_provider_traffic(self, gateway: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
+        """Configured providers + 24h traffic + health, cached on the sidecar files' mtimes (like the gateway)."""
+        base: dict[str, Any] = {"available": False, "configured": False, "window": "24h", "partial": False, "items": []}
+        gdir = self.cfg.resolved_usage_gateway_dir
+        if not self.cfg.usage_gateway_enabled or gdir is None:
+            return base
+        sig = _files_sig(gdir, (PROVIDERS_FILE, SERVED_FILE, USAGE_FILE))
+        if not force and sig == self._traffic_sig and sig != _NO_FILES_SIG:
+            return dict(self._traffic_cache)
+        providers = read_magpie_providers(gdir)
+        served = read_magpie_served(gdir)
+        rollup = self._usage_reader.read(gdir / USAGE_FILE)
+        data = build_provider_traffic(
+            providers=providers,
+            rollup=rollup,
+            served=served,
+            limit_notices=list(gateway.get("limit_notices") or []),
+            configured=bool(providers),
+            now=self._now(),
+        )
+        with self._lock:
+            self._traffic_sig = sig
+            self._traffic_cache = data
+            return dict(data)
+
     def snapshot(self, *, force: bool = False) -> dict[str, Any]:
         if self.cfg.demo:
             snap = _demo_usage_snapshot(self.cfg.usage_gateway_label)
@@ -2524,6 +2904,7 @@ class UsageTracker:
         local = self._get_local(force=force)
         cloudflare = self._get_cloudflare(force=force)
         sailbox = self._get_sailbox(force=force)
+        traffic = self._get_provider_traffic(gateway, force=force)
         logins = build_logins_summary(
             self.cfg,
             gateway_data=gateway,
@@ -2531,6 +2912,8 @@ class UsageTracker:
             agy_login=local.get("agy_login") or {},
             opencode_info=local.get("opencode_info") or {},
             gateway_provider_states=local.get("gateway_provider_states") or [],
+            provider_traffic=traffic.get("items") or [],
+            now=self._now(),
         )
         return {
             "as_of": stamp_now(),
@@ -2545,6 +2928,7 @@ class UsageTracker:
             },
             "logins": logins,
             "capacity": self._get_capacity(),
+            "provider_traffic": traffic,
         }
 
     def _empty_capacity(self) -> dict[str, Any]:

@@ -438,9 +438,22 @@ def test_logins_summary_and_api_usage_quotas_endpoints(tmp_path: Path) -> None:
             assert body["compute"]["colab"]["cu_balance"] == 1599.58
             assert body["compute"]["cloudflare"]["workers_requests"] == 1_420_000
             assert body["compute"]["sailbox"]["active_count"] == 2
-            assert body["logins"]["healthy_count"] == 4
-            assert body["logins"]["total_count"] == 4
-            assert body["logins"]["degraded"] == []
+            # Demo logins: 3 fixed rows + every provider from the traffic block (metered,
+            # unlimited, pay-as-you-go and overflow), with the two active lockouts degraded.
+            statuses = {item["id"]: item["status"] for item in body["logins"]["items"]}
+            assert statuses == {
+                "agy": "healthy",
+                "opencode": "healthy",
+                "gw:claude": "healthy",
+                "gw:openai": "locked_out",
+                "gw:copilot": "healthy",
+                "gw:ember-spark": "locked_out",
+                "gw:harbor-tail": "healthy",
+                "gw:quiet-relay": "idle",
+            }
+            assert body["logins"]["healthy_count"] == 6
+            assert body["logins"]["total_count"] == 8
+            assert sorted(item["id"] for item in body["logins"]["degraded"]) == ["gw:ember-spark", "gw:openai"]
 
 
 def test_load_config_parses_extended_usage_fields(tmp_path: Path) -> None:
