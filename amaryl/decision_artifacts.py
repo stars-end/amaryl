@@ -8,7 +8,7 @@ render exactly as v1.1 cards do):
   artifacts are present.
 
 Every artifact is closed at every depth. Inline artifacts (table, compare,
-diagram, gallery, kpi_strip, chart) carry plain-text/display-only data; live refs (live_pool,
+diagram, gallery, kpi_strip, chart, diff) carry plain-text/display-only data; live refs (live_pool,
 live_quota, live_evals, live_shipping, live_bead_tree) are hydrated server-side
 from local readers only (no GitHub or external network calls), each carrying an
 explicit ``as_of``. Group C shapes (param_picker, approval_matrix) match the
@@ -81,6 +81,7 @@ ARTIFACT_KINDS: tuple[str, ...] = (
     "gallery",
     "kpi_strip",
     "chart",
+    "diff",
     "live_pool",
     "live_quota",
     "live_evals",
@@ -89,7 +90,7 @@ ARTIFACT_KINDS: tuple[str, ...] = (
     "param_picker",
     "approval_matrix",
 )
-INLINE_KINDS = frozenset({"table", "compare", "diagram", "gallery", "kpi_strip", "chart"})
+INLINE_KINDS = frozenset({"table", "compare", "diagram", "gallery", "kpi_strip", "chart", "diff"})
 LIVE_KINDS = frozenset({"live_pool", "live_quota", "live_evals", "live_shipping", "live_bead_tree"})
 INTERACTIVE_KINDS = frozenset({"param_picker", "approval_matrix"})
 
@@ -123,6 +124,10 @@ _FIELD_SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "chart": (
         frozenset({"id", "kind", "chart_type", "labels", "series"}),
         frozenset({"title", "unit", "reference_line"}),
+    ),
+    "diff": (
+        frozenset({"id", "kind", "mode"}),
+        frozenset({"title", "path", "language", "hunks", "before", "after"}),
     ),
     "live_pool": (
         frozenset({"id", "kind"}),
@@ -369,6 +374,11 @@ def _validate_chart(obj: dict[str, Any]) -> None:
     _check_id(obj, "chart")
     _check_title(obj, "chart")
     _widgets.validate_chart(obj, "chart", error_cls=DecisionArtifactError)
+
+
+def _validate_diff(obj: dict[str, Any]) -> None:
+    _check_id(obj, "diff")
+    _widgets.validate_diff(obj, "diff", error_cls=DecisionArtifactError)
 
 
 def _validate_live_pool(obj: dict[str, Any]) -> None:
@@ -694,6 +704,7 @@ _VALIDATORS: dict[str, Callable[[dict[str, Any]], None]] = {
     "gallery": _validate_gallery,
     "kpi_strip": _validate_kpi_strip,
     "chart": _validate_chart,
+    "diff": _validate_diff,
     "live_pool": _validate_live_pool,
     "live_quota": _validate_live_quota,
     "live_evals": _validate_live_evals,

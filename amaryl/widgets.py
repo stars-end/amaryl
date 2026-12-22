@@ -2,7 +2,7 @@
 
 A widget is a small, declarative JSON object an agent puts in its reply so the
 board can show it as a structured block (a choice list, a comparison, a table,
-a diagram, a gallery, a KPI strip, a chart). The wire format is one fenced code
+a diagram, a gallery, a KPI strip, a chart or a diff). The wire format is one fenced code
 block:
 
     ```amaryl-widget
@@ -12,12 +12,13 @@ block:
 Rules, all enforced here on the server:
 
 - Exactly one JSON object per block; nothing but the block inside the fence.
-- ``kind`` is one of the seven known kinds and every other field must be one the
+- ``kind`` is one of the eight known kinds and every other field must be one the
   kind declares (no extra fields, at any depth).
 - Block size is capped in bytes, and so is the number of widgets per message.
 - Text fields are plain text: no HTML tags, no ``javascript:`` URLs, no
   ``<script>``. Gallery images are ``https:`` URLs only. Diagram source is
-  Mermaid text with the same restrictions.
+  Mermaid text with the same restrictions. Diff line text and before/after text
+  are rendered literally as text and may contain markup-looking characters.
 
 A block that breaks a rule is rejected whole and stays ordinary markdown; a
 rejected widget never takes neighbouring text or widgets down with it. A
@@ -61,8 +62,16 @@ CHART_TONES = ("accent", "live", "attn", "risk", "muted")
 MAX_CHART_POINTS = 24
 MAX_CHART_SERIES = 4
 
+DIFF_MODES = ("unified", "before_after")
+DIFF_OPS = ("add", "del", "ctx")
+DIFF_LANGUAGES = ("js", "python", "json", "css", "shell", "yaml", "sql", "plain")
+MAX_DIFF_HUNKS = 20
+MAX_DIFF_LINES = 200
+MAX_DIFF_LINE_CHARS = 400
+MAX_DIFF_TEXT_CHARS = 4_000
+
 WIDGET_KINDS: tuple[str, ...] = (
-    "choices", "compare", "table", "diagram", "gallery", "kpi_strip", "chart",
+    "choices", "compare", "table", "diagram", "gallery", "kpi_strip", "chart", "diff",
 )
 
 # Field sets per kind. `required` must be present; `optional` may be. Anything else is an error.
@@ -76,6 +85,10 @@ _SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "chart": (
         frozenset({"kind", "chart_type", "labels", "series"}),
         frozenset({"title", "unit", "reference_line"}),
+    ),
+    "diff": (
+        frozenset({"kind", "mode"}),
+        frozenset({"title", "path", "language", "hunks", "before", "after"}),
     ),
 }
 
@@ -315,6 +328,77 @@ def validate_chart(obj: dict[str, Any], where: str, *, error_cls: type[Exception
         _check_plain_text(ref["label"], f"{rw}.label", error_cls=error_cls)
 
 
+def validate_diff(obj: dict[str, Any], where: str, *, error_cls: type[Exception] = WidgetError) -> None:
+    """Shared closed-shape validation for ``diff`` (widget + decision artifact)."""
+    if "title" in obj:
+        _check_plain_text(obj["title"], f"{where}.title", max_chars=MAX_TITLE_CHARS, error_cls=error_cls)
+    if "path" in obj:
+        _check_plain_text(obj["path"], f"{where}.path", error_cls=error_cls)
+    if "language" in obj:
+        language = obj["language"]
+        if not isinstance(language, str) or language not in DIFF_LANGUAGES:
+            raise error_cls(f"{where}.language must be one of {', '.join(DIFF_LANGUAGES)}")
+    mode = obj.get("mode")
+    if not isinstance(mode, str) or mode not in DIFF_MODES:
+        raise error_cls(f"{where}.mode must be unified or before_after")
+    if mode == "unified":
+        for forbidden in ("before", "after"):
+            if forbidden in obj:
+                raise error_cls(f"{where}: field {forbidden} is not allowed in unified mode")
+        if "hunks" not in obj:
+            raise error_cls(f"{where}: missing field(s) ['hunks']")
+        hunks = obj["hunks"]
+        if not isinstance(hunks, list) or not (1 <= len(hunks) <= MAX_DIFF_HUNKS):
+            raise error_cls(f"{where}.hunks must be a list of 1 to {MAX_DIFF_HUNKS} hunks")
+        total_lines = 0
+        for i, hunk in enumerate(hunks):
+            hw = f"{where}.hunks[{i}]"
+            if not isinstance(hunk, dict):
+                raise error_cls(f"{hw} must be an object")
+            extra = set(hunk) - {"header", "lines"}
+            if extra:
+                raise error_cls(f"{hw}: unexpected field(s) {sorted(extra)}")
+            if "header" in hunk:
+                _check_plain_text(hunk["header"], f"{hw}.header", error_cls=error_cls)
+            if "lines" not in hunk:
+                raise error_cls(f"{hw}: missing field(s) ['lines']")
+            lines = hunk["lines"]
+            if not isinstance(lines, list) or len(lines) < 1:
+                raise error_cls(f"{hw}.lines must be a list of at least 1 line")
+            total_lines += len(lines)
+            if total_lines > MAX_DIFF_LINES:
+                raise error_cls(f"{where}.hunks must contain at most {MAX_DIFF_LINES} lines in total")
+            for j, line in enumerate(lines):
+                lw = f"{hw}.lines[{j}]"
+                if not isinstance(line, dict):
+                    raise error_cls(f"{lw} must be an object")
+                extra = set(line) - {"op", "text"}
+                if extra:
+                    raise error_cls(f"{lw}: unexpected field(s) {sorted(extra)}")
+                missing = {"op", "text"} - set(line)
+                if missing:
+                    raise error_cls(f"{lw}: missing field(s) {sorted(missing)}")
+                if not isinstance(line["op"], str) or line["op"] not in DIFF_OPS:
+                    raise error_cls(f"{lw}.op must be add, del or ctx")
+                text = line["text"]
+                if not isinstance(text, str) or len(text) > MAX_DIFF_LINE_CHARS:
+                    raise error_cls(
+                        f"{lw}.text must be a string of at most {MAX_DIFF_LINE_CHARS} characters"
+                    )
+    else:
+        if "hunks" in obj:
+            raise error_cls(f"{where}: field hunks is not allowed in before_after mode")
+        missing = {"before", "after"} - set(obj)
+        if missing:
+            raise error_cls(f"{where}: missing field(s) {sorted(missing)}")
+        for name in ("before", "after"):
+            value = obj[name]
+            if not isinstance(value, str) or not value.strip() or len(value) > MAX_DIFF_TEXT_CHARS:
+                raise error_cls(
+                    f"{where}.{name} must be a non-empty string of at most {MAX_DIFF_TEXT_CHARS} characters"
+                )
+
+
 def _check_cell(value: Any, where: str) -> None:
     if value is None or isinstance(value, bool) or (isinstance(value, (int, float)) and value == value):
         return
@@ -419,6 +503,11 @@ def _validate_chart(obj: dict[str, Any]) -> None:
     validate_chart(obj, "chart")
 
 
+def _validate_diff(obj: dict[str, Any]) -> None:
+    _check_title(obj, "diff")
+    validate_diff(obj, "diff")
+
+
 def _is_https_url(src: str) -> bool:
     from urllib.parse import urlsplit
 
@@ -454,6 +543,7 @@ _VALIDATORS = {
     "gallery": _validate_gallery,
     "kpi_strip": _validate_kpi_strip,
     "chart": _validate_chart,
+    "diff": _validate_diff,
 }
 
 

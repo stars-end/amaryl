@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/stars-end/amaryl/main/amaryl/schemas/amaryl-widget-v1.schema.json",
   "title": "Amaryl widget protocol v1",
-  "description": "One widget: the JSON body of an ```amaryl-widget fenced block in an assistant message. Exactly one object per block; no field outside the kind's own set is allowed, at any depth. Text fields are plain text (no HTML tags, entities, script or javascript:/data: URLs). A rejected block stays ordinary markdown. A widget is display only and is never a formal gate. Limits outside this file: block body <= 16384 bytes, <= 4 widgets per message.",
+  "description": "One widget: the JSON body of an ```amaryl-widget fenced block in an assistant message. Exactly one object per block; no field outside the kind's own set is allowed, at any depth. Text fields are plain text (no HTML tags, entities, script or javascript:/data: URLs); diff line and before/after text is rendered literally and permits markup-looking characters. A rejected block stays ordinary markdown. A widget is display only and is never a formal gate. Limits outside this file: block body <= 16384 bytes, <= 4 widgets per message.",
   "type": "object",
   "oneOf": [
     {
@@ -25,6 +25,9 @@
     },
     {
       "$ref": "#/$defs/chart"
+    },
+    {
+      "$ref": "#/$defs/diff"
     }
   ],
   "$defs": {
@@ -468,6 +471,163 @@
           "$ref": "#/$defs/chartReferenceLine"
         }
       }
+    },
+    "diffMode": {
+      "enum": [
+        "unified",
+        "before_after"
+      ]
+    },
+    "diffOp": {
+      "enum": [
+        "add",
+        "del",
+        "ctx"
+      ]
+    },
+    "diffLanguage": {
+      "enum": [
+        "js",
+        "python",
+        "json",
+        "css",
+        "shell",
+        "yaml",
+        "sql",
+        "plain"
+      ]
+    },
+    "diffLineText": {
+      "type": "string",
+      "maxLength": 400,
+      "description": "One literal diff line (<=400 chars). Rendered as text, never markup; markup-looking characters are allowed."
+    },
+    "diffLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "text"
+      ],
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/diffOp"
+        },
+        "text": {
+          "$ref": "#/$defs/diffLineText"
+        }
+      }
+    },
+    "diffHunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lines"
+      ],
+      "properties": {
+        "header": {
+          "$ref": "#/$defs/shortText"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/diffLine"
+          }
+        }
+      }
+    },
+    "diffText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000,
+      "pattern": "^(?!\\s*$)[\\s\\S]*$",
+      "description": "Literal before/after text (non-blank, <=4000 chars). Rendered as text, never markup; markup-looking characters are allowed."
+    },
+    "diff": {
+      "description": "A code or text diff: either unified hunks (1-20 hunks, 1-200 lines total, op add/del/ctx) or before/after literal text (<=4000 chars each). Labels and headers are plain text; line/before/after text is rendered literally as text. Display only; never a gate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "mode"
+      ],
+      "properties": {
+        "kind": {
+          "const": "diff"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "path": {
+          "$ref": "#/$defs/shortText"
+        },
+        "language": {
+          "$ref": "#/$defs/diffLanguage"
+        },
+        "mode": {
+          "$ref": "#/$defs/diffMode"
+        },
+        "hunks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/diffHunk"
+          }
+        },
+        "before": {
+          "$ref": "#/$defs/diffText"
+        },
+        "after": {
+          "$ref": "#/$defs/diffText"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "unified"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "hunks"
+            ],
+            "properties": {
+              "before": false,
+              "after": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "before_after"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "before",
+              "after"
+            ],
+            "properties": {
+              "hunks": false
+            }
+          }
+        }
+      ]
     }
   }
 }
