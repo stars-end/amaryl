@@ -226,7 +226,8 @@ async function openLead(page, key) {
   // currently focused idle session. Wait on the rendered row itself, re-applying the filter if
   // a refresh clears it, and select the row in the frame it is present so a late refresh cannot
   // pull it out from under the click. The row's `data-value` ends with its id (`s:session-a:oc`).
-  for (;;) {
+  const maxAttempts = 5
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     await input.fill(query)
     const outcome = await page.waitForFunction(
       (q) => {
@@ -247,6 +248,9 @@ async function openLead(page, key) {
     const result = await outcome.jsonValue()
     if (result === 'clicked') break
     if (result === 'closed') throw new Error(`palette closed before opening s:${key}`)
+    if (attempt === maxAttempts) {
+      throw new Error(`palette kept resetting s:${key} after ${attempt} attempts`)
+    }
   }
   await input.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
   await page.waitForTimeout(150)
