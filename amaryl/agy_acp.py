@@ -228,12 +228,22 @@ def _slugify(raw: str) -> str:
     return cleaned[:40] or "task"
 
 
+# A Markdown heading marker: an ATX heading is `#` only at the start of a line (up to three
+# leading spaces), so only there is `#` syntax. Anywhere else it is content: the `#` of a URL
+# (`https://host/#/artifacts`) or an issue reference (`#123`).
+_HEADING_MARKER_RE = re.compile(r"(?m)^ {0,3}#{1,6}(?=\s|$)")
+# The rest of the inline Markdown syntax, stripped wherever it appears. `#` is deliberately
+# absent: it is handled by `_HEADING_MARKER_RE` above, so a URL keeps its hash.
+_INLINE_MARKDOWN_RE = re.compile(r"[*`_>|]+")
+
+
 def _clean_preview(text: str, limit: int = 160) -> str:
     if not text:
         return ""
     # Strip markdown fences/formatting into a clean single-line catch-up snippet
     stripped = re.sub(r"```[\s\S]*?```", " ", text)
-    stripped = re.sub(r"[#*`_>|]+", " ", stripped)
+    stripped = _HEADING_MARKER_RE.sub("", stripped)
+    stripped = _INLINE_MARKDOWN_RE.sub(" ", stripped)
     stripped = re.sub(r"\s+", " ", stripped).strip()
     if len(stripped) <= limit:
         return stripped
