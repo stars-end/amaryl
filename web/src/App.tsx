@@ -109,7 +109,7 @@ import {
 import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
 import { ArtifactSidePane } from './components/artifacts/ArtifactSidePane'
-import { ARTIFACT_PANE_DEFAULT_CHOICE, loadReviewedArtifacts, saveReviewedArtifacts, type ArtifactPaneChoice } from './lib/feedDock'
+import { ARTIFACT_PANE_DEFAULT_CHOICE, artifactPaneTier, loadReviewedArtifacts, saveReviewedArtifacts, type ArtifactPaneChoice } from './lib/feedDock'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
@@ -1099,6 +1099,11 @@ export function App() {
   // a stale frame on screen.
   const [sidePaneArtifactId, setSidePaneArtifactId] = useState<string | null>(null)
   const [sidePaneChoice, setSidePaneChoice] = useState<ArtifactPaneChoice>(ARTIFACT_PANE_DEFAULT_CHOICE)
+  // The artifact whose pane queued a draft into its owning session: a phone sheet covers
+  // the composer, so it needs a durable mark to announce the draft. It cannot be read from
+  // `pendingDraftByTarget`, which the composer claims (and so empties) at once. Set when a
+  // draft is queued from the artifact, cleared when the pane closes or another opens.
+  const [draftQueuedForArtifactId, setDraftQueuedForArtifactId] = useState<string | null>(null)
   const sidePaneManifest = useMemo(
     () => (sidePaneArtifactId ? artifacts.find((a) => a.id === sidePaneArtifactId) ?? null : null),
     [artifacts, sidePaneArtifactId],
@@ -1117,6 +1122,16 @@ export function App() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+  // True while the open pane is the whole screen (the phone tier): the workspace's measured
+  // width is the same number the pane tiers on (lib/feedDock.ts), so the two cannot disagree.
+  const sidePaneTakesOver = sidePaneManifest !== null && artifactPaneTier(workspaceWidth) === 'phone'
+  // Leaving the session closes a pane that is the whole screen: on a phone the sheet covers
+  // everything, so a navigation (the tab bar, a deep link) that is not allowed to dismiss it
+  // would land on a route the founder cannot see. Beside a session it stays: it is a column
+  // of the workspace, and the route underneath it is the founder's to change.
+  useEffect(() => {
+    if (sidePaneTakesOver && route.name !== 'session') setSidePaneArtifactId(null)
+  }, [sidePaneTakesOver, route.name])
   // The header's expand toggle holds the docked rail at ~720px for the session only:
   // never stored (a reload starts docked) and never written into the docked width
   // preference, so Esc restores the founder's own width.
@@ -1426,6 +1441,9 @@ export function App() {
       // pure model's (lib/artifactCarousel.ts): it is true exactly when a target resolved,
       // which is the line above, so nothing is ever marked without a queued draft.
       if (draftReviewsArtifact(manifest, targets)) markArtifactReviewed(manifest.id)
+      // A phone's full-screen pane cannot show the composer it just filled: it keeps this
+      // mark to say the draft is waiting (components/artifacts/ArtifactSidePane).
+      setDraftQueuedForArtifactId(manifest.id)
       const draftId = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       setPendingDraftByTarget((prev) => ({
         ...prev,
@@ -3190,9 +3208,14 @@ export function App() {
    */
   const openSidePane = (manifest: ArtifactManifest) => {
     setSidePaneArtifactId(manifest.id)
+    // A fresh pane carries no draft banner: the mark belongs to a draft queued while it was open.
+    setDraftQueuedForArtifactId(null)
     if (pickDraftTarget(manifest, targets)) openInboxSession(manifest.ownerTarget)
   }
-  const closeSidePane = () => setSidePaneArtifactId(null)
+  const closeSidePane = () => {
+    setSidePaneArtifactId(null)
+    setDraftQueuedForArtifactId(null)
+  }
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
     view = (
@@ -3419,12 +3442,17 @@ export function App() {
 
         {/* The stage: whichever of the view or the session canvas is showing, and the
             side-by-side Artifact pane beside it when one is open. A row, so the pane is a
-            column of the workspace and the session beside it stays live. */}
+            column of the workspace and the session beside it stays live. Its own width is
+            what the pane is tiered and sized on (lib/feedDock.ts): the sidebar and the Inbox
+            rail sit outside it. e2e gates reach Home's inbox through exactly this shape
+            (`main.am-main > .am-stage > .am-view`), so it is a contract, not a detail. */}
         <div className="am-stage flex min-h-0 min-w-0 flex-1" ref={workspaceRef} data-artifact-pane={sidePaneManifest ? 'true' : undefined}>
-        <div className="am-view" hidden={route.name === 'session'}>
+          {/* On a phone the Artifact pane is the whole screen, so nothing else shows under
+              it: the view and the session both stand down until the pane closes. */}
+        <div className="am-view" hidden={route.name === 'session' || sidePaneTakesOver}>
           {view}
         </div>
-        <div className="am-canvas" hidden={route.name !== 'session'}>
+        <div className="am-canvas" hidden={route.name !== 'session' || sidePaneTakesOver}>
           <ComposerContext.Provider value={composerBridge}>
             <SessionCanvas
               model={model}
@@ -3479,12 +3507,17 @@ export function App() {
             onChoice={setSidePaneChoice}
             onClose={closeSidePane}
             onDone={() => markArtifactReviewed(sidePaneManifest.id)}
-            // On a phone the composer is off screen, so a queued draft is announced. It is
-            // the owning session's draft, read from the same queue the composer drains.
-            draftQueued={Boolean(pendingDraftByTarget[pickDraftTarget(sidePaneManifest, targets) ?? ''])}
+            // On a phone the composer is off screen, so a queued draft is announced. Durable,
+            // not read from the pending queue: the composer claims that at once.
+            draftQueued={draftQueuedForArtifactId === sidePaneManifest.id}
             onOpenSession={() => {
               const targetName = pickDraftTarget(sidePaneManifest, targets)
-              if (targetName) openInboxSession(targetName)
+              // Dismiss the full-screen sheet first: on a phone the pane covers the composer
+              // Open session is taking the founder to.
+              if (targetName) {
+                closeSidePane()
+                openInboxSession(targetName)
+              }
             }}
             // A frame's draft and runtime errors go where the gallery's go: into the owning
             // session's composer as an unsent draft, through App's own validators.

@@ -87,7 +87,7 @@ const GUARD = '[data-testid="ask-note-guard"]'
 const PREVIEW = '[data-testid="ask-bindings-preview"]'
 const RAIL = '[data-testid="inbox-rail"]'
 const RAIL_PANE = `${RAIL} [data-testid="inbox-reading-pane"]`
-const HOME_PANE = 'main.am-main > .am-view [data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]'
+const HOME_PANE = 'main.am-main > .am-stage > .am-view [data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]'
 
 /**
  * One bound gate: the fixture artifact its card carries, the option that artifact binds

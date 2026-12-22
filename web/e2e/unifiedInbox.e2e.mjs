@@ -995,7 +995,7 @@ const reportErrors = (label, errors) => {
 {
   const RAIL = '[data-testid="inbox-rail"]'
   const RAIL_PANE = `${RAIL} [data-testid="inbox-reading-pane"]`
-  const HOME_PANE = 'main.am-main > .am-view [data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]'
+  const HOME_PANE = 'main.am-main > .am-stage > .am-view [data-testid="unified-inbox"] [data-testid="inbox-reading-pane"]'
   // A decision row is InboxRow: its id is the gate id.
   const railRow = (page, id) => page.locator(`${RAIL} [data-testid="inbox-list"] [data-testid="inbox-row"][data-id="${id}"] button`)
   // The card names its gate in the header, the only place the id shows at the rail's width.
@@ -1140,7 +1140,7 @@ const reportErrors = (label, errors) => {
   //    alone, and a click lands only in the card that took it.
   {
     const { ctx, page, errors, rail } = await openRailAt('#/needs/fx-gate-other')
-    const mainPane = page.locator('main.am-main > .am-view [data-testid="inbox-reading-pane"]')
+    const mainPane = page.locator('main.am-main > .am-stage > .am-view [data-testid="inbox-reading-pane"]')
     const railCard = page.locator(RAIL_PANE)
     try {
       await mainPane.locator('[role="radio"]').first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail('rail-card: the main card shows no choices to compare against'))
@@ -1230,7 +1230,7 @@ const reportErrors = (label, errors) => {
     // A. Two cards on two gates: the rail sends, and the main card neither knows nor shows it.
     {
       const { ctx, page, errors } = await openRailAt('#/home')
-      const mainPane = page.locator('main.am-main > .am-view [data-testid="inbox-reading-pane"]')
+      const mainPane = page.locator('main.am-main > .am-stage > .am-view [data-testid="inbox-reading-pane"]')
       const railCard = page.locator(RAIL_PANE)
       const release = holdThenRefuse(ctx)
       try {
@@ -1315,7 +1315,7 @@ const reportErrors = (label, errors) => {
         await ctx.route(`**/api/detail/${GATE}`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: frozenDetail }))
       } })
       const railCard = page.locator(RAIL_PANE)
-      const mainPane = page.locator('main.am-main > .am-view [data-testid="inbox-reading-pane"]')
+      const mainPane = page.locator('main.am-main > .am-stage > .am-view [data-testid="inbox-reading-pane"]')
       const banner = (scope, text) => scope.locator('[role="status"]').filter({ hasText: text })
       const dialog = page.locator('[data-slot="dialog-content"]')
       const railStale = railCard.locator('[data-testid="ask-stale-banner"]')
@@ -1524,7 +1524,7 @@ const reportErrors = (label, errors) => {
         if ((await homeTitle.count()) !== 0) fail(`${tag}: the rail repeats Home's "Home" title inside the rail chrome`)
         if ((await rail.locator('[data-testid="settings-open-header"]').count()) !== 0) fail(`${tag}: the rail repeats Home's Settings header control`)
         // Home's own inbox still has exactly one title bar, wherever it renders.
-        const homeBars = await page.locator('main.am-main > .am-view [data-testid="unified-inbox"] [data-testid="inbox-list"] h1', { hasText: 'Home' }).count()
+        const homeBars = await page.locator('main.am-main > .am-stage > .am-view [data-testid="unified-inbox"] [data-testid="inbox-list"] h1', { hasText: 'Home' }).count()
         if (hash === '#/home' && width >= 2200 && homeBars !== 1) fail(`${tag}: expected exactly one Home title bar in main, got ${homeBars}`)
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `inbox-rail-chrome-${label}.png`) })
       }

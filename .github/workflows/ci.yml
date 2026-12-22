@@ -557,6 +557,17 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      # Published artifacts in the Inbox and the Artifact pane beside the owning session.
+      - name: Inbox artifact screenshots (side pane at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: inbox-artifacts-shots-shard${{ matrix.shard }}
+          path: e2e-shots/inbox-artifacts-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
       - name: Schedules screenshots (3440x1440, 1440x900, 390x844)
         if: always() && env.DOCS_ONLY != 'true'
@@ -813,7 +824,7 @@ jobs:
         agy-accounts-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots markdown-lists-shots decision-artifacts-shots
-        inbox-priority-shots
+        inbox-priority-shots inbox-artifacts-shots
         artifacts-shots artifacts-draft-shots review-shots
         widget-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
@@ -966,6 +977,15 @@ jobs:
           name: inbox-priority-shots
           path: inbox-priority-shots/
           # The inbox-priority gate writes all three on every green run.
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Inbox artifact screenshots (side pane at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: inbox-artifacts-shots
+          path: inbox-artifacts-shots/
+          # The inbox-artifacts gate writes all three viewports on every green run.
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Schedules screenshots (3440x1440, 1440x900, 390x844)
