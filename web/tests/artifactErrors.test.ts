@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 
 import {
   ARTIFACT_ERROR_KINDS,
+  ARTIFACT_HELLO_TYPE,
   ARTIFACT_MESSAGE_TYPE,
   MAX_ARTIFACT_ERRORS,
   MAX_ARTIFACT_ERROR_TEXT,
@@ -20,6 +21,7 @@ import {
   buildArtifactErrorReport,
   formatArtifactError,
   parseArtifactMessageEvent,
+  sha256Text,
   validateArtifactError,
   validateArtifactMessage,
   type ArtifactError,
@@ -36,8 +38,9 @@ function error(over: Record<string, unknown> = {}): Record<string, unknown> {
 const kinds: ArtifactErrorKind[] = [...ARTIFACT_ERROR_KINDS]
 
 describe('artifact message envelope', () => {
-  it('is one closed type with a closed set of kinds', () => {
+  it('is one closed type with a closed set of kinds, and one hello to open the channel', () => {
     assert.equal(ARTIFACT_MESSAGE_TYPE, 'amaryl-artifact-message')
+    assert.equal(ARTIFACT_HELLO_TYPE, 'amaryl-artifact-hello')
     assert.deepEqual(kinds, ['runtime', 'console', 'rejection', 'csp'])
   })
 
@@ -48,6 +51,12 @@ describe('artifact message envelope', () => {
       assert.deepEqual(parsed, { type: ARTIFACT_MESSAGE_TYPE, sha: SHA, kind, text: `${kind} message` }, kind)
       assert.notEqual(parsed, value)
     }
+  })
+
+  it('hashes the text that will run, in the store shape, for any input', async () => {
+    assert.equal(await sha256Text(''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+    assert.match(await sha256Text('<p>héllo</p>'), /^[0-9a-f]{64}$/)
+    assert.notEqual(await sha256Text('a'), await sha256Text('b'))
   })
 
   it('accepts text at the length cap and an empty text', () => {

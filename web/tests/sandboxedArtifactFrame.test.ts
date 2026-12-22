@@ -103,6 +103,42 @@ describe('SandboxedArtifactFrame', () => {
     assert.doesNotMatch(component, /dangerouslySetInnerHTML/)
   })
 
+  it('listens for frame errors always (not only in annotate mode), from its own window only, and reports through onArtifactError', () => {
+    const component = readFileSync(new URL('../src/components/artifacts/SandboxedArtifactFrame.tsx', import.meta.url), 'utf8')
+    const messages = readFileSync(new URL('../src/lib/artifactMessages.ts', import.meta.url), 'utf8')
+    // The error listener is not gated on annotate or on a callback being passed.
+    const effect = component.slice(component.indexOf('parseArtifactMessageEvent') - 600, component.indexOf('parseArtifactMessageEvent'))
+    assert.doesNotMatch(effect, /if \(!annotate/, 'errors are captured whatever mode the frame is in')
+    assert.match(component, /parseArtifactMessageEvent\(event\.source, event\.data, frame\.contentWindow, artifactSha\)/)
+    assert.match(component, /if \(report\) onArtifactError\(report\)/)
+    // The sha the frame must name is hashed from the text that was fetched and built,
+    // never read off a listing; and the srcDoc is built with that sha, not without one.
+    assert.match(component, /const sha = await sha256Text\(text\)/)
+    assert.match(
+      component,
+      /buildArtifactSrcDoc\(html, themeVars \?\? readArtifactThemeVars\(\), artifactSha\)/,
+      'the srcDoc is built with the sha the frame will name',
+    )
+    // The validator itself only ever accepts the frame's own window.
+    assert.match(messages, /source\s*!==\s*frameWindow/)
+    assert.match(messages, /message\.sha\s*!==\s*artifactSha/)
+    assert.doesNotMatch(component, /dangerouslySetInnerHTML/)
+  })
+
+  it('says hello to the frame on load so a report raised before the listener was up is re-posted', () => {
+    const component = readFileSync(new URL('../src/components/artifacts/SandboxedArtifactFrame.tsx', import.meta.url), 'utf8')
+    const load = component.slice(component.indexOf('const onLoad = () => {'), component.indexOf('return (', component.indexOf('const onLoad = () => {')))
+    assert.ok(load.length > 0, 'the frame has a load handler')
+    assert.match(load, /postMessage\(\{ type: ARTIFACT_HELLO_TYPE \}, '\*'\)/, 'the load handler tells the frame the parent is listening')
+    assert.match(component, /onLoad=\{onLoad\}/)
+    // The listener is installed in an effect declared before the JSX, and srcDoc stays
+    // empty until the sha it checks against is ready, so the frame cannot report first.
+    assert.ok(
+      component.indexOf("addEventListener('message'") < component.indexOf('onLoad={onLoad}'),
+      'the listener is installed before the frame can load',
+    )
+  })
+
   it('loads artifact HTML through the authenticated artifact API and builds the sandboxed srcDoc', () => {
     const component = readFileSync(new URL('../src/components/artifacts/SandboxedArtifactFrame.tsx', import.meta.url), 'utf8')
     assert.match(component, /getArtifactFile\(/)

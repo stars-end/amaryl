@@ -23,6 +23,14 @@
 export const ARTIFACT_MESSAGE_TYPE = 'amaryl-artifact-message'
 
 /**
+ * What the parent posts to the frame once its listener is up (and again on
+ * load). The frame answers by re-posting every report it has made, because an
+ * artifact's first script can throw before the parent is listening. The parent
+ * drops the copies it has already seen.
+ */
+export const ARTIFACT_HELLO_TYPE = 'amaryl-artifact-hello'
+
+/**
  * The kinds of error the parent-injected shim reports. `runtime` is an uncaught
  * script error or a syntax error; `console` is `console.error`; `rejection` is an
  * unhandled promise rejection; `csp` is a Content Security Policy violation (a
@@ -41,6 +49,19 @@ export interface ArtifactError {
 
 /** The store addresses a file by its content hash: 64 lowercase hex characters. */
 const SHA256_RE = /^[0-9a-f]{64}$/
+
+/**
+ * The sha256 of the exact text that is about to run in a frame, as 64 lowercase
+ * hex characters. The frame names it in every message, so the parent can check
+ * a report against the file it built and not against anything a listing said.
+ */
+export async function sha256Text(text: string): Promise<string> {
+  const data = new TextEncoder().encode(text)
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
 
 /** Caps: how many unique errors one artifact keeps, and how long each may be. */
 export const MAX_ARTIFACT_ERRORS = 20

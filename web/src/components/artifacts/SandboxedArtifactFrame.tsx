@@ -9,16 +9,9 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getArtifactFile } from '../../api'
-import {
-  ARTIFACT_THEME_VAR_NAMES,
-  buildArtifactSrcDoc,
-  type ArtifactThemeVars,
-} from '../../lib/artifactSrcDoc'
-import {
-  ANNOTATE_TOGGLE_TYPE,
-  parseAnnotatePickEvent,
-  type HtmlAnnotatePick,
-} from '../../lib/annotationMessages'
+import { ARTIFACT_THEME_VAR_NAMES, buildArtifactSrcDoc, type ArtifactThemeVars } from '../../lib/artifactSrcDoc'
+import { ANNOTATE_TOGGLE_TYPE, parseAnnotatePickEvent, type HtmlAnnotatePick } from '../../lib/annotationMessages'
+import { ARTIFACT_HELLO_TYPE, parseArtifactMessageEvent, sha256Text, type ArtifactError } from '../../lib/artifactMessages'
 
 export interface SandboxedArtifactFrameProps {
   artifactId: string
@@ -50,6 +43,14 @@ export interface SandboxedArtifactFrameProps {
    */
   annotate?: boolean
   onAnnotatePick?: (pick: HtmlAnnotatePick) => void
+  /**
+   * A runtime error, `console.error`, an unhandled rejection or a CSP violation
+   * raised inside the frame. Always on: a prototype that throws used to fail in
+   * silence, because nothing outside an opaque frame can see in. The report was
+   * accepted only from this frame's own window and only naming the sha of the
+   * text this frame was built from, so it cannot be forged from elsewhere.
+   */
+  onArtifactError?: (error: ArtifactError) => void
 }
 
 function readArtifactThemeVars(): ArtifactThemeVars {
@@ -73,17 +74,28 @@ export function SandboxedArtifactFrame({
   onInteract,
   annotate = false,
   onAnnotatePick,
+  onArtifactError,
 }: SandboxedArtifactFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [html, setHtml] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The sha of the text that runs, in the store's shape. It is what the frame
+  // names in every message and what the parent checks it against; it is hashed
+  // here from the fetched bytes, not read off a listing, so it cannot disagree
+  // with the document. Null until the text has arrived and been hashed.
+  const [artifactSha, setArtifactSha] = useState<string | null>(null)
   useEffect(() => {
     let active = true
     setHtml(null)
     setError(null)
+    setArtifactSha(null)
     getArtifactFile(artifactId, fileName)
-      .then((text) => {
-        if (active) setHtml(text)
+      .then(async (text) => {
+        const sha = await sha256Text(text)
+        if (active) {
+          setHtml(text)
+          setArtifactSha(sha)
+        }
       })
       .catch((err: unknown) => {
         if (active) setError(err instanceof Error ? err.message : 'Failed to load artifact')
@@ -94,9 +106,27 @@ export function SandboxedArtifactFrame({
   }, [artifactId, fileName])
 
   const srcDoc = useMemo(() => {
-    if (html === null) return ''
-    return buildArtifactSrcDoc(html, themeVars ?? readArtifactThemeVars())
-  }, [html, themeVars])
+    if (html === null || artifactSha === null) return ''
+    return buildArtifactSrcDoc(html, themeVars ?? readArtifactThemeVars(), artifactSha)
+  }, [html, artifactSha, themeVars])
+
+  // A frame report is untrusted input, and this listener is on whatever mode the
+  // frame is in: accept only a message whose source is this frame's own window,
+  // that names the sha this frame was built from, and that passes the strict
+  // validator. It is installed before the frame can load (srcDoc stays empty
+  // until the sha is ready, and the listener depends on the sha), so no report
+  // is missed; and the frame re-posts on hello besides.
+  useEffect(() => {
+    if (typeof onArtifactError !== 'function') return
+    const handleMessage = (event: MessageEvent) => {
+      const frame = iframeRef.current
+      if (!frame || !artifactSha) return
+      const report = parseArtifactMessageEvent(event.source, event.data, frame.contentWindow, artifactSha)
+      if (report) onArtifactError(report)
+    }
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
+  }, [artifactSha, onArtifactError])
 
   // Toggle the shim as soon as the document (re)loads or the mode changes. The
   // frame is opaque, so the target origin is '*': the message carries only the
@@ -121,6 +151,16 @@ export function SandboxedArtifactFrame({
     return () => window.removeEventListener('message', handleMessage)
   }, [annotate, onAnnotatePick])
 
+  const onLoad = () => {
+    const frame = iframeRef.current
+    if (frame?.contentWindow) {
+      // Hello: the parent is listening. The frame answers by re-posting what it
+      // has reported so far, in case its first script threw before this moment.
+      frame.contentWindow.postMessage({ type: ARTIFACT_HELLO_TYPE }, '*')
+      frame.contentWindow.postMessage({ type: ANNOTATE_TOGGLE_TYPE, on: annotate }, '*')
+    }
+  }
+
   return (
     <div className={['relative h-full w-full', className].filter(Boolean).join(' ')} data-testid="sandboxed-artifact-frame">
       {error ? (
@@ -136,12 +176,7 @@ export function SandboxedArtifactFrame({
             title={title}
             sandbox="allow-scripts"
             srcDoc={srcDoc}
-            onLoad={() => {
-              const frame = iframeRef.current
-              if (frame?.contentWindow) {
-                frame.contentWindow.postMessage({ type: ANNOTATE_TOGGLE_TYPE, on: annotate }, '*')
-              }
-            }}
+            onLoad={onLoad}
             className="h-full w-full border-0"
           />
           {shieldClicks && (
