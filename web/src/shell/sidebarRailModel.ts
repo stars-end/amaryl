@@ -307,7 +307,7 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
 }
 
 
-// --- Tall sidebar expansion, host/worker summary, and slot map (bd-l0134.5) ---
+// --- Tall sidebar expansion, host/worker summary, and slot map ---
 //
 // Width tiers reuse the single source of truth in lib/feedDock.ts (never redefined
 // here). Tall-sidebar decisions are height-only and are evaluated when a media
@@ -505,7 +505,7 @@ export function buildSlotTiles(
   })
 }
 
-// --- Tall-sidebar macro gauges: Model quality (24h) + Quota & pool (bd-l0134.8) ---
+// --- Tall-sidebar macro gauges: Model quality (24h) + Quota & pool ---
 
 export type SidebarGaugeTone = QuotaTone
 

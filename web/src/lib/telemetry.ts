@@ -1,5 +1,5 @@
 /**
- * Local-first UI usage telemetry client (bd-l0134.4).
+ * Local-first UI usage telemetry client.
  *
  * - Fixed-enum events only; never free text, titles, URLs, or query strings.
  * - Buffered in memory; flushed every 30 s and on `pagehide` via `sendBeacon`

@@ -111,7 +111,7 @@ RECOMMENDATION · asking owner <owner_label>
 ○ Hold
 ○ Revert
 
-EVIDENCE   PR #412 · run log · bd-axk11.9
+EVIDENCE   PR #412 · run log · trace 9
 
 [ Approve and send ▸ ]  [ Discuss ]  [ Not needed ]  [ Defer ]
 ```
@@ -151,7 +151,7 @@ rail (§5.2) is a dismissible overlay below `1600px` and a docked column at
 │           │   Rename the feature flag?  2h│ ● Ship behind flag                        │
 │           │   Add a retry to sync?      1h│ ○ Hold                                    │
 │           │   Close out the audit?    40m │ ○ Revert                                  │
-│           │ ANSWERED (2)            ▸     │ EVIDENCE  PR #412 · run log · bd-axk11.9  │
+│           │ ANSWERED (2)            ▸     │ EVIDENCE  PR #412 · run log · trace 9     │
 │           │                              │───────────────────────────────────────────│
 │           │                              │ [Approve and send ▸] [Discuss]            │
 │           │                              │ [Not needed] [Defer]                      │

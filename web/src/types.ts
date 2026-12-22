@@ -30,7 +30,7 @@ export interface AskComment {
   text: string
 }
 
-/** Deterministic, content-free context strip for one ask (bd-hdmub.4.1). */
+/** Deterministic, content-free context strip for one ask. */
 export interface DecisionContext {
   repo?: string
   epic?: string
@@ -207,7 +207,7 @@ export interface HealthResponse {
   sidebar?: SidebarConfig
 }
 
-// --- Local-only UI telemetry (bd-l0134.4) ---
+// --- Local-only UI telemetry ---
 
 export type {
   TelemetryEvent,

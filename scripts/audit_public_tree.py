@@ -51,6 +51,18 @@ BASE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     )),
 ]
 
+# Internal issue-tracker ids: a `bd-` prefix, five lowercase alphanumerics, and optional
+# dotted numeric sub-ids. These are private planning references, not public source. Tests
+# and fixtures may use synthetic ids, so this rule applies only to working-tree files
+# outside those paths and is never scanned in git history.
+TRACKER_ID_RULE = "internal-tracker-id"
+TRACKER_ID_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_-])bd-[a-z0-9]{5}(?:\.[0-9]+)*(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9_])"
+)
+TRACKER_ID_EXEMPT_DIRS = frozenset({
+    "test", "tests", "__tests__", "fixture", "fixtures", "__fixtures__", "e2e", "smoke",
+})
+
 
 # Target-shaped token built from a base slug: `base:agy`, `base-cf`, `agent:base`, `lead-base`,
 # `base-worker:oc`. The base itself may carry hyphens; the token must not be a longer slug
@@ -102,7 +114,36 @@ def load_patterns() -> tuple[list[tuple[str, re.Pattern[str]]], list[tuple[str, 
     tree_only: list[tuple[str, re.Pattern[str]]] = []
     for term in _load_terms("AUDIT_TARGET_BLOCKLIST"):
         tree_only.append(("real-agent-target", target_token_pattern(term)))
+    tree_only.append((TRACKER_ID_RULE, TRACKER_ID_PATTERN))
     return history_patterns, tree_only
+
+
+def is_test_or_fixture_path(rel: Path) -> bool:
+    """True for test/fixture paths where synthetic tracker-shaped ids are allowed."""
+    parts = [part.lower() for part in rel.parts]
+    if not parts:
+        return False
+    if any(part in TRACKER_ID_EXEMPT_DIRS for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    return (
+        stem.startswith(("test_", "test-"))
+        or stem.endswith(("_test", "-test", ".test", ".spec"))
+        or ".test." in name
+        or ".spec." in name
+        or "fixture" in name
+    )
+
+
+def patterns_for_path(
+    rel: Path,
+    history_patterns: list[tuple[str, re.Pattern[str]]],
+    tree_only_patterns: list[tuple[str, re.Pattern[str]]],
+) -> list[tuple[str, re.Pattern[str]]]:
+    if is_test_or_fixture_path(rel):
+        tree_only_patterns = [item for item in tree_only_patterns if item[0] != TRACKER_ID_RULE]
+    return history_patterns + tree_only_patterns
 
 
 def scan_text(label: str, text: str, patterns: list[tuple[str, re.Pattern[str]]]) -> list[str]:
@@ -171,7 +212,6 @@ def main(argv: list[str] | None = None) -> int:
     all_refs = "--all-refs" in raw_argv
     paths_only = "--paths" in raw_argv
     history_patterns, tree_only_patterns = load_patterns()
-    patterns = history_patterns + tree_only_patterns
     findings: list[str] = []
     files = explicit_paths(raw_argv) if paths_only else candidate_files()
     for path in files:
@@ -188,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
             content = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        findings.extend(scan_text(str(rel), content, patterns))
+        findings.extend(scan_text(str(rel), content, patterns_for_path(rel, history_patterns, tree_only_patterns)))
 
     if paths_only:
         if _report(findings):

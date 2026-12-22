@@ -362,7 +362,7 @@ await gate('6. The phone header switches sessions with no slot chrome', async ()
 await gate('7. The hover ghost and the sidebar open-on-the-right rule are gone', async () => {
   const { ctx, page } = await newPage({ width: 1440, height: 900 })
   await openSessions(page, { visible: 2, slots: [OC('lumen-park'), AGY('lumen-park')] })
-  // The leads tree is gone (bd-v8glc.1.7): the sidebar lists Active Workers, and the per-column
+  // The leads tree is gone: the sidebar lists Active Workers, and the per-column
   // dropdown is the one switcher. Hovering a worker row predicts no slot, and a click focuses an
   // open worker or opens it in the active column; Shift+click no longer forces column 2.
   const row = page.locator('[data-testid="active-workers"] [data-worker-row="worker:w_qf_3"]')

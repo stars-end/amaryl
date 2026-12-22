@@ -310,6 +310,108 @@ def test_audit_public_tree_scopes_default_history_to_head_and_supports_all_refs(
     assert mod.main([]) == 1
 
 
+def test_audit_tracker_id_pattern_matches_only_internal_tracker_shape() -> None:
+    mod = _load_audit_module("audit_public_tree_tracker_id_shape")
+    patterns = mod.load_patterns()[0] + mod.load_patterns()[1]
+    for leak in (
+        "see bd-abc12",
+        "see bd-abc12.3",
+        "see bd-5khg4.4.1",
+        "(`bd-abc12`)",
+        "fixed in bd-abc12.",
+    ):
+        hits = mod.scan_text("amaryl/x.py", leak, patterns)
+        assert any("[internal-tracker-id]" in h for h in hits), leak
+    for clean in (
+        "bd-7777.1",
+        "bd-1234.5",
+        "bd-conformance-1",
+        "bd-abc123",
+        "bd-abc12-extra",
+        "xbd-abc12",
+        "bd-ABC12",
+    ):
+        assert mod.scan_text("amaryl/x.py", clean, patterns) == [], clean
+
+
+def test_audit_public_tree_flags_tracker_ids_outside_tests_and_fixtures(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """End to end: tracker-shaped ids fail in source/docs, stay allowed in tests/fixtures."""
+    import subprocess
+
+    mod = _load_audit_module("audit_public_tree_tracker_ids_repo")
+    repo = tmp_path / "repo"
+    (repo / "amaryl" / "fixtures").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "amaryl" / "clean.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "amaryl" / "fixtures" / "data.json").write_text('{"id": "bd-test1.2"}\n', encoding="utf-8")
+    (repo / "tests" / "test_x.py").write_text("# synthetic fixture bd-test1.2\n", encoding="utf-8")
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": "/usr/bin:/bin:/usr/local/bin",
+                "GIT_AUTHOR_NAME": "Amaryl contributors",
+                "GIT_AUTHOR_EMAIL": "contributors@example.com",
+                "GIT_COMMITTER_NAME": "Amaryl contributors",
+                "GIT_COMMITTER_EMAIL": "contributors@example.com",
+            },
+        )
+
+    git("init", "-b", "main")
+    git("add", ".")
+    git("commit", "-m", "clean fixture")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    for name in (
+        "AUDIT_BLOCKLIST",
+        "AUDIT_BLOCKLIST_FILE",
+        "AUDIT_TARGET_BLOCKLIST",
+        "AUDIT_TARGET_BLOCKLIST_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    assert mod.main(["--working-tree"]) == 0
+
+    # A tracker id in public source fails, and the report never echoes the id.
+    (repo / "amaryl" / "clean.py").write_text("# see bd-test1.2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "tracker leak")
+    assert mod.main(["--working-tree"]) == 1
+    assert "bd-test1.2" not in capsys.readouterr().out
+
+    # Docs are public too.
+    (repo / "amaryl" / "clean.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "spec.md").write_text("see bd-abcde\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "docs tracker leak")
+    assert mod.main(["--working-tree"]) == 1
+
+    # Scrub the docs and the working tree passes again.
+    (repo / "docs" / "spec.md").write_text("see the spec\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "scrub tracker id")
+    assert mod.main(["--working-tree"]) == 0
+
+
+def test_audit_public_tree_repo_has_no_internal_tracker_ids(monkeypatch) -> None:
+    mod = _load_audit_module("audit_public_tree_repo_tracker_ids")
+    for name in (
+        "AUDIT_BLOCKLIST",
+        "AUDIT_BLOCKLIST_FILE",
+        "AUDIT_TARGET_BLOCKLIST",
+        "AUDIT_TARGET_BLOCKLIST_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    assert mod.main(["--working-tree"]) == 0
+
+
 def test_sidebar_config_parsing_and_health_exposure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
     from amaryl.web.server import create_app

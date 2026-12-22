@@ -1,6 +1,6 @@
 /**
  * Pure state helpers for Agy session feed auto-scroll, "Jump to latest" pill
- * visibility, and tail-window buffer roll-off (bd-5khg4.14).
+ * visibility, and tail-window buffer roll-off.
  */
 
 export const DEFAULT_VISIBLE_MESSAGES = 30

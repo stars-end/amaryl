@@ -3502,7 +3502,7 @@ async function checkDecisionInbox(browser) {
     for (const kind of ['pr', 'spend']) {
       if ((await scope.locator(`[data-evidence-kind="${kind}"]`).count()) < 1) fail(`${tag}: typed evidence ${kind} missing`)
     }
-    // bd-hdmub.4.2: demo-g1 carries the Before/After screenshot compare and the PR diff-impact bar.
+    // demo-g1 carries the Before/After screenshot compare and the PR diff-impact bar.
     const compare = scope.locator('[data-testid="ask-screenshot-compare"]')
     await compare.waitFor({ state: 'visible', timeout: 6000 }).catch(() => fail(`${tag}: screenshot compare missing`))
     const imgs = scope.locator('[data-testid="ask-screenshot-compare"] img')
@@ -3668,7 +3668,7 @@ async function checkDecisionInbox(browser) {
   }
 }
 
-// Tall sidebars (bd-l0134.8): healthy workers stay collapsed behind an attention-aware chip,
+// Tall sidebars: healthy workers stay collapsed behind an attention-aware chip,
 // Model quality (24h) + Quota & pool macro gauges replace the compact cards, and an explicit
 // toggle survives both a data refresh and a reload. Short viewports stay compact.
 async function checkTallSidebar(browser) {

@@ -1,7 +1,7 @@
 /**
  * Pure edge-triggered notification gating, dedupe, cooldown, persisted
  * (sessionId, lastTurnId) turn-seen cursor, and active-session suppression
- * for Agy, OpenCode, and Beads decision gates (bd-5khg4.16, bd-z77oi).
+ * for Agy, OpenCode, and Beads decision gates.
  */
 
 import { isAgy, workerKey } from '../sessions/labels.ts'

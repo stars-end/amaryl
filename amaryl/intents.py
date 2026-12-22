@@ -1,4 +1,4 @@
-"""Create-only founder intents (`bd-bbu72.2`).
+"""Create-only founder intents.
 
 Amaryl creates one Bead per founder intent with:
 - label `founder-intent`

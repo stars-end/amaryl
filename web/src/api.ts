@@ -205,7 +205,7 @@ export async function getHealth(): Promise<HealthResponse> {
   return data
 }
 
-// --- Local-only UI telemetry (bd-l0134.4) ---
+// --- Local-only UI telemetry ---
 
 export async function getTelemetryStatus(): Promise<TelemetryStatus> {
   const { status, data } = await fetchRetry<TelemetryStatus & { detail?: string }>('/api/ui-telemetry', {

@@ -1,5 +1,5 @@
 /**
- * Binding behavioural gate for the live multi-column Sessions view (bd-v8glc.1.6).
+ * Binding behavioural gate for the live multi-column Sessions view.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs): made-up
  * repos and leads only, no real session, path or host.

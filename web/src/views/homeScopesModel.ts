@@ -226,7 +226,7 @@ export function trackShouldPulse(track: ScopeTrack): boolean {
 }
 
 /**
- * Child-row tone obeys the bd-kmzrg.2 contract:
+ * Child-row tone obeys the blocker classification contract:
  * - Only gate-linked red blockers (`blocker_tier === 'red'`) render coral (`risk`).
  * - Non-gated `status === 'blocked'` items render neutral muted grey (`muted`).
  */

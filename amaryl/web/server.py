@@ -2645,7 +2645,7 @@ def create_app(
             new_session,
         )
 
-    # --- Local-only UI usage telemetry (bd-l0134.4). No network calls; SQLite under state_dir. ---
+    # --- Local-only UI usage telemetry. No network calls; SQLite under state_dir. ---
 
     telemetry_store = UiTelemetryStore(cfg.state_dir, demo=cfg.demo)
     app.state.ui_telemetry = telemetry_store

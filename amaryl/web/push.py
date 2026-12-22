@@ -1,4 +1,4 @@
-"""PWA Web Push bridge for direct Python `amaryl web` origins (`bd-5khg4.4`).
+"""PWA Web Push bridge for direct Python `amaryl web` origins.
 
 Supports three explicit modes cleanly without crashing on unconfigured origins:
 1. Upstream edge proxy (`push.edge_url` configured): forwards `/api/push/*`

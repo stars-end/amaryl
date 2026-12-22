@@ -976,7 +976,7 @@ def build_scopes_snapshot(
     }
     focus_ids = {str(i.get("id") or "") for i in (board.get("focus_now") or []) if isinstance(i, dict) and i.get("id")}
 
-    # Build open Needs-you set, gate-linked blocked work IDs, and allowlisted dep-blocked IDs (bd-kmzrg.2).
+    # Build open Needs-you set, gate-linked blocked work IDs, and allowlisted dep-blocked IDs.
     open_need_rows: dict[str, dict[str, Any]] = {}
     for need in needs_items:
         nid = str(need.get("id") or "").strip()
@@ -1187,7 +1187,7 @@ def build_scopes_snapshot(
                         "action": clean(al.get("action") or "", 160),
                     })
 
-            # Blocker classification (bd-kmzrg.2 contract):
+            # Blocker classification contract:
             # - red_blocked: gate-linked to an open Needs-you founder gate (stays red regardless of age)
             # - stale_blocked_hidden: non-gated and latest activity >30d old (excluded from counts & children)
             # - muted_blocked: non-gated and <=30d old (neutral waiting style, never reddens the track)
