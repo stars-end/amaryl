@@ -500,7 +500,10 @@ export function buildCapacityCardModel(usage: UsageResponse | null | undefined):
         tone,
       }
     })
-  const lockouts = activeLimitNotices(cap?.lockouts)
+  const lockouts = activeLimitNotices([
+    ...(cap?.lockouts ?? []),
+    ...(usage?.gateway?.limit_notices ?? []),
+  ])
   const pace = capacityPaceModel(finiteOrNull(cap?.burn_pace) ?? providers.reduce<number | null>((acc, p) => {
     if (p.pace === null) return acc
     return acc === null ? p.pace : Math.max(acc, p.pace)

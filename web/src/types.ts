@@ -1023,6 +1023,10 @@ export interface UsageWindow {
   resets_at?: string
   display?: string
   pace?: number | null
+  amount?: number
+  limit?: number
+  unit?: string
+  unlimited?: boolean
 }
 
 export interface UsageProvider {
@@ -1030,6 +1034,9 @@ export interface UsageProvider {
   label: string
   primary: boolean
   updated_at?: string
+  plan?: string
+  balance?: string
+  unlimited?: boolean
   windows: UsageWindow[]
 }
 

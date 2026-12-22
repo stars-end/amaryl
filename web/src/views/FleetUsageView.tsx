@@ -8,7 +8,7 @@ import { Progress, type ProgressTone } from '@/components/ui/progress'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
-import type { AgyAccountsResponse, UsageProvider, UsageResponse } from '../types'
+import type { AgyAccountsResponse, UsageLimitNotice, UsageProvider, UsageResponse } from '../types'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import {
   buildCapacityCardModel,
@@ -68,28 +68,102 @@ function toneTextClass(tone?: QuotaTone): string {
   return 'text-muted-foreground'
 }
 
-function renderQuotaProviderRow(provider: UsageProvider, sourceTag: string) {
+function normalizeProviderKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
+}
+
+function resolveProviderLabel(provider: string, providers: UsageProvider[]): string {
+  const key = normalizeProviderKey(provider)
+  if (!key) return provider
+  for (const p of providers) {
+    if (normalizeProviderKey(p.id) === key || normalizeProviderKey(p.label) === key) return p.label
+  }
+  return provider
+}
+
+function noticesForProvider(provider: UsageProvider, notices: UsageLimitNotice[]): UsageLimitNotice[] {
+  const keys = new Set([normalizeProviderKey(provider.id), normalizeProviderKey(provider.label)])
+  return notices.filter((notice) => keys.has(normalizeProviderKey(notice.provider)))
+}
+
+function renderQuotaProviderRow(provider: UsageProvider, sourceTag: string, lockouts: UsageLimitNotice[] = []) {
+  const providerLockouts = noticesForProvider(provider, lockouts)
   return (
     <div
       key={`${sourceTag}:${provider.id}`}
-      className="flex flex-col gap-2 rounded-md border border-border bg-muted/50 p-2.5"
+      data-provider-id={provider.id}
+      className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-muted/50 p-2.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-foreground">{provider.label}</span>
-        <Badge variant="outline" className="font-mono text-[10px]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="break-words text-xs font-semibold text-foreground">{provider.label}</span>
+          {provider.plan && (
+            <Badge variant="secondary" className="font-mono text-[10px]">
+              {provider.plan}
+            </Badge>
+          )}
+          {provider.balance && (
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {provider.balance} left
+            </Badge>
+          )}
+          {provider.unlimited && (
+            <Badge variant="live" className="font-mono text-[10px]">
+              Unlimited
+            </Badge>
+          )}
+        </span>
+        <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
           {sourceTag}
         </Badge>
       </div>
+
+      {providerLockouts.length > 0 && (
+        <div
+          className="flex flex-col gap-1 rounded-md border border-[var(--attn-border)] bg-[var(--attn-bg)] px-2 py-1.5 text-[11px] text-[var(--color-attn)]"
+          data-testid="provider-lockout"
+        >
+          {providerLockouts.map((notice) => {
+            const reset = formatResetCountdown(notice.until)
+            return (
+              <div
+                key={`${notice.provider}:${notice.model}:${notice.why}:${notice.until}`}
+                className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5"
+              >
+                <span className="min-w-0 break-words">
+                  {notice.model ? `${notice.model} · ` : ''}
+                  {notice.why}
+                </span>
+                <span className="shrink-0 font-mono tabular-nums">
+                  {reset ? `resets ${reset}` : notice.status}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       <div className="flex flex-col gap-2">
         {provider.windows.map((w) => {
+          if (provider.unlimited || w.unlimited) {
+            return (
+              <div key={w.id} className="flex items-center justify-between gap-2 text-xs">
+                <span className="min-w-0 break-words text-muted-foreground">{w.label}</span>
+                <Badge variant="live" className="shrink-0 font-mono text-[10px]">
+                  Unlimited
+                </Badge>
+              </div>
+            )
+          }
           const tone = llmQuotaTone(w.left_pct)
           const rst = formatResetCountdown(w.resets_at)
           return (
             <div key={w.id} className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-muted-foreground">{w.label} window</span>
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                <span className="min-w-0 break-words text-muted-foreground">{w.label} window</span>
                 <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(tone))}>
-                  {w.left_pct}% left{rst ? ` · resets ${rst}` : ''}
+                  {w.display ? w.display : `${w.left_pct}% left`}
+                  {rst ? ` · resets ${rst}` : ''}
                 </span>
               </div>
               <Progress
@@ -199,6 +273,7 @@ export function FleetUsageView({
   const gwLabel = data?.gateway.label || 'Gateway'
   const gwProviders = data?.gateway.providers ?? []
   const agyGroups = data?.agy.groups ?? []
+  const quotaProviders = [...gwProviders, ...agyGroups]
   const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
   const activeAgyAccount = configuredAgyAccounts.length > 1 ? configuredAgyAccounts.find((a) => a.active) : undefined
   const agySourceTag = activeAgyAccount ? `agy · ${activeAgyAccount.label}` : 'agy'
@@ -630,10 +705,14 @@ export function FleetUsageView({
                     <p className="text-xs text-muted-foreground">No routing telemetry in the last 24h.</p>
                   ) : (
                     <div className="flex flex-col gap-1" data-testid="capacity-providers">
-                      {capacity.providers.slice(0, 6).map((p) => (
-                        <div key={p.provider} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                          <span className="truncate text-xs font-medium text-foreground">{p.provider}</span>
-                          <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                      {capacity.providers.map((p) => (
+                        <div
+                          key={p.provider}
+                          data-testid="capacity-provider"
+                          className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5"
+                        >
+                          <span className="min-w-0 break-words text-xs font-medium text-foreground">{p.provider}</span>
+                          <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
                             <span className="text-muted-foreground">peak {p.peakInflight}</span>
                             <span className={toneTextClass(p.rateLimited > 0 ? 'attn' : undefined)}>{p.rateLimited}x429</span>
                             {p.upstreamErrors > 0 && <span className="text-destructive">{p.upstreamErrors} err</span>}
@@ -651,18 +730,26 @@ export function FleetUsageView({
                     <p className="text-xs text-muted-foreground">None active.</p>
                   ) : (
                     <div className="flex flex-col gap-1" data-testid="capacity-lockouts">
-                      {capacity.lockouts.slice(0, 4).map((l) => (
-                        <div key={`${l.provider}:${l.model}:${l.why}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                          <span className="truncate text-xs text-foreground">
-                            <span className="font-medium">{l.provider}</span>
-                            {l.model && <span className="text-muted-foreground"> · {l.model}</span>}
-                            <span className="text-muted-foreground"> — {l.why}</span>
-                          </span>
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-                            {l.until ? formatResetCountdown(l.until) : l.status}
-                          </span>
-                        </div>
-                      ))}
+                      {capacity.lockouts.map((l) => {
+                        const reset = formatResetCountdown(l.until)
+                        const label = resolveProviderLabel(l.provider, quotaProviders)
+                        return (
+                          <div
+                            key={`${l.provider}:${l.model}:${l.why}`}
+                            data-testid="capacity-lockout"
+                            className="flex flex-wrap items-start justify-between gap-x-2 gap-y-0.5 rounded-md border border-border bg-muted/50 px-2.5 py-1.5"
+                          >
+                            <span className="min-w-0 break-words text-xs text-foreground">
+                              <span className="font-medium">{label}</span>
+                              {l.model && <span className="text-muted-foreground"> · {l.model}</span>}
+                              <span className="text-muted-foreground"> — {l.why}</span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                              {reset ? `resets ${reset}` : l.status}
+                            </span>
+                          </div>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
@@ -698,8 +785,8 @@ export function FleetUsageView({
                     <p className="text-xs text-muted-foreground">No LLM quota providers detected.</p>
                   ) : (
                     <div className="flex flex-col gap-2">
-                      {gwProviders.map((p) => renderQuotaProviderRow(p, gwLabel))}
-                      {agyGroups.map((g) => renderQuotaProviderRow(g, agySourceTag))}
+                      {gwProviders.map((p) => renderQuotaProviderRow(p, gwLabel, capacity.lockouts))}
+                      {agyGroups.map((g) => renderQuotaProviderRow(g, agySourceTag, capacity.lockouts))}
                     </div>
                   )}
                 </div>
@@ -712,7 +799,7 @@ export function FleetUsageView({
                   {loginsSummary.items.length === 0 ? (
                     <p className="text-xs text-muted-foreground">No active provider logins detected.</p>
                   ) : (
-                    <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-col gap-1.5" data-testid="logins-list">
                       {loginsSummary.items.map((item) => {
                         const chipTone: QuotaTone = item.healthy
                           ? 'live'
@@ -722,6 +809,7 @@ export function FleetUsageView({
                         return (
                           <div
                             key={item.id}
+                            data-testid="login-item"
                             className="flex flex-col gap-1 rounded-md border border-border bg-muted/50 px-2.5 py-2"
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -740,7 +828,7 @@ export function FleetUsageView({
                               </span>
                               <Badge variant={toneToBadgeVariant(chipTone)}>{item.status}</Badge>
                             </div>
-                            <div className="truncate text-xs text-muted-foreground">
+                            <div className="break-words text-xs text-muted-foreground">
                               <span className="font-mono text-[11px]">{item.account}</span>
                               {item.detail ? ` — ${item.detail}` : ''}
                             </div>
