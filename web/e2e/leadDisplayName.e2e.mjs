@@ -374,6 +374,7 @@ await gate('11. the Inbox alert Discuss button names the lead by its display nam
   await ctx.route('**/api/alerts', (route) => route.fulfill({ json: { alerts } }))
   await page.goto(`${BASE}/#/home`)
   await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  await waitForSessionModel(page)
   const renamedRow = page.locator(
     `[data-testid="inbox-section-alerts"] [data-testid="inbox-update-row"][data-id="alert:fixture:lead-display-renamed"]`,
   )
@@ -391,12 +392,26 @@ await gate('11. the Inbox alert Discuss button names the lead by its display nam
   } else log(`alert discuss: renamed lead title reads "${renamedTitle}"`)
   // Picking the renamed lead opens its canonical agy target, never the display name.
   await discuss.click()
-  const trigger = page.locator(`[data-pane-slot="0"] ${TRIGGER}`)
-  await trigger.waitFor({ state: 'visible', timeout: 8000 })
-  const opened = await trigger.getAttribute('data-session')
-  if (opened !== `${RENAMED}:agy`) {
-    fail(`alert discuss: picking the renamed lead opened "${opened}", expected ${RENAMED}:agy`)
-  } else log(`alert discuss: picking the renamed lead opens the canonical target ${opened}`)
+  await page.waitForFunction(
+    (target) =>
+      [...document.querySelectorAll('[data-testid="session-switcher"]')].some(
+        (el) =>
+          el.getAttribute('data-session') === target &&
+          (el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0),
+      ),
+    `${RENAMED}:agy`,
+    { timeout: 8000 },
+  )
+  const opened = await page.locator('[data-testid="session-switcher"]').evaluateAll((els) =>
+    els
+      .filter((el) => el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0)
+      .map((el) => el.getAttribute('data-session') || ''),
+  )
+  if (!opened.includes(`${RENAMED}:agy`)) {
+    fail(`alert discuss: picking the renamed lead opened ${JSON.stringify(opened)}, expected ${RENAMED}:agy`)
+  } else if (opened.some((s) => s.includes(RENAMED_DISPLAY))) {
+    fail(`alert discuss: an opened key carries the display name: ${JSON.stringify(opened)}`)
+  } else log(`alert discuss: picking the renamed lead opens the canonical target ${RENAMED}:agy`)
   await page.goto(`${BASE}/#/home`)
   await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
   const plainRow = page.locator(
