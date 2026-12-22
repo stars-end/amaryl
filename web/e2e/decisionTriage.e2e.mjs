@@ -28,7 +28,7 @@
  *      raw, and the columns carry their display-only unit marker;
  *   6. review PNGs at 3440x1440, 1440x900 and 390x844 named
  *      decision-artifacts-triage-*.png plus decision-artifacts-units-*.png
- *      (picked up by the existing CI artifact).
+ *      and decision-artifacts-undo-*.png (picked up by the existing CI artifact).
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -458,6 +458,10 @@ async function waitForTriage(predicate, timeout = 8000) {
     const toastText = await toast.innerText()
     if (!/Deferring fx-gate-p0 in 5s/.test(toastText)) fail(`defer undo: unexpected pending toast ${JSON.stringify(toastText)}`)
     if ((await toast.getByRole('button', { name: /Undo/ }).count()) !== 1) fail('defer undo: toast has no Undo button')
+    if (SHOTS) {
+      await settle(page)
+      await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-undo-1440x900.png') })
+    }
     await page.waitForTimeout(500)
     if (deferReqs !== 0 || challengeReqs !== 0) {
       fail(`defer undo: a challenge/write left during the undo window (defer=${deferReqs}, challenge=${challengeReqs})`)
@@ -722,6 +726,10 @@ async function waitForTriage(predicate, timeout = 8000) {
       )
     } else {
       log(`phone undo toast: Undo button is ${box.width.toFixed(0)}x${box.height.toFixed(0)}px (>=36px tall)`)
+    }
+    if (SHOTS) {
+      await settle(page)
+      await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-undo-390x844.png') })
     }
     await undo.click()
     await toast.waitFor({ state: 'detached', timeout: 3000 }).catch(() => {})
