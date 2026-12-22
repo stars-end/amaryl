@@ -374,18 +374,17 @@ class UsageRollupReader:
             key = (str(path), st.st_ino, st.st_dev)
             sig = (st.st_mtime_ns, st.st_size)
             scanned = 0
+            if self._key == key and self._sig == sig:
+                # Unchanged since the last complete scan: nothing to read, just age the rollup.
+                out["partial"] = self._truncated
+                self._rollup_locked(out, cutoff_s)
+                return out
             if self._key != key or st.st_size < self._offset or not self._same_stream_locked(path, st.st_size):
                 # Different file, truncated/rotated, or rewritten in place: start over from a bounded tail.
                 self._clear_locked()
                 self._key = key
                 self._offset = max(0, st.st_size - self._max_scan_bytes)
                 self._truncated = self._offset > 0
-            elif self._sig == sig:
-                # Only a scan that reached the end of the file can be reused as-is; a
-                # capped one must resume from its stop offset on the next call.
-                out["partial"] = self._truncated
-                self._rollup_locked(out, cutoff_s)
-                return out
             scanned, partial = self._scan_locked(path, self._offset, now_s, cutoff_s)
             self._offset += scanned
             self._partial = partial or self._truncated
@@ -469,7 +468,6 @@ class UsageRollupReader:
                 skip_first = handle.read(1) != b"\n"
             end = min(size, start + budget)
             pos = start  # absolute file offset just past the bytes read so far
-            consumed = 0  # bytes from `start` that are fully parsed (complete lines only)
             while pos < end:
                 chunk = handle.read(min(USAGE_CHUNK_BYTES, end - pos))
                 if not chunk:

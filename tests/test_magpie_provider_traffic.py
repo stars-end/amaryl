@@ -596,3 +596,40 @@ def test_relative_labels_use_the_injected_clock() -> None:
     assert (row["account"], row["detail"], row["healthy"]) == ("api key · active", "last served 2m ago", True)
     row = _login_row_for_traffic({**base, "status": "locked_out", "status_until": _iso(LOCKOUT_UNTIL)}, now=NOW)
     assert (row["account"], row["detail"], row["healthy"]) == ("api key · locked out", "active lockout · resets in 1h12m", False)
+
+
+def test_unchanged_file_is_never_reopened_and_a_stalled_half_row_is_not_lost(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "usage.jsonl"
+    whole = _row("ember-spark", NOW - timedelta(minutes=5))
+    half = _row("harbor-tail", NOW - timedelta(minutes=4))
+    path.write_text(whole + "\n" + half[: len(half) // 2], encoding="utf-8", newline="")
+    reader = UsageRollupReader()
+
+    opened: list[str] = []
+    real_open = Path.open
+
+    def counting_open(self: Path, *args, **kwargs):
+        if self == path:
+            opened.append(str(args[0] if args else kwargs.get("mode", "r")))
+        return real_open(self, *args, **kwargs)
+
+    assert reader.read(path, now=NOW)["providers"]["ember-spark"]["calls"] == 1
+    # The file does not change while the writer is stalled mid-line: a cached call must
+    # not open it again (mtime/size signature hit), yet must still serve the rollup.
+    opened.clear()
+    cached = reader.read(path, now=NOW)
+    assert opened == [], f"unchanged file was reopened: {opened}"
+    assert cached["scanned_bytes"] == 0
+    assert cached["providers"]["ember-spark"]["calls"] == 1
+    assert "harbor-tail" not in cached["providers"]
+
+    # The writer finishes the row: only the completed line is scanned, exactly once.
+    with monkeypatch.context() as m:
+        m.setattr(Path, "open", counting_open)
+        with real_open(path, "a", encoding="utf-8", newline="") as handle:
+            handle.write(half[len(half) // 2 :] + "\n")
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000_000))
+        resumed = reader.read(path, now=NOW)
+    assert resumed["providers"]["harbor-tail"]["calls"] == 1
+    assert resumed["providers"]["ember-spark"]["calls"] == 1
+    assert resumed["partial"] is False
