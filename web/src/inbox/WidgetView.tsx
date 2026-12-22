@@ -25,7 +25,9 @@ import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermai
 import { isSafeImageSrc } from '@/components/chat-blocks/schema'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-import type { WidgetChoiceOption, WidgetChoices, WidgetV1 } from '../types'
+import type { WidgetChoiceOption, WidgetChoices, WidgetColumnUnit, WidgetV1 } from '../types'
+
+const COLUMN_UNITS: readonly WidgetColumnUnit[] = ['usd', 'percent', 'count', 'duration_ms']
 
 const MAX_DIAGRAM_CHARS = 8_000
 const MAX_WIDGET_CHARS = 32_000
@@ -64,13 +66,17 @@ function widgetFits(widget: unknown): boolean {
   }
 }
 
-function columnsFit(columns: unknown, minCols: number): columns is Array<{ label: string; align?: 'left' | 'center' | 'right' }> {
+function columnsFit(
+  columns: unknown,
+  minCols: number,
+): columns is Array<{ label: string; align?: 'left' | 'center' | 'right'; unit?: WidgetColumnUnit }> {
   if (!Array.isArray(columns) || columns.length < minCols || columns.length > MAX_COLS) return false
   return columns.every(
     (col) =>
       isRecord(col) &&
       isText(col.label) &&
-      (col.align === undefined || col.align === 'left' || col.align === 'center' || col.align === 'right'),
+      (col.align === undefined || col.align === 'left' || col.align === 'center' || col.align === 'right') &&
+      (col.unit === undefined || (typeof col.unit === 'string' && (COLUMN_UNITS as readonly string[]).includes(col.unit))),
   )
 }
 
@@ -162,6 +168,61 @@ function alignClass(align?: 'left' | 'center' | 'right'): string {
 function cellText(cell: string | number | boolean | null | undefined): string {
   if (cell === null || cell === undefined) return '—'
   return String(cell)
+}
+
+function trimmedNumber(value: number): string {
+  const rounded = Math.round(value * 100) / 100
+  return String(rounded === 0 ? 0 : rounded)
+}
+
+function groupedNumber(value: number, maximumFractionDigits = 2): string {
+  return new Intl.NumberFormat('en-US', { maximumFractionDigits }).format(value)
+}
+
+/** Human-readable milliseconds: `450 ms`, `1.5 s`, `1m 30s`, `1h 15m`. */
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms)) return String(ms)
+  const sign = ms < 0 ? '-' : ''
+  const abs = Math.abs(ms)
+  if (abs < 1000) return `${sign}${trimmedNumber(abs)} ms`
+  if (abs < 60_000) return `${sign}${trimmedNumber(abs / 1000)} s`
+  const totalSeconds = Math.round(abs / 1000)
+  if (totalSeconds < 3600) {
+    const mins = Math.floor(totalSeconds / 60)
+    const secs = totalSeconds % 60
+    return `${sign}${mins}m${secs ? ` ${secs}s` : ''}`
+  }
+  const totalMinutes = Math.round(abs / 60_000)
+  const hours = Math.floor(totalMinutes / 60)
+  const mins = totalMinutes % 60
+  return `${sign}${hours}h${mins ? ` ${mins}m` : ''}`
+}
+
+/**
+ * Display-only typed formatting for a table/compare cell. Only finite numbers are
+ * formatted; every other value (including numeric strings) stays raw text, and
+ * null/undefined remain the em dash `cellText` has always shown.
+ */
+export function formatUnitCell(
+  cell: string | number | boolean | null | undefined,
+  unit?: WidgetColumnUnit,
+): { text: string; numeric: boolean } {
+  if (unit === undefined || typeof cell !== 'number' || !Number.isFinite(cell)) {
+    return { text: cellText(cell), numeric: false }
+  }
+  switch (unit) {
+    case 'usd':
+      return {
+        text: new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cell),
+        numeric: true,
+      }
+    case 'percent':
+      return { text: `${groupedNumber(cell)}%`, numeric: true }
+    case 'count':
+      return { text: groupedNumber(cell), numeric: true }
+    case 'duration_ms':
+      return { text: formatDurationMs(cell), numeric: true }
+  }
 }
 
 /** Mermaid diagram, lazy-loaded, strict, sanitized; falls back to its source. */
@@ -477,23 +538,26 @@ function CompareWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'compare'
                 return (
                   <TableRow key={`row-${i}`}>
                     {hasObjectRows && <TableCell className="py-2 pl-3.5 text-muted-foreground">—</TableCell>}
-                    {columns.map((_, j) => {
+                    {columns.map((col, j) => {
                       const cell = row[j]
                       const differs = highlight && j > 0 && compareCellText(cell) !== baseline
+                      const formatted = formatUnitCell(cell, col.unit)
                       return (
                         <TableCell
                           key={j}
                           data-diff-cell={differs ? 'true' : undefined}
+                          data-unit={col.unit}
                           className={cn(
                             'py-2 text-muted-foreground',
-                            alignClass(columns[j]?.align),
+                            alignClass(col.align),
+                            formatted.numeric && 'tabular-nums',
                             j === 0 && 'font-medium text-foreground',
                             j === 0 && !hasObjectRows && 'pl-3.5',
                             j === columns.length - 1 && 'pr-3.5',
                             differs && 'bg-muted font-medium text-foreground',
                           )}
                         >
-                          {cellText(cell)}
+                          {formatted.text}
                         </TableCell>
                       )
                     })}
@@ -502,20 +566,32 @@ function CompareWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'compare'
               }
               const objectRow = row as CompareObjectRow
               const differs = highlight && compareCellText(objectRow.left) !== compareCellText(objectRow.right)
+              const left = formatUnitCell(objectRow.left, columns[0]?.unit)
+              const right = formatUnitCell(objectRow.right, columns[1]?.unit)
               return (
                 <TableRow key={`${objectRow.label}-${i}`}>
                   <TableCell className="py-2 pl-3.5 font-medium text-foreground">{objectRow.label}</TableCell>
                   <TableCell
                     data-diff-cell={differs ? 'true' : undefined}
-                    className={cn('py-2 text-muted-foreground', differs && 'bg-muted font-medium text-foreground')}
+                    data-unit={columns[0]?.unit}
+                    className={cn(
+                      'py-2 text-muted-foreground',
+                      left.numeric && 'tabular-nums',
+                      differs && 'bg-muted font-medium text-foreground',
+                    )}
                   >
-                    {cellText(objectRow.left)}
+                    {left.text}
                   </TableCell>
                   <TableCell
                     data-diff-cell={differs ? 'true' : undefined}
-                    className={cn('py-2 pr-3.5 text-muted-foreground', differs && 'bg-muted font-medium text-foreground')}
+                    data-unit={columns[1]?.unit}
+                    className={cn(
+                      'py-2 pr-3.5 text-muted-foreground',
+                      right.numeric && 'tabular-nums',
+                      differs && 'bg-muted font-medium text-foreground',
+                    )}
                   >
-                    {cellText(objectRow.right)}
+                    {right.text}
                   </TableCell>
                 </TableRow>
               )
@@ -594,14 +670,23 @@ function TableWidget({ widget }: { widget: Extract<WidgetV1, { kind: 'table' }> 
           <TableBody>
             {rows.map((row, i) => (
               <TableRow key={i}>
-                {row.map((cell, j) => (
-                  <TableCell
-                    key={j}
-                    className={cn('py-2 align-top text-foreground', alignClass(widget.columns[j]?.align), j === 0 && 'pl-3.5 font-medium')}
-                  >
-                    {cellText(cell)}
-                  </TableCell>
-                ))}
+                {row.map((cell, j) => {
+                  const formatted = formatUnitCell(cell, widget.columns[j]?.unit)
+                  return (
+                    <TableCell
+                      key={j}
+                      data-unit={widget.columns[j]?.unit}
+                      className={cn(
+                        'py-2 align-top text-foreground',
+                        alignClass(widget.columns[j]?.align),
+                        formatted.numeric && 'tabular-nums',
+                        j === 0 && 'pl-3.5 font-medium',
+                      )}
+                    >
+                      {formatted.text}
+                    </TableCell>
+                  )
+                })}
               </TableRow>
             ))}
           </TableBody>

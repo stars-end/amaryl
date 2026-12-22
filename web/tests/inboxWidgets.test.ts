@@ -14,8 +14,9 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { loadTsx } from './helpers/loadTsx.ts'
 
-const { WidgetView } = (await loadTsx('src/inbox/WidgetView.tsx')) as {
+const { WidgetView, formatUnitCell } = (await loadTsx('src/inbox/WidgetView.tsx')) as {
   WidgetView: (p: { widget: unknown }) => unknown
+  formatUnitCell: (cell: unknown, unit?: string) => { text: string; numeric: boolean }
 }
 const { UnifiedInboxPane } = (await loadTsx('src/inbox/UnifiedInboxPane.tsx')) as {
   UnifiedInboxPane: (p: never) => unknown
@@ -277,5 +278,88 @@ describe('inbox widgets keep hostile payloads inert', () => {
     })
     assert.match(oversizedBody, /data-testid="widget-fallback"/)
     assert.doesNotMatch(oversizedBody, /widget-compare/)
+  })
+})
+
+describe('inbox widget column units are display-only formatting', () => {
+  it('formats finite numbers for each typed unit and leaves everything else raw', () => {
+    assert.deepEqual(formatUnitCell(1234.5, 'usd'), { text: '$1,234.50', numeric: true })
+    assert.deepEqual(formatUnitCell(42, 'percent'), { text: '42%', numeric: true })
+    assert.deepEqual(formatUnitCell(1200, 'count'), { text: '1,200', numeric: true })
+    assert.deepEqual(formatUnitCell(450, 'duration_ms'), { text: '450 ms', numeric: true })
+    assert.deepEqual(formatUnitCell(1500, 'duration_ms'), { text: '1.5 s', numeric: true })
+    assert.deepEqual(formatUnitCell(90000, 'duration_ms'), { text: '1m 30s', numeric: true })
+    assert.deepEqual(formatUnitCell(3600000, 'duration_ms'), { text: '1h', numeric: true })
+    // Non-numeric values fall back to the raw text the widget showed before units existed.
+    assert.deepEqual(formatUnitCell('1234', 'usd'), { text: '1234', numeric: false })
+    assert.deepEqual(formatUnitCell('n/a', 'percent'), { text: 'n/a', numeric: false })
+    assert.deepEqual(formatUnitCell(true, 'count'), { text: 'true', numeric: false })
+    assert.deepEqual(formatUnitCell(null, 'duration_ms'), { text: '—', numeric: false })
+    assert.deepEqual(formatUnitCell(undefined, 'usd'), { text: '—', numeric: false })
+    assert.deepEqual(formatUnitCell(Number.NaN, 'usd'), { text: 'NaN', numeric: false })
+    // Without a unit every cell keeps its raw text.
+    assert.deepEqual(formatUnitCell(1234.5, undefined), { text: '1234.5', numeric: false })
+  })
+
+  it('formats table cells by column unit with tabular-nums on numeric cells only', () => {
+    const html = renderWidget({
+      kind: 'table',
+      title: 'Units',
+      columns: [
+        { label: 'Cost', align: 'right', unit: 'usd' },
+        { label: 'Share', unit: 'percent' },
+        { label: 'Runs', unit: 'count' },
+        { label: 'Latency', unit: 'duration_ms' },
+      ],
+      rows: [
+        [1234.5, 42, 1200, 1500],
+        ['raw', 'not-a-number', true, null],
+      ],
+    })
+    assert.match(html, /data-testid="widget-table"/)
+    assert.match(html, /\$1,234\.50/)
+    assert.match(html, /42%/)
+    assert.match(html, /1,200/)
+    assert.match(html, /1\.5 s/)
+    assert.match(html, /data-unit="usd"/)
+    assert.match(html, /data-unit="duration_ms"/)
+    // The formatted numeric cells carry tabular-nums; the raw fallbacks do not gain a unit.
+    assert.match(html, /\$1,234\.50/)
+    assert.match(html, /data-unit="usd"/)
+    assert.match(html, />raw</)
+    assert.match(html, />not-a-number</)
+    assert.match(html, />—</)
+    assert.equal((html.match(/<td[^>]*class="[^"]*tabular-nums[^"]*"/g) || []).length, 4, 'only the four numeric cells tabulate')
+  })
+
+  it('maps compare object rows to columns 0/1 and array rows by index', () => {
+    const html = renderWidget({
+      kind: 'compare',
+      title: 'Before and after',
+      columns: [
+        { label: 'Before', unit: 'duration_ms' },
+        { label: 'After', unit: 'duration_ms' },
+      ],
+      rows: [
+        { label: 'p95', left: 1200, right: 450 },
+        [90000, 'unknown'],
+      ],
+    })
+    assert.match(html, /data-testid="widget-compare"/)
+    assert.match(html, /1\.2 s/)
+    assert.match(html, /450 ms/)
+    assert.match(html, /1m 30s/)
+    assert.match(html, /unknown/)
+    assert.equal((html.match(/<td[^>]*class="[^"]*tabular-nums[^"]*"/g) || []).length, 3, 'three numeric cells tabulate')
+  })
+
+  it('falls back to the inert widget fallback when a column carries an unknown unit', () => {
+    const html = renderWidget({
+      kind: 'table',
+      columns: [{ label: 'Cost', unit: 'bytes' }],
+      rows: [[10]],
+    })
+    assert.match(html, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(html, /widget-table/)
   })
 })

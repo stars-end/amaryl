@@ -67,6 +67,7 @@ MAX_ARMS = 8
 PARAM_TYPES = ("int", "number", "bool", "enum")
 REF_PARAM_TYPES = ("int", "number", "bool")
 DERIVED_FORMATS = ("int", "number", "usd", "usd_per_day", "percent", "days")
+COLUMN_UNITS = ("usd", "percent", "count", "duration_ms")
 SAFE_OPS = ("add", "sub", "mul", "div", "min", "max", "round", "ceil", "floor")
 EXACT_ONE_OPS = ("round", "ceil", "floor")
 EXACT_TWO_OPS = ("sub", "div")
@@ -241,10 +242,12 @@ def _check_columns(value: Any, where: str, *, min_cols: int, max_cols: int) -> i
         cw = f"{where}[{i}]"
         if not isinstance(col, dict):
             raise DecisionArtifactError(f"{cw} must be an object")
-        _check_keys(col, {"label", "align"}, cw)
+        _check_keys(col, {"label", "align", "unit"}, cw)
         _check_text(col.get("label"), f"{cw}.label")
         if "align" in col and col["align"] not in ("left", "center", "right"):
             raise DecisionArtifactError(f"{cw}.align must be left, center or right")
+        if "unit" in col and col["unit"] not in COLUMN_UNITS:
+            raise DecisionArtifactError(f"{cw}.unit must be usd, percent, count or duration_ms")
     return len(value)
 
 

@@ -611,9 +611,13 @@ export interface AgyCarryoverPreview {
 
 // --- Session widget protocol v1 ---
 // Server-attached from ```amaryl-widget fenced blocks; display only, never a gate.
+export type WidgetColumnUnit = 'usd' | 'percent' | 'count' | 'duration_ms'
+
 export interface WidgetColumn {
   label: string
   align?: 'left' | 'center' | 'right'
+  /** Display-only typed formatting for numeric cells in this column. */
+  unit?: WidgetColumnUnit
 }
 
 export interface WidgetChoiceOption {

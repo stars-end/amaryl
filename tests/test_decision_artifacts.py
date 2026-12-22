@@ -162,6 +162,55 @@ def test_every_kind_rejects_extra_fields_at_every_depth(kind: str) -> None:
     assert D.validate_against_schema(obj, schema), kind
 
 
+def test_columns_accept_optional_typed_unit() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    table = {
+        "id": "units-table",
+        "kind": "table",
+        "columns": [
+            {"label": "Cost", "align": "right", "unit": "usd"},
+            {"label": "Share", "unit": "percent"},
+            {"label": "Runs", "unit": "count"},
+            {"label": "Latency", "unit": "duration_ms"},
+        ],
+        "rows": [[12.5, 42, 1200, 1500], ["n/a", None, 0, 90000]],
+    }
+    compare = {
+        "id": "units-compare",
+        "kind": "compare",
+        "columns": [{"label": "Before", "unit": "duration_ms"}, {"label": "After", "unit": "duration_ms"}],
+        "rows": [
+            {"label": "p95", "left": 1200, "right": 450},
+            [2500, 800],
+        ],
+    }
+    for artifact in (table, compare):
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == []
+
+    # Unknown units and non-string units are refused by both the validator and the schema.
+    for bad_unit in ("USD", "bytes", "", None, 3, ["usd"]):
+        for artifact in (
+            {
+                "id": "bad-unit-table",
+                "kind": "table",
+                "columns": [{"label": "Cost", "unit": bad_unit}],
+                "rows": [[1]],
+            },
+            {
+                "id": "bad-unit-compare",
+                "kind": "compare",
+                "columns": [{"label": "Before", "unit": "count"}, {"label": "After", "unit": bad_unit}],
+                "rows": [[1, 2]],
+            },
+        ):
+            assert D.validate_against_schema(artifact, schema), bad_unit
+            with pytest.raises(D.DecisionArtifactError):
+                D.validate_artifact(artifact)
+
+
 def test_boolean_cells_are_valid_in_table_and_compare() -> None:
     from amaryl import decision_artifacts as D
 

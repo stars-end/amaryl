@@ -100,6 +100,14 @@
             "center",
             "right"
           ]
+        },
+        "unit": {
+          "enum": [
+            "usd",
+            "percent",
+            "count",
+            "duration_ms"
+          ]
         }
       }
     },
