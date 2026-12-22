@@ -2413,6 +2413,14 @@ const reportErrors = (label, errors) => {
           const badge = bar.locator('[data-slot="badge"]').first()
           const stepper = bar.locator('[data-testid="ask-stepper"]')
           await stepper.waitFor({ state: 'visible', timeout: 4000 })
+          const barPosition = await bar.evaluate((el) => getComputedStyle(el).position)
+          if (barPosition !== 'sticky') fail(`needs-decision ${vp.name}: the Prev/Next chevrons are not in a sticky header (position=${barPosition})`)
+          for (const name of ['Previous ask (k)', 'Next ask (j)']) {
+            const box = await stepper.getByRole('button', { name }).boundingBox()
+            if (!box || box.width < 36 || box.height < 36) {
+              fail(`needs-decision ${vp.name}: ${name} is ${box ? `${box.width.toFixed(1)}x${box.height.toFixed(1)}` : 'missing'}, expected >=36px tap target`)
+            }
+          }
           const [bb, sb, hb] = [await badge.boundingBox(), await stepper.boundingBox(), await bar.boundingBox()]
           if (!bb || !sb || !hb) {
             fail(`needs-decision ${vp.name}: could not measure the top bar ${JSON.stringify([bb, sb, hb])}`)

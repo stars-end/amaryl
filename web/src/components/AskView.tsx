@@ -1048,7 +1048,7 @@ export function AskView({
           status badge truncates when it does not fit. A fixed 44px bar assumed a 16px root and a
           wide screen: at 390px the stepper spilled out of the bar and "Red Zone approval" painted
           over the "1/5" pill. */}
-      <header className="sticky top-0 z-10 flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1 sm:h-11 sm:gap-3 sm:px-4 sm:py-0">
+      <header className="sticky top-0 z-10 flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-0 sm:h-11 sm:gap-3 sm:px-4 sm:py-0">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
           <Button
             type="button"
@@ -1085,7 +1085,7 @@ export function AskView({
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-6 max-sm:size-7"
+                className="size-6 max-sm:size-[36px]"
                 disabled={!step.prevId}
                 onClick={() =>
                   step.prevId && runGuardedRef.current(() => onSelectAsk(step.prevId!), 'switch_ask')
@@ -1102,7 +1102,7 @@ export function AskView({
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-6 max-sm:size-7"
+                className="size-6 max-sm:size-[36px]"
                 disabled={!step.nextId}
                 onClick={() =>
                   step.nextId && runGuardedRef.current(() => onSelectAsk(step.nextId!), 'switch_ask')

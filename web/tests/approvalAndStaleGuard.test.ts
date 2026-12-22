@@ -248,6 +248,8 @@ describe('Stale-revision write guards and UI source contracts (bd-8qy9z)', () =>
     assert.match(paneSrc, /setPermCollapsed\(true\)/)
 
     assert.match(askSrc, /data-testid="ask-stepper"/)
+    assert.match(askSrc, /sticky top-0/)
+    assert.equal((askSrc.match(/max-sm:size-\[36px\]/g) || []).length, 2, 'both Prev and Next chevrons keep 36px phone tap targets')
     assert.match(askSrc, /data-testid="ask-stale-banner"/)
     assert.match(askSrc, /data-testid="ask-stale-guard"/)
     assert.match(askSrc, /expectedUpdatedAt/)
