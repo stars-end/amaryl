@@ -88,10 +88,7 @@ for (const viewport of VIEWPORTS) {
     'resting · lifts 42m',
     'serving · 79% left',
     'overflow standby · unlimited',
-    'overflow standby',
-    'nested worker chain',
   ]) {
-    if (expected === 'nested worker chain') continue // heading casing is covered by the unit test
     if (!cardText.includes(expected)) fail(`${tag}: Routing Pools card missing "${expected}"`)
   }
   if (/@/.test(cardText)) fail(`${tag}: Routing Pools card leaks an address`)

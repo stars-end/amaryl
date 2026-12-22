@@ -599,7 +599,6 @@ const ROUTING_REASON_LABEL: Record<string, string> = {
   off: 'off',
   cycle: 'cycle',
   depth: 'depth limit',
-  missing: 'missing',
 }
 
 const ROUTING_REASON_TONE: Record<string, QuotaTone> = {
@@ -609,7 +608,6 @@ const ROUTING_REASON_TONE: Record<string, QuotaTone> = {
   off: 'muted',
   cycle: 'muted',
   depth: 'muted',
-  missing: 'muted',
 }
 
 function routingLeftSuffix(hop: RoutingHop): string {
