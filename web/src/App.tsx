@@ -3096,6 +3096,10 @@ export function App() {
         usageLoading={usageLoading}
         usageRefreshing={usageRefreshing}
         usageError={usageError}
+        agyAccounts={agyAccounts}
+        switchingAgyAccount={switchingAgyAccount}
+        agySwitchError={agySwitchError}
+        onSwitchAgyAccount={handleSwitchAgyAccount}
         evals={evals}
         evalsWindow={evalsWindow}
         evalsLoading={evalsLoading}
@@ -3484,10 +3488,6 @@ export function App() {
         chimeEnabled={notifications.chimeEnabled}
         onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
         onToggleChime={notifications.toggleChime}
-        agyAccounts={agyAccounts}
-        switchingAgyAccount={switchingAgyAccount}
-        agySwitchError={agySwitchError}
-        onSwitchAgyAccount={handleSwitchAgyAccount}
         internals={board?.internals}
         demo={!!queue?.demo}
         authMode={queue?.auth_mode || 'webauthn'}

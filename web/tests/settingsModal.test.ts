@@ -177,10 +177,9 @@ describe('Settings keyboard shortcut and Cmd+K command', () => {
 })
 
 describe('Settings Alerts & Auth section', () => {
-  it('hosts push status/toggles, passkey enrollment and the Antigravity account switcher in one section', () => {
+  it('hosts push status/toggles and passkey enrollment in one section, with no account switcher', () => {
     const settings = read('../src/shell/SettingsDialog.tsx')
     assert.match(settings, /from '\.\/PushNotificationControl'/)
-    assert.match(settings, /from '\.\.\/components\/AgyAccountSwitcher'/)
     assert.match(settings, /data-testid="alerts-auth-section"/)
     assert.match(settings, /aria-label="Alerts & Auth"/)
 
@@ -204,15 +203,11 @@ describe('Settings Alerts & Auth section', () => {
     assert.match(settings, /data-testid="settings-enroll-passkey"[\s\S]{0,160}onClick=\{onEnroll\}/)
     assert.match(settings, /Enroll a passkey/)
 
-    // Antigravity accounts live here, still hidden by the existing >1 account rule.
-    assert.match(settings, /agyAccounts\?: AgyAccountsResponse \| null/)
-    assert.match(settings, /switchingAgyAccount\?: string \| null/)
-    assert.match(settings, /agySwitchError\?: string \| null/)
-    assert.match(settings, /onSwitchAgyAccount\?: \(accountId: string\) => Promise<void> \| void/)
-    assert.match(
-      settings,
-      /<AgyAccountSwitcher[\s\S]*?accounts=\{agyAccounts\?\.accounts \?\? \[\]\}[\s\S]*?switchingAccountId=\{switchingAgyAccount\}[\s\S]*?error=\{agySwitchError\}[\s\S]*?onSwitch=\{onSwitchAgyAccount\}/,
-    )
+    // Switching Antigravity accounts is a quota/pool operation, not a device preference: the
+    // switcher and its props have left Settings entirely.
+    assert.doesNotMatch(settings, /AgyAccountSwitcher/)
+    assert.doesNotMatch(settings, /agyAccounts|switchingAgyAccount|agySwitchError|onSwitchAgyAccount/)
+    assert.doesNotMatch(settings, /AgyAccountsResponse/)
   })
 
   it('wires the section from App through existing state and handlers and removes the persistent Feed card', () => {
@@ -227,10 +222,7 @@ describe('Settings Alerts & Auth section', () => {
     assert.match(dialog, /chimeEnabled=\{notifications\.chimeEnabled\}/)
     assert.match(dialog, /onToggleNotifications=\{\(\) => void notifications\.toggleBrowserNotifications\(\)\}/)
     assert.match(dialog, /onToggleChime=\{notifications\.toggleChime\}/)
-    assert.match(dialog, /agyAccounts=\{agyAccounts\}/)
-    assert.match(dialog, /switchingAgyAccount=\{switchingAgyAccount\}/)
-    assert.match(dialog, /agySwitchError=\{agySwitchError\}/)
-    assert.match(dialog, /onSwitchAgyAccount=\{handleSwitchAgyAccount\}/)
+    assert.doesNotMatch(dialog, /agyAccounts|switchingAgyAccount|agySwitchError|onSwitchAgyAccount/)
 
     const feed = read('../src/shell/FeedDrawer.tsx')
     assert.doesNotMatch(feed, /PushAlertCard/)
@@ -240,18 +232,19 @@ describe('Settings Alerts & Auth section', () => {
     assert.match(control, /data-testid="push-alert-card"/)
   })
 
-  it('moves the Antigravity account switcher out of Fleet usage, the sidebar usage card and the host popover', () => {
+  it('renders the Antigravity account switcher only in Fleet usage, not Settings, the sidebar usage card or the host popover', () => {
     const settings = read('../src/shell/SettingsDialog.tsx')
-    assert.match(settings, /<AgyAccountSwitcher/)
+    assert.doesNotMatch(settings, /AgyAccountSwitcher/)
+    assert.match(read('../src/views/FleetUsageView.tsx'), /<AgyAccountSwitcher/)
     for (const rel of [
-      '../src/views/FleetUsageView.tsx',
       '../src/shell/UsageCard.tsx',
       '../src/shell/HostStatusPopover.tsx',
     ]) {
       assert.doesNotMatch(read(rel), /AgyAccountSwitcher/, `${rel} still renders the account switcher`)
     }
+    // FleetView only forwards the props; the sidebar never learns about them.
     assert.doesNotMatch(read('../src/shell/Sidebar.tsx'), /onSwitchAgyAccount/)
-    assert.doesNotMatch(read('../src/views/FleetView.tsx'), /onSwitchAgyAccount/)
+    assert.match(read('../src/views/FleetView.tsx'), /onSwitchAgyAccount=\{onSwitchAgyAccount\}/)
   })
 })
 

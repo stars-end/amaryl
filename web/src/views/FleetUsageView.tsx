@@ -1,4 +1,5 @@
-import { Activity, Box, Cloud, Cpu, Gauge, KeyRound, Server } from 'lucide-react'
+import { Activity, Box, Cloud, Cpu, Gauge, KeyRound, Server, Users } from 'lucide-react'
+import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
 import { ListSkeleton } from '../components/issues/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -7,7 +8,7 @@ import { Progress, type ProgressTone } from '@/components/ui/progress'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
-import type { UsageProvider, UsageResponse } from '../types'
+import type { AgyAccountsResponse, UsageProvider, UsageResponse } from '../types'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import {
   buildCapacityCardModel,
@@ -22,6 +23,7 @@ import {
   llmQuotaTone,
   resolveAgyAccounts,
   sailboxTone,
+  shouldShowAgyAccountSwitcher,
   summarizeLogins,
   type QuotaTone,
 } from './fleetUsageModel'
@@ -31,6 +33,11 @@ interface FleetUsageViewProps {
   loading: boolean
   error: string | null
   onRetry: () => void
+  /** The explicit /api/agy/accounts response; it wins over `usage.agy.accounts` when both exist. */
+  agyAccounts?: AgyAccountsResponse | null
+  switchingAgyAccount?: string | null
+  agySwitchError?: string | null
+  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
 }
 
 function toneLabel(tone: QuotaTone, normalText = 'Healthy'): string {
@@ -103,6 +110,10 @@ export function FleetUsageView({
   loading,
   error,
   onRetry,
+  agyAccounts = null,
+  switchingAgyAccount = null,
+  agySwitchError = null,
+  onSwitchAgyAccount,
 }: FleetUsageViewProps) {
   if (loading && !data) {
     return (
@@ -188,7 +199,7 @@ export function FleetUsageView({
   const gwLabel = data?.gateway.label || 'Gateway'
   const gwProviders = data?.gateway.providers ?? []
   const agyGroups = data?.agy.groups ?? []
-  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data)
+  const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
   const activeAgyAccount = configuredAgyAccounts.length > 1 ? configuredAgyAccounts.find((a) => a.active) : undefined
   const agySourceTag = activeAgyAccount ? `agy · ${activeAgyAccount.label}` : 'agy'
 
@@ -739,6 +750,23 @@ export function FleetUsageView({
                     </div>
                   )}
                 </div>
+
+                {/* Antigravity Accounts: switching is a quota/pool operation, so it sits beside the
+                    logins. The switcher renders nothing for single-account setups. */}
+                {onSwitchAgyAccount && shouldShowAgyAccountSwitcher(configuredAgyAccounts) && (
+                  <div className="flex min-w-0 flex-col gap-2.5" data-testid="agy-accounts-section">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                      <Users size={11} aria-hidden />
+                      <span>Antigravity Accounts</span>
+                    </div>
+                    <AgyAccountSwitcher
+                      accounts={configuredAgyAccounts}
+                      switchingAccountId={switchingAgyAccount}
+                      error={agySwitchError}
+                      onSwitch={onSwitchAgyAccount}
+                    />
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>

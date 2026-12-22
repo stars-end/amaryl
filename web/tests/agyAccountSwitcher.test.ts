@@ -163,11 +163,42 @@ describe('Antigravity multi-account switcher model & UI contracts', () => {
     assert.match(appSrc, /getAgySessions\(\)/)
     assert.match(appSrc, /addEventListener\('agy_account_changed'/)
 
-    assert.match(settingsSrc, /<AgyAccountSwitcher/)
-    assert.match(appSrc, /onSwitchAgyAccount=\{handleSwitchAgyAccount\}/)
+    // The switcher is a quota/pool operation, so it renders in Fleet > Usage & Quotas
+    // (passed App -> FleetView -> FleetUsageView), never in Settings or the shell chrome.
+    assert.doesNotMatch(settingsSrc, /AgyAccountSwitcher|agyAccounts|onSwitchAgyAccount/)
     assert.doesNotMatch(popSrc, /AgyAccountSwitcher/)
-    assert.doesNotMatch(fleetUsageSrc, /AgyAccountSwitcher/)
     assert.doesNotMatch(usageCardSrc, /AgyAccountSwitcher/)
+
+    const fleetViewSrc = readFileSync(path.join(srcRoot, 'views/FleetView.tsx'), 'utf8')
+    assert.match(fleetViewSrc, /agyAccounts\?: AgyAccountsResponse \| null/)
+    assert.match(fleetViewSrc, /switchingAgyAccount\?: string \| null/)
+    assert.match(fleetViewSrc, /agySwitchError\?: string \| null/)
+    assert.match(fleetViewSrc, /onSwitchAgyAccount\?: \(accountId: string\) => Promise<void> \| void/)
+    assert.match(
+      fleetViewSrc,
+      /<FleetUsageView[\s\S]*?agyAccounts=\{agyAccounts\}[\s\S]*?switchingAgyAccount=\{switchingAgyAccount\}[\s\S]*?agySwitchError=\{agySwitchError\}[\s\S]*?onSwitchAgyAccount=\{onSwitchAgyAccount\}/,
+    )
+
+    // Inside the LLM quotas & logins card, the explicit accounts response wins over usage.agy.
+    assert.match(fleetUsageSrc, /resolveAgyAccounts\(data, agyAccounts\)/)
+    assert.match(
+      fleetUsageSrc,
+      /data-card="llm-logins"[\s\S]*?<AgyAccountSwitcher[\s\S]*?accounts=\{configuredAgyAccounts\}[\s\S]*?switchingAccountId=\{switchingAgyAccount\}[\s\S]*?error=\{agySwitchError\}[\s\S]*?onSwitch=\{onSwitchAgyAccount\}[\s\S]*?<\/Card>/,
+    )
+  })
+
+  it('mounts the switcher on the FleetView (not SettingsDialog) from App', () => {
+    const appSrc = readFileSync(path.resolve(import.meta.dirname, '../src/App.tsx'), 'utf8')
+    const fleetMount = /<FleetView[\s\S]*?\/>/.exec(appSrc)?.[0] ?? ''
+    assert.ok(fleetMount, 'FleetView mount present')
+    assert.match(fleetMount, /agyAccounts=\{agyAccounts\}/)
+    assert.match(fleetMount, /switchingAgyAccount=\{switchingAgyAccount\}/)
+    assert.match(fleetMount, /agySwitchError=\{agySwitchError\}/)
+    assert.match(fleetMount, /onSwitchAgyAccount=\{handleSwitchAgyAccount\}/)
+
+    const settingsMount = /<SettingsDialog[\s\S]*?\/>/.exec(appSrc)?.[0] ?? ''
+    assert.ok(settingsMount, 'SettingsDialog mount present')
+    assert.doesNotMatch(settingsMount, /agyAccounts|switchingAgyAccount|agySwitchError|onSwitchAgyAccount/)
   })
 
   it('tracks carry_over preview, optimistic carryover badges, clear reconciliation, and UI contracts', () => {

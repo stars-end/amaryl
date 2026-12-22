@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { exportTelemetry, wipeTelemetry } from '../api'
-import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
 import { ModalDialog } from '../components/ModalDialog'
 import { useTranscriptSize, TRANSCRIPT_SIZE_OPTIONS, type TranscriptSize } from '../hooks/transcriptSize'
 import type { Appearance } from '../hooks/appearance'
@@ -12,7 +11,7 @@ import type { WebPushHandle } from '../hooks/useWebPush'
 import { SCHEME_LABELS, SCHEMES, TINT_LABELS, TINT_LEVELS, type PaneTint, type SchemeName } from '../lib/schemes'
 import { TIERS, defaultProfile, type LayoutTier } from '../sessions/layoutProfiles'
 import type { Panes } from '../sessions/usePanes'
-import type { AgyAccountsResponse, InternalsInfo, TelemetryStatus } from '../types'
+import type { InternalsInfo, TelemetryStatus } from '../types'
 import { getDisplayTimeZone } from '../utils/time'
 import { useRailPrefs } from './ActiveWorkers'
 import { PushAlertCard } from './PushNotificationControl'
@@ -35,10 +34,6 @@ interface SettingsDialogProps {
   chimeEnabled: boolean
   onToggleNotifications: () => void
   onToggleChime: () => void
-  agyAccounts?: AgyAccountsResponse | null
-  switchingAgyAccount?: string | null
-  agySwitchError?: string | null
-  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
   internals?: InternalsInfo
   demo: boolean
   authMode: string
@@ -162,10 +157,6 @@ function AlertsAuthSection({
   passkey,
   passkeyEnrolled,
   onEnroll,
-  agyAccounts,
-  switchingAgyAccount,
-  agySwitchError,
-  onSwitchAgyAccount,
 }: {
   webPush: WebPushHandle
   notificationsEnabled: boolean
@@ -175,10 +166,6 @@ function AlertsAuthSection({
   passkey: boolean
   passkeyEnrolled: boolean
   onEnroll: () => void
-  agyAccounts?: AgyAccountsResponse | null
-  switchingAgyAccount?: string | null
-  agySwitchError?: string | null
-  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
 }): ReactNode {
   return (
     <section
@@ -218,15 +205,6 @@ function AlertsAuthSection({
           </Button>
         )}
       </div>
-      {onSwitchAgyAccount && (
-        <AgyAccountSwitcher
-          accounts={agyAccounts?.accounts ?? []}
-          variant="card"
-          switchingAccountId={switchingAgyAccount}
-          error={agySwitchError}
-          onSwitch={onSwitchAgyAccount}
-        />
-      )}
     </section>
   )
 }
@@ -483,10 +461,6 @@ export function SettingsDialog({
   chimeEnabled,
   onToggleNotifications,
   onToggleChime,
-  agyAccounts,
-  switchingAgyAccount,
-  agySwitchError,
-  onSwitchAgyAccount,
   internals,
   demo,
   authMode,
@@ -525,10 +499,6 @@ export function SettingsDialog({
           passkey={passkey}
           passkeyEnrolled={passkeyEnrolled}
           onEnroll={onEnroll}
-          agyAccounts={agyAccounts}
-          switchingAgyAccount={switchingAgyAccount}
-          agySwitchError={agySwitchError}
-          onSwitchAgyAccount={onSwitchAgyAccount}
         />
         <SidebarLayoutSection
           workersMode={workersMode}

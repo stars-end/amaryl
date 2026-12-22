@@ -13,6 +13,7 @@ import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
 import { FeedButton } from '../shell/FeedButton'
 import { RefreshButton } from '../shell/RefreshButton'
 import type {
+  AgyAccountsResponse,
   EvalsResponse,
   EvalsWindow,
   FleetActivityResponse,
@@ -49,6 +50,11 @@ interface Props {
   usageLoading?: boolean
   usageRefreshing?: boolean
   usageError?: string | null
+  /** Antigravity multi-account state; the switcher renders on the Usage & Quotas tab. */
+  agyAccounts?: AgyAccountsResponse | null
+  switchingAgyAccount?: string | null
+  agySwitchError?: string | null
+  onSwitchAgyAccount?: (accountId: string) => Promise<void> | void
   evals?: EvalsResponse | null
   evalsWindow?: EvalsWindow
   evalsLoading?: boolean
@@ -110,6 +116,10 @@ export function FleetView({
   usageLoading = false,
   usageRefreshing = false,
   usageError = null,
+  agyAccounts = null,
+  switchingAgyAccount = null,
+  agySwitchError = null,
+  onSwitchAgyAccount,
   evals = null,
   evalsWindow = '7d',
   evalsLoading = false,
@@ -332,6 +342,10 @@ export function FleetView({
           loading={usageLoading}
           error={usageError}
           onRetry={handleRefresh}
+          agyAccounts={agyAccounts}
+          switchingAgyAccount={switchingAgyAccount}
+          agySwitchError={agySwitchError}
+          onSwitchAgyAccount={onSwitchAgyAccount}
         />
       ) : tab === 'evals' ? (
         <FleetEvalsView
