@@ -157,6 +157,8 @@ if (SHOTS) {
   }
 }
 
+// Restore the fixture defaults so later specs in the same shard see the standard mix.
+await fetch(`${BASE}/__fixture/reset`, { method: 'POST' }).catch(() => {})
 await browser.close()
 
 const realErrors = errors.filter((e) => !/favicon|404|net::ERR|Failed to load resource/.test(e))
