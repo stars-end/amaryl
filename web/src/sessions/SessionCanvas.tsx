@@ -139,6 +139,12 @@ interface Props {
   /** The Sessions route is on screen. */
   visible: boolean
   isPhone: boolean
+  /**
+   * While the Artifact pane shares the laptop workspace, only the focused session
+   * pane shows beside it instead of squeezing the whole grid into the remaining
+   * width. The grid state is untouched and returns when the pane closes.
+   */
+  singlePane?: boolean
   onHome: () => void
   returnOrigin?: { label: string } | null
   onReturnBack?: () => void
@@ -189,6 +195,7 @@ export function SessionCanvas({
   onRestartOpencode,
   visible,
   isPhone,
+  singlePane = false,
   onHome,
   returnOrigin = null,
   onReturnBack,
@@ -274,9 +281,12 @@ export function SessionCanvas({
     panes.layout.visible === 1 ? '1' : panes.layout.visible === 2 ? '2x1' : panes.preset === 'grid' ? '2x2' : '4x1'
 
   // Which slots are on screen comes from the slots model; the route visibility
-  // and phone rules are layered on top here.
+  // and phone rules are layered on top here. Beside the Artifact pane on a laptop,
+  // only the focused slot is on screen (the grid itself is left untouched).
+  const single = singlePane && !isPhone
   const onScreen = (side: PaneSide | number) => {
     const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
+    if (single) return visible && index === activeIndex
     return visible && panes.onScreenSlot(index) && (!isPhone || index === activeIndex)
   }
 
@@ -608,13 +618,14 @@ export function SessionCanvas({
       <ActiveSlotContext.Provider value={activeIndex}>
       <section
         className="oc-shell oc-session relative flex h-full min-h-0 min-w-0 w-full flex-col bg-background text-foreground"
-        data-pane-count={paneCount}
+        data-pane-count={single ? 1 : paneCount}
         data-active-pane={activePane}
         data-maximized={maximized || ''}
         data-overlay={overlay}
         data-quad={quadOn || undefined}
         data-quad-arrangement={quad?.arrangement}
         data-slots={panes.layout.visible}
+        data-solo-pane={single || undefined}
         data-tier={panes.tier}
         aria-label="Sessions"
       >
@@ -851,7 +862,13 @@ export function SessionCanvas({
             </div>
           )}
 
-          {quad ? (
+          {single ? (
+            /* Beside the laptop Artifact pane: only the focused session, full height. The
+               grid state below stays intact and the split returns when the pane closes. */
+            <div className="oc-phone-stage flex min-h-0 min-w-0 flex-1 flex-col" data-solo-stage>
+              {renderPane(activeIndex)}
+            </div>
+          ) : quad ? (
             <div
               className="am-quad-grid min-h-0 flex-1"
               data-testid="quad-grid"

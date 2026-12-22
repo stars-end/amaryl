@@ -1129,7 +1129,11 @@ export function App() {
   }, [])
   // True while the open pane is the whole screen (the phone tier): the workspace's measured
   // width is the same number the pane tiers on (lib/feedDock.ts), so the two cannot disagree.
-  const sidePaneTakesOver = sidePaneManifest !== null && artifactPaneTier(workspaceWidth) === 'phone'
+  const sidePaneTier = sidePaneManifest ? artifactPaneTier(workspaceWidth) : null
+  const sidePaneTakesOver = sidePaneTier === 'phone'
+  // On a laptop the pane takes over half the workspace, so the session beside it is the
+  // single focused pane rather than a squeezed grid; the grid returns when the pane closes.
+  const sidePaneSingleSession = sidePaneTier === 'laptop'
   // Leaving the session closes a pane that is the whole screen: on a phone the sheet covers
   // everything, so a navigation (the tab bar, a deep link) that is not allowed to dismiss it
   // would land on a route the founder cannot see. Beside a session it stays: it is a column
@@ -3479,6 +3483,7 @@ export function App() {
               onRestartOpencode={onRestartOpencode}
               visible={route.name === 'session'}
               isPhone={isPhone}
+              singlePane={sidePaneSingleSession}
               onHome={() => navigate({ name: 'home' })}
               returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
               onReturnBack={returnFromSession}
