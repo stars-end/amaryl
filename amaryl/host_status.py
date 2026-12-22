@@ -220,7 +220,7 @@ def read_gateway_provider_states(
             "fresh": fresh,
             "updated_at": at_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        for at_dt, label, _, acct, fresh in rows[:6]
+        for at_dt, label, _, acct, fresh in rows
     ]
 
 
@@ -232,7 +232,7 @@ def read_gateway_accounts(
 ) -> list[dict[str, str]]:
     """Extract freshest active non-secret account labels per OpenCode/gateway provider."""
     rows = read_gateway_provider_states(gateway_dir, stale_hours=stale_hours, now=now)
-    return [{"provider": row["provider"], "account": row["account"]} for row in rows if row["fresh"]][:5]
+    return [{"provider": row["provider"], "account": row["account"]} for row in rows if row["fresh"]]
 
 
 def probe_opencode_info(cfg: BoardConfig) -> dict[str, Any]:

@@ -43,6 +43,12 @@ _PROVIDER_META: dict[str, tuple[str, int, bool]] = {
     "openai": ("OpenAI", 20, True),
     "gemini": ("Gemini", 30, True),
     "codex": ("Codex", 40, False),
+    "vercel": ("Vercel", 50, False),
+    "copilot": ("Copilot", 60, False),
+    "commandcode": ("CommandCode", 70, False),
+    "kiro": ("Kiro", 80, False),
+    "zcode": ("ZCode", 90, False),
+    "fireworks-nexus": ("Fireworks Nexus", 100, False),
 }
 
 _WINDOW_LABEL_MAP: dict[str, tuple[str, str]] = {
@@ -230,6 +236,31 @@ def _sanitize_public_identifier(raw: Any, *, limit: int = 64) -> str:
     return text[:limit]
 
 
+def _provider_id_from_notice(raw: Any) -> tuple[str, bool]:
+    """Extract a PII-safe provider id from a notice key, stripping `@account` suffixes first.
+
+    Returns `(provider, drop)`. Bare email addresses are dropped; compound keys such as
+    `provider@account@domain` collapse to the provider prefix before the first `@`.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return "", False
+    if "/" in text:
+        text = text.split("/", 1)[0].strip()
+    if not text:
+        return "", True
+    if _EMAIL_RE.fullmatch(text):
+        return "", True
+    if "@" in text:
+        text = text.split("@", 1)[0].strip()
+        if not text or _EMAIL_RE.fullmatch(text):
+            return "", True
+    clean = _sanitize_public_identifier(text, limit=64)
+    if not clean:
+        return "", True
+    return clean, False
+
+
 def parse_span_seconds(raw: Any) -> float | None:
     if raw is None or isinstance(raw, bool):
         return None
@@ -302,7 +333,16 @@ def _quota_window_span_seconds(
     if len(positional) == len(raw_windows) and 0 <= win_index < len(positional):
         if positional[win_index] is not None:
             return positional[win_index]
-    return _KNOWN_WINDOW_SPANS.get(wname)
+    known = _KNOWN_WINDOW_SPANS.get(wname)
+    if known is not None:
+        return known
+    for segment in wname.split("·"):
+        seg = segment.strip()
+        if seg and seg != wname:
+            parsed_segment = parse_span_seconds(seg)
+            if parsed_segment is not None:
+                return parsed_segment
+    return None
 
 
 def _compute_burn_pace(
@@ -323,96 +363,219 @@ def _compute_burn_pace(
     return round(used_pct / elapsed_pct, 2)
 
 
-def _read_limit_notices(gateway_dir: Path, *, now: datetime) -> list[dict[str, Any]]:
-    path = gateway_dir / "limit-notices.json"
-    if not path.is_file():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return []
-    entries: list[Any] = []
+def _iter_notice_entries(raw: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Normalize list / wrapped / provider-keyed notice files into `(dict_key, entry)` pairs."""
     if isinstance(raw, list):
-        entries = raw
-    elif isinstance(raw, dict):
-        found = False
-        for key in ("notices", "limits", "lockouts", "items", "entries"):
-            val = raw.get(key)
-            if isinstance(val, list):
-                entries = val
-                found = True
-                break
-            if isinstance(val, dict):
-                entries = list(val.values())
-                found = True
-                break
-        if not found:
-            if any(k in raw for k in ("provider", "provider_id", "model", "why", "reason", "status", "until")):
-                entries = [raw]
-            else:
-                entries = [v for v in raw.values() if isinstance(v, dict)]
+        return [("", item) for item in raw if isinstance(item, dict)]
+    if not isinstance(raw, dict):
+        return []
+    for wrapper in ("notices", "limits", "lockouts", "items", "entries", "rests"):
+        val = raw.get(wrapper)
+        if isinstance(val, list):
+            return [("", item) for item in val if isinstance(item, dict)]
+        if isinstance(val, dict):
+            return [(str(k), v) for k, v in val.items() if isinstance(v, dict)]
+    entry_keys = ("provider", "provider_id", "key", "model", "why", "reason", "status", "until")
+    if any(k in raw for k in entry_keys):
+        return [("", raw)]
+    return [(str(k), v) for k, v in raw.items() if isinstance(v, dict)]
+
+
+def _read_limit_notices(gateway_dir: Path, *, now: datetime) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str, str]] = set()
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("active") is False:
+    for filename in ("limit-notices.json", "rests.json"):
+        path = gateway_dir / filename
+        if not path.is_file():
             continue
-        status = _sanitize_public_text(
-            entry.get("status") if entry.get("status") is not None else entry.get("state"),
-            limit=40,
-        )
-        if status.lower() in {"inactive", "resolved", "cleared", "expired", "ok", "none", "closed"}:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
             continue
-        until_raw = (
-            entry.get("until")
-            if entry.get("until") is not None
-            else (
-                entry.get("expires_at")
-                if entry.get("expires_at") is not None
-                else (entry.get("expiry") if entry.get("expiry") is not None else entry.get("expires"))
+        for dict_key, entry in _iter_notice_entries(raw):
+            if entry.get("active") is False:
+                continue
+            status = _sanitize_public_text(
+                entry.get("status") if entry.get("status") is not None else entry.get("state"),
+                limit=40,
             )
-        )
-        until_dt = _parse_any_ts(until_raw) if until_raw is not None else None
-        if until_dt is not None and until_dt <= now:
-            continue
-        provider = _sanitize_public_identifier(entry.get("provider") or entry.get("provider_id"), limit=64)
-        raw_provider = str(entry.get("provider") or entry.get("provider_id") or "").strip()
-        raw_model = str(entry.get("model") or entry.get("served") or "").strip()
-        if "@" in raw_provider or "@" in raw_model:
-            continue
-        model = _sanitize_public_identifier(raw_model, limit=80)
-        if not provider and not model:
-            continue
-        why_raw = entry.get("why")
-        if why_raw is None:
-            why_raw = entry.get("reason")
-        if why_raw is None:
-            why_raw = entry.get("message")
-        if why_raw is None:
-            why_raw = entry.get("error")
-        if why_raw is None:
-            why_raw = "quota lockout"
-        why = _sanitize_public_text(why_raw, limit=160)
-        if not status:
-            code = entry.get("code") if entry.get("code") is not None else entry.get("status_code")
-            status = _sanitize_public_text(code, limit=16) if code is not None else "active"
-        if until_dt is not None:
-            until = until_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        else:
-            until = _sanitize_public_text(until_raw, limit=40) if until_raw is not None else ""
-        row = {
-            "provider": provider,
-            "model": model,
-            "why": why,
-            "status": status,
-            "until": until,
-        }
-        key = (provider, model, why, status, until)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(row)
+            if status.lower() in {"inactive", "resolved", "cleared", "expired", "ok", "none", "closed"}:
+                continue
+            until_raw = (
+                entry.get("until")
+                if entry.get("until") is not None
+                else (
+                    entry.get("expires_at")
+                    if entry.get("expires_at") is not None
+                    else (entry.get("expiry") if entry.get("expiry") is not None else entry.get("expires"))
+                )
+            )
+            until_dt = _parse_any_ts(until_raw) if until_raw is not None else None
+            if until_dt is not None and until_dt <= now:
+                continue
+            raw_provider = (
+                entry.get("provider")
+                or entry.get("provider_id")
+                or entry.get("key")
+                or dict_key
+                or ""
+            )
+            provider, drop = _provider_id_from_notice(raw_provider)
+            if drop:
+                continue
+            raw_model = str(entry.get("model") or entry.get("served") or "").strip()
+            if "@" in raw_model:
+                continue
+            model = _sanitize_public_identifier(raw_model, limit=80)
+            if not provider and not model:
+                continue
+            why_raw = entry.get("why")
+            if why_raw is None:
+                why_raw = entry.get("reason")
+            if why_raw is None:
+                why_raw = entry.get("message")
+            if why_raw is None:
+                why_raw = entry.get("error")
+            if why_raw is None:
+                why_raw = "quota lockout"
+            why = _sanitize_public_text(why_raw, limit=160)
+            if not status:
+                code = entry.get("code") if entry.get("code") is not None else entry.get("status_code")
+                status = _sanitize_public_text(code, limit=16) if code is not None else "active"
+            if until_dt is not None:
+                until = until_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                until = _sanitize_public_text(until_raw, limit=40) if until_raw is not None else ""
+            row = {
+                "provider": provider,
+                "model": model,
+                "why": why,
+                "status": status,
+                "until": until,
+            }
+            dedupe_key = (provider, model, why, status, until)
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            out.append(row)
     out.sort(key=lambda item: (item["provider"], item["model"], item["why"]))
     return out
+
+
+def _as_number(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if isinstance(raw, str):
+        try:
+            return float(raw.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _format_amount(value: float) -> str:
+    if abs(value - round(value)) < 1e-9:
+        return str(int(round(value)))
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def _clean_provider_balance(raw: Any) -> str:
+    if raw is None or isinstance(raw, bool):
+        return ""
+    if isinstance(raw, (int, float)):
+        return f"${float(raw):.2f}"
+    return _sanitize_public_text(raw, limit=40)
+
+
+def _parse_gateway_window(
+    quota: dict[str, Any],
+    raw_windows: list[Any],
+    win_idx: int,
+    window: Any,
+    ref_now: datetime,
+    primary_window_ids: set[str],
+) -> dict[str, Any] | None:
+    if not isinstance(window, dict) or window.get("text"):
+        return None
+    wname = str(window.get("name") or "").strip()
+    if not wname:
+        return None
+    lower = wname.lower()
+    if "·" in wname:
+        base = wname.split("·", 1)[0].strip().lower()
+        if base in _WINDOW_LABEL_MAP and _WINDOW_LABEL_MAP[base][0] in primary_window_ids:
+            return None
+    if lower in _WINDOW_LABEL_MAP:
+        wid, wlabel = _WINDOW_LABEL_MAP[lower]
+    else:
+        wlabel = _sanitize_public_text(wname, limit=40)
+        wid = re.sub(r"[^a-z0-9]+", "-", lower).strip("-")[:48] or "window"
+    resets_raw = window.get("resetsAt")
+    resets_dt = _parse_iso(resets_raw)
+    used = _as_number(window.get("used"))
+    amount = _as_number(window.get("amount"))
+    limit = _as_number(window.get("limit"))
+    unit = _sanitize_public_text(window.get("unit"), limit=16) if window.get("unit") is not None else ""
+    window_unlimited = bool(window.get("unlimited")) or (
+        bool(quota.get("unlimited")) and used is None and not (amount is not None and limit is not None and limit > 0)
+    )
+    span_seconds = _quota_window_span_seconds(quota, raw_windows, win_idx, wname, window)
+    win_out: dict[str, Any]
+    if used is not None:
+        used_pct = _clamp_pct(used)
+        win_out = {
+            "id": wid,
+            "label": wlabel,
+            "left_pct": 100 - used_pct,
+            "used_pct": used_pct,
+            "resets_at": _clean_reset(resets_raw),
+            "pace": _compute_burn_pace(used_pct, resets_dt, span_seconds, ref_now),
+        }
+    elif amount is not None and limit is not None and limit > 0:
+        used_pct = _clamp_pct((amount / limit) * 100.0)
+        if isinstance(window.get("display"), str) and window["display"].strip():
+            display = _sanitize_public_text(window["display"], limit=60)
+        else:
+            if unit.upper() in {"USD", "$"}:
+                display = f"${_format_amount(amount)} / ${_format_amount(limit)}"
+                if unit and unit != "$":
+                    display += f" {unit}"
+            else:
+                display = f"{_format_amount(amount)} / {_format_amount(limit)}"
+                if unit:
+                    display += f" {unit}"
+        win_out = {
+            "id": wid,
+            "label": wlabel,
+            "left_pct": 100 - used_pct,
+            "used_pct": used_pct,
+            "resets_at": _clean_reset(resets_raw),
+            "pace": _compute_burn_pace(used_pct, resets_dt, span_seconds, ref_now),
+            "display": display,
+            "amount": amount,
+            "limit": limit,
+        }
+        if unit:
+            win_out["unit"] = unit
+    elif window_unlimited:
+        win_out = {
+            "id": wid,
+            "label": wlabel,
+            "left_pct": 100,
+            "used_pct": 0,
+            "resets_at": _clean_reset(resets_raw),
+            "pace": None,
+            "unlimited": True,
+        }
+    else:
+        return None
+    if window_unlimited:
+        win_out["unlimited"] = True
+    if window.get("display") and isinstance(window.get("display"), str) and "display" not in win_out:
+        win_out["display"] = _sanitize_public_text(window["display"], limit=60)
+    return win_out
 
 
 def read_gateway_usage(
@@ -488,12 +651,13 @@ def read_gateway_usage(
     cutoff = ref_now - timedelta(hours=max(1, stale_hours))
     primary_set = {p.strip().lower() for p in (primary_providers or []) if p.strip()}
 
-    # Pick the freshest active entry per provider (never expose raw email/account identifiers).
-    best_by_provider: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    # Group every fresh entry per provider so plan + separate prepaid-balance entries merge
+    # onto one card (never expose raw email/account identifiers).
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for key, entry in raw.items():
         if not isinstance(key, str) or not isinstance(entry, dict):
             continue
-        provider_id = key.split("/", 1)[0].strip().lower()
+        provider_id = _sanitize_public_identifier(key.split("/", 1)[0].strip().lower(), limit=48)
         if not provider_id or provider_id == "antigravity":
             continue
         at_dt = _parse_iso(entry.get("at"))
@@ -503,74 +667,82 @@ def read_gateway_usage(
         if not isinstance(quota, dict):
             continue
         raw_windows = quota.get("windows")
-        if not isinstance(raw_windows, list) or not raw_windows:
-            continue
-
+        if not isinstance(raw_windows, list):
+            raw_windows = []
+        primary_window_ids: set[str] = set()
+        for candidate in raw_windows:
+            if not isinstance(candidate, dict):
+                continue
+            cname = str(candidate.get("name") or "").strip()
+            if cname and "·" not in cname and cname.lower() in _WINDOW_LABEL_MAP:
+                primary_window_ids.add(_WINDOW_LABEL_MAP[cname.lower()][0])
         windows: list[dict[str, Any]] = []
+        seen_window_ids: set[str] = set()
         for win_idx, w in enumerate(raw_windows):
-            if not isinstance(w, dict):
+            parsed_window = _parse_gateway_window(quota, raw_windows, win_idx, w, ref_now, primary_window_ids)
+            if parsed_window is None:
                 continue
-            if w.get("text") or w.get("aside"):
-                continue
-            wname = str(w.get("name") or "").strip()
-            if not wname:
-                continue
-            lower = wname.lower()
-            if "·" in wname and lower not in _WINDOW_LABEL_MAP:
-                continue
-            if "used" not in w or not isinstance(w.get("used"), (int, float)):
-                continue
-            wid, wlabel = _WINDOW_LABEL_MAP.get(lower, (lower[:12], wname[:12]))
-            used_pct = _clamp_pct(float(w["used"]))
-            left_pct = 100 - used_pct
-            resets_dt = _parse_iso(w.get("resetsAt"))
-            span_seconds = _quota_window_span_seconds(quota, raw_windows, win_idx, wname, w)
-            pace = _compute_burn_pace(used_pct, resets_dt, span_seconds, ref_now)
-            win_out: dict[str, Any] = {
-                "id": wid,
-                "label": wlabel,
-                "left_pct": left_pct,
-                "used_pct": used_pct,
-                "resets_at": _clean_reset(w.get("resetsAt")),
-                "pace": pace,
-            }
-            if w.get("display") and isinstance(w.get("display"), str):
-                win_out["display"] = w["display"][:60]
-            windows.append(win_out)
+            base_id = parsed_window["id"]
+            suffix = 2
+            while parsed_window["id"] in seen_window_ids:
+                parsed_window["id"] = f"{base_id}-{suffix}"
+                suffix += 1
+            seen_window_ids.add(parsed_window["id"])
+            windows.append(parsed_window)
+        grouped.setdefault(provider_id, []).append({
+            "at": at_dt,
+            "windows": windows,
+            "name": _sanitize_public_text(quota.get("name"), limit=40) if quota.get("name") else "",
+            "plan": _sanitize_public_text(quota.get("plan"), limit=40) if quota.get("plan") else "",
+            "balance": _clean_provider_balance(quota.get("balance")),
+            "unlimited": bool(quota.get("unlimited")),
+        })
 
-        if not windows:
+    providers_with_ids: list[tuple[str, dict[str, Any]]] = []
+    for provider_id, entries in grouped.items():
+        entries_sorted = sorted(entries, key=lambda item: item["at"], reverse=True)
+        window_entry = next((item for item in entries_sorted if item["windows"]), None)
+        if window_entry is None:
             continue
-
-        prev = best_by_provider.get(provider_id)
-        if prev is None or at_dt > prev[0]:
-            meta = _PROVIDER_META.get(provider_id)
-            provider_label = meta[0] if meta else (str(quota.get("name") or provider_id).strip()[:20])
-            if primary_set:
-                primary = provider_id in primary_set
-            else:
-                primary = meta[2] if meta else False
-            best_by_provider[provider_id] = (
-                at_dt,
-                {
-                    "id": provider_id,
-                    "label": provider_label,
-                    "primary": primary,
-                    "updated_at": at_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "windows": windows[:3],
-                },
-            )
+        meta = _PROVIDER_META.get(provider_id)
+        if meta:
+            provider_label = meta[0]
+        else:
+            freshest_name = next((item["name"] for item in entries_sorted if item["name"]), "")
+            provider_label = freshest_name or provider_id.title()
+        if primary_set:
+            primary = provider_id in primary_set
+        else:
+            primary = meta[2] if meta else False
+        windows = window_entry["windows"]
+        unlimited = any(item["unlimited"] for item in entries_sorted) or all(
+            w.get("unlimited") for w in windows
+        )
+        out_row: dict[str, Any] = {
+            "id": provider_id,
+            "label": provider_label,
+            "primary": primary,
+            "updated_at": max(item["at"] for item in entries).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "windows": windows,
+        }
+        plan = next((item["plan"] for item in entries_sorted if item["plan"]), "")
+        balance = next((item["balance"] for item in entries_sorted if item["balance"]), "")
+        if plan:
+            out_row["plan"] = plan
+        if balance:
+            out_row["balance"] = balance
+        if unlimited:
+            out_row["unlimited"] = True
+        providers_with_ids.append((provider_id, out_row))
 
     order_map = {pid: idx for idx, pid in enumerate(primary_providers or [])}
-    providers = [
-        item[1]
-        for _, item in sorted(
-            best_by_provider.items(),
-            key=lambda kv: (
-                order_map.get(kv[0], 100 + _PROVIDER_META.get(kv[0], ("", 999, False))[1]),
-                kv[0],
-            ),
+    providers_with_ids.sort(
+        key=lambda kv: (
+            order_map.get(kv[0], 100 + _PROVIDER_META.get(kv[0], ("", 999, False))[1]),
+            kv[0],
         )
-    ]
+    )
+    providers = [row for _, row in providers_with_ids]
     paces = [w["pace"] for p in providers for w in p["windows"] if w.get("pace") is not None]
     return {
         "available": bool(providers or gateway_alive),
@@ -1932,6 +2104,8 @@ class UsageTracker:
             }
         q_mtime = 0.0
         g_mtime = 0.0
+        n_mtime = 0.0
+        r_mtime = 0.0
         try:
             q_mtime = (gdir / "quotas.json").stat().st_mtime
         except OSError:
@@ -1940,7 +2114,15 @@ class UsageTracker:
             g_mtime = (gdir / "gateway.json").stat().st_mtime
         except OSError:
             pass
-        sig = (q_mtime, g_mtime)
+        try:
+            n_mtime = (gdir / "limit-notices.json").stat().st_mtime
+        except OSError:
+            pass
+        try:
+            r_mtime = (gdir / "rests.json").stat().st_mtime
+        except OSError:
+            pass
+        sig = (q_mtime, g_mtime, n_mtime, r_mtime)
         with self._lock:
             if not force and sig == self._gateway_mtime and self._gateway_mtime != (-1.0, -1.0):
                 return dict(self._gateway_cache)
