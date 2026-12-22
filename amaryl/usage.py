@@ -1877,6 +1877,16 @@ def _traffic_status(
     return "idle", ""
 
 
+def _provider_key(provider: str) -> str:
+    """Normalised match key for a provider id or display label: lowercase, no spaces / hyphens / underscores.
+
+    ``providers.json`` ids and the gateway's display labels drift (``opencode-go`` vs
+    ``OpenCode Go``, ``fireworks-nexus`` vs ``Fireworks Nexus``), so providers are
+    compared on this key rather than on raw strings.
+    """
+    return re.sub(r"[\s\-_]+", "", str(provider or "").lower())
+
+
 def _active_notice_until(notices: list[dict[str, Any]], provider_id: str) -> tuple[str, str]:
     """``(lockout_until, rest_until)`` for a provider from already-sanitized notices."""
     lockout_until = ""
@@ -1906,14 +1916,17 @@ def build_provider_traffic(
 
     Every enabled configured provider appears, plus any provider that carried traffic
     in the last 24h even if it is absent from ``providers.json`` (older Magpie
-    versions). Disabled providers are hidden unless they still have traffic.
+    versions). A configured provider that is switched off or hidden never appears,
+    not even on the strength of earlier calls still inside the 24h window.
     """
     by_id: dict[str, dict[str, Any]] = {}
+    disabled: set[str] = set()
     for row in providers:
-        if not row.get("enabled"):
-            continue
         pid = str(row.get("id") or "")
         if not pid:
+            continue
+        if not row.get("enabled"):
+            disabled.add(_provider_key(pid))
             continue
         by_id[pid] = {
             "id": pid,
@@ -1928,6 +1941,8 @@ def build_provider_traffic(
             "status_until": "",
         }
     for pid, counts in (rollup.get("providers") or {}).items():
+        if _provider_key(pid) in disabled:
+            continue
         entry = by_id.get(pid)
         if entry is None:
             entry = by_id[pid] = {

@@ -102,6 +102,9 @@ def _auth_kind(entry: Mapping[str, Any]) -> str:
 
 
 def _is_enabled(entry: Mapping[str, Any]) -> bool:
+    """A provider is on unless it is switched off or hidden; ``off`` / ``hidden`` win over ``enabled``."""
+    if entry.get("off") is True or entry.get("hidden") is True:
+        return False
     for key in ("enabled", "configured", "active"):
         val = entry.get(key)
         if isinstance(val, bool):
@@ -119,8 +122,9 @@ def _load_json(path: Path) -> Any:
 def read_magpie_providers(gateway_dir: Path | None) -> list[dict[str, Any]]:
     """Read ``providers.json`` and return only allow-listed, non-secret provider metadata.
 
-    A missing or malformed file yields ``[]``. Disabled providers keep their row with
-    ``enabled=False`` so callers decide whether to surface them.
+    A missing or malformed file yields ``[]``. Providers switched off (``off`` /
+    ``hidden`` / ``enabled: false``) keep their row with ``enabled=False`` so callers
+    decide whether to surface them.
     """
     if gateway_dir is None:
         return []

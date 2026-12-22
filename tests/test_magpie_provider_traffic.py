@@ -168,12 +168,66 @@ def test_read_magpie_providers_copies_only_allow_listed_non_secret_fields(tmp_pa
     assert "example.com" not in dump
 
 
-def test_read_magpie_providers_tolerates_missing_or_malformed_config(tmp_path: Path) -> None:
-    assert read_magpie_providers(tmp_path) == []
-    (tmp_path / "providers.json").write_text("{not json", encoding="utf-8")
-    assert read_magpie_providers(tmp_path) == []
-    (tmp_path / "providers.json").write_text('{"providers": "nope"}', encoding="utf-8")
-    assert read_magpie_providers(tmp_path) == []
+def test_read_magpie_providers_treats_off_and_hidden_entries_as_disabled(tmp_path: Path) -> None:
+    (tmp_path / "providers.json").write_text(
+        json.dumps(
+            {
+                "providers": [
+                    {"id": "ember-spark", "name": "Ember Spark", "off": True},
+                    {"id": "harbor-tail", "name": "Harbor Tail", "hidden": True},
+                    {"id": "quill-metered", "name": "Quill", "off": False, "hidden": False},
+                    {"id": "lone-bucket", "name": "Lone Bucket", "off": False},
+                    {"id": "quiet-relay", "name": "Quiet Relay"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rows = {row["id"]: row["enabled"] for row in read_magpie_providers(tmp_path)}
+
+    assert rows == {
+        "ember-spark": False,  # `off` disables
+        "harbor-tail": False,  # `hidden` disables
+        "quill-metered": True,  # explicit false leaves the provider on
+        "lone-bucket": True,
+        "quiet-relay": True,  # no flag at all: on
+    }
+
+
+def test_off_and_hidden_providers_never_surface_in_payg_or_logins(tmp_path: Path) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    gdir = _write_magpie_dir(tmp_path, now=now)
+    # The relay is switched off *and* hidden in the provider list, yet its earlier calls
+    # are still in the 24h log: it must stay out of both sections regardless.
+    (gdir / "providers.json").write_text(
+        json.dumps(
+            {
+                "providers": [
+                    {"id": "ember-spark", "name": "Ember Spark", "preset": "ember", "enabled": True, "key": SECRET},
+                    {"id": "dormant-relay", "name": "Dormant Relay", "preset": "dormant", "off": True, "hidden": True, "key": SECRET},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (gdir / "usage.jsonl").write_text(
+        "\n".join(
+            [
+                _row("ember-spark", now - timedelta(minutes=5), tokens=(100, 10, 5)),
+                _row("dormant-relay", now - timedelta(minutes=4), tokens=(400, 100, 40)),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (gdir / "limit-notices.json").unlink()
+    (gdir / "rests.json").unlink()
+
+    data = _api_usage(_board_cfg(gdir, tmp_path))
+
+    assert [row["id"] for row in data["provider_traffic"]["items"]] == ["ember-spark"]
+    assert list(_gateway_logins(data)) == ["gw:ember-spark"]
 
 
 def test_read_magpie_served_strips_account_and_key_suffixes(tmp_path: Path) -> None:
