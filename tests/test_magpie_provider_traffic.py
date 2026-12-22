@@ -177,6 +177,14 @@ def test_read_magpie_providers_copies_only_allow_listed_non_secret_fields(tmp_pa
     assert "example.com" not in dump
 
 
+def test_read_magpie_providers_tolerates_missing_or_malformed_config(tmp_path: Path) -> None:
+    assert read_magpie_providers(tmp_path) == []
+    (tmp_path / "providers.json").write_text("{not json", encoding="utf-8")
+    assert read_magpie_providers(tmp_path) == []
+    (tmp_path / "providers.json").write_text('{"providers": "nope"}', encoding="utf-8")
+    assert read_magpie_providers(tmp_path) == []
+
+
 def test_read_magpie_providers_treats_off_and_hidden_entries_as_disabled(tmp_path: Path) -> None:
     (tmp_path / "providers.json").write_text(
         json.dumps(
