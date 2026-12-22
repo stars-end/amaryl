@@ -150,11 +150,39 @@ export const ARTIFACT_ERRORS_HTML = Buffer.from(
 
 export const ARTIFACT_ERRORS_HTML_PATH = 'worktrees/lumen-park/.amaryl-artifacts/broken-checkout.html'
 
+/**
+ * Synthetic HTML fixture for the 20-error phone gate: the channel keeps at most
+ * 20 unique errors, and on a 390x844 phone that many rows must scroll inside
+ * the list rather than squeeze the artifact frame out of the viewport. Each
+ * message is long enough to wrap like a real error, so an unbounded list would
+ * grow past the screen.
+ */
+export const ARTIFACT_ERRORS_20_HTML = Buffer.from(
+  [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8"><title>Twenty errors</title>',
+    '<style>body{font-family:sans-serif;padding:24px}button{padding:8px 16px}</style></head>',
+    '<body>',
+    '<h1>Twenty errors</h1>',
+    '<p>This prototype raises twenty errors on load. The host should keep the frame visible.</p>',
+    '<button id="pay">Pay</button>',
+    '<script>',
+    "  document.body.dataset.ran = 'yes';",
+    "  for (var i = 1; i <= 20; i += 1) console.error('Artifact fixture error ' + i + ': the checkout summary could not render because a cart line item total was not a number');",
+    '</script>',
+    '</body></html>',
+    '',
+  ].join('\n'),
+)
+
+export const ARTIFACT_ERRORS_20_HTML_PATH = 'worktrees/lumen-park/.amaryl-artifacts/twenty-errors.html'
+
 export const ARTIFACT_FIXTURE_TEXT_PATHS = {
   'checkout-flow.html': { path: 'worktrees/harbor-lane/.amaryl-artifacts/checkout-flow.html', body: ARTIFACT_FIXTURE_HTML, kind: 'html', mime: 'text/html' },
   'pricing-spec.md': { path: 'worktrees/lumen-park/.amaryl-artifacts/pricing-spec.md', body: ARTIFACT_FIXTURE_MD, kind: 'md', mime: 'text/markdown' },
   'annotate-panel.html': { path: ARTIFACT_ANNOTATE_HTML_PATH, body: ARTIFACT_ANNOTATE_HTML, kind: 'html', mime: 'text/html' },
   'broken-checkout.html': { path: ARTIFACT_ERRORS_HTML_PATH, body: ARTIFACT_ERRORS_HTML, kind: 'html', mime: 'text/html' },
+  'twenty-errors.html': { path: ARTIFACT_ERRORS_20_HTML_PATH, body: ARTIFACT_ERRORS_20_HTML, kind: 'html', mime: 'text/html' },
 }
 
 

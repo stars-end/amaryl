@@ -22,7 +22,11 @@
  *      the carousel (the viewer's frame re-reports; the list does not double);
  *   5. PNGs at 3440x1440 (dpr 1), 1440x900 (dpr 2) and 390x844 (dpr 3) into
  *      SHOTS_DIR (`artifacts-errors-*.png`): no overflow, the bar holds one
- *      row on the phone, and every control stays inside it.
+ *      row on the phone, and every control stays inside it;
+ *   6. twenty errors on a 390x844 phone (dpr 3): the open list scrolls inside
+ *      itself instead of pushing the artifact frame out of the viewport, and
+ *      the frame keeps visible height on screen; writes
+ *      `artifact-errors-20-390x844.png` to SHOTS_DIR.
  *
  * Runs against the synthetic fixture backend (e2e/fixture-server.mjs), which
  * seeds the gallery with made-up repositories and artifacts only: no real
@@ -36,7 +40,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { ARTIFACT_ERRORS_HTML, ARTIFACT_ERRORS_HTML_PATH } from './artifactFixture.mjs'
+import { ARTIFACT_ERRORS_HTML, ARTIFACT_ERRORS_20_HTML_PATH, ARTIFACT_ERRORS_HTML_PATH } from './artifactFixture.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -72,6 +76,7 @@ const FIXTURE_ERROR_MARKERS = [
   'Cart total is not a number',
   'Coupon service did not answer',
   'Content Security Policy',
+  'Artifact fixture error',
 ]
 const isFixtureError = (text) => FIXTURE_ERROR_MARKERS.some((marker) => text.includes(marker))
 
@@ -108,7 +113,7 @@ function recordRequests(page) {
  * `withSession: false` gives it an owner that is not live (`harbor-lane`, a repo
  * the fixture has no session for), the same case the carousel's Pick gate uses.
  */
-async function resetAndSeed({ withSession = true } = {}) {
+async function resetAndSeed({ withSession = true, fixturePath = ARTIFACT_ERRORS_HTML_PATH, title = TITLE } = {}) {
   const reset = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
   if (!reset.ok) fail(`fixture: reset answered ${reset.status}`)
   const ingest = await fetch(`${BASE}/api/artifacts`, {
@@ -116,10 +121,10 @@ async function resetAndSeed({ withSession = true } = {}) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       repo: withSession ? 'lumen-park' : 'harbor-lane',
-      title: TITLE,
+      title,
       ownerTarget: withSession ? 'lumen-park:oc' : 'harbor-lane:oc',
       ownerHarness: 'opencode',
-      files: [ARTIFACT_ERRORS_HTML_PATH],
+      files: [fixturePath],
     }),
   })
   if (!ingest.ok) {
@@ -141,8 +146,8 @@ async function openGallery(page) {
   await page.waitForTimeout(250)
 }
 
-async function openArtifact(page) {
-  await page.locator(ROW, { hasText: TITLE }).click()
+async function openArtifact(page, title = TITLE) {
+  await page.locator(ROW, { hasText: title }).click()
   await page.locator(VIEWER).waitFor({ state: 'visible', timeout: 5000 })
 }
 
@@ -506,6 +511,68 @@ for (const [name, viewport, dpr] of [
   await shot(page, name)
   log(`errors-${name}: PNG written (${viewport.width}x${viewport.height}, dpr ${dpr})`)
   await ctx.close()
+}
+
+// ---- 6. Twenty errors on a phone: the list scrolls internally and the frame stays visible (390x844, dpr 3) ----
+{
+  const TITLE_20 = 'Twenty errors'
+  const { ctx, page } = await newPage({ width: 390, height: 844 }, 3)
+  const seeded = await resetAndSeed({ fixturePath: ARTIFACT_ERRORS_20_HTML_PATH, title: TITLE_20 })
+  if (!seeded) {
+    await ctx.close()
+  } else {
+    await openGallery(page)
+    await openArtifact(page, TITLE_20)
+    await page.locator(FRAME).waitFor({ state: 'attached', timeout: 8000 })
+    const count = await waitForErrors(page, 20, 'errors-20-390')
+    if (count !== 20) fail(`errors-20-390: the pill counts ${count}, expected exactly 20`)
+    else log('errors-20-390: the pill counts twenty errors at 390x844')
+    await openList(page)
+    const list = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="artifact-errors-list"]')
+      if (!el) return null
+      const style = getComputedStyle(el)
+      return {
+        rows: el.querySelectorAll('[data-testid="artifact-errors-row"]').length,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        overflowY: style.overflowY,
+        maxHeight: style.maxHeight,
+      }
+    })
+    if (!list) {
+      fail('errors-20-390: the error list is not on screen')
+    } else {
+      if (list.rows !== 20) fail(`errors-20-390: the list shows ${list.rows} rows, expected 20`)
+      if (list.scrollHeight > list.clientHeight + 1) {
+        log(`errors-20-390: the open list scrolls internally (${list.scrollHeight}px content in ${list.clientHeight}px, overflow-y ${list.overflowY}, max-height ${list.maxHeight})`)
+      } else {
+        fail(`errors-20-390: the open list does not scroll internally (scrollHeight ${list.scrollHeight}, clientHeight ${list.clientHeight}, overflow-y ${list.overflowY}, max-height ${list.maxHeight})`)
+      }
+    }
+    const frame = await page.evaluate(() => {
+      const f = document.querySelector('[data-testid="sandboxed-artifact-frame"] iframe')
+      if (!f) return null
+      const r = f.getBoundingClientRect()
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0
+      const visibleHeight = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0))
+      return { top: r.top, bottom: r.bottom, height: r.height, visibleHeight, viewportHeight: vh }
+    })
+    if (!frame) {
+      fail('errors-20-390: the artifact frame is not in the DOM')
+    } else if (frame.visibleHeight > 0) {
+      log(`errors-20-390: the artifact frame still has ${Math.round(frame.visibleHeight)}px of visible height in the ${frame.viewportHeight}px viewport`)
+    } else {
+      fail(`errors-20-390: the artifact frame is pushed out of the viewport (${JSON.stringify(frame)})`)
+    }
+    await page.waitForTimeout(400)
+    if (SHOTS) {
+      await page.screenshot({ path: path.join(SHOTS, 'artifact-errors-20-390x844.png') })
+      await shot(page, '20-390x844')
+      log('errors-20-390: PNG written (390x844, dpr 3)')
+    }
+    await ctx.close()
+  }
 }
 
 await browser.close()
