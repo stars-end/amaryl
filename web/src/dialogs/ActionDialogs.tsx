@@ -253,6 +253,7 @@ export function ParkDeferDialog({
   passkey,
   onClose,
   onDone,
+  onDefer,
 }: {
   /** `surface` names the card that opened it (the main view's, or the rail's); the result
    *  is reported back to that card. Defaults to the main view. */
@@ -262,6 +263,9 @@ export function ParkDeferDialog({
   passkey: boolean
   onClose: () => void
   onDone: (msg: string, ok: boolean) => void
+  /** When provided, a Defer is handed to the caller (which schedules it behind the 5s
+   *  undo window) instead of posting immediately. Park never uses this path. */
+  onDefer?: (item: QueueItem, reason: string, opts: { expectedUpdatedAt?: string; force?: boolean }) => void
 }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -307,6 +311,14 @@ export function ParkDeferDialog({
     if (!target || busy) return
     if (liveCheck.stale && !force) {
       setConflict({ reason: liveCheck.reason, currentUpdatedAt: liveCheck.liveUpdatedAt })
+      return
+    }
+    // Defer is undoable: the caller queues the write behind a 5s undo toast. The
+    // passkey challenge (if any) happens when that queued write actually runs, not now.
+    if (target.kind === 'defer' && onDefer) {
+      setConflict(null)
+      onDefer(target.item, reason, { expectedUpdatedAt: capturedUpdatedAt || undefined, force })
+      onClose()
       return
     }
     setBusy(true)

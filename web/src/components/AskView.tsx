@@ -45,6 +45,13 @@ import { DeliveryLine } from './Delivery'
 import { computeStepNeighbors } from './issueDetailModel'
 import { canMarkNotNeeded } from '../lib/notNeededModel'
 import {
+  clearAskDraft,
+  loadAskDraft,
+  restoreBindingDraft,
+  saveAskDraft,
+  type DraftStorage,
+} from '../lib/askDraft'
+import {
   buildContextPills,
   cardRevision,
   evaluateLastView,
@@ -139,8 +146,8 @@ interface AskViewProps {
   onOpenReview?: (artifactId: string) => void
   /** Run the delivery to the owning agent again. */
   onSendAgain?: (id: string) => Promise<void>
-  /** One-tap "Not needed"; never an answer, nudge or gate action. */
-  onMarkNotNeeded?: (id: string) => Promise<void>
+  /** One-tap "Not needed"; never an answer, nudge or gate action. Resolves false when undone or failed. */
+  onMarkNotNeeded?: (id: string) => Promise<boolean | void>
   selectedOptionIndex: number | null
   onSelectOption: (idx: number | null) => void
   refreshing?: boolean
@@ -161,6 +168,19 @@ interface Choice {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 const SUBMIT_HINT = isMac ? '⌘↵' : 'Ctrl+↵'
+
+/** localStorage can throw in private mode or be absent in tests; the card works either way. */
+function draftStorage(): DraftStorage | null {
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+function draftSignature(note: string, choiceKey: string | null, bindings: BindingDraft): string {
+  return JSON.stringify({ note, choiceKey, bindings })
+}
 
 function formatEvidenceUrl(raw: string): string {
   const ghBlob = raw.match(/^https?:\/\/github\.com\/[^/]+\/([^/]+)\/blob\/[0-9a-f]{7,40}\/(.+)$/i)
@@ -498,6 +518,11 @@ export function AskView({
   const [reloadingLatest, setReloadingLatest] = useState(false)
   const [copied, setCopied] = useState(false)
   const [notNeeded, setNotNeeded] = useState<'idle' | 'busy' | 'done'>('idle')
+  // Which ask the card has finished hydrating from its stored draft. The persist
+  // effect skips every render until this matches the current item, so a switch can
+  // never write the previous ask's in-memory draft under the new ask's key.
+  const [hydratedFor, setHydratedFor] = useState<string | null>(null)
+  const skipPersistSigRef = useRef<string | null>(null)
   const [noteGuardOpen, setNoteGuardOpen] = useState(false)
   const [changedSinceLastView, setChangedSinceLastView] = useState<LastViewChange | null>(null)
   // Group C binding draft, one map per artifact id. It is the card's own (the Home
@@ -516,6 +541,9 @@ export function AskView({
     [],
   )
   const baselineNoteRef = useRef('')
+  const currentItemIdRef = useRef<string | null>(null)
+  currentItemIdRef.current = item?.id ?? null
+  const detailMatchesRef = useRef(false)
   const pendingNoteActionRef = useRef<(() => void) | null>(null)
   const guardStateRef = useRef({ note: '', baseline: '', submitting: false, unsaved: false })
   const runGuardedRef = useRef<(proceed: () => void, intent?: 'switch_ask' | 'other_action') => void>(() => {})
@@ -534,6 +562,7 @@ export function AskView({
   const groupLabelId = useId()
 
   const detailMatches = Boolean(detail && item && String(detail.issue?.id || '') === item.id)
+  detailMatchesRef.current = detailMatches
   const detailUpdatedAt = detailMatches && typeof detail?.issue?.updated_at === 'string'
     ? detail.issue.updated_at.trim()
     : ''
@@ -586,10 +615,12 @@ export function AskView({
     setConfirmOpen(false)
     setStaleGuardOpen(false)
     setNoteGuardOpen(false)
+    setNotNeeded('idle')
     pendingNoteActionRef.current = null
     lastViewRef.current = null
     setOwnWrite(null)
     setChangedSinceLastView(null)
+    skipPersistSigRef.current = null
     if (item?.id) {
       setCapturedRev({
         issueId: item.id,
@@ -599,18 +630,23 @@ export function AskView({
     } else {
       setCapturedRev(null)
     }
-    let nextNote = ''
-    if (item?.draft) {
-      setChoiceKey('other')
-      nextNote = item.draft
-    } else if (recChoiceKey) {
-      // Preselect the owner's recommendation when the card opens (design §4).
-      setChoiceKey(recChoiceKey)
-    } else {
-      setChoiceKey(null)
+    const stored = loadAskDraft(draftStorage(), item?.id)
+    const defaultChoice = item?.draft ? 'other' : recChoiceKey
+    let nextNote = item?.draft || ''
+    let nextChoiceKey: string | null = defaultChoice
+    if (stored) {
+      // The stored draft is the founder's latest edit for this ask, including an
+      // emptied note (which is why the presence of an entry, not a non-empty note,
+      // decides whether to restore it).
+      nextNote = stored.note
+      if (stored.choiceKey) nextChoiceKey = stored.choiceKey
     }
-    baselineNoteRef.current = nextNote
+    // The unsent-note baseline stays the server's draft: a restored local edit is
+    // still unsent, so switching away still asks before dropping it.
+    baselineNoteRef.current = item?.draft || ''
     setNote(nextNote)
+    setChoiceKey(nextChoiceKey)
+    setHydratedFor(item?.id ?? null)
     onSelectOption(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.id])
@@ -634,11 +670,44 @@ export function AskView({
     // No Group C artifacts to draft for (a plain card, or the view has not landed yet):
     // nothing is dirty and nothing from the previous card may linger.
     const defaults = bindingArtifactList.length > 0 ? defaultBindingDraft(decisionView) : {}
+    const stored = item?.id ? loadAskDraft(draftStorage(), item.id) : null
     // The draft and the defaults it is compared against move together, so "dirty" is
     // never evaluated between two different cards.
     bindingDefaultsRef.current = defaults
-    setBindingDraft(defaults)
+    setBindingDraft(stored ? restoreBindingDraft(decisionView, stored.bindings) : defaults)
   }, [bindingSeedKey])
+
+  // keepDraft: persist the card's draft per ask on every meaningful edit. The
+  // hydratedFor guard keeps the render that switches asks from writing the old
+  // card's state under the new key. A draft returned to its defaults is removed.
+  useEffect(() => {
+    if (!item?.id || hydratedFor !== item.id) return
+    const storage = draftStorage()
+    if (!storage) return
+    const sig = draftSignature(note, choiceKey, bindingDraft)
+    if (skipPersistSigRef.current === sig) {
+      // Just submitted or discarded: the storage entry stays cleared until the
+      // founder actually edits something again.
+      clearAskDraft(storage, item.id)
+      return
+    }
+    skipPersistSigRef.current = null
+    // Until the card's own detail (and its Group C artifacts) has landed, an empty
+    // binding draft means "not hydrated yet", not "back to defaults": never clear a
+    // stored draft then, and preserve any stored bindings while saving note/choice.
+    const detailReady = detailMatchesRef.current
+    const preservedBindings = detailReady ? bindingDraft : (loadAskDraft(storage, item.id)?.bindings ?? {})
+    const defaultChoice = item.draft ? 'other' : recChoiceKey
+    const meaningful =
+      note !== baselineNoteRef.current ||
+      (choiceKey ?? null) !== (defaultChoice ?? null) ||
+      (detailReady && bindingDirty)
+    if (meaningful) {
+      saveAskDraft(storage, item.id, { note, choiceKey, bindings: preservedBindings })
+    } else if (detailReady) {
+      clearAskDraft(storage, item.id)
+    }
+  }, [item?.id, item?.draft, recChoiceKey, note, choiceKey, bindingDraft, bindingDirty, hydratedFor])
 
   // Our own "Need more information" write moves the row's revision (`updated_at#count`). While
   // a write is armed (`ownWrite`, set before the POST), adopt the first live revision that
@@ -705,9 +774,14 @@ export function AskView({
         // Clear synchronously so a guarded onSelectAsk/openAsk call does not prompt twice.
         guardStateRef.current = { ...guardStateRef.current, note: '', unsaved: false }
         baselineNoteRef.current = ''
+        const defaultChoice = item?.draft ? 'other' : recChoiceKey
+        const defaults = bindingDefaultsRef.current
         setNote('')
+        setChoiceKey(defaultChoice)
         // The binding draft goes back to the artifact defaults it was seeded from.
-        setBindingDraft(bindingDefaultsRef.current)
+        setBindingDraft(defaults)
+        clearAskDraft(draftStorage(), item?.id)
+        skipPersistSigRef.current = draftSignature('', defaultChoice, defaults)
         proceed()
       }
       setNoteGuardOpen(true)
@@ -929,15 +1003,30 @@ export function AskView({
         return
       }
       // The note that was just sent is cleared here and now, so it cannot be posted twice.
+      // The stored draft is removed too; the skip signature keeps the persist effect from
+      // immediately writing the stale in-memory choice/bindings back under this ask.
+      clearAskDraft(draftStorage(), item.id)
+      if (currentItemIdRef.current !== item.id) return
       baselineNoteRef.current = ''
       setNote('')
+      skipPersistSigRef.current = draftSignature('', choiceKey, bindingDraft)
       return
     }
     if (!body) return
-    await onSubmitAnswer(item.id, body, {
+    const sent = await onSubmitAnswer(item.id, body, {
       expectedUpdatedAt,
       force,
     })
+    if (sent !== false) {
+      // The answer may optimistically move the card to the next ask; the submitted
+      // ask's stored draft must still be removed so a reload cannot replay it.
+      clearAskDraft(draftStorage(), item.id)
+      if (currentItemIdRef.current === item.id) {
+        baselineNoteRef.current = ''
+        setNote('')
+        skipPersistSigRef.current = draftSignature('', choiceKey, bindingDraft)
+      }
+    }
   }
 
   const requestSend = () => {
@@ -1665,9 +1754,14 @@ export function AskView({
                         data-testid="ask-not-needed"
                         onClick={() =>
                           runGuardedRef.current(() => {
-                            setNotNeeded('busy')
-                            onMarkNotNeeded(item.id)
-                              .then(() => setNotNeeded('done'))
+                            // The label is queued behind a 5s undo toast: show it applied now
+                            // and roll the button back if Undo, a newer triage action, or a
+                            // failed commit cancels it.
+                            setNotNeeded('done')
+                            Promise.resolve(onMarkNotNeeded(item.id))
+                              .then((ok) => {
+                                if (ok === false) setNotNeeded('idle')
+                              })
                               .catch(() => setNotNeeded('idle'))
                           })
                         }

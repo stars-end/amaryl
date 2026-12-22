@@ -20,11 +20,15 @@
  * order fields (`effective_priority`, `repo_rank`, `risk`, `revision`), one is
  * `withdraw_requested`, and `POST /api/question` appends a `FENG_QUESTION`
  * comment and bumps the revision without ever resolving the gate.
+ * Needs Decision v1.2: synthetic `POST /api/auth/challenge` (demo bypass),
+ * `POST /api/defer`, `POST /api/park` and `POST /api/effectiveness/label`
+ * record their writes for the undo-window and Not needed gates.
  *
  * Control endpoints for the test:
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
  *   GET  /__fixture/state                          what the server has streamed so far
  *   GET  /__fixture/frames?artifact=<id>           paused-frame PNGs stored beside an artifact
+ *   GET  /__fixture/triage                         recorded Defer/Park, Not needed and challenge writes
  *   POST /__fixture/reset                          clear streamed state (and switch the bound gates off)
  *   POST /__fixture/series                         reset the artifact store to the gallery fixtures plus three revisions of one artifact series
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty|pool>[&opencode=down][&pool=split]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict; `pool=split` adds a reachable and an unreachable configured pool host)
@@ -217,6 +221,15 @@ const needsYou = new Set()
  * (`updated_at#<count>`) without ever resolving it. Cleared by `/__fixture/reset`.
  */
 const commentsById = new Map()
+
+/**
+ * Synthetic triage writes for the Needs Decision v1.2 gates: Defer/Park,
+ * Not needed labels, and the demo-bypass challenge that signs them. Recorded in
+ * memory so a test can prove nothing was written during the 5s undo window and
+ * exactly one write landed after it. Cleared by `/__fixture/reset`; read back
+ * through `GET /__fixture/triage`.
+ */
+const triageWrites = { defer: [], park: [], not_needed: [], challenges: [] }
 
 /** The fixture pull request's link, from the `{repo, number}` the review fixtures name it by. */
 const PR_URL = `https://github.com/${REVIEW_PR.repo}/pull/${REVIEW_PR.number}`
@@ -1738,6 +1751,10 @@ const server = createServer(async (req, res) => {
       return json(res, status ?? { head_sha: '', ci: 'unknown', failing_count: 0, pending_count: 0 })
     }
     if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'webauthn', sidebar })
+    if (p === '/api/refresh') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      return json(res, { ok: true })
+    }
     if (p === '/api/shipping-speed') {
       const r = shippingSpeed(url)
       return json(res, r.body, r.status)
@@ -1825,6 +1842,50 @@ const server = createServer(async (req, res) => {
         message: `Question posted to ${id}; the gate stays open.`,
         delivery: { target: id, status: 'started', message: 'delivery started' },
       })
+    }
+    // Synthetic demo-bypass write challenge for the triage writes below (Defer/Park).
+    // A real server asks for the founder's passkey here; the fixture stands in for it
+    // and records the request so a test can prove the challenge only happens at send
+    // time, after the 5s undo window.
+    if (p === '/api/auth/challenge') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      triageWrites.challenges.push({
+        action: String(body?.action || ''),
+        issue_id: String(body?.issue_id || ''),
+        payload_sha256: String(body?.payload_sha256 || ''),
+      })
+      return json(res, { challenge_id: 'fixture-challenge', demo_bypass: true })
+    }
+    // Needs Decision v1.2: Defer and Park write endpoints. Recorded, never mutating the
+    // fixture queue, so a test can repeat the undo/commit flow against the same gates.
+    if (p === '/api/defer' || p === '/api/park') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      const ids = Array.isArray(body?.issue_ids) ? body.issue_ids.map(String) : []
+      const id = ids[0] || ''
+      if (!allGates().some((g) => g.id === id)) return json(res, { ok: false, detail: `unknown gate ${JSON.stringify(id)}` }, 404)
+      const kind = p === '/api/defer' ? 'defer' : 'park'
+      triageWrites[kind].push({
+        issue_id: id,
+        reason: String(body?.reason || ''),
+        expected_updated_at: String(body?.expected_updated_at || ''),
+        challenge_id: String(body?.challenge_id || ''),
+        webauthn: body?.webauthn ?? null,
+      })
+      return json(res, { ok: true, issue_ids: ids, message: `${kind === 'defer' ? 'Deferred' : 'Parked'} ${id}.` })
+    }
+    // Needs Decision v1.2: the one-tap Not needed label. Recorded and idempotent.
+    if (p === '/api/effectiveness/label') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      const id = String(body?.issue_id || '')
+      const label = String(body?.label || '')
+      if (!id) return json(res, { ok: false, detail: 'issue_id is required' }, 400)
+      if (label !== 'not_needed') return json(res, { ok: false, detail: `unsupported label ${JSON.stringify(label)}` }, 400)
+      const duplicate = triageWrites.not_needed.some((w) => w.issue_id === id)
+      if (!duplicate) triageWrites.not_needed.push({ issue_id: id, label })
+      return json(res, { ok: true, id, label, duplicate })
     }
     if (p === '/api/work') return json(res, { entries: [], as_of: now() })
     if (p === '/api/scopes') return json(res, scopes())
@@ -2006,6 +2067,9 @@ const server = createServer(async (req, res) => {
         })),
       })
     }
+    if (p === '/__fixture/triage') {
+      return json(res, triageWrites)
+    }
     if (p === '/__fixture/needs-you') {
       const target = url.searchParams.get('target') || ''
       if (target) needsYou.add(decodeURIComponent(target))
@@ -2049,6 +2113,7 @@ const server = createServer(async (req, res) => {
       commentsById.clear()
       artifactsById.clear()
       artifactFramesById.clear()
+      for (const list of Object.values(triageWrites)) list.length = 0
       seedGalleryFixtures()
       return json(res, { ok: true })
     }

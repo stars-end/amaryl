@@ -491,3 +491,56 @@ A gate whose metadata carries `withdraw_requested` (set by a lead) renders
 `withdraw_requested: true` and is collapsed into one expandable
 **Withdrawn by owner** strip with a 1-tap dismiss (client-side, per session).
 Leads still cannot close gates: the gate stays open until the owner resolves it.
+
+## 12. v1.2 triage polish: keepDraft, sticky stepper, undo window, typed units
+
+### 12.1 keepDraft across refreshes
+
+The decision card persists its unsent draft per ask in
+`localStorage["amaryl.ask.draft.v1"]` (keyed by issue id, bounded to the newest
+40 asks). The draft is `{ note, choiceKey, bindings }`: a typed note, a
+non-default option choice, and edited Group C binding values. It is restored
+on mount and after a full page reload, and only the artifacts the current card
+shows are restored (unknown artifacts, unknown keys and invalid values fall
+back to the artifact defaults). Malformed JSON, wrong shapes, prototype keys
+and unavailable storage are ignored without throwing.
+
+A draft returned to its defaults is removed rather than stored. Submitting an
+answer or question, and discarding through the unsent-note guard, clear the
+stored entry; a cleared entry is not immediately re-persisted from stale
+in-memory state. Restored local notes keep the server's `item.draft` as the
+unsent-note baseline, so switching away still guards a restored edit. Drafts
+never leak from one ask to another.
+
+### 12.2 Sticky stepper
+
+On phone (`< sm`) the Prev/Next chevrons are sticky at the top of the card and
+have 36px tap targets (the card header stays within the 45px phone gate).
+
+### 12.3 5s undo for Defer and Not needed only
+
+Defer and Not needed show an undo toast immediately (before any passkey
+prompt or write). The write is scheduled for 5s later; Undo / `⌘Z` cancels it
+and nothing is sent. Scheduling another Defer or Not needed cancels the
+previous pending action (one undo toast, one pending write).
+
+**Leaving the page inside the 5s window cancels the pending write; nothing is
+written.** This covers a full unload/reload (`pagehide`) and navigating to
+another route in the SPA. It cannot be half-sent or duplicated on the next
+visit; the founder can repeat the action if they still want it. Switching
+between asks on the same Needs route keeps the toast and the timer.
+
+This window applies to **Defer and Not needed only**. Answers, approvals,
+Park, and any Red Zone commitment are never delayed, replayed, or made
+undoable. When Defer is passkey-protected, the passkey challenge happens at
+send time (after the 5s window), never before the toast appears.
+
+### 12.4 Optional typed units on table and compare columns
+
+Decision Artifact v1 table and compare columns accept an optional
+display-only `unit`: `usd`, `percent`, `count`, or `duration_ms`. The server
+schema/validator only accepts that enum. The web formatter renders finite
+numeric cells with `tabular-nums` (`usd` and `count` with `en-US` grouping,
+`percent` appends `%` without scaling, `duration_ms` renders `ms` / `s` /
+`m s` / `h m`); non-numeric values and missing units keep their raw text.
+Unknown units fall back to the inert widget fallback.

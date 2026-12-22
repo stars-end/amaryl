@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Package, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
-import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, switchAgyAccount, triggerRefresh } from './api'
+import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, submitParkOrDefer, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
@@ -87,6 +87,7 @@ import {
 import { useWebPush } from './hooks/useWebPush'
 import { loadDemoBannerDismissed, saveDemoBannerDismissed, shouldShowDemoBanner } from './lib/demoBanner'
 import { describeNotNeeded } from './lib/notNeededModel'
+import { createTriageUndoQueue, type UndoableTriageKind, type TriageUndoQueue } from './lib/triageUndo'
 import {
   initialFeedState,
   loadFeedAutoHide,
@@ -272,6 +273,19 @@ export function App() {
   const [selectedOption, setSelectedOption] = useState<number | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
   const toastTimerRef = useRef<number | null>(null)
+  // One pending Defer / Not needed write per page: the undo toast and this timer are
+  // the same action. Scheduling another triage action, navigating to another route,
+  // or leaving the page cancels it (nothing is written); it runs once after 5s.
+  const triageUndoRef = useRef<TriageUndoQueue | null>(null)
+  const getTriageUndo = useCallback(() => {
+    if (!triageUndoRef.current) {
+      triageUndoRef.current = createTriageUndoQueue({
+        setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+        clearTimeout: (handle) => window.clearTimeout(handle),
+      })
+    }
+    return triageUndoRef.current
+  }, [])
   const [fullFocusTick, setFullFocusTick] = useState(0)
 
   const [collapsed, setCollapsed] = useState(() => window.localStorage.getItem(SIDEBAR_KEY) === '1')
@@ -338,9 +352,23 @@ export function App() {
   )
 
   useEffect(() => {
+    // Leaving this route inside the 5s undo window cancels the pending Defer / Not
+    // needed write; nothing is sent. The next visit starts fresh.
+    triageUndoRef.current?.cancelAll()
     setToast(null)
     setSheetOpen(false)
   }, [route.name])
+
+  useEffect(() => {
+    const onPageHide = () => {
+      // Full unload / reload inside the undo window: cancel the pending write rather
+      // than leave it half-sent; a timer in a torn-down page can never commit it.
+      triageUndoRef.current?.cancelAll()
+      setToast(null)
+    }
+    window.addEventListener('pagehide', onPageHide)
+    return () => window.removeEventListener('pagehide', onPageHide)
+  }, [])
 
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0')
@@ -471,6 +499,52 @@ export function App() {
       }
     }
   }, [])
+
+  /**
+   * Schedule a Defer or Not needed write behind the 5s undo toast. The toast appears
+   * immediately (before any passkey prompt); the write runs exactly once after 5s
+   * without Undo. Undo, a newer triage action, a route change or leaving the page
+   * cancels it and nothing is written. Never used for answers, approvals, Park or any
+   * Red Zone commitment.
+   */
+  const scheduleTriageUndo = useCallback(
+    (
+      kind: UndoableTriageKind,
+      key: string,
+      toastText: string,
+      run: () => Promise<{ ok: boolean; text: string }>,
+      onSettled?: (ok: boolean, text: string) => void,
+    ): Promise<boolean> => {
+      const queue = getTriageUndo()
+      let settle: (ok: boolean) => void = () => {}
+      const outcome = new Promise<boolean>((resolve) => {
+        settle = resolve
+      })
+      const undo = queue.schedule(kind, key, {
+        onCancel: () => settle(false),
+        run: () => {
+          void (async () => {
+            let ok = false
+            let text = ''
+            try {
+              const result = await run()
+              ok = result.ok
+              text = result.text
+            } catch (e) {
+              text = e instanceof Error ? e.message : String(e)
+            }
+            showToast(text)
+            settle(ok)
+            onSettled?.(ok, text)
+            void loadAll()
+          })()
+        },
+      })
+      showToast(toastText, { undo })
+      return outcome
+    },
+    [getTriageUndo, loadAll, showToast],
+  )
 
   const refreshFleet = useCallback(async (background = false) => {
     if (background || hasFleetRef.current) setFleetRefreshing(true)
@@ -850,15 +924,16 @@ export function App() {
   }, [queue, targets, pendingAnswered])
 
   const markNotNeededFor = useCallback(
-    async (id: string) => {
-      try {
-        showToast(describeNotNeeded(await markNotNeeded(id)))
-      } catch (e) {
-        showToast(e instanceof Error ? e.message : String(e))
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    (id: string) =>
+      scheduleTriageUndo('not_needed', id, 'Marked Not needed.', async () => {
+        try {
+          const result = await markNotNeeded(id)
+          return { ok: Boolean(result.ok), text: describeNotNeeded(result) }
+        } catch (e) {
+          return { ok: false, text: e instanceof Error ? e.message : String(e) }
+        }
+      }),
+    [scheduleTriageUndo],
   )
   const sendAgain = useCallback(
     async (id: string) => {
@@ -3457,6 +3532,36 @@ export function App() {
             void loadAll()
           }
         }}
+        onDefer={(item, reason, opts) => {
+          const surface = parkDefer?.surface
+          void scheduleTriageUndo(
+            'defer',
+            item.id,
+            `Deferred ${item.id}.`,
+            async () => {
+              try {
+                const r = await submitParkOrDefer('defer', item.id, reason, opts)
+                if (r.status === 409 && (r.data.stale_revision || r.data.conflict)) {
+                  return {
+                    ok: false,
+                    text: String(r.data.message || 'Bead changed since you opened this dialog.'),
+                  }
+                }
+                if (r.status >= 400 || r.data.ok === false) {
+                  return { ok: false, text: String(r.data.detail || r.data.message || `Failed (${r.status})`) }
+                }
+                return { ok: true, text: `Deferred ${item.id}.` }
+              } catch (e) {
+                return { ok: false, text: e instanceof Error ? e.message : String(e) }
+              }
+            },
+            (ok, text) => {
+              const result: Feedback = { kind: ok ? 'ok' : 'error', text }
+              if (surface === 'rail') setRailFeedback(result)
+              else setFeedback(result)
+            },
+          )
+        }}
       />
       <DismissDialog
         item={dismissItem}
@@ -3536,6 +3641,7 @@ export function App() {
 
       {toast && (
         <div
+          data-testid="app-toast"
           className="am-toast fixed bottom-4 left-4 z-70 inline-flex max-w-[min(440px,calc(100vw-32px))] items-center gap-2.5 rounded-lg border border-input bg-[var(--color-reply)] px-3 py-2 text-xs text-foreground shadow-[var(--shadow-popover)] max-md:bottom-[calc(68px+env(safe-area-inset-bottom,0px))]"
           role="status"
         >

@@ -7,8 +7,10 @@
  * then Fleet -> Shipping Speed, then the Antigravity account switcher in Fleet ->
  * Usage & Quotas (never in Settings), then read-only Decision Artifacts, then the
  * bound Needs Decision answers (the exact `[bindings]` body for a param
- * picker and an approval matrix, on Home and in the rail), then the
- * session widgets in the inbox reading pane, then ordered-list numbering in
+ * picker and an approval matrix, on Home and in the rail), then the Needs
+ * Decision triage polish (keepDraft across refreshes, the sticky phone
+ * stepper, the 5s undo toast for Defer / Not needed only, and typed units),
+ * then the session widgets in the inbox reading pane, then ordered-list numbering in
  * session panes, then the artifact gallery, its series version stepper, and its
  * full-window carousel with Pick and its viewer's Annotate mode, then the guided
  * code review viewer (#/review) and its verdict gate (Approve / Send feedback, the
@@ -78,6 +80,7 @@ const SPECS = [
   'settings.e2e.mjs',
   'decisionArtifacts.e2e.mjs',
   'boundAnswer.e2e.mjs',
+  'decisionTriage.e2e.mjs',
   'widgets.e2e.mjs',
   'artifacts.e2e.mjs',
   'artifactsGallery.e2e.mjs',
