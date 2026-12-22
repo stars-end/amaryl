@@ -250,11 +250,19 @@ function checkLayout(label, f, { share, tier, beside }) {
   if (f.pane) log(`${label}: tier ${tier}, pane ${f.pane.width}px of a ${f.stage.width}px workspace (${Math.round((f.pane.width / f.stage.width) * 100)}%)${beside ? ', beside a live session' : ', full screen'}`)
 }
 
-/** Record every non-GET request from here on: a review or a Done must not write anything. */
+/**
+ * Record every non-GET request from here on: opening a pane, queueing a draft or a Done
+ * must not write anything of the artifact. Usage telemetry is not a write of the artifact:
+ * the host buffers fixed-enum events and flushes them on its own 30s timer, so a beacon can
+ * land at any moment whatever this spec does. It is left out here rather than raced.
+ */
 function recordWrites(page) {
   const writes = []
   page.on('request', (req) => {
-    if (req.method() !== 'GET') writes.push(`${req.method()} ${new URL(req.url()).pathname}`)
+    if (req.method() === 'GET') return
+    const pathname = new URL(req.url()).pathname
+    if (pathname === '/api/ui-events') return
+    writes.push(`${req.method()} ${pathname}`)
   })
   return writes
 }
