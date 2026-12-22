@@ -84,6 +84,9 @@ class LeadMetaConfig:
     agy_alias: str = ""
     aliases: list[str] = field(default_factory=list)
     default: bool = False
+    # Display-only label for the UI (falls back to the repo / slug when empty).
+    # Never a routing, matching or pairing key: those all stay on the slug.
+    display_name: str = ""
 
 
 def validate_comment_template(name: str, template: str) -> str:
@@ -602,6 +605,7 @@ def _parse_lead_meta(slug: str, raw: Any) -> LeadMetaConfig:
         agy_alias=str(raw.get("agy_alias") or "").strip(),
         aliases=_parse_list(raw.get("aliases")),
         default=bool(raw.get("default", False)),
+        display_name=" ".join(str(raw.get("display_name") or "").split()),
     )
 
 

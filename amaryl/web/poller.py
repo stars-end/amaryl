@@ -196,6 +196,9 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             lead_entry["aliases"] = aliases
         if default_val:
             lead_entry["default"] = True
+        display_name_val = cfg_meta.display_name if cfg_meta else ""
+        if display_name_val:
+            lead_entry["display_name"] = display_name_val
         leads.append(lead_entry)
 
     # Include config-only lead metadata entries (e.g. dynamic role lenses or deployments without a roster JSON)
@@ -229,6 +232,8 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             extra["aliases"] = list(cfg_meta.aliases)
         if cfg_meta.default:
             extra["default"] = True
+        if cfg_meta.display_name:
+            extra["display_name"] = cfg_meta.display_name
         leads.append(extra)
     leads.sort(key=lambda row: (int(row.get("order", 999)), str(row.get("slug") or row.get("lead") or "")))
 

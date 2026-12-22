@@ -60,6 +60,7 @@ def test_display_name_is_never_a_routing_key() -> None:
     cfg = BoardConfig(
         demo=True,
         web_leads={
+            # Two repos: no single-configured-repo fallback, so a miss is a real miss.
             "atlas-core": LeadMetaConfig(
                 slug="atlas-core",
                 lead="Atlas Core",
@@ -68,16 +69,24 @@ def test_display_name_is_never_a_routing_key() -> None:
                 aliases=["atlas"],
                 display_name="Atlas Core Pro",
             ),
+            "ops-on-tools": LeadMetaConfig(slug="ops-on-tools", repo="tools-repo"),
         },
     )
     # Beads metadata `lead` matching stays on the slug / lead / repo / aliases.
     assert backend.default_repo_for_issue(cfg, {"metadata": {"lead": "atlas"}}) == "atlas"
+    assert backend.default_repo_for_issue(cfg, {"metadata": {"lead": "atlas-core:agy"}}) == "atlas"
+    # The display name is unknown to the matcher (an unmapped lead falls through to "").
     assert backend.default_repo_for_issue(cfg, {"metadata": {"lead": "Atlas Core Pro"}}) == ""
+    assert backend.default_repo_for_issue(cfg, {"metadata": {"lead": "atlas core pro"}}) == ""
     # Scope alias map: the display name does not resolve to a repo.
     alias_map = _repo_alias_map(cfg, [], [])
     assert alias_map["atlas-core"] == "atlas"
     assert "atlas core pro" not in alias_map
-    # OpenCode worker pairing ignores the display name.
-    lead_targets = [{"target_name": "atlas-core:agy", "session_id": "s-lead"}]
-    assert rexapi._match_remote_worker_target(cfg, lead_targets, {"repo": "atlas"}) is lead_targets[0]
-    assert rexapi._match_remote_worker_target(cfg, lead_targets, {"repo": "Atlas Core Pro"}) is None
+    # OpenCode worker pairing ignores the display name: the worker's repo only pairs
+    # with a lead target through the slug / lead / repo / alias keys, never the label.
+    lead_targets = [
+        {"app": "opencode", "target_name": "atlas-core:oc", "window_label": "atlas", "session_id": "s-lead"}
+    ]
+    paired = rexapi._match_remote_worker_target({"repo": "atlas"}, lead_targets, cfg)
+    assert paired is lead_targets[0]  # positive control: the repo key does pair
+    assert rexapi._match_remote_worker_target({"repo": "Atlas Core Pro"}, lead_targets, cfg) is None
