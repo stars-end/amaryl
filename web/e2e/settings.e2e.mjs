@@ -18,20 +18,24 @@
  *      transcript text size) persist in their existing device preferences across
  *      a reload;
  *   5. no horizontal overflow while the modal is open;
- *   6. the Alerts & Auth section hosts push status/Enable/Send test/Disable and
- *      the in-tab/chime toggles, passkey status + Enroll a passkey (the same
- *      EnrollDialog, stacked above Settings) - surviving a reload where
- *      device prefs apply - and never the Antigravity account switcher, which
- *      is a quota/pool operation living in Fleet -> Usage & Quotas;
- *   7. the Feed rail no longer renders the persistent Push alerts card;
- *   8. the System section hosts the board timezone, version / refresh cadence
+ *   6. the two-pane tab shell groups six functional tabs under Preferences,
+ *      Security and System with icons and a filter input; arrow keys move the
+ *      selection; on phone the sidebar becomes a list that opens one section
+ *      with a Back button; every tab is reachable and keeps a fixed modal height;
+ *   7. the Notifications tab hosts push status/Enable/Send test/Disable and the
+ *      in-tab/chime toggles; the Passkey tab hosts passkey status + Enroll a
+ *      passkey (the same EnrollDialog, stacked above Settings) - surviving a
+ *      reload where device prefs apply - and Settings never renders the
+ *      Antigravity account switcher, which is a quota/pool operation living in
+ *      Fleet -> Usage & Quotas;
+ *   8. the Feed rail no longer renders the persistent Push alerts card;
+ *   9. the System tab hosts the board timezone, version / refresh cadence
  *      internals and the usage-telemetry export/wipe controls, while the
  *      Shortcuts dialog lists keyboard shortcuts only.
  *
- * Writes PNGs (settings-appearance-*, settings-alerts-auth-*,
- * settings-sidebar-layout-* and settings-system-* at 3440x1440, 1440x900,
- * 390x844) to SHOTS_DIR for lead review; they are CI artifacts, never
- * committed.
+ * Writes PNGs (settings-tabs-<tab>-<width>x<height>.png for every tab at
+ * 3440x1440, 1440x900 and 390x844, plus the legacy settings-* shots) to
+ * SHOTS_DIR for lead review; they are CI artifacts, never committed.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -78,6 +82,37 @@ const noHorizontalOverflow = (page) =>
 
 const settingsDialog = (page) => page.locator('[data-testid="settings-dialog"]')
 
+const TABS = ['general', 'layout', 'appearance', 'notifications', 'security', 'system']
+const TAB_LABELS = {
+  general: 'General',
+  layout: 'Workspace & Layout',
+  appearance: 'Appearance',
+  notifications: 'Notifications',
+  security: 'Passkey',
+  system: 'Diagnostics & Telemetry',
+}
+const isPhonePage = (page) => page.evaluate(() => window.matchMedia('(max-width: 640px)').matches)
+
+/** Open one tab from the desktop sidebar or the phone list (Back first when in detail). */
+async function selectSettingsTab(page, tabId, label = tabId) {
+  const dialog = settingsDialog(page)
+  if (await isPhonePage(page)) {
+    const back = dialog.locator('[data-testid="settings-phone-back"]')
+    if ((await back.count()) > 0) {
+      await back.click()
+      await dialog.locator('[data-testid="settings-phone-list"]').waitFor({ state: 'visible', timeout: 5000 })
+    }
+  }
+  const tab = dialog.locator(`[data-testid="settings-tab-${tabId}"]`)
+  await tab.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: Settings tab ${tabId} missing`))
+  if ((await tab.count()) === 0) return false
+  await tab.click()
+  const panel = dialog.locator(`[id="settings-panel-${tabId}"]`)
+  await panel.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: Settings panel ${tabId} missing`))
+  await waitAnimations(page)
+  return (await panel.count()) === 1
+}
+
 async function waitSettingsOpen(page, label) {
   await page
     .waitForFunction(
@@ -93,33 +128,36 @@ async function waitSettingsOpen(page, label) {
     fail(`${label}: expected exactly one Settings dialog, found ${count}`)
     return false
   }
-  const section = page.locator('[data-testid="settings-dialog"] [data-testid="appearance-section"]')
-  if ((await section.count()) !== 1) {
-    fail(`${label}: Appearance section missing from Settings`)
+  const sidebar = page.locator('[data-testid="settings-dialog"] [data-testid="settings-sidebar"]')
+  if ((await sidebar.count()) !== 1) {
+    fail(`${label}: Settings sidebar missing`)
     return false
   }
-  const alerts = page.locator('[data-testid="settings-dialog"] [data-testid="alerts-auth-section"]')
-  if ((await alerts.count()) !== 1) {
-    fail(`${label}: Alerts & Auth section missing from Settings`)
+  if ((await page.locator('[data-testid="settings-dialog"] [data-testid="settings-search"]').count()) !== 1) {
+    fail(`${label}: Settings filter input missing`)
     return false
   }
-  const sidebarLayout = page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
-  if ((await sidebarLayout.count()) !== 1) {
-    fail(`${label}: Sidebar & Layout section missing from Settings`)
-    return false
+  for (const tabId of TABS) {
+    if ((await page.locator(`[data-testid="settings-dialog"] [data-testid="settings-tab-${tabId}"]`).count()) !== 1) {
+      fail(`${label}: Settings tab ${tabId} missing`)
+      return false
+    }
   }
-  const system = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
-  if ((await system.count()) !== 1) {
-    fail(`${label}: System section missing from Settings`)
-    return false
-  }
-  if ((await alerts.locator('[data-testid="settings-enroll-passkey"]').count()) !== 1) {
-    fail(`${label}: Enroll a passkey control missing from Settings Alerts & Auth`)
-    return false
-  }
-  if ((await alerts.locator('[data-testid="push-alert-card"]').count()) !== 1) {
-    fail(`${label}: push alerts card missing from Settings Alerts & Auth`)
-    return false
+  if (await isPhonePage(page)) {
+    if ((await page.locator('[data-testid="settings-dialog"] [data-testid="settings-phone-list"]').count()) !== 1) {
+      fail(`${label}: phone Settings should open on the section list`)
+      return false
+    }
+  } else {
+    if ((await page.locator('[data-testid="settings-dialog"] [data-testid="general-section"]').count()) !== 1) {
+      fail(`${label}: General section missing from Settings`)
+      return false
+    }
+    const general = page.locator('[data-testid="settings-dialog"] [data-testid="settings-tab-general"]')
+    if ((await general.getAttribute('aria-selected')) !== 'true') {
+      fail(`${label}: General tab is not selected when Settings opens`)
+      return false
+    }
   }
   const facts = await page.evaluate(() => {
     const content = document.querySelector('[data-testid="settings-dialog"]')?.closest('[data-slot="dialog-content"]')
@@ -169,6 +207,26 @@ async function waitAnimations(page) {
   await page.waitForTimeout(150)
 }
 
+/** Walk every tab, capturing the settings-tabs-* shots plus the legacy per-area names. */
+async function captureSettingsTabShots(page, vp, label) {
+  const legacy = {
+    general: 'settings-general',
+    layout: 'settings-sidebar-layout',
+    appearance: 'settings-appearance',
+    notifications: 'settings-alerts-auth',
+    security: 'settings-security',
+    system: 'settings-system',
+  }
+  for (const tabId of TABS) {
+    if (!(await selectSettingsTab(page, tabId, `${label} shots`))) continue
+    if (SHOTS) {
+      await page.screenshot({ path: path.join(SHOTS, `settings-tabs-${tabId}-${vp.width}x${vp.height}.png`) })
+      await page.screenshot({ path: path.join(SHOTS, `${legacy[tabId]}-${vp.width}x${vp.height}.png`) })
+    }
+  }
+  await selectSettingsTab(page, 'general', `${label} shots reset`)
+}
+
 const footerGear = (root = '') => `${root} [data-testid="settings-open-footer"]`
 const headerGear = '[data-testid="settings-open-header"]'
 const phoneGear = '[data-testid="settings-open-header-phone"]'
@@ -189,19 +247,7 @@ for (const vp of VIEWPORTS) {
       await gear.click()
       if (await waitSettingsOpen(page, `${vp.name} footer gear`)) {
         await waitAnimations(page)
-        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-appearance-${vp.width}x${vp.height}.png`) })
-        const alertsSection = page.locator('[data-testid="settings-dialog"] [data-testid="alerts-auth-section"]')
-        await alertsSection.scrollIntoViewIfNeeded().catch(() => {})
-        await waitAnimations(page)
-        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-alerts-auth-${vp.width}x${vp.height}.png`) })
-        const layoutSection = page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
-        await layoutSection.scrollIntoViewIfNeeded().catch(() => {})
-        await waitAnimations(page)
-        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-sidebar-layout-${vp.width}x${vp.height}.png`) })
-        const systemSection = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
-        await systemSection.scrollIntoViewIfNeeded().catch(() => {})
-        await waitAnimations(page)
-        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-system-${vp.width}x${vp.height}.png`) })
+        await captureSettingsTabShots(page, vp, `${vp.name} footer gear`)
         // focus is trapped inside the dialog
         for (let i = 0; i < 8; i += 1) await page.keyboard.press('Tab')
         const trapped = await page.evaluate(() => {
@@ -257,19 +303,7 @@ for (const vp of VIEWPORTS) {
         await hgear.click()
         if (await waitSettingsOpen(page, 'phone header gear')) {
           await waitAnimations(page)
-          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-appearance-${vp.width}x${vp.height}.png`) })
-          const alertsSection = page.locator('[data-testid="settings-dialog"] [data-testid="alerts-auth-section"]')
-          await alertsSection.scrollIntoViewIfNeeded().catch(() => {})
-          await waitAnimations(page)
-          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-alerts-auth-${vp.width}x${vp.height}.png`) })
-          const layoutSection = page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
-          await layoutSection.scrollIntoViewIfNeeded().catch(() => {})
-          await waitAnimations(page)
-          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-sidebar-layout-${vp.width}x${vp.height}.png`) })
-          const systemSection = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
-          await systemSection.scrollIntoViewIfNeeded().catch(() => {})
-          await waitAnimations(page)
-          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `settings-system-${vp.width}x${vp.height}.png`) })
+          await captureSettingsTabShots(page, vp, 'phone header gear')
           await escapeClose(page, 'phone header gear Esc')
           log('phone: header gear opens Settings')
         }
@@ -337,6 +371,185 @@ for (const vp of VIEWPORTS) {
   }
 }
 
+// ---- Tabbed shell: grouped sidebar, filter, arrow keys, phone list+Back, all tabs reachable ----
+{
+  console.log('\n== tabbed shell (1440x900) ==')
+  const { ctx, page } = await openPage({ width: 1440, height: 900 })
+  try {
+    await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
+    if (await waitSettingsOpen(page, 'tabs open')) {
+      const dialog = settingsDialog(page)
+      const tablist = dialog.locator('[role="tablist"][aria-label="Settings sections"]')
+      if ((await tablist.count()) !== 1) fail('tabs: vertical tablist missing')
+      else if ((await tablist.getAttribute('aria-orientation')) !== 'vertical') fail('tabs: tablist is not vertical')
+
+      // Grouped left sidebar: three uppercase group headers with the six tabs under them.
+      const expectedGroups = [
+        ['preferences', 'Preferences'],
+        ['security', 'Security'],
+        ['system', 'System'],
+      ]
+      for (const [groupId, label] of expectedGroups) {
+        const group = dialog.locator(`[data-testid="settings-group-${groupId}"]`)
+        if ((await group.count()) !== 1) {
+          fail(`tabs: group ${groupId} missing`)
+          continue
+        }
+        if ((await group.innerText()).trim() !== label.toUpperCase()) fail(`tabs: group ${groupId} reads ${JSON.stringify(await group.innerText())}`)
+        const upper = await group.evaluate((el) => getComputedStyle(el).textTransform)
+        if (upper !== 'uppercase') fail(`tabs: group ${groupId} is not uppercase (${upper})`)
+      }
+      for (const tabId of TABS) {
+        const tab = dialog.locator(`[data-testid="settings-tab-${tabId}"]`)
+        if ((await tab.getAttribute('role')) !== 'tab') fail(`tabs: ${tabId} lacks role=tab`)
+        if ((await tab.locator('svg').count()) !== 1) fail(`tabs: ${tabId} lacks an icon`)
+        if ((await tab.getAttribute('aria-controls')) !== `settings-panel-${tabId}`) fail(`tabs: ${tabId} aria-controls is ${await tab.getAttribute('aria-controls')}`)
+      }
+
+      // Active pane header and fixed modal height across tabs.
+      const dialogHeight = () =>
+        dialog.evaluate((el) => el.closest('[data-slot="dialog-content"]').getBoundingClientRect().height)
+      const heightBefore = await dialogHeight()
+      for (const tabId of TABS) {
+        if (!(await selectSettingsTab(page, tabId, 'tabs walk'))) continue
+        const title = (await dialog.locator('[data-testid="settings-pane-title"]').innerText()).trim()
+        if (title !== TAB_LABELS[tabId]) fail(`tabs: ${tabId} pane title reads ${JSON.stringify(title)}`)
+        const subtitle = (await dialog.locator('[data-testid="settings-pane-subtitle"]').innerText()).trim()
+        if (!subtitle) fail(`tabs: ${tabId} pane subtitle is empty`)
+        if ((await dialog.locator('[data-testid="settings-panel"]').count()) !== 1) fail(`tabs: ${tabId} should mount exactly one panel`)
+        const selected = dialog.locator('[role="tab"][aria-selected="true"]')
+        if ((await selected.count()) !== 1 || (await selected.getAttribute('data-testid')) !== `settings-tab-${tabId}`) {
+          fail(`tabs: ${tabId} is not the single selected tab`)
+        }
+        const roving = await dialog.locator('[role="tab"][tabindex="0"]').count()
+        if (roving !== 1) fail(`tabs: expected one roving tabindex=0 tab, got ${roving}`)
+        const height = await dialogHeight()
+        if (Math.abs(height - heightBefore) > 1) fail(`tabs: modal height jumped on ${tabId} (${heightBefore} -> ${height})`)
+        if (!(await noHorizontalOverflow(page))) fail(`tabs: horizontal overflow on ${tabId}`)
+      }
+      log('tabs: grouped sidebar, icons, active title/subtitle and fixed modal height hold across all six tabs')
+
+      // Filter: matches title and setting keywords, narrows the groups, auto-selects the match.
+      const search = dialog.locator('[data-testid="settings-search"]')
+      await search.fill('passkey')
+      await page.waitForTimeout(120)
+      if ((await dialog.locator('[role="tab"]').count()) !== 1) fail('tabs: filtering passkey did not narrow to one tab')
+      if ((await dialog.locator('[data-testid="settings-tab-security"]').count()) !== 1) fail('tabs: passkey filter did not keep the Passkey tab')
+      if ((await dialog.locator('[data-testid="security-section"]').count()) !== 1) fail('tabs: passkey filter did not select the Passkey panel')
+      if ((await dialog.locator('[data-testid="settings-group-preferences"]').count()) !== 0) fail('tabs: empty groups still render under filter')
+      await search.fill('chime')
+      await page.waitForTimeout(120)
+      if ((await dialog.locator('[role="tab"]').count()) !== 1 || (await dialog.locator('[data-testid="settings-tab-notifications"]').count()) !== 1) {
+        fail('tabs: chime filter did not find Notifications')
+      }
+      await search.fill('zzzz-no-such')
+      await page.waitForTimeout(120)
+      if ((await dialog.locator('[role="tab"]').count()) !== 0) fail('tabs: unmatched filter still shows tabs')
+      if ((await dialog.locator('[data-testid="settings-no-matches"]').count()) !== 1) fail('tabs: unmatched filter has no no-matches note')
+      if ((await dialog.locator('[data-testid="settings-empty"]').count()) !== 1) fail('tabs: unmatched filter has no empty state')
+      await search.fill('')
+      await page.waitForTimeout(120)
+      if ((await dialog.locator('[role="tab"]').count()) !== 6) fail('tabs: clearing the filter did not restore all six tabs')
+      await selectSettingsTab(page, 'general', 'tabs filter reset')
+      log('tabs: filter matches titles/keywords, narrows groups and handles no matches')
+
+      // Arrow keys move selection and focus (roving tabindex), wrapping at both ends.
+      const generalTab = dialog.locator('[data-testid="settings-tab-general"]')
+      await generalTab.focus()
+      const key = async (k) => {
+        await page.keyboard.press(k)
+        await page.waitForTimeout(80)
+        return page.evaluate(() => ({
+          focus: document.activeElement?.getAttribute('data-testid') ?? null,
+          selected:
+            document
+              .querySelector('[data-testid="settings-dialog"] [role="tab"][aria-selected="true"]')
+              ?.getAttribute('data-testid') ?? null,
+        }))
+      }
+      let nav = await key('ArrowDown')
+      if (nav.focus !== 'settings-tab-layout' || nav.selected !== 'settings-tab-layout') fail(`tabs: ArrowDown from General gave ${JSON.stringify(nav)}`)
+      nav = await key('ArrowDown')
+      if (nav.focus !== 'settings-tab-appearance' || nav.selected !== 'settings-tab-appearance') fail(`tabs: second ArrowDown gave ${JSON.stringify(nav)}`)
+      nav = await key('ArrowUp')
+      if (nav.focus !== 'settings-tab-layout' || nav.selected !== 'settings-tab-layout') fail(`tabs: ArrowUp gave ${JSON.stringify(nav)}`)
+      nav = await key('ArrowLeft')
+      if (nav.focus !== 'settings-tab-general' || nav.selected !== 'settings-tab-general') fail(`tabs: ArrowLeft gave ${JSON.stringify(nav)}`)
+      nav = await key('ArrowUp')
+      if (nav.focus !== 'settings-tab-system' || nav.selected !== 'settings-tab-system') fail(`tabs: ArrowUp wrap gave ${JSON.stringify(nav)}`)
+      nav = await key('Home')
+      if (nav.focus !== 'settings-tab-general' || nav.selected !== 'settings-tab-general') fail(`tabs: Home gave ${JSON.stringify(nav)}`)
+      nav = await key('End')
+      if (nav.focus !== 'settings-tab-system' || nav.selected !== 'settings-tab-system') fail(`tabs: End gave ${JSON.stringify(nav)}`)
+      nav = await key('ArrowDown')
+      if (nav.focus !== 'settings-tab-general' || nav.selected !== 'settings-tab-general') fail(`tabs: ArrowDown wrap gave ${JSON.stringify(nav)}`)
+      log('tabs: arrow keys, Home and End move selection and focus with wrap-around')
+
+      // No Antigravity account switcher anywhere in Settings.
+      for (const tabId of TABS) {
+        await selectSettingsTab(page, tabId, 'tabs no-agy')
+        if ((await dialog.locator('[data-testid="agy-account-switcher"]').count()) !== 0) fail(`tabs: Antigravity switcher renders in ${tabId}`)
+        if ((await dialog.innerText()).includes('Antigravity Accounts')) fail(`tabs: Antigravity Accounts heading renders in ${tabId}`)
+      }
+      await escapeClose(page, 'tabs close')
+    }
+  } finally {
+    await ctx.close()
+  }
+
+  // Phone: list -> detail with Back, tap targets >= 36px, no overflow.
+  console.log('\n== phone settings list and Back (390x844) ==')
+  const { ctx: pctx, page: ppage } = await openPage({ width: 390, height: 844 })
+  try {
+    await ppage.locator('[data-testid="settings-open-header-phone"]:visible').first().click()
+    if (await waitSettingsOpen(ppage, 'phone list open')) {
+      const dialog = settingsDialog(ppage)
+      const list = dialog.locator('[data-testid="settings-phone-list"]')
+      if ((await list.count()) !== 1) fail('phone list: list view missing')
+      if ((await dialog.locator('[data-testid="settings-detail"]').count()) !== 0) fail('phone list: detail view should be closed initially')
+      const tabHeights = await dialog.locator('[role="tab"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
+      if (tabHeights.length !== 6) fail(`phone list: expected 6 rows, got ${tabHeights.length}`)
+      if (tabHeights.some((h) => h < 36)) fail(`phone list: tap targets below 36px: ${tabHeights.map((h) => Math.round(h)).join(',')}`)
+      if (!(await noHorizontalOverflow(ppage))) fail('phone list: horizontal overflow')
+
+      if (await selectSettingsTab(ppage, 'appearance', 'phone list appearance')) {
+        if ((await list.count()) !== 0) fail('phone detail: list still visible after opening a section')
+        const detail = dialog.locator('[data-testid="settings-detail"]')
+        if ((await detail.count()) !== 1) fail('phone detail: detail view missing')
+        if ((await dialog.locator('[data-testid="appearance-section"]').count()) !== 1) fail('phone detail: Appearance section missing')
+        if ((await dialog.locator('[data-testid="settings-pane-title"]').innerText()).trim() !== 'Appearance') fail('phone detail: pane title does not name Appearance')
+        const back = dialog.locator('[data-testid="settings-phone-back"]')
+        if ((await back.count()) !== 1) fail('phone detail: Back button missing')
+        else {
+          const backBox = await back.boundingBox()
+          if (!backBox || backBox.height < 36) fail(`phone detail: Back tap target is ${backBox ? Math.round(backBox.height) : 'missing'}px`)
+          if ((await back.getAttribute('aria-label')) !== 'Back to settings sections') fail('phone detail: Back aria-label is wrong')
+          if ((await back.innerText()).trim() !== 'Back') fail(`phone detail: Back reads ${JSON.stringify(await back.innerText())}`)
+        }
+        if (!(await noHorizontalOverflow(ppage))) fail('phone detail: horizontal overflow')
+
+        // Every tab reachable from the phone detail view via Back.
+        for (const tabId of TABS) {
+          if (!(await selectSettingsTab(ppage, tabId, 'phone walk'))) continue
+          if ((await dialog.locator(`[id="settings-panel-${tabId}"]`).count()) !== 1) fail(`phone detail: ${tabId} panel missing`)
+          if (!(await noHorizontalOverflow(ppage))) fail(`phone detail: horizontal overflow on ${tabId}`)
+        }
+        await selectSettingsTab(ppage, 'appearance', 'phone back setup')
+        await dialog.locator('[data-testid="settings-phone-back"]').click()
+        await ppage.waitForTimeout(120)
+        if ((await list.count()) !== 1) fail('phone back: Back did not return to the list')
+        if ((await dialog.locator('[data-testid="settings-detail"]').count()) !== 0) fail('phone back: detail stayed mounted after Back')
+        const focused = await ppage.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)
+        if (focused !== 'settings-tab-appearance') fail(`phone back: focus returned to ${focused} instead of the Appearance row`)
+        log('phone: list opens one section at a time with a large Back and focus returns to the row')
+      }
+      await escapeClose(ppage, 'phone list close')
+    }
+  } finally {
+    await pctx.close()
+  }
+}
+
 // ---- Appearance controls persist in their existing device preferences ----
 {
   console.log('\n== appearance persistence (1440x900) ==')
@@ -344,6 +557,7 @@ for (const vp of VIEWPORTS) {
   try {
     await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
     if (await waitSettingsOpen(page, 'persistence open')) {
+      await selectSettingsTab(page, 'appearance', 'persistence appearance')
       const section = page.locator('[data-testid="settings-dialog"] [data-testid="appearance-section"]')
       const dataset = () => page.evaluate(() => ({ ...document.documentElement.dataset }))
       let ds = await dataset()
@@ -413,6 +627,7 @@ for (const vp of VIEWPORTS) {
       // Reopen and verify the controls reflect the stored choices.
       await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
       if (await waitSettingsOpen(page, 'persistence reopen')) {
+        await selectSettingsTab(page, 'appearance', 'persistence reopen appearance')
         const s2 = page.locator('[data-testid="settings-dialog"] [data-testid="appearance-section"]')
         if ((await s2.locator('[role="radio"][data-swatch="midnight"]').getAttribute('aria-checked')) !== 'true')
           fail('persistence: scheme radio not restored after reload')
@@ -565,7 +780,8 @@ for (const vp of VIEWPORTS) {
     // Open Settings via the sidebar footer gear.
     await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
     if (await waitSettingsOpen(page, 'alerts auth open')) {
-      const alerts = page.locator('[data-testid="settings-dialog"] [data-testid="alerts-auth-section"]')
+      await selectSettingsTab(page, 'notifications', 'alerts auth notifications')
+      const alerts = page.locator('[data-testid="settings-dialog"] [data-testid="notifications-section"]')
 
       // Push status and toggles.
       const pushCard = alerts.locator('[data-testid="push-alert-card"]')
@@ -618,10 +834,12 @@ for (const vp of VIEWPORTS) {
       }
 
       // Passkey status and enrollment reuse the existing EnrollDialog.
-      const passkeyStatus = alerts.locator('[data-testid="settings-passkey-status"]')
+      await selectSettingsTab(page, 'security', 'alerts auth security')
+      const security = page.locator('[data-testid="settings-dialog"] [data-testid="security-section"]')
+      const passkeyStatus = security.locator('[data-testid="settings-passkey-status"]')
       const passkeyText = await passkeyStatus.innerText().catch(() => '')
       if (!passkeyText.includes('Passkey enrolled')) fail(`alerts-auth: passkey status is ${JSON.stringify(passkeyText)}`)
-      const enrollBtn = alerts.locator('[data-testid="settings-enroll-passkey"]')
+      const enrollBtn = security.locator('[data-testid="settings-enroll-passkey"]')
       if ((await enrollBtn.count()) !== 1) fail('alerts-auth: Settings has no Enroll a passkey button')
       else {
         await enrollBtn.click()
@@ -650,12 +868,19 @@ for (const vp of VIEWPORTS) {
       }
 
       // The Antigravity account switcher is gone from Settings, even with two accounts configured.
-      if ((await alerts.locator('[data-testid="agy-account-switcher"]').count()) !== 0) {
+      let switcherFound = false
+      let agyHeading = false
+      for (const tabId of TABS) {
+        await selectSettingsTab(page, tabId, 'alerts auth no-agy')
+        if ((await settingsDialog(page).locator('[data-testid="agy-account-switcher"]').count()) !== 0) switcherFound = true
+        if ((await settingsDialog(page).innerText()).includes('Antigravity Accounts')) agyHeading = true
+      }
+      if (switcherFound) {
         fail('alerts-auth: Antigravity account switcher still renders in Settings')
-      } else if ((await settingsDialog(page).innerText()).includes('Antigravity Accounts')) {
+      } else if (agyHeading) {
         fail('alerts-auth: an Antigravity Accounts heading still renders in Settings')
       } else {
-        log('alerts-auth: no Antigravity account switcher in Settings')
+        log('alerts-auth: no Antigravity account switcher in any Settings tab')
       }
       await escapeClose(page, 'alerts auth close')
 
@@ -666,7 +891,8 @@ for (const vp of VIEWPORTS) {
       await page.waitForTimeout(300)
       await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
       if (await waitSettingsOpen(page, 'alerts auth reload')) {
-        const alerts2 = page.locator('[data-testid="settings-dialog"] [data-testid="alerts-auth-section"]')
+        await selectSettingsTab(page, 'notifications', 'alerts auth reload notifications')
+        const alerts2 = page.locator('[data-testid="settings-dialog"] [data-testid="notifications-section"]')
         const card2 = alerts2.locator('[data-testid="push-alert-card"]')
         const inTab2 = card2.getByRole('switch', { name: /in-tab alerts/i })
         if ((await inTab2.getAttribute('aria-checked')) !== 'true')
@@ -674,7 +900,12 @@ for (const vp of VIEWPORTS) {
         const chime2 = card2.getByRole('switch', { name: /chime/i })
         if ((await chime2.getAttribute('aria-checked')) !== 'true')
           fail('alerts-auth: chime toggle did not persist after reload')
-        if ((await alerts2.locator('[data-testid="agy-account-switcher"]').count()) !== 0) {
+        let switcherAfter = false
+        for (const tabId of TABS) {
+          await selectSettingsTab(page, tabId, 'alerts auth reload no-agy')
+          if ((await settingsDialog(page).locator('[data-testid="agy-account-switcher"]').count()) !== 0) switcherAfter = true
+        }
+        if (switcherAfter) {
           fail('alerts-auth: Antigravity account switcher renders in Settings after reload')
         }
         log('alerts-auth: push toggles survive a reload, and no account switcher returns')
@@ -714,6 +945,7 @@ for (const vp of VIEWPORTS) {
     await page.locator(`.am-sidebar[data-variant="side"] ${footerGear()}`).first().click()
     return waitSettingsOpen(page, label)
   }
+  const generalSection = () => page.locator('[data-testid="settings-dialog"] [data-testid="general-section"]')
   const layoutSection = () => page.locator('[data-testid="settings-dialog"] [data-testid="sidebar-layout-section"]')
   const sideWorkers = () => page.locator('.am-sidebar[data-variant="side"] [data-testid="active-workers"]')
   const workerFacts = () =>
@@ -738,7 +970,7 @@ for (const vp of VIEWPORTS) {
       log(`sidebar-layout: fresh sidebar defaults to Needs attention only (${wf.summary}; ${wf.rows.length} exception rows)`)
     }
     if (await openGear('sidebar-layout workers open')) {
-      const section = layoutSection()
+      const section = generalSection()
       const group = section.locator('[role="radiogroup"][aria-label="Active workers display"]')
       if ((await group.count()) !== 1) {
         fail('sidebar-layout: Active workers display radiogroup missing')
@@ -779,11 +1011,11 @@ for (const vp of VIEWPORTS) {
             log('sidebar-layout: All survives a reload')
           }
           if (await openGear('sidebar-layout workers reopen')) {
-            const all2 = layoutSection().locator('[role="radiogroup"][aria-label="Active workers display"] [role="radio"][data-workers-display="all"]')
+            const all2 = generalSection().locator('[role="radiogroup"][aria-label="Active workers display"] [role="radio"][data-workers-display="all"]')
             if ((await all2.getAttribute('aria-checked')) !== 'true') {
               fail('sidebar-layout: Settings did not reflect stored All after reload')
             }
-            await layoutSection().locator('[role="radio"][data-workers-display="attention"]').click()
+            await generalSection().locator('[role="radio"][data-workers-display="attention"]').click()
             await page.waitForTimeout(200)
             wf = await workerFacts()
             if (wf.expanded !== 'false' || wf.rows.length !== 2) {
@@ -804,7 +1036,7 @@ for (const vp of VIEWPORTS) {
     // 2. Feed rail auto-hide: default on, off keeps the overlay open on click away, persists.
     await openFresh('feed')
     if (await openGear('sidebar-layout feed open')) {
-      const autoHide = layoutSection().locator('[data-testid="settings-feed-auto-hide"]')
+      const autoHide = generalSection().locator('[data-testid="settings-feed-auto-hide"]')
       if ((await autoHide.count()) !== 1) {
         fail('sidebar-layout: feed rail auto-hide switch missing')
       } else {
@@ -838,7 +1070,7 @@ for (const vp of VIEWPORTS) {
 
         await reload()
         if (await openGear('sidebar-layout feed reload')) {
-          const autoHide2 = layoutSection().locator('[data-testid="settings-feed-auto-hide"]')
+          const autoHide2 = generalSection().locator('[data-testid="settings-feed-auto-hide"]')
           if ((await autoHide2.getAttribute('aria-checked')) !== 'false') {
             fail('sidebar-layout: auto-hide off did not survive a reload')
           }
@@ -909,6 +1141,7 @@ for (const vp of VIEWPORTS) {
     })
     await reload()
     if (await openGear('sidebar-layout reset open')) {
+      await selectSettingsTab(page, 'layout', 'sidebar-layout reset layout')
       const readProfiles = () => page.evaluate(() => JSON.parse(localStorage.getItem('amaryl.cockpit.profiles.v1') || 'null'))
       const resetBtn = (tier) => layoutSection().locator(`[data-testid="settings-reset-layout-${tier}"]`)
       for (const tier of ['ultrawide', 'laptop', 'phone']) {
@@ -979,6 +1212,7 @@ for (const vp of VIEWPORTS) {
     await page.waitForTimeout(300)
     await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
     if (await waitSettingsOpen(page, 'system open')) {
+      await selectSettingsTab(page, 'system', 'system tab')
       const system = page.locator('[data-testid="settings-dialog"] [data-testid="system-section"]')
       await system.scrollIntoViewIfNeeded().catch(() => {})
       await waitAnimations(page)

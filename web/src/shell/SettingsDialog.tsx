@@ -710,7 +710,7 @@ export function SettingsDialog({
                   data-active={selected ? 'true' : 'false'}
                   className={cn(
                     'flex w-full items-center gap-2 rounded-md text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-                    compact ? 'min-h-11 px-3 py-2.5' : 'min-h-8 px-2 py-1.5',
+                    compact ? 'min-h-[44px] px-3 py-2.5' : 'min-h-8 px-2 py-1.5',
                     selected
                       ? 'bg-accent text-foreground'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -822,7 +822,7 @@ export function SettingsDialog({
                     onClick={() => setPhoneView('list')}
                     data-testid="settings-phone-back"
                     aria-label="Back to settings sections"
-                    className="-ml-1.5 inline-flex min-h-10 w-fit items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="-ml-1.5 inline-flex min-h-[44px] w-fit items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
                     <ChevronLeft size={14} aria-hidden />
                     <span>Back</span>

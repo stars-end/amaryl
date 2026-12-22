@@ -310,6 +310,9 @@ await gate('3. Appearance settings persist per device and change what is painted
 
   // The Settings modal is where the Appearance section lives; open it with Cmd/Ctrl+,.
   await page.keyboard.press('Control+Comma')
+  const settings = page.locator('[data-testid="settings-dialog"]')
+  await settings.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+  await settings.locator('[data-testid="settings-tab-appearance"]').click({ timeout: 5000 }).catch(() => {})
   const section = page.locator('[data-testid="appearance-section"]')
   await section.waitFor({ timeout: 5000 }).catch(() => {})
   if ((await section.count()) !== 1) {

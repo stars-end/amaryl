@@ -68,6 +68,9 @@ async function openSettings(page, phone) {
   }
   const dialog = page.locator('[data-testid="settings-dialog"]')
   await dialog.waitFor({ state: 'visible', timeout: 5000 })
+  // Settings opens on its grouped tab list; System lives in the Diagnostics & Telemetry tab.
+  await dialog.locator('[data-testid="settings-tab-system"]').click()
+  await dialog.locator('[data-testid="system-section"]').waitFor({ state: 'visible', timeout: 5000 })
   return dialog
 }
 

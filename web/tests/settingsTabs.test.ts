@@ -149,7 +149,7 @@ describe('Settings two-pane tabbed dialog source contracts', () => {
     assert.match(settings, /data-testid="settings-phone-back"/)
     assert.match(settings, /aria-label="Back to settings sections"/)
     assert.match(settings, />Back</)
-    assert.match(settings, /min-h-11/)
+    assert.match(settings, /min-h-\[44px\]/)
     assert.match(settings, /setPhoneView\('list'\)/)
     assert.match(settings, /setPhoneView\('detail'\)/)
   })

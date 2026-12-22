@@ -551,6 +551,16 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      - name: Settings tabs screenshots (every tab at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: settings-tabs-shots-shard${{ matrix.shard }}
+          path: e2e-shots/settings-tabs-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
       # Antigravity account switcher in Fleet > Usage & Quotas: two accounts, switching, error,
       # switched and signed-out states at 3440x1440, 1440x900 and 390x844.
       - name: Antigravity accounts screenshots (two accounts, switching, error, switched at 3440x1440, 1440x900, 390x844)
@@ -725,6 +735,7 @@ jobs:
       ARTIFACTS: >-
         e2e-shots evals-shots laptop-rules-shots sidebar-collapse-shots
         sidebar-simplify-shots worker-count-shots phone-layout-shots settings-shots
+        settings-tabs-shots
         agy-accounts-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots markdown-lists-shots decision-artifacts-shots
@@ -822,6 +833,14 @@ jobs:
         with:
           name: settings-shots
           path: settings-shots/
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Settings tabs screenshots (every tab at 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: settings-tabs-shots
+          path: settings-tabs-shots/
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Antigravity accounts screenshots (two accounts, switching, error, switched at 3440x1440, 1440x900, 390x844)

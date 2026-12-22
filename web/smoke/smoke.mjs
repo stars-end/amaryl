@@ -4207,8 +4207,24 @@ async function checkSettingsAndShortcuts(browser) {
     await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
     const settings = page.locator('[data-testid="settings-dialog"]')
     await settings.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail('settings-smoke: Settings dialog missing'))
-    for (const id of ['appearance-section', 'alerts-auth-section', 'sidebar-layout-section', 'system-section']) {
-      if ((await settings.locator(`[data-testid="${id}"]`).count()) !== 1) fail(`settings-smoke: ${id} missing`)
+    const sectionForTab = {
+      general: 'general-section',
+      layout: 'sidebar-layout-section',
+      appearance: 'appearance-section',
+      notifications: 'notifications-section',
+      security: 'security-section',
+      system: 'system-section',
+    }
+    for (const [tabId, sectionId] of Object.entries(sectionForTab)) {
+      const tab = settings.locator(`[data-testid="settings-tab-${tabId}"]`)
+      if ((await tab.count()) !== 1) {
+        fail(`settings-smoke: tab ${tabId} missing`)
+        continue
+      }
+      await tab.click()
+      if ((await settings.locator(`[data-testid="${sectionId}"]`).count()) !== 1) {
+        fail(`settings-smoke: ${sectionId} missing in the ${tabId} tab`)
+      }
     }
     const system = settings.locator('[data-testid="system-section"]')
     if ((await system.count()) === 1) {
