@@ -11,7 +11,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { getArtifactFile } from '../../api'
 import { ARTIFACT_THEME_VAR_NAMES, buildArtifactSrcDoc, type ArtifactThemeVars } from '../../lib/artifactSrcDoc'
 import { ANNOTATE_TOGGLE_TYPE, parseAnnotatePickEvent, type HtmlAnnotatePick } from '../../lib/annotationMessages'
-import { ARTIFACT_HELLO_TYPE, parseArtifactMessageEvent, sha256Text, type ArtifactError } from '../../lib/artifactMessages'
+import {
+  ARTIFACT_HELLO_TYPE,
+  createArtifactDraftRateLimiter,
+  parseArtifactDraftEvent,
+  parseArtifactMessageEvent,
+  sha256Text,
+  type ArtifactDraft,
+  type ArtifactError,
+} from '../../lib/artifactMessages'
 
 export interface SandboxedArtifactFrameProps {
   artifactId: string
@@ -51,6 +59,13 @@ export interface SandboxedArtifactFrameProps {
    * text this frame was built from, so it cannot be forged from elsewhere.
    */
   onArtifactError?: (error: ArtifactError) => void
+  /**
+   * A draft the artifact handed to `window.amaryl.sendDraft(payload)`: text
+   * only, accepted only from this frame's own window naming the sha it was
+   * built from, and rate-limited. The parent queues it as an unsent draft in
+   * the owning session's composer; nothing is ever sent.
+   */
+  onArtifactDraft?: (draft: ArtifactDraft) => void
 }
 
 function readArtifactThemeVars(): ArtifactThemeVars {
@@ -75,8 +90,10 @@ export function SandboxedArtifactFrame({
   annotate = false,
   onAnnotatePick,
   onArtifactError,
+  onArtifactDraft,
 }: SandboxedArtifactFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const draftLimiterRef = useRef(createArtifactDraftRateLimiter())
   const [html, setHtml] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   // The sha of the text that runs, in the store's shape. It is what the frame
@@ -89,6 +106,7 @@ export function SandboxedArtifactFrame({
     setHtml(null)
     setError(null)
     setArtifactSha(null)
+    draftLimiterRef.current.reset()
     getArtifactFile(artifactId, fileName)
       .then(async (text) => {
         const sha = await sha256Text(text)
@@ -127,6 +145,24 @@ export function SandboxedArtifactFrame({
     window.addEventListener('message', handleMessage)
     return () => window.removeEventListener('message', handleMessage)
   }, [artifactSha, onArtifactError])
+
+  // A draft is untrusted input too, and this listener is on whatever mode the
+  // frame is in: accept only a draft whose source is this frame's own window,
+  // that names the sha this frame was built from, and that passes the strict
+  // payload rules; then apply the per-frame burst limit before handing it on.
+  useEffect(() => {
+    if (typeof onArtifactDraft !== 'function') return
+    const handleMessage = (event: MessageEvent) => {
+      const frame = iframeRef.current
+      if (!frame || !artifactSha) return
+      const draft = parseArtifactDraftEvent(event.source, event.data, frame.contentWindow, artifactSha)
+      if (!draft) return
+      if (!draftLimiterRef.current.allow()) return
+      onArtifactDraft(draft)
+    }
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
+  }, [artifactSha, onArtifactDraft])
 
   // Toggle the shim as soon as the document (re)loads or the mode changes. The
   // frame is opaque, so the target origin is '*': the message carries only the

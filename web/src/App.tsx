@@ -116,7 +116,7 @@ import { buildReviewLinks } from './lib/reviewLinks'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
 import { serializeAnnotationsDraft, type AnnotationPayload } from './lib/annotations'
 import { serializeDiagramDraft, type DiagramJson } from './lib/diagramJson'
-import { buildArtifactErrorReport, type ArtifactError } from './lib/artifactMessages'
+import { buildArtifactDraftReport, buildArtifactErrorReport, type ArtifactDraft, type ArtifactError } from './lib/artifactMessages'
 import { formatPT, setDisplayTimeZone } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
@@ -1512,6 +1512,26 @@ export function App() {
         return false
       }
       return queueArtifactDraft(manifest, text, `Artifact errors: ${manifest.title}`)
+    },
+    [queueArtifactDraft],
+  )
+
+  /**
+   * Send a draft from an HTML artifact's frame (`window.amaryl.sendDraft`):
+   * serialize the validated text-only payload into a Markdown block labelled as
+   * untrusted frame output and queue it into the owning session's composer
+   * through the same `pendingDraftByTarget` queue as errors and annotations.
+   * Never sends. An invalid payload drafts nothing.
+   */
+  const onSendArtifactDraft = useCallback(
+    (manifest: ArtifactManifest, fileName: string, draft: ArtifactDraft): boolean => {
+      let text: string
+      try {
+        text = buildArtifactDraftReport({ title: manifest.title, fileName, draft })
+      } catch {
+        return false
+      }
+      return queueArtifactDraft(manifest, text, `Artifact draft: ${manifest.title}`)
     },
     [queueArtifactDraft],
   )
@@ -3246,6 +3266,7 @@ export function App() {
         onSendAnnotations={onSendAnnotations}
         onSendDiagramDraft={onSendDiagramDraft}
         onSendArtifactErrors={onSendArtifactErrors}
+        onSendArtifactDraft={onSendArtifactDraft}
         onOpenReview={(manifest) => openReview(manifest.id)}
       />
     )

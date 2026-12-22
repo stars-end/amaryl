@@ -36,7 +36,7 @@ import { ArtifactCarousel } from '@/components/artifacts/ArtifactCarousel'
 import { ArtifactAnnotator, type AnnotationDraft } from '@/components/artifacts/ArtifactAnnotator'
 import { ArtifactErrorsList, ArtifactErrorsPill } from '@/components/artifacts/ArtifactErrorPanel'
 import { DiagramJsonViewer } from '@/components/artifacts/DiagramJsonViewer'
-import { appendArtifactError, type ArtifactError } from '@/lib/artifactMessages'
+import { appendArtifactError, type ArtifactDraft, type ArtifactError } from '@/lib/artifactMessages'
 import {
   DIAGRAM_JSON_KIND,
   REVIEW_JSON_KIND,
@@ -112,6 +112,14 @@ export interface ArtifactsViewProps {
    * offer it; it is absent when no session is wired, and then the button says so.
    */
   onSendArtifactErrors?: (manifest: ArtifactManifest, fileName: string, errors: readonly ArtifactError[]) => boolean
+  /**
+   * Send a draft from an HTML artifact's frame to the owning session's composer:
+   * `window.amaryl.sendDraft` produces text only, the app serializes it as
+   * untrusted frame output and queues it through the same Pick path. Never
+   * sends. Returns false when no live session owns the artifact; the bridge then
+   * turns off for that file with a visible reason.
+   */
+  onSendArtifactDraft?: (manifest: ArtifactManifest, fileName: string, draft: ArtifactDraft) => boolean
   /**
    * Open a review artifact in the guided review viewer: the app routes to
    * `#/review?artifact=<id>`. The viewer header offers "Open review" only when
@@ -337,6 +345,7 @@ function ViewerBody({
   onSendDiagramDraft,
   onOpenReview,
   onArtifactError,
+  onArtifactDraft,
 }: {
   manifest: ArtifactManifest
   file: ArtifactFile
@@ -347,6 +356,8 @@ function ViewerBody({
   onOpenReview?: (manifest: ArtifactManifest) => void
   /** A runtime error, console.error, rejection or CSP violation raised inside the frame. */
   onArtifactError?: (error: ArtifactError) => void
+  /** An unsent draft the HTML frame handed to `window.amaryl.sendDraft`. */
+  onArtifactDraft?: (draft: ArtifactDraft) => void
 }) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
@@ -357,6 +368,7 @@ function ViewerBody({
         title={manifest.title}
         className="min-h-0 flex-1"
         onArtifactError={onArtifactError}
+        onArtifactDraft={onArtifactDraft}
       />
     )
   }
@@ -495,6 +507,7 @@ export function ArtifactsView({
   onSendAnnotations,
   onSendDiagramDraft,
   onSendArtifactErrors,
+  onSendArtifactDraft,
   onOpenReview,
 }: ArtifactsViewProps) {
   const gallery = buildArtifactsGallery(artifacts, { repo, selectedId })
@@ -679,6 +692,42 @@ export function ArtifactsView({
       />
     )
   }
+  // Drafts from the HTML frame: the same handoff as errors, but the text comes
+  // from `window.amaryl.sendDraft`. The note and the off switch are keyed on
+  // the artifact file, like the errors above, so they never follow the founder
+  // to another artifact whose owner may be live. Once a draft finds no live
+  // owner, the ref stops further drafts immediately (even before a re-render)
+  // and the visible note says why the bridge is off.
+  const [draftNoteKey, setDraftNoteKey] = useState<{ key: string; note: string } | null>(null)
+  const [draftOffKey, setDraftOffKey] = useState<string | null>(null)
+  const draftOffRef = useRef<string | null>(null)
+  const onFrameDraft = (manifest: ArtifactManifest, fileName: string, draft: ArtifactDraft): boolean => {
+    const key = `${manifest.id}/${fileName}`
+    if (draftOffRef.current === key) return false
+    let drafted = false
+    let note: string
+    if (typeof onSendArtifactDraft !== 'function') {
+      note = 'No session is wired here, so nothing was drafted.'
+    } else {
+      try {
+        drafted = onSendArtifactDraft(manifest, fileName, draft)
+        note = drafted
+          ? 'Draft queued in the owning session’s composer. Nothing was sent.'
+          : 'No live session owns this artifact, so nothing was drafted.'
+      } catch {
+        drafted = false
+        note = 'The artifact draft could not be queued.'
+      }
+    }
+    setDraftNoteKey({ key, note })
+    if (!drafted) {
+      draftOffRef.current = key
+      setDraftOffKey(key)
+    }
+    return drafted
+  }
+  const draftNoteFor = (manifest: ArtifactManifest, fileName: string): string | null =>
+    draftNoteKey?.key === `${manifest.id}/${fileName}` ? draftNoteKey.note : null
   // The carousel is local to this view: closing it is the viewer's own Close-like
   // step back to the split view, with the stepped-to artifact left selected. The
   // Full screen button is remembered so closing can hand focus back to it.
@@ -909,6 +958,16 @@ export function ArtifactsView({
             )}
           </header>
           {file && errorsOpenKey === `${selected.manifest.id}/${file.name}` && errorsPanelList(selected.manifest, file.name, artifactViewerErrorsId)}
+          {file && draftNoteFor(selected.manifest, file.name) !== null && (
+            <div
+              className="mx-3 mt-2 self-start rounded-md border border-border bg-muted px-3 py-1.5 text-[11.5px] text-muted-foreground"
+              role="status"
+              data-testid="artifact-draft-note"
+              data-draft-off={draftOffKey === `${selected.manifest.id}/${file.name}` ? 'true' : undefined}
+            >
+              {draftNoteFor(selected.manifest, file.name)}
+            </div>
+          )}
           {file ? (
             <>
               <ViewerFileList manifest={selected.manifest} file={file} onOpenFile={onOpenFile} />
@@ -928,6 +987,7 @@ export function ArtifactsView({
                   canSend={canSendAnnotations}
                   sendNote={sendNote}
                   onArtifactError={file.kind === 'html' ? (error) => onFrameError(selected.manifest.id, file.name, error) : undefined}
+                  onArtifactDraft={file.kind === 'html' ? (draft) => onFrameDraft(selected.manifest, file.name, draft) : undefined}
                 />
               ) : (
                 <ViewerBody
@@ -940,6 +1000,7 @@ export function ArtifactsView({
                   onSendDiagramDraft={onSendDiagramDraft}
                   onOpenReview={onOpenReview}
                   onArtifactError={file.kind === 'html' ? (error) => onFrameError(selected.manifest.id, file.name, error) : undefined}
+                  onArtifactDraft={file.kind === 'html' ? (draft) => onFrameDraft(selected.manifest, file.name, draft) : undefined}
                 />
               )}
             </>
@@ -971,6 +1032,10 @@ export function ArtifactsView({
           }}
           onSendDiagramDraft={onSendDiagramDraft}
           onArtifactError={(manifest, fileName, error) => onFrameError(manifest.id, fileName, error)}
+          onArtifactDraft={(manifest, fileName, draft) => {
+            onFrameDraft(manifest, fileName, draft)
+          }}
+          draftNote={selected && file ? draftNoteFor(selected.manifest, file.name) : null}
           errors={selected ? (file ? errorsFor(selected.manifest.id, file.name) : []) : []}
           errorsOpen={Boolean(selected && file && errorsOpenKey === `${selected.manifest.id}/${file.name}`)}
           onErrorsToggle={() => {

@@ -28,7 +28,7 @@ import { Button } from '@/components/ui/button'
 import { getArtifactFile } from '../../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import { ArtifactErrorsList, ArtifactErrorsPill } from '@/components/artifacts/ArtifactErrorPanel'
-import type { ArtifactError } from '@/lib/artifactMessages'
+import type { ArtifactDraft, ArtifactError } from '@/lib/artifactMessages'
 import { DiagramJsonViewer } from '@/components/artifacts/DiagramJsonViewer'
 import { DIAGRAM_JSON_KIND, formatRelativeAge, isViewableFile, primaryArtifactFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
 import type { DiagramJson } from '@/lib/diagramJson'
@@ -94,6 +94,7 @@ function CarouselBody({
   onInteract,
   onSendDiagramDraft,
   onArtifactError,
+  onArtifactDraft,
 }: {
   manifest: ArtifactManifest
   file: ArtifactFile
@@ -104,6 +105,7 @@ function CarouselBody({
   onInteract: () => void
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
   onArtifactError?: (error: ArtifactError) => void
+  onArtifactDraft?: (draft: ArtifactDraft) => void
 }) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
@@ -116,6 +118,7 @@ function CarouselBody({
         shieldClicks={!interacting}
         onInteract={onInteract}
         onArtifactError={onArtifactError}
+        onArtifactDraft={onArtifactDraft}
       />
     )
   }
@@ -196,6 +199,10 @@ export interface ArtifactCarouselProps {
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
   /** A runtime error, console.error, rejection or CSP violation raised inside the frame of the file showing. */
   onArtifactError?: (manifest: ArtifactManifest, fileName: string, error: ArtifactError) => void
+  /** An unsent draft the frame handed to `window.amaryl.sendDraft`. Never sends. */
+  onArtifactDraft?: (manifest: ArtifactManifest, fileName: string, draft: ArtifactDraft) => void
+  /** The draft notice for the showing file (queued, or why the bridge is off). */
+  draftNote?: string | null
   /** The errors the showing file's frame has reported, and the state of their pill and list (owned above, so they survive a step). */
   errors?: readonly ArtifactError[]
   errorsOpen?: boolean
@@ -217,6 +224,8 @@ export function ArtifactCarousel({
   onPick,
   onSendDiagramDraft,
   onArtifactError,
+  onArtifactDraft,
+  draftNote = null,
   errors = [],
   errorsOpen = false,
   onErrorsToggle,
@@ -381,6 +390,15 @@ export function ArtifactCarousel({
             // The list under the bar, never in it: the bar is one row that must not wrap.
             <ArtifactErrorsList errors={errors} listId={errorsListId} onSend={onSendErrors} sendNote={errorsNote} unavailableReason={errorsUnavailableReason} />
           )}
+          {draftNote && (
+            <div
+              className="mx-3 mt-2 self-start rounded-md border border-border bg-muted px-3 py-1.5 text-[11.5px] text-muted-foreground"
+              role="status"
+              data-testid="artifact-carousel-draft-note"
+            >
+              {draftNote}
+            </div>
+          )}
           {viewable.length > 1 && (
             <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-1.5" role="group" aria-label="Files in this artifact">
               {viewable.map((f) => (
@@ -428,6 +446,7 @@ export function ArtifactCarousel({
               onInteract={enterInteraction}
               onSendDiagramDraft={onSendDiagramDraft}
               onArtifactError={file.kind === 'html' && onArtifactError ? (error) => onArtifactError(current.manifest, file.name, error) : undefined}
+              onArtifactDraft={file.kind === 'html' && onArtifactDraft ? (draft) => onArtifactDraft(current.manifest, file.name, draft) : undefined}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-carousel-nothing">

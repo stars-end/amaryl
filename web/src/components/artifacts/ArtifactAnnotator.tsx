@@ -19,7 +19,7 @@ import type {
   VideoFrameTarget,
 } from '@/lib/annotations'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
-import type { ArtifactError } from '@/lib/artifactMessages'
+import type { ArtifactDraft, ArtifactError } from '@/lib/artifactMessages'
 import {
   fittedImageRect,
   highlightFromOffsets,
@@ -54,6 +54,8 @@ export interface ArtifactAnnotatorProps {
   sendNote: string | null
   /** A runtime error, console.error, rejection or CSP violation raised inside the HTML frame. */
   onArtifactError?: (error: ArtifactError) => void
+  /** An unsent draft the HTML frame handed to `window.amaryl.sendDraft`. */
+  onArtifactDraft?: (draft: ArtifactDraft) => void
 }
 
 const IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp'])
@@ -827,6 +829,7 @@ function HtmlAnnotationWorkspace({
   canSend,
   sendNote,
   onArtifactError,
+  onArtifactDraft,
 }: Omit<ArtifactAnnotatorProps, 'text' | 'textLoading' | 'textError'>) {
   const htmlAnnotations = annotations.filter(
     (annotation): annotation is Extract<Annotation, { kind: 'html_element' }> => annotation.kind === 'html_element',
@@ -855,6 +858,7 @@ function HtmlAnnotationWorkspace({
             className="min-h-0 flex-1"
             annotate
             onArtifactError={onArtifactError}
+            onArtifactDraft={onArtifactDraft}
             onAnnotatePick={(pick) => {
               onAddAnnotation({
                 kind: 'html_element',
@@ -1071,6 +1075,7 @@ export function ArtifactAnnotator(props: ArtifactAnnotatorProps) {
         canSend={props.canSend}
         sendNote={props.sendNote}
         onArtifactError={props.onArtifactError}
+        onArtifactDraft={props.onArtifactDraft}
       />
     )
   }

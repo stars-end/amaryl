@@ -25,7 +25,14 @@ export const ARTIFACT_CSP =
  *    that: the parent enforces the same bounds, and a frame in an error loop
  *    must not turn into a message flood.
  *
- * 2. Annotate (inert until asked). The parent posts
+ * 2. Drafts (always exposed, frozen). `window.amaryl.sendDraft(payload)` takes
+ *    text only (a string, or `{text, title?}`), validates the same bounds the
+ *    parent enforces (8,000 characters of text, 120 of title, 32 KiB of JSON,
+ *    nesting depth 16, a burst of 5 per 10 s), and posts one message on the same
+ *    channel with `kind: "draft"`. It is the artifact's only way to hand text to
+ *    the host, and it never sends anything: the parent queues an unsent draft.
+ *
+ * 3. Annotate (inert until asked). The parent posts
  *    `{type: "amaryl-annotate", on: true}`; while on it outlines the hovered
  *    element, swallows the click, and posts one strict pick to the parent.
  *
@@ -153,6 +160,139 @@ const ARTIFACT_SHIM_SOURCE = String.raw`(function () {
       return nativeError.apply(this, arguments);
     };
   }
+
+  // ---- Drafts: window.amaryl.sendDraft(payload) -----------------------------
+  var MAX_DRAFT_TEXT = 8000;
+  var MAX_DRAFT_TITLE = 120;
+  var MAX_DRAFT_BYTES = 32768;
+  var MAX_DRAFT_DEPTH = 16;
+  var DRAFT_BURST_LIMIT = 5;
+  var DRAFT_BURST_WINDOW_MS = 10000;
+  var draftTimes = [];
+
+  function utf8Bytes(text) {
+    var n = 0;
+    for (var i = 0; i < text.length; i += 1) {
+      var c = text.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+        var d = text.charCodeAt(i + 1);
+        if (d >= 0xdc00 && d <= 0xdfff) {
+          n += 4;
+          i += 1;
+        } else {
+          n += 3;
+        }
+      } else n += 3;
+    }
+    return n;
+  }
+
+  function draftTooDeep(value, depth) {
+    if (depth > MAX_DRAFT_DEPTH) return true;
+    if (!value || typeof value !== 'object') return false;
+    var keys;
+    try {
+      keys = Object.getOwnPropertyNames(value);
+    } catch (err) {
+      return true;
+    }
+    for (var i = 0; i < keys.length; i += 1) {
+      var child;
+      try {
+        child = value[keys[i]];
+      } catch (err) {
+        return true;
+      }
+      if (child && typeof child === 'object' && draftTooDeep(child, depth + 1)) return true;
+    }
+    return false;
+  }
+
+  // Returns canonical JSON for a valid draft payload, or null. Text is the only
+  // content: a non-blank string, or a plain object with text and an optional
+  // short title. Extra keys, symbols, an exotic prototype, blank or over-long
+  // text and deep structures are refused, never repaired.
+  function draftJson(payload) {
+    var text;
+    var title = '';
+    if (typeof payload === 'string') {
+      text = payload;
+    } else if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      var proto;
+      try {
+        proto = Object.getPrototypeOf(payload);
+      } catch (err) {
+        return null;
+      }
+      if (proto !== Object.prototype && proto !== null) return null;
+      var names;
+      try {
+        names = Object.getOwnPropertyNames(payload);
+      } catch (err) {
+        return null;
+      }
+      var symbols = Object.getOwnPropertySymbols ? Object.getOwnPropertySymbols(payload) : [];
+      if (symbols.length > 0) return null;
+      for (var i = 0; i < names.length; i += 1) {
+        if (names[i] !== 'text' && names[i] !== 'title') return null;
+      }
+      if (Object.prototype.hasOwnProperty.call(payload, '__proto__')) return null;
+      if (!Object.prototype.hasOwnProperty.call(payload, 'text')) return null;
+      var hasTitle = Object.prototype.hasOwnProperty.call(payload, 'title');
+      var rawText;
+      var rawTitle;
+      try {
+        rawText = payload.text;
+        if (hasTitle) rawTitle = payload.title;
+      } catch (err) {
+        return null;
+      }
+      if (typeof rawText !== 'string') return null;
+      text = rawText;
+      if (hasTitle) {
+        if (typeof rawTitle !== 'string') return null;
+        title = rawTitle.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+        if (title.length > MAX_DRAFT_TITLE) return null;
+      }
+      if (draftTooDeep(payload, 1)) return null;
+    } else {
+      return null;
+    }
+    text = text.replace(/^\s+|\s+$/g, '');
+    if (!text || text.length > MAX_DRAFT_TEXT) return null;
+    var normalized = title ? { text: text, title: title } : { text: text };
+    var json;
+    try {
+      json = JSON.stringify(normalized);
+    } catch (err) {
+      return null;
+    }
+    if (typeof json !== 'string' || utf8Bytes(json) > MAX_DRAFT_BYTES) return null;
+    return json;
+  }
+
+  function sendDraft(payload) {
+    try {
+      var json = draftJson(payload);
+      if (!json) return false;
+      var now = Date.now();
+      var kept = [];
+      for (var i = 0; i < draftTimes.length; i += 1) {
+        if (now - draftTimes[i] < DRAFT_BURST_WINDOW_MS) kept.push(draftTimes[i]);
+      }
+      draftTimes = kept;
+      if (draftTimes.length >= DRAFT_BURST_LIMIT) return false;
+      draftTimes.push(now);
+      post({ type: 'amaryl-artifact-message', sha: ARTIFACT_SHA, kind: 'draft', text: json });
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  window.amaryl = Object.freeze({ sendDraft: sendDraft });
 
   function uniqueId(el) {
     var id = el && el.getAttribute ? el.getAttribute('id') : '';
