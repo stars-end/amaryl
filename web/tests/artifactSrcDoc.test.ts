@@ -6,9 +6,11 @@ import {
   ARTIFACT_ANNOTATE_SHIM,
   ARTIFACT_CSP,
   ARTIFACT_THEME_VAR_NAMES,
+  buildArtifactShim,
   buildArtifactSrcDoc,
   type ArtifactThemeVars,
 } from '../src/lib/artifactSrcDoc.ts'
+import { ARTIFACT_MESSAGE_TYPE, MAX_ARTIFACT_ERROR_TEXT, validateArtifactMessage } from '../src/lib/artifactMessages.ts'
 
 installDomGlobals()
 
@@ -250,6 +252,228 @@ describe('artifact srcDoc builder', () => {
     assert.equal((doc.match(/data-amaryl-annotate-shim/g) ?? []).length, 1)
     assert.ok(doc.indexOf('data-amaryl-annotate-shim') < doc.indexOf('<section'))
     assert.ok(doc.indexOf('Content-Security-Policy') < doc.indexOf('data-amaryl-annotate-shim'))
+  })
+})
+
+describe('the error-reporting half of the shim', () => {
+  const SHA = 'c'.repeat(64)
+
+  /** The one script tag the builder injects, sliced out of a built srcDoc. */
+  function shimOf(doc: string): string {
+    const start = doc.indexOf('<script data-amaryl-annotate-shim>')
+    const end = doc.indexOf('</script>', start)
+    assert.ok(start >= 0 && end > start, 'the shim script tag is present')
+    return doc.slice(start, end)
+  }
+
+  it('is the same injected script as the annotate shim: one script, first in head, before artifact scripts', () => {
+    const doc = buildArtifactSrcDoc('<p>x</p><script>window.a = 1</script>', THEME, SHA)
+    const scripts = [...doc.matchAll(/<script\b[^>]*>/gi)].map((match) => match[0])
+    assert.equal(scripts.length, 2, 'only the shim and the artifact script exist')
+    assert.equal(scripts[0], '<script data-amaryl-annotate-shim>')
+    assert.ok(doc.indexOf('Content-Security-Policy') < doc.indexOf('data-amaryl-annotate-shim'))
+    assert.ok(doc.indexOf('data-amaryl-annotate-shim') < doc.indexOf('window.a = 1'))
+  })
+
+  it('listens for the four error sources and posts them on the channel envelope', () => {
+    const shim = shimOf(buildArtifactSrcDoc('<p>x</p>', THEME, SHA))
+    for (const needle of [
+      "'error'",
+      "'unhandledrejection'",
+      "'securitypolicyviolation'",
+      'console.error',
+      "'amaryl-artifact-message'",
+      'window.parent.postMessage',
+    ]) {
+      assert.ok(shim.includes(needle), `the shim contains ${needle}`)
+    }
+  })
+
+  it('names the artifact by its sha, and bakes in nothing unless it is the store\'s exact shape', () => {
+    assert.equal(shimOf(buildArtifactSrcDoc('<p>x</p>', THEME, SHA)).split(SHA).length, 2, 'the sha appears exactly once in the shim')
+    const without = buildArtifactSrcDoc('<p>x</p>', THEME)
+    const almost = SHA.slice(0, 32)
+    for (const bad of [undefined, '', 'abc', 'c'.repeat(63), 'c'.repeat(65), 'C'.repeat(64), ` ${SHA}`, `${SHA}\n`, `${SHA}'); window.evil = 1;//`, '<script>']) {
+      const doc = buildArtifactSrcDoc('<p>x</p>', THEME, bad)
+      assert.equal(doc, without, `an invalid sha changes the document: ${JSON.stringify(bad)}`)
+      assert.equal(doc.includes(almost), false, `a partial sha reached the document: ${JSON.stringify(bad)}`)
+    }
+  })
+
+  it('never changes the CSP when a sha is given: still one policy, and connect-src stays none', () => {
+    const doc = buildArtifactSrcDoc('<p>x</p>', THEME, SHA)
+    assert.ok(headInner(doc).startsWith(`<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`))
+    assert.equal(doc.match(/http-equiv="Content-Security-Policy"/gi)?.length, 1, 'the shim adds no second policy')
+    assert.match(ARTIFACT_CSP, /connect-src 'none'/)
+    assert.doesNotMatch(ARTIFACT_CSP, /unsafe-eval|allow-modals/)
+    // The locked boundaries, read off the built document rather than the constant.
+    const policy = /http-equiv="Content-Security-Policy" content="([^"]*)"/i.exec(doc)?.[1] ?? ''
+    assert.ok(policy.includes("connect-src 'none'"))
+    assert.equal(policy.includes('unsafe-eval'), false)
+  })
+
+  it('the shim source holds no closing script tag and no literal that could end the script early', () => {
+    assert.doesNotMatch(ARTIFACT_ANNOTATE_SHIM, /<\/script/i)
+    assert.doesNotMatch(ARTIFACT_ANNOTATE_SHIM, /<!--/, 'an HTML comment opener inside a script can swallow the rest of the head')
+  })
+})
+
+describe('running the shim against a fake frame', () => {
+  const SHA = 'd'.repeat(64)
+
+  /** A minimal stand-in for the frame's window: listeners by type, a parent that records posts. */
+  function fakeWindow(): {
+    window: Record<string, unknown>
+    posted: Array<{ data: unknown; target: string }>
+    emit: (type: string, event: unknown) => void
+    receive: (data: unknown) => void
+    console: { error: (...args: unknown[]) => void; calls: unknown[][] }
+  } {
+    const listeners = new Map<string, Array<(event: unknown) => void>>()
+    const posted: Array<{ data: unknown; target: string }> = []
+    const calls: unknown[][] = []
+    const parent = {
+      postMessage(data: unknown, target: string) {
+        posted.push({ data, target })
+      },
+    }
+    const error = (...args: unknown[]) => {
+      calls.push(args)
+    }
+    const window: Record<string, unknown> = {
+      console: { error },
+      addEventListener(type: string, listener: (event: unknown) => void) {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener])
+      },
+    }
+    window.parent = parent
+    const emit = (type: string, event: unknown) => {
+      for (const listener of listeners.get(type) ?? []) listener(event)
+    }
+    const receive = (data: unknown) => emit('message', { source: parent, data })
+    return { window, posted, emit, receive, console: { error, calls } }
+  }
+
+  function run(artifactSha?: string): ReturnType<typeof fakeWindow> {
+    const frame = fakeWindow()
+    const source = buildArtifactShim(artifactSha)
+    new Function('window', 'document', source)(frame.window, {})
+    // Whatever the shim left on the frame's console is what the artifact will call.
+    const wrapped = frame.window.console as { error: (...args: unknown[]) => void }
+    return {
+      ...frame,
+      console: {
+        error: wrapped.error,
+        get calls() {
+          return frame.console.calls
+        },
+      },
+    }
+  }
+
+  it('reports an uncaught script error, a rejection, a CSP violation and console.error, each once, as the strict message', () => {
+    const frame = run(SHA)
+    frame.emit('error', { error: new TypeError("Cannot read properties of undefined (reading 'total')") })
+    frame.emit('unhandledrejection', { reason: new RangeError('bad range') })
+    frame.emit('securitypolicyviolation', { effectiveDirective: 'connect-src', blockedURI: 'https://api.example.test' })
+    frame.console.error('Checkout failed', { code: 42 })
+    assert.deepEqual(
+      frame.posted.map((entry) => entry.data),
+      [
+        { type: ARTIFACT_MESSAGE_TYPE, sha: SHA, kind: 'runtime', text: "TypeError: Cannot read properties of undefined (reading 'total')" },
+        { type: ARTIFACT_MESSAGE_TYPE, sha: SHA, kind: 'rejection', text: 'RangeError: bad range' },
+        { type: ARTIFACT_MESSAGE_TYPE, sha: SHA, kind: 'csp', text: 'Blocked by connect-src (to https://api.example.test)' },
+        { type: ARTIFACT_MESSAGE_TYPE, sha: SHA, kind: 'console', text: 'Checkout failed [object Object]' },
+      ],
+    )
+    assert.deepEqual([...new Set(frame.posted.map((entry) => entry.target))], ['*'], 'an opaque origin can only be targeted with *')
+  })
+
+  it('still passes console.error through to the frame console', () => {
+    const frame = run(SHA)
+    frame.console.error('still shown in the frame')
+    assert.deepEqual(frame.console.calls, [['still shown in the frame']])
+  })
+
+  it('drops duplicate reports, empties, and everything past the 20th unique error', () => {
+    const frame = run(SHA)
+    for (let i = 0; i < 60; i += 1) {
+      frame.emit('error', { message: i < 10 ? 'same error' : `error ${i}` })
+    }
+    frame.emit('error', { message: '   ' })
+    assert.equal(frame.posted.length, 20)
+    assert.equal(frame.posted[0].data.text, 'same error')
+    assert.equal(frame.posted.filter((entry) => (entry.data as { text: string }).text === 'same error').length, 1)
+    assert.deepEqual(
+      frame.posted.slice(1).map((entry) => (entry.data as { text: string }).text),
+      Array.from({ length: 19 }, (_, i) => `error ${i + 10}`),
+    )
+  })
+
+  it('clips a long message to 2,000 characters and flattens whitespace', () => {
+    const frame = run(SHA)
+    frame.emit('unhandledrejection', { reason: `line one\nline two\t${'x'.repeat(3000)}` })
+    const text = (frame.posted[0].data as { text: string }).text
+    assert.equal(text.length, MAX_ARTIFACT_ERROR_TEXT)
+    assert.ok(text.startsWith('line one line two x'))
+    assert.ok(text.endsWith('…'))
+  })
+
+  it('survives values designed to throw while being read, and never posts a malformed message', () => {
+    const frame = run(SHA)
+    const trap = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('getter trap')
+        },
+      }
+    )
+    frame.emit('error', { error: trap })
+    frame.emit('unhandledrejection', { reason: { get message() { throw new Error('nope') } } })
+    frame.emit('securitypolicyviolation', { get effectiveDirective() { throw new Error('nope') } })
+    frame.emit('securitypolicyviolation', { effectiveDirective: 'img-src', blockedURI: 'inline' })
+    frame.emit('securitypolicyviolation', {})
+    frame.console.error(Symbol('a symbol is not a string'))
+    for (const entry of frame.posted) {
+      assert.equal(validateArtifactMessage(entry.data) === null, false, JSON.stringify(entry.data))
+    }
+    assert.ok(frame.posted.length >= 2)
+    const texts = frame.posted.map((entry) => (entry.data as { text: string }).text)
+    assert.ok(texts.includes('Blocked by img-src (inline)'), texts.join(' | '))
+    assert.ok(texts.includes('Blocked by directive (inline)'), texts.join(' | '))
+  })
+
+  it('binds the sha only in the store shape, and names no artifact otherwise', () => {
+    const bound = run(SHA)
+    bound.emit('error', { message: 'x' })
+    assert.deepEqual(bound.posted[0].data, { type: ARTIFACT_MESSAGE_TYPE, sha: SHA, kind: 'runtime', text: 'x' })
+    const unbound = run()
+    unbound.emit('error', { message: 'x' })
+    assert.equal((unbound.posted[0].data as { sha: string }).sha, '')
+    for (const bad of ['', 'abc', 'D'.repeat(64), `${SHA}'); window.evil = 1;//`]) {
+      const frame = run(bad)
+      frame.emit('error', { message: 'x' })
+      assert.equal((frame.posted[0].data as { sha: string }).sha, '', JSON.stringify(bad))
+    }
+  })
+
+  it('re-posts what it has reported when the parent says hello, and only to the parent', () => {
+    const frame = run(SHA)
+    frame.emit('error', { message: 'first' })
+    frame.emit('error', { message: 'second' })
+    frame.emit('message', { source: {}, data: { type: 'amaryl-artifact-hello' } })
+    assert.equal(frame.posted.length, 2, 'a hello from a window that is not the parent is ignored')
+    frame.receive({ type: 'amaryl-artifact-hello', extra: true })
+    assert.equal(frame.posted.length, 2, 'a hello with extra keys is not a hello')
+    frame.receive({ type: 'amaryl-artifact-hello' })
+    assert.deepEqual(
+      frame.posted.slice(2).map((entry) => (entry.data as { text: string }).text),
+      ['first', 'second'],
+      'the parent is told everything again, in order'
+    )
+    frame.emit('error', { message: 'first' })
+    assert.equal(frame.posted.length, 4, 'a repeat is still not a new report')
   })
 })
 
