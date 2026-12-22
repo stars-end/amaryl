@@ -305,7 +305,16 @@ def create_acp_app(
         except KeyError as exc:
             return JSONResponse(status_code=404, content={"ok": False, "detail": str(exc)})
         except SessionBusyError as exc:
-            return JSONResponse(status_code=409, content={"ok": False, "busy": True, "detail": str(exc)})
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "busy": True,
+                    "status": "busy",
+                    "refused": True,
+                    "detail": str(exc),
+                },
+            )
         except CooldownActiveError as exc:
             return JSONResponse(
                 status_code=429,

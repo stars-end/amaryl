@@ -1906,7 +1906,16 @@ def create_app(
                 return _attach_session_cookie(JSONResponse(status_code=200, content=result), new_session)
             except SessionBusyError as exc:
                 return _attach_session_cookie(
-                    JSONResponse(status_code=409, content={"ok": False, "status": "busy", "detail": str(exc)}),
+                    JSONResponse(
+                        status_code=409,
+                        content={
+                            "ok": False,
+                            "status": "busy",
+                            "busy": True,
+                            "refused": True,
+                            "detail": str(exc),
+                        },
+                    ),
                     new_session,
                 )
             except (KeyError, ValueError, RuntimeError) as exc:
@@ -2091,6 +2100,18 @@ def create_app(
             return JSONResponse(res, headers={"Cache-Control": "private, no-store"})
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SessionBusyError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "busy": True,
+                    "status": "busy",
+                    "refused": True,
+                    "detail": str(exc),
+                },
+                headers={"Cache-Control": "private, no-store"},
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:

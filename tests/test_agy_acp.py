@@ -556,6 +556,109 @@ def test_control_socket_busy_409_idempotency_and_cooldown(tmp_path: Path):
         asyncio.run(_run())
 
 
+def test_web_prompt_endpoint_refuses_second_prompt_while_one_is_held(tmp_path: Path):
+    """Web prompt path surfaces the refusal as 409 busy instead of 503."""
+    from unittest import mock
+
+    from amaryl.agy_acp import SessionBusyError
+
+    cfg = BoardConfig(
+        demo=True,
+        credential_file=tmp_path / "board-token",
+        web_webauthn_file=tmp_path / "webauthn.json",
+        agy_enabled=True,
+    )
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    app.state.agy_manager.send_prompt = mock.AsyncMock(
+        side_effect=SessionBusyError(
+            "Session ws:agy is busy: a held prompt is already pending; refusing the new prompt"
+        )
+    )
+    with TestClient(app) as client:
+        resp = client.post("/api/agy/sessions/ws%3Aagy/prompt", json={"text": "second"})
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["ok"] is False and body["busy"] is True
+    assert body["status"] == "busy" and body["refused"] is True
+    assert "held prompt" in body["detail"]
+
+
+def test_control_socket_refuses_second_prompt_while_one_is_held(tmp_path: Path):
+    """review-ping / agent-nudge over the control socket get an explicit 409 refusal."""
+    from test_agy_acp_background_tasks import FAKE_BG_ACP_SCRIPT, _user_texts
+
+    script = tmp_path / "bg_task_acp.py"
+    script.write_text(FAKE_BG_ACP_SCRIPT, encoding="utf-8")
+    repo_dir = tmp_path / "workspace"
+    repo_dir.mkdir()
+    with tempfile.TemporaryDirectory(prefix="amaryl-acp-held-", dir="/tmp") as sock_dir:
+        control_sock = Path(sock_dir) / "agy-acp.sock"
+        cfg = BoardConfig(
+            agy_enabled=True,
+            agy_sessions_file=tmp_path / "agy-sessions.json",
+            agy_control_socket=control_sock,
+            agy_targets={"workspace:agy": repo_dir},
+        )
+
+        async def _run():
+            mgr = AgyAcpManager(
+                cfg,
+                command=[sys.executable, str(script)],
+                post_reply_idle_seconds=0.05,
+                background_stall_seconds=0,
+            )
+            await mgr.start()
+            try:
+                await mgr.get_session("workspace:agy", wait_for_load=True)
+                await mgr.send_prompt("workspace:agy", "START_TASK AUTOFINISH", source="web")
+                for _ in range(100):
+                    snap = await mgr.get_session("workspace:agy", ensure_loaded=False)
+                    if snap["background_pending"] and snap["active_turns"] == 0:
+                        break
+                    await asyncio.sleep(0.02)
+                else:
+                    raise AssertionError("session never entered background wait")
+
+                st1, d1 = await asyncio.to_thread(
+                    _unix_http_request,
+                    control_sock,
+                    "POST",
+                    "/sessions/workspace%3Aagy/prompt",
+                    {"text": "FIRST_HELD", "source": "review-ping"},
+                )
+                assert st1 == 202
+                assert d1["status"] == "held" and d1["held"] is True and d1["queued"] is True
+
+                st2, d2 = await asyncio.to_thread(
+                    _unix_http_request,
+                    control_sock,
+                    "POST",
+                    "/sessions/workspace%3Aagy/prompt",
+                    {"text": "SECOND_PROMPT", "source": "agent-nudge"},
+                )
+                assert st2 == 409
+                assert d2["ok"] is False and d2["busy"] is True
+                assert d2["status"] == "busy" and d2["refused"] is True
+                assert "held prompt" in d2["detail"]
+                snap = await mgr.get_session("workspace:agy", ensure_loaded=False)
+                assert snap["held_prompt"]["text"] == "FIRST_HELD"
+
+                # Task finishes on its own: only the first held prompt is delivered.
+                for _ in range(120):
+                    snap = await mgr.get_session("workspace:agy", ensure_loaded=False)
+                    if snap["state"] == "idle" and not snap["background_pending"]:
+                        break
+                    await asyncio.sleep(0.05)
+                assert snap["state"] == "idle" and snap["held_prompt"] is None
+                texts = _user_texts(snap)
+                assert texts.count("FIRST_HELD") == 1
+                assert "SECOND_PROMPT" not in texts
+            finally:
+                await mgr.stop()
+
+        asyncio.run(_run())
+
+
 def test_session_load_preserves_session_id_on_transient_error(tmp_path: Path):
     flaky_script = tmp_path / "flaky_acp.py"
     flaky_script.write_text(

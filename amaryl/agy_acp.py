@@ -2923,7 +2923,8 @@ class AgyAcpManager:
         if rec.session_id and self._initialized:
             await self._rpc_notify("session/cancel", {"sessionId": rec.session_id})
         if rec.background_pending and not rec.active_turn_ids:
-            # Waiting on a background task: Stop cancels it and discards any held prompt.
+            # Waiting on a background task: Stop cancels it and discards the single held
+            # prompt (there is no queue of held prompts; second prompts were refused).
             rec.held_prompt = None
             self._clear_background_pending(rec)
             self._reset_turn_runtime(rec)
@@ -3258,7 +3259,9 @@ class AgyAcpManager:
             if not send_now:
                 return self._hold_prompt_for_background(rec, clean_text, clean_images, source)
             # Explicit Send now: interrupt the running background task on purpose.
-            await self._interrupt_background(rec)
+            replaced_held = await self._interrupt_background(rec)
+        else:
+            replaced_held = None
 
         clean_source = (source or "web").strip() or "web"
         clean_idem = (idempotency_key or "").strip()
@@ -3408,6 +3411,16 @@ class AgyAcpManager:
             "steered": steered,
             "message": dict(user_msg),
             "carry_over": self._carryover_preview(rec, include_messages=True),
+            **(
+                {
+                    "replaced_held": True,
+                    "replaced_held_prompt": {
+                        k: v for k, v in replaced_held.items() if not k.startswith("_")
+                    },
+                }
+                if replaced_held
+                else {}
+            ),
         }
 
     def _enqueue_busy_nudge(
@@ -3471,7 +3484,17 @@ class AgyAcpManager:
         clean_images: list[dict[str, str]],
         source: str,
     ) -> dict[str, Any]:
-        """Park a prompt that arrived while agy still has a background task running."""
+        """Park a prompt that arrived while agy still has a background task running.
+
+        Only one prompt is held per session. A second prompt while one is already held is
+        refused with SessionBusyError instead of overwriting the first and losing it.
+        """
+        if rec.held_prompt is not None:
+            raise SessionBusyError(
+                f"Session {rec.target_name} is busy: a held prompt is already pending; "
+                "refusing the new prompt so the held prompt is not overwritten "
+                "(cancel or send the held prompt now first)"
+            )
         acp_text = clean_text
         if clean_text and (source or "web") != "web":
             acp_text = f"[source: {source}]\n{clean_text}"
@@ -3500,8 +3523,12 @@ class AgyAcpManager:
             "background_tasks": rec.background_summary(),
         }
 
-    async def _interrupt_background(self, rec: AgySessionRecord) -> None:
-        """Send now: cancel agy's running background task so the new prompt is accepted cleanly."""
+    async def _interrupt_background(self, rec: AgySessionRecord) -> dict[str, Any] | None:
+        """Send now: cancel agy's running background task so the new prompt is accepted cleanly.
+
+        Returns the held prompt that was replaced (if any) so callers can report it explicitly.
+        """
+        replaced = rec.held_prompt
         rec.held_prompt = None
         self._clear_background_pending(rec)
         rec._needs_acp_cancel = True
@@ -3510,6 +3537,7 @@ class AgyAcpManager:
                 await self._rpc_notify("session/cancel", {"sessionId": rec.session_id})
             except Exception:
                 pass
+        return replaced
 
     def _finish_turn_state(
         self,
@@ -3973,7 +4001,17 @@ class AgyAcpManager:
                 except KeyError as exc:
                     await self._send_http_json(writer, 404, {"ok": False, "detail": str(exc)})
                 except SessionBusyError as exc:
-                    await self._send_http_json(writer, 409, {"ok": False, "busy": True, "detail": str(exc)})
+                    await self._send_http_json(
+                        writer,
+                        409,
+                        {
+                            "ok": False,
+                            "busy": True,
+                            "status": "busy",
+                            "refused": True,
+                            "detail": str(exc),
+                        },
+                    )
                 except CooldownActiveError as exc:
                     await self._send_http_json(
                         writer,

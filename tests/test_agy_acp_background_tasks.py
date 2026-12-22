@@ -511,6 +511,7 @@ def test_cancel_while_waiting_on_background_drops_held_prompt_and_goes_idle(tmp_
             )
             assert snap["background_pending"] is False
             assert snap["held_prompt"] is None
+            assert "FOLLOW_UP" not in _user_texts(snap)
         finally:
             await mgr.stop()
 
@@ -551,7 +552,10 @@ def test_second_prompt_while_one_is_held_is_refused_not_overwritten(tmp_path: Pa
             texts = _user_texts(snap)
             assert texts.count("FIRST_HELD") == 1
             assert "SECOND_PROMPT" not in texts
-            assert any("Reply to: FIRST_HELD" in str(m.get("text")) for m in snap["messages"])
+            assert any(
+                m.get("role") == "assistant" and "Reply to:" in str(m.get("text")) and "FIRST_HELD" in str(m.get("text"))
+                for m in snap["messages"]
+            )
         finally:
             await mgr.stop()
 

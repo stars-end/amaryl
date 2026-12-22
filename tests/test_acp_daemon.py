@@ -465,6 +465,16 @@ def test_remote_client_exposes_background_wait_hold_send_now_and_retry(tmp_path:
                     assert snap["held_prompt"]["text"] == "any update?"
                     assert "any update?" not in _user_texts(snap)
 
+                    # A second prompt while one is held is refused with an explicit busy
+                    # error from the daemon HTTP reply, never a second OK held overwriting it.
+                    with pytest.raises(SessionBusyError) as excinfo:
+                        await client.send_prompt(
+                            "repo:agy", "SECOND_PROMPT", source="agent-nudge", allow_steer=False
+                        )
+                    assert "held prompt" in str(excinfo.value)
+                    snap = await client.get_session("repo:agy", ensure_loaded=False)
+                    assert snap["held_prompt"]["text"] == "any update?"
+
                     # Stall: no agent output -> flagged only; no wake prompt sent automatically.
                     snap = await wait_for("stall", lambda s: s["stalled"] is True and _waiting(s))
                     assert snap["held_prompt"]["text"] == "any update?"
@@ -479,13 +489,16 @@ def test_remote_client_exposes_background_wait_hold_send_now_and_retry(tmp_path:
                         and sum(1 for t in _user_texts(s) if t.startswith("Status check: your background task")) == 1,
                     )
 
-                    # Send now: interrupts the task and runs the prompt as a normal turn.
+                    # Send now: interrupts the task and runs the prompt as a normal turn,
+                    # explicitly reporting the held prompt it replaced.
                     res = await client.send_prompt("repo:agy", "STOP_AND_ANSWER", source="web", send_now=True)
                     assert res["status"] in ("queued", "steered")
+                    assert res.get("replaced_held") is True
                     snap = await wait_for("send-now", lambda s: s["state"] == "idle", timeout=6.0)
                     assert snap["background_pending"] is False
                     assert snap["held_prompt"] is None
                     assert "STOP_AND_ANSWER" in _user_texts(snap)
+                    assert "any update?" not in _user_texts(snap)
                 finally:
                     await client.stop()
 

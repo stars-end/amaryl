@@ -62,6 +62,27 @@ AMARYL_RESTART_ACP=1 ./scripts/deploy.sh
 - To roll back to embedded mode without touching systemd units, stop
   `amaryl-acp.service` and set `[agy] mode = "embedded"` (or `mode = "auto"`).
 
+## Held Prompts While Background Work Runs
+
+When agy ends a turn while a background task is still running, the session stays
+waiting and a prompt sent without `send_now` is **held** (`202`,
+`status: "held"`, `held: true`, `queued: true`). At most one prompt is held per
+session:
+
+- A second prompt while one is already held is **refused** with `409` and an
+  explicit busy reply (`ok: false`, `busy: true`, `status: "busy"`,
+  `refused: true`, plus a `detail` naming the held prompt). The first held
+  prompt is never overwritten or lost. `review-ping` / `agent-nudge` callers
+  see that refusal in the HTTP JSON reply (and `RemoteAgyAcpClient` raises
+  `SessionBusyError` with the same detail).
+- `send_now: true` explicitly interrupts the background task and sends the new
+  prompt; if a held prompt was replaced, the reply carries
+  `replaced_held: true` and `replaced_held_prompt` so the replacement is not
+  silent.
+- `POST /sessions/{target}/cancel` while waiting still cancels the background
+  task and discards the held prompt (there is no held-prompt queue; only the
+  single held prompt is dropped).
+
 ## Durable Schedules
 
 Schedules are owned by `amaryl-acp` and stored in the same `0600`
