@@ -36,7 +36,7 @@ const tierVisible = (tier: LayoutTier) => ({ ultrawide: 4, laptop: 2, phone: 1 }
 const TIER_ORDER: Record<LayoutTier, number> = { phone: 0, laptop: 1, ultrawide: 2 }
 /** Each tier's near edge, seen from the tier next to it in the direction of travel. */
 const LOWER_EDGE: Record<LayoutTier, number> = { laptop: PHONE_MAX_PX + 1, ultrawide: LAPTOP_MAX_PX + 1, phone: 0 }
-const UPPER_EDGE: Record<LayoutTier, number> = { phone: PHONE_MAX_PX, laptop: LAPTOP_MAX_PX, ultrawide: 0 }
+const UPPER_EDGE: Record<LayoutTier, number> = { phone: PHONE_MAX_PX + 1, laptop: LAPTOP_MAX_PX + 1, ultrawide: 0 }
 
 describe('layoutProfiles: tiers and defaults', () => {
   it('the three tiers split on 1024 and 2200', () => {
