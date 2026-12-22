@@ -1123,6 +1123,8 @@ export interface ComputeColabQuota {
   max_vms: number
   remote_active_workers: number
   remote_capacity: number
+  draining_active_workers?: number
+  draining_capacity?: number
   max_capacity: number
   updated_at?: string
   pool_samples_24h?: number

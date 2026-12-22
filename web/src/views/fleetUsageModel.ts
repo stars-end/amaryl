@@ -181,6 +181,64 @@ function buildHostBar(host?: ComputeHostResources | null): MicroBarModel {
   }
 }
 
+export interface ColabSlotsModel {
+  /** Schedulable slot count (ACTIVE VMs only), e.g. `7/8 schedulable` or `5/8 active`. */
+  schedulableText: string
+  /** ` · max 16` only when the pool maximum exceeds the schedulable capacity. */
+  maxNote: string
+  /** Draining badge text: `0 draining` in the plain view, otherwise VM/worker counts. */
+  drainingText: string
+  /** Tooltip detail for a draining pool, including capacity held by draining VMs. */
+  drainingDetail: string
+  /** True when draining VMs reduce schedulable capacity below `max_capacity`. */
+  drainingReduced: boolean
+  tone: QuotaTone
+  pct: number
+}
+
+export function colabSlotsModel(colab?: ComputeColabQuota | null): ColabSlotsModel {
+  if (!colab?.available) {
+    return {
+      schedulableText: '',
+      maxNote: '',
+      drainingText: '',
+      drainingDetail: '',
+      drainingReduced: false,
+      tone: 'muted',
+      pct: 0,
+    }
+  }
+  const numberOrZero = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0
+  const active = numberOrZero(colab.remote_active_workers)
+  const maxCapacity = numberOrZero(colab.max_capacity)
+  const capacity =
+    typeof colab.remote_capacity === 'number' && Number.isFinite(colab.remote_capacity)
+      ? Math.max(0, colab.remote_capacity)
+      : maxCapacity
+  const drainingVms = numberOrZero(colab.draining_vms)
+  const drainingWorkers = numberOrZero(colab.draining_active_workers)
+  const drainingCapacity = numberOrZero(colab.draining_capacity)
+  const draining = drainingVms > 0
+  const slotCap = capacity > 0 ? capacity : maxCapacity
+  const pct = slotCap > 0 ? Math.min(100, Math.round((active / slotCap) * 100)) : 0
+  const drainingReduced = draining && (maxCapacity <= 0 || capacity < maxCapacity)
+  const vmWord = drainingVms === 1 ? 'VM' : 'VMs'
+  const workerWord = drainingWorkers === 1 ? 'worker' : 'workers'
+  const slotWord = drainingCapacity === 1 ? 'slot' : 'slots'
+  return {
+    schedulableText: draining ? `${active}/${slotCap} schedulable` : `${active}/${slotCap} active`,
+    maxNote: maxCapacity > slotCap ? ` · max ${maxCapacity}` : '',
+    drainingText: draining ? `${drainingVms} ${vmWord} draining · ${drainingWorkers} ${workerWord}` : '0 draining',
+    drainingDetail: draining
+      ? `${drainingVms} ${vmWord} draining (${drainingCapacity} ${slotWord}, ${drainingWorkers} running ${workerWord})`
+      : '',
+    drainingReduced,
+    tone: drainingReduced ? 'attn' : active > 0 ? 'live' : 'muted',
+    pct,
+  }
+}
+
 function buildColabBar(colab?: ComputeColabQuota | null): MicroBarModel {
   if (!colab?.available) {
     return {

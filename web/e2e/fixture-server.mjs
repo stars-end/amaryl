@@ -1452,6 +1452,8 @@ const usage = {
       max_vms: 4,
       remote_active_workers: 5,
       remote_capacity: 8,
+      draining_active_workers: 0,
+      draining_capacity: 0,
       max_capacity: 8,
       updated_at: now(),
     },

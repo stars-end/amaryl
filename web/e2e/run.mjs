@@ -99,6 +99,7 @@ const SPECS = [
   'leadDisplayName.e2e.mjs',
   'artifactsDraft.e2e.mjs',
   'fleetUsageMagpie.e2e.mjs',
+  'fleetUsageDraining.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

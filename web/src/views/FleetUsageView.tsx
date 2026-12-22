@@ -15,6 +15,7 @@ import {
   capacityPaceTone,
   cloudflareTone,
   colabBarPct,
+  colabSlotsModel,
   colabTone,
   formatCacheAge,
   formatCompactCount,
@@ -253,11 +254,7 @@ export function FleetUsageView({
 
   const cbTone = colabTone(colab?.cu_balance, colab?.cu_floor, Boolean(colab?.available))
   const cbPct = colabBarPct(colab?.cu_balance, colab?.cu_floor)
-  const slotCap = colab?.remote_capacity || colab?.max_capacity || 0
-  const slotPct =
-    colab?.available && slotCap > 0
-      ? Math.min(100, Math.round(((colab.remote_active_workers || 0) / slotCap) * 100))
-      : 0
+  const slots = colabSlotsModel(colab)
 
   const cfTone = cloudflareTone(cf?.pct_used ?? 0, Boolean(cf?.available), Boolean(cf?.stale))
   const cfCacheAge = formatCacheAge(cf?.cached_at)
@@ -450,18 +447,25 @@ export function FleetUsageView({
                         />
                       </div>
 
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-col gap-1" data-testid="colab-worker-slots">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
                           <span className="text-muted-foreground">Worker Slots</span>
-                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                            {colab.remote_active_workers}/{slotCap} active
-                            {colab.max_capacity > slotCap ? ` · max ${colab.max_capacity}` : ''}
+                          <span
+                            className={cn(
+                              'font-mono text-[11px] tabular-nums',
+                              slots.drainingReduced ? toneTextClass('attn') : 'text-muted-foreground',
+                            )}
+                            title={slots.drainingDetail || undefined}
+                            data-testid="colab-worker-slots-text"
+                          >
+                            {slots.schedulableText}
+                            {slots.maxNote}
                           </span>
                         </div>
                         <Progress
-                          value={slotPct}
-                          tone={colab.remote_active_workers > 0 ? 'live' : 'default'}
-                          aria-label="Remote worker pool slot utilization"
+                          value={slots.pct}
+                          tone={slots.drainingReduced ? 'attn' : slots.tone === 'live' ? 'live' : 'default'}
+                          aria-label="Remote worker pool schedulable slot utilization"
                         />
                       </div>
                     </div>
@@ -470,8 +474,12 @@ export function FleetUsageView({
                       <Badge variant={colab.active_vms > 0 ? 'live' : 'secondary'}>
                         {colab.active_vms} active VM{colab.active_vms === 1 ? '' : 's'}
                       </Badge>
-                      <Badge variant={colab.draining_vms > 0 ? 'attn' : 'secondary'}>
-                        {colab.draining_vms} draining
+                      <Badge
+                        variant={colab.draining_vms > 0 ? 'attn' : 'secondary'}
+                        title={slots.drainingDetail || undefined}
+                        data-testid="colab-draining-badge"
+                      >
+                        {slots.drainingText}
                       </Badge>
                       <Badge variant="secondary">{colab.stopped_vms} stopped</Badge>
                       {(colab.unreachable_vms ?? 0) > 0 && (

@@ -229,7 +229,7 @@ export function fleetUsageFixture(nowMs = Date.now()) {
         disk: { available: true, path: '/', used_gb: 180, free_gb: 320, total_gb: 500, used_pct: 36 },
         updated_at: iso(nowMs),
       },
-      colab: { available: false, configured: false, cu_balance: null, cu_floor: 150, burn_24h: null, active_vms: 0, draining_vms: 0, stopped_vms: 0, max_vms: 0, remote_active_workers: 0, remote_capacity: 0, max_capacity: 0 },
+      colab: { available: false, configured: false, cu_balance: null, cu_floor: 150, burn_24h: null, active_vms: 0, draining_vms: 0, stopped_vms: 0, max_vms: 0, remote_active_workers: 0, remote_capacity: 0, draining_active_workers: 0, draining_capacity: 0, max_capacity: 0 },
       cloudflare: { available: false, configured: false, reason: 'credentials_not_configured', workers_requests: 0, workers_errors: 0, workers_quota: 10000000, pct_used: 0, do_requests: 0, workflows_runs: 0 },
       sailbox: { available: false, configured: false, reason: 'key_not_configured', active_count: 0, total_count: 0, max_sandboxes: 10 },
     },
@@ -242,6 +242,45 @@ export function fleetUsageFixture(nowMs = Date.now()) {
       providers: capacityProviders,
       lockouts,
       burn_pace: 1.42,
+    },
+  }
+}
+
+/**
+ * Fleet Usage payload with one ACTIVE VM (7 of 8 slots busy) and one DRAINING
+ * VM (3 running workers, 8 slots unavailable): schedulable capacity is 8 of
+ * max_capacity 16, so the card must surface the drain instead of 10/16 active.
+ */
+export function fleetUsageDrainingFixture(nowMs = Date.now()) {
+  const base = fleetUsageFixture(nowMs)
+  const updatedAt = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return {
+    ...base,
+    compute: {
+      ...base.compute,
+      colab: {
+        available: true,
+        configured: true,
+        reason: '',
+        backend: 'colab',
+        cu_balance: 1400,
+        cu_floor: 200,
+        burn_24h: 44.5,
+        burn_method: 'cu_delta',
+        active_hours_24h: 12,
+        active_vms: 1,
+        draining_vms: 1,
+        stopped_vms: 0,
+        booting_vms: 0,
+        unreachable_vms: 0,
+        max_vms: 2,
+        remote_active_workers: 7,
+        remote_capacity: 8,
+        draining_active_workers: 3,
+        draining_capacity: 8,
+        max_capacity: 16,
+        updated_at: updatedAt,
+      },
     },
   }
 }
