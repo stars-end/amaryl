@@ -8,8 +8,10 @@ describe('unified Settings modal shell (slice: Appearance + openers)', () => {
   it('renders the Appearance section inside one opaque ModalDialog that stacks above the phone sheet', () => {
     const settings = read('../src/shell/SettingsDialog.tsx')
     assert.match(settings, /from '\.\.\/components\/ModalDialog'/)
-    assert.match(settings, /<ModalDialog[\s\S]*?size="lg"[\s\S]*?title="Settings"[\s\S]*?open=\{open\}[\s\S]*?onClose=\{onClose\}/)
+    assert.match(settings, /<ModalDialog[\s\S]*?size="xl"[\s\S]*?title="Settings"[\s\S]*?open=\{open\}[\s\S]*?onClose=\{onClose\}/)
     assert.match(settings, /data-testid="settings-dialog"/)
+    assert.match(settings, /contentClassName="h-\[min\(640px,calc\(100dvh-48px\)\)\]"/)
+    assert.match(settings, /bodyClassName="flex min-h-0 flex-1 overflow-hidden p-0"/)
 
     const modal = read('../src/components/ModalDialog.tsx')
     assert.match(modal, /Dialog open=\{open\} onOpenChange=/)
@@ -176,12 +178,14 @@ describe('Settings keyboard shortcut and Cmd+K command', () => {
   })
 })
 
-describe('Settings Alerts & Auth section', () => {
-  it('hosts push status/toggles and passkey enrollment in one section, with no account switcher', () => {
+describe('Settings Notifications and Passkey sections', () => {
+  it('splits push alerts into Notifications and passkey enrollment into Security, with no account switcher', () => {
     const settings = read('../src/shell/SettingsDialog.tsx')
     assert.match(settings, /from '\.\/PushNotificationControl'/)
-    assert.match(settings, /data-testid="alerts-auth-section"/)
-    assert.match(settings, /aria-label="Alerts & Auth"/)
+    assert.match(settings, /data-testid="notifications-section"/)
+    assert.match(settings, /aria-label="Notifications"/)
+    assert.match(settings, /data-testid="security-section"/)
+    assert.match(settings, /aria-label="Security"/)
 
     // Push status and controls: the full card, wired to the existing notification hook.
     assert.match(settings, /webPush: WebPushHandle/)
@@ -248,12 +252,14 @@ describe('Settings Alerts & Auth section', () => {
   })
 })
 
-describe('Settings Sidebar & Layout section', () => {
-  it('hosts active workers display, feed rail auto-hide and per-viewport layout resets', () => {
+describe('Settings General and Workspace & Layout sections', () => {
+  it('hosts active workers display, feed rail auto-hide in General and per-viewport layout resets in Workspace & Layout', () => {
     const settings = read('../src/shell/SettingsDialog.tsx')
+    assert.match(settings, /data-testid="general-section"/)
+    assert.match(settings, /aria-label="General"/)
     assert.match(settings, /data-testid="sidebar-layout-section"/)
-    assert.match(settings, /aria-label="Sidebar & Layout"/)
-    assert.match(settings, /Sidebar &amp; Layout/)
+    assert.match(settings, /aria-label="Workspace & Layout"/)
+    assert.match(settings, /Workspace &amp; Layout/)
 
     // Active workers display reuses the existing rail fold store; Needs attention only is the default.
     assert.match(settings, /useRailPrefs/)
@@ -317,7 +323,7 @@ describe('Settings System section', () => {
     const settings = read('../src/shell/SettingsDialog.tsx')
     assert.match(settings, /data-testid="system-section"/)
     assert.match(settings, /aria-label="System"/)
-    assert.match(settings, />System</)
+    assert.match(read('../src/shell/settingsTabs.ts'), /label: 'Diagnostics & Telemetry'/)
 
     // Board timezone reads the configured display zone, never storage or a raw host clock.
     assert.match(settings, /from '\.\.\/utils\/time'/)

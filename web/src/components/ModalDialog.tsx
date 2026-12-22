@@ -19,9 +19,11 @@ interface ModalDialogProps {
   open: boolean
   title: string
   subtitle?: string
-  size?: 'md' | 'lg'
+  size?: 'md' | 'lg' | 'xl'
   variant?: 'modal' | 'drawer'
   headerActions?: ReactNode
+  contentClassName?: string
+  bodyClassName?: string
   onClose: () => void
   children: ReactNode
 }
@@ -33,6 +35,8 @@ export function ModalDialog({
   size = 'md',
   variant = 'modal',
   headerActions,
+  contentClassName,
+  bodyClassName,
   onClose,
   children,
 }: ModalDialogProps) {
@@ -74,7 +78,7 @@ export function ModalDialog({
             </div>
             {headerActions && <div className="flex shrink-0 items-center gap-1.5">{headerActions}</div>}
           </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">{children}</div>
+          <div className={cn('min-h-0 flex-1 overflow-y-auto px-4 py-3', bodyClassName)}>{children}</div>
         </SheetContent>
       </Sheet>
     )
@@ -85,7 +89,8 @@ export function ModalDialog({
       <DialogContent
         className={cn(
           'flex max-h-[calc(100dvh-48px)] flex-col gap-0 p-0',
-          size === 'lg' ? 'sm:max-w-2xl' : 'sm:max-w-lg',
+          size === 'xl' ? 'sm:max-w-4xl' : size === 'lg' ? 'sm:max-w-2xl' : 'sm:max-w-lg',
+          contentClassName,
         )}
         onOpenAutoFocus={handleOpenAutoFocus}
         onCloseAutoFocus={handleCloseAutoFocus}
@@ -99,7 +104,7 @@ export function ModalDialog({
           </div>
           {headerActions && <div className="flex shrink-0 items-center gap-1.5">{headerActions}</div>}
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">{children}</div>
+        <div className={cn('min-h-0 flex-1 overflow-y-auto px-4 py-3.5', bodyClassName)}>{children}</div>
       </DialogContent>
     </Dialog>
   )
