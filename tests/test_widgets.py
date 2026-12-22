@@ -46,6 +46,18 @@ VALID: dict[str, dict] = {
             {"label": "Status", "value": "green", "delta": "all clear"},
         ],
     },
+    "chart": {
+        "kind": "chart",
+        "title": "Release latency",
+        "chart_type": "line",
+        "unit": "duration_ms",
+        "labels": ["Mon", "Tue", "Wed", "Thu"],
+        "series": [
+            {"name": "p50", "values": [1200, 1150, None, 1080], "tone": "accent"},
+            {"name": "p95", "values": [2400, 2300, 2250, 2100], "tone": "live"},
+        ],
+        "reference_line": {"value": 2000, "label": "SLO"},
+    },
 }
 
 
@@ -269,6 +281,126 @@ def test_kpi_strip_is_validated_through_extraction() -> None:
     assert [w.widget["kind"] for w in res.widgets] == ["kpi_strip"]
     assert res.rejections == []
     rejected = W.extract_widgets(fence({"kind": "kpi_strip", "items": [{"label": "x", "value": 1}] * 7}))
+    assert rejected.widgets == []
+    assert rejected.rejections[0].reason == "schema"
+
+
+def test_chart_accepts_each_type_unit_and_tone() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for chart_type in W.CHART_TYPES:
+        obj = {
+            "kind": "chart",
+            "chart_type": chart_type,
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, 2]}],
+        }
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], chart_type
+    for unit in W.KPI_UNITS:
+        obj = {
+            "kind": "chart",
+            "chart_type": "bar",
+            "unit": unit,
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, None]}],
+        }
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], unit
+    for tone in W.CHART_TONES:
+        obj = {
+            "kind": "chart",
+            "chart_type": "line",
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, None], "tone": tone}],
+            "reference_line": {"value": 1.5, "label": "Target"},
+        }
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], tone
+
+
+def test_chart_is_closed_at_every_depth() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = json.loads(json.dumps(VALID["chart"]))
+    bad = [
+        {**good, "onclick": "alert(1)"},
+        {**good, "series": [{**good["series"][0], "html": "<b>x</b>"}]},
+        {**good, "reference_line": {**good["reference_line"], "dashed": True}},
+        {"kind": "chart"},
+        {**good, "chart_type": "pie"},
+        {**good, "unit": "bytes"},
+        {**good, "labels": "Mon"},
+        {**good, "labels": ["only one"], "series": [{"name": "p50", "values": [1]}]},
+        {**good, "labels": [f"d{i}" for i in range(25)], "series": [{"name": "p50", "values": list(range(25))}]},
+        {**good, "labels": ["Mon", None, "Wed", "Thu"]},
+        {**good, "series": []},
+        {**good, "series": [{"name": f"s{i}", "values": [1, 2, 3, 4]} for i in range(5)]},
+        {**good, "series": [{"name": "p50"}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, True]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, "4"]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, 4], "tone": "good"}]},
+        {**good, "series": [{"name": "", "values": [1, 2, 3, 4]}]},
+        {**good, "series": [{"name": "<b>x</b>", "values": [1, 2, 3, 4]}]},
+        {**good, "title": "<script>alert(1)</script>"},
+        {**good, "title": "&amp;"},
+        {**good, "labels": ["Mon", "<b>Tue</b>", "Wed", "Thu"]},
+        {**good, "labels": ["Mon", "see javascript:alert(1)", "Wed", "Thu"]},
+        {**good, "labels": ["Mon", "&amp;", "Wed", "Thu"]},
+        {**good, "reference_line": None},
+        {**good, "reference_line": {"value": 1}},
+        {**good, "reference_line": {"label": "SLO"}},
+        {**good, "reference_line": {"value": True, "label": "SLO"}},
+        {**good, "reference_line": {"value": "2000", "label": "SLO"}},
+        {**good, "reference_line": {"value": 2000, "label": "<img src=x onerror=alert(1)>"}},
+        {**good, "reference_line": {"value": 2000, "label": ""}},
+    ]
+    for obj in bad:
+        assert W.validate_against_schema(obj, schema), obj
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+    # Series/label length match is a cross-field rule JSON Schema cannot state.
+    for obj in (
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, 4, 5]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, 4]}, {"name": "p95", "values": [1, 2]}]},
+    ):
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+
+
+def test_chart_rejects_non_finite_numbers() -> None:
+    for value in (float("nan"), float("inf"), float("-inf")):
+        obj = {
+            "kind": "chart",
+            "chart_type": "line",
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, value]}],
+        }
+        with pytest.raises(W.WidgetError, match="finite number"):
+            W.validate_widget(obj)
+        with_ref = {
+            "kind": "chart",
+            "chart_type": "line",
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, 2]}],
+            "reference_line": {"value": value, "label": "Target"},
+        }
+        with pytest.raises(W.WidgetError, match="finite number"):
+            W.validate_widget(with_ref)
+
+
+def test_chart_is_validated_through_extraction() -> None:
+    text = "Trend.\n\n" + fence(VALID["chart"]) + "\n\n"
+    res = W.extract_widgets(text)
+    assert [w.widget["kind"] for w in res.widgets] == ["chart"]
+    assert res.rejections == []
+    rejected = W.extract_widgets(
+        fence({
+            "kind": "chart",
+            "chart_type": "line",
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1]}],
+        })
+    )
     assert rejected.widgets == []
     assert rejected.rejections[0].reason == "schema"
 

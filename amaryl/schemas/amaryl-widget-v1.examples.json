@@ -42,6 +42,18 @@
       {"label": "Coverage", "value": 87.4, "unit": "percent", "delta": "+1.2 pt", "tone": "live", "detail": "unit + e2e"}
     ]
   },
+  "chart": {
+    "kind": "chart",
+    "title": "Weekly deploy cost",
+    "chart_type": "bar",
+    "unit": "usd",
+    "labels": ["Week 1", "Week 2", "Week 3", "Week 4"],
+    "series": [
+      {"name": "Plan", "values": [420, 380, 410, 390], "tone": "muted"},
+      {"name": "Actual", "values": [450, 365, null, 470], "tone": "live"}
+    ],
+    "reference_line": {"value": 400, "label": "Budget"}
+  },
   "gallery": {
     "kind": "gallery",
     "title": "Screenshots",

@@ -59,13 +59,14 @@ function renderReadingPane(widgets: unknown[]): string {
 }
 
 describe('inbox widget rendering from the published schema examples', () => {
-  it('renders the table, compare, diagram, gallery and kpi_strip examples in the reading pane', () => {
+  it('renders the table, compare, diagram, gallery, kpi_strip and chart examples in the reading pane', () => {
     const html = renderReadingPane([
       examples.table,
       examples.compare,
       examples.diagram,
       examples.gallery,
       examples.kpi_strip,
+      examples.chart,
     ])
     assert.match(html, /data-testid="inbox-reading-pane"/)
     assert.match(html, /data-testid="artifact-pane"/)
@@ -74,6 +75,7 @@ describe('inbox widget rendering from the published schema examples', () => {
     assert.match(html, /data-testid="widget-diagram"/)
     assert.match(html, /data-testid="widget-gallery"/)
     assert.match(html, /data-testid="widget-kpi-strip"/)
+    assert.match(html, /data-testid="widget-chart"/)
 
     assert.match(html, /Test runs/)
     assert.match(html, /unit/)
@@ -170,6 +172,71 @@ describe('inbox widget rendering from the published schema examples', () => {
     )
     assert.match(html, /@container/)
     assert.match(html, /class="[^"]*grid-cols-2[^"]*@\[380px\]:grid-cols-3[^"]*@\[760px\]:grid-cols-4/)
+    assert.doesNotMatch(html, /<(?:button|a|input|select|textarea)\b/)
+  })
+
+  it('chart renders responsive SVG bars, legend, hidden table, reference line and null gaps', () => {
+    const html = renderWidget(examples.chart)
+    assert.match(html, /data-testid="widget-chart"/)
+    assert.match(html, /data-widget-kind="chart"/)
+    assert.match(html, /data-chart-type="bar"/)
+    assert.match(html, /data-unit="usd"/)
+    assert.match(html, /Weekly deploy cost/)
+    // Legend appears only for more than one series; live tone border matches badge.tsx.
+    assert.equal((html.match(/data-testid="chart-legend-item"/g) || []).length, 2)
+    assert.match(html, /data-testid="chart-legend-item"[^>]*data-tone="live"/)
+    assert.match(html, /border-\[var\(--color-live\)\]\/30/)
+    assert.match(html, /Plan/)
+    assert.match(html, /Actual/)
+    // Accessible image summary names the series and range.
+    const img = /<svg[^>]*role="img"[^>]*aria-label="([^"]*)"/.exec(html)
+    assert.ok(img, 'chart svg carries role=img and aria-label')
+    assert.match(img[1], /Plan/)
+    assert.match(img[1], /Actual/)
+    assert.match(img[1], /\$365\.00/)
+    assert.match(img[1], /\$470\.00/)
+    // A visually hidden data table carries every label and value.
+    assert.match(html, /data-testid="chart-data-table"/)
+    assert.match(html, /class="[^"]*sr-only[^"]*"/)
+    assert.match(html, /<table/)
+    assert.match(html, /Week 3/)
+    // Typed values format via formatUnitCell with tabular-nums.
+    assert.match(html, /\$420\.00/)
+    assert.match(html, /\$450\.00/)
+    assert.match(html, /tabular-nums/)
+    // Bars skip null values: 4 Plan bars + 3 Actual bars.
+    assert.equal((html.match(/data-testid="chart-bar"/g) || []).length, 7)
+    // Reference line is dashed and labelled.
+    assert.match(html, /data-testid="chart-reference-line"[^>]*stroke-dasharray/)
+    assert.match(html, /Budget/)
+    assert.doesNotMatch(html, /<(?:button|a|input|select|textarea)\b/)
+  })
+
+  it('chart renders line series with null gaps, no legend for one series and no controls', () => {
+    const html = renderWidget({
+      kind: 'chart',
+      title: 'Queue depth',
+      chart_type: 'line',
+      unit: 'count',
+      labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+      series: [{ name: 'Depth', values: [12, 18, null, 9, 14], tone: 'risk' }],
+    })
+    assert.match(html, /data-testid="widget-chart"/)
+    assert.match(html, /data-chart-type="line"/)
+    assert.doesNotMatch(html, /data-testid="chart-legend"/)
+    assert.doesNotMatch(html, /data-testid="chart-legend-item"/)
+    const { document } = parseHTML(`<html><body>${html}</body></html>`)
+    const line = document.querySelector('[data-testid="chart-line"]')
+    assert.ok(line, 'line series renders a path')
+    const d = line.getAttribute('d') ?? ''
+    assert.equal((d.match(/M/g) || []).length, 2, 'null value breaks the line into two segments')
+    assert.equal(document.querySelectorAll('[data-testid="chart-line-point"]').length, 4)
+    const img = /<svg[^>]*role="img"[^>]*aria-label="([^"]*)"/.exec(html)
+    assert.ok(img)
+    assert.match(img[1], /Depth/)
+    assert.match(img[1], /\b9\b/)
+    assert.match(img[1], /\b18\b/)
+    assert.match(html, /data-testid="chart-data-table"/)
     assert.doesNotMatch(html, /<(?:button|a|input|select|textarea)\b/)
   })
 })
@@ -466,5 +533,121 @@ describe('kpi_strip defensive validation and safe rendering', () => {
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
     assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
     assert.match(html, /&lt;b&gt;up&lt;\/b&gt;/)
+  })
+})
+
+describe('chart defensive validation and safe rendering', () => {
+  const validChart = () => ({
+    kind: 'chart',
+    title: 'Trend',
+    chart_type: 'line',
+    unit: 'usd',
+    labels: ['A', 'B', 'C'],
+    series: [
+      { name: 'Actual', values: [1, null, 3], tone: 'accent' },
+      { name: 'Plan', values: [2, 2, 4], tone: 'muted' },
+    ],
+    reference_line: { value: 2.5, label: 'Target' },
+  })
+
+  it('falls back for extra keys at every depth, bad shapes, non-finite numbers and booleans', () => {
+    const cases = [
+      { ...validChart(), onclick: 'alert(1)' },
+      { ...validChart(), series: [{ ...validChart().series[0], html: '<b>x</b>' }] },
+      { ...validChart(), reference_line: { ...validChart().reference_line, dashed: true } },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [{ name: 'Bad', values: [1, 2] }], extra: 1 },
+      { kind: 'chart', chart_type: 'pie', labels: ['A', 'B'], series: [{ name: 'Bad', values: [1, 2] }] },
+      { kind: 'chart', chart_type: 'line', labels: ['A'], series: [{ name: 'Bad', values: [1] }] },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        labels: Array.from({ length: 25 }, (_, i) => `d${i}`),
+        series: [{ name: 'Bad', values: Array.from({ length: 25 }, (_, i) => i) }],
+      },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [] },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        labels: ['A', 'B'],
+        series: Array.from({ length: 5 }, (_, i) => ({ name: `s${i}`, values: [1, 2] })),
+      },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [{ name: 'Bad', values: [1] }] },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [{ name: 'Bad', values: [1, 2, 3] }] },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [{ name: 'Bad', values: [1, Number.NaN] }] },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        labels: ['A', 'B'],
+        series: [{ name: 'Bad', values: [1, Number.POSITIVE_INFINITY] }],
+      },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [{ name: 'Bad', values: [1, true] }] },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [{ name: 'Bad', values: [1, '2'] }] },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        labels: ['A', 'B'],
+        series: [{ name: 'Bad', values: [1, 2], tone: 'good' }],
+      },
+      { kind: 'chart', chart_type: 'line', labels: ['A', 'B'], series: [{ name: '', values: [1, 2] }] },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        unit: 'bytes',
+        labels: ['A', 'B'],
+        series: [{ name: 'Bad', values: [1, 2] }],
+      },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        labels: ['A', 'B'],
+        series: [{ name: 'Bad', values: [1, 2] }],
+        reference_line: { value: 1 },
+      },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        labels: ['A', 'B'],
+        series: [{ name: 'Bad', values: [1, 2] }],
+        reference_line: { value: true, label: 'T' },
+      },
+      {
+        kind: 'chart',
+        chart_type: 'line',
+        labels: ['A', 'B'],
+        series: [{ name: 'Bad', values: [1, 2] }],
+        reference_line: { value: Number.NaN, label: 'T' },
+      },
+    ]
+    for (const widget of cases) {
+      const html = renderWidget(widget)
+      assert.match(html, /data-testid="widget-fallback"/)
+      assert.match(html, /data-widget-kind="chart"/)
+      assert.doesNotMatch(html, /data-testid="widget-chart"/)
+    }
+  })
+
+  it('renders HTML-looking chart text as escaped text, never markup', () => {
+    const html = renderWidget({
+      kind: 'chart',
+      title: '<b>Trend</b>',
+      chart_type: 'bar',
+      labels: ['<script>alert(1)</script>', '<img src=x onerror=alert(1)>'],
+      series: [{ name: '<b>Actual</b>', values: [1, 2], tone: 'attn' }],
+      reference_line: { value: 1, label: '&amp; <i>target</i>' },
+    })
+    assert.match(html, /data-testid="widget-chart"/)
+    const { document } = parseHTML(`<html><body>${html}</body></html>`)
+    assert.equal(document.querySelectorAll('script').length, 0)
+    assert.equal(document.querySelectorAll('b').length, 0)
+    assert.equal(document.querySelectorAll('i').length, 0)
+    assert.equal(document.querySelectorAll('img').length, 0)
+    for (const el of Array.from(document.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        assert.ok(!/^on/i.test(attr.name), `${el.tagName} must not carry ${attr.name}`)
+      }
+    }
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
+    assert.match(html, /&lt;b&gt;Actual&lt;\/b&gt;/)
   })
 })

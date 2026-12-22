@@ -137,6 +137,19 @@ VALID = {
             {"label": "Status", "value": "green", "delta": "all clear"},
         ],
     },
+    "chart": {
+        "id": "chart1",
+        "kind": "chart",
+        "title": "Release latency",
+        "chart_type": "line",
+        "unit": "duration_ms",
+        "labels": ["Mon", "Tue", "Wed", "Thu"],
+        "series": [
+            {"name": "p50", "values": [1200, 1150, None, 1080], "tone": "accent"},
+            {"name": "p95", "values": [2400, 2300, 2250, 2100], "tone": "live"},
+        ],
+        "reference_line": {"value": 2000, "label": "SLO"},
+    },
 }
 
 # Card option metadata as the producer/Amaryl store it: pipe-delimited labels (or a
@@ -276,6 +289,121 @@ def test_kpi_strip_rejects_non_finite_numbers() -> None:
         artifact = {"id": "kpi1", "kind": "kpi_strip", "items": [{"label": "Metric", "value": value}]}
         with pytest.raises(D.DecisionArtifactError, match="finite number"):
             D.validate_artifact(artifact)
+
+
+def test_chart_accepts_each_type_unit_and_tone() -> None:
+    from amaryl import decision_artifacts as D
+    from amaryl import widgets as W
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for chart_type in W.CHART_TYPES:
+        artifact = {
+            "id": "chart1",
+            "kind": "chart",
+            "chart_type": chart_type,
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, 2]}],
+        }
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], chart_type
+    for unit in D.COLUMN_UNITS:
+        artifact = {
+            "id": "chart1",
+            "kind": "chart",
+            "chart_type": "bar",
+            "unit": unit,
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, None]}],
+        }
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], unit
+    for tone in W.CHART_TONES:
+        artifact = {
+            "id": "chart1",
+            "kind": "chart",
+            "chart_type": "line",
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, None], "tone": tone}],
+            "reference_line": {"value": 1.5, "label": "Target"},
+        }
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], tone
+
+
+def test_chart_is_closed_and_rejects_bad_shapes_and_markup() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = copy.deepcopy(VALID["chart"])
+    bad = [
+        {key: val for key, val in good.items() if key != "id"},
+        {**good, "onclick": "alert(1)"},
+        {**good, "series": [{**good["series"][0], "html": "<b>x</b>"}]},
+        {**good, "reference_line": {**good["reference_line"], "dashed": True}},
+        {**good, "chart_type": "pie"},
+        {**good, "unit": "bytes"},
+        {**good, "labels": "Mon"},
+        {**good, "labels": ["only one"], "series": [{"name": "p50", "values": [1]}]},
+        {**good, "labels": [f"d{i}" for i in range(25)], "series": [{"name": "p50", "values": list(range(25))}]},
+        {**good, "labels": ["Mon", None, "Wed", "Thu"]},
+        {**good, "series": []},
+        {**good, "series": [{"name": f"s{i}", "values": [1, 2, 3, 4]} for i in range(5)]},
+        {**good, "series": [{"name": "p50"}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, True]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, "4"]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, 4], "tone": "good"}]},
+        {**good, "series": [{"name": "", "values": [1, 2, 3, 4]}]},
+        {**good, "series": [{"name": "<b>x</b>", "values": [1, 2, 3, 4]}]},
+        {**good, "title": "<script>alert(1)</script>"},
+        {**good, "title": "&amp;"},
+        {**good, "labels": ["Mon", "<b>Tue</b>", "Wed", "Thu"]},
+        {**good, "labels": ["Mon", "see javascript:alert(1)", "Wed", "Thu"]},
+        {**good, "labels": ["Mon", "&amp;", "Wed", "Thu"]},
+        {**good, "reference_line": None},
+        {**good, "reference_line": {"value": 1}},
+        {**good, "reference_line": {"label": "SLO"}},
+        {**good, "reference_line": {"value": True, "label": "SLO"}},
+        {**good, "reference_line": {"value": "2000", "label": "SLO"}},
+        {**good, "reference_line": {"value": 2000, "label": "<img src=x onerror=alert(1)>"}},
+        {**good, "reference_line": {"value": 2000, "label": ""}},
+    ]
+    for obj in bad:
+        assert D.validate_against_schema(obj, schema), obj
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(obj)
+    # Series/label length match is a cross-field rule JSON Schema cannot state.
+    for obj in (
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, 4, 5]}]},
+        {**good, "series": [{"name": "p50", "values": [1, 2, 3, 4]}, {"name": "p95", "values": [1, 2]}]},
+    ):
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(obj)
+
+
+def test_chart_rejects_non_finite_numbers() -> None:
+    from amaryl import decision_artifacts as D
+
+    for value in (float("nan"), float("inf"), float("-inf")):
+        artifact = {
+            "id": "chart1",
+            "kind": "chart",
+            "chart_type": "line",
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, value]}],
+        }
+        with pytest.raises(D.DecisionArtifactError, match="finite number"):
+            D.validate_artifact(artifact)
+        with_ref = {
+            "id": "chart1",
+            "kind": "chart",
+            "chart_type": "line",
+            "labels": ["A", "B"],
+            "series": [{"name": "Runs", "values": [1, 2]}],
+            "reference_line": {"value": value, "label": "Target"},
+        }
+        with pytest.raises(D.DecisionArtifactError, match="finite number"):
+            D.validate_artifact(with_ref)
 
 
 def test_boolean_cells_are_valid_in_table_and_compare() -> None:

@@ -537,4 +537,96 @@ describe('DecisionArtifactView', () => {
     assert.match(bad, /data-testid="widget-fallback"/)
     assert.doesNotMatch(bad, /data-testid="widget-kpi-strip"/)
   })
+
+  it('renders a chart artifact via WidgetView without gate controls', () => {
+    const artifacts = [
+      {
+        id: 'chart',
+        kind: 'chart',
+        title: 'Weekly deploy cost',
+        chart_type: 'bar',
+        unit: 'usd',
+        labels: ['Week 1', 'Week 2', 'Week 3', 'Week 4'],
+        series: [
+          { name: 'Plan', values: [420, 380, 410, 390], tone: 'muted' },
+          { name: 'Actual', values: [450, 365, null, 470], tone: 'live' },
+        ],
+        reference_line: { value: 400, label: 'Budget' },
+      },
+    ]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      resolved_live: {},
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a'] },
+          a: { type: 'Artifact', artifact_ref: 'chart', children: [] },
+        },
+      },
+    })
+    const html = render({ view, provenance: 'per helios · 5m' })
+    assert.match(html, /data-artifact-kind="chart"/)
+    assert.match(html, /data-testid="widget-chart"/)
+    assert.match(html, /data-chart-type="bar"/)
+    assert.match(html, /role="img"/)
+    assert.match(html, /\$420\.00/)
+    assert.match(html, /\$470\.00/)
+    assert.match(html, /data-testid="chart-reference-line"/)
+    assert.match(html, /stroke-dasharray/)
+    assert.match(html, /Budget/)
+    assert.equal((html.match(/data-testid="chart-legend-item"/g) || []).length, 2)
+    assert.match(html, /per helios · 5m/)
+    const start = html.indexOf('data-testid="decision-artifact" data-artifact-id="chart"')
+    assert.ok(start >= 0)
+    const slice = html.slice(start)
+    assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
+    assert.doesNotMatch(slice, /Approve|Send|Defer/)
+  })
+
+  it('escapes HTML-looking chart text as text and falls back on malformed charts', () => {
+    const artifact = (overrides: Record<string, unknown> = {}) => ({
+      id: 'chart',
+      kind: 'chart',
+      title: '<b>Cost</b>',
+      chart_type: 'line',
+      labels: ['Mon', 'Tue'],
+      series: [{ name: '<img src=x onerror=alert(1)>', values: [1, 2] }],
+      ...overrides,
+    })
+    const layoutFor = {
+      catalog_version: 'decision-card-layout.v1',
+      root: 'root',
+      elements: {
+        root: { type: 'Canvas', children: ['row'] },
+        row: { type: 'GridRow', columns: 1, children: ['a'] },
+        a: { type: 'Artifact', artifact_ref: 'chart', children: [] },
+      },
+    }
+    const html = render({
+      view: fixtureView({
+        artifacts: [artifact({ labels: ['<script>alert(1)</script>', 'Tue'] })],
+        warnings: [],
+        resolved_live: {},
+        layout: layoutFor,
+      }),
+    })
+    assert.match(html, /data-testid="widget-chart"/)
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+    assert.doesNotMatch(html, /<script|<b>|<img/i)
+
+    const bad = render({
+      view: fixtureView({
+        artifacts: [artifact({ series: [{ name: 'Only', values: [1] }] })],
+        warnings: [],
+        resolved_live: {},
+        layout: layoutFor,
+      }),
+    })
+    assert.match(bad, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(bad, /data-testid="widget-chart"/)
+  })
 })
