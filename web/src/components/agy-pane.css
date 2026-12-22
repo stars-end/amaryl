@@ -134,7 +134,7 @@
   list-style: none;
 }
 .agy-md ol { counter-reset: agy-ol; }
-.agy-md li { position: relative; padding-left: 1.35em; }
+.agy-md li { position: relative; padding-left: 1.35em; white-space: pre-wrap; }
 .agy-md li.agy-li--nested { margin-left: 1.15em; }
 .agy-md ul > li::before {
   content: '•';

@@ -176,9 +176,27 @@ function parseMarkdownBlocks(
         const items = block.items.map((item, idx) => (
           <li key={idx} className={item.nested ? 'agy-li--nested' : undefined}>
             {renderInline(item.text)}
+            {item.subItems && item.subItems.length > 0 && (
+              <ul>
+                {item.subItems.map((sub, si) => (
+                  <li key={si} className={sub.nested ? 'agy-li--nested' : undefined}>
+                    {renderInline(sub.text)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {item.codeBlocks?.map((cb, ci) => (
+              <CodeBlock key={ci} lang={cb.lang} code={cb.code} />
+            ))}
           </li>
         ))
-        return block.ordered ? <ol key={k}>{items}</ol> : <ul key={k}>{items}</ul>
+        if (!block.ordered) return <ul key={k}>{items}</ul>
+        const start = block.start ?? 1
+        return (
+          <ol key={k} start={block.start} style={{ counterReset: `agy-ol ${start - 1}` }}>
+            {items}
+          </ol>
+        )
       }
       case 'paragraph':
         return <p key={k}>{renderInline(block.text)}</p>
@@ -734,7 +752,15 @@ export const SessionMessageItem = memo(function SessionMessageItem({
             </span>
           </div>
           <div className="agy-text whitespace-pre-wrap break-words text-[length:var(--transcript-font-size)] leading-[var(--transcript-line-height)]">
-            {msg.text ? renderInline(msg.text) : '[image]'}
+            {msg.text ? (
+              isStructured(msg.text) ? (
+                <SimpleMarkdown text={msg.text} onSelectDecision={onSelectDecision} />
+              ) : (
+                renderInline(msg.text)
+              )
+            ) : (
+              '[image]'
+            )}
           </div>
         </div>
       </div>

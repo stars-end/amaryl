@@ -10,6 +10,8 @@ export type InlineToken =
 export interface MarkdownListItem {
   text: string
   nested: boolean
+  subItems?: MarkdownListItem[]
+  codeBlocks?: Array<{ lang: string; code: string }>
 }
 
 export type MarkdownBlock =
@@ -18,7 +20,7 @@ export type MarkdownBlock =
   | { type: 'hr' }
   | { type: 'blockquote'; text: string }
   | { type: 'heading'; level: HeadingLevel; text: string }
-  | { type: 'list'; ordered: boolean; items: MarkdownListItem[] }
+  | { type: 'list'; ordered: boolean; start?: number; items: MarkdownListItem[] }
   | { type: 'paragraph'; text: string }
 
 const HEADING_LINE_RE = /^\s*(#{1,6})\s+(.+)$/
@@ -26,6 +28,7 @@ const HR_LINE_RE = /^\s*([-*_])\1{2,}\s*$/
 const QUOTE_LINE_RE = /^\s*>\s?/
 const UL_LINE_RE = /^\s*[-*]\s+/
 const OL_LINE_RE = /^\s*\d+\.\s+/
+const OL_START_RE = /^\s*(\d+)\.\s+/
 const NESTED_INDENT_RE = /^\s{2,}/
 
 function pushText(out: InlineToken[], value: string) {
@@ -197,6 +200,129 @@ function isTableSeparator(line: string): boolean {
   return /^\|?[\s:|-]+\|?$/.test(trimmed) && trimmed.includes('-') && trimmed.includes('|')
 }
 
+function dedentFenceLine(line: string, indent: number): string {
+  if (!line || indent <= 0) return line
+  let cut = 0
+  while (cut < indent && (line[cut] === ' ' || line[cut] === '\t')) cut += 1
+  return line.slice(cut)
+}
+
+function parseList(
+  lines: string[],
+  startIndex: number,
+  ordered: boolean,
+): { block: MarkdownBlock; next: number } {
+  const firstLine = lines[startIndex]
+  const startMatch = ordered ? OL_START_RE.exec(firstLine) : null
+  const start = startMatch ? Number.parseInt(startMatch[1], 10) : 1
+  const itemRe = ordered ? OL_LINE_RE : UL_LINE_RE
+  const items: MarkdownListItem[] = []
+  let current: MarkdownListItem | null = null
+  let activeSub: MarkdownListItem | null = null
+  let previousWasBlank = false
+  let i = startIndex
+
+  const appendText = (target: MarkdownListItem | null, text: string) => {
+    if (!target || !text) return
+    target.text = target.text ? `${target.text}\n${text}` : text
+  }
+
+  while (i < lines.length) {
+    const line = lines[i]
+
+    if (itemRe.test(line)) {
+      current = {
+        nested: NESTED_INDENT_RE.test(line),
+        text: line.replace(itemRe, ''),
+      }
+      items.push(current)
+      activeSub = null
+      previousWasBlank = false
+      i += 1
+      continue
+    }
+
+    // Indented bullets inside an ordered item stay with that item as a sub-list.
+    if (ordered && UL_LINE_RE.test(line) && NESTED_INDENT_RE.test(line) && current) {
+      const subItems = (current.subItems ??= [])
+      activeSub = { nested: false, text: line.replace(UL_LINE_RE, '') }
+      subItems.push(activeSub)
+      previousWasBlank = false
+      i += 1
+      continue
+    }
+
+    if (line.trimStart().startsWith('```') && current) {
+      const indent = line.length - line.trimStart().length
+      const buf: string[] = []
+      let j = i + 1
+      while (j < lines.length && !lines[j].trimStart().startsWith('```')) {
+        buf.push(dedentFenceLine(lines[j], indent))
+        j += 1
+      }
+      const closed = j < lines.length
+      const nextIndex = closed ? j + 1 : j
+      let k = nextIndex
+      while (k < lines.length && !lines[k].trim()) k += 1
+      const followedByItem = k < lines.length && itemRe.test(lines[k])
+      // A fence belongs to the current item when indented, directly attached,
+      // or separating two items of the same list.
+      const owned = NESTED_INDENT_RE.test(line) || !previousWasBlank || followedByItem
+      if (owned) {
+        const codeBlocks = (current.codeBlocks ??= [])
+        codeBlocks.push({ lang: line.trimStart().slice(3).trim(), code: buf.join('\n') })
+        i = nextIndex
+        previousWasBlank = false
+        continue
+      }
+      break
+    }
+
+    if (!line.trim()) {
+      let k = i + 1
+      while (k < lines.length && !lines[k].trim()) k += 1
+      if (k >= lines.length) {
+        i = k
+        break
+      }
+      const next = lines[k]
+      if (itemRe.test(next) || NESTED_INDENT_RE.test(next) || next.trimStart().startsWith('```')) {
+        // Next item, indented continuation, or a fence decided by its own branch.
+        previousWasBlank = true
+        i = k
+        continue
+      }
+      // An unindented non-list line after a blank line ends the list.
+      i = k
+      break
+    }
+
+    // Unindented list marker of the other kind starts a separate list.
+    if ((ordered && UL_LINE_RE.test(line)) || (!ordered && OL_LINE_RE.test(line))) {
+      break
+    }
+
+    if (
+      HEADING_LINE_RE.test(line) ||
+      HR_LINE_RE.test(line) ||
+      QUOTE_LINE_RE.test(line) ||
+      (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
+    ) {
+      break
+    }
+
+    // Indented paragraphs and lazy continuation lines belong to the current item.
+    appendText(activeSub ?? current, line.trim())
+    previousWasBlank = false
+    i += 1
+  }
+
+  const block: MarkdownBlock = ordered
+    ? { type: 'list', ordered: true, start, items }
+    : { type: 'list', ordered: false, items }
+  return { block, next: i }
+}
+
 export function parseMarkdown(text: string): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = []
   const lines = text.split('\n')
@@ -254,30 +380,16 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
     }
 
     if (UL_LINE_RE.test(line)) {
-      const items: MarkdownListItem[] = []
-      while (i < lines.length && UL_LINE_RE.test(lines[i])) {
-        const cur = lines[i]
-        items.push({
-          nested: NESTED_INDENT_RE.test(cur),
-          text: cur.replace(UL_LINE_RE, ''),
-        })
-        i += 1
-      }
-      blocks.push({ type: 'list', ordered: false, items })
+      const { block, next } = parseList(lines, i, false)
+      blocks.push(block)
+      i = next
       continue
     }
 
     if (OL_LINE_RE.test(line)) {
-      const items: MarkdownListItem[] = []
-      while (i < lines.length && OL_LINE_RE.test(lines[i])) {
-        const cur = lines[i]
-        items.push({
-          nested: NESTED_INDENT_RE.test(cur),
-          text: cur.replace(OL_LINE_RE, ''),
-        })
-        i += 1
-      }
-      blocks.push({ type: 'list', ordered: true, items })
+      const { block, next } = parseList(lines, i, true)
+      blocks.push(block)
+      i = next
       continue
     }
 
