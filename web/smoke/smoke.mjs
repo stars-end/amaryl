@@ -4,6 +4,7 @@
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { READ_SLOTS_EXPR, expandWorkers, seedFlatExpr } from '../e2e/slotsDocument.mjs'
+import { accountFixture } from '../e2e/agyAccountFixture.mjs'
 import { assertRailArtifactsLink, assertRailTabs } from '../e2e/railTabs.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1338,6 +1339,19 @@ async function checkOpenCodeNativePane(browser) {
   }
 }
 
+/**
+ * Switch the active Antigravity account from Fleet > Usage & Quotas, where the switcher lives
+ * (inside the LLM Quotas & Logins card), and wait for the new row to become active.
+ */
+async function switchAgyFromFleet(page, base, accountId) {
+  await page.goto(`${base}/#/fleet?tab=usage`)
+  await page.waitForLoadState('networkidle')
+  const switcher = page.locator('[data-card="llm-logins"] [data-testid="agy-account-switcher"]')
+  await switcher.waitFor({ state: 'visible', timeout: 10000 })
+  await switcher.locator(`[data-account-id="${accountId}"] button`).click()
+  await switcher.locator(`[data-account-id="${accountId}"][data-active="true"]`).waitFor({ state: 'visible', timeout: 5000 })
+}
+
 // Verify 1-click Antigravity account switcher is hidden when unconfigured and switches cleanly when configured.
 async function checkAgyAccountSwitcher(browser) {
   // 1. Default unconfigured demo mode renders zero account switcher clutter
@@ -1391,65 +1405,13 @@ async function checkAgyAccountSwitcher(browser) {
     let activeId = 'primary'
     let switchCalls = 0
     let agySessionsCalls = 0
-
-    const buildAccountsPayload = () => ({
-      ok: true,
-      active_account: activeId,
-      accounts: [
-        {
-          id: 'primary',
-          label: 'Primary',
-          app_data_dir: 'antigravity-cli',
-          active: activeId === 'primary',
-          available: true,
-          signed_in: true,
-          gemini_5h_pct: 69,
-          gemini_weekly_pct: 8,
-          claude_5h_pct: 100,
-          claude_weekly_pct: 100,
-          groups: [
-            {
-              id: 'gemini',
-              label: 'Gemini',
-              primary: true,
-              windows: [
-                { id: '5h', label: '5h', left_pct: 69, used_pct: 31, resets_at: '' },
-                { id: '7d', label: '7d', left_pct: 8, used_pct: 92, resets_at: '' },
-              ],
-            },
-          ],
-        },
-        {
-          id: 'secondary',
-          label: 'Secondary',
-          app_data_dir: 'antigravity-secondary',
-          active: activeId === 'secondary',
-          available: true,
-          signed_in: true,
-          gemini_5h_pct: 94,
-          gemini_weekly_pct: 86,
-          claude_5h_pct: 100,
-          claude_weekly_pct: 92,
-          groups: [
-            {
-              id: 'gemini',
-              label: 'Gemini',
-              primary: true,
-              windows: [
-                { id: '5h', label: '5h', left_pct: 94, used_pct: 6, resets_at: '' },
-                { id: '7d', label: '7d', left_pct: 86, used_pct: 14, resets_at: '' },
-              ],
-            },
-          ],
-        },
-      ],
-    })
+    // The active account follows the switch, so the accounts payload and the Provider Quotas do too.
+    const accountsPayload = () => accountFixture(activeId)
 
     await ctx.route('**/api/usage**', async (route) => {
       const res = await route.fetch()
       const base = await res.json()
-      const acctData = buildAccountsPayload()
-      const activeRow = acctData.accounts.find((a) => a.active) || acctData.accounts[0]
+      const activeRow = accountsPayload().accounts.find((a) => a.active) || accountsPayload().accounts[0]
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -1460,16 +1422,17 @@ async function checkAgyAccountSwitcher(browser) {
             available: true,
             active_account: activeId,
             groups: activeRow.groups,
-            accounts: acctData.accounts,
+            accounts: accountsPayload().accounts,
           },
         }),
       })
     })
+
     await ctx.route('**/api/agy/accounts**', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify(buildAccountsPayload()),
+        body: JSON.stringify(accountsPayload()),
       })
     })
     await ctx.route('**/api/agy/sessions', async (route) => {
@@ -1486,15 +1449,21 @@ async function checkAgyAccountSwitcher(browser) {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ...buildAccountsPayload(), switched: true }),
+        body: JSON.stringify({ ...accountsPayload(), switched: true }),
       })
     })
 
     await page.goto(`${BASE}/#/fleet?tab=usage`)
     await page.waitForLoadState('networkidle')
     await page.locator('[data-card="llm-logins"]').waitFor({ state: 'visible', timeout: 10000 })
-    if ((await page.locator('[data-card="llm-logins"] [data-testid="agy-account-switcher"]').count()) !== 0) {
-      fail('agy-account-switch: switcher should not render inside the Fleet usage card')
+    // The one switcher lives in Fleet > Usage & Quotas, inside the LLM Quotas & Logins card.
+    const switcher = page.locator('[data-card="llm-logins"] [data-testid="agy-account-switcher"]')
+    await switcher.waitFor({ state: 'visible', timeout: 10000 })
+    if ((await page.locator('[data-testid="agy-account-switcher"]').count()) !== 1) {
+      fail('agy-account-switch: expected exactly one switcher on the page')
+    }
+    if ((await page.locator('[data-testid="agy-accounts-section"]').count()) !== 1) {
+      fail('agy-account-switch: switcher is missing its Antigravity Accounts section')
     }
     await page.locator('.sb-live--btn').click()
     await page.locator('.sb-host-pop').waitFor({ state: 'visible', timeout: 5000 })
@@ -1502,22 +1471,20 @@ async function checkAgyAccountSwitcher(browser) {
       fail('agy-account-switch: switcher should not render inside the host popover')
     }
     await page.keyboard.press('Escape')
-
-    // The one switcher lives in Settings > Alerts & Auth.
-    const settings = page.locator('[data-testid="settings-dialog"]')
     await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
-    await settings.waitFor({ state: 'visible', timeout: 5000 })
-    const switcher = settings.locator('[data-testid="agy-account-switcher"]')
-    await switcher.waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('[data-testid="settings-dialog"]').waitFor({ state: 'visible', timeout: 5000 })
+    if ((await page.locator('[data-testid="settings-dialog"] [data-testid="agy-account-switcher"]').count()) !== 0) {
+      fail('agy-account-switch: switcher should not render in Settings')
+    }
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="settings-dialog"]').waitFor({ state: 'hidden', timeout: 5000 })
 
     const switchBtn = switcher.locator('[data-account-id="secondary"] button')
     await switchBtn.click()
     await switcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
 
     if (switchCalls !== 1) fail(`agy-account-switch: expected 1 POST /api/agy/account call, got ${switchCalls}`)
-    if (agySessionsCalls < 1) fail(`agy-account-switch: expected /api/agy/sessions refresh after switch`)
-    await page.keyboard.press('Escape')
-    await settings.waitFor({ state: 'hidden', timeout: 5000 })
+    if (agySessionsCalls < 1) fail('agy-account-switch: expected /api/agy/sessions refresh after switch')
     await page.waitForTimeout(300)
     const cardText = await page.locator('[data-card="llm-logins"]').innerText()
     if (!cardText.includes('86%')) {
@@ -1585,16 +1552,12 @@ async function checkAgyAccountCarryover(browser) {
     const rightPanel = page.locator('.oc-panel--right .deck-panel:not([hidden])')
     await rightPanel.locator('.agy-turn').first().waitFor({ state: 'visible', timeout: 8000 })
 
-    // 2. Switch primary -> secondary from the Settings > Alerts & Auth switcher
-    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
-    const settings = page.locator('[data-testid="settings-dialog"]')
-    await settings.waitFor({ state: 'visible', timeout: 5000 })
-    const settingsSwitcher = settings.locator('[data-testid="agy-account-switcher"]')
-    await settingsSwitcher.waitFor({ state: 'visible', timeout: 5000 })
-    await settingsSwitcher.locator('[data-account-id="secondary"] button').click()
-    await settingsSwitcher.locator('[data-account-id="secondary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
-    await page.keyboard.press('Escape')
-    await settings.waitFor({ state: 'hidden', timeout: 5000 })
+    // 2. Switch primary -> secondary from the Fleet > Usage & Quotas switcher, then return to the session
+    await switchAgyFromFleet(page, coBase, 'secondary')
+    await page.goto(`${coBase}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await openLead(page, 'session-a:oc')
+    await ensureBoth(page)
 
     // 3. AgySessionPane immediately renders carried-over history, divider, status pill, and Clear button
     const coHistory = rightPanel.locator('[data-testid="agy-carryover-history"]')
@@ -1672,14 +1635,13 @@ async function checkAgyAccountCarryover(browser) {
     await rightPanel.locator('[data-testid="agy-carryover-toggle"]').click()
     await rightPanel.locator('.agy-carryover__list').waitFor({ state: 'visible', timeout: 3000 })
 
-    // 6. Switch secondary -> primary from Settings > Alerts & Auth, then click Clear button
-    //    -> clears carryover preview & shows blank slate
-    await page.locator('.am-sidebar[data-variant="side"] [data-testid="settings-open-footer"]').first().click()
-    await settings.waitFor({ state: 'visible', timeout: 5000 })
-    await settingsSwitcher.locator('[data-account-id="primary"] button').click()
-    await settingsSwitcher.locator('[data-account-id="primary"][data-active="true"]').waitFor({ state: 'visible', timeout: 5000 })
-    await page.keyboard.press('Escape')
-    await settings.waitFor({ state: 'hidden', timeout: 5000 })
+    // 6. Switch secondary -> primary from the Fleet > Usage & Quotas switcher, return to the session,
+    //    then click Clear button -> clears carryover preview & shows blank slate
+    await switchAgyFromFleet(page, coBase, 'primary')
+    await page.goto(`${coBase}/#/s`)
+    await page.waitForLoadState('networkidle')
+    await openLead(page, 'session-a:oc')
+    await ensureBoth(page)
 
     await rightPanel.locator('[data-testid="agy-carryover-clear"]').waitFor({ state: 'visible', timeout: 5000 })
     await rightPanel.locator('[data-testid="agy-carryover-clear"]').click()
