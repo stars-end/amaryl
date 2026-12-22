@@ -59,11 +59,20 @@ jobs:
       actions: read
       security-events: write
     steps:
+      # Every event needs the source checked out, or CodeQL analyzes an empty
+      # workspace and the main baseline goes stale. Exactly one of the two
+      # checkouts below runs per event, so the job stays one job.
+      #   - pull request: the PR head, with the whole history so the base
+      #     commit of the diff is resolvable;
+      #   - schedule and manual dispatch: the action's defaults, the ref the
+      #     run was triggered on at the default depth.
       - uses: actions/checkout@v5
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0  # the base commit must be resolvable for the diff
           ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/checkout@v5
+        if: github.event_name != 'pull_request'
       # Decides which of the language steps below do any work. Steps are gated
       # on the selection rather than the job being skipped: a job skipped by if:
       # reports no check, and a PR that changed no scanned language must still
