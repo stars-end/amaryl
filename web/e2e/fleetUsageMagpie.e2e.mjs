@@ -9,8 +9,12 @@
  *
  *   node e2e/fleetUsageMagpie.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
- * Writes PNGs `fleet-usage-magpie-<WxH>.png` (3440x1440, 1440x900, 390x844)
- * to SHOTS_DIR, which the existing e2e-shots CI artifact uploads.
+ * Writes full-page PNGs `fleet-usage-magpie-<WxH>.png` plus scrolled-in
+ * element screenshots of the provider/logins card (`fleet-usage-magpie-providers-<WxH>.png`)
+ * and lockouts card (`fleet-usage-magpie-lockouts-<WxH>.png`) at 3440x1440,
+ * 1440x900 and 390x844, and the sidebar quota rail at 3440x1440
+ * (`fleet-usage-magpie-sidebar-quota-3440x1440.png`), all in SHOTS_DIR which
+ * the existing e2e-shots CI artifact uploads.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -26,6 +30,10 @@ const VIEWPORTS = [
   [1440, 900],
   [390, 844],
 ]
+
+const PROVIDER_LABELS = Object.fromEntries(
+  fleetUsageFixture().gateway.providers.map((p) => [p.id, p.label]),
+)
 
 const failures = []
 const fail = (msg) => {
@@ -89,6 +97,15 @@ for (const viewport of VIEWPORTS) {
   if (providerIds.length !== 10) fail(`${tag}: expected all 10 provider cards, got ${providerIds.length}`)
   for (const id of ['vercel', 'copilot', 'commandcode', 'kiro', 'zcode', 'fireworks-nexus']) {
     if (!providerIds.includes(id)) fail(`${tag}: provider card ${id} missing`)
+  }
+
+  const providerCards = await page.locator('[data-provider-id]').evaluateAll((els) =>
+    els.map((el) => ({ id: el.getAttribute('data-provider-id'), text: el.innerText })),
+  )
+  for (const card of providerCards) {
+    const name = PROVIDER_LABELS[card.id]
+    if (!name) fail(`${tag}: unexpected provider card ${card.id}`)
+    else if (!card.text.includes(name)) fail(`${tag}: provider card ${card.id} missing its name "${name}"`)
   }
 
   const vercel = await page.locator('[data-provider-id="vercel"]').innerText()
@@ -155,11 +172,67 @@ for (const viewport of VIEWPORTS) {
   }
   if (layout.hiddenLogins) fail(`${tag}: ${layout.hiddenLogins} login row(s) clipped out of the list`)
 
+  if (tag === '3440x1440') {
+    const sidebarQuota = page.locator('[data-testid="sidebar-quota-pool"]')
+    if ((await sidebarQuota.count()) !== 1) fail(`${tag}: sidebar quota rail missing`)
+    else if (!(await sidebarQuota.isVisible())) fail(`${tag}: sidebar quota rail hidden`)
+    else {
+      const sidebarRows = await page.locator('[data-testid="quota-provider-row"]').evaluateAll((els) =>
+        els.map((el) => {
+          const labelEl = el.querySelector('[data-testid="quota-provider-label"]')
+          const summaryEl = el.querySelector('[data-testid="quota-provider-summary"]')
+          return {
+            provider: el.getAttribute('data-provider'),
+            label: labelEl?.textContent?.trim() ?? '',
+            summary: summaryEl?.textContent?.trim() ?? '',
+            labelWidth: labelEl?.getBoundingClientRect().width ?? 0,
+            labelClipped: labelEl ? labelEl.scrollWidth > labelEl.clientWidth + 1 : true,
+            summaryOverflow: summaryEl ? getComputedStyle(summaryEl).textOverflow : '',
+          }
+        }),
+      )
+      if (sidebarRows.length !== 10) fail(`${tag}: sidebar quota rail expected 10 rows, got ${sidebarRows.length}`)
+      for (const row of sidebarRows) {
+        const id = row.provider?.split(':').pop() ?? ''
+        const name = PROVIDER_LABELS[id]
+        if (!name || row.label !== name) fail(`${tag}: sidebar quota row ${row.provider} label "${row.label}" != "${name}"`)
+        if (!(row.labelWidth > 0)) fail(`${tag}: sidebar quota row ${row.provider} label is not visible`)
+        if (row.labelClipped) fail(`${tag}: sidebar quota row ${row.provider} label is clipped`)
+        if (row.summaryOverflow !== 'ellipsis') fail(`${tag}: sidebar quota row ${row.provider} summary does not ellipsize`)
+      }
+      const copilotRow = sidebarRows.find((r) => r.provider === 'gateway:copilot')
+      if (!copilotRow || copilotRow.summary !== 'Unlimited') {
+        fail(`${tag}: sidebar Copilot row should show Unlimited, got "${copilotRow?.summary ?? 'missing'}"`)
+      }
+      const vercelRow = sidebarRows.find((r) => r.provider === 'gateway:vercel')
+      if (!vercelRow || !vercelRow.summary.includes('Token Pass')) {
+        fail(`${tag}: sidebar Vercel row summary missing Token Pass, got "${vercelRow?.summary ?? 'missing'}"`)
+      }
+    }
+  }
+
   if (SHOTS) {
     await page.screenshot({
       path: path.join(SHOTS, `fleet-usage-magpie-${tag}.png`),
       fullPage: true,
     })
+    const providersCard = page.locator('[data-card="llm-logins"]')
+    await providersCard.scrollIntoViewIfNeeded()
+    await providersCard.screenshot({
+      path: path.join(SHOTS, `fleet-usage-magpie-providers-${tag}.png`),
+    })
+    const lockoutsCard = page.locator('[data-testid="capacity-card"]')
+    await lockoutsCard.scrollIntoViewIfNeeded()
+    await lockoutsCard.screenshot({
+      path: path.join(SHOTS, `fleet-usage-magpie-lockouts-${tag}.png`),
+    })
+    if (tag === '3440x1440') {
+      const sidebarQuota = page.locator('[data-testid="sidebar-quota-pool"]')
+      await sidebarQuota.scrollIntoViewIfNeeded()
+      await sidebarQuota.screenshot({
+        path: path.join(SHOTS, 'fleet-usage-magpie-sidebar-quota-3440x1440.png'),
+      })
+    }
   }
   log(`${tag}: 10 providers, 8 in-flight, 6 lockouts, 12 logins, overflow=0`)
   await ctx.close()
