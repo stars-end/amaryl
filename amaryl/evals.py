@@ -527,12 +527,32 @@ def _iter_jsonl_lines(path: Path):
         return
 
 
+_ACCOUNT_LABEL_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*@\s*[^\s@]+@[^\s@]+\s*(.*)$")
+
+
+def _clean_provider_name(raw: str) -> str:
+    """Strip a `slug@login-email` account part from a provider label, keeping any trailing note.
+
+    `kiro@user@example.com (IAM Identity Center)` becomes `Kiro (IAM Identity Center)`. Labels
+    without a login-email account part are returned unchanged.
+    """
+    text = raw.strip()
+    m = _ACCOUNT_LABEL_RE.match(text)
+    if not m:
+        return text
+    slug = m.group(1).strip()
+    note = m.group(2).strip()
+    if not slug or not note.endswith((")", "]", "}")):
+        return text
+    return f"{slug.title()} {note}".strip()
+
+
 def _try_provider_name(try_obj: Mapping[str, Any], fallback: str) -> str:
     for key in ("provider", "id", "name"):
         raw = try_obj.get(key)
         if isinstance(raw, str) and raw.strip():
-            return raw.strip()[:64]
-    return fallback.strip()[:64]
+            return _clean_provider_name(raw)[:64]
+    return _clean_provider_name(fallback)[:64]
 
 
 def _sweep_peak_inflight(intervals: Sequence[tuple[float, float]]) -> int:

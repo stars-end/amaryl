@@ -79,6 +79,50 @@ def test_routing_capacity_single_pass_counts_429_1302_upstream_errors_and_pace(t
     assert snap["capacity"]["providers"] == tel["provider_capacity"]
 
 
+def test_capacity_provider_names_strip_login_email_but_logins_keep_account(tmp_path: Path) -> None:
+    # A routing log can label a provider with its login account: "name@email (note)".
+    # Capacity rows must show a clean provider label; the Logins list keeps the account on purpose.
+    raw_label = "kiro@someone@example.com (IAM Identity Center)"
+    routing_dir = tmp_path / "routing"
+    routing_dir.mkdir()
+    f = routing_dir / f"{NOW:%Y-%m-%d}.jsonl"
+    f.write_text(
+        "\n".join([
+            _routing_row(NOW - timedelta(minutes=20), [{"provider": "Claude", "status": 200, "ms": 1_000}]),
+            _routing_row(NOW - timedelta(minutes=10), [{"provider": raw_label, "status": 200, "ms": 1_000}]),
+            _routing_row(NOW - timedelta(minutes=5), [{"provider": raw_label, "status": 200, "ms": 500}], order=[{"provider": raw_label, "pace": 1.1}]),
+        ]),
+        encoding="utf-8",
+    )
+    gw_dir = tmp_path / "gw"
+    gw_dir.mkdir()
+    (gw_dir / "quotas.json").write_text(json.dumps({f"kiro/{raw_label}": {"at": _iso(NOW)}}), encoding="utf-8")
+
+    cfg = BoardConfig(
+        demo=False,
+        usage_gateway_dir=gw_dir,
+        evals_magpie_routing_dir=routing_dir,
+        evals_ledger_path=tmp_path / "missing.jsonl",
+        usage_worker_pool_hosts_file=tmp_path / "pool" / "hosts.json",
+    )
+    evals_tracker = EvalsTracker(cfg, clock=lambda: 1_000.0, now_fn=lambda: NOW)
+
+    def capacity_getter() -> dict[str, Any] | None:
+        return evals_tracker.snapshot(window="24h").get("capacity")
+
+    snap = UsageTracker(cfg, capacity_getter=capacity_getter).snapshot()
+
+    names = [p["provider"] for p in snap["capacity"]["providers"]]
+    assert "Kiro (IAM Identity Center)" in names
+    assert names == ["Claude", "Kiro (IAM Identity Center)"]
+    assert all("@" not in name for name in names)
+
+    # The Logins list still shows the login account so logins can be told apart.
+    kiro_login = next(item for item in snap["logins"]["items"] if item["id"] == "gw:kiro")
+    assert kiro_login["account"] == raw_label
+    assert kiro_login["label"] == "Kiro"
+
+
 def test_routing_capacity_explicit_try_start_overrides_row_timestamp() -> None:
     from pathlib import Path as _P
 
