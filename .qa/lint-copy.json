@@ -1,0 +1,17 @@
+{
+  "ui_copy_paths": ["web/src/*.ts", "web/src/*.tsx"],
+  "exclude_paths": [
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/__tests__/**",
+    "**/__mocks__/**",
+    "**/fixtures/**",
+    "**/*.stories.*",
+    "web/e2e/**",
+    "web/smoke/**",
+    "web/tests/**",
+    "web/dist/**",
+    "amaryl/web_dist/**"
+  ],
+  "banned_file": "scripts/lint-copy/banned-words.txt"
+}

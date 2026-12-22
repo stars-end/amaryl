@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+# Vendored from the upstream plain-prose skill (extended/plain-prose/scripts/lint-copy;
+# rules: its extended/plain-prose/README.md). Self-contained: CI never fetches
+# the other repo. To update, copy the upstream script and word lists, keep the
+# Amaryl notes below, and run `pytest -q tests/test_lint_copy.py`.
+#
+# Amaryl notes:
+# - extract_copy_strings finds JSX text nodes with a small tag scanner, so
+#   TypeScript code between `>` and `<` (generics, arrows, comparisons) is not
+#   read as copy. Copy props and toast calls are read from .ts and .tsx files.
+# - Scope globs, exclusions and the banned-word list live in .qa/lint-copy.json
+#   and scripts/lint-copy/banned-words.txt (see scripts/lint-copy/README.md).
+"""Lint human-facing UI copy for objective defects.
+
+Scope: only user-visible strings in UI copy files (JSX text nodes and string
+literals in common copy props such as title, label, placeholder, aria-label,
+alt, description, and toast/message calls). JSX text nodes are read with a
+small tag scanner; copy props and toast calls are read with a simple regex.
+It never reads code: className, key, data-*, test-id, import/export, and other
+non-copy props are skipped.
+
+Hard fail (exit 1), each finding with file:line and a rule id:
+
+- BANNED_WORD: a phrase from the repo's banned list (docs/DESIGN_SYSTEM.md
+  section 9 when present, or --banned-file). Whole-phrase, case-insensitive.
+- RAW_ENUM: a snake_case token with 2+ underscore-separated lowercase parts
+  rendered as visible text (e.g. item_login_required), not inside a code,
+  className or key prop.
+- INTERNAL_TOKEN: an internal phrase that must never reach a user
+  (deterministic, artifact trail, truth boundary, unified holdings ledger,
+  return to nexus, system integrity compromised, dev-first customer
+  experience, v2 workspace, product placeholder language, requires counsel
+  review).
+- RIA_REDLINE: fiduciary, investment advice, recommended trade, guaranteed
+  alpha, unless the same string or its file is a disclaimer (contains "not
+  investment advice" or "disclaimer", or the file name contains Disclaimer).
+
+Advisory (printed, exit 0): ANTITHESIS (Not X, but Y / X, not Y / X, never Y
+slogans) and LATINATE (Latinate density above a threshold in one string).
+Ordinary English words are never hard-banned beyond the repo list.
+
+Usage:
+    lint-copy [--repo PATH] [--changed-files f1 f2 ...] [--strings-json copy.json]
+             [--banned-file F] [--json]
+
+`--strings-json` lints a draft-copy output file with no file scoping.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+HARD = "hard"
+ADVISORY = "advisory"
+
+# Default UI copy globs. A repo can override them in .qa/lint-copy.json:
+#   {"ui_copy_paths": [...], "exclude_paths": [...], "banned_file": "..."}
+DEFAULT_UI_COPY_PATHS = (
+    "frontend/src/pages/**",
+    "frontend/src/components/**",
+    "frontend/index.html",
+    "apps/web/app/**",
+    "apps/web/components/**",
+)
+# Tests, stories, mocks and fixtures are not shipped copy.
+DEFAULT_EXCLUDE_PATHS = (
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/__tests__/**",
+    "**/*.stories.*",
+    "**/__mocks__/**",
+    "**/fixtures/**",
+)
+DEFAULT_BANNED_FILE = "docs/DESIGN_SYSTEM.md"
+DEFAULT_CONFIG_FILENAME = ".qa/lint-copy.json"
+
+# Internal phrases that must never reach a user; the whole phrase must appear.
+INTERNAL_TOKENS = (
+    "deterministic",
+    "artifact trail",
+    "truth boundary",
+    "unified holdings ledger",
+    "return to nexus",
+    "system integrity compromised",
+    "dev-first customer experience",
+    "v2 workspace",
+    "product placeholder language",
+    "requires counsel review",
+)
+# Registered investment adviser redlines: only hard-fail outside disclaimer context.
+RIA_REDLINES = (
+    "fiduciary",
+    "investment advice",
+    "recommended trade",
+    "guaranteed alpha",
+)
+DISCLAIMER_MARKERS = ("not investment advice", "disclaimer")
+
+# Props whose string values are user-visible copy.
+COPY_PROPS = (
+    "title",
+    "label",
+    "placeholder",
+    "aria-label",
+    "alt",
+    "description",
+    "subtitle",
+    "helper-text",
+    "helperText",
+    "empty-text",
+    "emptyText",
+    "tooltip",
+    "message",
+)
+# Calls whose first string argument is a user-visible toast/message.
+TOAST_CALLS = ("toast", "toast.error", "toast.success", "toast.info", "toast.warning", "notify")
+
+# A snake_case token with 2+ underscore-separated lowercase parts.
+RAW_ENUM_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+){1,}\b")
+
+# "Not X, but Y", "X, not Y" and "X, never Y" slogans.
+ANTITHESIS_RE = re.compile(
+    r"\b[Nn]ot\b\s+[^.,;:!?]{1,40}?,\s*(?:but|and)\s+\w+"  # Not X, but Y
+    r"|\b[^.,;:!?]{1,40}?,\s*(?:not|never)\s+\w+",        # X, not Y / X, never Y
+    re.DOTALL,
+)
+
+# Latinate density: share of words ending in typical Latin suffixes.
+LATINATE_SUFFIX_RE = re.compile(
+    r"\b\w+(?:tion|sion|ment|ance|ence|ity|ize|ise|ate|ify)\b", re.IGNORECASE
+)
+LATINATE_THRESHOLD = 0.2
+
+SECTION_RE = re.compile(r"^##\s+(\d+)\.\s+(.+?)\s*$", re.MULTILINE)
+# A paragraph after the ban list that opens a different rule about naming.
+_GUIDANCE_CUE_RE = re.compile(r"\b(prefer|do not shorten|always|never describe|product name)\b")
+
+
+def parse_banned_from_design_system(text: str, section_number: int = 9) -> list[str]:
+    """Extract the banned-phrase list from a DESIGN_SYSTEM.md "Banned copy" section.
+
+    The list starts at the first paragraph containing a "do not use" cue and
+    runs to the next heading, so it covers both the cue paragraph and the
+    backticked/quoted phrases in the paragraphs that follow it. Parenthetical
+    qualifiers such as "(as a noun)" are dropped; the phrase itself is kept.
+    """
+    sections = list(SECTION_RE.finditer(text))
+    for index, match in enumerate(sections):
+        if match.group(1) != str(section_number):
+            continue
+        end = sections[index + 1].start() if index + 1 < len(sections) else len(text)
+        body = text[match.end():end]
+        phrases: list[str] = []
+        started = False
+        for paragraph in body.split("\n\n"):
+            stripped = paragraph.strip()
+            if not stripped or stripped.startswith("---"):
+                continue
+            if not started:
+                if "do not use" not in stripped.lower() and "banned" not in stripped.lower():
+                    continue
+                started = True
+            elif _GUIDANCE_CUE_RE.search(stripped.lower()):
+                # A later paragraph that states a different rule ("do not
+                # shorten it to X", "prefer verbs of ...") is guidance about
+                # the product name, not a ban on those phrases.
+                break
+            for item in re.findall(r"`([^`]+)`", stripped):
+                for part in re.split(r"\s*/\s*", item):
+                    part = re.sub(r"\s*\(.*?\)\s*", " ", part).strip()
+                    if part:
+                        phrases.append(part)
+            for quoted in re.findall(r"[“\"]([^”\"]+)[”\"]", stripped):
+                phrases.append(quoted.strip())
+        return phrases
+    return []
+
+
+def load_repo_config(repo: Path) -> dict:
+    """Load the optional per-repo UI copy path config from .qa/lint-copy.json."""
+    path = repo / DEFAULT_CONFIG_FILENAME
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_banned_list(path: Path | None) -> list[str]:
+    """Load the banned-phrase list from a plain-text file: one phrase per line."""
+    if path is None or not path.is_file():
+        return []
+    phrases: list[str] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip().lstrip("-*").strip()
+        if line and not line.startswith("#"):
+            phrases.append(line)
+    return phrases
+
+
+def discover_banned_file(repo: Path, explicit: str | None, config: dict) -> Path | None:
+    """Resolve the banned-list file: an explicit --banned-file (cwd-relative or
+    absolute), then the repo config's banned_file, then the repo default."""
+    if explicit:
+        path = Path(explicit)
+        return path if path.is_absolute() else (repo / path if (repo / path).is_file() else path)
+    config_file = config.get("banned_file")
+    for candidate in (config_file if isinstance(config_file, str) else None, DEFAULT_BANNED_FILE):
+        if candidate and (repo / candidate).is_file():
+            return repo / candidate
+    return None
+
+
+def is_ui_copy_path(path: str, ui_copy_paths: tuple[str, ...] | list[str], exclude_paths: tuple[str, ...] | list[str]) -> bool:
+    normalized = path.replace(os.sep, "/").lstrip("./")
+    if any(fnmatch.fnmatch(normalized, pattern) for pattern in exclude_paths):
+        return False
+    return any(fnmatch.fnmatch(normalized, pattern) for pattern in ui_copy_paths)
+
+
+def _strip_js_comments(text: str) -> str:
+    """Blank out // and /* */ comments while preserving newlines and offsets."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n and text[i] != quote:
+                if text[i] == "\\":
+                    out.append(text[i:i + 2])
+                    i += 2
+                    continue
+                out.append("\n" if text[i] == "\n" else text[i])
+                i += 1
+            if i < n:
+                out.append(quote)
+                i += 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("/*", i):
+            i += 2
+            while i < n and not text.startswith("*/", i):
+                out.append("\n" if text[i] == "\n" else "")
+                i += 1
+            i = min(i + 2, n)
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+# JSX tags start with a name (or are a fragment `<>`), and a JSX element can
+# only appear after one of these significant characters or keywords.
+_TAG_NAME_RE = re.compile(r"[A-Za-z_$][\w$.:-]*")
+_JSX_ALLOWED_PREV_CHARS = set("([{,:=?>!&|;")
+_JSX_ALLOWED_PREV_WORDS = {"return", "default", "yield", "await", "case", "else"}
+
+
+def _skip_quoted(text: str, i: int) -> int:
+    """i points at a quote char; return the index just past the closing quote."""
+    quote = text[i]
+    i += 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        if quote == "`" and ch == "$" and i + 1 < n and text[i + 1] == "{":
+            i = _skip_braces(text, i + 1)
+            continue
+        i += 1
+    return n
+
+
+def _skip_braces(text: str, i: int) -> int:
+    """i points at '{'; return the index just past its matching '}'."""
+    depth = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            i = _skip_quoted(text, i)
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+class _JsxTextScanner:
+    """Collect JSX text nodes (offset, rendered text) from comment-free TSX.
+
+    A small recursive scanner tracks real JSX tags instead of treating every
+    `>...<` pair as a text node: a tag only counts when its opening tag parses
+    and has a matching closing tag (or closes itself), so code generics, arrows
+    and comparisons are left alone.
+    """
+
+    def __init__(self, text: str):
+        self.text = text
+        self.n = len(text)
+        self.nodes: list[tuple[int, str]] = []
+
+    def parse_element(self, i: int, limit: int) -> tuple[int, bool]:
+        text, n = self.text, self.n
+        if i >= limit or text[i] != "<":
+            return i, False
+        j = i + 1
+        if j < limit and text[j] == ">":
+            tag = ""
+            j += 1
+        elif j < limit and text[j] == "/":
+            return i, False
+        else:
+            match = _TAG_NAME_RE.match(text, j)
+            if not match or match.end() > limit:
+                return i, False
+            tag = match.group(0)
+            j = match.end()
+            closed = False
+            while j < limit:
+                ch = text[j]
+                if ch in "'\"`":
+                    j = _skip_quoted(text, j)
+                    continue
+                if ch == "{":
+                    j = _skip_braces(text, j)
+                    continue
+                if ch == "/" and j + 1 < limit and text[j + 1] == ">":
+                    return j + 2, True
+                if ch == ">":
+                    j += 1
+                    closed = True
+                    break
+                if ch == "<":
+                    return i, False
+                j += 1
+            if not closed:
+                return i, False
+
+        saved = len(self.nodes)
+        while j < min(limit, n):
+            ch = text[j]
+            if ch == "{":
+                end = min(_skip_braces(text, j), limit)
+                self.scan_code(j + 1, end - 1)
+                j = end
+                continue
+            if ch == "<":
+                if j + 1 < limit and text[j + 1] == "/":
+                    if not tag:
+                        if j + 2 < limit and text[j + 2] == ">":
+                            return j + 3, True
+                        del self.nodes[saved:]
+                        return i, False
+                    match = _TAG_NAME_RE.match(text, j + 2)
+                    if not match or match.group(0) != tag:
+                        del self.nodes[saved:]
+                        return i, False
+                    k = match.end()
+                    while k < limit and text[k].isspace():
+                        k += 1
+                    if k < limit and text[k] == ">":
+                        return k + 1, True
+                    del self.nodes[saved:]
+                    return i, False
+                end, ok = self.parse_element(j, limit)
+                if not ok:
+                    del self.nodes[saved:]
+                    return i, False
+                j = end
+                continue
+            k = j
+            while k < limit and text[k] not in "<{":
+                k += 1
+            chunk = text[j:k]
+            if chunk.strip():
+                rendered = " ".join(chunk.split())
+                self.nodes.append((j, rendered))
+            j = k
+        del self.nodes[saved:]
+        return i, False
+
+    def scan_code(self, start: int, limit: int) -> None:
+        text = self.text
+        i = start
+        prev_sig = ""
+        prev_word = ""
+        while i < limit:
+            ch = text[i]
+            if ch in "'\"`":
+                i = min(_skip_quoted(text, i), limit)
+                prev_sig = "str"
+                prev_word = ""
+                continue
+            if ch.isalpha() or ch in "_$":
+                j = i
+                while j < limit and (text[j].isalnum() or text[j] in "_$"):
+                    j += 1
+                prev_word = text[i:j]
+                prev_sig = "id"
+                i = j
+                continue
+            if ch == "<":
+                nxt = text[i + 1] if i + 1 < limit else ""
+                if nxt == ">" or nxt.isalpha() or nxt in "_$":
+                    allowed = (
+                        prev_sig in _JSX_ALLOWED_PREV_CHARS
+                        or prev_sig == ""
+                        or prev_word in _JSX_ALLOWED_PREV_WORDS
+                    )
+                    if allowed:
+                        end, ok = self.parse_element(i, limit)
+                        if ok:
+                            i = end
+                            prev_sig = "jsx"
+                            prev_word = ""
+                            continue
+                prev_sig = "<"
+                prev_word = ""
+                i += 1
+                continue
+            if ch == "{":
+                end = min(_skip_braces(text, i), limit)
+                self.scan_code(i + 1, end - 1)
+                i = end
+                prev_sig = "}"
+                prev_word = ""
+                continue
+            if not ch.isspace():
+                prev_sig = ch
+                prev_word = ""
+            i += 1
+
+    def collect(self) -> list[tuple[int, str]]:
+        self.scan_code(0, self.n)
+        return self.nodes
+
+
+def extract_copy_strings(text: str) -> list[tuple[int, str]]:
+    """Extract user-visible strings as (line, text) from a .tsx/.jsx/.ts source.
+
+    This is a small scanner, not a full parser. It yields:
+    - JSX text nodes (text between JSX tags, skipped inside { ... } expressions);
+    - string literals (or template literals) in common copy props;
+    - the first string argument of common toast/message calls.
+    """
+    source = _strip_js_comments(text)
+    found: list[tuple[int, str]] = []
+    # 1. JSX text nodes from real JSX elements only (see _JsxTextScanner).
+    for offset, rendered in _JsxTextScanner(source).collect():
+        found.append((_line_of(source, offset), rendered))
+    # 2. String literals in copy props and toast calls.
+    prop_re = re.compile(
+        r"(?<![\w.-])(?P<name>" + "|".join(re.escape(p) for p in COPY_PROPS + TOAST_CALLS) + r")"
+        r"(?:\s*=\s*(?:\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'|`\{?(?P<tq>[^`]*)\}?)"
+        r"|\s*\(\s*(?:\"(?P<cdq>[^\"]*)\"|'(?P<csq>[^']*)'|`(?P<ctq>[^`]*)`))",
+    )
+    for match in prop_re.finditer(source):
+        value = next((g for g in match.group("dq", "sq", "tq", "cdq", "csq", "ctq") if g is not None), None)
+        if value is None or not value.strip():
+            continue
+        found.append((_line_of(source, match.start()), value))
+    return found
+
+
+_DISCLAIMER_RE = re.compile(r"not investment advice|disclaimer", re.IGNORECASE)
+
+
+def _is_disclaimer(value: str, file_is_disclaimer: bool) -> bool:
+    return file_is_disclaimer or bool(_DISCLAIMER_RE.search(value))
+
+
+def _phrase_pattern(phrase: str) -> re.Pattern[str]:
+    return re.compile(r"(?<![\w-])" + re.escape(phrase) + r"(?![\w-])", re.IGNORECASE)
+
+
+def lint_strings(
+    strings: list[tuple[int, str]],
+    *,
+    banned: list[str] = (),
+    file_is_disclaimer: bool = False,
+) -> list[dict]:
+    """Return findings for one file's extracted copy strings."""
+    findings: list[dict] = []
+    banned_patterns = [(phrase, _phrase_pattern(phrase)) for phrase in banned]
+    for line, value in strings:
+        for phrase, pattern in banned_patterns:
+            if pattern.search(value):
+                findings.append({"rule": "BANNED_WORD", "line": line, "severity": HARD,
+                                 "match": phrase, "text": value})
+        for match in RAW_ENUM_RE.finditer(value):
+            token = match.group(0)
+            # Only flag tokens with 2+ underscore-separated parts; the regex
+            # already enforces that, but keep the guard explicit.
+            if "_" in token:
+                findings.append({"rule": "RAW_ENUM", "line": line, "severity": HARD,
+                                 "match": token, "text": value})
+        for phrase in INTERNAL_TOKENS:
+            if _phrase_pattern(phrase).search(value):
+                findings.append({"rule": "INTERNAL_TOKEN", "line": line, "severity": HARD,
+                                 "match": phrase, "text": value})
+        if not _is_disclaimer(value, file_is_disclaimer):
+            for phrase in RIA_REDLINES:
+                if _phrase_pattern(phrase).search(value):
+                    findings.append({"rule": "RIA_REDLINE", "line": line, "severity": HARD,
+                                 "match": phrase, "text": value})
+        if ANTITHESIS_RE.search(value):
+            findings.append({"rule": "ANTITHESIS", "line": line, "severity": ADVISORY,
+                             "match": ANTITHESIS_RE.search(value).group(0).strip(), "text": value})
+        words = re.findall(r"[A-Za-z]+", value)
+        if len(words) >= 6:
+            latinate = sum(1 for word in words if LATINATE_SUFFIX_RE.fullmatch(word))
+            if latinate / len(words) > LATINATE_THRESHOLD:
+                findings.append({"rule": "LATINATE", "line": line, "severity": ADVISORY,
+                                 "match": f"{latinate}/{len(words)} Latinate words", "text": value})
+    return findings
+
+
+def lint_file(repo: Path, rel_path: str, banned: list[str]) -> list[dict]:
+    path = repo / rel_path
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    file_is_disclaimer = "disclaimer" in Path(rel_path).stem.lower()
+    findings = lint_strings(extract_copy_strings(text), banned=banned, file_is_disclaimer=file_is_disclaimer)
+    for finding in findings:
+        finding["file"] = rel_path
+    return findings
+
+
+def format_finding(finding: dict) -> str:
+    return f"{finding['file']}:{finding['line']}: {finding['rule']} [{finding['severity']}]: {finding['match']!r} in {finding['text']!r}"
+
+
+def read_changed_files_file(path: str) -> list[str]:
+    """Read an exact path list: NUL-delimited when NUL bytes are present, else one path per line."""
+    raw = sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
+    text = raw.decode("utf-8", "surrogateescape")
+    if "\0" in text:
+        return [part for part in text.split("\0") if part]
+    return [line for line in text.split("\n") if line]
+
+
+def git_changed_files(repo: Path, base_ref: str) -> list[str]:
+    """Repo-relative paths changed on this branch (never silently empty)."""
+    import subprocess
+    try:
+        out = subprocess.check_output(
+            ["git", "diff", "--no-renames", "--name-only", "-z", f"{base_ref}...HEAD"],
+            cwd=repo, stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise SystemExit(
+            f"lint-copy: cannot discover changed files in {repo} against {base_ref}: {exc}; "
+            "pass --changed-files"
+        ) from exc
+    return sorted({part.decode("utf-8", "surrogateescape") for part in out.split(b"\0") if part})
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo", default=".", help="repository root (default: cwd)")
+    parser.add_argument("--changed-files", nargs="*", default=None,
+                        help="only lint these repo-relative paths that are in UI copy scope")
+    parser.add_argument("--changed-files-file", default=None,
+                        help="file with the exact changed-path list (NUL- or newline-separated), "
+                             "as dx-pr-gates hands to a selected check; '-' reads stdin")
+    parser.add_argument("--strings-json", default=None,
+                        help="lint a draft-copy JSON output file (no file scoping)")
+    parser.add_argument("--banned-file", default=None, help="plain-text banned phrase list (one per line)")
+    parser.add_argument("--base-ref", default="origin/master", help="base ref for git diff when --changed-files is omitted")
+    parser.add_argument("--json", action="store_true", help="emit findings as JSON")
+    args = parser.parse_args(argv)
+
+    repo = Path(args.repo).resolve()
+    config = load_repo_config(repo)
+    ui_copy_paths = tuple(config.get("ui_copy_paths") or DEFAULT_UI_COPY_PATHS)
+    exclude_paths = tuple(config.get("exclude_paths") or DEFAULT_EXCLUDE_PATHS)
+    banned_file = discover_banned_file(repo, args.banned_file, config)
+    banned: list[str] = []
+    if banned_file is not None:
+        text = banned_file.read_text(encoding="utf-8", errors="replace")
+        # A markdown design system carries the list in its "Banned copy"
+        # section; any other file is a plain one-phrase-per-line list.
+        if banned_file.suffix.lower() == ".md":
+            banned = parse_banned_from_design_system(text)
+        banned = banned or load_banned_list(banned_file)
+
+    findings: list[dict] = []
+    if args.strings_json:
+        data = json.loads(Path(args.strings_json).read_text(encoding="utf-8"))
+        items = data.get("strings", data) if isinstance(data, dict) else data
+        for item in items:
+            if isinstance(item, str):
+                findings.extend(lint_strings([(1, item)], banned=banned))
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                file = item.get("file", args.strings_json)
+                file_findings = lint_strings([(int(item.get("line", 1)), item["text"])], banned=banned,
+                                             file_is_disclaimer="disclaimer" in str(file).lower())
+                for finding in file_findings:
+                    finding["file"] = file
+                findings.extend(file_findings)
+    else:
+        if args.changed_files_file:
+            # An empty value (e.g. "${DX_SELECTED_CHANGED_FILES_FILE:-}") means
+            # the runner supplied no list; fall through to normal discovery.
+            candidates = read_changed_files_file(args.changed_files_file)
+        elif args.changed_files is not None:
+            candidates = args.changed_files
+        else:
+            candidates = git_changed_files(repo, args.base_ref)
+        for rel_path in candidates:
+            if rel_path.startswith("\""):
+                rel_path = rel_path.strip('"')
+            if not is_ui_copy_path(rel_path, ui_copy_paths, exclude_paths):
+                continue
+            if not (repo / rel_path).is_file():
+                continue
+            findings.extend(lint_file(repo, rel_path, banned))
+
+    hard = [f for f in findings if f["severity"] == HARD]
+    if args.json:
+        print(json.dumps({"findings": findings, "hard": len(hard), "advisory": len(findings) - len(hard)}, indent=2))
+    else:
+        for finding in findings:
+            print(format_finding(finding))
+        if findings:
+            print(f"lint-copy: {len(hard)} hard, {len(findings) - len(hard)} advisory")
+        else:
+            print("lint-copy: OK (no findings)")
+    return 1 if hard else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

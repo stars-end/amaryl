@@ -1,0 +1,14 @@
+# Amaryl UI copy banned words. From the plain-prose skill's hygiene rules
+# (hype and self-congratulation; see scripts/lint-copy/README.md).
+# One phrase per line, matched whole-phrase and case-insensitive. Keep the list
+# short: only words that inflate a claim or mislead, never ordinary English.
+seamless
+seamlessly
+effortless
+effortlessly
+robust
+powerful
+cutting-edge
+blazing-fast
+magical
+empower
