@@ -36,6 +36,7 @@
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
+ *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  */
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -1421,6 +1422,21 @@ const usage = {
  * the accounts too, the way the real usage payload does.
  */
 const agyAccounts = { on: false, active: 'primary', spare: false, fail: false }
+
+/**
+ * Synthetic `[web.leads.<slug>] display_name` fixtures, off until `/__fixture/lead-display` switches
+ * them on: the board's lead rows then carry `display_name`, the way the real serializer emits it
+ * for a configured lead. Reset by `/__fixture/reset`.
+ */
+const leadDisplayNames = { on: false }
+const boardWithLeadDisplayNames = () => {
+  if (!leadDisplayNames.on) return emptyBoard
+  const names = { 'lumen-park': 'Lumen Park Studio', 'quill-ferry': 'Quill Ferry' }
+  return {
+    ...emptyBoard,
+    leads: emptyBoard.leads.map((row) => (names[row.slug] ? { ...row, display_name: names[row.slug] } : row)),
+  }
+}
 const agyAccountsPayload = () => accountFixture(agyAccounts.active, { withSpare: agyAccounts.spare })
 const usageWithAgy = () =>
   agyAccounts.on
@@ -1779,7 +1795,7 @@ const server = createServer(async (req, res) => {
       })
       return undefined
     }
-    if (p === '/api/board') return json(res, emptyBoard)
+    if (p === '/api/board') return json(res, boardWithLeadDisplayNames())
     if (p === '/api/queue') return json(res, liveQueue())
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
     if (detailMatch) {
@@ -2101,6 +2117,10 @@ const server = createServer(async (req, res) => {
       agyAccounts.fail = url.searchParams.get('fail') === '1'
       return json(res, { ok: true, on: agyAccounts.on, active: agyAccounts.active, spare: agyAccounts.spare, fail: agyAccounts.fail })
     }
+    if (p === '/__fixture/lead-display') {
+      leadDisplayNames.on = url.searchParams.get('off') !== '1'
+      return json(res, { ok: true, on: leadDisplayNames.on })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       poolHostsMode = ''
@@ -2108,6 +2128,7 @@ const server = createServer(async (req, res) => {
       boundGatesOn = false
       reviewFixture = 'valid'
       Object.assign(agyAccounts, { on: false, active: 'primary', spare: false, fail: false })
+      leadDisplayNames.on = false
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()

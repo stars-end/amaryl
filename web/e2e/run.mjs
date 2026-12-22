@@ -94,6 +94,8 @@ const SPECS = [
   'reviewArtifact.e2e.mjs',
   'openReview.e2e.mjs',
   'reviewVerdict.e2e.mjs',
+  // Appended last so every earlier spec keeps its CI shard (the shards take every n-th spec).
+  'leadDisplayName.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
