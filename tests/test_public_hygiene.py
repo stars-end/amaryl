@@ -576,6 +576,84 @@ def test_scheduled_workflow_runs_all_refs_audit() -> None:
     assert len(cron.group(1).split()) == 5
 
 
+def _codeql_workflow_blocks(text: str) -> dict[str, list[str]]:
+    """Split a workflow into its top-level `jobs.<name>` step blocks.
+
+    Returns a map from job name to the list of step blocks (one entry per
+    `- uses:`/`- name:` item, with its leading indentation removed). Parsing is
+    deliberately textual, like the other workflow assertions here: the project
+    does not depend on a YAML library.
+    """
+    jobs_text = text[text.index("\njobs:\n"):]
+    job_names = [m.group(1) for m in re.finditer(r"^  ([A-Za-z0-9_-]+):\s*$", jobs_text, re.M)]
+    blocks: dict[str, list[str]] = {}
+    for index, name in enumerate(job_names):
+        start = jobs_text.index(f"\n  {name}:\n")
+        end = jobs_text.index(f"\n  {job_names[index + 1]}:\n") if index + 1 < len(job_names) else len(jobs_text)
+        body = jobs_text[start:end]
+        steps_at = body.find("\n    steps:\n")
+        steps = [] if steps_at == -1 else [
+            block.strip("\n")
+            for block in re.split(r"\n      - ", "\n" + body[steps_at + len("\n    steps:\n"):])
+            if block.strip()
+        ]
+        blocks[name] = steps
+    return blocks
+
+
+def test_codeql_workflow_is_one_job_per_run_and_cancels_superseded_scans() -> None:
+    """Code scanning must stay affordable: every job of a run bills as a whole
+    rounded minute, and a pull request is re-scanned for every push and rebase.
+
+    So one run of the CodeQL workflow is exactly one job, whatever it scans:
+    language detection is a step inside that job and each changed language is
+    analyzed there too. A detect job plus a per-language matrix cost several
+    rounded job-minutes per push.
+    """
+    repo = Path(__file__).resolve().parent.parent
+    text = (repo / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8")
+
+    jobs = _codeql_workflow_blocks(text)
+    assert list(jobs) == ["analyze"], f"expected exactly one job, found {list(jobs)}"
+    assert "strategy:" not in text and "matrix:" not in text, "a matrix fans out into one job per language"
+
+    # A new head of the same pull request cancels the scan it supersedes.
+    concurrency = text[text.index("\nconcurrency:\n"):text.index("\npermissions:\n")]
+    assert re.search(r"group:.*github\.event\.pull_request\.number", concurrency), concurrency
+    assert re.search(r"cancel-in-progress:.*== 'pull_request'", concurrency), concurrency
+
+    # Detection runs inside the one job and gates the analysis steps.
+    steps = jobs["analyze"]
+    detect = [s for s in steps if s.startswith("name: Detect changed languages")]
+    assert len(detect) == 1, "language detection must be a step in the analysis job"
+    assert "id: languages" in detect[0]
+    assert "GITHUB_OUTPUT" in detect[0]
+
+    # Kept from the previous shape: drafts are skipped, there is no push to
+    # main, and the nightly schedule keeps the main baseline.
+    assert "if: github.event_name != 'pull_request' || github.event.pull_request.draft == false" in text
+    triggers = text[text.index("\non:\n"):text.index("\nconcurrency:\n")]
+    assert "push:" not in triggers, "main is scanned by the nightly schedule, not on every push"
+    assert re.search(r"schedule:\s*\n\s*- cron:", triggers)
+
+    # Every PR head still uploads results, one analysis per language under a
+    # stable category: code scanning keys alerts on it, so changing a category
+    # or collapsing languages into one analysis reopens every alert.
+    analyzes = [s for s in steps if "github/codeql-action/analyze@" in s]
+    categories = [re.search(r'category:\s*"/language:([^"]+)"', s) for s in analyzes]
+    assert all(categories), [s for s, c in zip(analyzes, categories) if c is None]
+    assert sorted(c.group(1) for c in categories if c) == ["actions", "javascript-typescript", "python"]
+    inits = [s for s in steps if "github/codeql-action/init@" in s]
+    assert len(inits) == len(analyzes) == 3
+    for init, analyze, category in zip(inits, analyzes, (c.group(1) for c in categories if c)):
+        language = "python" if category == "python" else category
+        assert re.search(rf"languages:\s*{re.escape(language)}\s*$", init, re.M), init
+        gate = re.search(r"if: (steps\.languages\.outputs\.\w+) == 'true'", init)
+        assert gate, "each language step must be gated on the detection output"
+        assert f"if: {gate.group(1)} == 'true'" in analyze, "init and analyze must share one gate"
+        assert "build-mode: none" in init
+
+
 def test_sidebar_config_parsing_and_health_exposure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
     from amaryl.web.server import create_app

@@ -1,22 +1,34 @@
 name: CodeQL
 
 # Cost: analyze a PR head once, in the languages it changed, and scan main once
-# a night. A 24h measurement before this change spent ~127 job-min/day: ~88 on
-# pull request runs, ~32 re-scanning main after every landing (a rebase-merged
-# PR head was already analyzed by its PR run), and ~6 on the nightly scan.
-# This workflow therefore:
+# a night. Every job of a run bills as a whole rounded minute, so the shape of
+# the run matters as much as what it scans. An earlier 24h measurement of this
+# workflow spent ~127 job-min/day; after that landed, a single PR run was still
+# 2 to 4 jobs (a 9 second detect job plus one analysis job per language), and
+# with ~2.9 runs per PR (each push and each rebase is a new head) that added up
+# to 355 billed job-min/day. This workflow therefore:
+#   - runs one job per run: language detection is a step inside the analysis
+#     job, and every language the PR changed is analyzed in that same job, so a
+#     run bills exactly one rounded job-minute however many languages changed;
+#   - exits that one job quickly when no scanned language changed, while still
+#     reporting a passing check, so a required CodeQL check cannot hang;
+#   - cancels a superseded run of the same pull request as soon as the next head
+#     is pushed, so a head that is about to be replaced is not scanned;
 #   - does not run on push to main: the nightly schedule (02:27 UTC) runs the
 #     full scan across python, javascript-typescript and actions and keeps the
 #     main baseline that PR alert comparison uses;
 #   - runs on pull requests only for opened, synchronize, reopened and
-#     ready_for_review, skips drafts, and cancels superseded runs;
+#     ready_for_review, and skips drafts;
 #   - analyzes only the languages whose files the PR changed (diffed from the
 #     merge base), so a web-only PR does not pay for python or actions; the
-#     actions leg runs only when workflow or composite action files changed;
-#   - always reports a check on non-draft PRs, even when no scanned language
-#     changed, so a required CodeQL check cannot hang.
-# Manual dispatches run the full scan. Covers the same languages as the default
-# setup this replaces (python, javascript-typescript, actions).
+#     actions leg runs only when workflow or composite action files changed.
+# Each language keeps its own init/analyze pair with a stable category
+# (/language:<language>). Code scanning keys alerts on that category, so it
+# must not change: one analyze over several languages would stamp all of them
+# with a single category, and every alert of the other languages would reopen
+# under a new identity. Manual dispatches run the full scan. Covers the same
+# languages as the default setup this replaces (python, javascript-typescript,
+# actions).
 on:
   schedule:
     - cron: "27 2 * * *"
@@ -24,6 +36,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
+# One run per pull request at a time: a new head cancels the scan of the head
+# it supersedes, which is the cheapest possible scan (zero job-minutes). The
+# scheduled and manual runs are keyed on their ref and never cancel each other.
 concurrency:
   group: codeql-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -32,31 +47,28 @@ permissions:
   contents: read
 
 jobs:
-  # One cheap job decides what the analyze job below does:
-  #   - pull_request: analyze only the languages whose files changed, and only
-  #     if this run is still for the PR's current head.
-  #   - schedule and dispatch: full scan.
-  # The selected matrix is passed to the analyze job below.
-  changes:
-    name: Detect changed languages
+  analyze:
+    name: CodeQL
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: read
-      # Reading the pull request's current head (see the pull request branch of
-      # the selection script below).
+      # Reading the pull request's current head (see the selection script below).
       pull-requests: read
-    outputs:
-      matrix: ${{ steps.languages.outputs.matrix }}
-      run: ${{ steps.languages.outputs.run }}
+      actions: read
+      security-events: write
     steps:
       - uses: actions/checkout@v5
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0  # the base commit must be resolvable for the diff
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Select the languages to analyze
+      # Decides which of the language steps below do any work. Steps are gated
+      # on the selection rather than the job being skipped: a job skipped by if:
+      # reports no check, and a PR that changed no scanned language must still
+      # report a passing CodeQL check.
+      - name: Detect changed languages
         id: languages
         env:
           EVENT: ${{ github.event_name }}
@@ -110,61 +122,50 @@ jobs:
             python=true; javascript=true; actions=true
           fi
 
-          include=""
-          add() {
-            [ -z "$include" ] || include="$include,"
-            include="$include{\"language\":\"$1\",\"build-mode\":\"none\"}"
-          }
-          if [ "$python" = true ]; then add python; fi
-          if [ "$javascript" = true ]; then add javascript-typescript; fi
-          if [ "$actions" = true ]; then add actions; fi
-          if [ -z "$include" ]; then
-            # Nothing changed in a scanned language: keep a valid matrix and
-            # let the analyze job report a passing check with its steps gated.
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            include='{"language":"python","build-mode":"none"}'
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-          echo "matrix={\"include\":[$include]}" >> "$GITHUB_OUTPUT"
+          for language in python javascript actions; do
+            echo "$language=${!language}" >> "$GITHUB_OUTPUT"
+          done
 
-  analyze:
-    name: CodeQL (${{ matrix.language }})
-    needs: changes
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # The actions leg needs no build, no toolchain and no interpreter: just
-    # checkout, then init/analyze. Everything with a build runs on the full image.
-    runs-on: ${{ matrix.language == 'actions' && 'ubuntu-slim' || 'ubuntu-24.04' }}
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      security-events: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
-    steps:
-      # Steps are gated on the selection rather than skipping the job: a job
-      # skipped by if: reports no check, and a PR that changed no scanned
-      # language must still report a passing CodeQL check.
-      # Default checkout (PR merge ref): CodeQL's PR-diff view needs the merge
-      # commit to compute the base.
-      - uses: actions/checkout@v5
-        if: needs.changes.outputs.run == 'true'
+      # One analysis per language, each with its own stable category (see the
+      # workflow comment). All of them run in this single job so the run bills
+      # one rounded job-minute. Each analyze reads the config its own init
+      # just wrote, so the pairs are independent of one another.
       - uses: actions/setup-python@v5
-        if: needs.changes.outputs.run == 'true' && matrix.language == 'python'
+        if: steps.languages.outputs.python == 'true'
         with:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install amaryl (so CodeQL resolves the package's imports)
-        if: needs.changes.outputs.run == 'true' && matrix.language == 'python'
+        if: steps.languages.outputs.python == 'true'
         run: python -m pip install -e ".[dev]"
+
       - uses: github/codeql-action/init@v4
-        if: needs.changes.outputs.run == 'true'
+        if: steps.languages.outputs.python == 'true'
         with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          languages: python
+          build-mode: none
       - uses: github/codeql-action/analyze@v4
-        if: needs.changes.outputs.run == 'true'
+        if: steps.languages.outputs.python == 'true'
         with:
-          category: "/language:${{ matrix.language }}"
+          category: "/language:python"
+
+      - uses: github/codeql-action/init@v4
+        if: steps.languages.outputs.javascript == 'true'
+        with:
+          languages: javascript-typescript
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        if: steps.languages.outputs.javascript == 'true'
+        with:
+          category: "/language:javascript-typescript"
+
+      - uses: github/codeql-action/init@v4
+        if: steps.languages.outputs.actions == 'true'
+        with:
+          languages: actions
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        if: steps.languages.outputs.actions == 'true'
+        with:
+          category: "/language:actions"
