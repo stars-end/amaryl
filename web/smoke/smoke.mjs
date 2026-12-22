@@ -220,12 +220,34 @@ async function openLead(page, key) {
   await page.keyboard.press('Control+k')
   const input = page.locator('[cmdk-input]')
   await input.waitFor({ state: 'visible', timeout: 5000 })
-  // cmdk filters on "<label> <group> <sub> <id>"; the trailing id `s:<key>` is the unambiguous part.
-  await input.fill(`s:${key}`)
-  // The item's `data-value` ends with its id (`s:session-a:oc`); that is the unambiguous handle.
-  const item = page.locator(`[cmdk-item][data-value$="s:${key}"]`)
-  await item.first().waitFor({ state: 'visible', timeout: 5000 })
-  await item.first().click()
+  const query = `s:${key}`
+  // The palette re-freezes its rows and clears the query whenever the sessions list refreshes
+  // (an account switch, a turn-complete event or the 15s poll); an unfiltered palette omits the
+  // currently focused idle session. Wait on the rendered row itself, re-applying the filter if
+  // a refresh clears it, and select the row in the frame it is present so a late refresh cannot
+  // pull it out from under the click. The row's `data-value` ends with its id (`s:session-a:oc`).
+  for (;;) {
+    await input.fill(query)
+    const outcome = await page.waitForFunction(
+      (q) => {
+        const el = document.querySelector('[cmdk-input]')
+        if (!el) return 'closed'
+        const row = [...document.querySelectorAll('[cmdk-item]')].find((item) =>
+          (item.getAttribute('data-value') || '').endsWith(q),
+        )
+        if (row && row.getClientRects().length > 0) {
+          row.click()
+          return 'clicked'
+        }
+        return el.value === q ? false : 'reset'
+      },
+      query,
+      { timeout: 10000 },
+    )
+    const result = await outcome.jsonValue()
+    if (result === 'clicked') break
+    if (result === 'closed') throw new Error(`palette closed before opening s:${key}`)
+  }
   await input.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
   await page.waitForTimeout(150)
 }
