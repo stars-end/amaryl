@@ -710,7 +710,9 @@ export interface SidebarQuotaProviderRow {
   source: 'gateway' | 'agy'
   label: string
   windows: SidebarQuotaWindow[]
+  /** Compact one-line summary (`Unlimited` for unlimited plans). */
   windowsText: string
+  unlimited: boolean
   tightestPct: number
   tone: SidebarGaugeTone
   title: string
@@ -727,7 +729,8 @@ function quotaProviderRow(
   provider: UsageProvider,
 ): SidebarQuotaProviderRow | null {
   const windows = (provider.windows ?? []).filter((w) => typeof w.left_pct === 'number' && Number.isFinite(w.left_pct))
-  if (windows.length === 0) return null
+  const unlimited = Boolean(provider.unlimited) || (windows.length > 0 && windows.every((w) => Boolean(w.unlimited)))
+  if (windows.length === 0 && !unlimited) return null
   const label = String(provider.label || provider.id || 'Provider').trim() || 'Provider'
   const mapped: SidebarQuotaWindow[] = windows.map((w) => {
     const leftPct = Math.max(0, Math.min(100, w.left_pct))
@@ -739,15 +742,18 @@ function quotaProviderRow(
     }
   })
   const tightest = mapped.reduce((low, cur) => (cur.leftPct < low.leftPct ? cur : low), mapped[0])
-  const windowsText = mapped.map((w) => `${w.label} ${Math.round(w.leftPct)}%`).join(' · ')
+  const windowsText = unlimited
+    ? 'Unlimited'
+    : mapped.map((w) => `${w.label} ${Math.round(w.leftPct)}%`).join(' · ')
   return {
     key: `${source}:${provider.id || index}`,
     source,
     label,
     windows: mapped,
     windowsText,
-    tightestPct: tightest.leftPct,
-    tone: tightest.tone,
+    unlimited,
+    tightestPct: unlimited ? 100 : tightest.leftPct,
+    tone: unlimited ? 'live' : tightest.tone,
     title: `${label} — ${windowsText}`,
   }
 }

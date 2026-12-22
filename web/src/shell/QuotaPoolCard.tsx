@@ -74,11 +74,25 @@ export function QuotaPoolCard({
               data-testid="quota-provider-row"
               data-provider={p.key}
               data-quota-tone={p.tone}
+              data-unlimited={p.unlimited ? 'true' : undefined}
               title={p.title}
             >
-              <span className="flex min-w-0 items-center justify-between gap-1 text-[10.5px]">
-                <span className="min-w-0 truncate text-foreground/85">{p.label}</span>
-                <span className={cn('shrink-0 font-mono tabular-nums', valueClass(p.tone))}>{p.windowsText}</span>
+              <span className="flex min-w-0 items-center justify-between gap-1.5 text-[10.5px]">
+                <span
+                  className="min-w-0 max-w-[55%] shrink-0 truncate text-foreground/85"
+                  data-testid="quota-provider-label"
+                >
+                  {p.label}
+                </span>
+                <span
+                  className={cn(
+                    'min-w-0 flex-1 truncate text-right font-mono tabular-nums',
+                    p.unlimited ? 'text-[var(--color-live)]' : valueClass(p.tone),
+                  )}
+                  data-testid="quota-provider-summary"
+                >
+                  {p.windowsText}
+                </span>
               </span>
               <Progress
                 value={Math.max(2, Math.round(p.tightestPct))}

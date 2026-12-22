@@ -29,6 +29,8 @@ describe('FleetUsageView renders the real Magpie quota shapes without truncation
     assert.match(html, /\$5\.00 left/)
     assert.match(html, /Token Pass/)
     assert.match(html, /\$0\.09 \/ \$1 USD/)
+    assert.doesNotMatch(html, /Token Pass · 5h window/)
+    assert.match(html, /5h window/)
     assert.match(html, /Copilot/)
     assert.match(html, />Business</)
     assert.match(html, /Unlimited/)

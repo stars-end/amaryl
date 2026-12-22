@@ -81,6 +81,12 @@ function resolveProviderLabel(provider: string, providers: UsageProvider[]): str
   return provider
 }
 
+function quotaWindowHeading(label: string): string {
+  const trimmed = label.trim()
+  if (!trimmed) return ''
+  return /\s/.test(trimmed) ? trimmed : `${trimmed} window`
+}
+
 function noticesForProvider(provider: UsageProvider, notices: UsageLimitNotice[]): UsageLimitNotice[] {
   const keys = new Set([normalizeProviderKey(provider.id), normalizeProviderKey(provider.label)])
   return notices.filter((notice) => keys.has(normalizeProviderKey(notice.provider)))
@@ -160,7 +166,9 @@ function renderQuotaProviderRow(provider: UsageProvider, sourceTag: string, lock
           return (
             <div key={w.id} className="flex flex-col gap-1">
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
-                <span className="min-w-0 break-words text-muted-foreground">{w.label} window</span>
+                <span className="min-w-0 break-words text-muted-foreground">
+                  {quotaWindowHeading(w.label)}
+                </span>
                 <span className={cn('font-mono text-[11px] tabular-nums', toneTextClass(tone))}>
                   {w.display ? w.display : `${w.left_pct}% left`}
                   {rst ? ` · resets ${rst}` : ''}
