@@ -45,12 +45,15 @@ describe('FleetUsageView renders the real Magpie quota shapes without truncation
     assert.equal((html.match(/data-provider-id=/g) || []).length, 10)
     assert.equal((html.match(/data-testid="capacity-provider"/g) || []).length, 8)
     assert.equal((html.match(/data-testid="capacity-lockout"/g) || []).length, 6)
-    assert.equal((html.match(/data-testid="login-item"/g) || []).length, 12)
+    // 10 quota-backed providers + agy/opencode + the 3 pay-as-you-go / overflow rows (fleetUsagePayg.test.ts).
+    assert.equal((html.match(/data-testid="login-item"/g) || []).length, 15)
     for (const text of [
       'Fireworks Nexus',
       'upstream 429',
       'route-prov-8',
-      'acct-fireworks-nexus',
+      // fireworks-nexus is locked out in this payload, so its login row carries the redacted state.
+      'acct-vercel',
+      'api key · locked out',
     ]) {
       assert.ok(html.includes(text), `missing ${text}`)
     }

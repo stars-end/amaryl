@@ -12,6 +12,7 @@ import type { AgyAccountsResponse, UsageLimitNotice, UsageProvider, UsageRespons
 import { formatPT, formatPTTooltip } from '../utils/time'
 import {
   buildCapacityCardModel,
+  buildProviderTrafficModel,
   capacityPaceTone,
   cloudflareTone,
   colabBarPct,
@@ -22,10 +23,12 @@ import {
   formatResetCountdown,
   hostResourceTone,
   llmQuotaTone,
+  providerTrafficKey,
   resolveAgyAccounts,
   sailboxTone,
   shouldShowAgyAccountSwitcher,
   summarizeLogins,
+  type ProviderTrafficRowModel,
   type QuotaTone,
 } from './fleetUsageModel'
 
@@ -93,7 +96,34 @@ function noticesForProvider(provider: UsageProvider, notices: UsageLimitNotice[]
   return notices.filter((notice) => keys.has(normalizeProviderKey(notice.provider)))
 }
 
-function renderQuotaProviderRow(provider: UsageProvider, sourceTag: string, lockouts: UsageLimitNotice[] = []) {
+/** Compact 24h chips: calls / tokens / 429s / errors. Every chip carries text, so tone is never the only signal. */
+function renderTrafficChips(row: ProviderTrafficRowModel, providerId: string) {
+  return (
+    <div
+      className="flex flex-wrap items-center gap-1"
+      data-testid="provider-traffic-chips"
+      data-provider={providerId}
+      aria-label={`${row.label}: ${row.chips.map((chip) => chip.text).join(', ')} in the last 24h`}
+    >
+      {row.chips.map((chip) => (
+        <Badge
+          key={chip.key}
+          variant={toneToBadgeVariant(chip.tone)}
+          className="font-mono text-[10px] tabular-nums"
+        >
+          {chip.text}
+        </Badge>
+      ))}
+    </div>
+  )
+}
+
+function renderQuotaProviderRow(
+  provider: UsageProvider,
+  sourceTag: string,
+  lockouts: UsageLimitNotice[] = [],
+  traffic?: ProviderTrafficRowModel,
+) {
   const providerLockouts = noticesForProvider(provider, lockouts)
   return (
     <div
@@ -183,7 +213,37 @@ function renderQuotaProviderRow(provider: UsageProvider, sourceTag: string, lock
             </div>
           )
         })}
+       </div>
+      {traffic && renderTrafficChips(traffic, provider.id)}
+    </div>
+  )
+}
+
+/**
+ * One pay-as-you-go / overflow provider. These have no upstream quota API, so the
+ * row shows auth kind, health and 24h traffic instead of percentage bars.
+ */
+function renderPaygProviderRow(row: ProviderTrafficRowModel) {
+  return (
+    <div
+      key={`payg:${row.id}`}
+      data-payg-id={row.id}
+      data-status={row.status}
+      className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-muted/50 p-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="break-words text-xs font-semibold text-foreground">{row.label}</span>
+          <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
+            {row.authLabel}
+          </Badge>
+        </span>
+        <Badge variant={toneToBadgeVariant(row.tone)} className="shrink-0 font-mono text-[10px]">
+          {row.statusLabel}
+        </Badge>
       </div>
+      <div className="break-words text-[11px] text-muted-foreground">{row.statusDetail}</div>
+      {renderTrafficChips(row, row.id)}
     </div>
   )
 }
@@ -240,6 +300,7 @@ export function FleetUsageView({
   )
   const loginsSummary = summarizeLogins(data?.logins)
   const capacity = buildCapacityCardModel(data)
+  const traffic = buildProviderTrafficModel(data)
 
   const memTone = hostResourceTone(host?.memory?.used_pct ?? 0, Boolean(host?.memory?.available))
   const cpuTone = hostResourceTone(host?.cpu?.used_pct ?? 0, Boolean(host?.cpu?.available))
@@ -801,8 +862,30 @@ export function FleetUsageView({
                     <p className="text-xs text-muted-foreground">No LLM quota providers detected.</p>
                   ) : (
                     <div className="flex flex-col gap-2">
-                      {gwProviders.map((p) => renderQuotaProviderRow(p, gwLabel, capacity.lockouts))}
-                      {agyGroups.map((g) => renderQuotaProviderRow(g, agySourceTag, capacity.lockouts))}
+                      {gwProviders.map((p) =>
+                        renderQuotaProviderRow(p, gwLabel, capacity.lockouts, traffic.byId.get(providerTrafficKey(p.id))),
+                      )}
+                      {agyGroups.map((g) =>
+                        renderQuotaProviderRow(g, agySourceTag, capacity.lockouts, traffic.byId.get(providerTrafficKey(g.id))),
+                      )}
+                    </div>
+                  )}
+
+                  {/* Pay-as-you-go keys and tail overflow buckets have no quota API, so they only
+                      exist in the 24h traffic block: no percentage bars, traffic and health only. */}
+                  {traffic.showPayg && (
+                    <div className="flex flex-col gap-2 border-t border-border pt-2.5" data-testid="payg-traffic">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                          Pay-as-you-go &amp; Overflow
+                        </span>
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          last 24h{traffic.partial ? ' · newest rows only' : ''}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-2" data-testid="payg-traffic-list">
+                        {traffic.payg.map(renderPaygProviderRow)}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -819,7 +902,7 @@ export function FleetUsageView({
                       {loginsSummary.items.map((item) => {
                         const chipTone: QuotaTone = item.healthy
                           ? 'live'
-                          : item.status === 'expired' || item.status === 'offline'
+                          : item.status === 'expired' || item.status === 'offline' || item.status === 'locked_out'
                             ? 'risk'
                             : 'attn'
                         return (

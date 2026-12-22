@@ -7,6 +7,8 @@ import type {
   ComputeSailboxUsage,
   LoginStatusItem,
   LoginsSummary,
+  ProviderTrafficItem,
+  ProviderTrafficStatus,
   UsageLimitNotice,
   UsageResponse,
 } from '../types.ts'
@@ -402,6 +404,154 @@ export function resolveAgyAccounts(
 
 export function shouldShowAgyAccountSwitcher(accounts?: AgyAccountQuota[] | null): boolean {
   return Array.isArray(accounts) && accounts.length > 1
+}
+
+// ---- Pay-as-you-go & overflow providers (24h traffic) --------------------------------
+
+export interface ProviderTrafficChip {
+  key: 'calls' | 'tokens' | 'rateLimited' | 'errors'
+  text: string
+  tone: QuotaTone
+}
+
+export interface ProviderTrafficRowModel {
+  id: string
+  label: string
+  authLabel: string
+  status: ProviderTrafficStatus
+  statusLabel: string
+  /** `resets in 1h 12m` / `last served 38m ago` / `no calls in 24h` */
+  statusDetail: string
+  tone: QuotaTone
+  calls: number
+  rateLimited: number
+  errors: number
+  tokens: number
+  chips: ProviderTrafficChip[]
+}
+
+export interface ProviderTrafficModel {
+  /** Providers without percentage quota bars, busiest first. */
+  payg: ProviderTrafficRowModel[]
+  /** 24h traffic keyed by provider id for every provider that has a quota card. */
+  byId: Map<string, ProviderTrafficRowModel>
+  /** Quota-backed provider ids, so they are never repeated in the pay-as-you-go list. */
+  quotaIds: Set<string>
+  showPayg: boolean
+  partial: boolean
+}
+
+const PAYG_STATUS_LABEL: Record<string, string> = {
+  healthy: 'active',
+  locked_out: 'locked out',
+  resting: 'resting',
+  idle: 'idle',
+}
+
+const PAYG_STATUS_ORDER: Record<string, number> = { locked_out: 0, resting: 1, healthy: 2, idle: 3 }
+
+function providerTokens(row: ProviderTrafficItem): number {
+  const input = finiteOrNull(row.input_tokens) ?? 0
+  const cacheRead = finiteOrNull(row.cache_read_tokens) ?? 0
+  const output = finiteOrNull(row.output_tokens) ?? 0
+  return input + cacheRead + output
+}
+
+export function providerAuthLabel(auth?: string | null): string {
+  return auth === 'subscription' ? 'subscription' : 'api key'
+}
+
+/**
+ * Display model for one provider's 24h traffic row. The lockout/rest countdown and
+ * "last served" age are computed against `nowMs` so tests can pin them.
+ */
+export function providerTrafficRow(row: ProviderTrafficItem, nowMs = Date.now()): ProviderTrafficRowModel {
+  const status = typeof row.status === 'string' && row.status ? row.status : 'idle'
+  const calls = finiteOrNull(row.calls) ?? 0
+  const rateLimited = finiteOrNull(row.rate_limited_429) ?? 0
+  const errors = finiteOrNull(row.errors) ?? 0
+  const tokens = providerTokens(row)
+  let tone: QuotaTone
+  if (status === 'locked_out') tone = 'risk'
+  else if (status === 'resting') tone = 'attn'
+  else if (status === 'healthy') tone = 'live'
+  else tone = 'muted'
+  let statusDetail = ''
+  if (status === 'locked_out' || status === 'resting') {
+    const countdown = formatResetCountdown(row.status_until, nowMs)
+    if (countdown) statusDetail = status === 'locked_out' ? `resets in ${countdown}` : `lifts in ${countdown}`
+  } else if (status === 'healthy') {
+    const age = formatCacheAge(row.last_served_at, nowMs)
+    statusDetail = age ? `last served ${age}` : 'served in the last 24h'
+  } else {
+    statusDetail = 'no calls in 24h'
+  }
+  const chips: ProviderTrafficChip[] = [
+    { key: 'calls', text: `${formatCompactCount(calls)} calls`, tone: calls > 0 ? 'live' : 'muted' },
+  ]
+  if (tokens > 0) chips.push({ key: 'tokens', text: `${formatCompactCount(tokens)} tok`, tone: 'muted' })
+  if (rateLimited > 0) chips.push({ key: 'rateLimited', text: `${formatCompactCount(rateLimited)}×429`, tone: 'attn' })
+  if (errors > 0) chips.push({ key: 'errors', text: `${formatCompactCount(errors)} err`, tone: 'risk' })
+  return {
+    id: row.id,
+    label: row.label?.trim() || row.id,
+    authLabel: providerAuthLabel(row.auth),
+    status,
+    statusLabel: PAYG_STATUS_LABEL[status] ?? status,
+    statusDetail,
+    tone,
+    calls,
+    rateLimited,
+    errors,
+    tokens,
+    chips,
+  }
+}
+
+/** Key `byId` is indexed with. Exported so callers look chips up exactly the way they were stored. */
+export function providerTrafficKey(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+/**
+ * Joins the 24h `provider_traffic` block onto the quota lists. Providers that have
+ * percentage quota bars (gateway or agy) only receive chips; everything else is a
+ * pay-as-you-go / overflow row for its own section.
+ */
+export function buildProviderTrafficModel(
+  usage: UsageResponse | null | undefined,
+  nowMs = Date.now(),
+): ProviderTrafficModel {
+  const items = Array.isArray(usage?.provider_traffic?.items) ? usage!.provider_traffic!.items : []
+  const quotaIds = new Set<string>()
+  for (const p of usage?.gateway?.providers ?? []) {
+    if (p && typeof p.id === 'string') quotaIds.add(providerTrafficKey(p.id))
+  }
+  for (const g of usage?.agy?.groups ?? []) {
+    if (g && typeof g.id === 'string') quotaIds.add(providerTrafficKey(g.id))
+  }
+  const byId = new Map<string, ProviderTrafficRowModel>()
+  const payg: ProviderTrafficRowModel[] = []
+  for (const item of items) {
+    if (!item || typeof item.id !== 'string' || !item.id.trim()) continue
+    if (item.enabled === false) continue
+    if (item.id.includes('@') || (item.label ?? '').includes('@')) continue // never render an address
+    const hasQuota = quotaIds.has(providerTrafficKey(item.id))
+    const row = providerTrafficRow(item, nowMs)
+    byId.set(providerTrafficKey(item.id), row)
+    if (!hasQuota) payg.push(row)
+  }
+  payg.sort((a, b) => {
+    const order = (PAYG_STATUS_ORDER[a.status] ?? 9) - (PAYG_STATUS_ORDER[b.status] ?? 9)
+    return order !== 0 ? order : b.calls - a.calls || a.label.localeCompare(b.label)
+  })
+  return {
+    payg,
+    byId,
+    quotaIds,
+    showPayg: payg.length > 0,
+    partial: Boolean(usage?.provider_traffic?.partial),
+  }
 }
 
 export interface AgyAccountSummaryView {

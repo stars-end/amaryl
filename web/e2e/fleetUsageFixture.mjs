@@ -2,7 +2,10 @@
  * Synthetic `/api/usage` fixture for the Fleet Usage & Quotas screen: made-up
  * account labels only (no real emails), shaped like the normalized Magpie
  * payload with balance-backed Vercel windows, an unlimited Copilot plan,
- * merged CommandCode plan + prepaid balance, rests and >6 providers/lockouts.
+ * merged CommandCode plan + prepaid balance, rests and >6 providers/lockouts,
+ * plus the 24h `provider_traffic` block. Pay-as-you-go and overflow providers
+ * (`sail`, `harbor-tail`, `quiet-relay`) have no upstream quota API, so they are
+ * absent from `gateway.providers` and exist only in that block.
  */
 export function fleetUsageFixture(nowMs = Date.now()) {
   const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
@@ -182,23 +185,80 @@ export function fleetUsageFixture(nowMs = Date.now()) {
     pace: 0.5 + index * 0.1,
   }))
 
+  /**
+   * 24h traffic for every provider. `fireworks-nexus` is a quota-backed key that is
+   * locked out right now, so it carries both a quota card and traffic chips. `sail`
+   * (pay-as-you-go, locked out after 9.3K calls), `harbor-tail` (tail overflow
+   * bucket) and `quiet-relay` (configured, has not served today) have no quota API
+   * and never appear in the quota list.
+   */
+  const traffic = (calls, ok, rateLimited, errors, input, cacheRead, output, lastServedAgoMin) => ({
+    calls,
+    ok,
+    rate_limited_429: rateLimited,
+    errors,
+    input_tokens: input,
+    cache_read_tokens: cacheRead,
+    output_tokens: output,
+    last_served_at: iso(nowMs - lastServedAgoMin * 60_000),
+  })
+  const trafficRows = [
+    { id: 'claude', label: 'Claude', preset: 'claude-pro', auth: 'subscription', enabled: true, configured: true, status: 'healthy', status_until: '', ...traffic(812, 799, 9, 4, 4210000, 2900000, 310000, 1) },
+    { id: 'openai', label: 'OpenAI', preset: 'openai-plus', auth: 'subscription', enabled: true, configured: true, status: 'healthy', status_until: '', ...traffic(1104, 1081, 21, 2, 5600000, 3100000, 402000, 0) },
+    { id: 'fireworks-nexus', label: 'Fireworks Nexus', preset: 'fireworks', auth: 'api_key', enabled: true, configured: true, status: 'locked_out', status_until: r2h, ...traffic(16513, 16402, 97, 14, 88400000, 61200000, 2950000, 2) },
+    { id: 'sail', label: 'Sail', preset: 'sail', auth: 'api_key', enabled: true, configured: true, status: 'locked_out', status_until: r2h, ...traffic(9271, 9104, 163, 4, 41800000, 25600000, 1310000, 3) },
+    {
+      id: 'harbor-tail',
+      label: 'Harbor Tail',
+      preset: 'harbor',
+      auth: 'api_key',
+      enabled: true,
+      configured: true,
+      status: 'healthy',
+      status_until: '',
+      ...traffic(143, 143, 0, 0, 610000, 210000, 44000, 38),
+    },
+    { id: 'quiet-relay', label: 'Quiet Relay', preset: 'quiet', auth: 'api_key', enabled: true, configured: true, status: 'idle', status_until: '', calls: 0, ok: 0, rate_limited_429: 0, errors: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, last_served_at: '' },
+  ]
+
+  const providerTraffic = {
+    available: true,
+    configured: true,
+    window: '24h',
+    partial: false,
+    items: trafficRows,
+  }
+
   const loginLabels = providers.map((p) => ({ label: p.label, id: p.id }))
+  const loginItems = [
+    { id: 'agy', label: 'agy', account: 'acct-agy', healthy: true, status: 'healthy', detail: '' },
+    { id: 'opencode', label: 'OpenCode', account: 'acct-opencode', healthy: true, status: 'healthy', detail: '' },
+    ...loginLabels.map((p) => {
+      // Quota-backed rows take their live lockout state from the traffic block, like the backend does.
+      const trafficRow = trafficRows.find((row) => row.id === p.id)
+      if (trafficRow?.status === 'locked_out') {
+        return {
+          id: `gw:${p.id}`,
+          label: p.label,
+          account: `${trafficRow.auth === 'subscription' ? 'subscription' : 'api key'} · locked out`,
+          healthy: false,
+          status: 'locked_out',
+          detail: 'active lockout · resets in 2h',
+        }
+      }
+      return { id: `gw:${p.id}`, label: p.label, account: `acct-${p.id}`, healthy: true, status: 'healthy', detail: '' }
+    }),
+    // Pay-as-you-go / overflow providers have no quota row: they exist only via the traffic block.
+    { id: 'gw:sail', label: 'Sail', account: 'api key · locked out', healthy: false, status: 'locked_out', detail: 'active lockout · resets in 2h' },
+    { id: 'gw:harbor-tail', label: 'Harbor Tail', account: 'api key · active', healthy: true, status: 'healthy', detail: 'last served 38m ago' },
+    { id: 'gw:quiet-relay', label: 'Quiet Relay', account: 'api key · idle', healthy: true, status: 'idle', detail: 'no calls in 24h' },
+  ]
+  const degraded = loginItems.filter((item) => !item.healthy)
   const logins = {
-    healthy_count: 12,
-    total_count: 12,
-    degraded: [],
-    items: [
-      { id: 'agy', label: 'agy', account: 'acct-agy', healthy: true, status: 'healthy', detail: '' },
-      { id: 'opencode', label: 'OpenCode', account: 'acct-opencode', healthy: true, status: 'healthy', detail: '' },
-      ...loginLabels.map((p) => ({
-        id: `gw:${p.id}`,
-        label: p.label,
-        account: `acct-${p.id}`,
-        healthy: true,
-        status: 'healthy',
-        detail: '',
-      })),
-    ],
+    healthy_count: loginItems.length - degraded.length,
+    total_count: loginItems.length,
+    degraded,
+    items: loginItems,
   }
 
   return {
@@ -243,6 +303,7 @@ export function fleetUsageFixture(nowMs = Date.now()) {
       lockouts,
       burn_pace: 1.42,
     },
+    provider_traffic: providerTraffic,
   }
 }
 

@@ -1177,7 +1177,7 @@ export interface LoginStatusItem {
   label: string
   account: string
   healthy: boolean
-  status: 'healthy' | 'drift' | 'offline' | 'expired' | 'missing' | string
+  status: 'healthy' | 'drift' | 'offline' | 'expired' | 'missing' | 'locked_out' | 'resting' | 'idle' | string
   detail?: string
 }
 
@@ -1186,6 +1186,43 @@ export interface LoginsSummary {
   total_count: number
   degraded: LoginStatusItem[]
   items: LoginStatusItem[]
+}
+
+/** Auth *kind* of a configured provider; never the credential itself. */
+export type ProviderAuthKind = 'api_key' | 'subscription' | string
+
+export type ProviderTrafficStatus = 'healthy' | 'locked_out' | 'resting' | 'idle' | string
+
+/** One provider's 24h traffic and health. Providers without a quota API only exist here. */
+export interface ProviderTrafficItem {
+  id: string
+  label: string
+  preset?: string
+  auth: ProviderAuthKind
+  enabled: boolean
+  /** Present in the provider config file; false when only seen in the usage log. */
+  configured?: boolean
+  status: ProviderTrafficStatus
+  /** ISO-8601 end of an active lockout / rest; empty otherwise. */
+  status_until?: string
+  calls: number
+  ok: number
+  rate_limited_429: number
+  errors: number
+  input_tokens: number
+  cache_read_tokens: number
+  output_tokens: number
+  /** Newest call in the window; empty when the provider was idle for 24h. */
+  last_served_at: string
+}
+
+export interface ProviderTraffic {
+  available: boolean
+  configured: boolean
+  window: string
+  /** True when the bounded log tail skipped rows older than the scanned range. */
+  partial?: boolean
+  items: ProviderTrafficItem[]
 }
 
 export interface AgyAccountQuota {
@@ -1243,6 +1280,8 @@ export interface UsageResponse {
   }
   logins?: LoginsSummary
   capacity?: CapacitySummary
+  /** Pay-as-you-go & overflow providers with 24h traffic; absent on older backends. */
+  provider_traffic?: ProviderTraffic
 }
 
 export interface UsageLimitNotice {
