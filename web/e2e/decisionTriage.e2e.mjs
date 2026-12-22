@@ -688,6 +688,33 @@ async function waitForTriage(predicate, timeout = 8000) {
   }
 }
 
+// ---- 3b. Undo toast phone tap target: Undo is >=36px tall at 390x844 ----
+{
+  await resetFixture()
+  const { ctx, page, errors } = await openAt({ width: 390, height: 844 }, '#/needs/fx-gate-p0')
+  try {
+    const reading = await waitForCard(page, 'Cut over the read replica?')
+    const toast = page.locator('[data-testid="app-toast"]')
+    await reading.locator('[data-testid="ask-not-needed"]').click()
+    await toast.waitFor({ state: 'visible', timeout: 3000 })
+    const undo = toast.getByRole('button', { name: /Undo/ })
+    await undo.waitFor({ state: 'visible', timeout: 3000 })
+    const box = await undo.boundingBox()
+    if (!box || box.height < 36) {
+      fail(
+        `phone undo toast: Undo button is ${box ? `${box.width.toFixed(1)}x${box.height.toFixed(1)}` : 'missing'}, expected height >=36px`,
+      )
+    } else {
+      log(`phone undo toast: Undo button is ${box.width.toFixed(0)}x${box.height.toFixed(0)}px (>=36px tall)`)
+    }
+    await undo.click()
+    await toast.waitFor({ state: 'detached', timeout: 3000 }).catch(() => {})
+  } finally {
+    reportErrors('phone undo toast', errors)
+    await ctx.close()
+  }
+}
+
 // ---- 4. Review screenshots + phone sticky stepper ----
 for (const vp of [
   { width: 3440, height: 1440, name: '3440x1440' },
