@@ -27,7 +27,9 @@
  *   9. desktop: Home's brief row and brief pane name the product by the lead's display
  *      name (over the server's humanized product_name), with canonical row/pane keys;
  *  10. desktop: the Feed drawer's owner labels follow the display name, leaving unrenamed
- *      and role-suffixed labels intact.
+ *      and role-suffixed labels intact;
+ *  11. desktop: the Inbox alert receipt's Discuss button names the lead by its display name,
+ *      an unrenamed lead keeps the canonical repo, and the target it opens stays canonical.
  *
  * Writes PNGs (`lead-display-<state>-<WxH>.png`) to SHOTS_DIR for lead review; they are CI
  * artifacts, never committed.
@@ -337,6 +339,78 @@ await gate('10. the Feed drawer owner labels follow the display name; unrenamed 
   } else log(`feed stuck: owner label reads "${RENAMED_DISPLAY} worker"`)
   await assertKeysCanonical(page, 'feed-1440x900')
   await shot(page, 'feed', '1440x900')
+  await ctx.close()
+})
+
+await gate('11. the Inbox alert Discuss button names the lead by its display name; the target stays canonical', async () => {
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await displayOn()
+  const stamp = new Date(Date.now() - 5 * 60_000).toISOString()
+  const makeAlert = (key, repo, summary) => ({
+    version: 1,
+    key,
+    severity: 'error',
+    status: 'active',
+    source: 'fixture',
+    repo,
+    bead: 'fx-alert',
+    summary,
+    action: 'Inspect fixture alert',
+    created_at: stamp,
+    updated_at: stamp,
+    resolved_at: null,
+    ttl_seconds: 600,
+    needs_founder: false,
+  })
+  const alerts = [
+    makeAlert('fixture:lead-display-renamed', RENAMED, 'Renamed lead fixture alert'),
+    makeAlert('fixture:lead-display-plain', PLAIN, 'Plain lead fixture alert'),
+  ]
+  await ctx.route('**/api/queue', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    await route.fulfill({ response, json: { ...body, alerts } })
+  })
+  await ctx.route('**/api/alerts', (route) => route.fulfill({ json: { alerts } }))
+  await page.goto(`${BASE}/#/home`)
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  const renamedRow = page.locator(
+    `[data-testid="inbox-section-alerts"] [data-testid="inbox-update-row"][data-id="alert:fixture:lead-display-renamed"]`,
+  )
+  await renamedRow.waitFor({ state: 'visible', timeout: 10000 })
+  await renamedRow.locator('button').first().click()
+  const discuss = page.locator('[data-testid="update-discuss-agy-alert"]')
+  await discuss.waitFor({ state: 'visible', timeout: 5000 })
+  const renamedLabel = await textOf(discuss)
+  if (renamedLabel !== `Discuss with ${RENAMED_DISPLAY} · agy`) {
+    fail(`alert discuss: renamed lead label is "${renamedLabel}", expected "Discuss with ${RENAMED_DISPLAY} · agy"`)
+  } else log(`alert discuss: renamed lead label reads "${renamedLabel}"`)
+  const renamedTitle = await discuss.getAttribute('title')
+  if (renamedTitle !== `Discuss with ${RENAMED_DISPLAY} · agy`) {
+    fail(`alert discuss: renamed lead title is "${renamedTitle}", expected "Discuss with ${RENAMED_DISPLAY} · agy"`)
+  } else log(`alert discuss: renamed lead title reads "${renamedTitle}"`)
+  // Picking the renamed lead opens its canonical agy target, never the display name.
+  await discuss.click()
+  const trigger = page.locator(`[data-pane-slot="0"] ${TRIGGER}`)
+  await trigger.waitFor({ state: 'visible', timeout: 8000 })
+  const opened = await trigger.getAttribute('data-session')
+  if (opened !== `${RENAMED}:agy`) {
+    fail(`alert discuss: picking the renamed lead opened "${opened}", expected ${RENAMED}:agy`)
+  } else log(`alert discuss: picking the renamed lead opens the canonical target ${opened}`)
+  await page.goto(`${BASE}/#/home`)
+  await page.locator('.am-view [data-testid="unified-inbox"]').waitFor({ state: 'visible', timeout: 15000 })
+  const plainRow = page.locator(
+    `[data-testid="inbox-section-alerts"] [data-testid="inbox-update-row"][data-id="alert:fixture:lead-display-plain"]`,
+  )
+  await plainRow.waitFor({ state: 'visible', timeout: 10000 })
+  await plainRow.locator('button').first().click()
+  const plainDiscuss = page.locator('[data-testid="update-discuss-agy-alert"]')
+  await plainDiscuss.waitFor({ state: 'visible', timeout: 5000 })
+  const plainLabel = await textOf(plainDiscuss)
+  if (plainLabel !== `Discuss with ${PLAIN} · agy`) {
+    fail(`alert discuss: unrenamed lead label is "${plainLabel}", expected "Discuss with ${PLAIN} · agy"`)
+  } else log(`alert discuss: unrenamed lead label stays "${plainLabel}"`)
+  await shot(page, 'alert-discuss', '1440x900')
   await ctx.close()
 })
 

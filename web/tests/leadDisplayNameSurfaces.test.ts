@@ -17,7 +17,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { loadTsx } from './helpers/loadTsx.ts'
 import { ownerDisplayLabel, resolveProductDisplayName } from '../src/views/homeScopesModel.ts'
 import { briefKey, buildHomeInboxData } from '../src/inbox/inboxUnifiedModel.ts'
-import type { LeadRow, ProductScope, QueueItem, WorkLane } from '../src/types.ts'
+import type { LeadRow, ProductScope, QueueItem, SoftAlert, WorkLane } from '../src/types.ts'
 
 const read = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8')
 
@@ -307,6 +307,71 @@ describe('display_name: Home briefs product name', () => {
     assert.match(view, /leads\?: LeadRow\[\]/)
     assert.match(view, /<UnifiedInboxList[\s\S]*?leads=\{leads\}/)
     assert.match(view, /<UnifiedInboxPane[\s\S]*?leads=\{leads\}/)
+  })
+})
+
+describe('display_name: Inbox alert Discuss button', () => {
+  const alert = (key: string, repo: string): SoftAlert => ({
+    version: 1,
+    key,
+    severity: 'error',
+    status: 'active',
+    source: 'fixture',
+    repo,
+    bead: 'fx-alert',
+    summary: `Alert for ${repo}`,
+    action: 'Inspect fixture alert',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    resolved_at: null,
+    ttl_seconds: 600,
+    needs_founder: false,
+  })
+  const data = buildHomeInboxData({
+    needs: [],
+    alerts: [alert('renamed', 'lumen-park'), alert('plain', 'orchid-bay')],
+  })
+  const render = (alertKey: string, leads: LeadRow[]): string => {
+    const item = data.alerts.find((i) => i.id === `alert:${alertKey}`)
+    assert.ok(item, `expected an alert item for ${alertKey}`)
+    return renderToStaticMarkup(
+      createElement(UnifiedInboxView as never, {
+        data,
+        selected: { kind: 'update', key: item.key, item },
+        isNarrow: false,
+        ask: null,
+        leads,
+        onSelect: () => {},
+        onBack: () => {},
+        onOpenSession: () => {},
+        onDetail: () => {},
+        onDiscussAlertAgy: () => {},
+      } as never),
+    )
+  }
+
+  it('labels the alert Discuss button with the owning lead display_name while the key stays canonical', () => {
+    const html = render('renamed', [lead('lumen-park', 'Lumen Park Studio'), lead('orchid-bay')])
+    const button = /<button[^>]*data-testid="update-discuss-agy-alert"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? ''
+    assert.match(button, /title="Discuss with Lumen Park Studio · agy"/)
+    assert.match(button, />Discuss with Lumen Park Studio · agy</)
+    assert.doesNotMatch(button, /lumen-park/)
+    assert.match(html, /data-key="update:alert:renamed"/)
+    assert.doesNotMatch(html, /data-key="[^"]*Lumen Park Studio/)
+  })
+
+  it('keeps the canonical repo on the alert Discuss button for an unrenamed lead', () => {
+    const html = render('plain', [lead('lumen-park', 'Lumen Park Studio'), lead('orchid-bay')])
+    const button = /<button[^>]*data-testid="update-discuss-agy-alert"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? ''
+    assert.match(button, /title="Discuss with orchid-bay · agy"/)
+    assert.match(button, />Discuss with orchid-bay · agy</)
+    assert.doesNotMatch(button, /Lumen Park Studio/)
+  })
+
+  it('keeps the canonical alert as the discuss target', () => {
+    const pane = read('inbox/UnifiedInboxPane.tsx')
+    assert.match(pane, /onClick=\{\(\) => onDiscussAlertAgy\(alert\)\}/)
+    assert.match(pane, /repoDisplayName\(alert\.repo \|\| 'workspace', leads\)/)
   })
 })
 
