@@ -1,0 +1,190 @@
+/**
+ * Unread published artifacts and their live arrival alerts.
+ *
+ * Two client-side marks, both persisted and both keyed by the store's opaque
+ * artifact id:
+ *   reviewed (lib/feedDock.ts)  Done, or a draft queued from the artifact. It
+ *                               hides the Inbox row and is the stronger mark.
+ *   seen     (here)             The founder opened it. It clears the Artifacts
+ *                               badge; the Inbox row stays, as Done was not chosen.
+ *
+ * An artifact is UNREAD while it is `ready`, not reviewed and not seen.
+ *
+ * Arrival is an edge, never a level. The first listing a device reads is a
+ * baseline (`known`): every id on it is remembered, so the history raises no
+ * toast and no badge on a fresh device. Only an id that joins the listing on a
+ * later read has arrived, so a page load or an unchanged poll never alerts. An
+ * arrival is known but not seen: it stays unread until it is opened.
+ *
+ * Pure and storage-injected: the tests run headless (tests/artifactAlerts.test.ts).
+ */
+import { parseArtifactManifest, type ArtifactManifest } from './artifactsGallery.ts'
+
+// ---- Seen (opened) artifacts ----
+// Under its own key, apart from the reviewed set: opening an artifact is not
+// Done, so the two marks never stand in for each other.
+export const ARTIFACT_SEEN_KEY = 'amaryl.inbox.artifacts.seen.v1'
+// The baseline: every artifact id this device has ever listed. It is what makes
+// an arrival an edge. It lives apart from the seen set (an arrival is known
+// before it is read) and is written only when a new id joins the listing.
+export const ARTIFACT_KNOWN_KEY = 'amaryl.inbox.artifacts.known.v1'
+
+/** The store's opaque artifact id: exactly 64 lowercase hex characters (lib/artifactsGallery.ts). */
+const ARTIFACT_ID_RE = /^[0-9a-f]{64}$/
+
+type ReadableStorage = { getItem(key: string): string | null }
+type WritableStorage = { setItem(key: string, value: string): void }
+
+/** A stored id list as a set: only well-shaped ids survive, and nothing here ever throws. */
+function readIds(storage: ReadableStorage | null, key: string): ReadonlySet<string> {
+  try {
+    const raw = storage?.getItem(key)
+    if (!raw) return new Set()
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && ARTIFACT_ID_RE.test(id)))
+  } catch {
+    return new Set()
+  }
+}
+
+function writeIds(ids: ReadonlySet<string>, storage: WritableStorage | null, key: string): void {
+  try {
+    storage?.setItem(key, JSON.stringify([...ids]))
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The seen set from storage, or an empty set when nothing is stored yet. An
+ * empty set with nothing stored is what tells the caller this is a fresh
+ * device: its first listing is the baseline (`diffArrivedArtifacts`).
+ */
+export function loadSeenArtifacts(storage: ReadableStorage | null): ReadonlySet<string> {
+  return readIds(storage, ARTIFACT_SEEN_KEY)
+}
+
+/** Persist the seen set. A storage that refuses (private mode, quota) is ignored: the badge still works for this session. */
+export function saveSeenArtifacts(seen: ReadonlySet<string>, storage: WritableStorage | null): void {
+  writeIds(seen, storage, ARTIFACT_SEEN_KEY)
+}
+
+/**
+ * The baseline this device has already listed, or null on a fresh device (no
+ * key stored yet). Null is what makes the next read the baseline: it arrives
+ * nothing. A stored empty list is a device whose listing was empty, and is not
+ * null, so the first artifact it then lists really did arrive.
+ */
+export function loadKnownArtifacts(storage: ReadableStorage | null): ReadonlySet<string> | null {
+  try {
+    return storage?.getItem(ARTIFACT_KNOWN_KEY) == null ? null : readIds(storage, ARTIFACT_KNOWN_KEY)
+  } catch {
+    return null
+  }
+}
+
+/** Persist the baseline. Written only when an id joins the listing, so a poll that changes nothing writes nothing. */
+export function saveKnownArtifacts(known: ReadonlySet<string>, storage: WritableStorage | null): void {
+  writeIds(known, storage, ARTIFACT_KNOWN_KEY)
+}
+
+/** The seen set plus one id. The same set when the id is already in it, so nothing re-renders for it. */
+export function markArtifactSeen(seen: ReadonlySet<string>, artifactId: string): ReadonlySet<string> {
+  if (seen.has(artifactId)) return seen
+  return new Set([...seen, artifactId])
+}
+
+// ---- Unread ----
+
+/** The server's own status word, case-insensitive: anything else is not waiting on the founder. */
+function isReady(manifest: Pick<ArtifactManifest, 'status'>): boolean {
+  return manifest.status.trim().toLowerCase() === 'ready'
+}
+
+/**
+ * The ready artifacts of a listing that are neither reviewed nor seen, in
+ * listing order, each id once. The listing is agent-produced and untrusted, so
+ * it is read through the gallery's own `parseArtifactManifest`: an entry that
+ * is not shaped like a manifest is never counted.
+ */
+export function unreadArtifactIds(
+  listing: readonly unknown[] | null | undefined,
+  marks: { reviewed: ReadonlySet<string>; seen: ReadonlySet<string> },
+): string[] {
+  const unread: string[] = []
+  const counted = new Set<string>()
+  for (const entry of Array.isArray(listing) ? listing : []) {
+    const manifest = parseArtifactManifest(entry)
+    if (!manifest || !isReady(manifest) || counted.has(manifest.id)) continue
+    if (marks.reviewed.has(manifest.id) || marks.seen.has(manifest.id)) continue
+    counted.add(manifest.id)
+    unread.push(manifest.id)
+  }
+  return unread
+}
+
+// ---- Arrival diff ----
+
+export interface ArrivedArtifact {
+  id: string
+  title: string
+}
+
+/**
+ * The artifacts that arrived since the last read, and the baseline to carry
+ * forward. `previousKnown` is what the last call returned; `null` means this
+ * is the first read, which IS the baseline and arrives nothing.
+ *
+ * The baseline is the set of ids this device has ever listed. It answers one
+ * question alone: has this id arrived before? It is not the seen set, and an
+ * arrival is never added to the seen set here. An arrival stays unread until
+ * the founder opens it (`markArtifactSeen`); announcing it is not reading it.
+ *
+ * The baseline only grows, so an artifact that leaves the listing and returns
+ * is not announced twice. Only a ready manifest arrives: a draft that shows up
+ * is a work in progress, and publishing it later is the arrival.
+ */
+export function diffArrivedArtifacts(
+  previousKnown: ReadonlySet<string> | null,
+  listing: readonly unknown[] | null | undefined,
+): { arrived: ArrivedArtifact[]; known: ReadonlySet<string> } {
+  const ready: ArtifactManifest[] = []
+  const listed = new Set<string>()
+  for (const entry of Array.isArray(listing) ? listing : []) {
+    const manifest = parseArtifactManifest(entry)
+    if (!manifest || !isReady(manifest) || listed.has(manifest.id)) continue
+    listed.add(manifest.id)
+    ready.push(manifest)
+  }
+  // The baseline, and every later read, remembers every id it lists.
+  const known = previousKnown ? new Set([...previousKnown, ...listed]) : listed
+  if (!previousKnown) return { arrived: [], known }
+  const arrived = ready.filter((manifest) => !previousKnown.has(manifest.id)).map((manifest) => ({ id: manifest.id, title: manifest.title }))
+  return { arrived, known }
+}
+
+// ---- Copy ----
+
+/** Longest artifact title the toast shows; the rest is the gallery's to display. */
+const MAX_TITLE_CHARS = 80
+
+function clipTitle(raw: string): string {
+  const title = (raw || '').replace(/\s+/g, ' ').trim()
+  if (!title) return 'Untitled artifact'
+  return title.length > MAX_TITLE_CHARS ? `${title.slice(0, MAX_TITLE_CHARS - 1).trimEnd()}…` : title
+}
+
+/**
+ * The arrival's copy: the same shape for the toast and for a browser
+ * notification, so one decision feeds either channel.
+ */
+export function artifactArrivalCopy(title: string): { title: string; body: string; toastText: string; actionLabel: string } {
+  const name = clipTitle(title)
+  return {
+    title: 'New artifact',
+    body: name,
+    toastText: `New artifact: ${name}`,
+    actionLabel: 'Open',
+  }
+}
