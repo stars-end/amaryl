@@ -98,6 +98,7 @@ const SPECS = [
   // Appended last so every earlier spec keeps its CI shard (the shards take every n-th spec).
   'leadDisplayName.e2e.mjs',
   'artifactsDraft.e2e.mjs',
+  'fleetUsageMagpie.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
