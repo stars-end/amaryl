@@ -62,6 +62,43 @@ function layout(slots: string[], visible: 1 | 2 | 4): SlotsLayout {
   return { ...defaultLayout(), slots: padded, visible }
 }
 
+describe('lead display_name: group heading label, canonical repo kept as the key', () => {
+  const leadRows: Record<string, { slug: string; repo: string; display_name?: string }> = {
+    'bravo:oc': { slug: 'bravo', repo: 'bravo', display_name: 'Bravo Prime' },
+    'alpha:oc': { slug: 'alpha', repo: 'alpha' }, // unset -> falls back to the repo
+  }
+  const named = {
+    ...model,
+    leadRow: (n: string) => (leadRows as never)[n] as never,
+  }
+
+  it('labels a group with display_name and keeps `repo` canonical for order, hue and pinning', () => {
+    const list = buildSwitcherList(named, layout(['bravo:oc', ''], 1))
+    const byRepo = Object.fromEntries(list.groups.map((g) => [g.repo, g]))
+    assert.equal(byRepo.bravo.label, 'Bravo Prime')
+    assert.equal(byRepo.alpha.label, 'alpha', 'unset display_name falls back to the repo')
+    // The key never changes: configured order, hue and pinning all stay on the repo.
+    assert.deepEqual(list.groups.map((g) => g.repo), ['bravo', 'alpha', 'charlie'])
+    assert.ok(byRepo.bravo.rows.every((r) => r.repo === 'bravo'), 'rows keep the canonical repo')
+    assert.equal(pinnedGroups(list.groups, 'bravo')[0], byRepo.bravo, 'pinning resolves by canonical repo')
+    assert.equal(pinnedGroups(list.groups, 'Bravo Prime')[0], list.groups[0], 'the display name is not a key')
+  })
+
+  it('still finds a renamed lead by typing its canonical repo, and by its display name', () => {
+    const list = buildSwitcherList(named, layout(['bravo:oc', ''], 1))
+    assert.equal(filterSwitcherRows(list.rows, 'bravo').some((r) => r.key === 'bravo:oc'), true)
+    assert.equal(filterSwitcherRows(list.rows, 'prime').some((r) => r.key === 'bravo:oc'), true)
+  })
+
+  it('the pane header product badge uses the display name', async () => {
+    const { paneIdentity } = await import('../src/sessions/paneIdentity.ts')
+    const identity = paneIdentity({ targetName: 'bravo:oc', lead: { ...leadRows['bravo:oc'] } })
+    assert.equal(identity.product, 'Bravo Prime')
+    assert.equal(identity.label, 'Bravo Prime · OpenCode')
+    assert.equal(identity.repo, 'bravo', 'hue / group key stays the canonical repo')
+  })
+})
+
 describe('switcher model: grouped by repo, one hue per repo, harness in text', () => {
   it('groups every session under its repo, repos in configured order, each repo one hue', () => {
     const list = buildSwitcherList(model, layout(['bravo:oc', ''], 1))

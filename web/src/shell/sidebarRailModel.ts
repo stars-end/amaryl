@@ -1,4 +1,4 @@
-import { isLive, leadBase, visibleWorkers } from '../sessions/labels.ts'
+import { isLive, leadBase, leadDisplayName, visibleWorkers } from '../sessions/labels.ts'
 import { ULTRA_PX, WIDE_PX } from '../lib/feedDock.ts'
 import {
   activeLimitNotices,
@@ -186,9 +186,11 @@ export function buildSidebarRailModel(input: BuildSidebarRailInput): SidebarRail
     // The legacy agy-only config key is parsed for compatibility and ignored: a lead with no web
     // surface still opens its agy, but that is a property of the lead, not of the config.
     const defaultOpenTarget = !web && agy ? agy.target_name : key
+    // Display label only: `key` stays the canonical target_name for routing and matching.
+    const label = leadDisplayName(input.leadRow(key), leadBase(key))
     return {
       key,
-      label: leadBase(key),
+      label,
       web,
       agy,
       defaultOpenTarget,

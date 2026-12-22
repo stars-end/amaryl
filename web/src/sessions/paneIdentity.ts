@@ -1,6 +1,6 @@
 import type { ReviewTarget } from '../types'
 import { repoOfTarget, REPO_HUE_PALETTE } from '../shell/sidebarRepoModel.ts'
-import { isAgy, isCfHarness, leadBase, targetLabel } from './labels.ts'
+import { isAgy, isCfHarness, leadBase, leadDisplayName, targetLabel } from './labels.ts'
 
 export type PaneHarness = 'opencode' | 'agy' | 'cf'
 
@@ -29,7 +29,13 @@ const clean = (value: unknown): string => (typeof value === 'string' ? value.tri
 export function paneIdentity(args: {
   targetName: string
   target?: ReviewTarget
-  lead?: { repo?: string | null; slug?: string | null; role?: string | null; tone?: string | null } | null
+  lead?: {
+    repo?: string | null
+    slug?: string | null
+    role?: string | null
+    tone?: string | null
+    display_name?: string | null
+  } | null
   url?: string | null
   tone?: string
   /** Resolved hue per sidebar group (repo -> hue), from `buildRepoGroups`. */
@@ -45,9 +51,13 @@ export function paneIdentity(args: {
   const harness: PaneHarness = cf ? 'cf' : agy ? 'agy' : 'opencode'
   const harnessLabel = cf ? 'Cloudflare' : agy ? 'agy' : 'OpenCode'
   const role = clean(args.lead?.role)
+  // Display label only: the pane's `repo` (hue, sidebar group) still comes from the canonical repo.
   const product =
-    clean(args.lead?.repo) ||
-    clean(args.lead?.slug) ||
+    leadDisplayName({
+      repo: clean(args.lead?.repo),
+      slug: clean(args.lead?.slug),
+      display_name: clean(args.lead?.display_name),
+    }) ||
     role ||
     clean(targetLabel(args.targetName)) ||
     'Session'

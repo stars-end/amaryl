@@ -306,7 +306,15 @@ export function SessionCanvas({
     const identity = paneIdentity({
       targetName: pane.targetName,
       target,
-      lead: leadRow ? ({ repo: (leadRow as { repo?: string }).repo, role: (leadRow as { role?: string }).role, tone: (leadRow as { tone?: string }).tone } as const) : null,
+      lead: leadRow
+        ? ({
+            repo: (leadRow as { repo?: string }).repo,
+            role: (leadRow as { role?: string }).role,
+            tone: (leadRow as { tone?: string }).tone,
+            slug: (leadRow as { slug?: string }).slug,
+            display_name: (leadRow as { display_name?: string }).display_name,
+          } as const)
+        : null,
       url: pane.url,
       tone: vis.tone,
       repoHues,
