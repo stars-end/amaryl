@@ -131,6 +131,47 @@ agy_data_dir = "{agy}"
     assert outside.resolve() not in roots
 
 
+def test_allowed_roots_discovers_two_level_worktree_roots_and_rejects_symlinks(tmp_path: Path) -> None:
+    cfg, worktrees, _ = _base_cfg(tmp_path)
+    two_level = worktrees / "bd-work.1" / "repo-a" / ".amaryl-artifacts"
+    two_level.mkdir(parents=True)
+    source = two_level / "prototype.html"
+    source.write_text(
+        "<!doctype html><html><body><h1>Prototype</h1><script>window.x = 1;</script></body></html>\n",
+        encoding="utf-8",
+    )
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_file = outside / "secret.png"
+    outside_file.write_bytes(png_bytes())
+
+    # A symlinked intermediate level must not be discovered as a root.
+    real_repo = tmp_path / "real-repo"
+    (real_repo / ".amaryl-artifacts").mkdir(parents=True)
+    (worktrees / "bd-work.2").mkdir()
+    os.symlink(real_repo, worktrees / "bd-work.2" / "linked-repo")
+
+    # A symlinked nested directory escaping the root must still be rejected.
+    link_dir = two_level / "linked-dir"
+    os.symlink(outside, link_dir)
+    link_file = two_level / "escape.png"
+    os.symlink(outside_file, link_file)
+
+    store = ArtifactStore(cfg)
+    roots = store.allowed_roots()
+    assert two_level.resolve() in roots
+    assert (real_repo / ".amaryl-artifacts").resolve() not in roots
+
+    manifest = store.ingest(repo="demo-repo", files=[str(source)], title="Two-level prototype")
+    assert manifest["files"][0]["kind"] == "html"
+    assert manifest["files"][0]["mime"] == "text/html"
+
+    for bad in (str(link_file), str(link_dir / "secret.png"), str(outside_file)):
+        with pytest.raises(ArtifactForbidden):
+            store.ingest(repo="demo-repo", files=[bad], title="bad")
+
+
 def test_config_artifacts_env_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     one = tmp_path / "one"
     agy = tmp_path / "agy"

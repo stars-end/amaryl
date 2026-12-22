@@ -403,7 +403,19 @@ other artifact):
 
 The store copies the bytes into its immutable manifest, sniffs and validates
 the review, and records `ownerTarget` as the owning session. Publishing stores
-the artifact only; nothing is sent or delivered.
+the artifact only; nothing is sent or delivered. From a local shell, the same
+ingest path (same allowlist, size, MIME, and HTML/review safety checks) is
+available as:
+
+```bash
+amaryl artifact publish --repo <slug> --title <title> \
+  [--owner-target <target>] [--owner-harness <harness>] [--config <path>] [--json] <file>...
+amaryl artifact list [--repo <slug>] [--config <path>] [--json]
+```
+
+Publish prints the manifest (`--json` prints it as JSON); list prints stored
+artifacts (`--json` outputs `{"artifacts": [...]}`). Errors exit non-zero with
+a clear message.
 
 **Reading.** `GET /api/review?artifact=<id>` (behind `require_caller`) validates
 `<id>` like the other artifact routes (traversal-like ids `403`, malformed or

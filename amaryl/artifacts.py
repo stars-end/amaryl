@@ -1,7 +1,8 @@
 """Immutable local visual-artifact store and allowlisted ingest.
 
 V1 artifacts are produced by agents inside roots configured in Amaryl's config:
-each worktree's ``.amaryl-artifacts/`` directory plus an optional configured
+each worktree's ``.amaryl-artifacts/`` directory (both ``<worktrees_dir>/<child>/``
+and ``<worktrees_dir>/<id>/<repo>/`` layouts), plus an optional configured
 ``agy`` data/brain folder (or any explicit roots). Ingest copies the source
 bytes into ``<state_dir>/artifacts/<repo>/<id>/`` so later edits to the source
 cannot swap content under a viewer. File types are detected from content
@@ -746,10 +747,21 @@ class ArtifactStore:
             try:
                 if worktrees_dir.is_dir() and not worktrees_dir.is_symlink():
                     for child in sorted(worktrees_dir.iterdir()):
-                        if child.is_dir() and not child.is_symlink():
-                            candidate = child / ".amaryl-artifacts"
-                            if candidate.is_dir() and not candidate.is_symlink():
-                                raw.append(candidate)
+                        if not (child.is_dir() and not child.is_symlink()):
+                            continue
+                        candidate = child / ".amaryl-artifacts"
+                        if candidate.is_dir() and not candidate.is_symlink():
+                            raw.append(candidate)
+                        try:
+                            grandchildren = sorted(child.iterdir())
+                        except OSError:
+                            continue
+                        for grandchild in grandchildren:
+                            if not (grandchild.is_dir() and not grandchild.is_symlink()):
+                                continue
+                            nested_candidate = grandchild / ".amaryl-artifacts"
+                            if nested_candidate.is_dir() and not nested_candidate.is_symlink():
+                                raw.append(nested_candidate)
             except OSError:
                 pass
             for target in cfg.pair_targets.values():

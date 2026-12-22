@@ -546,6 +546,94 @@ def _run_schedule_subcommand(argv: list[str]) -> int:
     return 1
 
 
+def _artifact_error(args: argparse.Namespace, message: str) -> int:
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": False, "detail": message}))
+    else:
+        print(f"error: {message}", file=sys.stderr)
+    return 1
+
+
+def _run_artifact_subcommand(argv: list[str]) -> int:
+    from .artifacts import ArtifactError, ArtifactStore
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", metavar="PATH", default=None, help="Optional path to config.toml")
+    common.add_argument("--json", action="store_true", help="Print JSON output")
+
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument("--config", metavar="PATH", default=argparse.SUPPRESS)
+    sub_common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    parser = argparse.ArgumentParser(
+        prog="amaryl artifact",
+        parents=[common],
+        description="Publish local files into the immutable artifact store and list stored artifacts",
+    )
+    sub = parser.add_subparsers(dest="subcommand")
+
+    p_publish = sub.add_parser("publish", parents=[sub_common], help="Publish files from configured artifact roots")
+    p_publish.add_argument("--repo", required=True, help="Repository slug")
+    p_publish.add_argument("--title", required=True, help="Artifact title")
+    p_publish.add_argument("--owner-target", default="", help="Owning session target")
+    p_publish.add_argument("--owner-harness", default="", help="Owning harness (for example opencode or agy)")
+    p_publish.add_argument("files", nargs="+", metavar="FILE", help="Files inside configured artifact ingest roots")
+    p_publish.set_defaults(subcommand="publish")
+
+    p_list = sub.add_parser("list", parents=[sub_common], help="List stored artifacts")
+    p_list.add_argument("--repo", default="", help="Optional repository slug filter")
+    p_list.set_defaults(subcommand="list")
+
+    args = parser.parse_args(argv)
+    action = args.subcommand
+    if action not in ("publish", "list"):
+        parser.print_help()
+        return 1
+
+    cfg = load_config(args.config, cwd=str(Path.cwd()))
+    store = ArtifactStore(cfg)
+
+    if action == "publish":
+        try:
+            manifest = store.ingest(
+                repo=args.repo,
+                files=args.files,
+                title=args.title,
+                owner_target=args.owner_target,
+                owner_harness=args.owner_harness,
+            )
+        except ArtifactError as exc:
+            return _artifact_error(args, str(exc))
+        if args.json:
+            print(json.dumps(manifest, indent=2, sort_keys=True))
+            return 0
+        files = manifest.get("files") or []
+        summary = ", ".join(f"{entry.get('name')} ({entry.get('kind')})" for entry in files)
+        print(
+            f"Published {manifest.get('id')} [{manifest.get('repo')}] {manifest.get('title')} "
+            f"({len(files)} file(s): {summary})"
+        )
+        return 0
+
+    try:
+        items = store.list(repo=args.repo or None)
+    except ArtifactError as exc:
+        return _artifact_error(args, str(exc))
+    if args.json:
+        print(json.dumps({"artifacts": items}, indent=2, sort_keys=True))
+        return 0
+    if not items:
+        print("No artifacts.")
+        return 0
+    for row in items:
+        files = row.get("files") or []
+        print(
+            f"{row.get('id')}\t{row.get('repo')}\t{row.get('title')}\t"
+            f"{len(files)} file(s)"
+        )
+    return 0
+
+
 def _run_acp_subcommand(argv: list[str]) -> int:
     if argv and argv[0] == "account":
         return _run_acp_account_subcommand(argv[1:])
@@ -837,6 +925,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_acp_subcommand(raw_argv[1:])
     if raw_argv and raw_argv[0] == "schedule":
         return _run_schedule_subcommand(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "artifact":
+        return _run_artifact_subcommand(raw_argv[1:])
 
     parser = argparse.ArgumentParser(prog="amaryl", description="Founder board for stock Beads (bd >= 1.3.4)")
     parser.add_argument("--config", metavar="PATH", help="Optional path to config.toml")

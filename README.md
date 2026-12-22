@@ -69,6 +69,7 @@ A calm founder board that shows what needs your decision and lets you steer mult
 | `amaryl init` | Create or update config for a repository and choose presets/integrations (`--local-only`, `--tailscale`, `--init-beads`). |
 | `amaryl doctor` | Check Python, `bd`, config, auth, OpenCode, `agy`, and Tailscale before starting. |
 | `amaryl up` | Launch the board; initializes config first if needed. |
+| `amaryl artifact` | `publish` local prototypes, screenshots, specs, or reviews from configured artifact roots into the immutable store; `list` reads them back (`--json` for both). |
 
 ## What Amaryl Does
 
@@ -173,6 +174,12 @@ amaryl init --with-magpie                      # Opt in to the Magpie multi-prov
 # Preview or install user background service (LaunchAgent on macOS, systemd --user on Linux)
 amaryl service install --dry-run
 amaryl service install
+
+# Publish files from configured artifact roots into the immutable artifact store and read them back
+amaryl artifact publish --repo my-app --title "Checkout prototype" \
+  --owner-target my-app:oc --owner-harness opencode <worktree>/.amaryl-artifacts/checkout.html
+amaryl artifact publish --repo my-app --title "Release notes" --json <worktree>/.amaryl-artifacts/notes.md
+amaryl artifact list --repo my-app --json
 
 # Run directly from CLI or check existing config
 amaryl up
