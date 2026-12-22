@@ -4,7 +4,8 @@
  * simplified summary-first rail and its 48px collapsed strip, colour schemes, the per-viewport-tier layout profiles, the phone layout (no slots, full-screen
  * session, sessions sheet, tab bar, one-line placeholder), the per-column
  * session dropdown, Model Evals, the sidebar Model quality (24h) card,
- * then Fleet -> Shipping Speed, then read-only Decision Artifacts, then the
+ * then Fleet -> Shipping Speed, then the Antigravity account switcher in Fleet ->
+ * Usage & Quotas (never in Settings), then read-only Decision Artifacts, then the
  * bound Needs Decision answers (the exact `[bindings]` body for a param
  * picker and an approval matrix, on Home and in the rail), then the
  * session widgets in the inbox reading pane, then the artifact gallery and its
@@ -66,6 +67,7 @@ const SPECS = [
   'schemes.e2e.mjs', 'sessionSwitcher.e2e.mjs',
   'layoutProfiles.e2e.mjs', 'laptopRules.e2e.mjs', 'founderTimezone.e2e.mjs',
   'evals.e2e.mjs', 'modelQuality.e2e.mjs', 'fleetSpeed.e2e.mjs',
+  'agyAccountSwitcher.e2e.mjs',
   'phoneLayout.e2e.mjs',
   'unifiedInbox.e2e.mjs',
   'inboxAlerts.e2e.mjs',

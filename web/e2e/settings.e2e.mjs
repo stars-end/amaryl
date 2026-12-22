@@ -20,9 +20,9 @@
  *   5. no horizontal overflow while the modal is open;
  *   6. the Alerts & Auth section hosts push status/Enable/Send test/Disable and
  *      the in-tab/chime toggles, passkey status + Enroll a passkey (the same
- *      EnrollDialog, stacked above Settings), and the Antigravity account
- *      switcher (gone from Fleet usage and the host popover) - all surviving a
- *      reload where device-prefs/account-state apply;
+ *      EnrollDialog, stacked above Settings) - surviving a reload where
+ *      device prefs apply - and never the Antigravity account switcher, which
+ *      is a quota/pool operation living in Fleet -> Usage & Quotas;
  *   7. the Feed rail no longer renders the persistent Push alerts card;
  *   8. the System section hosts the board timezone, version / refresh cadence
  *      internals and the usage-telemetry export/wipe controls, while the
@@ -36,6 +36,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { accountFixture } from './agyAccountFixture.mjs'
 import { assertRailTabs } from './railTabs.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
@@ -428,7 +429,7 @@ for (const vp of VIEWPORTS) {
 }
 
 
-// ---- Alerts & Auth: push status/toggles, passkey enrollment, account switcher ----
+// ---- Alerts & Auth: push status/toggles, passkey enrollment, no account switcher ----
 {
   console.log('\n== Alerts & Auth (1440x900) ==')
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
@@ -517,61 +518,19 @@ for (const vp of VIEWPORTS) {
     })
   })
 
-  let activeId = 'primary'
-  let switchCalls = 0
-  let agySessionsCalls = 0
-  const buildAccountsPayload = () => ({
-    ok: true,
-    active_account: activeId,
-    accounts: [
-      {
-        id: 'primary',
-        label: 'Primary',
-        app_data_dir: 'antigravity-cli',
-        active: activeId === 'primary',
-        available: true,
-        signed_in: true,
-        gemini_5h_pct: 69,
-        gemini_weekly_pct: 8,
-        claude_5h_pct: 100,
-        claude_weekly_pct: 100,
-        groups: [
-          {
-            id: 'gemini',
-            label: 'Gemini',
-            primary: true,
-            windows: [
-              { id: '5h', label: '5h', left_pct: 69, used_pct: 31, resets_at: '' },
-              { id: '7d', label: '7d', left_pct: 8, used_pct: 92, resets_at: '' },
-            ],
-          },
-        ],
-      },
-      {
-        id: 'secondary',
-        label: 'Secondary',
-        app_data_dir: 'antigravity-secondary',
-        active: activeId === 'secondary',
-        available: true,
-        signed_in: true,
-        gemini_5h_pct: 94,
-        gemini_weekly_pct: 86,
-        claude_5h_pct: 100,
-        claude_weekly_pct: 92,
-        groups: [
-          {
-            id: 'gemini',
-            label: 'Gemini',
-            primary: true,
-            windows: [
-              { id: '5h', label: '5h', left_pct: 94, used_pct: 6, resets_at: '' },
-              { id: '7d', label: '7d', left_pct: 86, used_pct: 14, resets_at: '' },
-            ],
-          },
-        ],
-      },
-    ],
-  })
+  // Two Antigravity accounts are configured for this whole block. The switcher is a quota/
+  // pool operation and lives in Fleet -> Usage & Quotas (agyAccountSwitcher.e2e.mjs), so this
+  // only proves Settings never renders it even when it could; no switch is driven from here.
+  const accountsPayload = accountFixture('primary')
+  await ctx.route('**/api/agy/accounts**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(accountsPayload),
+    }),
+  )
+  // Send test alert is a challenge-signed write: give it a demo-bypass challenge, so it needs
+  // no authenticator (the fixture server routes no challenge itself).
   await ctx.route('**/api/auth/challenge', (route) =>
     route.fulfill({
       status: 200,
@@ -579,50 +538,6 @@ for (const vp of VIEWPORTS) {
       body: JSON.stringify({ challenge_id: 'fixture-challenge', demo_bypass: true }),
     }),
   )
-  await ctx.route('**/api/usage**', async (route) => {
-    const res = await route.fetch()
-    const base = await res.json()
-    const acctData = buildAccountsPayload()
-    const activeRow = acctData.accounts.find((a) => a.active) || acctData.accounts[0]
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        ...base,
-        agy: {
-          ...base.agy,
-          available: true,
-          active_account: activeId,
-          groups: activeRow.groups,
-          accounts: acctData.accounts,
-        },
-      }),
-    })
-  })
-  await ctx.route('**/api/agy/accounts**', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(buildAccountsPayload()),
-    }),
-  )
-  await ctx.route('**/api/agy/sessions', (route) => {
-    if (route.request().method() === 'GET') agySessionsCalls += 1
-    return route.continue()
-  })
-  await ctx.route('**/api/agy/account', (route) => {
-    switchCalls += 1
-    const body = route.request().postDataJSON() || {}
-    if (!body.challenge_id || body.account_id !== 'secondary') {
-      fail(`alerts-auth: unexpected POST /api/agy/account payload: ${JSON.stringify(body)}`)
-    }
-    activeId = body.account_id || 'secondary'
-    return route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ ...buildAccountsPayload(), switched: true }),
-    })
-  })
 
   try {
     await page.goto(`${BASE}/?fresh=${Date.now()}-${Math.random()}#/`)
@@ -734,29 +649,17 @@ for (const vp of VIEWPORTS) {
         }
       }
 
-      // Antigravity account switcher.
-      const agy = alerts.locator('[data-testid="agy-account-switcher"]')
-      await agy
-        .waitFor({ state: 'visible', timeout: 5000 })
-        .catch(() => fail('alerts-auth: Antigravity account switcher missing from Settings'))
-      if ((await agy.count()) === 1) {
-        await agy
-          .locator('[data-account-id="primary"][data-active="true"]')
-          .waitFor({ state: 'visible', timeout: 5000 })
-          .catch(() => fail('alerts-auth: primary account not marked active'))
-        await agy.locator('[data-account-id="secondary"] button').click()
-        await agy
-          .locator('[data-account-id="secondary"][data-active="true"]')
-          .waitFor({ state: 'visible', timeout: 5000 })
-          .catch(() => fail('alerts-auth: switching to secondary did not update the active row'))
-        if (switchCalls !== 1) fail(`alerts-auth: expected 1 account switch call, got ${switchCalls}`)
-        if (agySessionsCalls < 1) fail('alerts-auth: account switch did not refresh agy sessions')
-        log('alerts-auth: Antigravity account switcher switches accounts from Settings')
+      // The Antigravity account switcher is gone from Settings, even with two accounts configured.
+      if ((await alerts.locator('[data-testid="agy-account-switcher"]').count()) !== 0) {
+        fail('alerts-auth: Antigravity account switcher still renders in Settings')
+      } else if ((await settingsDialog(page).innerText()).includes('Antigravity Accounts')) {
+        fail('alerts-auth: an Antigravity Accounts heading still renders in Settings')
+      } else {
+        log('alerts-auth: no Antigravity account switcher in Settings')
       }
-
       await escapeClose(page, 'alerts auth close')
 
-      // Device toggles and the active account survive a reload.
+      // Device toggles survive a reload (active-account persistence is gated in Fleet usage).
       await page.reload()
       await page.locator('.am-app').waitFor({ timeout: 15000 })
       await page.waitForLoadState('networkidle')
@@ -771,35 +674,11 @@ for (const vp of VIEWPORTS) {
         const chime2 = card2.getByRole('switch', { name: /chime/i })
         if ((await chime2.getAttribute('aria-checked')) !== 'true')
           fail('alerts-auth: chime toggle did not persist after reload')
-        const agy2 = alerts2.locator('[data-testid="agy-account-switcher"]')
-        await agy2
-          .locator('[data-account-id="secondary"][data-active="true"]')
-          .waitFor({ state: 'visible', timeout: 5000 })
-          .catch(() => fail('alerts-auth: active Antigravity account did not persist after reload'))
-        log('alerts-auth: push toggles and the active Antigravity account survive a reload')
+        if ((await alerts2.locator('[data-testid="agy-account-switcher"]').count()) !== 0) {
+          fail('alerts-auth: Antigravity account switcher renders in Settings after reload')
+        }
+        log('alerts-auth: push toggles survive a reload, and no account switcher returns')
         await escapeClose(page, 'alerts auth reload Esc')
-      }
-
-      // The old switcher locations no longer render it.
-      await page.evaluate(() => {
-        window.location.hash = '#/fleet?tab=usage'
-      })
-      await page
-        .locator('[data-card="llm-logins"]')
-        .waitFor({ state: 'visible', timeout: 10000 })
-        .catch(() => fail('alerts-auth: fleet usage card missing'))
-      if ((await page.locator('[data-card="llm-logins"] [data-testid="agy-account-switcher"]').count()) !== 0) {
-        fail('alerts-auth: account switcher still renders in the Fleet usage card')
-      }
-      await page.locator('.sb-live--btn').click()
-      await page
-        .locator('.sb-host-pop')
-        .waitFor({ state: 'visible', timeout: 5000 })
-        .catch(() => fail('alerts-auth: host popover missing'))
-      if ((await page.locator('.sb-host-pop [data-testid="agy-account-switcher"]').count()) !== 0) {
-        fail('alerts-auth: account switcher still renders in the host popover')
-      } else {
-        log('alerts-auth: account switcher is gone from Fleet usage and the host popover')
       }
     }
   } finally {

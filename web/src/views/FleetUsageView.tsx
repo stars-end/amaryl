@@ -749,24 +749,26 @@ export function FleetUsageView({
                       })}
                     </div>
                   )}
-                </div>
 
-                {/* Antigravity Accounts: switching is a quota/pool operation, so it sits beside the
-                    logins. The switcher renders nothing for single-account setups. */}
-                {onSwitchAgyAccount && shouldShowAgyAccountSwitcher(configuredAgyAccounts) && (
-                  <div className="flex min-w-0 flex-col gap-2.5" data-testid="agy-accounts-section">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                      <Users size={11} aria-hidden />
-                      <span>Antigravity Accounts</span>
+                  {/* Antigravity Accounts: switching is a quota/pool operation, so it sits in this
+                      column beside Provider Quotas, under the logins. It is not a grid cell of its
+                      own, so the quotas card keeps its two columns; the switcher renders nothing
+                      for single-account setups. */}
+                  {onSwitchAgyAccount && shouldShowAgyAccountSwitcher(configuredAgyAccounts) && (
+                    <div className="mt-1 flex min-w-0 flex-col gap-2.5 border-t border-border pt-2.5" data-testid="agy-accounts-section">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        <Users size={11} aria-hidden />
+                        <span>Antigravity Accounts</span>
+                      </div>
+                      <AgyAccountSwitcher
+                        accounts={configuredAgyAccounts}
+                        switchingAccountId={switchingAgyAccount}
+                        error={agySwitchError}
+                        onSwitch={onSwitchAgyAccount}
+                      />
                     </div>
-                    <AgyAccountSwitcher
-                      accounts={configuredAgyAccounts}
-                      switchingAccountId={switchingAgyAccount}
-                      error={agySwitchError}
-                      onSwitch={onSwitchAgyAccount}
-                    />
-                  </div>
-                )}
+                  )}
+                </div>
               </CardContent>
             </Card>
           </div>

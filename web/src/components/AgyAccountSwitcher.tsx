@@ -78,7 +78,7 @@ export function AgyAccountSwitcher({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    className="h-6 px-2 text-[11px] max-sm:h-11"
+                    className="max-sm:h-11"
                     disabled={busy}
                     aria-busy={isSwitching || undefined}
                     aria-label={`Switch Antigravity account to ${acct.label}`}

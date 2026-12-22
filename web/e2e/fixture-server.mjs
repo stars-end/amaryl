@@ -30,6 +30,7 @@
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
+ *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
  */
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -38,6 +39,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureBundle } from '../ensure-bundle.mjs'
+import { accountFixture, activeGroups } from './agyAccountFixture.mjs'
 import {
   ARTIFACT_ANNOTATE_FIXTURE_PATH,
   ARTIFACT_ANNOTATE_PNG,
@@ -1317,6 +1319,19 @@ const usage = {
   },
 }
 
+/**
+ * Synthetic Antigravity multi-account state, off until `/__fixture/agy-accounts` switches it
+ * on: `active` is the active account id, `spare` adds a signed-out third account, and `fail`
+ * makes `POST /api/agy/account` answer 500 (the switcher's error state). `/api/usage` carries
+ * the accounts too, the way the real usage payload does.
+ */
+const agyAccounts = { on: false, active: 'primary', spare: false, fail: false }
+const agyAccountsPayload = () => accountFixture(agyAccounts.active, { withSpare: agyAccounts.spare })
+const usageWithAgy = () =>
+  agyAccounts.on
+    ? { ...usage, agy: { available: true, active_account: agyAccounts.active, groups: activeGroups(agyAccounts.active), accounts: agyAccountsPayload().accounts } }
+    : usage
+
 /** Synthetic Model Evals payload: made-up providers, models, repos and paths only. */
 const evalSeries = () => {
   const points = []
@@ -1739,8 +1754,18 @@ const server = createServer(async (req, res) => {
       briefRefreshes.set(repo, now())
       return json(res, { ok: true, repo })
     }
-    if (p === '/api/usage') return json(res, usage)
-    if (p === '/api/agy/accounts') return json(res, { ok: true, active_account: '', accounts: [] })
+    if (p === '/api/usage') return json(res, usageWithAgy())
+    if (p === '/api/agy/accounts') return json(res, agyAccounts.on ? agyAccountsPayload() : { ok: true, active_account: '', accounts: [] })
+    if (p === '/api/agy/account') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      if (!agyAccounts.on) return json(res, { detail: 'No Antigravity accounts configured' }, 400)
+      if (agyAccounts.fail) return json(res, { detail: 'Fixture: account switch refused' }, 500)
+      const body = await readJson(req)
+      const requested = String(body?.account_id || '')
+      if (!requested) return json(res, { detail: 'account_id is required' }, 400)
+      agyAccounts.active = requested
+      return json(res, { ...agyAccountsPayload(), switched: true, carried_over_targets: [] })
+    }
     if (p === '/api/agy/sessions') return json(res, { available: true, sessions: [], workspaces: [] })
     const schedGet = /^\/api\/sessions\/([^/]+)\/schedules$/.exec(p)
     if (schedGet) {
@@ -1922,12 +1947,21 @@ const server = createServer(async (req, res) => {
       reviewFixture = known.includes(requested) ? requested : 'valid'
       return json(res, { ok: true, fixture: reviewFixture })
     }
+    // Switch the synthetic Antigravity multi-account fixtures on (`off=1` switches them off).
+    if (p === '/__fixture/agy-accounts') {
+      agyAccounts.on = url.searchParams.get('off') !== '1'
+      agyAccounts.active = url.searchParams.get('active') || 'primary'
+      agyAccounts.spare = url.searchParams.get('spare') === '1'
+      agyAccounts.fail = url.searchParams.get('fail') === '1'
+      return json(res, { ok: true, on: agyAccounts.on, active: agyAccounts.active, spare: agyAccounts.spare, fail: agyAccounts.fail })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       poolHostsMode = ''
       opencodeDown = false
       boundGatesOn = false
       reviewFixture = 'valid'
+      Object.assign(agyAccounts, { on: false, active: 'primary', spare: false, fail: false })
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()
