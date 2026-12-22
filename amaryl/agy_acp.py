@@ -95,12 +95,17 @@ BACKGROUND_WAKE_PROMPT = (
     "If any finished, report the results and continue; otherwise reply briefly and keep going."
 )
 # agy's run_command accepts these when a command may outlive the turn; their presence marks the
-# tool call as background-capable so a non-terminal status after end_turn is treated as pending
-# background work rather than a hung tool call.
+# tool call as background-task work: a non-terminal status after end_turn is pending background
+# work that holds the session until a terminal tool_call_update arrives.
 _BACKGROUND_INPUT_KEYS = (
     "WaitMsBeforeAsync",
     "NotificationTimeoutSeconds",
     "run_in_background",
+)
+# agy's native Run schedule tool accepts these. It returns at once and never sends a terminal
+# tool_call_update, so its call is only labelled as a schedule for display and must never hold
+# the session (it used to share the background keys and latched sessions in working forever).
+_SCHEDULE_INPUT_KEYS = (
     "CronExpression",
     "DurationSeconds",
 )
@@ -311,13 +316,20 @@ def _iter_tool_content_text(raw_content: Any) -> list[str]:
     return texts
 
 
+def _has_any_input_key(upd: dict[str, Any], keys: tuple[str, ...]) -> bool:
+    for blob in (upd.get("rawInput"), upd.get("args")):
+        if isinstance(blob, dict) and any(k in blob for k in keys):
+            return True
+    return False
+
+
 def _is_background_capable_tool_call(upd: dict[str, Any]) -> bool:
-    """True when an ACP tool_call/tool_call_update describes agy background-task work."""
-    raw_in = upd.get("rawInput")
-    if isinstance(raw_in, dict) and any(k in raw_in for k in _BACKGROUND_INPUT_KEYS):
-        return True
-    args = upd.get("args")
-    if isinstance(args, dict) and any(k in args for k in _BACKGROUND_INPUT_KEYS):
+    """True when an ACP tool_call/tool_call_update describes agy background-task work.
+
+    Native schedule calls are not background work: they return immediately, so they
+    never hold the session (see ``_is_schedule_tool_call``).
+    """
+    if _has_any_input_key(upd, _BACKGROUND_INPUT_KEYS):
         return True
     if str(upd.get("name") or "") == "manage_task":
         return True
@@ -328,6 +340,11 @@ def _is_background_capable_tool_call(upd: dict[str, Any]) -> bool:
         if _BACKGROUND_MARKER_RE.search(text):
             return True
     return False
+
+
+def _is_schedule_tool_call(upd: dict[str, Any]) -> bool:
+    """True for agy's native Run schedule tool call: display-only, never background work."""
+    return _has_any_input_key(upd, _SCHEDULE_INPUT_KEYS)
 
 
 def _compact_message(msg: dict[str, Any], *, keep_full_diffs: bool = True) -> dict[str, Any]:
@@ -380,7 +397,7 @@ class AgySessionRecord:
     _last_acp_activity_at: float = 0.0
     _turn_seq_map: dict[str, int] = field(default_factory=dict)
     # Background work agy keeps running after it ends the turn (``tool_call`` with a
-    # background-capable input that never receives a terminal ``tool_call_update``).
+    # background-task input that never receives a terminal ``tool_call_update``).
     _background_tool_ids: set[str] = field(default_factory=set)
     _background_pending_since: str = ""
     # A prompt that arrived while background work was pending; delivered only once the task
@@ -2382,9 +2399,9 @@ class AgyAcpManager:
                     if text.strip() or str(am.get("text") or "").strip():
                         # Visible assistant reply text arrives only after foreground tool
                         # calls have returned; any IDs still in _active_turn_tool_ids belong
-                        # to backgrounded commands or schedule timers whose ACP tool_call
-                        # never emits a terminal status and must not block idle reconciliation.
-                        # Tracked background tasks are kept so the session stays "waiting" on them.
+                        # to backgrounded commands whose ACP tool_call never emits a terminal
+                        # status and must not block idle reconciliation. Tracked background
+                        # tasks are kept so the session stays "waiting" on them.
                         stale_only = rec._active_turn_tool_ids - rec._background_tool_ids
                         rec._active_turn_tool_ids.difference_update(stale_only)
                         rec._turn_reply_ready = True
@@ -2433,6 +2450,11 @@ class AgyAcpManager:
                     existing["kind"] = str(upd["kind"])
                 if upd.get("status"):
                     existing["status"] = str(upd["status"])
+            is_schedule = _is_schedule_tool_call(upd)
+            if is_schedule:
+                # Label only, for the session pane: the UI classes a `schedule` kind as a
+                # scheduled timer. agy reports the call as a generic "other" tool.
+                existing["kind"] = "schedule"
             if upd.get("rawInput") is not None and not existing.get("input"):
                 raw_in = upd["rawInput"]
                 existing["input"] = _truncate_text(
@@ -2461,8 +2483,11 @@ class AgyAcpManager:
             if not rec._replaying:
                 rec._turn_thinking_active = False
                 self._telemetry_on_tool(rec, existing)
-                is_background = _is_background_capable_tool_call(upd)
-                if tool_status in _TERMINAL_TOOL_STATUSES:
+                is_background = not is_schedule and _is_background_capable_tool_call(upd)
+                if tool_status in _TERMINAL_TOOL_STATUSES or is_schedule:
+                    # A Run schedule call has already returned by the time agy reports it and
+                    # never gets a terminal update, so it is as good as finished: nothing to
+                    # wait on, and never tracked as an active or background tool.
                     rec._active_turn_tool_ids.discard(tool_id)
                     if tool_id in rec._background_tool_ids:
                         rec._background_tool_ids.discard(tool_id)

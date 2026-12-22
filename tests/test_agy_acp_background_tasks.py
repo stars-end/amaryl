@@ -39,8 +39,13 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
     state = {"task_running": False, "turn": 0, "prompts": [], "cancels": 0}
 
     SCHEDULE_INPUTS = {
+        # CRON's reply also carries agy's background-task wording: a schedule is still not one.
         "CRON": {"CronExpression": "*/15 * * * *"},
         "DURATION": {"DurationSeconds": 900},
+    }
+    SCHEDULE_REPLIES = {
+        "CRON": "Scheduled; running later under background task id: conv/schedule-1.",
+        "DURATION": "Scheduled.",
     }
 
     def update(sid, **upd):
@@ -60,7 +65,7 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
         # tool_call_update: the tool_call stays "in_progress" in the transcript.
         update(sid, sessionUpdate="tool_call", toolCallId="tc-schedule-1", name="run_schedule", kind="other",
                status="in_progress", title="Run schedule", rawInput=schedule_input,
-               content=[{"type": "content", "content": {"type": "text", "text": "Scheduled."}}])
+               content=[{"type": "content", "content": {"type": "text", "text": SCHEDULE_REPLIES[text.strip()]}}])
         update(sid, sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Scheduled it."})
         emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         return True
@@ -230,12 +235,12 @@ def test_native_schedule_tool_call_does_not_latch_session_in_working(tmp_path: P
         try:
             snap = await _run_schedule_turn(mgr, marker)
 
-            # The schedule call is still in the pane data for display.
+            # The schedule call is still in the pane data for display, labelled as a schedule.
             tools = _schedule_tools(snap)
             assert len(tools) == 1
             assert tools[0]["title"] == "Run schedule"
             assert tools[0]["kind"] == "schedule"
-            assert "Scheduled." in str(tools[0].get("summary") or "")
+            assert str(tools[0].get("summary") or "").startswith("Scheduled")
             assert "Scheduled it." in str(snap["messages"][-1].get("text") or "")
             assert _user_texts(snap) == [marker]
 
