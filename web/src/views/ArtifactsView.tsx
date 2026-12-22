@@ -26,7 +26,7 @@
  * the listing exactly as the rows do, through `buildArtifactsGallery`, and shows files
  * the same way this file does; it adds no third way to render an artifact.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -34,7 +34,9 @@ import { getArtifactFile } from '../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
 import { ArtifactCarousel } from '@/components/artifacts/ArtifactCarousel'
 import { ArtifactAnnotator, type AnnotationDraft } from '@/components/artifacts/ArtifactAnnotator'
+import { ArtifactErrorsList, ArtifactErrorsPill } from '@/components/artifacts/ArtifactErrorPanel'
 import { DiagramJsonViewer } from '@/components/artifacts/DiagramJsonViewer'
+import { appendArtifactError, type ArtifactError } from '@/lib/artifactMessages'
 import {
   DIAGRAM_JSON_KIND,
   REVIEW_JSON_KIND,
@@ -99,6 +101,13 @@ export interface ArtifactsViewProps {
    * through the same Pick path. Never sends.
    */
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
+  /**
+   * Send errors to draft for an HTML artifact: serialize the errors its frame
+   * reported into a Markdown block and queue it into the owning session's
+   * composer through the same Pick path. Never sends. The viewer and the carousel
+   * offer it; it is absent when no session is wired, and then the button says so.
+   */
+  onSendArtifactErrors?: (manifest: ArtifactManifest, fileName: string, errors: readonly ArtifactError[]) => boolean
   /**
    * Open a review artifact in the guided review viewer: the app routes to
    * `#/review?artifact=<id>`. The viewer header offers "Open review" only when
@@ -322,6 +331,7 @@ function ViewerBody({
   textError,
   onSendDiagramDraft,
   onOpenReview,
+  onArtifactError,
 }: {
   manifest: ArtifactManifest
   file: ArtifactFile
@@ -330,10 +340,20 @@ function ViewerBody({
   textError?: string | null
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
   onOpenReview?: (manifest: ArtifactManifest) => void
+  /** A runtime error, console.error, rejection or CSP violation raised inside the frame. */
+  onArtifactError?: (error: ArtifactError) => void
 }) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
-    return <SandboxedArtifactFrame artifactId={manifest.id} fileName={file.name} title={manifest.title} className="min-h-0 flex-1" />
+    return (
+      <SandboxedArtifactFrame
+        artifactId={manifest.id}
+        fileName={file.name}
+        title={manifest.title}
+        className="min-h-0 flex-1"
+        onArtifactError={onArtifactError}
+      />
+    )
   }
   if (IMAGE_FILE_KINDS.has(file.kind)) {
     return (
@@ -468,6 +488,7 @@ export function ArtifactsView({
   onPick,
   onSendAnnotations,
   onSendDiagramDraft,
+  onSendArtifactErrors,
   onOpenReview,
 }: ArtifactsViewProps) {
   const gallery = buildArtifactsGallery(artifacts, { repo, selectedId })
@@ -580,6 +601,65 @@ export function ArtifactsView({
   const onOpenFile = (fileName: string) => {
     if (selected) setPicked({ artifactId: selected.manifest.id, fileName })
   }
+  // Errors the HTML frames raised. The state lives here, above both the viewer and
+  // the carousel, because the viewer is not mounted while the carousel is open and
+  // the list must not vanish on the way: keyed on the artifact file, like the picked
+  // file. Each frame reports again on every mount (and on the parent's hello), and
+  // appendArtifactError drops the repeats, so a remount refills rather than doubles.
+  const [frameErrors, setFrameErrors] = useState<ReadonlyMap<string, readonly ArtifactError[]>>(new Map())
+  const [errorsOpenKey, setErrorsOpenKey] = useState<string | null>(null)
+  const [errorsNoteKey, setErrorsNoteKey] = useState<{ key: string; note: string } | null>(null)
+  const artifactViewerErrorsId = useId()
+  const errorsFor = (artifactId: string, fileName: string): readonly ArtifactError[] => frameErrors.get(`${artifactId}/${fileName}`) ?? []
+  const onFrameError = (artifactId: string, fileName: string, error: ArtifactError) => {
+    const key = `${artifactId}/${fileName}`
+    setFrameErrors((previous) => {
+      const next = new Map(previous)
+      next.set(key, appendArtifactError(previous.get(key) ?? [], error))
+      return next
+    })
+  }
+  const toggleErrors = (key: string) => setErrorsOpenKey((previous) => (previous === key ? null : key))
+  // Send errors to draft: the Markdown block is built from the validated list, and
+  // handed to the app, which queues it into the owning session's composer and opens
+  // it. Nothing is ever sent. The note stays with the artifact it is about.
+  const sendErrors = (manifest: ArtifactManifest, fileName: string) => {
+    const key = `${manifest.id}/${fileName}`
+    const errors = errorsFor(manifest.id, fileName)
+    let drafted = false
+    let note: string
+    if (typeof onSendArtifactErrors !== 'function') {
+      note = 'No session is wired here, so nothing was drafted.'
+    } else if (errors.length === 0) {
+      note = 'There are no errors to draft.'
+    } else {
+      try {
+        drafted = onSendArtifactErrors(manifest, fileName, errors)
+        note = drafted ? 'Draft queued in the owning session’s composer. Nothing was sent.' : 'No live session owns this artifact, so nothing was drafted.'
+      } catch {
+        drafted = false
+        note = 'The errors could not be drafted.'
+      }
+    }
+    setErrorsNoteKey({ key, note })
+    return drafted
+  }
+  const errorsPanelPill = (manifest: ArtifactManifest, fileName: string, listId: string) => (
+    <ArtifactErrorsPill
+      errors={errorsFor(manifest.id, fileName)}
+      open={errorsOpenKey === `${manifest.id}/${fileName}`}
+      onToggle={() => toggleErrors(`${manifest.id}/${fileName}`)}
+      listId={listId}
+    />
+  )
+  const errorsPanelList = (manifest: ArtifactManifest, fileName: string, listId: string) => (
+    <ArtifactErrorsList
+      errors={errorsFor(manifest.id, fileName)}
+      listId={listId}
+      onSend={typeof onSendArtifactErrors === 'function' ? () => sendErrors(manifest, fileName) : undefined}
+      sendNote={errorsNoteKey?.key === `${manifest.id}/${fileName}` ? errorsNoteKey.note : null}
+    />
+  )
   // The carousel is local to this view: closing it is the viewer's own Close-like
   // step back to the split view, with the stepped-to artifact left selected. The
   // Full screen button is remembered so closing can hand focus back to it.
@@ -676,6 +756,7 @@ export function ArtifactsView({
                 {selected.manifest.repo} · {formatRelativeAge(selected.manifest.createdAt)}
               </span>
             )}
+            {file && errorsPanelPill(selected.manifest, file.name, artifactViewerErrorsId)}
             {annotatable && (
               <div
                 className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-muted p-0.5"
@@ -806,6 +887,7 @@ export function ArtifactsView({
               </div>
             )}
           </header>
+          {file && errorsOpenKey === `${selected.manifest.id}/${file.name}` && errorsPanelList(selected.manifest, file.name, artifactViewerErrorsId)}
           {file ? (
             <>
               <ViewerFileList manifest={selected.manifest} file={file} onOpenFile={onOpenFile} />
@@ -824,6 +906,7 @@ export function ArtifactsView({
                   onSendDraft={onSendDraft}
                   canSend={canSendAnnotations}
                   sendNote={sendNote}
+                  onArtifactError={file.kind === 'html' ? (error) => onFrameError(selected.manifest.id, file.name, error) : undefined}
                 />
               ) : (
                 <ViewerBody
@@ -835,6 +918,7 @@ export function ArtifactsView({
                   textError={textError}
                   onSendDiagramDraft={onSendDiagramDraft}
                   onOpenReview={onOpenReview}
+                  onArtifactError={file.kind === 'html' ? (error) => onFrameError(selected.manifest.id, file.name, error) : undefined}
                 />
               )}
             </>
@@ -865,6 +949,14 @@ export function ArtifactsView({
             setPickMissed(drafted ? null : manifest.id)
           }}
           onSendDiagramDraft={onSendDiagramDraft}
+          onArtifactError={(manifest, fileName, error) => onFrameError(manifest.id, fileName, error)}
+          errors={selected ? (file ? errorsFor(selected.manifest.id, file.name) : []) : []}
+          errorsOpen={Boolean(selected && file && errorsOpenKey === `${selected.manifest.id}/${file.name}`)}
+          onErrorsToggle={() => {
+            if (selected && file) toggleErrors(`${selected.manifest.id}/${file.name}`)
+          }}
+          onSendErrors={typeof onSendArtifactErrors === 'function' && selected && file ? () => sendErrors(selected.manifest, file.name) : undefined}
+          errorsNote={selected && file && errorsNoteKey?.key === `${selected.manifest.id}/${file.name}` ? errorsNoteKey.note : null}
         />
       )}
     </div>

@@ -19,6 +19,7 @@ import type {
   VideoFrameTarget,
 } from '@/lib/annotations'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
+import type { ArtifactError } from '@/lib/artifactMessages'
 import {
   fittedImageRect,
   highlightFromOffsets,
@@ -51,6 +52,8 @@ export interface ArtifactAnnotatorProps {
   onSendDraft: () => void
   canSend: boolean
   sendNote: string | null
+  /** A runtime error, console.error, rejection or CSP violation raised inside the HTML frame. */
+  onArtifactError?: (error: ArtifactError) => void
 }
 
 const IMAGE_KINDS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp'])
@@ -823,6 +826,7 @@ function HtmlAnnotationWorkspace({
   onSendDraft,
   canSend,
   sendNote,
+  onArtifactError,
 }: Omit<ArtifactAnnotatorProps, 'text' | 'textLoading' | 'textError'>) {
   const htmlAnnotations = annotations.filter(
     (annotation): annotation is Extract<Annotation, { kind: 'html_element' }> => annotation.kind === 'html_element',
@@ -850,6 +854,7 @@ function HtmlAnnotationWorkspace({
             title={manifest.title}
             className="min-h-0 flex-1"
             annotate
+            onArtifactError={onArtifactError}
             onAnnotatePick={(pick) => {
               onAddAnnotation({
                 kind: 'html_element',
@@ -1065,6 +1070,7 @@ export function ArtifactAnnotator(props: ArtifactAnnotatorProps) {
         onSendDraft={props.onSendDraft}
         canSend={props.canSend}
         sendNote={props.sendNote}
+        onArtifactError={props.onArtifactError}
       />
     )
   }

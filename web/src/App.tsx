@@ -116,6 +116,7 @@ import { buildReviewLinks } from './lib/reviewLinks'
 import { pickDraftTarget, pickDraftText } from './lib/artifactCarousel'
 import { serializeAnnotationsDraft, type AnnotationPayload } from './lib/annotations'
 import { serializeDiagramDraft, type DiagramJson } from './lib/diagramJson'
+import { buildArtifactErrorReport, type ArtifactError } from './lib/artifactMessages'
 import { formatPT, setDisplayTimeZone } from './utils/time'
 import type { AgyAccountsResponse, BeadActionParams, BoardResponse, ComposerContextItem, DetailResponse, EvalsResponse, EvalsWindow, FleetActivityResponse, ShippingSpeedResponse, HealthResponse, LeadRow, QueueItem, QueueResponse, ScopesResponse, SessionEventPayload, SidebarConfig, SoftAlert, TelemetryOverdueRoute, UsageResponse, WorkResponse } from './types'
 
@@ -1490,6 +1491,27 @@ export function App() {
         return false
       }
       return queueArtifactDraft(manifest, text, `Diagram changes: ${manifest.title}`)
+    },
+    [queueArtifactDraft],
+  )
+
+  /**
+   * Send errors to draft, for an HTML artifact whose frame reported runtime
+   * errors, console.error, rejections or CSP violations: serialize them into a
+   * Markdown block that says it is untrusted frame output, and queue it into the
+   * owning session's composer through the same `pendingDraftByTarget` queue as
+   * annotations. Never sends. The errors are re-validated on the way in, so a
+   * report that never crossed the channel drafts nothing.
+   */
+  const onSendArtifactErrors = useCallback(
+    (manifest: ArtifactManifest, fileName: string, errors: readonly ArtifactError[]): boolean => {
+      let text: string
+      try {
+        text = buildArtifactErrorReport({ title: manifest.title, fileName, errors })
+      } catch {
+        return false
+      }
+      return queueArtifactDraft(manifest, text, `Artifact errors: ${manifest.title}`)
     },
     [queueArtifactDraft],
   )
@@ -3220,6 +3242,7 @@ export function App() {
         onPick={pickArtifact}
         onSendAnnotations={onSendAnnotations}
         onSendDiagramDraft={onSendDiagramDraft}
+        onSendArtifactErrors={onSendArtifactErrors}
         onOpenReview={(manifest) => openReview(manifest.id)}
       />
     )

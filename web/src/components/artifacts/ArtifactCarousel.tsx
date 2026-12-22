@@ -27,6 +27,8 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getArtifactFile } from '../../api'
 import { SandboxedArtifactFrame } from '@/components/artifacts/SandboxedArtifactFrame'
+import { ArtifactErrorsList, ArtifactErrorsPill } from '@/components/artifacts/ArtifactErrorPanel'
+import type { ArtifactError } from '@/lib/artifactMessages'
 import { DiagramJsonViewer } from '@/components/artifacts/DiagramJsonViewer'
 import { DIAGRAM_JSON_KIND, formatRelativeAge, isViewableFile, primaryArtifactFile, viewerFile, type ArtifactFile, type ArtifactManifest } from '@/lib/artifactsGallery'
 import type { DiagramJson } from '@/lib/diagramJson'
@@ -82,7 +84,27 @@ function useArtifactText(artifactId: string | null, file: ArtifactFile | null, o
  * gives a keystroke to the host, so the carousel's arrow keys and Escape pause until
  * they click Done. The carousel says so in a bar; it never leaves the keys silently dead.
  */
-function CarouselBody({ manifest, file, text, textLoading, textError, interacting, onInteract, onSendDiagramDraft }: { manifest: ArtifactManifest; file: ArtifactFile; text?: string | null; textLoading?: boolean; textError?: string | null; interacting: boolean; onInteract: () => void; onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean }) {
+function CarouselBody({
+  manifest,
+  file,
+  text,
+  textLoading,
+  textError,
+  interacting,
+  onInteract,
+  onSendDiagramDraft,
+  onArtifactError,
+}: {
+  manifest: ArtifactManifest
+  file: ArtifactFile
+  text?: string | null
+  textLoading?: boolean
+  textError?: string | null
+  interacting: boolean
+  onInteract: () => void
+  onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
+  onArtifactError?: (error: ArtifactError) => void
+}) {
   if (file.kind === 'html') {
     // The only way artifact HTML reaches the page: a sandboxed, offline srcDoc.
     return (
@@ -93,6 +115,7 @@ function CarouselBody({ manifest, file, text, textLoading, textError, interactin
         className="min-h-0 flex-1"
         shieldClicks={!interacting}
         onInteract={onInteract}
+        onArtifactError={onArtifactError}
       />
     )
   }
@@ -171,11 +194,36 @@ export interface ArtifactCarouselProps {
   onPick: (manifest: ArtifactManifest, fileName: string | null) => void
   /** Export changes from the editable `.diagram.json` viewer. Never sends. */
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
+  /** A runtime error, console.error, rejection or CSP violation raised inside the frame of the file showing. */
+  onArtifactError?: (manifest: ArtifactManifest, fileName: string, error: ArtifactError) => void
+  /** The errors the showing file's frame has reported, and the state of their pill and list (owned above, so they survive a step). */
+  errors?: readonly ArtifactError[]
+  errorsOpen?: boolean
+  onErrorsToggle?: () => void
+  /** Queue the errors into the owning session's composer. Never sends. Absent when no session is wired. */
+  onSendErrors?: () => boolean
+  errorsNote?: string | null
 }
 
-export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable = false, onStep, onClose, onPick, onSendDiagramDraft }: ArtifactCarouselProps) {
+export function ArtifactCarousel({
+  manifests,
+  currentId,
+  text,
+  pickUnavailable = false,
+  onStep,
+  onClose,
+  onPick,
+  onSendDiagramDraft,
+  onArtifactError,
+  errors = [],
+  errorsOpen = false,
+  onErrorsToggle,
+  onSendErrors,
+  errorsNote = null,
+}: ArtifactCarouselProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
+  const errorsListId = useId()
   // The founder's place is an index into the list as it stands, and the list is the one
   // the gallery already filtered, so stepping never leaves what the founder is looking at.
   const rows = useMemo(
@@ -293,6 +341,9 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
                 {index + 1} / {manifests.length}
               </span>
             )}
+            {onErrorsToggle && (
+              <ArtifactErrorsPill errors={errors} open={errorsOpen} onToggle={onErrorsToggle} listId={errorsListId} />
+            )}
             {shielded && (
               // The shield over a prototype is seen on the prototype itself, and named here
               // too, in the chrome: the other way into the interaction, for a founder who
@@ -323,6 +374,10 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
               <X size={13} />
             </Button>
           </header>
+          {onErrorsToggle && errorsOpen && (
+            // The list under the bar, never in it: the bar is one row that must not wrap.
+            <ArtifactErrorsList errors={errors} listId={errorsListId} onSend={onSendErrors} sendNote={errorsNote} />
+          )}
           {viewable.length > 1 && (
             <div className="flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-1.5" role="group" aria-label="Files in this artifact">
               {viewable.map((f) => (
@@ -369,6 +424,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
               interacting={interacting}
               onInteract={enterInteraction}
               onSendDiagramDraft={onSendDiagramDraft}
+              onArtifactError={file.kind === 'html' && onArtifactError ? (error) => onArtifactError(current.manifest, file.name, error) : undefined}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-carousel-nothing">
