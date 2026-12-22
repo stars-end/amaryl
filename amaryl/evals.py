@@ -528,6 +528,12 @@ def _iter_jsonl_lines(path: Path):
 
 
 _ACCOUNT_LABEL_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*@\s*[^\s@]+@[^\s@]+\s*(.*)$")
+# An email address: an at sign whose account part holds a dot (`user@example.com`). Dropped whole,
+# because its local part is a login name and must not survive as a provider label.
+_LABEL_EMAIL_RE = re.compile(r"^[^@\s]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
+# A bare at-sign account glued to a name with no domain: the `@account` part of `name@account`.
+_LABEL_ACCOUNT_SUFFIX_RE = re.compile(r"@[A-Za-z0-9._%+-]+$")
+_UNKNOWN_PROVIDER_NAME = "Unknown"
 
 
 def _provider_display_name(slug: str) -> str:
@@ -541,21 +547,47 @@ def _provider_display_name(slug: str) -> str:
     return meta[0] if meta else slug.title()
 
 
-def _clean_provider_name(raw: str) -> str:
-    """Strip a `slug@login-email` account part from a provider label, keeping any trailing note.
+def _drop_account_tokens(text: str) -> str:
+    """Remove every whitespace-separated token that is an account part, keeping provider words and notes."""
+    kept: list[str] = []
+    for token in text.split():
+        if _LABEL_EMAIL_RE.match(token):
+            # An email address names a login, not a provider: nothing of it is kept.
+            continue
+        # A name with a bare account glued on (`Kiro@someone`) keeps the name.
+        token = _LABEL_ACCOUNT_SUFFIX_RE.sub("", token)
+        # Whatever still holds an at sign is account residue with nothing worth keeping.
+        if not token or "@" in token:
+            continue
+        kept.append(token)
+    return " ".join(kept)
 
-    `kiro@user@example.com (IAM Identity Center)` becomes `Kiro (IAM Identity Center)`. Labels
-    without a login-email account part are returned unchanged.
+
+def _clean_provider_name(raw: str) -> str:
+    """Return a clean provider label that never contains an at sign.
+
+    `kiro@user@example.com (IAM Identity Center)` becomes `Kiro (IAM Identity Center)`. The
+    slug shape is resolved first so known slugs get their display label, then any other at sign
+    is removed: an email address is dropped whole, a bare `@account` suffix glued to a name keeps
+    the name, and whitespace is collapsed. A trailing note is kept. When no provider name is left
+    the label falls back to `Unknown`.
     """
     text = raw.strip()
     m = _ACCOUNT_LABEL_RE.match(text)
-    if not m:
+    if m:
+        slug = m.group(1).strip()
+        note = m.group(2).strip()
+        if slug:
+            # The note can itself carry an account part, so it goes through the same filter.
+            return f"{_provider_display_name(slug)} {_drop_account_tokens(note)}".strip()
+    if "@" not in text:
         return text
-    slug = m.group(1).strip()
-    note = m.group(2).strip()
-    if not slug:
-        return text
-    return f"{_provider_display_name(slug)} {note}".strip()
+    text = _drop_account_tokens(text)
+    if not text:
+        return _UNKNOWN_PROVIDER_NAME
+    if text.startswith(("(", "[")):
+        return f"{_UNKNOWN_PROVIDER_NAME} {text}"
+    return text
 
 
 def _try_provider_name(try_obj: Mapping[str, Any], fallback: str) -> str:

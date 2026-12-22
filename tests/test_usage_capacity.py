@@ -142,8 +142,56 @@ def test_clean_provider_name_strips_login_email_and_keeps_note() -> None:
     # Labels without a login-email account part are returned untouched.
     assert clean("Claude") == "Claude"
     assert clean("provider-a") == "provider-a"
-    assert clean("us-west@foo") == "us-west@foo"
-    assert clean("my @ handle") == "my @ handle"
+    assert clean("") == ""
+
+
+def test_clean_provider_name_never_leaves_an_at_sign() -> None:
+    clean = _clean_provider_name
+    # A bare email label carries no provider at all, so nothing of it survives.
+    assert clean("someone@example.com") == "Unknown"
+    assert clean("  someone@example.com  ") == "Unknown"
+    # An email followed by a note: the note is kept, the address is gone.
+    assert clean("someone@example.com (IAM Identity Center)") == "Unknown (IAM Identity Center)"
+    assert clean("someone@example.com [beta]") == "Unknown [beta]"
+    # A name separated from the address by a space keeps the name and the note.
+    assert clean("Kiro someone@example.com (IAM Identity Center)") == "Kiro (IAM Identity Center)"
+    assert clean("fireworks-nexus dev@example.com") == "fireworks-nexus"
+    assert clean("Kiro (IAM Identity Center) someone@example.com") == "Kiro (IAM Identity Center)"
+    # A trailing at-sign account (no domain) is dropped too.
+    assert clean("Kiro @someone") == "Kiro"
+    assert clean("Kiro@someone") == "Kiro"
+    assert clean("Kiro (IAM Identity Center) @someone") == "Kiro (IAM Identity Center)"
+    # The slug shape keeps resolving through the known-label table.
+    assert clean("kiro@someone@example.com") == "Kiro"
+    # No provider name can ever contain an at sign.
+    for raw in (
+        "someone@example.com",
+        "someone@example.com (IAM Identity Center)",
+        "Kiro someone@example.com (IAM Identity Center)",
+        "Kiro @someone",
+        "us-west@foo",
+        "my @ handle",
+        "@",
+        "@someone",
+        "Kiro @@example.com",
+        "a@b@c@example.com",
+        "a@b@c@d@e",
+        "@@@",
+        "Kiro\tdev@example.com\n(IAM Identity Center)",
+        # The note that follows a slug can itself carry an account part.
+        "kiro@u@example.com @acct",
+        "kiro@u@example.com dev@example.com",
+    ):
+        assert "@" not in clean(raw), raw
+    # Whitespace is collapsed, never left doubled or dangling.
+    assert clean("Kiro  someone@example.com   (IAM Identity Center)") == "Kiro (IAM Identity Center)"
+    # Nothing left after stripping falls back to Unknown rather than an empty label.
+    assert clean("@") == "Unknown"
+    assert clean("@someone") == "Unknown"
+    assert clean("Kiro@") == "Unknown"
+    # A label with no at sign at all is returned exactly as before.
+    assert clean("Claude") == "Claude"
+    assert clean("provider-a") == "provider-a"
     assert clean("") == ""
 
 
