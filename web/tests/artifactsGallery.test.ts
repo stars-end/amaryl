@@ -205,11 +205,11 @@ describe('ArtifactsView (static render)', () => {
     const picked: Array<string | null> = []
     const html = render({ ...base, leads, onRepoChange: (r: string | null) => picked.push(r) })
     const options = [...html.matchAll(/<button\b[^>]*data-testid="gallery-repo-option"[^>]*>([\s\S]*?)<\/button>/g)]
-    const textOf = (repo: string) => options.find((m) => attr(m[0], 'data-repo') === repo)?.[1].replace(/<[^>]+>/g, '').trim()
+    const htmlOf = (repo: string) => options.find((m) => attr(m[0], 'data-repo') === repo)?.[1] ?? ''
     // The visible label carries the display name; the unrenamed repo is untouched.
-    assert.match(textOf('lumen-park') ?? '', /Lumen Park Studio/)
-    assert.match(textOf('harbor-lane') ?? '', /harbor-lane/)
-    assert.doesNotMatch(textOf('harbor-lane') ?? '', /Lumen/)
+    assert.match(htmlOf('lumen-park'), /Lumen Park Studio/)
+    assert.match(htmlOf('harbor-lane'), /harbor-lane/)
+    assert.doesNotMatch(htmlOf('harbor-lane'), /Lumen/)
     // The key never changes: the option's data-repo is the canonical slug.
     assert.ok(options.some((m) => attr(m[0], 'data-repo') === 'lumen-park'))
     assert.ok(!options.some((m) => attr(m[0], 'data-repo') === 'Lumen Park Studio'))
