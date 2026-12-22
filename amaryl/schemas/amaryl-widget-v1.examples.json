@@ -30,6 +30,18 @@
     "title": "Answer flow",
     "source": "graph LR\n  Ask --> Answer\n  Answer --> Delivery\n  Delivery --> Beads"
   },
+  "kpi_strip": {
+    "kind": "kpi_strip",
+    "title": "Release pulse",
+    "items": [
+      {"label": "Deploy cost", "value": 1234.5, "unit": "usd", "delta": "-8.1% vs last", "tone": "live"},
+      {"label": "Error rate", "value": 0.7, "unit": "percent", "delta": "+0.2 pt", "tone": "attn"},
+      {"label": "Smoke runs", "value": 128, "unit": "count", "delta": "steady", "tone": "neutral", "detail": "last 24h"},
+      {"label": "p95 latency", "value": 1500, "unit": "duration_ms", "delta": "+300 ms", "tone": "risk"},
+      {"label": "Status", "value": "green", "delta": "all clear"},
+      {"label": "Coverage", "value": 87.4, "unit": "percent", "delta": "+1.2 pt", "tone": "live", "detail": "unit + e2e"}
+    ]
+  },
   "gallery": {
     "kind": "gallery",
     "title": "Screenshots",

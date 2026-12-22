@@ -67,6 +67,7 @@ describe('inbox widget rendering from the published schema examples', () => {
     assert.match(html, /data-testid="widget-compare"/)
     assert.match(html, /data-testid="widget-diagram"/)
     assert.match(html, /data-testid="widget-gallery"/)
+    assert.match(html, /data-testid="widget-kpi-strip"/)
 
     assert.match(html, /Test runs/)
     assert.match(html, /unit/)
@@ -138,6 +139,32 @@ describe('inbox widget rendering from the published schema examples', () => {
     assert.match(html, /data-testid="widget-gallery-open"/)
     assert.match(html, /aria-label="Open image: Before"/)
     assert.match(html, /aria-label="Open image: After"/)
+  })
+
+  it('kpi_strip renders headline metrics with typed units, tones and responsive columns', () => {
+    const html = renderWidget(examples.kpi_strip)
+    assert.match(html, /data-testid="widget-kpi-strip"/)
+    assert.match(html, /data-widget-kind="kpi_strip"/)
+    assert.match(html, /Release pulse/)
+    assert.equal((html.match(/data-testid="kpi-strip-item"/g) || []).length, 6)
+    assert.match(html, /\$1,234\.50/)
+    assert.match(html, /0\.7%/)
+    assert.match(html, /87\.4%/)
+    assert.match(html, /data-unit="duration_ms"/)
+    assert.match(html, /1\.5 s/)
+    assert.match(html, /green/)
+    assert.match(html, /data-tone="live"/)
+    assert.match(html, /data-tone="attn"/)
+    assert.match(html, /data-tone="neutral"/)
+    assert.match(html, /data-tone="risk"/)
+    assert.equal(
+      (html.match(/data-testid="kpi-strip-value"[^>]*class="[^"]*tabular-nums[^"]*"/g) || []).length,
+      5,
+      'every numeric value carries tabular-nums',
+    )
+    assert.match(html, /@container/)
+    assert.match(html, /class="[^"]*grid-cols-2[^"]*@\[520px\]:grid-cols-3[^"]*@\[1040px\]:grid-cols-4/)
+    assert.doesNotMatch(html, /<(?:button|a|input|select|textarea)\b/)
   })
 })
 
@@ -361,5 +388,77 @@ describe('inbox widget column units are display-only formatting', () => {
     })
     assert.match(html, /data-testid="widget-fallback"/)
     assert.doesNotMatch(html, /widget-table/)
+  })
+})
+
+describe('kpi_strip defensive validation and safe rendering', () => {
+  const validKpi = () => ({
+    kind: 'kpi_strip',
+    title: 'Pulse',
+    items: [
+      { label: 'Cost', value: 1234.5, unit: 'usd', delta: '-2%', tone: 'live' },
+      { label: 'Runs', value: 'ready', delta: 'steady', tone: 'neutral', detail: 'ok' },
+    ],
+  })
+
+  it('defaults tone to neutral and carries no gate controls', () => {
+    const html = renderWidget({
+      kind: 'kpi_strip',
+      items: [{ label: 'Status', value: 'green' }],
+    })
+    assert.match(html, /data-testid="widget-kpi-strip"/)
+    assert.match(html, /data-tone="neutral"/)
+    assert.doesNotMatch(html, /<button|<input|<a\s|<select|<textarea/)
+    assert.doesNotMatch(html, /Approve|Send|Defer/)
+  })
+
+  it('falls back for extra keys at every depth, >6 items, empty items and non-finite numbers', () => {
+    const cases = [
+      { ...validKpi(), onclick: 'alert(1)' },
+      { ...validKpi(), items: [{ ...validKpi().items[0], html: '<b>x</b>' }] },
+      { kind: 'kpi_strip', items: Array.from({ length: 7 }, (_, i) => ({ label: `m${i}`, value: i })) },
+      { kind: 'kpi_strip', items: [] },
+      { kind: 'kpi_strip', items: [{ label: 'Bad', value: Number.NaN }] },
+      { kind: 'kpi_strip', items: [{ label: 'Bad', value: Number.POSITIVE_INFINITY }] },
+      { kind: 'kpi_strip', items: [{ label: 'Bad', value: 1, unit: 'bytes' }] },
+      { kind: 'kpi_strip', items: [{ label: 'Bad', value: 1, tone: 'good' }] },
+      { kind: 'kpi_strip', items: [{ label: '', value: 1 }] },
+      { kind: 'kpi_strip', items: [{ label: 'x', value: true }] },
+    ]
+    for (const widget of cases) {
+      const html = renderWidget(widget)
+      assert.match(html, /data-testid="widget-fallback"/)
+      assert.match(html, /data-widget-kind="kpi_strip"/)
+      assert.doesNotMatch(html, /data-testid="widget-kpi-strip"/)
+    }
+  })
+
+  it('renders HTML-looking text as escaped text, never markup', () => {
+    const html = renderWidget({
+      kind: 'kpi_strip',
+      title: '<b>Pulse</b>',
+      items: [
+        {
+          label: '<img src=x onerror=alert(1)>',
+          value: '<script>alert(1)</script>',
+          delta: '<b>up</b>',
+          detail: '&amp; notes',
+          tone: 'risk',
+        },
+      ],
+    })
+    assert.match(html, /data-testid="widget-kpi-strip"/)
+    const { document } = parseHTML(`<html><body>${html}</body></html>`)
+    assert.equal(document.querySelectorAll('script').length, 0)
+    assert.equal(document.querySelectorAll('b').length, 0)
+    assert.equal(document.querySelectorAll('img').length, 0)
+    for (const el of Array.from(document.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        assert.ok(!/^on/i.test(attr.name), `${el.tagName} must not carry ${attr.name}`)
+      }
+    }
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
+    assert.match(html, /&lt;b&gt;up&lt;\/b&gt;/)
   })
 })

@@ -125,6 +125,18 @@ VALID = {
             {"key": "ops", "label": "Ops", "default": "hold"},
         ],
     },
+    "kpi_strip": {
+        "id": "kpi1",
+        "kind": "kpi_strip",
+        "title": "Release pulse",
+        "items": [
+            {"label": "Deploy cost", "value": 1234.5, "unit": "usd", "delta": "-8.1% vs last", "tone": "live"},
+            {"label": "Error rate", "value": 0.7, "unit": "percent", "delta": "+0.2 pt", "tone": "attn"},
+            {"label": "Smoke runs", "value": 128, "unit": "count", "delta": "steady", "tone": "neutral", "detail": "last 24h"},
+            {"label": "p95 latency", "value": 1500, "unit": "duration_ms", "delta": "+300 ms", "tone": "risk"},
+            {"label": "Status", "value": "green", "delta": "all clear"},
+        ],
+    },
 }
 
 # Card option metadata as the producer/Amaryl store it: pipe-delimited labels (or a
@@ -209,6 +221,61 @@ def test_columns_accept_optional_typed_unit() -> None:
             assert D.validate_against_schema(artifact, schema), bad_unit
             with pytest.raises(D.DecisionArtifactError):
                 D.validate_artifact(artifact)
+
+
+def test_kpi_strip_accepts_each_unit_and_tone() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for unit in D.COLUMN_UNITS:
+        artifact = {"id": "kpi1", "kind": "kpi_strip", "items": [{"label": "Metric", "value": 12, "unit": unit}]}
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], unit
+    for tone in ("neutral", "live", "attn", "risk"):
+        artifact = {
+            "id": "kpi1",
+            "kind": "kpi_strip",
+            "items": [{"label": "Metric", "value": "ok", "delta": "steady", "tone": tone, "detail": "notes"}],
+        }
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], tone
+
+
+def test_kpi_strip_is_closed_and_rejects_bad_shapes_and_markup() -> None:
+    from amaryl import decision_artifacts as D
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = copy.deepcopy(VALID["kpi_strip"])
+    bad = [
+        {key: val for key, val in good.items() if key != "id"},
+        {**good, "onclick": "alert(1)"},
+        {**good, "items": [{**good["items"][0], "html": "<b>x</b>"}]},
+        {**good, "items": []},
+        {**good, "items": [{"label": "x", "value": 1}] * 7},
+        {**good, "items": [{"label": "x"}]},
+        {**good, "items": [{"label": "x", "value": True}]},
+        {**good, "items": [{"label": "x", "value": None}]},
+        {**good, "items": [{"label": "x", "value": 1, "unit": "bytes"}]},
+        {**good, "items": [{"label": "x", "value": 1, "tone": "good"}]},
+        {**good, "title": "<script>alert(1)</script>"},
+        {**good, "items": [{"label": "<b>x</b>", "value": 1}]},
+        {**good, "items": [{"label": "x", "value": "see javascript:alert(1)"}]},
+        {**good, "items": [{"label": "x", "value": 1, "delta": "&amp;"}]},
+        {**good, "items": [{"label": "x", "value": 1, "detail": "<img src=x onerror=alert(1)>"}]},
+    ]
+    for obj in bad:
+        assert D.validate_against_schema(obj, schema), obj
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(obj)
+
+
+def test_kpi_strip_rejects_non_finite_numbers() -> None:
+    from amaryl import decision_artifacts as D
+
+    for value in (float("nan"), float("inf"), float("-inf")):
+        artifact = {"id": "kpi1", "kind": "kpi_strip", "items": [{"label": "Metric", "value": value}]}
+        with pytest.raises(D.DecisionArtifactError, match="finite number"):
+            D.validate_artifact(artifact)
 
 
 def test_boolean_cells_are_valid_in_table_and_compare() -> None:

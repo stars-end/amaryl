@@ -438,4 +438,103 @@ describe('DecisionArtifactView', () => {
     assert.match(html, /1-column fallback/i)
     assert.equal((html.match(/data-testid="decision-artifact"/g) || []).length, 7)
   })
+
+  it('renders a kpi_strip artifact via WidgetView without gate controls', () => {
+    const artifacts = [
+      {
+        id: 'kpi',
+        kind: 'kpi_strip',
+        title: 'Release pulse',
+        items: [
+          { label: 'Deploy cost', value: 1234.5, unit: 'usd', delta: '-8.1%', tone: 'live' },
+          { label: 'Error rate', value: 0.7, unit: 'percent', delta: '+0.2 pt', tone: 'attn' },
+          { label: 'Runs', value: 128, unit: 'count', delta: 'steady', tone: 'neutral', detail: 'last 24h' },
+          { label: 'p95', value: 1500, unit: 'duration_ms', delta: '+300 ms', tone: 'risk' },
+          { label: 'Status', value: 'green' },
+          { label: 'Coverage', value: 87.4, unit: 'percent', delta: '+1.2 pt', tone: 'live' },
+        ],
+      },
+    ]
+    const view = fixtureView({
+      artifacts,
+      warnings: [],
+      resolved_live: {},
+      layout: {
+        catalog_version: 'decision-card-layout.v1',
+        root: 'root',
+        elements: {
+          root: { type: 'Canvas', children: ['row'] },
+          row: { type: 'GridRow', columns: 1, children: ['a'] },
+          a: { type: 'Artifact', artifact_ref: 'kpi', children: [] },
+        },
+      },
+    })
+    const html = render({ view, provenance: 'per helios · 5m' })
+    assert.match(html, /data-artifact-kind="kpi_strip"/)
+    assert.match(html, /data-testid="widget-kpi-strip"/)
+    assert.equal((html.match(/data-testid="kpi-strip-item"/g) || []).length, 6)
+    assert.match(html, /\$1,234\.50/)
+    assert.match(html, /0\.7%/)
+    assert.match(html, /1\.5 s/)
+    assert.match(html, /data-tone="live"/)
+    assert.match(html, /data-tone="attn"/)
+    assert.match(html, /data-tone="risk"/)
+    assert.match(html, /tabular-nums/)
+    assert.match(html, /per helios · 5m/)
+    const start = html.indexOf('data-testid="decision-artifact" data-artifact-id="kpi"')
+    assert.ok(start >= 0)
+    const slice = html.slice(start)
+    assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
+    assert.doesNotMatch(slice, /Approve|Send|Defer/)
+  })
+
+  it('escapes HTML-looking kpi_strip text as text and falls back on malformed strips', () => {
+    const artifact = (items: unknown[]) => ({
+      id: 'kpi',
+      kind: 'kpi_strip',
+      title: '<b>Pulse</b>',
+      items,
+    })
+    const layoutFor = {
+      catalog_version: 'decision-card-layout.v1',
+      root: 'root',
+      elements: {
+        root: { type: 'Canvas', children: ['row'] },
+        row: { type: 'GridRow', columns: 1, children: ['a'] },
+        a: { type: 'Artifact', artifact_ref: 'kpi', children: [] },
+      },
+    }
+    const html = render({
+      view: fixtureView({
+        artifacts: [
+          artifact([
+            {
+              label: '<img src=x onerror=alert(1)>',
+              value: '<script>alert(1)</script>',
+              delta: '<b>up</b>',
+            },
+          ]),
+        ],
+        warnings: [],
+        resolved_live: {},
+        layout: layoutFor,
+      }),
+    })
+    assert.match(html, /data-testid="widget-kpi-strip"/)
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+    assert.doesNotMatch(html, /<script|<b>|<img/i)
+
+    const bad = render({
+      view: fixtureView({
+        artifacts: [
+          artifact(Array.from({ length: 7 }, (_, i) => ({ label: `m${i}`, value: i }))),
+        ],
+        warnings: [],
+        resolved_live: {},
+        layout: layoutFor,
+      }),
+    })
+    assert.match(bad, /data-testid="widget-fallback"/)
+    assert.doesNotMatch(bad, /data-testid="widget-kpi-strip"/)
+  })
 })

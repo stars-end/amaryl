@@ -35,6 +35,17 @@ VALID: dict[str, dict] = {
     "diagram": {"kind": "diagram", "title": "Flow", "source": "graph LR\n  A[Ask] --> B[Answer]"},
     "gallery": {"kind": "gallery", "title": "Shots",
                 "items": [{"src": "https://example.com/a.png", "caption": "Before"}, {"src": "https://example.com/b.png"}]},
+    "kpi_strip": {
+        "kind": "kpi_strip",
+        "title": "Release pulse",
+        "items": [
+            {"label": "Deploy cost", "value": 1234.5, "unit": "usd", "delta": "-8.1% vs last", "tone": "live"},
+            {"label": "Error rate", "value": 0.7, "unit": "percent", "delta": "+0.2 pt", "tone": "attn"},
+            {"label": "Smoke runs", "value": 128, "unit": "count", "delta": "steady", "tone": "neutral", "detail": "last 24h"},
+            {"label": "p95 latency", "value": 1500, "unit": "duration_ms", "delta": "+300 ms", "tone": "risk"},
+            {"label": "Status", "value": "green", "delta": "all clear"},
+        ],
+    },
 }
 
 
@@ -203,6 +214,63 @@ def test_too_many_widgets_in_one_message() -> None:
 def test_unclosed_fence_is_not_a_widget() -> None:
     res = W.extract_widgets("```amaryl-widget\n" + json.dumps(choices()) + "\n\nstill open")
     assert res.widgets == [] and res.rejections == []
+
+
+def test_kpi_strip_accepts_each_unit_and_tone() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for unit in W.KPI_UNITS:
+        obj = {"kind": "kpi_strip", "title": "Units", "items": [{"label": "Metric", "value": 12, "unit": unit}]}
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], unit
+    for tone in W.KPI_TONES:
+        obj = {
+            "kind": "kpi_strip",
+            "items": [{"label": "Metric", "value": "ok", "delta": "steady", "tone": tone, "detail": "notes"}],
+        }
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], tone
+
+
+def test_kpi_strip_is_closed_at_every_depth() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = json.loads(json.dumps(VALID["kpi_strip"]))
+    bad = [
+        {**good, "onclick": "alert(1)"},
+        {**good, "items": [{**good["items"][0], "html": "<b>x</b>"}]},
+        {"kind": "kpi_strip", "items": []},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": 1}] * 7},
+        {"kind": "kpi_strip", "items": [{"label": "x"}]},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": True}]},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": None}]},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": 1, "unit": "bytes"}]},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": 1, "tone": "good"}]},
+        {"kind": "kpi_strip", "title": "<script>alert(1)</script>", "items": [{"label": "x", "value": 1}]},
+        {"kind": "kpi_strip", "items": [{"label": "<b>x</b>", "value": 1}]},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": "see javascript:alert(1)"}]},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": 1, "delta": "&amp;"}]},
+        {"kind": "kpi_strip", "items": [{"label": "x", "value": 1, "detail": "<img src=x onerror=alert(1)>"}]},
+    ]
+    for obj in bad:
+        assert W.validate_against_schema(obj, schema), obj
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+
+
+def test_kpi_strip_rejects_non_finite_numbers() -> None:
+    for value in (float("nan"), float("inf"), float("-inf")):
+        obj = {"kind": "kpi_strip", "items": [{"label": "Metric", "value": value}]}
+        with pytest.raises(W.WidgetError, match="finite number"):
+            W.validate_widget(obj)
+
+
+def test_kpi_strip_is_validated_through_extraction() -> None:
+    text = "Numbers.\n\n" + fence(VALID["kpi_strip"]) + "\n\n"
+    res = W.extract_widgets(text)
+    assert [w.widget["kind"] for w in res.widgets] == ["kpi_strip"]
+    assert res.rejections == []
+    rejected = W.extract_widgets(fence({"kind": "kpi_strip", "items": [{"label": "x", "value": 1}] * 7}))
+    assert rejected.widgets == []
+    assert rejected.rejections[0].reason == "schema"
 
 
 def test_fence_scan_matches_the_markdown_parser() -> None:
