@@ -13,14 +13,20 @@
  *      Discussions & Artifacts and counts toward the section badge;
  *   2. selecting it opens the Artifact pane BESIDE its owning session on an
  *      ultrawide (about 45%) and a laptop (about 55%), the session still live to
- *      its left; on a phone it is the whole screen with a Back bar;
+ *      its left, its Send button whole and inside its own pane; on a laptop only
+ *      the focused owning session shows beside the pane (the grid returns when it
+ *      closes); on a phone it is the whole screen with a Back bar;
+ *   2b. an artifact with no live owning session opens on the route it was opened
+ *      from and stays there (the phone sheet keeps its Back bar);
  *   3. window.amaryl.sendDraft from the pane's frame queues the draft into the
  *      owning session's composer (nothing sent) and marks the artifact reviewed,
  *      so its Inbox row leaves; on a phone a calm banner offers Open session;
  *   4. Done removes the row, survives a reload, and the artifact is still in
- *      #/artifacts (nothing deleted server-side);
+ *      #/artifacts (nothing deleted server-side); Done in the pane's header marks
+ *      it reviewed and closes the pane;
  *   5. PNGs at 3440x1440, 1440x900 and 390x844 into SHOTS_DIR
- *      (`inbox-artifacts-*.png`), with no horizontal overflow or clipping.
+ *      (`inbox-artifacts-*.png`), with no horizontal overflow or clipping; the
+ *      phone sheet's Back, Done and Open session are at least 36px tall.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -42,12 +48,14 @@ const browser = await chromium.launch()
 const hostErrors = []
 
 const TITLE = 'Inbox draft prototype'
+const UNOWNED_TITLE = 'Unowned draft prototype'
 const INBOX = 'main.am-main [data-testid="unified-inbox"]'
 // Scope every Inbox locator to the main view: on an ultrawide the rail's Inbox tab is docked
 // and open by default, so the page holds two unified inboxes (the main one and the rail's).
 const ROW = 'main.am-main [data-testid="inbox-published-artifact-row"]'
-/** The published row for this spec's artifact, by its title (the seeded gallery adds its own ready artifacts). */
-const ROW_FOR = `${ROW}:has-text("${TITLE}")`
+/** The published row for an artifact, by its title (the seeded gallery adds its own ready artifacts). */
+const rowFor = (title = TITLE) => `${ROW}:has-text("${title}")`
+const ROW_FOR = rowFor()
 const SECTION = 'main.am-main [data-testid="inbox-section-discussions"]'
 const DONE = 'main.am-main [data-testid="inbox-artifact-done"]'
 const PANE = '[data-testid="artifact-side-pane"]'
@@ -74,20 +82,12 @@ async function newPage(viewport) {
 const noHorizontalOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `inbox-artifacts-${name}.png`) }) : Promise.resolve())
 
-/** Reset the fixture store to its seeded gallery, then publish the HTML prototype owned by a live session. */
-async function resetAndSeed() {
-  const reset = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
-  if (!reset.ok) fail(`fixture: reset answered ${reset.status}`)
+/** Publish one artifact through the fixture's ingest endpoint. */
+async function publishArtifact(body) {
   const ingest = await fetch(`${BASE}/api/artifacts`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      repo: 'lumen-park',
-      title: TITLE,
-      ownerTarget: 'lumen-park:oc',
-      ownerHarness: 'opencode',
-      files: [ARTIFACT_DRAFT_HTML_PATH],
-    }),
+    body: JSON.stringify(body),
   })
   if (!ingest.ok) {
     fail(`fixture: ingest answered ${ingest.status} (${await ingest.text()})`)
@@ -101,11 +101,24 @@ async function resetAndSeed() {
   return manifest
 }
 
-async function openInbox(page) {
+/** Reset the fixture store to its seeded gallery, then publish the HTML prototype owned by a live session. */
+async function resetAndSeed() {
+  const reset = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+  if (!reset.ok) fail(`fixture: reset answered ${reset.status}`)
+  return publishArtifact({
+    repo: 'lumen-park',
+    title: TITLE,
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+}
+
+async function openInbox(page, title = TITLE) {
   await page.goto(`${BASE}/#/home`)
   await page.locator(INBOX).waitFor({ state: 'visible', timeout: 15000 })
   // The listing is read on Home; give it a moment, then the row.
-  await page.locator(ROW_FOR).first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail('the published artifact is not in the Inbox'))
+  await page.locator(rowFor(title)).first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail(`the published artifact ${title} is not in the Inbox`))
   await page.waitForTimeout(250)
 }
 
@@ -130,15 +143,39 @@ async function openPaneFromInbox(page, label) {
 }
 
 /** Geometry of the pane, the stage it shares and the session canvas, for the layout gates. */
-const layout = (page) =>
+const layout = (page, owner = 'lumen-park:oc') =>
   page.evaluate(
-    ({ pane, stage, canvas }) => {
+    ({ pane, stage, canvas, owner }) => {
       const box = (el) => {
         if (!el) return null
         const r = el.getBoundingClientRect()
         return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height), right: Math.round(r.right), bottom: Math.round(r.bottom) }
       }
       const paneEl = document.querySelector(pane)
+      const onScreen = (el) => {
+        if (!el || el.hidden) return false
+        const r = el.getBoundingClientRect()
+        const cs = getComputedStyle(el)
+        return r.width > 1 && r.height > 1 && cs.display !== 'none' && cs.visibility !== 'hidden'
+      }
+      const panes = [...document.querySelectorAll(`${canvas} [data-pane-slot]`)].map((el) => {
+        const sw = el.querySelector('[data-testid="session-switcher"]')
+        const send = [...el.querySelectorAll('button')].find((b) => {
+          const text = (b.textContent || '').trim()
+          const title = b.getAttribute('title') || ''
+          return text === 'Send' || title.startsWith('Send (Enter)')
+        })
+        const sendBox = send ? box(send) : null
+        return {
+          slot: el.getAttribute('data-pane-slot'),
+          session: sw?.getAttribute('data-session') ?? null,
+          visible: onScreen(el),
+          box: box(el),
+          send: sendBox ? { ...sendBox, visible: onScreen(send), disabled: Boolean(send.disabled) } : null,
+        }
+      })
+      const visiblePanes = panes.filter((p) => p.visible)
+      const owning = visiblePanes.find((p) => p.session === owner) ?? null
       return {
         viewport: { width: window.innerWidth, height: window.innerHeight },
         stage: box(document.querySelector(stage)),
@@ -153,9 +190,11 @@ const layout = (page) =>
         // The composer is the proof the session is live beside the pane, not just mounted.
         composer: box(document.querySelector(`${canvas} textarea`)),
         frame: box(document.querySelector(`${pane} iframe`)),
+        visiblePaneCount: visiblePanes.length,
+        owningPane: owning,
       }
     },
-    { pane: PANE, stage: STAGE, canvas: CANVAS },
+    { pane: PANE, stage: STAGE, canvas: CANVAS, owner },
   )
 
 const approx = (a, b, tol) => Math.abs(a - b) <= tol
@@ -185,6 +224,24 @@ function checkLayout(label, f, { share, tier, beside }) {
     if (f.canvas.right > f.pane.x + 1) fail(`${label}: the session overlaps the pane (canvas right ${f.canvas.right}, pane x ${f.pane.x})`)
     if (f.canvas.y !== f.pane.y || f.canvas.bottom !== f.pane.bottom) fail(`${label}: the session and the pane are not the same height (${JSON.stringify(f.canvas)} vs ${JSON.stringify(f.pane)})`)
     whole(label, 'the session composer', f.composer, f.viewport)
+    // The owning session's Send button is whole on screen and inside its own pane: never
+    // clipped by a pane squeezed into the width the Artifact pane leaves over.
+    if (!f.owningPane) {
+      fail(`${label}: the owning session pane is not on screen beside the pane`)
+    } else {
+      const p = f.owningPane
+      const s = p.send
+      if (!s || !s.visible) {
+        fail(`${label}: the owning session Send button is not visible (${JSON.stringify(s)})`)
+      } else {
+        whole(label, 'the owning session Send button', s, f.viewport, { minWidth: 20 })
+        if (s.x < p.box.x - 1 || s.right > p.box.right + 1 || s.y < p.box.y - 1 || s.bottom > p.box.bottom + 1) {
+          fail(`${label}: the owning session Send button is clipped by its pane (${JSON.stringify(s)} outside ${JSON.stringify(p.box)})`)
+        } else {
+          log(`${label}: the owning session Send button fits inside its pane`)
+        }
+      }
+    }
   } else {
     // The whole screen: nothing of the session shows beside it.
     if (f.canvasVisible) fail(`${label}: the session shows beside a full-screen pane`)
@@ -235,14 +292,33 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
   if (!(await page.locator(DONE).count())) fail(`${label}: the row has no Done action`)
 
   // 2. Selecting it opens the pane beside the owning session.
+  const gridBefore = await page.evaluate(() => {
+    const shell = document.querySelector('.oc-session')
+    return shell ? Number(shell.getAttribute('data-slots') ?? 0) : 0
+  })
   await openPaneFromInbox(page, label)
   await page.waitForTimeout(300)
   const f = await layout(page)
   checkLayout(label, f, { share: vp.share, tier: vp.tier, beside: name !== 'phone' })
   if (f.pane && !(await noHorizontalOverflow(page))) fail(`${label}: the page overflows horizontally`)
+  if (name === 'laptop') {
+    // The laptop Artifact pane leaves room for one session pane, never a squeezed grid.
+    if (f.visiblePaneCount !== 1) fail(`${label}: the laptop shows ${f.visiblePaneCount} session panes beside the Artifact pane, expected only the focused one`)
+    else log(`${label}: only the focused owning session pane shows beside the Artifact pane`)
+  }
   if (name === 'phone') {
     if (await page.locator('[data-testid="artifact-pane-back"]').count() === 0) fail(`${label}: the phone sheet has no Back bar`)
     else log(`${label}: the phone sheet has a Back bar`)
+    // Thumb-sized phone controls: Back and Done are at least 36px tall.
+    for (const [what, sel] of [
+      ['Back', '[data-testid="artifact-pane-back"] button[aria-label="Back"]'],
+      ['Done', '[data-testid="artifact-pane-done"]'],
+    ]) {
+      const b = await page.locator(sel).first().boundingBox().catch(() => null)
+      if (!b) fail(`${label}: the phone sheet has no ${what} button`)
+      else if (b.height < 35.5) fail(`${label}: the phone ${what} button is ${Math.round(b.height)}px tall, expected at least 36px`)
+      else log(`${label}: the phone ${what} button is ${Math.round(b.height)}px tall`)
+    }
   } else {
     const session = (await page.locator('[data-testid="artifact-pane-session"]').textContent().catch(() => '')) || ''
     if (!session.includes('lumen-park:oc')) fail(`${label}: the pane does not name the owning session (${JSON.stringify(session)})`)
@@ -272,12 +348,27 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
   }
   await shot(page, `${name}-open`)
 
-  // Close: the pane goes. Then back to the Inbox, where the row is where it was: closing
-  // a pane is not reviewing the artifact.
+  // Close: the pane goes, and the session grid it shared returns. Then back to the Inbox,
+  // where the row is where it was: closing a pane is not reviewing the artifact.
   await page.locator('[data-testid="artifact-pane-close"], [data-testid="artifact-pane-back"] button').first().click()
   await page.locator(PANE).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: the pane did not close`))
+  await page.waitForTimeout(250)
+  const restored = await layout(page)
+  if (restored.visiblePaneCount !== gridBefore) fail(`${label}: closing the Artifact pane left ${restored.visiblePaneCount} session panes, expected the ${gridBefore}-pane layout restored`)
+  else log(`${label}: closing the Artifact pane restores the ${restored.visiblePaneCount}-pane layout`)
   await openInbox(page)
   if (!(await page.locator(ROW_FOR).count())) fail(`${label}: closing the pane lost the Inbox row`)
+  if (name === 'phone') {
+    // The owned artifact opened onto its session; leaving the session by the tab bar
+    // still closes the full-screen sheet.
+    await page.locator(ROW_FOR).first().click()
+    await page.locator(PANE).waitFor({ state: 'visible', timeout: 8000 })
+    await page.locator('nav[aria-label="Primary"] button', { hasText: 'Home' }).click()
+    await page.locator(PANE).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: leaving the session did not close the phone sheet`))
+    await page.waitForTimeout(200)
+    if (await page.locator(PANE).count()) fail(`${label}: the phone sheet stayed open after leaving the session`)
+    else log(`${label}: leaving the session from the tab bar closes the phone sheet`)
+  }
 
   if (writes.length) fail(`${label}: opening the pane wrote to the server (${writes.slice(0, 3).join(', ')})`)
   else log(`${label}: opening and closing the pane wrote nothing`)
@@ -314,6 +405,9 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
       const open = page.locator('[data-testid="artifact-pane-open-session"]')
       if (!(await open.count())) fail(`${label}: the banner has no Open session`)
       else {
+        const ob = await open.boundingBox().catch(() => null)
+        if (!ob || ob.height < 35.5) fail(`${label}: Open session is ${ob ? Math.round(ob.height) : 0}px tall, expected at least 36px`)
+        else log(`${label}: the phone Open session button is ${Math.round(ob.height)}px tall`)
         await shot(page, 'phone-draft-banner')
         await open.click()
         await page.locator(PANE).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: Open session did not dismiss the artifact sheet`))
@@ -347,6 +441,108 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
   // gate artifactsDraft.e2e.mjs holds). Send stays the founder's to press.
   if (writes.length) fail(`${label}: queueing the draft wrote to the server (${writes.slice(0, 3).join(', ')})`)
   else log(`${label}: queueing the draft wrote nothing`)
+  await ctx.close()
+}
+
+// ---- 3b: an artifact with no live owning session opens without navigating ----
+// Its row cannot go to a session (no target is live), so opening it lands on the route
+// the founder was reading. On a phone the sheet is the whole screen: it must stay open,
+// not be closed by its own opening, with its Back bar as the way out.
+{
+  const reset = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
+  if (!reset.ok) fail(`fixture: reset answered ${reset.status}`)
+  // harbor-lane is not one of the fixture's live repositories: pickDraftTarget resolves nothing.
+  const unowned =
+    (await publishArtifact({
+      repo: 'harbor-lane',
+      title: UNOWNED_TITLE,
+      ownerTarget: 'harbor-lane:oc',
+      ownerHarness: 'opencode',
+      files: [ARTIFACT_DRAFT_HTML_PATH],
+    })) ?? null
+  if (!unowned) {
+    fail('unowned: the fixture did not publish the unowned artifact')
+  } else {
+    for (const [name, vp] of Object.entries(VIEWPORTS)) {
+      const label = `${name} unowned`
+      const { ctx, page } = await newPage({ width: vp.width, height: vp.height })
+      const writes = recordWrites(page)
+      await openInbox(page, UNOWNED_TITLE)
+      const routeBefore = await page.evaluate(() => location.hash)
+      await page.locator(rowFor(UNOWNED_TITLE)).first().click()
+      await page.locator(PANE).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: the Artifact pane did not open`))
+      await page
+        .frameLocator(`${PANE} ${FRAME}`)
+        .locator('#draft-valid')
+        .waitFor({ state: 'visible', timeout: 8000 })
+        .catch(() => fail(`${label}: the prototype did not render in the pane`))
+      // Long enough for any effect that closes the sheet on its own opening to have run.
+      await page.waitForTimeout(700)
+      if (!(await page.locator(PANE).count())) {
+        fail(`${label}: the pane closed itself (no owning session to navigate to)`)
+      } else {
+        const routeAfter = await page.evaluate(() => location.hash)
+        if (routeAfter !== routeBefore) fail(`${label}: opening moved the route (${routeBefore} -> ${routeAfter}) with no owning session`)
+        else log(`${label}: the pane stays open on the route it was opened from (${routeAfter})`)
+        if (name === 'phone') {
+          const back = page.locator('[data-testid="artifact-pane-back"] button[aria-label="Back"]')
+          if (!(await back.count())) fail(`${label}: the phone sheet has no Back bar`)
+          else {
+            const b = await back.boundingBox().catch(() => null)
+            if (!b || b.height < 35.5) fail(`${label}: Back is ${b ? Math.round(b.height) : 0}px tall, expected at least 36px`)
+            else log(`${label}: the unowned sheet keeps its Back bar (${Math.round(b.height)}px tall)`)
+            await shot(page, 'phone-unowned-open')
+            // Back is the way out.
+            await back.click()
+            await page.locator(PANE).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: Back did not dismiss the sheet`))
+            if (routeAfter && (await page.evaluate(() => location.hash)) !== routeAfter) fail(`${label}: Back moved the route`)
+            else log(`${label}: Back closes the sheet and stays on ${routeAfter}`)
+            // A later navigation still closes the full-screen sheet.
+            await page.locator(rowFor(UNOWNED_TITLE)).first().click()
+            await page.locator(PANE).waitFor({ state: 'visible', timeout: 8000 })
+            await page.locator('nav[aria-label="Primary"] button', { hasText: 'Issues' }).click()
+            await page.locator(PANE).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: navigating away did not close the phone sheet`))
+            await page.waitForTimeout(200)
+            if (await page.locator(PANE).count()) fail(`${label}: the phone sheet stayed open after the route changed`)
+            else log(`${label}: a later navigation closes the phone sheet (now ${await page.evaluate(() => location.hash)})`)
+          }
+        } else {
+          // A desktop pane is a column of the workspace: no phone Back bar on it.
+          if (await page.locator('[data-testid="artifact-pane-back"]').count()) fail(`${label}: a desktop shows the phone Back bar`)
+          else log(`${label}: the pane stays open beside the Home view, no Back bar`)
+        }
+      }
+      if (writes.length) fail(`${label}: opening an unowned artifact wrote to the server (${writes.slice(0, 3).join(', ')})`)
+      else log(`${label}: opening the unowned artifact wrote nothing`)
+      await ctx.close()
+    }
+  }
+}
+
+// ---- 4a: Done in the pane's header is never a silent no-op ----
+// It marks the artifact reviewed (the row leaves the Inbox, nothing is written) and
+// closes the pane.
+{
+  const label = 'pane done'
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  const writes = recordWrites(page)
+  await resetAndSeed()
+  await openInbox(page)
+  await openPaneFromInbox(page, label)
+  const paneDone = page.locator('[data-testid="artifact-pane-done"]')
+  if (!(await paneDone.count())) fail(`${label}: the pane header has no Done`)
+  else {
+    await paneDone.click()
+    await page.locator(PANE).waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: Done in the pane header did not close the pane`))
+    await page.goto(`${BASE}/#/home`)
+    await page.locator(INBOX).waitFor({ state: 'visible', timeout: 15000 })
+    await page.waitForTimeout(600)
+    const left = await page.locator(ROW_FOR).count()
+    if (left) fail(`${label}: Done in the pane header left the row in the Inbox`)
+    else log(`${label}: Done in the pane header closes the pane and removes the row`)
+  }
+  if (writes.length) fail(`${label}: Done in the pane header wrote to the server (${writes.slice(0, 3).join(', ')})`)
+  else log(`${label}: Done in the pane header wrote nothing to the server`)
   await ctx.close()
 }
 
