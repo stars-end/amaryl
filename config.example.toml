@@ -120,6 +120,10 @@ pin_lead_command = ""
 # agy_alias = "atlas-core:agy"
 # aliases = ["atlas"]
 # default = true
+# Optional label the UI shows for this lead instead of its repo/slug (empty = the repo, else the slug).
+# Display only: every route, filter, link, Beads match, session pairing and worktree resolution
+# stays keyed on the slug, `repo` and `aliases`. Never put the display name in those.
+# display_name = "Atlas Core"
 
 [sidebar]
 # Optional ordered list of primary lead names or base names kept at the top level of the Leads rail.
