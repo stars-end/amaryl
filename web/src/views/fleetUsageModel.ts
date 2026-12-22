@@ -9,6 +9,8 @@ import type {
   LoginsSummary,
   ProviderTrafficItem,
   ProviderTrafficStatus,
+  RoutingGroup,
+  RoutingHop,
   UsageLimitNotice,
   UsageResponse,
 } from '../types.ts'
@@ -552,6 +554,203 @@ export function buildProviderTrafficModel(
     showPayg: payg.length > 0,
     partial: Boolean(usage?.provider_traffic?.partial),
   }
+}
+
+// ---- Routing pools & overflow chains ------------------------------------------------
+
+export interface RoutingHopPillModel {
+  key: string
+  id: string
+  label: string
+  kind: string
+  provider: string
+  model: string
+  status: string
+  reason: string
+  text: string
+  tone: QuotaTone
+  title: string
+  depth: number
+  children: RoutingHopPillModel[]
+}
+
+export interface RoutingPoolRowModel {
+  id: string
+  name: string
+  routing: string
+  affinity: string
+  modeLabel: string
+  note: string
+  activeLabel: string
+  summaryLabel: string
+  tone: QuotaTone
+  hops: RoutingHopPillModel[]
+}
+
+export interface RoutingPoolsModel {
+  rows: RoutingPoolRowModel[]
+  show: boolean
+}
+
+const ROUTING_REASON_LABEL: Record<string, string> = {
+  locked_out: 'locked out',
+  resting: 'resting',
+  exhausted: 'exhausted',
+  off: 'off',
+  cycle: 'cycle',
+  depth: 'depth limit',
+  missing: 'missing',
+}
+
+const ROUTING_REASON_TONE: Record<string, QuotaTone> = {
+  locked_out: 'attn',
+  resting: 'attn',
+  exhausted: 'muted',
+  off: 'muted',
+  cycle: 'muted',
+  depth: 'muted',
+  missing: 'muted',
+}
+
+function routingLeftSuffix(hop: RoutingHop): string {
+  if (hop.unlimited) return ' · unlimited'
+  if (typeof hop.left_pct === 'number' && Number.isFinite(hop.left_pct)) {
+    return ` · ${Math.max(0, Math.round(hop.left_pct))}% left`
+  }
+  return ''
+}
+
+function routingReasonSuffix(hop: RoutingHop, reason: string, nowMs: number): string {
+  if (reason === 'locked_out' || reason === 'resting') {
+    const countdown = formatResetCountdown(hop.status_until, nowMs)
+    if (!countdown) return ''
+    return reason === 'resting' ? ` · lifts ${countdown}` : ` · resets ${countdown}`
+  }
+  if (reason === 'exhausted' && hop.left_pct === 0) return ' · 0% left'
+  return ''
+}
+
+function cleanRoutingHop(raw: unknown): RoutingHop | null {
+  if (!raw || typeof raw !== 'object') return null
+  const hop = raw as Partial<RoutingHop>
+  const id = typeof hop.id === 'string' ? hop.id.trim() : ''
+  const label = typeof hop.label === 'string' ? hop.label.trim() : ''
+  if (!id && !label) return null
+  if (id.includes('@') || label.includes('@')) return null
+  const children: RoutingHop[] = []
+  if (Array.isArray(hop.children)) {
+    for (const child of hop.children) {
+      const clean = cleanRoutingHop(child)
+      if (clean) children.push(clean)
+    }
+  }
+  return {
+    id: id || label,
+    kind: typeof hop.kind === 'string' && hop.kind ? hop.kind : 'provider',
+    label: label || id,
+    provider: typeof hop.provider === 'string' ? hop.provider : '',
+    model: typeof hop.model === 'string' ? hop.model : '',
+    status: typeof hop.status === 'string' && hop.status ? hop.status : 'skipped',
+    reason: typeof hop.reason === 'string' ? hop.reason.trim() : '',
+    health: typeof hop.health === 'string' ? hop.health : '',
+    status_until: typeof hop.status_until === 'string' ? hop.status_until : '',
+    left_pct: typeof hop.left_pct === 'number' && Number.isFinite(hop.left_pct) ? hop.left_pct : null,
+    unlimited: Boolean(hop.unlimited),
+    calls_24h: finiteOrNull(hop.calls_24h) ?? 0,
+    children,
+  }
+}
+
+/** Pure pill model for one hop (and nested group children), with countdowns pinned to `nowMs`. */
+export function routingHopPillModel(hop: RoutingHop, nowMs = Date.now(), depth = 0): RoutingHopPillModel {
+  const status = hop.status || 'skipped'
+  const reason = (hop.reason || '').trim()
+  const label = hop.label || hop.id
+  let text = ''
+  let tone: QuotaTone = 'muted'
+  if (status === 'serving') {
+    tone = 'live'
+    text = `serving${routingLeftSuffix(hop)}`
+  } else if (status === 'overflow') {
+    tone = 'muted'
+    const detail = reason ? ROUTING_REASON_LABEL[reason] ?? reason : ''
+    text = detail ? `overflow standby · ${detail}` : `overflow standby${routingLeftSuffix(hop)}`
+  } else {
+    const reasonKey = reason || 'exhausted'
+    tone = ROUTING_REASON_TONE[reasonKey] ?? 'muted'
+    text = `${ROUTING_REASON_LABEL[reasonKey] ?? reasonKey}${routingReasonSuffix(hop, reasonKey, nowMs)}`
+  }
+  const titleParts = [label]
+  if (hop.kind === 'group') titleParts.push('nested group')
+  if (hop.model) titleParts.push(hop.model)
+  if (text) titleParts.push(text)
+  if (hop.calls_24h && hop.calls_24h > 0) titleParts.push(`${formatCompactCount(hop.calls_24h)} calls / 24h`)
+  if (hop.status_until) {
+    const until = formatResetCountdown(hop.status_until, nowMs)
+    if (until) titleParts.push(`${reason === 'resting' ? 'lifts' : 'resets'} in ${until}`)
+  }
+  const children = (hop.children ?? []).map((child) => routingHopPillModel(child, nowMs, depth + 1))
+  return {
+    key: `${depth}:${hop.id}`,
+    id: hop.id,
+    label,
+    kind: hop.kind || 'provider',
+    provider: hop.provider || '',
+    model: hop.model || '',
+    status,
+    reason,
+    text,
+    tone,
+    title: titleParts.join(' · '),
+    depth,
+    children,
+  }
+}
+
+export function routingPoolRowModel(group: RoutingGroup, nowMs = Date.now()): RoutingPoolRowModel {
+  const routing = (typeof group.routing === 'string' ? group.routing : '').trim().toLowerCase() || 'order'
+  const affinity = (typeof group.affinity === 'string' ? group.affinity : '').trim().toLowerCase()
+  const modeLabel = affinity ? `${routing} · ${affinity}` : routing
+  const hops: RoutingHopPillModel[] = []
+  for (const rawHop of Array.isArray(group.hops) ? group.hops : []) {
+    const clean = cleanRoutingHop(rawHop)
+    if (clean) hops.push(routingHopPillModel(clean, nowMs, 0))
+  }
+  const active = hops.find((hop) => hop.status === 'serving')
+  const tone: QuotaTone = active ? 'live' : hops.length > 0 ? 'attn' : 'muted'
+  return {
+    id: group.id,
+    name: typeof group.name === 'string' && group.name.trim() ? group.name.trim() : group.id,
+    routing,
+    affinity,
+    modeLabel,
+    note: typeof group.note === 'string' ? group.note.trim() : '',
+    activeLabel: active ? active.label : '',
+    summaryLabel: active ? `serving · ${active.label}` : 'no available hop',
+    tone,
+    hops,
+  }
+}
+
+export function buildRoutingPoolsModel(
+  usage: UsageResponse | null | undefined,
+  nowMs = Date.now(),
+): RoutingPoolsModel {
+  const rawGroups = Array.isArray(usage?.routing_pools?.groups) ? usage!.routing_pools!.groups! : []
+  const rows: RoutingPoolRowModel[] = []
+  const seen = new Set<string>()
+  for (const raw of rawGroups) {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string') continue
+    const id = raw.id.trim()
+    const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+    if (!id || seen.has(id)) continue
+    if (id.includes('@') || name.includes('@')) continue // never render an address
+    const row = routingPoolRowModel({ ...raw, id, name }, nowMs)
+    if (row.hops.length === 0) continue
+    seen.add(id)
+    rows.push(row)
+  }
+  return { rows, show: rows.length > 0 }
 }
 
 export interface AgyAccountSummaryView {

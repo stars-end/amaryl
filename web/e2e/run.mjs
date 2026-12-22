@@ -100,6 +100,7 @@ const SPECS = [
   'artifactsDraft.e2e.mjs',
   'fleetUsageMagpie.e2e.mjs',
   'fleetUsageDraining.e2e.mjs',
+  'fleetUsageRoutingPools.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

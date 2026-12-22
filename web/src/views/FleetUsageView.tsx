@@ -1,4 +1,4 @@
-import { Activity, Box, Cloud, Cpu, Gauge, KeyRound, Server, Users } from 'lucide-react'
+import { Activity, Box, Cloud, Cpu, Gauge, KeyRound, Route, Server, Users } from 'lucide-react'
 import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
 import { ListSkeleton } from '../components/issues/EmptyState'
 import { Badge } from '@/components/ui/badge'
@@ -13,6 +13,7 @@ import { formatPT, formatPTTooltip } from '../utils/time'
 import {
   buildCapacityCardModel,
   buildProviderTrafficModel,
+  buildRoutingPoolsModel,
   capacityPaceTone,
   cloudflareTone,
   colabBarPct,
@@ -30,6 +31,7 @@ import {
   summarizeLogins,
   type ProviderTrafficRowModel,
   type QuotaTone,
+  type RoutingHopPillModel,
 } from './fleetUsageModel'
 
 interface FleetUsageViewProps {
@@ -219,6 +221,41 @@ function renderQuotaProviderRow(
   )
 }
 
+/** One routing hop pill; nested group hops render their own children indented underneath. */
+function renderRoutingHopPill(pill: RoutingHopPillModel) {
+  return (
+    <div
+      key={pill.key}
+      className="flex min-w-0 max-w-full flex-col gap-1"
+      data-hop-branch={pill.id}
+    >
+      <Badge
+        variant={toneToBadgeVariant(pill.tone)}
+        className="max-w-full shrink whitespace-normal break-words rounded-full font-mono text-[10px]"
+        data-testid="routing-hop-pill"
+        data-hop-id={pill.id}
+        data-hop-status={pill.status}
+        data-hop-reason={pill.reason}
+        data-hop-depth={pill.depth}
+        title={pill.title}
+      >
+        <span className="font-medium">{pill.label}</span>
+        <span aria-hidden="true">·</span>
+        <span>{pill.text}</span>
+      </Badge>
+      {pill.children.length > 0 && (
+        <div
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-l border-border pl-2"
+          data-testid="routing-hop-children"
+          data-parent-hop={pill.id}
+        >
+          {pill.children.map(renderRoutingHopPill)}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /**
  * One pay-as-you-go / overflow provider. These have no upstream quota API, so the
  * row shows auth kind, health and 24h traffic instead of percentage bars.
@@ -301,6 +338,8 @@ export function FleetUsageView({
   const loginsSummary = summarizeLogins(data?.logins)
   const capacity = buildCapacityCardModel(data)
   const traffic = buildProviderTrafficModel(data)
+  const routingPools = buildRoutingPoolsModel(data)
+  const routingServingCount = routingPools.rows.filter((row) => row.activeLabel).length
 
   const memTone = hostResourceTone(host?.memory?.used_pct ?? 0, Boolean(host?.memory?.available))
   const cpuTone = hostResourceTone(host?.cpu?.used_pct ?? 0, Boolean(host?.cpu?.available))
@@ -833,7 +872,71 @@ export function FleetUsageView({
               </CardContent>
             </Card>
 
-            {/* 6. LLM Quotas (5h / 7d) & Full Logins */}
+            {/* 6. Routing Pools & Overflow Chains: one row per providers.json group,
+                ordered hop pills with the active hop, skipped reasons and overflow standby. */}
+            {routingPools.show && (
+              <Card
+                className="lg:col-span-2 min-wide:col-span-3! min-ultra:col-span-4!"
+                data-card="routing-pools"
+                aria-labelledby="usage-routing-title"
+                data-testid="routing-pools-card"
+              >
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Route size={13} className="text-muted-foreground" />
+                    <CardTitle id="usage-routing-title">Routing Pools &amp; Overflow Chains</CardTitle>
+                    <Badge variant="outline">
+                      {routingPools.rows.length} {routingPools.rows.length === 1 ? 'pool' : 'pools'}
+                    </Badge>
+                  </div>
+                  <Badge variant={toneToBadgeVariant(routingServingCount > 0 ? 'live' : 'attn')}>
+                    {routingServingCount > 0 ? `${routingServingCount} serving` : 'no active pools'}
+                  </Badge>
+                </CardHeader>
+
+                <CardContent className="flex flex-col gap-2.5 pt-3">
+                  {routingPools.rows.map((row) => (
+                    <div
+                      key={row.id}
+                      data-routing-group={row.id}
+                      className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-md border border-border bg-muted/50 p-2.5"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="break-words text-xs font-semibold text-foreground">{row.name}</span>
+                          <Badge
+                            variant="outline"
+                            className="font-mono text-[10px]"
+                            data-testid="routing-mode-badge"
+                            title={`Routing mode: ${row.modeLabel}`}
+                          >
+                            {row.modeLabel}
+                          </Badge>
+                        </span>
+                        <Badge
+                          variant={toneToBadgeVariant(row.tone)}
+                          className="font-mono text-[10px]"
+                          data-testid="routing-active-summary"
+                        >
+                          {row.summaryLabel}
+                        </Badge>
+                      </div>
+                      {row.note && (
+                        <div className="break-words text-[11px] text-muted-foreground">{row.note}</div>
+                      )}
+                      <div
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                        data-testid="routing-hops"
+                      >
+                        {row.hops.map(renderRoutingHopPill)}
+                      </div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+
+            {/* 7. LLM Quotas (5h / 7d) & Full Logins */}
             <Card className="lg:col-span-2 min-wide:col-span-3! min-ultra:col-span-4!" data-card="llm-logins" aria-labelledby="usage-llm-title">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
                 <div className="flex items-center gap-2">

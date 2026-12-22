@@ -1260,6 +1260,43 @@ export interface ProviderTraffic {
   items: ProviderTrafficItem[]
 }
 
+export type RoutingHopStatus = 'serving' | 'skipped' | 'overflow' | string
+export type RoutingHopKind = 'provider' | 'group' | string
+
+export interface RoutingHop {
+  id: string
+  kind: RoutingHopKind
+  label: string
+  provider?: string
+  model?: string
+  status: RoutingHopStatus
+  /** `locked_out` / `resting` / `exhausted` / `off` / `cycle` / `depth` when unavailable. */
+  reason?: string
+  health?: string
+  /** ISO-8601 end of an active lockout / rest; empty otherwise. */
+  status_until?: string
+  left_pct?: number | null
+  unlimited?: boolean
+  calls_24h?: number
+  children?: RoutingHop[]
+}
+
+export interface RoutingGroup {
+  id: string
+  name: string
+  routing: string
+  affinity?: string
+  note?: string
+  active_hop?: string
+  hops: RoutingHop[]
+}
+
+export interface RoutingPools {
+  available: boolean
+  configured: boolean
+  groups: RoutingGroup[]
+}
+
 export interface AgyAccountQuota {
   id: string
   label: string
@@ -1317,6 +1354,8 @@ export interface UsageResponse {
   capacity?: CapacitySummary
   /** Pay-as-you-go & overflow providers with 24h traffic; absent on older backends. */
   provider_traffic?: ProviderTraffic
+  /** Routing groups & ordered overflow chains from Magpie's providers.json; absent on older backends. */
+  routing_pools?: RoutingPools
 }
 
 export interface UsageLimitNotice {

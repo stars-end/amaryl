@@ -14,6 +14,7 @@ export function fleetUsageFixture(nowMs = Date.now()) {
   const r6h = iso(nowMs + 6 * 3600_000)
   const r8h = iso(nowMs + 8 * 3600_000)
   const r1d = iso(nowMs + 24 * 3600_000)
+  const r42m = iso(nowMs + 42 * 60_000)
 
   const lockouts = [
     {
@@ -229,6 +230,167 @@ export function fleetUsageFixture(nowMs = Date.now()) {
     items: trafficRows,
   }
 
+  /**
+   * Routing Pools & Overflow Chains: synthesized groups from Magpie's `providers.json`
+   * (`groups` -> allow-listed, resolved against quotas/traffic). Invented group names;
+   * each hop references a fixture provider so the pills match the rest of the screen.
+   */
+  const routingHop = (overrides) => ({
+    kind: 'provider',
+    provider: overrides.id,
+    model: '',
+    label: overrides.id,
+    status: 'overflow',
+    reason: '',
+    health: 'healthy',
+    status_until: '',
+    left_pct: null,
+    unlimited: false,
+    calls_24h: 0,
+    children: [],
+    ...overrides,
+  })
+  const studioFlashHops = [
+    routingHop({
+      id: 'fireworks-nexus',
+      label: 'Fireworks Nexus',
+      status: 'skipped',
+      reason: 'locked_out',
+      health: 'locked_out',
+      status_until: r2h,
+      left_pct: 80,
+      calls_24h: 16513,
+    }),
+    routingHop({
+      id: 'commandcode',
+      label: 'CommandCode',
+      status: 'skipped',
+      reason: 'exhausted',
+      health: 'exhausted',
+      left_pct: 0,
+      calls_24h: 0,
+    }),
+    routingHop({
+      id: 'kiro',
+      label: 'Kiro',
+      status: 'skipped',
+      reason: 'resting',
+      health: 'resting',
+      status_until: r42m,
+      left_pct: 90,
+    }),
+    routingHop({
+      id: 'gemini',
+      label: 'Gemini',
+      status: 'serving',
+      reason: '',
+      health: 'healthy',
+      left_pct: 79,
+      calls_24h: 240,
+    }),
+    routingHop({
+      id: 'copilot',
+      label: 'Copilot',
+      status: 'overflow',
+      reason: '',
+      health: 'healthy',
+      unlimited: true,
+    }),
+    routingHop({
+      id: 'harbor-tail',
+      label: 'Harbor Tail',
+      status: 'overflow',
+      reason: '',
+      health: 'healthy',
+      calls_24h: 143,
+    }),
+  ]
+  const studioLeanHops = [
+    routingHop({
+      id: 'sail/demo-max',
+      label: 'Sail · demo-max',
+      provider: 'sail',
+      model: 'demo-max',
+      status: 'skipped',
+      reason: 'locked_out',
+      health: 'locked_out',
+      status_until: r2h,
+      calls_24h: 9271,
+    }),
+    routingHop({
+      id: 'harbor-tail',
+      label: 'Harbor Tail',
+      status: 'serving',
+      reason: '',
+      health: 'healthy',
+      calls_24h: 143,
+    }),
+    routingHop({
+      id: 'copilot',
+      label: 'Copilot',
+      status: 'overflow',
+      reason: '',
+      health: 'healthy',
+      unlimited: true,
+    }),
+  ]
+  const routingPools = {
+    available: true,
+    configured: true,
+    groups: [
+      {
+        id: 'studio-flash',
+        name: 'Studio Flash',
+        routing: 'order',
+        affinity: 'session',
+        note: 'Primary fast lane',
+        active_hop: 'gemini',
+        hops: studioFlashHops,
+      },
+      {
+        id: 'studio-worker',
+        name: 'Studio Worker',
+        routing: 'weight',
+        affinity: 'session',
+        note: 'Nested worker chain',
+        active_hop: 'group/studio-flash',
+        hops: [
+          routingHop({
+            id: 'group/studio-flash',
+            kind: 'group',
+            label: 'Studio Flash',
+            provider: '',
+            model: '',
+            status: 'serving',
+            reason: '',
+            health: 'healthy',
+            calls_24h: 143,
+            children: studioFlashHops,
+          }),
+          routingHop({
+            id: 'group/studio-lean',
+            kind: 'group',
+            label: 'Studio Lean',
+            provider: '',
+            model: '',
+            status: 'overflow',
+            reason: '',
+            health: 'healthy',
+            calls_24h: 143,
+            children: studioLeanHops,
+          }),
+          routingHop({
+            id: 'quiet-relay',
+            label: 'Quiet Relay',
+            status: 'overflow',
+            reason: '',
+            health: 'idle',
+          }),
+        ],
+      },
+    ],
+  }
+
   const loginLabels = providers.map((p) => ({ label: p.label, id: p.id }))
   const loginItems = [
     { id: 'agy', label: 'agy', account: 'acct-agy', healthy: true, status: 'healthy', detail: '' },
@@ -304,6 +466,7 @@ export function fleetUsageFixture(nowMs = Date.now()) {
       burn_pace: 1.42,
     },
     provider_traffic: providerTraffic,
+    routing_pools: routingPools,
   }
 }
 
