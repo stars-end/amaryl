@@ -646,12 +646,55 @@ def test_codeql_workflow_is_one_job_per_run_and_cancels_superseded_scans() -> No
     inits = [s for s in steps if "github/codeql-action/init@" in s]
     assert len(inits) == len(analyzes) == 3
     for init, analyze, category in zip(inits, analyzes, (c.group(1) for c in categories if c)):
-        language = "python" if category == "python" else category
-        assert re.search(rf"languages:\s*{re.escape(language)}\s*$", init, re.M), init
+        assert re.search(rf"languages:\s*{re.escape(category)}\s*$", init, re.M), init
         gate = re.search(r"if: (steps\.languages\.outputs\.\w+) == 'true'", init)
         assert gate, "each language step must be gated on the detection output"
         assert f"if: {gate.group(1)} == 'true'" in analyze, "init and analyze must share one gate"
         assert "build-mode: none" in init
+
+
+def _workflow_step_runs_for_event(step: str, event: str) -> bool:
+    """Whether a step's `if:` lets it run for an event.
+
+    Only the conditions the CodeQL workflow writes are understood: a step
+    without `if:` always runs, and `github.event_name == 'x'` or `!= 'x'`
+    compares the triggering event. Any other condition fails the test
+    instead of passing it: this exists because a checkout gated on one event
+    silently left the nightly scan with no source to analyze.
+    """
+    match = re.search(r"^ *if: (.*)$", step, re.M)
+    if match is None:
+        return True
+    condition = match.group(1).strip()
+    compared = re.fullmatch(r"(?:\$\{\{ *)?github\.event_name *(!=|==) *'([a-z_]+)' *(?:\}\})?", condition)
+    assert compared, f"cannot tell whether this step runs for {event}: if: {condition}"
+    return (event == compared.group(2)) == (compared.group(1) == "==")
+
+
+def test_codeql_workflow_checks_out_source_for_every_event() -> None:
+    """Every event of the CodeQL workflow analyzes a checked-out repository.
+
+    A pull request is scanned at its head with the full history the diff
+    needs. The nightly schedule and a manual dispatch have no pull request to
+    read, so they must still check out the ref they were triggered on: with
+    the checkout gated on pull requests, those runs initialized and analyzed
+    an empty workspace, which breaks the main baseline scan.
+    """
+    repo = Path(__file__).resolve().parent.parent
+    text = (repo / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8")
+    steps = _codeql_workflow_blocks(text)["analyze"]
+    checkouts = [s for s in steps if s.startswith("uses: actions/checkout@")]
+    assert checkouts, "the analysis job must check out the repository"
+
+    for event in ("pull_request", "schedule", "workflow_dispatch"):
+        running = [s for s in checkouts if _workflow_step_runs_for_event(s, event)]
+        assert len(running) == 1, f"expected one checkout for {event}, found {len(running)}"
+        if event == "pull_request":
+            assert "ref: ${{ github.event.pull_request.head.sha }}" in running[0], running[0]
+            assert re.search(r"^ *fetch-depth: 0\b", running[0], re.M), running[0]
+        else:
+            # The ref the run was triggered on, at the default shallow depth.
+            assert "ref:" not in running[0] and "fetch-depth: 0" not in running[0], running[0]
 
 
 def test_sidebar_config_parsing_and_health_exposure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
