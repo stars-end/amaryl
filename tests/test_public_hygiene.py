@@ -316,7 +316,7 @@ def test_audit_tracker_id_pattern_matches_only_internal_tracker_shape() -> None:
     for leak in (
         "see bd-abc12",
         "see bd-abc12.3",
-        "see bd-5khg4.4.1",
+        "see bd-zz9yy.4.1",
         "(`bd-abc12`)",
         "fixed in bd-abc12.",
     ):
