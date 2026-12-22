@@ -89,9 +89,9 @@ describe('buildArtifactsGallery', () => {
   it('offers every repo, sorted, with a count, when no filter is set', () => {
     const g = buildArtifactsGallery(
       [
-        manifest({ id: hex('aa'), repo: 'zeta-line' }),
-        manifest({ id: hex('bb'), repo: 'lumen-park' }),
-        manifest({ id: hex('cc'), repo: 'lumen-park' }),
+        manifest({ id: hex('aa'), repo: 'zeta-line', title: 'Zeta map' }),
+        manifest({ id: hex('bb'), repo: 'lumen-park', title: 'Checkout flow' }),
+        manifest({ id: hex('cc'), repo: 'lumen-park', title: 'Pricing spec' }),
       ],
       { repo: null },
     )
@@ -107,9 +107,9 @@ describe('buildArtifactsGallery', () => {
     // The options come from the whole listing, never from the rows a filter left behind:
     // otherwise filtering to one repository would hide every other one for good.
     const listing = [
-      manifest({ id: hex('aa'), repo: 'lumen-park' }),
-      manifest({ id: hex('bb'), repo: 'lumen-park' }),
-      manifest({ id: hex('cc'), repo: 'harbor-lane' }),
+      manifest({ id: hex('aa'), repo: 'lumen-park', title: 'Checkout flow' }),
+      manifest({ id: hex('bb'), repo: 'lumen-park', title: 'Pricing spec' }),
+      manifest({ id: hex('cc'), repo: 'harbor-lane', title: 'Order confirmation' }),
     ]
     const g = buildArtifactsGallery(listing, { repo: 'lumen-park' })
     assert.equal(g.rows.length, 2)
@@ -122,11 +122,11 @@ describe('buildArtifactsGallery', () => {
 
   it('counts across repos as `total`, so a filtered list can say "3 of 5"', () => {
     const all = [
-      manifest({ id: hex('aa'), repo: 'lumen-park' }),
-      manifest({ id: hex('bb'), repo: 'lumen-park' }),
-      manifest({ id: hex('cc'), repo: 'harbor-lane' }),
-      manifest({ id: hex('dd'), repo: 'harbor-lane' }),
-      manifest({ id: hex('ee'), repo: 'harbor-lane' }),
+      manifest({ id: hex('aa'), repo: 'lumen-park', title: 'Checkout flow' }),
+      manifest({ id: hex('bb'), repo: 'lumen-park', title: 'Pricing spec' }),
+      manifest({ id: hex('cc'), repo: 'harbor-lane', title: 'Order confirmation' }),
+      manifest({ id: hex('dd'), repo: 'harbor-lane', title: 'Shipping map' }),
+      manifest({ id: hex('ee'), repo: 'harbor-lane', title: 'Returns page' }),
     ]
     const g = buildArtifactsGallery(all, { repo: 'lumen-park' })
     assert.equal(g.rows.length, 2)

@@ -90,6 +90,14 @@ export interface GalleryRow {
   /** The file the viewer opens first, or null when none of the files can be shown. */
   primary: ArtifactFile | null
   selected: boolean
+  /** Every version in the series, oldest (v1) first. A standalone artifact is `[manifest]`. */
+  versions: ArtifactManifest[]
+  /** 1-based position of `manifest` in `versions` (the newest for a gallery row). */
+  version: number
+  /** `versions.length`; 1 for a standalone artifact. */
+  versionCount: number
+  /** True when `manifest` is the newest version of its series. */
+  isNewest: boolean
 }
 
 export interface ArtifactsGallery {
@@ -219,6 +227,77 @@ export function viewerFile(manifest: Pick<ArtifactManifest, 'files'>, fileName: 
   return primaryArtifactFile(manifest)
 }
 
+/**
+ * Trailing version markers an iterated artifact's title may carry. Existing metadata
+ * only: the store's manifest has no series or version field, so the stem is read from
+ * the title (or, when the title has no stem, the primary file's name).
+ */
+const SERIES_VERSION_SUFFIX_RES: readonly RegExp[] = [
+  // A title that is nothing but a version marker: "v2", "version 3", "#4".
+  /^(?:version|ver|v)\.?\s*\d+(?:\.\d+)*$/u,
+  // "Checkout flow v2", "v1.2", "version 2", "ver. 3"
+  /(?:[\s._-]+)(?:version|ver|v)\.?\s*\d+(?:\.\d+)*$/u,
+  // "Checkout flow (2)", "(v2)", "[3]", "(version 2)"
+  /\s*[(\[]\s*(?:(?:version|ver|v)\.?\s*)?\d+(?:\.\d+)*\s*[)\]]$/u,
+  // "Checkout flow #2"
+  /(?:[\s._-]*)#\s*\d+$/u,
+  // "Checkout flow rev 2", "revision 2", "iteration 2", "copy 2"
+  /(?:[\s._-]+)(?:rev(?:ision)?|iter(?:ation)?|copy)\.?\s*\d+$/u,
+  // "Checkout flow - 2", "Checkout flow 2", "Checkout flow_2" (1-3 digits; a 4-digit year stays)
+  /(?:[\s._-]+)\d{1,3}$/u,
+]
+
+/**
+ * The deterministic stem a title (or file name) contributes to its series: accents
+ * folded, lowercased, trailing version markers stripped, and remaining punctuation
+ * collapsed to single spaces. Empty when nothing is left, so such an artifact never
+ * groups with another.
+ */
+export function normalizeSeriesStem(raw: string): string {
+  let text = String(raw ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+  if (!text) return ''
+  for (let pass = 0; pass < 3; pass += 1) {
+    const before = text
+    for (const suffix of SERIES_VERSION_SUFFIX_RES) text = text.replace(suffix, '').trim()
+    if (text === before) break
+  }
+  return text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+/**
+ * The deterministic series key of one manifest, from existing metadata only: the
+ * repository, the owning session target, and the normalized stem of the title (or the
+ * primary file name when the title has no stem). Null when there is no stem at all;
+ * such an artifact stays standalone.
+ */
+export function artifactSeriesKey(
+  manifest: Pick<ArtifactManifest, 'repo' | 'ownerTarget' | 'title' | 'files'>,
+): string | null {
+  const repo = String(manifest.repo || '').trim().toLowerCase()
+  if (!repo) return null
+  let stem = normalizeSeriesStem(typeof manifest.title === 'string' ? manifest.title : '')
+  if (!stem) {
+    const primary = primaryArtifactFile(manifest) ?? manifest.files[0] ?? null
+    const name = primary && typeof primary.name === 'string' ? primary.name : ''
+    const dot = name.lastIndexOf('.')
+    stem = normalizeSeriesStem(dot > 0 ? name.slice(0, dot) : name)
+  }
+  if (!stem) return null
+  const session = String(manifest.ownerTarget || '').trim().toLowerCase()
+  return `${repo}\u0000${session}\u0000${stem}`
+}
+
+/** Oldest first for a series; ties by id ascending, the mirror of the gallery's newest-first order. */
+function compareSeriesVersion(a: ArtifactManifest, b: ArtifactManifest): number {
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1
+  return 0
+}
+
 export function buildArtifactsGallery(
   listing: ArtifactManifest[] | null | undefined,
   opts: { repo: string | null; selectedId?: string | null },
@@ -237,16 +316,61 @@ export function buildArtifactsGallery(
   const repo = normalizeRepoFilter(opts.repo)
   const shown = repo ? manifests.filter((m) => m.repo === repo) : manifests
   const selectedId = (opts.selectedId || '').trim()
-  const rows: GalleryRow[] = shown.map((manifest) => ({
-    manifest,
-    primary: primaryArtifactFile(manifest),
-    selected: manifest.id === selectedId,
-  }))
+
+  // Group by the deterministic series key derived from existing metadata only. A
+  // manifest with no stem gets a key of its own, so it can never collapse with another.
+  const keyOf = new Map<string, string>()
+  const groups = new Map<string, ArtifactManifest[]>()
+  for (const manifest of manifests) {
+    const seriesKey = artifactSeriesKey(manifest)
+    const key = seriesKey ?? `\u0000standalone\u0000${manifest.id}`
+    keyOf.set(manifest.id, key)
+    const group = groups.get(key)
+    if (group) group.push(manifest)
+    else groups.set(key, [manifest])
+  }
+  const versionsByKey = new Map<string, ArtifactManifest[]>()
+  for (const [key, group] of groups) versionsByKey.set(key, [...group].sort(compareSeriesVersion))
+
+  const rows: GalleryRow[] = []
+  const emitted = new Set<string>()
+  for (const manifest of shown) {
+    const key = keyOf.get(manifest.id) as string
+    if (emitted.has(key)) continue
+    emitted.add(key)
+    const versions = versionsByKey.get(key) as ArtifactManifest[]
+    const newest = versions[versions.length - 1]
+    rows.push({
+      manifest: newest,
+      primary: primaryArtifactFile(newest),
+      selected: versions.some((version) => version.id === selectedId),
+      versions,
+      version: versions.length,
+      versionCount: versions.length,
+      isNewest: true,
+    })
+  }
+
+  let selected: GalleryRow | null = null
+  const selectedManifest = selectedId ? shown.find((m) => m.id === selectedId) ?? null : null
+  if (selectedManifest) {
+    const versions = versionsByKey.get(keyOf.get(selectedManifest.id) as string) as ArtifactManifest[]
+    const index = versions.findIndex((version) => version.id === selectedManifest.id)
+    selected = {
+      manifest: selectedManifest,
+      primary: primaryArtifactFile(selectedManifest),
+      selected: true,
+      versions,
+      version: index + 1,
+      versionCount: versions.length,
+      isNewest: index === versions.length - 1,
+    }
+  }
   return {
     rows,
     all: manifests,
     total: manifests.length,
-    selected: rows.find((r) => r.selected) ?? null,
+    selected,
   }
 }
 

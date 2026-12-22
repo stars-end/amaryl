@@ -26,6 +26,7 @@
  *   GET  /__fixture/state                          what the server has streamed so far
  *   GET  /__fixture/frames?artifact=<id>           paused-frame PNGs stored beside an artifact
  *   POST /__fixture/reset                          clear streamed state (and switch the bound gates off)
+ *   POST /__fixture/series                         reset the artifact store to the gallery fixtures plus three revisions of one artifact series
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty|pool>[&opencode=down][&pool=split]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict; `pool=split` adds a reachable and an unreachable configured pool host)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
@@ -47,6 +48,7 @@ import {
   ARTIFACT_FIXTURE_PATH,
   ARTIFACT_FIXTURE_PNG,
   ARTIFACT_FIXTURE_TEXT_PATHS,
+  ARTIFACT_SERIES_FIXTURES,
   ARTIFACT_VIDEO_FIXTURE_PATH,
   ARTIFACT_VIDEO_SECOND_FIXTURE_PATH,
   ARTIFACT_VIDEO_WEBM,
@@ -386,6 +388,12 @@ function readSyntheticArtifactSource(rawPath) {
   for (const fixture of Object.values(ARTIFACT_DIAGRAM_FIXTURE_PATHS)) {
     if (text === fixture.path) return { name: path.posix.basename(text), body: fixture.body, kind: fixture.kind, mime: fixture.mime }
   }
+  // The artifact series revisions (HTML prototype + Markdown notes), by configured path.
+  for (const version of ARTIFACT_SERIES_FIXTURES) {
+    for (const fixture of version.files) {
+      if (text === fixture.path) return { name: path.posix.basename(text), body: fixture.body, kind: fixture.kind, mime: fixture.mime }
+    }
+  }
   // The synthetic `*.review.json` artifacts the review e2es publish.
   const review = REVIEW_ARTIFACT_SOURCES[text]
   if (review) return { name: path.posix.basename(text), body: review.body, kind: 'reviewjson', mime: 'application/json' }
@@ -418,6 +426,27 @@ function seedGalleryFixtures() {
     const out = ingestFixtureArtifact(seed.body)
     if (out.status !== 200) continue
     const manifest = { ...out.body, createdAt: seed.at }
+    artifactsById.set(manifest.id, { manifest, files: artifactsById.get(manifest.id).files })
+  }
+}
+
+/**
+ * Seed three revisions of one artifact series into the existing gallery fixtures, in
+ * place (no HTTP). Each revision is its own immutable manifest, exactly as an agent
+ * ingesting the next version produces: the server lists all of them, and only the
+ * gallery collapses them into one row. The gallery's own reset stays untouched.
+ */
+function seedSeriesFixtures() {
+  for (const version of ARTIFACT_SERIES_FIXTURES) {
+    const out = ingestFixtureArtifact({
+      repo: 'lumen-park',
+      title: version.title,
+      ownerTarget: 'lumen-park:oc',
+      ownerHarness: 'opencode',
+      files: version.files.map((fixture) => fixture.path),
+    })
+    if (out.status !== 200) continue
+    const manifest = { ...out.body, createdAt: version.createdAt }
     artifactsById.set(manifest.id, { manifest, files: artifactsById.get(manifest.id).files })
   }
 }
@@ -2021,6 +2050,14 @@ const server = createServer(async (req, res) => {
       artifactsById.clear()
       artifactFramesById.clear()
       seedGalleryFixtures()
+      return json(res, { ok: true })
+    }
+    if (p === '/__fixture/series') {
+      // A clean gallery plus three revisions of one series, for the version stepper gate.
+      artifactsById.clear()
+      artifactFramesById.clear()
+      seedGalleryFixtures()
+      seedSeriesFixtures()
       return json(res, { ok: true })
     }
     return json(res, { detail: 'unknown control endpoint' }, 404)

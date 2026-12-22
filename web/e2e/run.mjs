@@ -9,7 +9,7 @@
  * bound Needs Decision answers (the exact `[bindings]` body for a param
  * picker and an approval matrix, on Home and in the rail), then the
  * session widgets in the inbox reading pane, then ordered-list numbering in
- * session panes, then the artifact gallery and its
+ * session panes, then the artifact gallery, its series version stepper, and its
  * full-window carousel with Pick and its viewer's Annotate mode, then the guided
  * code review viewer (#/review) and its verdict gate (Approve / Send feedback, the
  * fail-closed Approve gate, the passkey path for a linked Red Zone gate), then
@@ -81,6 +81,7 @@ const SPECS = [
   'widgets.e2e.mjs',
   'artifacts.e2e.mjs',
   'artifactsGallery.e2e.mjs',
+  'artifactsSeries.e2e.mjs',
   'artifactCarousel.e2e.mjs',
   'artifactsAnnotate.e2e.mjs',
   'artifactsDiagram.e2e.mjs',

@@ -360,6 +360,7 @@ export function ArtifactCarousel({ manifests, currentId, text, pickUnavailable =
           )}
           {file ? (
             <CarouselBody
+              key={`${current.manifest.id}/${file.name}`}
               manifest={current.manifest}
               file={file}
               text={fileText}

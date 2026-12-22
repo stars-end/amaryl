@@ -16,11 +16,14 @@ export interface ArtifactCarousel {
   /** Which one is showing; 0 when there is nothing to show. */
   index: number
   /** The row that is showing, or null when the carousel is empty. */
-  current: GalleryRow | null
+  current: CarouselRow | null
 }
 
+/** The only part of a gallery row the carousel reads: its manifest. */
+export type CarouselRow = Pick<GalleryRow, 'manifest'>
+
 /** Where `id` sits among `rows`, or -1 when it is not one of them. */
-export function carouselIndexFor(rows: readonly GalleryRow[], id: string | null | undefined): number {
+export function carouselIndexFor(rows: readonly CarouselRow[], id: string | null | undefined): number {
   const wanted = (id || '').trim()
   if (!wanted) return -1
   return rows.findIndex((row) => row.manifest.id === wanted)
@@ -31,9 +34,9 @@ export function carouselIndexFor(rows: readonly GalleryRow[], id: string | null 
  * A listing that repeats an id is stepped through once: the same artifact twice in a
  * row would read as a stuck arrow.
  */
-export function buildArtifactCarousel(rows: readonly GalleryRow[], openId: string | null | undefined): ArtifactCarousel {
+export function buildArtifactCarousel(rows: readonly CarouselRow[], openId: string | null | undefined): ArtifactCarousel {
   const seen = new Set<string>()
-  const unique: GalleryRow[] = []
+  const unique: CarouselRow[] = []
   for (const row of rows) {
     const id = row.manifest.id
     if (seen.has(id)) continue

@@ -171,3 +171,49 @@ export const ARTIFACT_DIAGRAM_FIXTURE_PATHS = {
   hostile: { path: ARTIFACT_DIAGRAM_HOSTILE_PATH, body: ARTIFACT_DIAGRAM_HOSTILE, kind: 'diagramjson', mime: 'application/json' },
   oversized: { path: ARTIFACT_DIAGRAM_OVERSIZED_PATH, body: ARTIFACT_DIAGRAM_OVERSIZED, kind: 'diagramjson', mime: 'application/json' },
 }
+
+/**
+ * Three revisions of one checkout-flow artifact series for the version stepper e2e.
+ * Each version is its own artifact with its own HTML prototype and Markdown notes, so a
+ * version switch has real content to show and artifact-scoped state (the picked file,
+ * annotate mode) has something it could wrongly carry over. Titles differ only by the
+ * version suffix the series model strips; the store still lists all three manifests.
+ */
+const seriesHtml = (version) =>
+  Buffer.from(
+    [
+      '<!doctype html>',
+      `<html><head><meta charset="utf-8"><title>Checkout flow v${version}</title>`,
+      '<style>body{font-family:sans-serif;padding:24px}button{padding:8px 16px}</style></head>',
+      `<body data-version="${version}">`,
+      `<h1>Checkout flow v${version}</h1>`,
+      `<p>Revision ${version} of the checkout flow.</p>`,
+      `<button id="pay">Pay v${version}</button>`,
+      "<script>document.getElementById('pay').addEventListener('click', () => { document.body.dataset.paid = 'yes' })</" + 'script>',
+      '</body></html>',
+      '',
+    ].join('\n'),
+  )
+
+const seriesMd = (version) =>
+  Buffer.from(`# Checkout notes v${version}\n\nRevision ${version} of the checkout notes.\n`)
+
+export const ARTIFACT_SERIES_FIXTURES = [1, 2, 3].map((version) => ({
+  version,
+  title: `Checkout flow v${version}`,
+  createdAt: `2026-06-0${version + 3}T10:00:00Z`,
+  files: [
+    {
+      path: `worktrees/lumen-park/.amaryl-artifacts/checkout-flow-v${version}.html`,
+      body: seriesHtml(version),
+      kind: 'html',
+      mime: 'text/html',
+    },
+    {
+      path: `worktrees/lumen-park/.amaryl-artifacts/checkout-notes-v${version}.md`,
+      body: seriesMd(version),
+      kind: 'md',
+      mime: 'text/markdown',
+    },
+  ],
+}))

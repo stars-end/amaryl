@@ -27,7 +27,7 @@
  * the same way this file does; it adds no third way to render an artifact.
  */
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Maximize2, X } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { getArtifactFile } from '../api'
@@ -179,6 +179,7 @@ function ArtifactRow({ row, onSelect }: { row: ReturnType<typeof buildArtifactsG
         data-repo={manifest.repo}
         data-title={manifest.title}
         data-kind={primary?.kind ?? ''}
+        data-version-count={row.versionCount > 1 ? row.versionCount : undefined}
         aria-current={selected ? 'true' : undefined}
         onClick={() => onSelect(manifest.id)}
         className={cn(
@@ -188,6 +189,14 @@ function ArtifactRow({ row, onSelect }: { row: ReturnType<typeof buildArtifactsG
       >
         <span className="flex w-full min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium leading-5 text-foreground">{manifest.title}</span>
+          {row.versionCount > 1 && (
+            <span
+              className="shrink-0 rounded-full border border-border bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground tabular-nums"
+              data-testid="gallery-row-versions"
+            >
+              {`${row.versionCount} versions`}
+            </span>
+          )}
           {primary && (
             <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] font-medium text-muted-foreground" data-testid="gallery-row-kind">
               {artifactKindLabel(primary.kind)}
@@ -576,7 +585,12 @@ export function ArtifactsView({
   // Full screen button is remembered so closing can hand focus back to it.
   const [carouselOpen, setCarouselOpen] = useState(false)
   const expandRef = useRef<HTMLButtonElement>(null)
-  const carouselManifests = gallery.rows.map((row) => row.manifest)
+  // The carousel steps the gallery's rows, so an older version standing in for its
+  // series opens there as itself rather than as the newest version it was collapsed to.
+  const carouselManifests = gallery.rows.map((row) => (row.selected && selected ? selected.manifest : row.manifest))
+  const selectVersion = (version: ArtifactManifest | undefined) => {
+    if (version) onSelect(version.id)
+  }
   // Which artifact a Pick could not draft for. Keyed on the artifact, like the picked
   // file: the note is about that artifact's owner, and must not follow the founder to
   // the next one, whose owner may well be live.
@@ -643,8 +657,12 @@ export function ArtifactsView({
           aria-label="Artifact"
           data-testid="artifact-viewer"
           data-id={selected.manifest.id}
+          data-version={selected.version}
+          data-version-count={selected.versionCount}
+          data-newest={selected.isNewest ? 'true' : 'false'}
         >
-          <header className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
+          <header className="flex shrink-0 flex-col border-b border-border">
+            <div className="flex h-9 min-w-0 items-center gap-2 px-2">
             {narrow && (
               <Button type="button" variant="ghost" size="icon" className="size-6" aria-label="Back to artifacts" data-testid="artifact-viewer-back" onClick={() => onSelect(null)}>
                 <ArrowLeft size={13} />
@@ -722,12 +740,78 @@ export function ArtifactsView({
             >
               <Maximize2 size={13} />
             </Button>
+            </div>
+            {selected.versionCount > 1 && (
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/60 px-2 py-1"
+                role="group"
+                aria-label="Artifact versions"
+                data-testid="artifact-viewer-series"
+                data-version={selected.version}
+                data-version-count={selected.versionCount}
+                data-newest={selected.isNewest ? 'true' : 'false'}
+              >
+                <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Version stepper">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 max-sm:size-[36px]"
+                    aria-label="Previous version"
+                    data-testid="artifact-viewer-version-prev"
+                    disabled={selected.version <= 1}
+                    onClick={() => selectVersion(selected.versions[selected.version - 2])}
+                  >
+                    <ChevronLeft size={13} />
+                  </Button>
+                  <span
+                    className="min-w-[3.25rem] text-center text-[11px] font-medium text-foreground tabular-nums"
+                    data-testid="artifact-viewer-version-label"
+                    aria-live="polite"
+                  >
+                    {`v${selected.version} / ${selected.versionCount}`}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 max-sm:size-[36px]"
+                    aria-label="Next version"
+                    data-testid="artifact-viewer-version-next"
+                    disabled={selected.version >= selected.versionCount}
+                    onClick={() => selectVersion(selected.versions[selected.version])}
+                  >
+                    <ChevronRight size={13} />
+                  </Button>
+                </div>
+                {!selected.isNewest && (
+                  <span
+                    className="shrink-0 rounded-full border border-[var(--risk-border)] bg-[var(--risk-bg)] px-1.5 py-px text-[10px] font-medium text-foreground"
+                    data-testid="artifact-viewer-older"
+                  >
+                    Older version
+                  </span>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-[11px] max-sm:h-[36px]"
+                  data-testid="artifact-viewer-go-newest"
+                  disabled={selected.isNewest}
+                  onClick={() => selectVersion(selected.versions[selected.versionCount - 1])}
+                >
+                  Go to newest
+                </Button>
+              </div>
+            )}
           </header>
           {file ? (
             <>
               <ViewerFileList manifest={selected.manifest} file={file} onOpenFile={onOpenFile} />
               {annotating ? (
                 <ArtifactAnnotator
+                  key={`${selected.manifest.id}/${file.name}`}
                   manifest={selected.manifest}
                   file={file}
                   text={fileText}
@@ -743,6 +827,7 @@ export function ArtifactsView({
                 />
               ) : (
                 <ViewerBody
+                  key={`${selected.manifest.id}/${file.name}`}
                   manifest={selected.manifest}
                   file={file}
                   text={fileText}

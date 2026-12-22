@@ -284,6 +284,22 @@ artifact, so both survive a reload; the bare route lists every repository.
   hidden when there is only one repository. A row shows the title, its kind
   pill (`Prototype`, `Screenshot`, `Video`, `Spec`, `Text`, `Diagram`,
   `Review`, `File`), repo, file kinds/count and age.
+- **Series versions.** Revisions of one artifact collapse into a single gallery
+  row, newest first, with a subtle `N versions` pill; standalone artifacts stay
+  one-version rows unchanged. Grouping uses existing manifest metadata only: the
+  repository, owning session (`ownerTarget`) and a deterministic normalized stem
+  of the title (falling back to the primary file's name), with trailing version
+  markers (`v2`, `version 3`, `(2)`, `[3]`, `#4`, `rev 5`, `iteration 2`, a
+  trailing short number) stripped. Every revision keeps its own immutable
+  manifest id and SHA-256-addressed bytes in the store; the server still lists
+  them all. The viewer header carries a compact `< vN / M >` stepper and a
+  **Go to newest** button for a series; an older version is marked **Older
+  version** and offers **Go to newest** while its collapsed row stays selected.
+  Switching versions reloads the sandboxed frame and resets artifact-scoped
+  state (picked file, annotate mode, annotations) keyed by the artifact id. On a
+  390px phone the stepper and **Go to newest** are at least 36px touch targets
+  with no horizontal overflow. The carousel steps the collapsed rows, opening
+  on the selected older revision when one is showing.
 - **Layout.** On desktop the viewer is a split beside a `340px` list. On a
   phone (`narrow`, below `768px`) it is one screen at a time: the list, then
   the full-width detail with a **Back** control; the detail has one way back.

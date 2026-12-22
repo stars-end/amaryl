@@ -159,19 +159,19 @@ describe('ArtifactsView (static render)', () => {
   })
   const seriesV1 = manifest({
     id: hex('a1a1'),
-    title: 'Checkout flow prototype',
+    title: 'Checkout flow',
     createdAt: '2026-06-01T12:00:00Z',
     files: [file('checkout-v1.html', 'html', 'text/html')],
   })
   const seriesV2 = manifest({
     id: hex('b2b2'),
-    title: 'Checkout flow prototype v2',
+    title: 'Checkout flow v2',
     createdAt: '2026-06-02T12:00:00Z',
     files: [file('checkout-v2.html', 'html', 'text/html')],
   })
   const seriesV3 = manifest({
     id: hex('c3c3'),
-    title: 'Checkout flow prototype v3',
+    title: 'Checkout flow v3',
     createdAt: '2026-06-04T12:00:00Z',
     files: [file('checkout-v3.html', 'html', 'text/html')],
   })
@@ -425,7 +425,7 @@ describe('ArtifactsView (static render)', () => {
     assert.equal(rows(html).length, 4)
     const seriesRow = rows(html).find((m) => attr(m[0], 'data-id') === seriesV3.id)
     assert.ok(seriesRow, 'the collapsed row represents the newest version')
-    assert.equal(attr(seriesRow![0], 'data-title'), 'Checkout flow prototype v3')
+    assert.equal(attr(seriesRow![0], 'data-title'), 'Checkout flow v3')
     assert.equal(attr(seriesRow![0], 'data-version-count'), '3')
     assert.match(html, /data-testid="gallery-row-versions"[^>]*>3 versions</)
     assert.equal((html.match(/data-testid="gallery-row-versions"/g) || []).length, 1)
@@ -449,7 +449,7 @@ describe('ArtifactsView (static render)', () => {
     assert.doesNotMatch(prev, /\sdisabled=""/)
     assert.match(next, /\sdisabled=""/, 'there is no version newer than the newest')
     assert.match(goNewest, /\sdisabled=""/)
-    assert.match(goNewest, />Go to newest</)
+    assert.match(html, /data-testid="artifact-viewer-go-newest"[^>]*>Go to newest</)
     assert.doesNotMatch(html, /data-testid="artifact-viewer-older"/)
     const viewerTag = /<section\b[^>]*data-testid="artifact-viewer"[^>]*>/.exec(html)?.[0] || ''
     assert.equal(attr(viewerTag, 'data-id'), seriesV3.id)
@@ -492,9 +492,9 @@ describe('ArtifactsView (static render)', () => {
     const prev = /<button\b[^>]*data-testid="artifact-viewer-version-prev"[^>]*>/.exec(html)?.[0] || ''
     const next = /<button\b[^>]*data-testid="artifact-viewer-version-next"[^>]*>/.exec(html)?.[0] || ''
     const goNewest = /<button\b[^>]*data-testid="artifact-viewer-go-newest"[^>]*>/.exec(html)?.[0] || ''
-    assert.match(prev, /\bmax-sm:size-9\b/)
-    assert.match(next, /\bmax-sm:size-9\b/)
-    assert.match(goNewest, /\bmax-sm:h-9\b/)
+    assert.match(prev, /max-sm:size-\[36px\]/)
+    assert.match(next, /max-sm:size-\[36px\]/)
+    assert.match(goNewest, /max-sm:h-\[36px\]/)
     // A standalone artifact behaves exactly as before: no stepper, no older badge.
     const standalone = render({ ...base, selectedId: shotManifest.id })
     assert.doesNotMatch(standalone, /data-testid="artifact-viewer-series"/)
