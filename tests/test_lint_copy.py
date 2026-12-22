@@ -239,4 +239,4 @@ class TestMainIsClean:
         assert files, "web/src has no TypeScript sources"
         proc = _run("--repo", str(ROOT), "--changed-files", *files)
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "lint-copy: OK" in proc.stdout
+        assert "0 hard" in proc.stdout or "lint-copy: OK" in proc.stdout

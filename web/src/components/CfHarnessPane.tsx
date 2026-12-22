@@ -543,7 +543,7 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
                 disabled={conn === 'disabled'}
                 aria-expanded={snippetsOpen}
                 onClick={() => setSnippetsOpen((v) => !v)}
-                title="Re-run promoted deterministic snippets at 0 LLM tokens"
+                title="Re-run saved snippets at 0 LLM tokens"
               >
                 <Zap size={11} aria-hidden />
                 <span className="am-pane-hd__snippets">Saved Snippets (0-token)</span>
@@ -612,7 +612,7 @@ export function CfHarnessPane({ target, reloadKey = 0, active = true, registerRe
           >
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-foreground">Saved Snippets (0-token SHA-cached isolates)</span>
-              <span className="text-[11px] text-muted-foreground">1-click deterministic replay</span>
+              <span className="text-[11px] text-muted-foreground">One-click replay</span>
             </div>
             {snippets.length === 0 ? (
               <div className="text-xs text-muted-foreground">

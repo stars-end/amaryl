@@ -616,7 +616,7 @@ export function FleetEvalsView({
             <CardContent className="p-0">
               {leads.length === 0 ? (
                 <p className="px-3.5 py-4 text-xs text-muted-foreground">
-                  No lead routing telemetry found for the {window} window. Enable the optional Magpie adapter ([evals].magpie_routing_dir) or emit lead rows to your eval ledger to compare lead models here.
+                  No lead routing telemetry found for the {window} window. Enable the optional Magpie adapter and set its routing directory in your config, or emit lead rows to your eval ledger to compare lead models here.
                 </p>
               ) : (
                 <div className="flex flex-col">
