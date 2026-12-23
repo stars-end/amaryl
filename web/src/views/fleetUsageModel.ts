@@ -427,6 +427,8 @@ export interface AgyQuotaRowModel {
   active: boolean
   /** True when 2+ accounts are configured, i.e. the account tag and active pill are shown. */
   multiAccount: boolean
+  /** The account's last poll failed and these are its previous good numbers. */
+  stale: boolean
   provider: UsageProvider
 }
 
@@ -488,6 +490,8 @@ export function buildAgyQuotaRows(
         sourceTag: 'agy',
         active: false,
         multiAccount: false,
+        // The top-level flag is the active row's, and with one account that is this one.
+        stale: Boolean(usage?.agy?.stale),
         provider,
       }))
   }
@@ -512,6 +516,7 @@ export function buildAgyQuotaRows(
           sourceTag,
           active: isActive,
           multiAccount,
+          stale: Boolean(account.stale),
           provider,
         })
       }

@@ -89,6 +89,18 @@ const quotasColumn = (html: string) => {
   return html.slice(from, end)
 }
 
+/**
+ * The markup of one Provider Quotas row, sliced from its key marker up to the next row's.
+ * The search for the next row starts past this row's own marker, so a row never matches itself.
+ */
+const rowOf = (column: string, key: string) => {
+  const marker = `data-agy-quota-key="${key}"`
+  const from = column.indexOf(marker)
+  assert.ok(from >= 0, `missing quota row ${key}`)
+  const next = column.indexOf('data-agy-quota-key=', from + marker.length)
+  return column.slice(from, next < 0 ? undefined : next)
+}
+
 describe('fleetUsageModel: per-provider/account Antigravity quota rows', () => {
   it('expands every configured account, active first then configured order', () => {
     const rows = model.buildAgyQuotaRows(usageWith(twoAccounts()), null)
@@ -243,6 +255,35 @@ describe('fleetUsageModel: per-provider/account Antigravity quota rows', () => {
     assert.deepEqual(model.buildAgyQuotaRows(null, null), [])
   })
 
+  it('carries a stale flag per account, from the account row (or the top-level flag with one account)', () => {
+    const accounts = [
+      account('primary', 'Primary', { active: true, stale: false }),
+      // Last poll failed, previous good groups kept: stale, and it still has bars to show.
+      account('flaky', 'Flaky', { stale: true, error: 'agy usage poll timed out' }),
+      account('steady', 'Steady', { stale: false }),
+    ]
+    const byAccount = Object.fromEntries(
+      model
+        .buildAgyQuotaRows(usageWith(accounts), null)
+        .map((row: any) => [row.key, row.stale]),
+    )
+    assert.deepEqual(byAccount, {
+      'agy:primary:gemini': false,
+      'agy:primary:3p': false,
+      'agy:flaky:gemini': true,
+      'agy:flaky:3p': true,
+      'agy:steady:gemini': false,
+      'agy:steady:3p': false,
+    })
+    // Single account: the top-level usage.agy.stale is that account's flag.
+    const single = usageWith([account('solo', 'Solo', { active: true })])
+    single.agy.stale = true
+    assert.deepEqual(
+      model.buildAgyQuotaRows(single, null).map((row: any) => row.stale),
+      [true, true],
+    )
+  })
+
   it('never renders an account label that is an address', () => {
     const leaky = [
       account('primary', 'Primary', { active: true }),
@@ -289,11 +330,7 @@ describe('FleetUsageView: Provider Quotas per Antigravity provider/account combo
       [...column.matchAll(/data-agy-quota-key="([^"]+)"/g)].map((m) => m[1]),
       ['agy:primary:gemini', 'agy:primary:3p', 'agy:secondary:gemini', 'agy:secondary:3p'],
     )
-    const text = (key: string) => {
-      const from = column.indexOf(`data-agy-quota-key="${key}"`)
-      const next = column.indexOf('data-agy-quota-key=', from + 10)
-      return column.slice(from, next < 0 ? undefined : next)
-    }
+    const text = (key: string) => rowOf(column, key)
     for (const [key, label, tag] of [
       ['agy:primary:gemini', 'Gemini', 'agy · Primary'],
       ['agy:primary:3p', 'Claude &amp; GPT', 'agy · Primary'],
@@ -327,11 +364,13 @@ describe('FleetUsageView: Provider Quotas per Antigravity provider/account combo
     )
     assert.equal((column.match(/data-testid="agy-quota-active-pill"/g) || []).length, 2)
     assert.ok(column.includes('>active<'))
-    // Single-account setups keep the old, untagged rows: no pill, no account label.
+    // Single-account setups keep the old, untagged rows: no pill and no account identity at all
+    // (the key has no account segment), so nothing about the one account is named.
     const single = quotasColumn(render(usageWith([account('solo', 'Solo', { active: true })])))
     assert.equal((single.match(/data-testid="agy-quota-active-pill"/g) || []).length, 0)
-    assert.doesNotMatch(single, /agy · |data-agy-active=/)
+    assert.doesNotMatch(single, /agy · |data-agy-active=|data-agy-account=|>Solo</)
     assert.match(single, /data-agy-quota-key="agy:gemini"/)
+    assert.match(single, /data-agy-quota-key="agy:3p"/)
   })
 
   it('renders the signed-out and errored accounts as compact status rows under the quota bars', () => {
@@ -358,5 +397,104 @@ describe('FleetUsageView: Provider Quotas per Antigravity provider/account combo
     assert.equal((html.match(/data-testid="agy-accounts-section"/g) || []).length, 1)
     // Quotas stay in the left column, the switcher in the Logins column.
     assert.ok(html.indexOf('data-agy-quota-key="agy:secondary:3p"') < html.indexOf('data-testid="agy-accounts-section"'))
+  })
+
+  it('shows lockouts and 24h traffic on the active account\'s rows only, never on another account\'s', () => {
+    // The gateway records both per provider id (gemini / 3p) for the traffic it actually routed,
+    // which is the active account's. Repeating them on Secondary would be a mis-attribution.
+    const traffic = (calls: number) => ({
+      available: true,
+      configured: true,
+      window: '24h',
+      partial: false,
+      items: [
+        {
+          id: 'gemini',
+          label: 'Gemini',
+          preset: 'gemini',
+          auth: 'subscription',
+          enabled: true,
+          configured: true,
+          status: 'healthy',
+          status_until: '',
+          calls,
+          ok: calls,
+          rate_limited_429: 0,
+          errors: 0,
+          input_tokens: 1000,
+          cache_read_tokens: 0,
+          output_tokens: 100,
+          last_served_at: '2026-12-22T11:50:00Z',
+        },
+      ],
+    })
+    const data = usageWith(twoAccounts()) as Record<string, any>
+    data.provider_traffic = traffic(412)
+    data.capacity = {
+      window: '24h',
+      available: true,
+      configured: true,
+      files_scanned: 1,
+      providers: [],
+      burn_pace: 1.2,
+      lockouts: [{ provider: 'gemini', model: 'gemini-2.5-pro', why: 'quota lockout', status: 'active', until: '2027-01-04T12:00:00Z' }],
+    }
+    const column = quotasColumn(render(data))
+    const row = (key: string) => rowOf(column, key)
+    // A lockout is recorded per provider, so it lands on the active account's matching row only
+    // (here the Gemini notice on the Gemini row), once, and on no other account's row.
+    assert.equal((column.match(/data-testid="provider-lockout"/g) || []).length, 1)
+    assert.equal((row('agy:primary:gemini').match(/data-testid="provider-lockout"/g) || []).length, 1)
+    assert.doesNotMatch(row('agy:primary:3p'), /data-testid="provider-lockout"/)
+    assert.match(row('agy:primary:gemini'), /data-testid="provider-traffic-chips"/)
+    assert.match(row('agy:primary:gemini'), /412 calls/)
+    assert.doesNotMatch(row('agy:primary:3p'), /data-testid="provider-traffic-chips"/)
+    for (const key of ['agy:secondary:gemini', 'agy:secondary:3p']) {
+      assert.doesNotMatch(row(key), /data-testid="provider-lockout"/, `${key} must not show the active account's lockout`)
+      assert.doesNotMatch(row(key), /data-testid="provider-traffic-chips"/, `${key} must not show the active account's traffic`)
+    }
+    // The switch (secondary active) moves both to the account that now routes the traffic.
+    const switched = usageWith([
+      account('primary', 'Primary'),
+      account('secondary', 'Secondary', { active: true }),
+    ]) as Record<string, any>
+    switched.provider_traffic = traffic(412)
+    switched.capacity = data.capacity
+    const switchedColumn = quotasColumn(render(switched))
+    assert.equal((rowOf(switchedColumn, 'agy:secondary:gemini').match(/data-testid="provider-lockout"/g) || []).length, 1)
+    assert.match(rowOf(switchedColumn, 'agy:secondary:gemini'), /data-testid="provider-traffic-chips"/)
+    for (const key of ['agy:primary:gemini', 'agy:primary:3p']) {
+      assert.doesNotMatch(rowOf(switchedColumn, key), /provider-lockout|provider-traffic-chips/, `${key} is no longer active and must show neither`)
+    }
+    // A single account is the active one, so it keeps both, exactly as before this change.
+    const single = usageWith([account('solo', 'Solo', { active: true })]) as Record<string, any>
+    single.provider_traffic = traffic(77)
+    single.capacity = data.capacity
+    const singleColumn = quotasColumn(render(single))
+    assert.equal((singleColumn.match(/data-testid="provider-lockout"/g) || []).length, 1)
+    assert.match(singleColumn, /data-testid="provider-traffic-chips"/)
+    assert.match(singleColumn, /77 calls/)
+  })
+
+  it('marks a stale account\'s rows with a stale badge, and nobody else', () => {
+    const accounts = [
+      account('primary', 'Primary', { active: true }),
+      account('flaky', 'Flaky', { stale: true, error: 'agy usage poll timed out' }),
+    ]
+    const column = quotasColumn(render(usageWith(accounts)))
+    const staleKeys = [...column.matchAll(/data-agy-quota-key="([^"]+)"[^>]*data-agy-stale="true"/g)].map((m) => m[1])
+    assert.deepEqual(staleKeys, ['agy:flaky:gemini', 'agy:flaky:3p'])
+    assert.equal((column.match(/>stale</g) || []).length, 2)
+    // Fresh accounts carry no stale marker at all.
+    const fresh = quotasColumn(render(usageWith(twoAccounts())))
+    assert.doesNotMatch(fresh, /data-agy-stale=/)
+    assert.doesNotMatch(fresh, />stale</)
+    // The active account's own stale poll is flagged on its rows too: those bars are its previous
+    // good numbers, which the reader needs to know whichever account is active.
+    const activeStale = quotasColumn(render(usageWith([account('primary', 'Primary', { active: true, stale: true }), account('steady', 'Steady')])))
+    assert.deepEqual(
+      [...activeStale.matchAll(/data-agy-quota-key="([^"]+)"[^>]*data-agy-stale="true"/g)].map((m) => m[1]),
+      ['agy:primary:gemini', 'agy:primary:3p'],
+    )
   })
 })

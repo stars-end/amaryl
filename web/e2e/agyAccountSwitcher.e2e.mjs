@@ -19,8 +19,8 @@
  *   4. the layout holds: zero horizontal overflow and no element clips its text;
  *   5. the switch flow works: one signed POST /api/agy/account, the Switch buttons disable
  *      while it is in flight (aria-busy on the switching row), the active row moves, the
- *      usage quota follows, the agy sessions refresh, and the active account survives
- *      a reload;
+ *      usage quota follows (the rows marked active become the switched account's), the agy
+ *      sessions refresh, and the active account survives a reload;
  *   6. a refused switch surfaces the server error as an alert and re-enables the buttons;
  *   7. a signed-out account shows a "Sign in" badge instead of percentages.
  *
@@ -302,9 +302,21 @@ try {
     if ((await switcher.locator('[data-testid="agy-account-active"]').innerText()).trim() !== 'Secondary') {
       fail(`${vp.tag}: the Active badge does not follow the switch`)
     }
-    // The Provider Quotas follow the active account.
-    const cardText = await page.locator('[data-card="llm-logins"]').innerText()
-    if (!cardText.includes('86%')) fail(`${vp.tag}: the provider quota did not follow the switched account`)
+    // The Provider Quotas follow the active account: every configured account's bars are now
+    // listed, so the proof is which rows are marked active, not whether a number is on the page.
+    const quotaKeysOf = (sel) =>
+      page
+        .locator(`[data-card="llm-logins"] [data-testid="fleet-quotas-grid"] > div ${sel}`)
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-agy-quota-key')))
+    const activeQuota = await quotaKeysOf('[data-agy-quota-key][data-agy-active="true"]')
+    if (activeQuota.join(',') !== 'agy:secondary:gemini,agy:secondary:3p') {
+      fail(`${vp.tag}: the provider quota did not follow the switched account (active rows: ${activeQuota.join(',') || 'none'})`)
+    }
+    const activeGemini = page.locator('[data-agy-quota-key="agy:secondary:gemini"]')
+    if (!(await activeGemini.innerText()).includes('86%')) fail(`${vp.tag}: the active account's Gemini row does not show its 7d 86%`)
+    const idleGemini = page.locator('[data-agy-quota-key="agy:primary:gemini"]')
+    if ((await idleGemini.getAttribute('data-agy-active')) !== null) fail(`${vp.tag}: the former account's row is still marked active`)
+    if (!(await idleGemini.innerText()).includes('8%')) fail(`${vp.tag}: the former account's row does not show its own 7d 8%`)
     if ((await switcher.locator('[data-account-id="primary"] button').count()) !== 1) fail(`${vp.tag}: the formerly active row offers no Switch button`)
     await shot(page, `switched-${vp.tag}`)
 

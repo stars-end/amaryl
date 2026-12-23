@@ -31,6 +31,7 @@ import {
   shouldShowAgyAccountSwitcher,
   summarizeLogins,
   type AgyAccountStatusRowModel,
+  type AgyQuotaRowModel,
   type ProviderTrafficRowModel,
   type QuotaTone,
   type RoutingHopPillModel,
@@ -122,37 +123,35 @@ function renderTrafficChips(row: ProviderTrafficRowModel, providerId: string) {
   )
 }
 
-/** How a Provider Quotas row names its Antigravity account (multi-account setups only). */
-interface AgyQuotaRowMeta {
-  key: string
-  accountId: string
-  sourceTag: string
-  active: boolean
-  stale?: boolean
-}
-
+/**
+ * A Provider Quotas row. `agy` is set for every Antigravity provider group; its `multiAccount`
+ * flag decides whether the row is tagged with, and badged for, its account. Gateway rows and
+ * single-account setups render untagged.
+ */
 function renderQuotaProviderRow(
   provider: UsageProvider,
   sourceTag: string,
   lockouts: UsageLimitNotice[] = [],
   traffic?: ProviderTrafficRowModel,
-  agy?: AgyQuotaRowMeta,
+  agy?: AgyQuotaRowModel,
 ) {
   const providerLockouts = noticesForProvider(provider, lockouts)
+  // The account tag and active pill only mean something once a second account exists.
+  const named = Boolean(agy?.multiAccount)
   return (
     <div
       key={agy?.key ?? `${sourceTag}:${provider.id}`}
       data-provider-id={provider.id}
       data-agy-quota-key={agy?.key}
-      data-agy-account={agy?.accountId}
-      data-agy-active={agy?.active ? 'true' : undefined}
+      data-agy-account={named ? agy?.accountId : undefined}
+      data-agy-active={named && agy?.active ? 'true' : undefined}
       data-agy-stale={agy?.stale ? 'true' : undefined}
       className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-muted/50 p-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="break-words text-xs font-semibold text-foreground">{provider.label}</span>
-          {agy?.active && (
+          {named && agy?.active && (
             <Badge variant="accent" className="shrink-0 text-[10px]" data-testid="agy-quota-active-pill">
               active
             </Badge>
@@ -179,7 +178,7 @@ function renderQuotaProviderRow(
           className={cn(
             'max-w-full font-mono text-[10px]',
             // An account tag carries a user-chosen label, so it wraps on a phone instead of clipping.
-            agy ? 'min-w-0 whitespace-normal break-words text-left' : 'shrink-0',
+            named ? 'min-w-0 whitespace-normal break-words text-left' : 'shrink-0',
           )}
         >
           {sourceTag}
@@ -434,8 +433,10 @@ export function FleetUsageView({
   // no groups (signed out / errored) stays as a compact status row. Single-account setups
   // fall back to the top-level usage.agy.groups, untagged, exactly as before.
   const agyQuotaRows = buildAgyQuotaRows(data, agyAccounts)
-  const agyQuotaGroups = agyQuotaRows.flatMap((row) => (row.kind === 'quota' ? [row.provider] : []))
-  const quotaProviders = [...gwProviders, ...agyQuotaGroups]
+  // One entry per provider id, for label lookups: the same group id repeats on every account.
+  const agyQuotaProviders = new Map<string, UsageProvider>()
+  for (const row of agyQuotaRows) if (row.kind === 'quota' && !agyQuotaProviders.has(row.provider.id)) agyQuotaProviders.set(row.provider.id, row.provider)
+  const quotaProviders = [...gwProviders, ...agyQuotaProviders.values()]
   const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
 
   const burnTooltip =
@@ -1028,19 +1029,16 @@ export function FleetUsageView({
                         row.kind === 'status' ? (
                           renderAgyAccountStatusRow(row)
                         ) : (
+                          // Traffic and lockouts are recorded per provider id (gemini / 3p), i.e. for
+                          // the traffic the gateway actually routed: the active account's. With a
+                          // single account that is the only row, so it carries them as before; with
+                          // several, only the active account's rows do and the others show quota alone.
                           renderQuotaProviderRow(
                             row.provider,
                             row.sourceTag,
-                            capacity.lockouts,
-                            // Traffic is keyed by provider id (gemini / 3p) for the active account only.
-                            row.active ? traffic.byId.get(providerTrafficKey(row.provider.id)) : undefined,
-                            {
-                              key: row.key,
-                              accountId: row.accountId,
-                              sourceTag: row.sourceTag,
-                              active: row.active,
-                              stale: configuredAgyAccounts.find((a) => a.id === row.accountId)?.stale,
-                            },
+                            row.active || !row.multiAccount ? capacity.lockouts : [],
+                            row.active || !row.multiAccount ? traffic.byId.get(providerTrafficKey(row.provider.id)) : undefined,
+                            row,
                           )
                         ),
                       )}

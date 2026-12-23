@@ -1512,10 +1512,22 @@ async function checkAgyAccountSwitcher(browser) {
     if (switchCalls !== 1) fail(`agy-account-switch: expected 1 POST /api/agy/account call, got ${switchCalls}`)
     if (agySessionsCalls < 1) fail('agy-account-switch: expected /api/agy/sessions refresh after switch')
     await page.waitForTimeout(300)
-    const cardText = await page.locator('[data-card="llm-logins"]').innerText()
-    if (!cardText.includes('86%')) {
-      fail(`agy-account-switch: expected updated 86% weekly quota after switch, got ${cardText}`)
+    // Both accounts' bars are always listed, so the proof is which rows are marked active, not
+    // whether a number is on the page.
+    const card = page.locator('[data-card="llm-logins"]')
+    const activeQuota = await card
+      .locator('[data-agy-quota-key][data-agy-active="true"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-agy-quota-key')))
+    if (activeQuota.join(',') !== 'agy:secondary:gemini,agy:secondary:3p') {
+      fail(`agy-account-switch: provider quota did not follow the switched account, active rows: ${activeQuota.join(',') || 'none'}`)
     }
+    const activeRowText = await card.locator('[data-agy-quota-key="agy:secondary:gemini"]').innerText().catch(() => '')
+    if (!activeRowText.includes('86%')) {
+      fail(`agy-account-switch: expected updated 86% weekly quota on the active Gemini row after switch, got ${activeRowText}`)
+    }
+    const idleRow = card.locator('[data-agy-quota-key="agy:primary:gemini"]')
+    if ((await idleRow.getAttribute('data-agy-active')) !== null) fail('agy-account-switch: the former account row is still marked active')
+    if (!(await idleRow.innerText()).includes('8%')) fail('agy-account-switch: the former account row lost its own quota')
     await ctx.close()
   }
 }
