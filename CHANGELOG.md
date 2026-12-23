@@ -58,12 +58,35 @@ Notable, user-facing changes to Amaryl. The format follows
   - A **Routing Pools & Overflow Chains** card, when routing telemetry is configured.
   - Free slot counts now include only schedulable machines: machines that are
     draining are listed separately and are never counted as free capacity.
+  - **Provider Quotas lists every configured Antigravity account**, not only the
+    active one: each account's Gemini and Claude & GPT 5h and 7d bars with their
+    reset times, the active account first and the rest in configured order. Each
+    row is tagged with its account and marked `active` or `stale`. Lockouts and
+    24-hour traffic are shown on the active account's rows only, because that is
+    the traffic the gateway routed. An account with no quota to show (signed out,
+    or its last poll failed) stays in the list as a short status line instead of
+    disappearing. With one account the view is unchanged.
 - **Lead display names.** `[web.leads.<slug>] display_name` gives a lead or
   repository a friendly label in the sidebar, headings and chips. The name is for
   display only; actions and resolvers keep using the canonical key.
 - **Undo for Defer and Not needed.** Parked or declined asks keep their draft for
   five seconds, with an undo toast, and the ask stepper stays in view on a phone
   with larger tap targets.
+- **Hold options are marked in decision cards.** When a Bead states that a listed
+  option defers or stops the work (`feng_intents`), the card marks it with a
+  **Hold · Not now** or **Hold · Stop** cue and a calm amber frame, so it cannot be
+  mistaken for the option that lets the work run. With such an option selected the
+  send button, its helper line and the confirm dialog say *hold*, never *Approve*.
+  The cue follows the stated intent only; it is never guessed from the option's
+  wording, and an ask that states no intent looks as before.
+- **The outcome of a decision.** After a gate is answered, the board says what
+  became of the work it was holding, in a toast and on the answered card:
+  *Unblocked*, with the items now ready for their owner; *Still blocked*, naming
+  the item that still holds the work; or *Hold recorded* when the answer was a
+  hold. The board stays on the card it advanced to, and the result is only ever
+  shown on the answered card. When the dependency graph cannot be read in time,
+  the answer is saved and delivered as normal and the board shows no outcome
+  rather than invent one.
 - **Settings, regrouped.** Settings is now a two-pane dialog with grouped tabs. The
   account switcher for the optional `agy` integration has moved to Fleet Usage &
   Quotas, and is only shown when more than one account is configured.
@@ -71,9 +94,35 @@ Notable, user-facing changes to Amaryl. The format follows
   review that opens in a dedicated review view from the artifact viewer.
 - **Worker pool warnings.** Fleet Usage warns when a configured worker-pool host is
   unreachable, and the active workers list is no longer cut short.
+- **Lead capacity in Worker stats.** The sidebar's Worker stats section counts
+  work in progress per lead, beside the pool's slots: **Coding** (a worker with a
+  live claim and no open pull request), **In CI** (a pull request waiting on CI or
+  the merge queue) and **Deferred** (items a lead has put off). A board that
+  carries no lead counts shows none of the three rows rather than three zeros.
 
 ### Fixed
 
+- **A wheel no longer ships stale web bundle files.** On a checkout that keeps
+  its `build/` directory between builds (a deploy host), each new wheel also
+  packed the hashed assets of every earlier build, and served them. The packaging
+  backend now removes the bundle staged by an earlier build and refuses a wheel
+  whose web bundle is not exactly the current one.
+- **Lead counts that used to miss work.** A lead's worker count now also counts
+  in-progress items whose pull request is open, read from GitHub once per refresh
+  for the board's known repos, so a lead whose team has pull requests sitting in
+  CI or the merge queue no longer looks idle. A pull request is matched to an item
+  only by a `feature-<id>` or `feature-<id>-<suffix>` head branch, and, when the
+  item names its repo, against that repo alone, so a same-named branch in another
+  repo is not mistaken for it. An item that two leads could claim is counted under
+  one, the one it names most specifically. A repo that cannot be read keeps its
+  last good answer for a short while instead of stalling every refresh.
+- **A declined decision is reported as a hold.** The built-in **Decline** choice
+  reads *Hold recorded*, never *Unblocked* (a listed option is still judged by its
+  own stated intent), and the owner is told the decision was saved before the
+  board reads the dependency graph, so a slow read no longer delays the work.
+- **Antigravity account labels.** When a configured account label is an email
+  address, the account's id is shown instead, in Provider Quotas and in the
+  account switcher.
 - **Fleet Usage no longer shows login email addresses.** Capacity provider names are
   built from the provider's own label, with the account part removed. Providers that
   are switched off or hidden are left out, and a provider shown under several
@@ -94,6 +143,13 @@ Notable, user-facing changes to Amaryl. The format follows
 - **UI copy lint.** Interface text is checked by a copy linter that understands JSX,
   and several messages were reworded in plainer language.
 
+### Security
+
+- `domutils`, a development dependency of the web build pulled in through
+  `css-select`, is pinned to 4.1.2, which includes the `dom-serializer` 3.1.2 fixes
+  for text that a browser could parse as HTML ([GHSA-q2fm-67v7-6h8w]) and for
+  stack overflows on deeply nested documents ([GHSA-w993-rw2g-cjqj]).
+
 ### Removed
 
 - **Un-namespaced environment variables no longer configure Amaryl.** The settings
@@ -104,3 +160,5 @@ Notable, user-facing changes to Amaryl. The format follows
   configuration table in the README.
 
 [0.10.0]: https://github.com/stars-end/amaryl/compare/v0.9.2...v0.10.0
+[GHSA-q2fm-67v7-6h8w]: https://github.com/cheeriojs/dom-serializer/security/advisories/GHSA-q2fm-67v7-6h8w
+[GHSA-w993-rw2g-cjqj]: https://github.com/cheeriojs/dom-serializer/security/advisories/GHSA-w993-rw2g-cjqj
