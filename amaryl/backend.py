@@ -1013,44 +1013,58 @@ def has_open_pr(item: dict[str, Any], open_prs: Any = None) -> bool:
     return any(head_ref_matches_bead(ref, bead_id) for ref in refs)
 
 
-def issue_matches_lead(item: dict[str, Any], roster_row: dict[str, Any]) -> bool:
-    """True when an in-progress or deferred Bead belongs to a roster row's lead.
+def _lead_match_rank(item: dict[str, Any], roster_row: dict[str, Any]) -> int:
+    """How specifically a Bead names a roster row's lead; lower is more specific.
 
-    Four routes, and a Bead must take only one so it is never counted twice:
-
-    * an explicit `metadata.lead` naming the row's lead;
-    * `metadata.repo` naming a repo the row declares (`repo` / `repos`, as a
-      bare name or `owner/name`). This is a positive match on its own: a real
-      Bead often carries no label specific to the lead, only its repo;
-    * a shared label, which is generic and so only counts when the Bead's repo
-      agrees with the row's. A Bead from another repo keeps its label to
-      itself;
-    * a session of the row in the Bead's assignee.
+    0 an explicit `metadata.lead`, 1 the Bead's repo, 2 a shared label, 3 a
+    session in the assignee, and 9 no match. A Bead can reach two leads by two
+    routes (its repo names one, a session names another); the most specific
+    route is the one that counts, so it is never held by both.
     """
     lead_name = str(roster_row.get("lead") or "").lower()
     meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
     if lead_name and str(meta.get("lead") or "").lower() == lead_name:
-        return True
+        return 0
     item_repo = _clean_repo_slug(meta.get("repo"))
     roster_repos = _roster_declared_repos(roster_row)
-    # A Bead's repo that names a repo this row declares is a match on its own:
-    # a real Bead often carries no label specific to the lead, only its repo.
     repo_ok = True
     if item_repo and roster_repos:
         repo_ok = any(_repos_alias(item_repo, repo) for repo in roster_repos)
         if repo_ok:
-            return True
+            return 1
     item_labels = {str(x).lower() for x in (item.get("labels") or [])}
     roster_labels = {str(x).lower() for x in (roster_row.get("labels") or [])}
-    # A label is generic: it only counts for a Bead from a repo this row does
-    # not contradict. With no repo on either side the label is all there is.
     if repo_ok and item_labels & roster_labels:
-        return True
+        return 2
     assignee = str(item.get("assignee") or "").lower()
-    for sess in roster_row.get("sessions") or []:
-        if str(sess).lower() in assignee:
-            return True
-    return False
+    if any(str(sess).lower() in assignee for sess in roster_row.get("sessions") or []):
+        return 3
+    return 9
+
+
+def issue_matches_lead(item: dict[str, Any], roster_row: dict[str, Any]) -> bool:
+    """True when an in-progress or deferred Bead belongs to a roster row's lead.
+
+    An explicit `metadata.lead` naming the lead, a `metadata.repo` that names a
+    repo the row declares, a shared label (only when the Bead's repo does not
+    contradict the row's), or a session of the row in the assignee.
+    """
+    return _lead_match_rank(item, roster_row) < 9
+
+
+def lead_row_for_issue(item: dict[str, Any], roster: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The one roster row a Bead is counted under: its most specific match, if any.
+
+    `issue_matches_lead` asks whether a row could claim a Bead; this asks which
+    row does, so a Bead that two rows could claim is held by one of them only.
+    """
+    best: dict[str, Any] | None = None
+    best_rank = 9
+    for row in roster or ():
+        rank = _lead_match_rank(item, row)
+        if rank < best_rank:
+            best, best_rank = row, rank
+    return best
 
 
 def _author_display(cfg: BoardConfig, raw_author: str, roster: list[dict[str, Any]]) -> tuple[str, str]:
@@ -1481,11 +1495,14 @@ def _assemble_state(
     # LEADS: roster plugin if configured; otherwise stock fallback grouping in_progress by assignee!
     if roster:
         ls_by_slug = {str(x.get("slug") or ""): x for x in (lead_status.get("leads") or []) if isinstance(x, dict)}
+        # One Bead is one lead's: the row it names most specifically holds it, so a
+        # Bead two rows could claim is never counted under both.
+        row_by_id = {str(i.get("id") or ""): lead_row_for_issue(i, roster) for i in [*wip, *deferred]}
         leads: list[dict[str, Any]] = []
         for r in roster:
             slug = str(r.get("slug") or "")
             is_paused = bool(r.get("paused"))
-            work = [i for i in wip if issue_matches_lead(i, r)]
+            work = [i for i in wip if row_by_id.get(str(i.get("id") or "")) is r]
             work.sort(key=lambda i: (priority_sort_key(i), str(i.get("id"))))
             st_row = ls_by_slug.get(slug)
             if is_paused:
@@ -1524,7 +1541,7 @@ def _assemble_state(
                     stale_actors.add(asn)
             stale_actors -= live_actors
             # `work` is the lead's in-progress items; `deferred` the items it is holding instead.
-            holds = sum(1 for d in deferred if issue_matches_lead(d, r))
+            holds = sum(1 for d in deferred if row_by_id.get(str(d.get("id") or "")) is r)
             holds_slots = not (is_paused or r.get("role") == "coordinator")
             leads.append({
                 "roster": r,

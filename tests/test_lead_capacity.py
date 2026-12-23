@@ -543,9 +543,10 @@ def test_bare_repo_names_resolve_to_one_known_owner_and_are_all_queried(
     # The board's own one full slug is known too; the two bare names resolve under its owner.
     assert sorted(repos) == ["fabric-shed/gears", "fabric-shed/tools", "fabric-shed/widgets"]
 
-    state = _assemble(tmp_path, wip=wip, roster=roster)
+    state = _assemble_with_cfg(cfg, tmp_path, wip=wip, roster=roster)
     assert _lead(state, "harbor")["coding_workers"] == 1
     assert _lead(state, "foundry")["pr_pending"] == 1
+    assert _lead(state, "foundry")["coding_workers"] == 0
 
     asked = sorted(c["args"][c["args"].index("--repo") + 1] for c in rec.calls)
     assert asked == ["fabric-shed/gears", "fabric-shed/tools", "fabric-shed/widgets"]
@@ -638,14 +639,18 @@ def test_generic_label_shared_by_two_leads_is_counted_once_by_repo(tmp_path: Pat
 
 
 def test_explicit_lead_and_session_routes_still_work_beside_repo(tmp_path: Path) -> None:
+    """An explicit `metadata.lead` outranks a repo, and a session still claims a Bead on its own."""
     roster = _bare_roster()
     roster[0]["sessions"] = ["ses_harbor_coder"]
     wip = [
+        # Names foundry's lead while sitting in harbor's repo: the explicit lead wins.
         _live("real-lead", metadata={"lead": "foundry-lane", "repo": "widgets"}),
-        _live("real-sess", assignee="agent:worker:ses_harbor_coder", metadata={"repo": "gears"}),
+        # No repo, no label: harbor's session in the assignee is all there is.
+        _live("real-sess", assignee="agent:worker:ses_harbor_coder"),
     ]
     state = _assemble(tmp_path, wip=wip, roster=roster)
     assert [i["id"] for i in _lead(state, "foundry")["work"]] == ["real-lead"]
+    assert _lead(state, "foundry")["coding_workers"] == 1
     assert [i["id"] for i in _lead(state, "harbor")["work"]] == ["real-sess"]
 
 
