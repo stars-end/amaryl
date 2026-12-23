@@ -4,6 +4,15 @@ Notable, user-facing changes to Amaryl. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A schedule set with `agy`'s Run schedule tool is no longer lost when another prompt
+  arrives before it fires: it is moved into Amaryl's durable schedules, keeping the time
+  it had left, and shows in *Active schedules*. Cancelling it from the session cancels
+  the moved copy too.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added
@@ -129,10 +138,6 @@ Notable, user-facing changes to Amaryl. The format follows
   session markdown.
 - A session is no longer left showing *working* for good after the `agy` Run schedule
   tool is called, and prompts held for it are delivered as normal.
-- A schedule set with `agy`'s Run schedule tool is no longer lost when another prompt
-  arrives before it fires: it is moved into Amaryl's durable schedules, keeping the time
-  it had left, and shows in *Active schedules*. Cancelling it from the session cancels
-  the moved copy too.
 - A second prompt sent to an `agy` session while one is still waiting no longer
   overwrites the first.
 - In decision cards, numeric table and comparison cells can be formatted with a unit:
@@ -159,4 +164,5 @@ Notable, user-facing changes to Amaryl. The format follows
   copy that a test dependency had pulled in. The bundle Amaryl serves was never affected:
   the package is used only by the web project's tests.
 
+[Unreleased]: https://github.com/stars-end/amaryl/compare/v0.10.0...HEAD
 [0.10.0]: https://github.com/stars-end/amaryl/compare/v0.9.2...v0.10.0
