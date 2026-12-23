@@ -1,6 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   Check,
@@ -56,6 +57,10 @@ import {
   shouldRestoreOnMount,
 } from '../hooks/agyScrollState'
 import { AgyComposer, type AgyComposerHandle, type PendingImage, type QueuedPrompt } from './AgyComposer'
+import { ContextXRayDrawer } from './ContextXRayDrawer'
+import { QuotaExhaustedBanner } from './QuotaExhaustedBanner'
+import { normalizeContextXray } from '../lib/contextXray'
+import { classifyQuotaExhausted } from '../lib/quotaExhausted'
 import {
   AGY_NOISE_LABELS,
   formatDiffNotesPrompt,
@@ -124,6 +129,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const [queued, setQueued] = useState<QueuedPrompt[]>([])
   const [diffNotes, setDiffNotes] = useState<DiffAnnotation[]>([])
   const [noiseMode, setNoiseMode] = useState<AgyNoiseMode>(loadNoiseMode)
+  const [xrayOpen, setXrayOpen] = useState(false)
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
   const [citePopup, setCitePopup] = useState<{ text: string; top: number; left: number } | null>(null)
   const [sending, setSending] = useState(false)
@@ -168,6 +174,19 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   sendingRef.current = sending
 
   const messages = snap?.messages || []
+  const xrayStats = useMemo(
+    () =>
+      normalizeContextXray(snap?.context_stats, {
+        tokens: snap?.tokens
+          ? { used: snap.tokens.used, size: snap.tokens.size, cache: snap.tokens.cache }
+          : null,
+        messages,
+      }),
+    [snap?.context_stats, snap?.tokens, messages],
+  )
+  useEffect(() => {
+    setXrayOpen(false)
+  }, [sessionId, server, reloadKey])
   const hiddenCount = Math.max(0, messages.length - visibleCount)
   const visibleMessages = useMemo(
     () => (hiddenCount > 0 ? messages.slice(-visibleCount) : messages),
@@ -810,6 +829,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   }, [hiddenCount, snap?.cursor, loadingEarlier, sessionId, server, messages.length, prependPage, setErr])
 
   const serverBadge = server && server !== 'local' ? server : ''
+  const quotaErrorInput = { quota_exhausted: Boolean(snap?.quota_exhausted), error: snap?.error || err }
+  const quotaExhausted = classifyQuotaExhausted(quotaErrorInput)
   const virtualItems = virtualizer.getVirtualItems()
 
   return (
@@ -926,8 +947,31 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
                 {costText && <span>{tokenText ? `· ${costText}` : costText}</span>}
               </Badge>
             )}
+            {xrayStats && (
+              <Button
+                type="button"
+                variant={xrayOpen ? 'secondary' : 'ghost'}
+                size="sm"
+                className={cn('am-pane-hd__meta h-6 px-2 text-[11px]', !tokenText && !costText && 'ml-auto')}
+                aria-expanded={xrayOpen}
+                aria-label="Context X-Ray"
+                data-testid="context-xray-toggle"
+                onClick={() => setXrayOpen((v) => !v)}
+              >
+                <Activity size={12} aria-hidden />
+                <span className="max-sm:hidden">X-Ray</span>
+              </Button>
+            )}
           </div>
         </div>
+
+        <ContextXRayDrawer
+          open={xrayOpen}
+          onClose={() => setXrayOpen(false)}
+          stats={xrayStats}
+          sessionLabel={snap?.title || displayName}
+          model={snap?.model}
+        />
 
         {/* Highlight-to-Cite floating pill */}
         {citePopup && (
@@ -1323,7 +1367,18 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
           </div>
         )}
 
-        <SessionErrorBanner message={err} onDismiss={() => setErr('')} />
+        {quotaExhausted ? (
+          <QuotaExhaustedBanner
+            input={quotaErrorInput}
+            accountLabel={displayName}
+            onSwitched={() => {
+              setErr('')
+              return refresh()
+            }}
+          />
+        ) : (
+          <SessionErrorBanner message={err} onDismiss={() => setErr('')} />
+        )}
 
         <AgyComposer
           ref={composerRef}

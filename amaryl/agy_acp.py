@@ -172,6 +172,98 @@ class CooldownActiveError(RuntimeError):
         self.retry_after = max(1, int(retry_after))
 
 
+class AgyRpcError(RuntimeError):
+    """An ACP JSON-RPC error response with its code and structured data preserved."""
+
+    def __init__(self, message: str, *, code: Any = None, data: Any = None) -> None:
+        super().__init__(message or "ACP RPC error")
+        self.code = code
+        self.data = data
+
+
+QUOTA_EXHAUSTED_RPC_CODE = -32003
+_QUOTA_ERROR_PHRASES = ("provider.quota", "quota_exhausted", "quota-exhausted", "quota exhausted")
+
+
+def classify_agy_error(exc: BaseException) -> str:
+    """Classify an ACP error as ``quota_exhausted`` or an empty string.
+
+    The ACP quota signal is JSON-RPC -32003, or a structured error whose type/data
+    names ``provider.quota``. Plain error text is only inspected for those exact
+    phrases so unrelated errors never show the quota banner.
+    """
+    code = getattr(exc, "code", None)
+    try:
+        if code is not None and int(code) == QUOTA_EXHAUSTED_RPC_CODE:
+            return "quota_exhausted"
+    except (TypeError, ValueError):
+        pass
+    haystack = str(exc)
+    data = getattr(exc, "data", None)
+    if isinstance(data, (dict, list)):
+        try:
+            haystack += " " + json.dumps(data, default=str)
+        except (TypeError, ValueError):
+            haystack += " " + repr(data)
+    elif data is not None:
+        haystack += " " + str(data)
+    lowered = haystack.lower()
+    if any(phrase in lowered for phrase in _QUOTA_ERROR_PHRASES):
+        return "quota_exhausted"
+    if re.search(r"(?:^|[^0-9])-32003(?:[^0-9]|$)", haystack):
+        return "quota_exhausted"
+    return ""
+
+
+def _set_session_error(rec: "AgySessionRecord", exc: BaseException) -> None:
+    rec.error = str(exc)
+    rec.quota_exhausted = classify_agy_error(exc) == "quota_exhausted"
+
+
+def _clear_session_error(rec: "AgySessionRecord") -> None:
+    rec.error = ""
+    rec.quota_exhausted = False
+
+
+def _pill_text(value: Any, *, limit: int = 200) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:limit]
+
+
+def _extract_thinking_meta(raw: Any) -> dict[str, Any]:
+    """Read OpenCode/Agy thinking display title/update fields (v2.6.7+) if present."""
+    if not isinstance(raw, dict):
+        return {}
+    display = raw.get("display")
+    title = raw.get("thinking_title") or raw.get("title") or raw.get("headline")
+    update = raw.get("thinking_update") or raw.get("update")
+    raw_updates: Any = raw.get("thinking_updates") or raw.get("updates")
+    if isinstance(display, dict):
+        title = title or display.get("title") or display.get("label") or display.get("heading")
+        update = (
+            update
+            or display.get("update")
+            or display.get("status")
+            or display.get("text")
+            or display.get("summary")
+        )
+        raw_updates = raw_updates or display.get("updates") or display.get("history")
+    elif isinstance(display, str) and display.strip():
+        title = title or display
+    out: dict[str, Any] = {}
+    clean_title = _pill_text(title)
+    clean_update = _pill_text(update)
+    if clean_title:
+        out["thinking_title"] = clean_title
+    if clean_update:
+        out["thinking_update"] = clean_update
+    if isinstance(raw_updates, list):
+        cleaned = [_pill_text(item) for item in raw_updates if _pill_text(item)]
+        if cleaned:
+            out["thinking_updates"] = cleaned[-20:]
+    return out
+
+
 def _is_cancelling_prompt_error(exc: Exception) -> bool:
     if isinstance(exc, asyncio.TimeoutError):
         return False
@@ -529,6 +621,7 @@ class AgySessionRecord:
     loaded: bool = False
     loading: bool = False
     error: str = ""
+    quota_exhausted: bool = False
     cached_preview: str = ""
     last_turn_id: str = ""
     created_at: str = field(default_factory=stamp_now)
@@ -683,6 +776,7 @@ class AgySessionRecord:
             "loaded": self.loaded,
             "loading": self.loading,
             "error": self.error,
+            "quota_exhausted": self.quota_exhausted,
             "last_preview": self.last_preview(),
             "last_turn_id": self.last_turn_id,
             "created_at": self.created_at,
@@ -1679,6 +1773,7 @@ class AgyAcpManager:
         payload: dict[str, Any] = {
             "state": rec.state,
             "error": rec.error,
+            "quota_exhausted": rec.quota_exhausted,
             "loading": rec.loading,
             "loaded": rec.loaded,
             "model": rec.current_config("model"),
@@ -1726,6 +1821,7 @@ class AgyAcpManager:
                 "message": dict(user_msg),
                 "state": rec.state,
                 "error": rec.error,
+                "quota_exhausted": rec.quota_exhausted,
                 "total_messages": len(rec.messages),
                 "queue_depth": self._queue.count_pending(rec.target_name),
                 "carry_over": self._carryover_preview(rec, include_messages=True),
@@ -1804,6 +1900,7 @@ class AgyAcpManager:
                 old_rec.loaded = False
                 old_rec.loading = False
                 old_rec.error = "Account switched; session closed."
+                old_rec.quota_exhausted = False
                 self._broadcast_meta_update(old_rec)
 
         next_sessions: dict[str, AgySessionRecord] = {}
@@ -1957,7 +2054,7 @@ class AgyAcpManager:
                     await self._ensure_process()
                 except Exception as exc:
                     for rec in self._sessions.values():
-                        rec.error = str(exc)
+                        _set_session_error(rec, exc)
                 else:
                     for tname, qset in list(self._subscribers.items()):
                         if qset and tname in self._sessions:
@@ -2126,8 +2223,17 @@ class AgyAcpManager:
                     if fut is not None and not fut.done():
                         if "error" in msg and msg["error"] is not None:
                             err = msg["error"]
-                            detail = err.get("message") if isinstance(err, dict) else str(err)
-                            fut.set_exception(RuntimeError(detail or "ACP RPC error"))
+                            if isinstance(err, dict):
+                                detail = err.get("message")
+                                fut.set_exception(
+                                    AgyRpcError(
+                                        str(detail or "ACP RPC error"),
+                                        code=err.get("code"),
+                                        data=err.get("data"),
+                                    )
+                                )
+                            else:
+                                fut.set_exception(AgyRpcError(str(err or "ACP RPC error")))
                         else:
                             fut.set_result(msg.get("result") or {})
                 elif "id" in msg and "method" in msg:
@@ -2350,6 +2456,7 @@ class AgyAcpManager:
         self._broadcast(rec.target_name, "state_update", {
             "state": rec.state,
             "error": rec.error,
+            "quota_exhausted": rec.quota_exhausted,
             "loading": rec.loading,
             "loaded": rec.loaded,
             "updated_at": rec.updated_at,
@@ -2463,6 +2570,7 @@ class AgyAcpManager:
         self._broadcast(rec.target_name, "state_update", {
             "state": rec.state,
             "error": rec.error,
+            "quota_exhausted": rec.quota_exhausted,
             "loading": rec.loading,
             "loaded": rec.loaded,
             "updated_at": rec.updated_at,
@@ -2702,20 +2810,32 @@ class AgyAcpManager:
                     )
         elif kind == "agent_thought_chunk":
             text = self._extract_chunk_text(upd.get("content"))
-            if text:
+            meta = _extract_thinking_meta(upd)
+            if text or meta:
                 am = self._ensure_assistant_message(rec, at=msg_at)
-                am["thoughts"] = str(am.get("thoughts") or "") + text
+                if text:
+                    am["thoughts"] = str(am.get("thoughts") or "") + text
+                for key in ("thinking_title", "thinking_update"):
+                    if meta.get(key):
+                        am[key] = meta[key]
+                if meta.get("thinking_updates"):
+                    merged_updates = list(am.get("thinking_updates") or [])
+                    for item in meta["thinking_updates"]:
+                        if not merged_updates or merged_updates[-1] != item:
+                            merged_updates.append(item)
+                    am["thinking_updates"] = merged_updates[-20:]
                 if msg_at and not am.get("text"):
                     am["at"] = msg_at
                 if not rec._replaying:
-                    rec._turn_thinking_active = True
-                    rec._turn_reply_ready = False
-                    self._cancel_quiet_timer(target_name)
-                    self._on_agent_output_while_waiting(rec)
+                    if text:
+                        rec._turn_thinking_active = True
+                        rec._turn_reply_ready = False
+                        self._cancel_quiet_timer(target_name)
+                        self._on_agent_output_while_waiting(rec)
                     self._enqueue_delta(
                         target_name,
                         "thought_delta",
-                        {"message_id": am["id"], "text": text, "at": msg_at},
+                        {"message_id": am["id"], "text": text, "at": msg_at, **meta},
                     )
         elif kind in ("tool_call", "tool_call_update"):
             tool_id = str(upd.get("toolCallId") or f"tool-{secrets.token_hex(4)}")
@@ -2922,7 +3042,7 @@ class AgyAcpManager:
                 rec.loading = False
                 return
             await self._ensure_process()
-            rec.error = ""
+            _clear_session_error(rec)
             if rec.session_id and self._has_pending_carryover_for(rec.target_name) and not rec.messages:
                 # Never resume an older stale session when a fresh carry-over targets the active account.
                 self._by_sid.pop(rec.session_id, None)
@@ -2996,7 +3116,7 @@ class AgyAcpManager:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            rec.error = str(exc)
+            _set_session_error(rec, exc)
         finally:
             rec.loading = False
             if self._load_tasks.get(rec.target_name) is asyncio.current_task():
@@ -3169,7 +3289,7 @@ class AgyAcpManager:
         rec.messages = []
         rec.cached_preview = ""
         rec.last_turn_id = ""
-        rec.error = ""
+        _clear_session_error(rec)
         # The timers remembered here belonged to the conversation being left; the next prompt
         # in this target runs in a different one and must neither rescue nor cancel them.
         rec._native_schedules.clear()
@@ -3408,7 +3528,7 @@ class AgyAcpManager:
         cancel_prior_session_first = bool(cancel_prior_override or rec._needs_acp_cancel)
         rec._needs_acp_cancel = False
 
-        rec.error = ""
+        _clear_session_error(rec)
         rec.updated_at = stamp_now()
         rec._last_acp_prompt_text = acp_text
         user_msg: dict[str, Any] = {
@@ -3495,7 +3615,7 @@ class AgyAcpManager:
         except asyncio.CancelledError:
             return
         except Exception as exc:
-            rec.error = str(exc)
+            _set_session_error(rec, exc)
         finally:
             if self._drain_tasks.get(rec.target_name) is asyncio.current_task():
                 self._drain_tasks.pop(rec.target_name, None)
@@ -3915,6 +4035,7 @@ class AgyAcpManager:
                 {
                     "state": rec.state,
                     "error": rec.error,
+                    "quota_exhausted": rec.quota_exhausted,
                     "loading": rec.loading,
                     "loaded": rec.loaded,
                     "updated_at": rec.updated_at,
@@ -3998,7 +4119,7 @@ class AgyAcpManager:
             if turn_id in rec._reconciled_turn_ids:
                 return
             if turn_id in rec.active_turn_ids or not rec.active_turn_ids:
-                rec.error = str(exc)
+                _set_session_error(rec, exc)
             am = self._ensure_assistant_message(rec)
             if not am.get("text"):
                 err_text = f"Error: {exc}"

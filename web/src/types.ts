@@ -988,6 +988,9 @@ export interface AgyMessage {
   role: 'user' | 'assistant' | string
   text: string
   thoughts?: string
+  thinking_title?: string
+  thinking_update?: string
+  thinking_updates?: string[]
   tools?: AgyToolCall[]
   images?: Array<{ mimeType: string }>
   source?: string
@@ -1078,6 +1081,8 @@ export interface AgySessionSnapshot {
   stalled?: boolean
   /** Normalized waiting-on-background state maintained by the stream hook. */
   waiting?: AgyWaitingStatus
+  /** ACP JSON-RPC -32003 or structured provider.quota error (newer backend). */
+  quota_exhausted?: boolean
 }
 
 // --- Native Zero-Iframe OpenCode V2 Pane ---
@@ -1103,6 +1108,9 @@ export interface OpenCodeMessage {
   text: string
   reasoning?: string
   thoughts?: string
+  thinking_title?: string
+  thinking_update?: string
+  thinking_updates?: string[]
   tool_calls?: OpenCodeToolCall[]
   tools?: OpenCodeToolCall[]
   source?: string
@@ -1133,6 +1141,23 @@ export interface OpenCodePermissionRequest {
   metadata?: Record<string, unknown>
 }
 
+export interface OpenCodeContextTurn {
+  turn?: number
+  tokens: number
+  cache_read?: number
+  cache_write?: number
+}
+
+export interface OpenCodeContextStats {
+  used?: number
+  size?: number
+  sources?: Partial<Record<'system' | 'tools' | 'messages' | 'cache' | 'media', number>> & Record<string, number | undefined>
+  compactions?: number
+  turns?: OpenCodeContextTurn[]
+  cache_busts?: number
+  origin?: string
+}
+
 export interface OpenCodeSessionSnapshot {
   session_id: string
   server: string
@@ -1141,9 +1166,13 @@ export interface OpenCodeSessionSnapshot {
   agent?: string
   state: 'idle' | 'working' | 'error' | string
   error?: string
+  quota_exhausted?: boolean
   model?: string
   cost?: number
   tokens?: OpenCodeTokens
+  context_stats?: OpenCodeContextStats | null
+  thinking_title?: string
+  thinking_update?: string
   updated_at?: string
   messages: OpenCodeMessage[]
   permissions: OpenCodePermissionRequest[]

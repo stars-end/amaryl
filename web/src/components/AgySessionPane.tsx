@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, MessageSquarePlus, Quote, RefreshCw, Send } from 'lucide-react'
+import { Activity, ArrowDown, MessageSquarePlus, Quote, RefreshCw, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -61,6 +61,10 @@ import {
 import { formatPT, formatPTTooltip } from '../utils/time'
 import { AgyComposer, type AgyComposerHandle, type PendingImage, type QueuedPrompt } from './AgyComposer'
 import { AgySchedules } from './AgySchedules'
+import { ContextXRayDrawer } from './ContextXRayDrawer'
+import { QuotaExhaustedBanner } from './QuotaExhaustedBanner'
+import { normalizeContextXray } from '../lib/contextXray'
+import { classifyQuotaExhausted } from '../lib/quotaExhausted'
 import {
   AGY_NOISE_LABELS,
   buildPortableHandoff,
@@ -126,6 +130,7 @@ export const AgySessionPane = memo(function AgySessionPane({
   const [queued, setQueued] = useState<QueuedPrompt[]>([])
   const [diffNotes, setDiffNotes] = useState<DiffAnnotation[]>([])
   const [noiseMode, setNoiseMode] = useState<AgyNoiseMode>(loadNoiseMode)
+  const [xrayOpen, setXrayOpen] = useState(false)
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
   const [citePopup, setCitePopup] = useState<{ text: string; top: number; left: number } | null>(null)
   const [sending, setSending] = useState(false)
@@ -171,6 +176,17 @@ export const AgySessionPane = memo(function AgySessionPane({
   sendingRef.current = sending
 
   const messages = snap?.messages || []
+  const xrayStats = useMemo(
+    () =>
+      normalizeContextXray(undefined, {
+        tokens: snap?.usage ? { used: snap.usage.used, size: snap.usage.size } : null,
+        messages,
+      }),
+    [snap?.usage, messages],
+  )
+  useEffect(() => {
+    setXrayOpen(false)
+  }, [target, reloadKey])
   const hiddenCount = Math.max(0, messages.length - visibleCount)
   const visibleMessages = useMemo(
     () => (hiddenCount > 0 ? messages.slice(-visibleCount) : messages),
@@ -963,6 +979,8 @@ export const AgySessionPane = memo(function AgySessionPane({
     () => (chrome && chrome.onHandoff && messages.length > 0 ? { ...chrome, menu: { ...chrome.menu, onHandoff: onHandoffClick } } : chrome),
     [chrome, onHandoffClick, messages.length],
   )
+  const quotaErrorInput = { quota_exhausted: Boolean(snap?.quota_exhausted), error: snap?.error || err }
+  const quotaExhausted = classifyQuotaExhausted(quotaErrorInput)
   const virtualItems = virtualizer.getVirtualItems()
 
   return (
@@ -1113,10 +1131,32 @@ export const AgySessionPane = memo(function AgySessionPane({
                 <span>{tokenText}</span>
               </Badge>
             )}
+            {xrayStats && (
+              <Button
+                type="button"
+                variant={xrayOpen ? 'secondary' : 'ghost'}
+                size="sm"
+                className={cn('am-pane-hd__meta h-6 px-2 text-[11px]', !tokenText && 'ml-auto')}
+                aria-expanded={xrayOpen}
+                aria-label="Context X-Ray"
+                data-testid="context-xray-toggle"
+                onClick={() => setXrayOpen((v) => !v)}
+              >
+                <Activity size={12} aria-hidden />
+                <span className="max-sm:hidden">X-Ray</span>
+              </Button>
+            )}
           </div>
         </div>
 
         <AgySchedules target={target} reloadKey={reloadKey} revision={schedulesRevision} />
+        <ContextXRayDrawer
+          open={xrayOpen}
+          onClose={() => setXrayOpen(false)}
+          stats={xrayStats}
+          sessionLabel={snap?.title || label}
+          model={modelOpt?.currentValue || undefined}
+        />
 
         {/* Saved Conversations Drawer */}
         {historyOpen && (
@@ -1510,7 +1550,18 @@ export const AgySessionPane = memo(function AgySessionPane({
           </div>
         )}
 
-        <SessionErrorBanner message={err} onDismiss={() => setErr('')} />
+        {quotaExhausted ? (
+          <QuotaExhaustedBanner
+            input={quotaErrorInput}
+            accountLabel={snap?.label || label}
+            onSwitched={() => {
+              setErr('')
+              return refresh()
+            }}
+          />
+        ) : (
+          <SessionErrorBanner message={err} onDismiss={() => setErr('')} />
+        )}
 
         <AgyComposer
           ref={composerRef}

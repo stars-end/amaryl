@@ -103,6 +103,9 @@ function reconcileMessage(prev: OpenCodeMessage | undefined, next: OpenCodeMessa
     prev.role === next.role &&
     prev.text === next.text &&
     prevThought === nextThought &&
+    (prev.thinking_title || '') === (next.thinking_title || '') &&
+    (prev.thinking_update || '') === (next.thinking_update || '') &&
+    (prev.thinking_updates || []).join('\n') === (next.thinking_updates || []).join('\n') &&
     (prev.source || '') === (next.source || '') &&
     (prev.at || prev.created_at || '') === (next.at || next.created_at || '') &&
     (prev.model || '') === (next.model || '') &&
@@ -289,13 +292,20 @@ export function reconcileOpenCodeSnapshot(
   const permissions = permissionsEqual(prev.permissions, next.permissions)
     ? prev.permissions
     : next.permissions
+  const sameContextStats =
+    JSON.stringify(prev.context_stats ?? null) === JSON.stringify(next.context_stats ?? null)
+  const contextStats = sameContextStats ? prev.context_stats : next.context_stats
 
   if (
     messages === prev.messages &&
     tokens === prev.tokens &&
     permissions === prev.permissions &&
+    sameContextStats &&
     prev.state === effectiveState &&
     (prev.error || '') === (next.error || '') &&
+    Boolean(prev.quota_exhausted) === Boolean(next.quota_exhausted) &&
+    (prev.thinking_title || '') === (next.thinking_title || '') &&
+    (prev.thinking_update || '') === (next.thinking_update || '') &&
     prev.title === next.title &&
     prev.cwd === next.cwd &&
     (prev.agent || '') === (next.agent || '') &&
@@ -314,6 +324,7 @@ export function reconcileOpenCodeSnapshot(
     messages,
     tokens,
     permissions,
+    context_stats: contextStats,
   }
 }
 
@@ -350,6 +361,9 @@ export function applyOpenCodeDeltaEvents(
   let messagesCloned = false
   let state = prev.state
   let error = prev.error || ''
+  let quotaExhausted = Boolean(prev.quota_exhausted)
+  let thinkingTitle = prev.thinking_title || ''
+  let thinkingUpdate = prev.thinking_update || ''
   let model = prev.model || ''
   let cost = prev.cost
   let tokens = prev.tokens
@@ -443,25 +457,51 @@ export function applyOpenCodeDeltaEvents(
       if (payloadAt) updatedAt = payloadAt
     } else if (type === 'thought_delta' || type === 'reasoning_delta' || type === 'thought_ended') {
       const chunk = String(payload.text ?? payload.delta ?? '')
-      if (!chunk) continue
+      const metaTitle = typeof payload.thinking_title === 'string' ? payload.thinking_title : ''
+      const metaUpdate = typeof payload.thinking_update === 'string' ? payload.thinking_update : ''
+      const metaUpdates = Array.isArray(payload.thinking_updates)
+        ? payload.thinking_updates.filter((v): v is string => typeof v === 'string' && Boolean(v))
+        : []
+      if (!chunk && !metaTitle && !metaUpdate && metaUpdates.length === 0) continue
       ensureMutableMessages()
       const res = ensureTargetAssistant(messages, messageId, at)
       messages = res.messages
       const target = messages[res.idx]
       const prevThought = target.reasoning || target.thoughts || ''
       const nextThought =
-        type === 'thought_ended'
-          ? prevThought && prevThought.length >= chunk.length
-            ? prevThought
-            : chunk
-          : `${prevThought}${chunk}`
-      if (nextThought !== prevThought) {
+        !chunk
+          ? prevThought
+          : type === 'thought_ended'
+            ? prevThought && prevThought.length >= chunk.length
+              ? prevThought
+              : chunk
+            : `${prevThought}${chunk}`
+      let mergedUpdates = target.thinking_updates ? [...target.thinking_updates] : []
+      for (const item of metaUpdates) {
+        if (!mergedUpdates.length || mergedUpdates[mergedUpdates.length - 1] !== item) mergedUpdates.push(item)
+      }
+      if (metaUpdate && (!mergedUpdates.length || mergedUpdates[mergedUpdates.length - 1] !== metaUpdate)) {
+        mergedUpdates.push(metaUpdate)
+      }
+      const nextTitle = metaTitle || target.thinking_title || ''
+      const nextUpdate = metaUpdate || target.thinking_update || ''
+      if (
+        nextThought !== prevThought ||
+        nextTitle !== (target.thinking_title || '') ||
+        nextUpdate !== (target.thinking_update || '') ||
+        mergedUpdates.length !== (target.thinking_updates || []).length
+      ) {
         messages[res.idx] = {
           ...target,
-          reasoning: nextThought,
+          ...(chunk ? { reasoning: nextThought } : {}),
+          ...(nextTitle ? { thinking_title: nextTitle } : {}),
+          ...(nextUpdate ? { thinking_update: nextUpdate } : {}),
+          ...(mergedUpdates.length ? { thinking_updates: mergedUpdates.slice(-20) } : {}),
           ...(!target.text && payloadAt ? { at: payloadAt } : {}),
         }
       }
+      if (metaTitle) thinkingTitle = metaTitle
+      if (metaUpdate) thinkingUpdate = metaUpdate
       if (payloadAt) updatedAt = payloadAt
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       const rawTool = (payload.tool as Record<string, unknown> | undefined) || payload
@@ -511,6 +551,9 @@ export function applyOpenCodeDeltaEvents(
     } else if (type === 'state_update') {
       if (typeof payload.state === 'string') state = payload.state
       if (typeof payload.error === 'string') error = payload.error
+      if (typeof payload.quota_exhausted === 'boolean') quotaExhausted = payload.quota_exhausted
+      if (typeof payload.thinking_title === 'string' && payload.thinking_title) thinkingTitle = payload.thinking_title
+      if (typeof payload.thinking_update === 'string' && payload.thinking_update) thinkingUpdate = payload.thinking_update
       if (typeof payload.model === 'string' && payload.model) model = payload.model
       if (payloadAt) {
         updatedAt = payloadAt
@@ -554,6 +597,9 @@ export function applyOpenCodeDeltaEvents(
     messages === prev.messages &&
     state === prev.state &&
     error === (prev.error || '') &&
+    quotaExhausted === Boolean(prev.quota_exhausted) &&
+    thinkingTitle === (prev.thinking_title || '') &&
+    thinkingUpdate === (prev.thinking_update || '') &&
     model === (prev.model || '') &&
     cost === prev.cost &&
     tokens === prev.tokens &&
@@ -568,6 +614,9 @@ export function applyOpenCodeDeltaEvents(
     messages,
     state,
     error,
+    quota_exhausted: quotaExhausted,
+    thinking_title: thinkingTitle || undefined,
+    thinking_update: thinkingUpdate || undefined,
     model,
     cost,
     tokens,

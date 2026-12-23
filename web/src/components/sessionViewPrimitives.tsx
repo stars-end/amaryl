@@ -29,6 +29,8 @@ import {
 import { resolveRichBlocks } from './chat-blocks/schema'
 import { AmarylRichBlock } from './chat-blocks/AmarylRichBlock'
 import { MermaidBlock } from './chat-blocks/MermaidBlock'
+import { ThinkingHeadlinePill } from './ThinkingHeadlinePill'
+import { resolveThinkingHeadline, resolveThinkingTooltip } from '../lib/thinkingHeadlines'
 import {
   groupToolsForDisplay,
   isToolErrorStatus,
@@ -631,6 +633,9 @@ export interface SessionMessageShape {
   text: string
   thoughts?: string
   reasoning?: string
+  thinking_title?: string
+  thinking_update?: string
+  thinking_updates?: string[]
   tools?: AgyToolCall[]
   tool_calls?: AgyToolCall[]
   images?: Array<{ mimeType: string }>
@@ -768,8 +773,15 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   }
 
   const hiddenToolsCount = reconciledTools.length - visibleTools.length
+  const hasThinking = Boolean(
+    thoughtsText.trim() ||
+      msg.thinking_title ||
+      msg.thinking_update ||
+      (msg.thinking_updates && msg.thinking_updates.length > 0),
+  )
   const showThinking = Boolean(thoughtsText.trim() && (noiseMode === 'all' || revealHidden))
-  const hiddenThinking = Boolean(thoughtsText.trim() && !showThinking)
+  const thinkingHeadline = !showThinking && hasThinking ? resolveThinkingHeadline(msg) : ''
+  const hiddenThinking = Boolean(thoughtsText.trim() && !showThinking && !thinkingHeadline)
   const hiddenParts = [
     hiddenThinking ? 'thinking' : '',
     hiddenToolsCount > 0 ? `${hiddenToolsCount} tool call${hiddenToolsCount === 1 ? '' : 's'}` : '',
@@ -779,6 +791,15 @@ export const SessionMessageItem = memo(function SessionMessageItem({
 
   return (
     <div className="agy-turn flex flex-col gap-2" data-recent={isTailRecent ? 'true' : undefined}>
+      {thinkingHeadline && (
+        <ThinkingHeadlinePill
+          headline={thinkingHeadline}
+          tooltip={resolveThinkingTooltip(msg) || thinking}
+          live={isActiveTurn && isLastMessage}
+          testId="thinking-headline-pill"
+          onClick={thoughtsText.trim() ? () => setRevealHidden(true) : undefined}
+        />
+      )}
       {showThinking && thoughtsText && (
         <Block title="Thinking" meta={thinking}>
           <div className="border-t border-border px-3 py-2 text-muted-foreground">

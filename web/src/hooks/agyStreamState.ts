@@ -123,6 +123,9 @@ function reconcileMessage(prev: AgyMessage | undefined, next: AgyMessage): AgyMe
     prev.role === next.role &&
     prev.text === next.text &&
     prev.thoughts === next.thoughts &&
+    (prev.thinking_title || '') === (next.thinking_title || '') &&
+    (prev.thinking_update || '') === (next.thinking_update || '') &&
+    (prev.thinking_updates || []).join('\n') === (next.thinking_updates || []).join('\n') &&
     prev.source === next.source &&
     prev.at === next.at &&
     (prev.carried_over_from || '') === (next.carried_over_from || '') &&
@@ -386,6 +389,7 @@ export function reconcileSnapshot(
     waitingEqual(waiting, prev.waiting) &&
     prev.state === effectiveState &&
     prev.error === next.error &&
+    Boolean(prev.quota_exhausted) === Boolean(next.quota_exhausted) &&
     prev.title === next.title &&
     prev.label === next.label &&
     prev.loaded === next.loaded &&
@@ -449,6 +453,7 @@ export function applyDeltaEvents(
   let messagesCloned = false
   let state = prev.state
   let error = prev.error
+  let quotaExhausted = Boolean(prev.quota_exhausted)
   let title = prev.title
   let loading = prev.loading
   let loaded = prev.loaded
@@ -537,6 +542,7 @@ export function applyDeltaEvents(
       }
       if (typeof payload.state === 'string') state = payload.state
       if (typeof payload.error === 'string') error = payload.error
+      if (typeof payload.quota_exhausted === 'boolean') quotaExhausted = payload.quota_exhausted
       if (typeof payload.queue_depth === 'number') queueDepth = payload.queue_depth
       if (typeof payload.total_messages === 'number') totalMessages = payload.total_messages
       if (payloadAt) updatedAt = payloadAt
@@ -554,6 +560,7 @@ export function applyDeltaEvents(
       if (hasWaitingFields(payload)) waiting = readWaitingStatus(payload, waiting)
       if (typeof payload.state === 'string') state = payload.state
       if (typeof payload.error === 'string') error = payload.error
+      if (typeof payload.quota_exhausted === 'boolean') quotaExhausted = payload.quota_exhausted
       if (typeof payload.loading === 'boolean') loading = payload.loading
       if (typeof payload.loaded === 'boolean') loaded = payload.loaded
       const nextTitle =
@@ -605,14 +612,29 @@ export function applyDeltaEvents(
       if (payloadAt) updatedAt = payloadAt
     } else if (kind === 'thought_delta' || kind === 'agent_thought_chunk') {
       const chunk = String(payload.text ?? payload.thoughts ?? payload.delta ?? '')
-      if (!chunk) continue
+      const metaTitle = typeof payload.thinking_title === 'string' ? payload.thinking_title : ''
+      const metaUpdate = typeof payload.thinking_update === 'string' ? payload.thinking_update : ''
+      const metaUpdates = Array.isArray(payload.thinking_updates)
+        ? payload.thinking_updates.filter((v): v is string => typeof v === 'string' && Boolean(v))
+        : []
+      if (!chunk && !metaTitle && !metaUpdate && metaUpdates.length === 0) continue
       ensureMutableMessages()
       const res = ensureTargetAssistant(messages, messageId, at)
       messages = res.messages
       const target = messages[res.idx]
+      let mergedUpdates = target.thinking_updates ? [...target.thinking_updates] : []
+      for (const item of metaUpdates) {
+        if (!mergedUpdates.length || mergedUpdates[mergedUpdates.length - 1] !== item) mergedUpdates.push(item)
+      }
+      if (metaUpdate && (!mergedUpdates.length || mergedUpdates[mergedUpdates.length - 1] !== metaUpdate)) {
+        mergedUpdates.push(metaUpdate)
+      }
       messages[res.idx] = {
         ...target,
-        thoughts: `${target.thoughts || ''}${chunk}`,
+        ...(chunk ? { thoughts: `${target.thoughts || ''}${chunk}` } : {}),
+        ...(metaTitle ? { thinking_title: metaTitle } : {}),
+        ...(metaUpdate ? { thinking_update: metaUpdate } : {}),
+        ...(mergedUpdates.length ? { thinking_updates: mergedUpdates.slice(-20) } : {}),
         ...(!target.text && payloadAt ? { at: payloadAt } : {}),
       }
       if (payloadAt) updatedAt = payloadAt
@@ -661,6 +683,7 @@ export function applyDeltaEvents(
       if (hasWaitingFields(payload)) waiting = readWaitingStatus(payload, waiting)
       if (typeof payload.state === 'string') state = payload.state
       if (typeof payload.error === 'string') error = payload.error
+      if (typeof payload.quota_exhausted === 'boolean') quotaExhausted = payload.quota_exhausted
       if (typeof payload.title === 'string' && payload.title) title = payload.title
       if (typeof payload.loading === 'boolean') loading = payload.loading
       if (typeof payload.loaded === 'boolean') loaded = payload.loaded
@@ -692,6 +715,7 @@ export function applyDeltaEvents(
     messages === prev.messages &&
     state === prev.state &&
     error === prev.error &&
+    quotaExhausted === Boolean(prev.quota_exhausted) &&
     title === prev.title &&
     loading === prev.loading &&
     loaded === prev.loaded &&
@@ -712,6 +736,7 @@ export function applyDeltaEvents(
     messages,
     state,
     error,
+    quota_exhausted: quotaExhausted,
     title,
     loading,
     loaded,

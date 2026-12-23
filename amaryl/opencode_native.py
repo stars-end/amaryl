@@ -184,6 +184,290 @@ def _normalize_tokens(raw: Any, *, context_limit: Any = None) -> dict[str, Any]:
     return res
 
 
+def _to_nonneg_int(value: Any, default: int = 0) -> int:
+    try:
+        if isinstance(value, bool):
+            return default
+        num = int(float(value))
+        return max(0, num)
+    except (TypeError, ValueError):
+        return default
+
+
+def _pill_text(value: Any, *, limit: int = 200) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:limit]
+
+
+def _extract_thinking_meta(raw: Any) -> dict[str, Any]:
+    """Read OpenCode/Claude thinking display titles/updates (v2.6.7 #74847) if present."""
+    if not isinstance(raw, dict):
+        return {}
+    sources: list[dict[str, Any]] = []
+    for key in ("display", "thinking", "reasoning"):
+        nested = raw.get(key)
+        if isinstance(nested, dict):
+            sources.append(nested)
+    sources.append(raw)
+    title = ""
+    update = ""
+    updates: list[str] = []
+    for src in sources:
+        if not title:
+            candidate = src.get("thinking_title") or src.get("title") or src.get("label") or src.get("heading") or src.get("headline")
+            if candidate:
+                title = _pill_text(candidate)
+        if not update:
+            candidate = (
+                src.get("thinking_update")
+                or src.get("update")
+                or src.get("status")
+                or src.get("summary")
+            )
+            if candidate:
+                update = _pill_text(candidate)
+        raw_updates = src.get("thinking_updates") or src.get("updates") or src.get("history")
+        if isinstance(raw_updates, list):
+            for item in raw_updates:
+                clean = _pill_text(item)
+                if clean and clean not in updates:
+                    updates.append(clean)
+    out: dict[str, Any] = {}
+    if title:
+        out["thinking_title"] = title
+    if update:
+        out["thinking_update"] = update
+    if updates:
+        out["thinking_updates"] = updates[-20:]
+    return out
+
+
+def _source_tokens(raw: dict[str, Any], breakdown: dict[str, Any], keys: tuple[str, ...]) -> int:
+    for container in (breakdown, raw):
+        for key in keys:
+            if key not in container:
+                continue
+            value = container.get(key)
+            if isinstance(value, dict):
+                for sub in ("tokens", "used", "value", "count", "size"):
+                    if sub in value:
+                        return _to_nonneg_int(value.get(sub))
+                if key == "cache":
+                    return _to_nonneg_int(value.get("read")) + _to_nonneg_int(value.get("write"))
+                continue
+            num = _to_nonneg_int(value)
+            if num or value == 0:
+                return num
+    return 0
+
+
+def _count_cache_busts(turns: list[dict[str, Any]]) -> int:
+    busts = 0
+    for i in range(1, len(turns)):
+        prev, cur = turns[i - 1], turns[i]
+        prev_cache = _to_nonneg_int(prev.get("cache_read"))
+        cur_cache = _to_nonneg_int(cur.get("cache_read"))
+        prev_tokens = _to_nonneg_int(prev.get("tokens"))
+        cur_tokens = _to_nonneg_int(cur.get("tokens"))
+        if prev_cache > 0 and cur_cache < prev_cache * 0.5 and cur_tokens >= prev_tokens * 0.5:
+            busts += 1
+    return busts
+
+
+def _derive_context_stats(messages: list[dict[str, Any]], tokens: dict[str, Any] | None) -> dict[str, Any] | None:
+    used = _to_nonneg_int((tokens or {}).get("used"))
+    size = _to_nonneg_int((tokens or {}).get("size"))
+    sources = {"system": 0, "tools": 0, "messages": 0, "cache": 0, "media": 0}
+    turns: list[dict[str, Any]] = []
+    compactions = 0
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "")
+        source = str(msg.get("source") or "")
+        if source == "compaction":
+            compactions += 1
+            continue
+        text = str(msg.get("text") or "")
+        reasoning = str(msg.get("reasoning") or msg.get("thoughts") or "")
+        if role == "system":
+            sources["system"] += max(1, len(text) // 4) if text.strip() else 0
+        else:
+            combined = text + ("\n" + reasoning if reasoning else "")
+            sources["messages"] += max(1, len(combined) // 4) if combined.strip() else 0
+        tools = msg.get("tool_calls") or msg.get("tools") or []
+        if isinstance(tools, list):
+            for tool in tools:
+                if not isinstance(tool, dict):
+                    continue
+                blob = " ".join(str(tool.get(k) or "") for k in ("title", "input", "output", "summary"))
+                if blob.strip():
+                    sources["tools"] += max(1, len(blob) // 4)
+        images = msg.get("images")
+        if isinstance(images, list) and images:
+            sources["media"] += len(images) * 1200
+        msg_tokens = msg.get("tokens") if isinstance(msg.get("tokens"), dict) else None
+        if msg_tokens:
+            cache = msg_tokens.get("cache") if isinstance(msg_tokens.get("cache"), dict) else {}
+            turns.append({
+                "turn": len(turns) + 1,
+                "tokens": _to_nonneg_int(msg_tokens.get("used") or msg_tokens.get("total")),
+                "cache_read": _to_nonneg_int(cache.get("read") if cache else msg_tokens.get("cache_read")),
+                "cache_write": _to_nonneg_int(cache.get("write") if cache else msg_tokens.get("cache_write")),
+            })
+    token_cache = (tokens or {}).get("cache") if isinstance((tokens or {}).get("cache"), dict) else {}
+    cache_total = _to_nonneg_int(token_cache.get("read")) + _to_nonneg_int(token_cache.get("write"))
+    if cache_total:
+        sources["cache"] = cache_total
+    elif turns:
+        last = turns[-1]
+        sources["cache"] = _to_nonneg_int(last.get("cache_read")) + _to_nonneg_int(last.get("cache_write"))
+    if used <= 0:
+        used = max(sum(sources.values()), sum(_to_nonneg_int(t.get("tokens")) for t in turns))
+    if sum(sources.values()) == 0 and used > 0:
+        sources["messages"] = used
+    if not turns and used > 0:
+        turns = [{
+            "turn": 1,
+            "tokens": used,
+            "cache_read": _to_nonneg_int(token_cache.get("read")),
+            "cache_write": _to_nonneg_int(token_cache.get("write")),
+        }]
+    if used <= 0 and size <= 0 and not turns and not compactions:
+        return None
+    return {
+        "used": used,
+        "size": size,
+        "sources": sources,
+        "compactions": compactions,
+        "turns": turns,
+        "cache_busts": _count_cache_busts(turns),
+        "origin": "derived",
+    }
+
+
+def normalize_opencode_context_stats(
+    session_info: dict[str, Any] | None,
+    messages: list[dict[str, Any]],
+    tokens: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Normalize OpenCode v2.6.3+ context-panel stats, with a derived fallback."""
+    info = session_info if isinstance(session_info, dict) else {}
+    raw: dict[str, Any] | None = None
+    for key in ("context", "context_stats", "contextStats", "context_panel", "contextPanel", "context_panel_stats", "contextPanelStats"):
+        candidate = info.get(key)
+        if isinstance(candidate, dict):
+            raw = candidate
+            break
+    if raw is None:
+        stats = info.get("stats")
+        if isinstance(stats, dict):
+            for key in ("context", "context_stats", "contextStats"):
+                candidate = stats.get(key)
+                if isinstance(candidate, dict):
+                    raw = candidate
+                    break
+    if raw is not None:
+        for wrapper in ("stats", "data", "context"):
+            nested = raw.get(wrapper)
+            if isinstance(nested, dict):
+                raw = nested
+                break
+    fallback = _derive_context_stats(messages, tokens)
+    if raw is None:
+        return fallback
+
+    used = 0
+    for key in ("used", "total", "tokens", "used_tokens", "usedTokens", "context_used", "contextUsed", "current"):
+        if key in raw:
+            used = _to_nonneg_int(raw.get(key))
+            if used:
+                break
+    if used <= 0 and fallback:
+        used = _to_nonneg_int(fallback.get("used"))
+    size = 0
+    for key in ("size", "limit", "context_limit", "contextLimit", "window", "max", "capacity"):
+        if key in raw:
+            size = _to_nonneg_int(raw.get(key))
+            if size:
+                break
+    if size <= 0 and fallback:
+        size = _to_nonneg_int(fallback.get("size"))
+
+    breakdown = {}
+    for key in ("breakdown", "sources", "source_breakdown", "sourceBreakdown", "categories", "composition"):
+        candidate = raw.get(key)
+        if isinstance(candidate, dict):
+            breakdown = candidate
+            break
+    sources = {
+        "system": _source_tokens(raw, breakdown, ("system", "system_tokens", "systemTokens", "system_prompt", "prompt")),
+        "tools": _source_tokens(raw, breakdown, ("tools", "tool", "tools_tokens", "toolsTokens", "tool_definitions", "toolDefinitions")),
+        "messages": _source_tokens(raw, breakdown, ("messages", "message", "messages_tokens", "messagesTokens", "conversation", "history")),
+        "cache": _source_tokens(raw, breakdown, ("cache", "cache_tokens", "cacheTokens", "cached")),
+        "media": _source_tokens(raw, breakdown, ("media", "media_tokens", "mediaTokens", "images", "attachments")),
+    }
+    if sum(sources.values()) == 0 and fallback:
+        sources = dict(fallback.get("sources") or sources)
+    if sum(sources.values()) == 0 and used > 0:
+        sources["messages"] = used
+
+    compactions = 0
+    for key in ("compactions", "compaction_count", "compactionCount", "compactions_count", "compactionsCount"):
+        if key in raw:
+            compactions = _to_nonneg_int(raw.get(key))
+            break
+    if not compactions:
+        comp = raw.get("compaction")
+        if isinstance(comp, dict):
+            compactions = _to_nonneg_int(comp.get("count"))
+    if not compactions and fallback:
+        compactions = _to_nonneg_int(fallback.get("compactions"))
+
+    turns: list[dict[str, Any]] = []
+    raw_turns: Any = None
+    for key in ("turns", "turn_tokens", "turnTokens", "turn_history", "turnHistory", "growth", "step_tokens", "stepTokens"):
+        if isinstance(raw.get(key), list):
+            raw_turns = raw.get(key)
+            break
+    if isinstance(raw_turns, list):
+        for idx, item in enumerate(raw_turns):
+            if isinstance(item, dict):
+                cache = item.get("cache") if isinstance(item.get("cache"), dict) else {}
+                turns.append({
+                    "turn": idx + 1,
+                    "tokens": _to_nonneg_int(
+                        item.get("tokens") or item.get("used") or item.get("total") or item.get("size")
+                    ),
+                    "cache_read": _to_nonneg_int(item.get("cache_read") if item.get("cache_read") is not None else cache.get("read")),
+                    "cache_write": _to_nonneg_int(item.get("cache_write") if item.get("cache_write") is not None else cache.get("write")),
+                })
+            else:
+                turns.append({"turn": idx + 1, "tokens": _to_nonneg_int(item), "cache_read": 0, "cache_write": 0})
+    if not turns and fallback:
+        turns = list(fallback.get("turns") or [])
+
+    cache_busts = None
+    for key in ("cache_busts", "cacheBusts", "cache_bust_count", "cacheBustCount"):
+        if key in raw:
+            cache_busts = _to_nonneg_int(raw.get(key))
+            break
+    if cache_busts is None:
+        cache_busts = _count_cache_busts(turns)
+
+    if used <= 0 and sum(sources.values()) == 0 and compactions == 0 and not turns:
+        return fallback
+    return {
+        "used": used,
+        "size": size,
+        "sources": sources,
+        "compactions": compactions,
+        "turns": turns,
+        "cache_busts": cache_busts,
+        "origin": "upstream",
+    }
+
+
 def _is_pool_url_like(raw: str) -> bool:
     return "://" in raw
 
@@ -654,6 +938,8 @@ def normalize_opencode_messages_payload(
             content = raw.get("content")
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
+            thinking_titles: list[str] = []
+            thinking_updates: list[str] = []
             tools: list[dict[str, Any]] = []
 
             if isinstance(content, str) and content.strip():
@@ -670,10 +956,18 @@ def normalize_opencode_messages_payload(
                         txt = str(part.get("text") or "")
                         if txt:
                             text_parts.append(txt)
-                    elif ptype == "reasoning":
+                    elif ptype in {"reasoning", "thinking"}:
                         rtxt = str(part.get("text") or "")
                         if rtxt:
                             reasoning_parts.append(rtxt)
+                        meta = _extract_thinking_meta(part)
+                        if meta.get("thinking_title"):
+                            thinking_titles.append(str(meta["thinking_title"]))
+                        if meta.get("thinking_update"):
+                            thinking_updates.append(str(meta["thinking_update"]))
+                        for item in meta.get("thinking_updates") or []:
+                            if item not in thinking_updates:
+                                thinking_updates.append(str(item))
                     elif ptype == "tool":
                         tools.append(normalize_opencode_tool(part))
 
@@ -709,6 +1003,19 @@ def normalize_opencode_messages_payload(
                 msg_out["cost"] = msg_cost
             if msg_tokens is not None:
                 msg_out["tokens"] = msg_tokens
+            top_meta = _extract_thinking_meta(raw)
+            if top_meta.get("thinking_title"):
+                thinking_titles.append(str(top_meta["thinking_title"]))
+            if top_meta.get("thinking_update"):
+                thinking_updates.append(str(top_meta["thinking_update"]))
+            for item in top_meta.get("thinking_updates") or []:
+                if item not in thinking_updates:
+                    thinking_updates.append(str(item))
+            if thinking_titles:
+                msg_out["thinking_title"] = thinking_titles[-1]
+            if thinking_updates:
+                msg_out["thinking_update"] = thinking_updates[-1]
+                msg_out["thinking_updates"] = thinking_updates[-20:]
             normalized.append(msg_out)
 
     info = session_info if isinstance(session_info, dict) else {}
@@ -744,7 +1051,8 @@ def normalize_opencode_messages_payload(
         if next_cursor is not None:
             next_cursor = str(next_cursor)
 
-    return {
+    context_stats = normalize_opencode_context_stats(info, normalized, session_tokens)
+    out = {
         "session_id": session_id,
         "server": server_key,
         "title": str(info.get("title") or session_id),
@@ -760,6 +1068,9 @@ def normalize_opencode_messages_payload(
         "has_more": bool(next_cursor),
         "cursor": next_cursor,
     }
+    if context_stats is not None:
+        out["context_stats"] = context_stats
+    return out
 
 
 def _raise_upstream_http(resp: httpx.Response, *, context: str) -> None:
@@ -1307,17 +1618,32 @@ class OpenCodeEventTranslator:
                 return [], False
             return [("text_delta", {"message_id": msg_id, "text": delta, "at": at})], False
 
-        if ev_type == "session.reasoning.delta":
+        if ev_type in {"session.reasoning.delta", "session.thinking.delta"}:
             delta = str(data.get("delta") or "")
-            if not delta:
+            meta = _extract_thinking_meta(data)
+            if not delta and not meta:
                 return [], False
-            return [("thought_delta", {"message_id": msg_id, "text": delta, "at": at})], False
+            return [("thought_delta", {"message_id": msg_id, "text": delta, "at": at, **meta})], False
 
         if ev_type == "session.text.ended":
             return [("text_ended", {"message_id": msg_id, "text": str(data.get("text") or ""), "at": at})], False
 
-        if ev_type == "session.reasoning.ended":
-            return [("thought_ended", {"message_id": msg_id, "text": str(data.get("text") or ""), "at": at})], False
+        if ev_type in {"session.reasoning.ended", "session.thinking.ended"}:
+            meta = _extract_thinking_meta(data)
+            return [("thought_ended", {"message_id": msg_id, "text": str(data.get("text") or ""), "at": at, **meta})], False
+
+        if ev_type in {
+            "session.thinking.updated",
+            "session.thinking.display",
+            "session.reasoning.updated",
+            "session.reasoning.display",
+            "session.thinking.title",
+            "session.reasoning.title",
+        }:
+            meta = _extract_thinking_meta(data)
+            if not meta:
+                return [], False
+            return [("thought_delta", {"message_id": msg_id, "text": "", "at": at, **meta})], True
 
         if ev_type == "session.tool.input.started":
             tid = str(data.get("id") or "")
@@ -1431,13 +1757,14 @@ class OpenCodeEventTranslator:
                     return [("user_message", {"message": msg_obj, "state": "working", "at": at})], True
             return [], False
 
-        if ev_type in {"session.execution.started", "session.step.started", "session.text.started", "session.reasoning.started"}:
+        if ev_type in {"session.execution.started", "session.step.started", "session.text.started", "session.reasoning.started", "session.thinking.started"}:
             payload_out: dict[str, Any] = {"state": "working", "at": at}
             if msg_id:
                 payload_out["message_id"] = msg_id
             model_str = _format_model(data.get("model"))
             if model_str:
                 payload_out["model"] = model_str
+            payload_out.update(_extract_thinking_meta(data))
             return [("state_update", payload_out)], True
 
         if ev_type == "session.step.ended":
