@@ -727,6 +727,33 @@ def test_failed_repo_serves_its_last_good_value(tmp_path: Path, monkeypatch: pyt
     assert again["fabric-shed/widgets"] == frozenset({"feature-real-good"})
 
 
+def test_repo_whose_last_pr_closed_drops_its_branches_on_that_same_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that succeeds with no open PRs returns none at once; a failed one keeps the last good value."""
+    monkeypatch.setattr(backend, "_OPEN_PR_CACHE_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(backend, "_GH_OPEN_PR_FAILURE_BACKOFF_S", 0.0)
+    repo = ("fabric-shed/widgets",)
+    table: dict[str, Any] = {"fabric-shed/widgets": [_open_pr(5, "feature-real-good")]}
+    rec = _GhByRepo(table)
+    monkeypatch.setattr(backend.subprocess, "run", rec)
+
+    refs = backend.github_open_pr_head_refs
+    assert refs(repo)["fabric-shed/widgets"] == frozenset({"feature-real-good"})
+
+    # The last open PR closed: the read succeeds with nothing, and that same call says so.
+    table["fabric-shed/widgets"] = []
+    assert refs(repo)["fabric-shed/widgets"] == frozenset()
+
+    # A later PR is seen again, and a failed read still serves the branches last read.
+    table["fabric-shed/widgets"] = [_open_pr(6, "feature-real-next")]
+    assert refs(repo)["fabric-shed/widgets"] == frozenset({"feature-real-next"})
+    table["fabric-shed/widgets"] = OSError("gh went away")
+    assert refs(repo)["fabric-shed/widgets"] == frozenset({"feature-real-next"})
+
+    assert rec.calls.count("fabric-shed/widgets") == 4
+
+
 def test_repeated_refresh_during_an_outage_makes_no_new_gh_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
