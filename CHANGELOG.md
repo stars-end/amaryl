@@ -52,6 +52,12 @@ Notable, user-facing changes to Amaryl. The format follows
 - **Fleet Usage, revised.**
   - Full plans and balances for each provider, including unlimited plans, shown
     without the list and value caps the old view applied.
+  - With more than one `agy` account configured, Provider Quotas lists every account,
+    the active one first and marked *active*, each with its own provider bars and reset
+    times. An account that is signed out, or whose quota could not be read, stays as one
+    short line instead of disappearing, and a *stale* badge marks an account's previous
+    good numbers, kept from its last successful read. Lockouts and 24-hour traffic appear
+    on the active account's rows only, since that is the account the traffic went through.
   - A **Pay-as-you-go & Overflow** section for providers that have no quota bars,
     with 24-hour calls, tokens, rate-limit and error chips on every provider that
     had traffic.
@@ -71,13 +77,51 @@ Notable, user-facing changes to Amaryl. The format follows
   review that opens in a dedicated review view from the artifact viewer.
 - **Worker pool warnings.** Fleet Usage warns when a configured worker-pool host is
   unreachable, and the active workers list is no longer cut short.
+- **Lead capacity in Worker stats.** The expanded Worker stats in the sidebar shows three
+  labelled counts under *Slots*, each on its own line: **Coding** (items being worked on
+  now), **In CI** (items with an open pull request, waiting on CI or the merge queue)
+  and **Deferred** (items a lead has parked; a parked item takes no slot). One row per
+  lead with work follows, with the same three numbers. An item counts as in CI when it
+  names an open pull request, or when GitHub has one open on the item's `feature-<id>`
+  branch in the item's own repository, so a branch of the same name in another
+  repository is never taken for it.
+- **Options that hold the work are marked.** In a decision card, a listed option that
+  the Bead states will defer or stop the work is drawn as a hold: a text cue beside its
+  label (**Hold · Not now** for defer, **Hold · Stop** for stop) and a calm amber frame.
+  The cue comes from the option's stated intent, never from its wording. With such an
+  option selected, the button says **Hold and send** (or **Hold with Notes**), and the
+  helper line and the confirmation dialog say that nothing is approved.
+- **What became of the work after a decision.** Answering a decision ends with a toast
+  that says the work is unblocked, still blocked by the item that holds it, or on hold
+  when the answer was a hold or the request was declined. The answered card shows the
+  same result under the recorded answer, naming the item now ready for its owner or the
+  one still in the way, while the board stays on the next card. `amaryl --answer`
+  reports the same result as an `outcome` field in its JSON. If the dependencies cannot
+  be read in time, the decision is still saved and delivered, and the card shows only
+  that it was saved.
 
 ### Fixed
 
 - **Fleet Usage no longer shows login email addresses.** Capacity provider names are
   built from the provider's own label, with the account part removed. Providers that
   are switched off or hidden are left out, and a provider shown under several
-  account keys appears once.
+  account keys appears once. The `agy` account switcher and the per-account quota rows
+  follow the same rule: an account label that is an email address is shown as the
+  account's id instead.
+- **Leads with pull requests in CI no longer look idle.** A lead's active work counted
+  only live claims, so it fell as soon as a worker pushed a pull request and stopped,
+  and deferred items were left out altogether. It is now counted per item, in the three
+  counts above. A paused lead and a coordinator hold no slots, so their counts are
+  empty rather than zero.
+- **An item is counted under one lead only.** An in-progress or deferred item belongs
+  to the lead it names most specifically: its `lead` field, then its repository, then a
+  shared label, then a session. Before, an item could be held by two leads at once, and
+  a shared label could attach it to a lead whose repository it was not in.
+- **A wheel holds only the current web bundle.** A wheel built from a checkout that
+  keeps its `build/` directory, as a deploy host does, shipped the files of every
+  earlier web build next to the current ones. The staged bundle is cleared before the
+  wheel is built, and the finished wheel is checked against the checkout's bundle: one
+  holding a stale file, or missing a current one, is refused.
 - Only the topmost dialog closes when you press Escape in a stack of dialogs, so a
   dialog opened from another dialog no longer takes both down.
 - Ordered lists keep their numbering, indented sub-items and continuation lines in
@@ -102,5 +146,12 @@ Notable, user-facing changes to Amaryl. The format follows
   `AMARYL_WORKER_POOL_STATE` and `AMARYL_ALERTS_DIR`. If you set one of the older
   names such as `WORKER_POOL_STATE` or `DX_ALERTS_DIR`, rename it; see the
   configuration table in the README.
+
+### Security
+
+- **`domutils` pinned to the patched 4.1.2.** The web project now overrides `domutils`
+  to 4.1.2 across its whole dependency tree, which removes the older 3.2.2 copy that a
+  test dependency had pulled in. The bundle Amaryl serves was never affected: the package
+  is used only by the web project's tests.
 
 [0.10.0]: https://github.com/stars-end/amaryl/compare/v0.9.2...v0.10.0
