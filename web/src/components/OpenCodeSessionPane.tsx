@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Images,
   MessageSquarePlus,
   MessagesSquare,
   Quote,
@@ -17,6 +18,8 @@ import {
   X,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { LightboxHost } from '@/components/lightboxContext'
+import { SessionMediaGallery } from './SessionMediaGallery'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import {
@@ -139,6 +142,11 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const [permCollapsed, setPermCollapsed] = useState(false)
   const [copiedPermId, setCopiedPermId] = useState('')
   const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_MESSAGES)
+  // Session Media: a drawer over the transcript; unmounted when closed so it fetches nothing.
+  const [mediaOpen, setMediaOpen] = useState(false)
+  useEffect(() => {
+    setMediaOpen(false)
+  }, [sessionId, server])
   // Seeded from the session-keyed store: a pane re-mounted for a scrolled-up session shows
   // the jump pill immediately, before its first scroll event.
   const targetKey = `${sessionId}:${server}`
@@ -834,6 +842,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const virtualItems = virtualizer.getVirtualItems()
 
   return (
+    <LightboxHost testId="oc-pane-lightbox">
     <TooltipProvider>
       <div
         className="agy-pane oc-native-pane relative flex h-full min-h-0 flex-col bg-background text-foreground"
@@ -928,6 +937,20 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             <span className="am-pane-hd__meta inline-flex">
               <TranscriptSizeToggle size={transcriptSize} onChange={setTranscriptSize} />
             </span>
+            <Button
+              type="button"
+              variant={mediaOpen ? 'secondary' : 'ghost'}
+              size="sm"
+              data-testid="session-media-toggle"
+              aria-pressed={mediaOpen}
+              aria-label="Toggle session media"
+              title="Images, screenshots, plots, video and documents from this session"
+              onClick={() => setMediaOpen((v) => !v)}
+              className="am-pane-hd__meta am-pane-hd__media am-pane-hd__control h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              <Images size={12} aria-hidden />
+              <span className="am-pane-hd__medialabel">Media</span>
+            </Button>
             {(tokenText || costText) && (
               <Badge
                 variant="outline"
@@ -965,6 +988,16 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
           </div>
         </div>
 
+        {mediaOpen && (
+          <div
+            className="absolute inset-0 z-40 flex min-h-0 justify-end bg-background/95 backdrop-blur-[2px]"
+            data-testid="session-media-drawer"
+          >
+            <div className="h-full w-full min-w-0 max-w-[min(100%,760px)] border-l border-border shadow-[var(--shadow-popover)]">
+              <SessionMediaGallery sessionId={sessionId} server={server} onClose={() => setMediaOpen(false)} />
+            </div>
+          </div>
+        )}
         <ContextXRayDrawer
           open={xrayOpen}
           onClose={() => setXrayOpen(false)}
@@ -1399,5 +1432,6 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
         />
       </div>
     </TooltipProvider>
+    </LightboxHost>
   )
 })

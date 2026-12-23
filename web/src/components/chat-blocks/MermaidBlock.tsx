@@ -3,9 +3,17 @@ import { Code2, Workflow } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
-import { loadMermaid } from './mermaidLoader'
+import { LightboxHint } from '@/components/ImageLightbox'
+import { useLightbox } from '@/components/lightboxContext'
+import { loadMermaid, sanitizeMermaidSvg } from './mermaidLoader'
 
+/**
+ * A Mermaid diagram in a session reply. The rendered SVG is sanitized before it reaches the
+ * DOM (strict mode is the first layer) and clicking it opens the surface lightbox with zoom
+ * and pan, so a wide graph stays readable inside a narrow pane.
+ */
 export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
+  const openLightbox = useLightbox()
   const rawId = useId()
   const renderId = `amaryl-mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const [svg, setSvg] = useState<string | null>(null)
@@ -19,8 +27,9 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
 
     void loadMermaid()
       .then((mermaid) => mermaid.render(renderId, code.trim()))
-      .then((res) => {
-        if (!cancelled) setSvg(res.svg)
+      .then((res) => sanitizeMermaidSvg(res.svg))
+      .then((clean) => {
+        if (!cancelled) setSvg(clean || null)
       })
       .catch(() => {
         if (!cancelled) setFailed(true)
@@ -65,11 +74,18 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
             <code>{code}</code>
           </pre>
         ) : svg ? (
-          <div
-            data-amaryl-mermaid-svg="true"
-            className="overflow-x-auto rounded-md border border-border bg-card p-2.5 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
-            dangerouslySetInnerHTML={{ __html: svg }}
-          />
+          <button
+            type="button"
+            data-testid="mermaid-open"
+            aria-label="Open diagram in lightbox"
+            onClick={() =>
+              openLightbox({ svg, alt: 'Mermaid diagram', title: 'Diagram', caption: 'Mermaid diagram' })
+            }
+            className="group relative block w-full min-w-0 cursor-pointer overflow-x-auto rounded-md border border-border bg-card p-2.5 text-left hover:border-input focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
+          >
+            <span data-amaryl-mermaid-svg="true" className="block" dangerouslySetInnerHTML={{ __html: svg }} />
+            <LightboxHint label="Open diagram in lightbox" />
+          </button>
         ) : (
           <div className="flex h-20 items-center justify-center rounded-md border border-border bg-card text-xs text-muted-foreground">
             Rendering diagram…

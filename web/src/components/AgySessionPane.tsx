@@ -2,6 +2,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import { Activity, ArrowDown, MessageSquarePlus, Quote, RefreshCw, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { LightboxHost } from '@/components/lightboxContext'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import {
@@ -984,6 +985,7 @@ export const AgySessionPane = memo(function AgySessionPane({
   const virtualItems = virtualizer.getVirtualItems()
 
   return (
+    <LightboxHost testId="agy-pane-lightbox">
     <TooltipProvider>
       <div
         className="agy-pane relative flex h-full min-h-0 flex-col bg-background text-foreground"
@@ -1581,5 +1583,6 @@ export const AgySessionPane = memo(function AgySessionPane({
         />
       </div>
     </TooltipProvider>
+    </LightboxHost>
   )
 })

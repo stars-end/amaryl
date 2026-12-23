@@ -1393,7 +1393,8 @@ MAX_ASSET_LIMIT = 200
 # OpenCode mints this experimental route only while the session_asset flag is on; without it
 # the server answers 404 (route missing in older builds) or 503 (flag off). Both mean "no index".
 ASSET_UNAVAILABLE_STATUS = frozenset({404, 405, 501, 503})
-_SAFE_MIME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#async def send_opencode_prompt(^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#async def send_opencode_prompt(^_.+-]*$")
+# RFC 7231 token chars for both halves of a media type; anything else is dropped, row kept.
+_SAFE_MIME_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
 _ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$")
 
 # Inline raster images, video, audio, PDF and office documents the gallery and lightbox embed.

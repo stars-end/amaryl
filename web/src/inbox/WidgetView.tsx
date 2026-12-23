@@ -20,7 +20,8 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Ban, Check, Circle, Maximize2, Minus, Workflow, X } from 'lucide-react'
-import { ImageLightbox } from '@/components/ImageLightbox'
+import { ImageLightbox, LightboxHint } from '@/components/ImageLightbox'
+import { LightboxHost, useLightbox } from '@/components/lightboxContext'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
 import { isSafeImageSrc } from '@/components/chat-blocks/schema'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -432,6 +433,7 @@ export function formatUnitCell(
 
 /** Mermaid diagram, lazy-loaded, strict, sanitized; falls back to its source. */
 export function WidgetDiagram({ source }: { source: string }) {
+  const openLightbox = useLightbox()
   const rawId = useId()
   const renderId = `amaryl-widget-mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const [svg, setSvg] = useState<string | null>(null)
@@ -470,11 +472,16 @@ export function WidgetDiagram({ source }: { source: string }) {
     )
   }
   return svg ? (
-    <div
-      data-testid="widget-diagram-svg"
-      className="min-w-0 max-w-full overflow-x-auto rounded-md border border-border bg-card p-3 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
+    <button
+      type="button"
+      data-testid="widget-diagram-open"
+      aria-label="Open diagram in lightbox"
+      onClick={() => openLightbox({ svg, alt: 'Briefing diagram', title: 'Diagram', caption: 'Diagram' })}
+      className="group relative block w-full min-w-0 max-w-full cursor-pointer overflow-x-auto rounded-md border border-border bg-card p-3 text-left hover:border-input focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
+    >
+      <span data-testid="widget-diagram-svg" className="block" dangerouslySetInnerHTML={{ __html: svg }} />
+      <LightboxHint label="Open diagram in lightbox" />
+    </button>
   ) : (
     <div className="flex h-20 items-center justify-center rounded-md border border-border bg-card text-xs text-muted-foreground">
       Rendering diagram…
@@ -1848,10 +1855,12 @@ export function WidgetList({
   onWidgetChoice?: WidgetChoiceHandler
 }) {
   return (
-    <div data-testid="widget-list" className="flex min-w-0 flex-col gap-4">
-      {widgets.map((widget, i) => (
-        <WidgetView key={`${widget.kind}-${i}`} widget={widget} onWidgetChoice={onWidgetChoice} />
-      ))}
-    </div>
+    <LightboxHost testId="widget-list-lightbox">
+      <div data-testid="widget-list" className="flex min-w-0 flex-col gap-4">
+        {widgets.map((widget, i) => (
+          <WidgetView key={`${widget.kind}-${i}`} widget={widget} onWidgetChoice={onWidgetChoice} />
+        ))}
+      </div>
+    </LightboxHost>
   )
 }

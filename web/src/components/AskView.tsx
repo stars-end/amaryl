@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { LightboxHost } from '@/components/lightboxContext'
 import { ListenButton } from '@/components/ListenButton'
 import { decisionReadbackText } from '@/lib/voiceModel'
 import { Button } from '@/components/ui/button'
@@ -1189,6 +1190,7 @@ export function AskView({
   )
 
   return (
+    <LightboxHost testId="ask-lightbox">
     <div className="@container flex h-full flex-col overflow-y-auto bg-background text-foreground sm:overflow-hidden">
       {/* One row: "< id [status] … [1/5] ⧉ ▤ ⏸ ↻". On a phone the height follows the content (the
           stepper's tap targets), the Full Bead button stays in the card body instead, and the
@@ -2057,5 +2059,6 @@ export function AskView({
         </DialogContent>
       </Dialog>
     </div>
+    </LightboxHost>
   )
 }
