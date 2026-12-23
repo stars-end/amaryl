@@ -12,7 +12,7 @@
  * stepper, the 5s undo toast for Defer / Not needed only, and typed units),
  * then the Hold options and the post-answer outcome (defer and stop options
  * marked as holds in words, a hold never worded as an approval, and the
- * answered card saying dispatched or still blocked by a named item),
+ * answered card saying unblocked, still blocked by a named item, or held),
  * then the session widgets in the inbox reading pane, then ordered-list numbering in
  * session panes, then the artifact gallery, its series version stepper, and its
  * full-window carousel with Pick and its viewer's Annotate mode, the draft-only

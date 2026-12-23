@@ -19,8 +19,13 @@
  *      titled "Confirm hold";
  *   3. a still-blocked outcome names the blocking item on the answered card: the strip says
  *      "Still blocked" with the blocker's title and id;
- *   4. a dispatched outcome reads "Dispatched" with the work it freed;
- *   5. the strip never appears on a card still asking for a decision.
+ *   4. an unblocked outcome reads "Unblocked" with "Ready for owner: <work>" and the toast
+ *      says "Decision saved, unblocked";
+ *   5. a defer/stop answer reports a calm "Hold recorded" strip (never the live-green strip
+ *      naming held work) and a calm hold toast;
+ *   6. a failed dependency-graph read carries no outcome: the answer still succeeds and the
+ *      card shows only the plain saved decision, no strip;
+ *   7. the strip never appears on a card still asking for a decision.
  *
  * Review PNGs into SHOTS_DIR: the Hold options, the hold confirm dialog and the still-blocked
  * outcome, each at 3440x1440, 1440x900 and 390x844.
@@ -328,17 +333,43 @@ for (const [label, expectCue] of [
   }
 }
 
-// ---- 3 + 4. the outcome on the answered card -----------------------------------
-for (const [name, outcome, expect] of [
+// ---- 3 + 4 + 5. the outcome on the answered card ---------------------------------
+for (const [name, option, outcome, expect] of [
   [
     'still blocked',
+    RESUME,
     { state: 'blocked', unblocks: [UNBLOCKED], blocked_by: [BLOCKER] },
-    { state: 'blocked', headline: 'Still blocked', names: [BLOCKER.title, BLOCKER.id] },
+    {
+      state: 'blocked',
+      headline: 'Still blocked',
+      names: [BLOCKER.title, BLOCKER.id],
+      toast: 'Decision saved · work still on hold',
+      forbid: ['+1 more'],
+    },
   ],
   [
-    'dispatched',
+    'unblocked',
+    RESUME,
     { state: 'dispatched', unblocks: [UNBLOCKED], blocked_by: [] },
-    { state: 'dispatched', headline: 'Dispatched', names: [UNBLOCKED.title] },
+    {
+      state: 'dispatched',
+      headline: 'Unblocked',
+      names: ['Ready for owner:', UNBLOCKED.title],
+      toast: 'Decision saved, unblocked',
+      forbid: ['Dispatched'],
+    },
+  ],
+  [
+    'hold',
+    DEFER,
+    { state: 'held', unblocks: [], blocked_by: [] },
+    {
+      state: 'held',
+      headline: 'Hold recorded',
+      names: [],
+      toast: 'Decision saved, hold recorded',
+      forbid: ['Unblocked', 'Dispatched', UNBLOCKED.title, '--live-bg'],
+    },
   ],
 ]) {
   await resetFixture()
@@ -346,7 +377,7 @@ for (const [name, outcome, expect] of [
   const { ctx, page, errors, writes } = await openHoldCard({ width: 1440, height: 900 }, { outcome })
   try {
     const pane = await waitForCard(page, HEADLINE)
-    await cardFor(pane, RESUME).click()
+    await cardFor(pane, option).click()
     await settle(page)
     await sendSelected(page, pane)
     const strip = pane.locator('[data-testid="ask-outcome"]')
@@ -361,17 +392,68 @@ for (const [name, outcome, expect] of [
     for (const n of expect.names) {
       if (!text.includes(n)) fail(`${name}: the strip does not name ${JSON.stringify(n)}: "${text}"`)
     }
-    if (name === 'still blocked' && text.includes('+1 more')) fail(`${name}: one blocker must not show a "+1 more" count: "${text}"`)
+    for (const bad of expect.forbid) {
+      if (text.includes(bad)) fail(`${name}: the strip must not contain ${JSON.stringify(bad)}: "${text}"`)
+    }
+    if (name === 'hold') {
+      const liveGreen = await strip.evaluate((el) => /--live-bg/.test(el.className) || /--color-live/.test(el.className))
+      if (liveGreen) fail('hold: the strip is still using the live-green unblocked style')
+    }
+    // The toast carries the same wording, calm for a hold.
+    const toast = page.locator('[data-testid="app-toast"]')
+    await toast.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${name}: no answer toast`))
+    if (await toast.count()) {
+      const toastText = ((await toast.textContent()) || '').trim()
+      if (!toastText.includes(expect.toast)) fail(`${name}: the toast says ${JSON.stringify(toastText)}, expected ${JSON.stringify(expect.toast)}`)
+    }
     // It is the answered card: the decision form is gone, the recorded answer is shown.
     if ((await pane.locator('[data-testid="ask-approve"]').count()) !== 0) fail(`${name}: the answered card still shows a send button`)
-    log(`${name}: the answered card's strip says "${expect.headline}" and names ${expect.names.map((n) => JSON.stringify(n)).join(', ')}`)
+    log(`${name}: the answered card's strip says "${expect.headline}" and the toast says "${expect.toast}"`)
   } finally {
     reportErrors(`outcome ${name}`, errors)
     await ctx.close()
   }
 }
 
-// ---- 5. the strip never shows on a card still asking ---------------------------
+// ---- 6. a failed dependency-graph read carries no outcome ----------------------
+{
+  await resetFixture()
+  await holdGateOn()
+  const { ctx, page, errors, writes } = await openHoldCard({ width: 1440, height: 900 }, { outcome: null })
+  try {
+    const pane = await waitForCard(page, HEADLINE)
+    await cardFor(pane, RESUME).click()
+    await settle(page)
+    await sendSelected(page, pane)
+    // The answer is saved; the server could not read the graph, so it sent no outcome.
+    // Without an outcome the board advances as before (to the next ask or the list), so
+    // there is no answered card to show: only the plain saved-decision toast, and no
+    // outcome strip invented anywhere.
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="app-toast"]')?.textContent || '').trim().startsWith('Decision saved'),
+      undefined,
+      { timeout: 8000 },
+    )
+    await settle(page)
+    if (writes.length !== 1) fail(`unreadable graph: expected exactly one write, got ${writes.length}`)
+    if (writes[0]?.issue_id !== GATE) fail(`unreadable graph: the write was for ${JSON.stringify(writes[0]?.issue_id)}`)
+    if ((await page.locator('[data-testid="ask-outcome"]').count()) !== 0) fail('unreadable graph: an outcome strip was invented')
+    const toast = page.locator('[data-testid="app-toast"]')
+    if (await toast.count()) {
+      const toastText = ((await toast.textContent()) || '').trim()
+      if (!/^Decision saved/.test(toastText)) fail(`unreadable graph: the toast reads ${JSON.stringify(toastText)}`)
+      if (/unblocked|hold recorded|still on hold/i.test(toastText)) fail(`unreadable graph: the toast invents an outcome: ${JSON.stringify(toastText)}`)
+    } else {
+      fail('unreadable graph: no saved-decision toast')
+    }
+    log('unreadable graph: the answer is saved with no outcome strip and no invented toast')
+  } finally {
+    reportErrors('unreadable graph', errors)
+    await ctx.close()
+  }
+}
+
+// ---- 7. the strip never shows on a card still asking ---------------------------
 {
   await resetFixture()
   await holdGateOn()
