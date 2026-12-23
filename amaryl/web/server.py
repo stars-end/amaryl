@@ -34,6 +34,18 @@ from .. import __version__, rexapi
 from ..alert_priority import AlertPriorityService
 from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
+from ..audio import (
+    AudioError,
+    AudioTooLargeError,
+    AudioUnavailableError,
+    AudioUpload,
+    audio_capabilities,
+    read_audio_body,
+    synthesize_speech,
+    transcribe_audio,
+    validate_language,
+    validate_speech_text,
+)
 from ..asks import demo_answer_outcome
 from ..asks import detail_ask
 from ..asks import question_comment_body
@@ -431,6 +443,12 @@ class OpenCodePermissionBody(BaseModel):
     pool_host: str = ""
     challenge_id: str = ""
     webauthn: dict[str, Any] | None = None
+
+
+class SpeechBody(BaseModel):
+    text: str = ""
+    server: str = ""
+    pool_host: str = ""
 
 
 def create_app(
@@ -2710,6 +2728,107 @@ def create_app(
         return _attach_session_cookie(
             JSONResponse(status_code=200, content=res, headers={"Cache-Control": "private, no-store"}),
             new_session,
+        )
+
+    # --- Voice: hold-to-talk transcription and briefing readback (amaryl/audio.py) ---
+    #
+    # Both are reads in effect: a transcript only lands in a composer draft (never sent
+    # without the founder's confirmation), and speech is readback of text already on
+    # screen. So neither is passkey-gated, like the message reads above. Audio bytes are
+    # validated strictly, forwarded in memory to OpenCode, and never logged or retained.
+
+    def _resolve_audio_target(server: str, pool_host: str) -> OpenCodeTarget:
+        try:
+            return _resolve_oc_target(server=server, pool_host=pool_host)
+        except HTTPException as exc:
+            # An unknown host or a bad origin is a 4xx for the caller; an unconfigured or
+            # unreachable OpenCode is the one degradation this feature promises: a clean 503.
+            if exc.status_code == 503:
+                raise AudioUnavailableError("OpenCode is not configured.") from exc
+            raise
+
+    @app.get("/api/audio/capabilities")
+    async def api_audio_capabilities(
+        server: str = "",
+        pool_host: str = "",
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        """Which voice controls to show. Everything unusable is simply false, never an error."""
+        try:
+            target = _resolve_audio_target(server, pool_host)
+        except (HTTPException, AudioUnavailableError):
+            return JSONResponse(
+                {"transcription": False, "speech": False},
+                headers={"Cache-Control": "private, no-store"},
+            )
+        caps = await audio_capabilities(None if target.demo else oc_client, target)
+        return JSONResponse(caps, headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/api/audio/transcription")
+    async def api_audio_transcription(
+        request: Request,
+        server: str = Query(""),
+        pool_host: str = Query(""),
+        language: str = Query(""),
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        """Transcribe one recorded clip. The body is the audio; its type is the Content-Type.
+
+        A disallowed type or an oversized clip is refused by its declared length
+        before a byte is read (415), then the body is streamed under the same cap.
+        The bytes are dropped once the upstream call returns; only the transcript
+        text comes back, and nothing is logged or written.
+        """
+        no_store = {"Cache-Control": "no-store"}
+        try:
+            target = _resolve_audio_target(server, pool_host)
+            lang = validate_language(language)
+        except AudioError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except AudioUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if target.demo:
+            # No upstream to reach: the demo has nothing to transcribe with.
+            raise HTTPException(status_code=503, detail="OpenCode transcription is unavailable in demo mode.")
+        try:
+            upload = await read_audio_body(request)
+        except AudioTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except AudioError as exc:
+            raise HTTPException(status_code=415, detail=str(exc)) from exc
+        try:
+            transcript = await transcribe_audio(oc_client, target, upload, language=lang)
+        except AudioError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except AudioUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return JSONResponse({"ok": True, "text": transcript}, headers=no_store)
+
+    @app.post("/api/audio/speech")
+    async def api_audio_speech(
+        req: SpeechBody,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        """Read briefing or decision text aloud. Audio comes straight back, never cached here."""
+        try:
+            target = _resolve_audio_target(req.server, req.pool_host)
+            text = validate_speech_text(req.text)
+        except AudioError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except AudioUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if target.demo:
+            raise HTTPException(status_code=503, detail="OpenCode speech is unavailable in demo mode.")
+        try:
+            audio, content_type = await synthesize_speech(oc_client, target, text)
+        except AudioError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except AudioUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return Response(
+            content=audio,
+            media_type=content_type,
+            headers={"Cache-Control": "private, no-store", "Content-Disposition": "inline"},
         )
 
     # --- Local-only UI usage telemetry. No network calls; SQLite under state_dir. ---
