@@ -26,6 +26,7 @@
  *
  * Control endpoints for the test:
  *   POST /__fixture/emit?target=<name>&n=<count>   stream N more chunks into an agy pane
+ *   POST /__fixture/schedules-changed?target=<name>  push `schedules_changed` on that agy session's event stream, as the real daemon does when it moves a native schedule into the durable store or cancels one
  *   GET  /__fixture/state                          what the server has streamed so far
  *   GET  /__fixture/frames?artifact=<id>           paused-frame PNGs stored beside an artifact
  *   GET  /__fixture/triage                         recorded Defer/Park, Not needed and challenge writes
@@ -2438,6 +2439,15 @@ const server = createServer(async (req, res) => {
     if (p === '/__fixture/emit') {
       const target = url.searchParams.get('target') || ''
       return json(res, { ok: true, target, chunks: emit(target, Number(url.searchParams.get('n') || 1)) })
+    }
+    if (p === '/__fixture/schedules-changed') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const target = decodeURIComponent(url.searchParams.get('target') || '')
+      const s = streamFor(target)
+      // The frame the daemon broadcasts on a session's stream when its durable schedules
+      // change. The page refetches on the event itself; the payload is informational.
+      for (const res of s.clients) res.write(`event: schedules_changed\ndata: ${JSON.stringify({ target })}\n\n`)
+      return json(res, { ok: true, target, clients: s.clients.size })
     }
     if (p === '/__fixture/state') {
       return json(res, Object.fromEntries([...streams].map(([k, v]) => [k, { chunks: v.chunks, clients: v.clients.size, messages: v.messages.length }])))
