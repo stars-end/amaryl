@@ -28,6 +28,7 @@
 
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
@@ -65,16 +66,39 @@ const STOP = 'Keep the index for good'
 const UNBLOCKED = { id: 'fx-301', title: 'Repoint the fixture reader' }
 const BLOCKER = { id: 'fx-gate-migrate', title: 'Approve the fixture migration plan' }
 
+/** True while the Hold gate is switched on, so the exit hook knows to switch it off. */
+let holdGateIsOn = false
+
 const resetFixture = async () => {
   const r = await fetch(`${BASE}/__fixture/reset`, { method: 'POST' })
-  if (!r.ok) fail(`fixture: /__fixture/reset answered ${r.status}`)
+  if (r.ok) holdGateIsOn = false
+  else fail(`fixture: /__fixture/reset answered ${r.status}`)
 }
 const holdGateOn = async () => {
   const r = await fetch(`${BASE}/__fixture/hold-gate`, { method: 'POST' })
-  if (!r.ok) fail(`fixture: /__fixture/hold-gate answered ${r.status}`)
+  if (r.ok) holdGateIsOn = true
+  else fail(`fixture: /__fixture/hold-gate answered ${r.status}`)
 }
 
 const browser = await chromium.launch()
+
+// A run that dies on the way out (an uncaught throw, a CI timeout's SIGTERM) skips the normal
+// teardown, so the exit hook switches the gate off itself: left on, it would appear in the
+// Needs Decision list of the next spec in the shard, which asserts that list exactly. An
+// `exit` handler cannot await, and a bare `fetch` can lose the race with teardown, so the reset
+// runs in a child process this one waits for (as boundAnswer.e2e.mjs does).
+process.on('exit', () => {
+  if (!holdGateIsOn) return
+  try {
+    execFileSync(
+      process.execPath,
+      ['-e', `fetch(${JSON.stringify(`${BASE}/__fixture/reset`)}, { method: 'POST' }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))`],
+      { stdio: 'ignore', timeout: 5000 },
+    )
+  } catch {
+    /* the fixture is already gone: nothing left to restore */
+  }
+})
 
 /**
  * Open the Hold gate's card with `/api/answer` intercepted. `outcome` is what the server
