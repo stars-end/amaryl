@@ -851,27 +851,48 @@ for (const vp of VIEWPORTS) {
       if ((await enrollBtn.count()) !== 1) fail('alerts-auth: Settings has no Enroll a passkey button')
       else {
         await enrollBtn.click()
+        let enrollmentReady = true
         await page
           .waitForFunction(
             () => [...document.querySelectorAll('[role="dialog"]')].some((d) => d.textContent?.includes('Enrollment token')),
             null,
             { timeout: 5000 },
           )
-          .catch(() => fail('alerts-auth: Enroll a passkey did not open the enrollment dialog'))
-        await page.keyboard.press('Escape')
-        await page
-          .waitForFunction(
-            () => [...document.querySelectorAll('[role="dialog"]')].every((d) => !d.textContent?.includes('Enrollment token')),
-            null,
-            { timeout: 5000 },
-          )
-          .catch(() => fail('alerts-auth: Escape did not close the enrollment dialog'))
-        if ((await settingsDialog(page).count()) !== 1) {
-          fail('alerts-auth: closing enrollment also closed Settings')
-        } else {
-          const focusBack = await enrollBtn.evaluate((el) => document.activeElement === el).catch(() => false)
-          if (!focusBack) fail('alerts-auth: focus did not return to the Enroll a passkey button')
-          else log('alerts-auth: passkey status shows and Enroll a passkey opens the existing dialog from Settings')
+          .catch(() => {
+            enrollmentReady = false
+            fail('alerts-auth: Enroll a passkey did not open the enrollment dialog')
+          })
+        if (enrollmentReady) {
+          await page
+            .waitForFunction(
+              () =>
+                [...document.querySelectorAll('[role="dialog"]')].some(
+                  (d) => d.textContent?.includes('Enrollment token') && !!document.activeElement && d.contains(document.activeElement),
+                ),
+              null,
+              { timeout: 5000 },
+            )
+            .catch(() => {
+              enrollmentReady = false
+              fail('alerts-auth: enrollment dialog did not take focus')
+            })
+        }
+        if (enrollmentReady) {
+          await page.keyboard.press('Escape')
+          await page
+            .waitForFunction(
+              () => [...document.querySelectorAll('[role="dialog"]')].every((d) => !d.textContent?.includes('Enrollment token')),
+              null,
+              { timeout: 5000 },
+            )
+            .catch(() => fail('alerts-auth: Escape did not close the enrollment dialog'))
+          if ((await settingsDialog(page).count()) !== 1) {
+            fail('alerts-auth: closing enrollment also closed Settings')
+          } else {
+            const focusBack = await enrollBtn.evaluate((el) => document.activeElement === el).catch(() => false)
+            if (!focusBack) fail('alerts-auth: focus did not return to the Enroll a passkey button')
+            else log('alerts-auth: passkey status shows and Enroll a passkey opens the existing dialog from Settings')
+          }
         }
       }
 

@@ -389,3 +389,16 @@ describe('Settings System section', () => {
     assert.match(dialogs, /Keys work when focus is in Amaryl/)
   })
 })
+
+describe('Stacked ModalDialog Escape handling', () => {
+  it('hands Escape from a lower Radix layer to the topmost ModalDialog', () => {
+    const modal = read('../src/components/ModalDialog.tsx')
+    assert.match(modal, /const openLayers: ModalLayer\[\] = \[\]/)
+    assert.match(modal, /useLayoutEffect\(\(\) => \{\s*if \(!open\) return\s*const layer: ModalLayer[\s\S]*?openLayers\.push\(layer\)/)
+    assert.match(modal, /const top = openLayers\[openLayers\.length - 1\]/)
+    assert.match(modal, /if \(!top \|\| !layer \|\| top === layer\) return/)
+    assert.match(modal, /event\.preventDefault\(\)\s*top\.close\(\)/)
+    assert.equal((modal.match(/onEscapeKeyDown=\{handleEscapeKeyDown\}/g) ?? []).length, 2)
+    assert.doesNotMatch(modal, /addEventListener\('keydown'/)
+  })
+})
