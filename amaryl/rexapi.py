@@ -18,6 +18,7 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from typing import Any
@@ -964,6 +965,418 @@ def pair_candidates(cfg: BoardConfig) -> dict[str, Any]:
         if _verified_pair_target(cfg, target)
     ]
     return {"available": bool(targets), "targets": targets}
+
+
+REX_PAIRING_TOKEN_KEYS = ("token", "pair_token", "pairing_token", "code", "secret")
+REX_PAIRING_LINK_KEYS = ("deep_link", "deeplink", "url", "pairing_url", "qr_payload", "qr")
+REX_PAIRING_EXPIRY_KEYS = ("expires_at", "expiresAt", "expires", "expiry", "expiration", "valid_until")
+REX_PAIRING_FLAG_KEYS = ("ready", "pairing_ready", "active", "enabled", "available", "pairing_enabled")
+REX_PAIRING_STATE_KEYS = ("state", "status", "pairing_state", "pairing_status")
+DEMO_REX_PAIRING_TOKEN = "demo-synthetic-pairing-token"
+
+_PAIRING_WARNINGS = {
+    "ready": "",
+    "expired": "Rex pairing code expired.",
+    "not_ready": "Rex pairing is not ready.",
+    "unavailable": "Rex pairing is unavailable.",
+}
+_PAIRING_STATE_ALIASES = {
+    "ready": "ready",
+    "active": "ready",
+    "enabled": "ready",
+    "available": "ready",
+    "ok": "ready",
+    "online": "ready",
+    "connected": "ready",
+    "paired": "ready",
+    "running": "ready",
+    "expired": "expired",
+    "expire": "expired",
+    "timeout": "expired",
+    "not_ready": "not_ready",
+    "not-ready": "not_ready",
+    "not ready": "not_ready",
+    "pending": "not_ready",
+    "starting": "not_ready",
+    "waiting": "not_ready",
+    "initializing": "not_ready",
+    "idle": "not_ready",
+    "inactive": "not_ready",
+    "unavailable": "unavailable",
+    "disabled": "unavailable",
+    "off": "unavailable",
+    "stopped": "unavailable",
+    "error": "unavailable",
+    "failed": "unavailable",
+    "missing": "unavailable",
+    "none": "unavailable",
+    "unknown": "unavailable",
+}
+
+
+def redact_pairing_text(text: Any, tokens: Any = ()) -> str:
+    """Strip pairing tokens and rex://pair payloads from free-form text."""
+    out = str(text or "")
+    secret_values: list[str] = []
+    if isinstance(tokens, str):
+        secret_values = [tokens] if tokens else []
+    elif isinstance(tokens, (list, tuple, set)):
+        secret_values = [str(item) for item in tokens if str(item or "")]
+    for secret in sorted(set(secret_values), key=len, reverse=True):
+        out = out.replace(secret, "[redacted]")
+    out = re.sub(r"rex://pair[^\s\"'<>]*", "rex://pair?[redacted]", out, flags=re.IGNORECASE)
+    out = re.sub(
+        r"(?i)((?:token|pair_token|pairing_token|code|secret)\s*[=:]\s*)[^&\s\"'<>]+",
+        r"\1[redacted]",
+        out,
+    )
+    return out
+
+
+def _pairing_now(now: Any = None) -> datetime:
+    if isinstance(now, datetime):
+        return now.astimezone(timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    if isinstance(now, (int, float)) and not isinstance(now, bool):
+        return datetime.fromtimestamp(float(now), tz=timezone.utc)
+    if isinstance(now, str) and now.strip():
+        parsed = parse_time(now)
+        if parsed is not None:
+            return parsed
+    return datetime.now(timezone.utc)
+
+
+def _pairing_iso(value: datetime | None) -> str:
+    if value is None:
+        return ""
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_pairing_time(raw: Any) -> datetime | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val <= 0:
+            return None
+        if val >= 1_000_000_000_000_000:
+            val /= 1_000_000.0
+        elif val >= 1_000_000_000_000:
+            val /= 1000.0
+        try:
+            return datetime.fromtimestamp(val, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            try:
+                return _parse_pairing_time(float(text))
+            except ValueError:
+                return None
+        return parse_time(text)
+    return None
+
+
+def _pairing_state_alias(raw: Any) -> str:
+    if raw is True:
+        return "ready"
+    if raw is False:
+        return "not_ready"
+    if not isinstance(raw, str):
+        return ""
+    return _PAIRING_STATE_ALIASES.get(raw.strip().lower().replace("_", " ").replace("-", " "), "")
+
+
+def _pairing_bool(raw: Any) -> bool | None:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in {"1", "true", "yes", "on", "ready", "active", "enabled", "available"}:
+            return True
+        if text in {"0", "false", "no", "off", "not_ready", "not-ready", "pending", "disabled", "inactive"}:
+            return False
+    return None
+
+
+def _pairing_member(payload: Any) -> tuple[bool, Any, dict[str, Any] | None, dict[str, Any] | None]:
+    if not isinstance(payload, dict):
+        return False, None, None, None
+    if "pairing" in payload:
+        member = payload.get("pairing")
+        return True, member, (member if isinstance(member, dict) else None), payload
+    server = payload.get("server")
+    if isinstance(server, dict) and "pairing" in server:
+        member = server.get("pairing")
+        return True, member, (member if isinstance(member, dict) else None), payload
+    return False, None, payload, payload
+
+
+def _first_pairing_value(sources: list[dict[str, Any]], keys: tuple[str, ...]) -> Any:
+    for source in sources:
+        for key in keys:
+            if key in source:
+                value = source.get(key)
+                if value is not None and value != "":
+                    return value
+    return None
+
+
+def _pairing_token(sources: list[dict[str, Any]]) -> str:
+    for source in sources:
+        for key in REX_PAIRING_TOKEN_KEYS:
+            raw = source.get(key)
+            if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+                continue
+            token = str(raw).strip()
+            if token:
+                return token
+    return ""
+
+
+def _pairing_links(sources: list[dict[str, Any]]) -> list[str]:
+    links: list[str] = []
+    for source in sources:
+        for key in REX_PAIRING_LINK_KEYS:
+            raw = source.get(key)
+            if isinstance(raw, str):
+                value = raw.strip()
+                if value:
+                    links.append(value)
+    return links
+
+
+def _pairing_qr_matrix(payload_text: str) -> tuple[list[list[int]], str]:
+    if not payload_text:
+        return [], ""
+    try:
+        from .qr import encode_qr_matrix
+
+        matrix = encode_qr_matrix(payload_text)
+    except Exception:
+        return [], "Pairing QR code is unavailable."
+    return [[1 if cell else 0 for cell in row] for row in matrix], ""
+
+
+def _pairing_result(
+    *,
+    state: str,
+    now_dt: datetime,
+    available: bool,
+    expires_at: datetime | None = None,
+    deep_link: str = "",
+    qr_payload: str = "",
+) -> dict[str, Any]:
+    ready = state == "ready"
+    expires_in: int | None = None
+    if expires_at is not None:
+        expires_in = max(0, int((expires_at - now_dt).total_seconds()))
+    link = deep_link.strip() if ready and isinstance(deep_link, str) else ""
+    payload_text = qr_payload.strip() if ready and isinstance(qr_payload, str) and qr_payload.strip() else link
+    matrix, qr_error = _pairing_qr_matrix(payload_text)
+    return {
+        "available": bool(available),
+        "ready": ready,
+        "state": state,
+        "warning": _PAIRING_WARNINGS.get(state, _PAIRING_WARNINGS["unavailable"]),
+        "reason": "" if ready else state,
+        "expires_at": _pairing_iso(expires_at),
+        "expires_in_seconds": expires_in,
+        "deep_link": link,
+        "qr_payload": payload_text,
+        "qr_matrix": matrix,
+        "qr_error": qr_error,
+        "checked_at": _pairing_iso(now_dt),
+    }
+
+
+def _pairing_unavailable(now_dt: datetime) -> dict[str, Any]:
+    return _pairing_result(state="unavailable", now_dt=now_dt, available=False)
+
+
+def parse_rex_pairing(payload: Any, now: Any = None) -> dict[str, Any]:
+    """Parse one `rex server status --json` payload into safe pairing info."""
+    now_dt = _pairing_now(now)
+    member_present, member, member_dict, root = _pairing_member(payload)
+    if member_dict is None and not member_present:
+        member_dict = payload if isinstance(payload, dict) else None
+    sources: list[dict[str, Any]] = []
+    if member_dict is not None:
+        sources.append(member_dict)
+    if isinstance(root, dict) and root is not member_dict:
+        sources.append(root)
+    if not sources:
+        return _pairing_unavailable(now_dt)
+
+    token = _pairing_token(sources)
+    raw_links = _pairing_links(sources)
+    raw_expiry = _first_pairing_value(sources, REX_PAIRING_EXPIRY_KEYS)
+    expiry_dt = _parse_pairing_time(raw_expiry)
+    if expiry_dt is None:
+        raw_ttl = _first_pairing_value(sources, ("expires_in_seconds", "expires_in", "ttl_seconds"))
+        if isinstance(raw_ttl, (int, float)) and not isinstance(raw_ttl, bool) and raw_ttl > 0:
+            expiry_dt = now_dt + timedelta(seconds=float(raw_ttl))
+    expired = expiry_dt is not None and expiry_dt <= now_dt
+
+    explicit_state = ""
+    if isinstance(member, str):
+        explicit_state = _pairing_state_alias(member)
+    elif isinstance(member, bool):
+        explicit_state = "ready" if member else "unavailable"
+    elif isinstance(member_dict, dict):
+        raw_state = _first_pairing_value([member_dict], REX_PAIRING_STATE_KEYS)
+        explicit_state = _pairing_state_alias(raw_state)
+
+    def _flag(keys: tuple[str, ...]) -> bool | None:
+        lookup_sources = [member_dict] if isinstance(member_dict, dict) else sources
+        if root is not None and root is not member_dict and not member_present:
+            lookup_sources = [root]
+        for source in lookup_sources:
+            if not isinstance(source, dict):
+                continue
+            for key in keys:
+                if key in source:
+                    parsed = _pairing_bool(source.get(key))
+                    if parsed is not None:
+                        return parsed
+        return None
+
+    ready_flag = _flag(("ready", "pairing_ready", "active"))
+    available_flag = _flag(("available", "enabled", "pairing_enabled"))
+    rex_link = next((link for link in raw_links if link.lower().startswith("rex://pair")), "")
+    if not rex_link and token:
+        rex_link = "rex://pair?token=" + quote(token, safe="")
+
+    if explicit_state == "expired":
+        state = "expired"
+    elif expired:
+        state = "expired"
+    elif explicit_state == "not_ready":
+        state = "not_ready"
+    elif explicit_state == "unavailable":
+        state = "unavailable"
+    elif explicit_state == "ready":
+        state = "ready"
+    elif ready_flag is False:
+        state = "not_ready"
+    elif available_flag is False:
+        state = "unavailable"
+    elif ready_flag is True or available_flag is True:
+        state = "ready"
+    elif token or rex_link:
+        state = "ready"
+    elif member_dict and member_dict:
+        state = "not_ready"
+    else:
+        state = "unavailable"
+
+    if state == "unavailable":
+        return _pairing_result(state=state, now_dt=now_dt, available=False, expires_at=expiry_dt)
+    if state == "ready":
+        explicit_qr_payload = ""
+        for source in sources:
+            for key in ("qr_payload", "qr"):
+                raw = source.get(key)
+                if isinstance(raw, str) and raw.strip():
+                    explicit_qr_payload = raw.strip()
+                    break
+            if explicit_qr_payload:
+                break
+        return _pairing_result(
+            state="ready",
+            now_dt=now_dt,
+            available=True,
+            expires_at=expiry_dt,
+            deep_link=rex_link,
+            qr_payload=explicit_qr_payload or rex_link,
+        )
+    return _pairing_result(state=state, now_dt=now_dt, available=True, expires_at=expiry_dt)
+
+
+def _read_rex_server_status() -> Any | None:
+    rex_bin = shutil.which("rex")
+    if not rex_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [rex_bin, "server", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+
+
+def _readiness_view(info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "available": bool(info.get("available")),
+        "ready": bool(info.get("ready")),
+        "state": str(info.get("state") or "unavailable"),
+        "warning": redact_pairing_text(info.get("warning") or ""),
+        "reason": redact_pairing_text(info.get("reason") or ""),
+        "expires_at": str(info.get("expires_at") or ""),
+        "expires_in_seconds": info.get("expires_in_seconds"),
+        "checked_at": str(info.get("checked_at") or ""),
+    }
+
+
+def demo_rex_pairing_info(now: Any = None) -> dict[str, Any]:
+    now_dt = _pairing_now(now)
+    token = DEMO_REX_PAIRING_TOKEN
+    deep_link = "rex://pair?token=" + quote(token, safe="")
+    return _pairing_result(
+        state="ready",
+        now_dt=now_dt,
+        available=True,
+        expires_at=now_dt + timedelta(minutes=5),
+        deep_link=deep_link,
+        qr_payload=deep_link,
+    )
+
+
+def demo_rex_pairing_status(now: Any = None) -> dict[str, Any]:
+    return _readiness_view(demo_rex_pairing_info(now))
+
+
+def rex_pairing_info(cfg: BoardConfig, now: Any = None) -> dict[str, Any]:
+    """On-demand full pairing payload: token-bearing link and QR, never cached."""
+    now_dt = _pairing_now(now)
+    if cfg.demo:
+        return demo_rex_pairing_info(now_dt)
+    payload = _read_rex_server_status()
+    if payload is None:
+        return _pairing_unavailable(now_dt)
+    return parse_rex_pairing(payload, now=now_dt)
+
+
+def rex_pairing_status(cfg: BoardConfig, now: Any = None) -> dict[str, Any]:
+    """Safe Fleet-health readiness view: state + warning, never token/link/QR."""
+    now_dt = _pairing_now(now)
+    if cfg.demo:
+        return demo_rex_pairing_status(now_dt)
+    payload = _read_rex_server_status()
+    if payload is None:
+        return _readiness_view(_pairing_unavailable(now_dt))
+    info = parse_rex_pairing(payload, now=now_dt)
+    return _readiness_view(info)
+
+
+rex_pairing = rex_pairing_info
 
 
 def _pair_conflict(cfg: BoardConfig, target: PairTargetConfig) -> bool:

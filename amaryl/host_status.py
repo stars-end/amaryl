@@ -249,9 +249,12 @@ def probe_opencode_info(cfg: BoardConfig) -> dict[str, Any]:
 
 
 def demo_host_status() -> dict[str, Any]:
+    from . import rexapi
+
     return {
         "as_of": stamp_now(),
         "hostname": "demo-host",
+        "rex_pairing": rexapi.demo_rex_pairing_status(),
         "memory": {
             "available": True,
             "used_gb": 10.6,
@@ -319,9 +322,12 @@ class HostStatusTracker:
                 gdir,
                 stale_hours=self.cfg.usage_stale_hours,
             )
+        from . import rexapi
+
         snap: dict[str, Any] = {
             "as_of": stamp_now(),
             "hostname": hostname,
+            "rex_pairing": rexapi.rex_pairing_status(self.cfg),
             "memory": mem,
             "agy": agy,
             "opencode": {

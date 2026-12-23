@@ -1844,6 +1844,12 @@ def create_app(
     async def api_pair_targets(_: CallerIdentity = Depends(require_caller)) -> dict[str, Any]:
         return await asyncio.to_thread(rexapi.pair_candidates, cfg)
 
+    @app.get("/api/rex/pairing")
+    async def api_rex_pairing(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        """Ephemeral Rex device pairing info, fetched live on demand and never cached."""
+        info = await asyncio.to_thread(rexapi.rex_pairing_info, cfg)
+        return JSONResponse(info, headers={"Cache-Control": "private, no-store"})
+
     @app.post("/api/pair-launch")
     async def api_pair_launch(
         req: PairLaunchBody,

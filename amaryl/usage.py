@@ -2587,6 +2587,8 @@ def _demo_routing_pools(
 
 
 def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
+    from . import rexapi
+
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     r5h = (now_dt + timedelta(hours=3, minutes=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2693,6 +2695,7 @@ def _demo_usage_snapshot(gateway_label: str = "Gateway") -> dict[str, Any]:
             ],
         },
         "compute": {
+            "rex_pairing": rexapi.demo_rex_pairing_status(now_dt),
             "host": {
                 "available": True,
                 "label": "demo-host",
@@ -3261,7 +3264,7 @@ class UsageTracker:
         }
 
     def _fetch_local_compute(self, _prev: dict[str, Any]) -> dict[str, Any]:
-        from . import host_status
+        from . import host_status, rexapi
 
         host = read_host_resources(label=self.cfg.usage_host_label, disk_path=self.cfg.usage_disk_path)
         colab = read_colab_usage(
@@ -3281,6 +3284,7 @@ class UsageTracker:
         return {
             "host": host,
             "colab": colab,
+            "rex_pairing": rexapi.rex_pairing_status(self.cfg, now=self._now()),
             "agy_login": agy_login,
             "opencode_info": oc_info,
             "gateway_provider_states": gw_states,
@@ -3388,6 +3392,8 @@ class UsageTracker:
             now=self._now(),
             active_account_override=self._active_account_id(),
         )
+        from . import rexapi
+
         return {
             "as_of": stamp_now(),
             "unit": "left",
@@ -3398,6 +3404,7 @@ class UsageTracker:
                 "colab": local["colab"],
                 "cloudflare": cloudflare,
                 "sailbox": sailbox,
+                "rex_pairing": local.get("rex_pairing") or rexapi.rex_pairing_status(self.cfg, now=self._now()),
             },
             "logins": logins,
             "capacity": self._get_capacity(),
