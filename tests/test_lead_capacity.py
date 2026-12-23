@@ -102,6 +102,17 @@ def _assemble(tmp_path: Path, *, wip: list[dict[str, Any]], deferred: list[dict[
     )
 
 
+def _assemble_with_cfg(cfg: BoardConfig, tmp_path: Path, **kw: Any) -> dict[str, Any]:
+    """`_assemble` against a board config of the caller's choosing."""
+    kw.setdefault("deferred", None)
+    return backend._assemble_state(
+        cfg, now=NOW, human_gates=[], human_labeled=[], extra_needs=[], focus_labeled=[],
+        wip=kw["wip"], unassigned=[], all_open=[], stale_1d=[], blocked=[], closed=[],
+        roster=kw["roster"], roster_source={}, roster_error=None, lead_status={"leads": []},
+        lead_status_error=None, specs=[], comments_by_id={}, recent=[], gated_ids=set(), gate_links={},
+    )
+
+
 def _lead(state: dict[str, Any], slug: str) -> dict[str, Any]:
     return next(l for l in state["leads"] if l["roster"]["slug"] == slug)
 
@@ -565,10 +576,14 @@ def test_ambiguous_owner_is_skipped_never_guessed(tmp_path: Path) -> None:
         sidebar_repos=["north-shop/tools", "south-shop/relay"],
     )
     roster = [{"slug": "harbor", "lead": "harbor-lane", "role": "lead", "repo": "widgets", "sessions": []}]
-    # `tools` is itself a known full slug; the bare `widgets` names no single owner.
-    assert backend._board_known_repos(cfg, [{"metadata": {"repo": "tools"}}], roster) == ["north-shop/tools"]
-    assert backend._board_known_repos(cfg, [], roster) == []
+    # The two full slugs are known as themselves; the bare `widgets` names no single owner.
+    assert sorted(backend._board_known_repos(cfg, [{"metadata": {"repo": "tools"}}], roster)) == [
+        "north-shop/tools", "south-shop/relay"]
+    # A bare name under two owners is skipped, never guessed onto either.
     assert backend._board_known_repos(cfg, [{"metadata": {"repo": "widgets"}}], roster) == []
+    # The same name under one owner only does resolve.
+    cfg.sidebar_repos = ["north-shop/tools"]
+    assert backend._board_known_repos(cfg, [{"metadata": {"repo": "widgets"}}], roster) == ["north-shop/widgets"]
 
 
 def test_coordinator_slugs_are_not_queried_and_in_progress_repos_come_first(
@@ -680,13 +695,13 @@ def test_one_failing_repo_does_not_disable_caching_for_the_others(
     monkeypatch.setattr(backend.subprocess, "run", rec)
 
     first = backend.github_open_pr_head_refs(repos)
-    assert "feature-real-w" in first
+    assert first["fabric-shed/widgets"] == frozenset({"feature-real-w"})
 
     table["fabric-shed/widgets"] = [_open_pr(2, "feature-later-never-read")]
     second = backend.github_open_pr_head_refs(repos)
     # widgets came from cache (the new branch is not visible); gears was read again and still fails.
-    assert "feature-real-w" in second
-    assert "feature-later-never-read" not in second
+    assert second["fabric-shed/widgets"] == frozenset({"feature-real-w"})
+    assert "feature-later-never-read" not in second["fabric-shed/widgets"]
     widgets_reads = rec.calls.count("fabric-shed/widgets")
     assert widgets_reads == 1
     assert rec.calls.count("fabric-shed/gears") == 2
@@ -701,20 +716,24 @@ def test_failed_repo_serves_its_last_good_value(tmp_path: Path, monkeypatch: pyt
     rec = _GhByRepo(table)
     monkeypatch.setattr(backend.subprocess, "run", rec)
 
-    assert backend.github_open_pr_head_refs(repo) == frozenset({"feature-real-good"})
+    refs = backend.github_open_pr_head_refs(repo)
+    assert refs["fabric-shed/widgets"] == frozenset({"feature-real-good"})
     table["fabric-shed/widgets"] = OSError("gh went away")
-    assert backend.github_open_pr_head_refs(repo) == frozenset({"feature-real-good"})
+    again = backend.github_open_pr_head_refs(repo)
+    assert again["fabric-shed/widgets"] == frozenset({"feature-real-good"})
 
 
 def test_repeated_refresh_during_an_outage_makes_no_new_gh_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """gh is down for every repo. The first refresh tries each once; later ones do not re-read."""
-    monkeypatch.setattr(backend, "_OPEN_PR_CACHE_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(backend, "_OPEN_PR_CACHE_TTL_SECONDS", 60.0)
     monkeypatch.setattr(backend, "_GH_OPEN_PR_FAILURE_BACKOFF_S", 3600.0)
+    # gh is down for every repo the board knows, including its own one full slug.
     table: dict[str, Any] = {
         "fabric-shed/widgets": FileNotFoundError("gh"),
         "fabric-shed/gears": FileNotFoundError("gh"),
+        "fabric-shed/tools": FileNotFoundError("gh"),
     }
     rec = _GhByRepo(table)
     monkeypatch.setattr(backend.subprocess, "run", rec)
@@ -733,8 +752,12 @@ def test_repeated_refresh_during_an_outage_makes_no_new_gh_calls(
 
     for _ in range(4):
         refresh()
-    # The board's own full slug is read too: one attempt per repo, then nothing.
+    # Every repo is tried exactly once across all four refreshes, then left alone.
     assert sorted(rec.calls) == ["fabric-shed/gears", "fabric-shed/tools", "fabric-shed/widgets"]
+    # The failed repos carry no branches, so every Bead still counts as coding.
+    state = refresh()
+    assert _lead(state, "harbor")["coding_workers"] == 1
+    assert _lead(state, "foundry")["coding_workers"] == 1
 
 
 def test_repos_are_read_concurrently_with_a_bounded_pool(
@@ -745,7 +768,47 @@ def test_repos_are_read_concurrently_with_a_bounded_pool(
     rec = _GhByRepo({r: [_open_pr(n, f"feature-n{n}")] for n, r in enumerate(repos)})
     monkeypatch.setattr(backend.subprocess, "run", rec)
     refs = backend.github_open_pr_head_refs(repos)
-    assert len(refs) == 6
+    assert sum(len(v) for v in refs.values()) == 6
     assert rec.max_active > 1
     assert rec.max_active <= backend._GH_OPEN_PR_MAX_WORKERS
     assert len(rec.calls) == 6
+
+
+def test_head_branch_matches_only_within_the_beads_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A branch for the same Bead id in another repo is not that Bead's pull request."""
+    cfg = _one_full_slug_cfg(tmp_path, "fabric-shed/tools")
+    roster = _bare_roster()
+    wip = [
+        _live("real-x", metadata={"repo": "widgets"}, labels=["coding"]),
+        _live("real-y", metadata={"repo": "gears"}, labels=["coding"]),
+    ]
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        repo = args[args.index("--repo") + 1]
+        # Only gears holds a branch for real-x; widgets holds one for real-y.
+        rows = {"fabric-shed/gears": [_open_pr(77, "feature-real-x")],
+                "fabric-shed/widgets": [_open_pr(78, "feature-real-y")]}.get(repo, [])
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(rows), stderr="")
+
+    monkeypatch.setattr(backend.subprocess, "run", fake_run)
+    state = _assemble_with_cfg(cfg, tmp_path, wip=wip, roster=roster)
+    # real-x is widgets': the gears branch for its id is not its PR. Same for real-y.
+    assert _lead(state, "harbor")["pr_pending"] == 0 and _lead(state, "harbor")["coding_workers"] == 1
+    assert _lead(state, "foundry")["pr_pending"] == 0 and _lead(state, "foundry")["coding_workers"] == 1
+
+
+def test_a_bead_is_never_counted_under_two_leads_by_repo_and_label(tmp_path: Path) -> None:
+    """One Bead, two routes to two leads: it lands under exactly one, the repo's."""
+    roster = _bare_roster()
+    roster[0]["sessions"] = ["ses_harbor_coder"]
+    wip = [
+        # By repo it is foundry's; by harbor's session it is also harbor's.
+        _live("real-both", assignee="agent:worker:ses_harbor_coder", metadata={"repo": "gears"}, labels=["coding"]),
+    ]
+    state = _assemble(tmp_path, wip=wip, roster=roster)
+    counted = [l["roster"]["slug"] for l in state["leads"] if any(i["id"] == "real-both" for i in l["work"])]
+    assert counted == ["foundry"]
+    total = sum(l["coding_workers"] for l in state["leads"])
+    assert total == 1

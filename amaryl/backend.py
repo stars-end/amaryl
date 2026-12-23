@@ -721,8 +721,8 @@ def _normalise_repo_list(repos: list[str] | tuple[str, ...]) -> list[str]:
     return clean_repos
 
 
-def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> frozenset[str]:
-    """Open-PR head branches for the board's known repos, cached per repo.
+def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> dict[str, frozenset[str]]:
+    """Open-PR head branches per repo (keyed by lower-cased `owner/name`), cached per repo.
 
     The repos are read concurrently by a small bounded pool. A cache entry lasts
     the TTL after a successful read; after a failure the repo is not read again
@@ -732,22 +732,23 @@ def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> frozenset[st
     """
     clean_repos = _normalise_repo_list(repos)
     if not clean_repos:
-        return frozenset()
+        return {}
     now = time.monotonic()
     stale: list[str] = []
-    refs: set[str] = set()
+    by_repo: dict[str, frozenset[str]] = {}
     with _CACHE_LOCK:
         for repo in clean_repos:
             cached = _OPEN_PR_CACHE.get(repo.lower())
             if cached is None:
+                by_repo[repo.lower()] = frozenset()
                 stale.append(repo)
                 continue
             # Whatever happens next, a repo keeps the last value it was read as.
-            refs.update(cached.refs)
+            by_repo[repo.lower()] = cached.refs
             if not cached.fresh_at(now):
                 stale.append(repo)
     if not stale:
-        return frozenset(refs)
+        return by_repo
     reads: list[tuple[str, list[str] | None]] = []
     if len(stale) == 1:
         reads.append((stale[0], _read_open_pr_head_refs_for_repo(stale[0])))
@@ -757,8 +758,8 @@ def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> frozenset[st
     for repo, found in reads:
         _store_open_pr_refs(repo, found, now)
         if found:
-            refs.update(found)
-    return frozenset(refs)
+            by_repo[repo.lower()] = frozenset(found)
+    return by_repo
 
 
 @dataclass(frozen=True)
@@ -939,7 +940,51 @@ def _open_pr_refs_for_state(
     repos = _board_known_repos(cfg, [*wip, *all_open, *deferred], roster, in_progress=wip)
     if not repos:
         return ()
-    return _head_refs_from(github_open_pr_head_refs(repos))
+    return _RepoPrHeads(github_open_pr_head_refs(repos), _bead_repo_resolver(cfg, repos))
+
+
+class _RepoPrHeads:
+    """Open-PR head branches keyed by repo, so a branch is matched in its own repo only.
+
+    Two repos can both hold a `feature-<id>` branch for the same Bead id. A Bead
+    whose repo is known is matched against that repo alone; one whose repo is not
+    known falls back to every repo, since hiding its open PR would be worse.
+    """
+
+    def __init__(self, by_repo: dict[str, frozenset[str]], resolve) -> None:
+        self.by_repo = {k.lower(): v for k, v in by_repo.items()}
+        self._resolve = resolve
+
+    def for_item(self, item: dict[str, Any]) -> tuple[str, ...]:
+        repo = self._resolve(item)
+        if repo:
+            return tuple(self.by_repo.get(repo.lower(), ()))
+        refs: set[str] = set()
+        for value in self.by_repo.values():
+            refs.update(value)
+        return tuple(refs)
+
+
+def _bead_repo_resolver(cfg: BoardConfig, repos: list[str]):
+    """Resolve a Bead's repo to one of the repos the board queried, or "".
+
+    The Bead's own `metadata.repo` / `repo:` label is matched as a full slug or
+    as a bare name against the queried repos, so a Bead and its branch agree on
+    the repo even when the board had to resolve a bare name to find it.
+    """
+    by_name: dict[str, str] = {}
+    for repo in repos:
+        owner, _, name = repo.partition("/")
+        by_name.setdefault(name.lower(), repo.lower())
+        by_name.setdefault(repo.lower(), repo.lower())
+
+    def resolve(item: dict[str, Any]) -> str:
+        raw = _clean_repo_slug(_repo_from_metadata_or_labels(item)) or _clean_repo_slug(default_repo_for_issue(cfg, item))
+        # A full slug or a bare name: both are keys, so the Bead and the branch
+        # agree on the repo even when the board resolved a bare name to find it.
+        return by_name.get(raw.lower(), "") if raw else ""
+
+    return resolve
 
 
 def has_open_pr(item: dict[str, Any], open_prs: Any = None) -> bool:
@@ -955,7 +1000,11 @@ def has_open_pr(item: dict[str, Any], open_prs: Any = None) -> bool:
     if state in _PR_CLOSED_STATES:
         return False
     bead_id = str(item.get("id") or "")
-    return any(head_ref_matches_bead(ref, bead_id) for ref in _head_refs_from(open_prs))
+    if isinstance(open_prs, _RepoPrHeads):
+        refs = open_prs.for_item(item)
+    else:
+        refs = _head_refs_from(open_prs)
+    return any(head_ref_matches_bead(ref, bead_id) for ref in refs)
 
 
 def issue_matches_lead(item: dict[str, Any], roster_row: dict[str, Any]) -> bool:
