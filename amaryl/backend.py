@@ -757,7 +757,9 @@ def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> dict[str, fr
             reads.extend(zip(stale, pool.map(_read_open_pr_head_refs_for_repo, stale)))
     for repo, found in reads:
         _store_open_pr_refs(repo, found, now)
-        if found:
+        # A successful read replaces the previous branches, an empty one included;
+        # only a failed read leaves the repo on the branches it last read.
+        if found is not None:
             by_repo[repo.lower()] = frozenset(found)
     return by_repo
 
