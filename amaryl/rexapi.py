@@ -509,8 +509,13 @@ def answer(
 
     A new answer to a gate also reports `outcome`: whether the work the gate was
     holding is `dispatched` (free to run), still `blocked` by another Bead, or `held`
-    when the answer chose a defer/stop option, so the card can say what happened
-    downstream instead of a silent success. A failed graph read reports no outcome."""
+    when the answer chose a defer/stop option or the built-in Decline, so the card can
+    say what happened downstream instead of a silent success.
+
+    The owner is told first: delivery starts before the dependency graph is read, so a
+    slow read never delays it. The outcome reads share one short time bound and any
+    failure in them is contained: the answer is already saved by then, so it is
+    returned saved and delivered with no outcome rather than failed."""
     result = answer_once(
         cfg,
         issue_id,
@@ -522,13 +527,23 @@ def answer(
     )
     if mode in {"a", "n"} and result.get("ok") and not result.get("duplicate"):
         issue = result.get("issue") or {"id": issue_id}
+        result["delivery"] = start_delivery(cfg, issue).as_json()
         if mode == "a":
-            outcome = answer_outcome_for(cfg, issue, body)
+            outcome = _answer_outcome(cfg, issue, body)
             if outcome is not None:
                 result["outcome"] = outcome
-        result["delivery"] = start_delivery(cfg, issue).as_json()
     result.pop("issue", None)
     return result
+
+
+def _answer_outcome(cfg: BoardConfig, issue: dict[str, Any], body: str) -> dict[str, Any] | None:
+    """The outcome of a saved answer, or `None`. Nothing here can fail the answer: the
+    decision is already written and delivered, so an outcome that cannot be read is
+    simply not reported."""
+    try:
+        return answer_outcome_for(cfg, issue, body)
+    except Exception:
+        return None
 
 
 def ask_question(

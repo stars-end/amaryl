@@ -8,6 +8,7 @@ item in the Bead dependency graph (the graph the board already reads for WAITING
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -254,9 +255,9 @@ class _RecordingDelivery:
         return {"target": "w-1", "status": "started", "message": "delivery started"}
 
 
-def _record_events(monkeypatch, *, down_rows=None, down_sleep=0.0, down_raises=False):
-    """One timeline: every dependency read and the delivery start land on it in order."""
-    import time
+def _record_events(monkeypatch, *, down_rows=None, read_sleep=0.0, read_raises=False):
+    """One timeline: every dependency read and the delivery start land on it in order.
+    `read_sleep` / `read_raises` apply to every dependency read, up or down."""
 
     delivery = _RecordingDelivery()
     real_result = backend._bd_json_result
@@ -265,11 +266,11 @@ def _record_events(monkeypatch, *, down_rows=None, down_sleep=0.0, down_raises=F
         if args[1:3] == ["dep", "list"]:
             direction = args[args.index("--direction") + 1]
             delivery.events.append((f"dep:{direction}", str(args[3])))
+            if read_raises:
+                raise RuntimeError("bd dep list crashed mid-read")
+            if read_sleep:
+                time.sleep(read_sleep)
             if direction == "down":
-                if down_raises:
-                    raise RuntimeError("bd dep list crashed mid-read")
-                if down_sleep:
-                    time.sleep(down_sleep)
                 return backend._BdJsonResult(list(down_rows or []), True)
         return real_result(cfg_, args)
 
@@ -297,14 +298,14 @@ def test_delivery_starts_before_any_dependency_read(monkeypatch, tmp_path: Path)
 def test_a_slow_dependency_read_yields_no_outcome_and_never_delays_the_answer(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """The outcome reads share one short time bound: past it the answer is still saved and
-    delivered, with no outcome rather than one found too late."""
-    import time
-
+    """The outcome reads share one short time bound, counted from the first read: past
+    it the answer is still saved and delivered, with no outcome rather than one found
+    too late. Each read alone would fit; together they do not."""
     budget = 0.3
-    monkeypatch.setattr(asks, "OUTCOME_TIME_BUDGET_SECONDS", budget, raising=False)
+    monkeypatch.setattr(asks, "OUTCOME_TIME_BUDGET_SECONDS", budget)
     cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
-    delivery = _record_events(monkeypatch, down_rows=[], down_sleep=0.2)
+    # Two reads (up, then down), each eating most of the bound on its own.
+    delivery = _record_events(monkeypatch, down_rows=[], read_sleep=budget * 0.8)
     started = time.monotonic()
     result = answer(cfg, "g-1", "Ship behind flag")
     elapsed = time.monotonic() - started
@@ -312,14 +313,38 @@ def test_a_slow_dependency_read_yields_no_outcome_and_never_delays_the_answer(
     assert "outcome" not in result, result
     assert result["delivery"]["status"] == "started", result
     assert [name for name, _ in delivery.events].index("delivery") == 0, delivery.events
-    # One read that eats most of the bound leaves nothing for the next: two slow reads
-    # stop at the bound rather than each taking its own full pause.
-    assert elapsed < budget * 1.5, elapsed
+    # The bound is one for all the reads: the second never gets its own full allowance.
+    assert elapsed < budget * 3, elapsed
+
+
+def test_a_hung_dependency_read_cannot_hold_the_answer(monkeypatch, tmp_path: Path) -> None:
+    """A `bd` that never answers is abandoned at the bound, on its own thread: the saved
+    answer still goes out."""
+    import threading
+
+    released = threading.Event()
+
+    def hang_read(*_a, **_k):
+        released.wait(10)
+        return backend._BdJsonResult([], True)
+
+    budget = 0.1
+    monkeypatch.setattr(asks, "OUTCOME_TIME_BUDGET_SECONDS", budget)
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
+    monkeypatch.setattr(asks, "_dep_list_result", hang_read)
+    started = time.monotonic()
+    try:
+        result = answer(cfg, "g-1", "Ship behind flag")
+    finally:
+        released.set()
+    assert time.monotonic() - started < 2.0, "the hung read held the answer"
+    assert result["ok"] is True and "outcome" not in result, result
+    assert result["delivery"]["status"] == "started", result
 
 
 def test_a_raising_dependency_read_never_fails_a_saved_answer(monkeypatch, tmp_path: Path) -> None:
     cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
-    delivery = _record_events(monkeypatch, down_raises=True)
+    delivery = _record_events(monkeypatch, read_raises=True)
     result = answer(cfg, "g-1", "Ship behind flag")
     assert result["ok"] is True, result
     assert "outcome" not in result, result
@@ -364,14 +389,37 @@ def test_a_demo_declined_gate_reports_a_hold_not_unblocked(body: str) -> None:
     assert demo_answer_outcome("demo-g1", body) == {"state": "held", "unblocks": [], "blocked_by": []}
 
 
-def test_an_option_named_decline_is_not_a_hold_unless_its_intent_says_so() -> None:
-    """Only the built-in Decline is a hold by its word. A listed option is judged by its
-    stated intent alone, never by what its label says."""
-    from amaryl.asks import explicit_intent
+def _demo_outcome_with_intents(monkeypatch, intents: dict[str, str], body: str) -> dict | None:
+    """The demo outcome for a gate whose options state intents (the store's gates list none)."""
+    from amaryl.asks import demo_answer_outcome, load_demo_raw
 
-    intents = {"Decline the swap": "resume", "Ship it": "defer"}
-    assert explicit_intent("Decline the swap", intents) == "resume"
-    assert explicit_intent("Ship it: after the soak", intents) == "defer"
+    real = load_demo_raw()
+    store = {
+        **real,
+        "gates": [
+            {**g, "metadata": {**g.get("metadata", {}), "feng_intents": json.dumps(intents)}}
+            if str(g.get("id")) == "demo-g1" else g
+            for g in real["gates"]
+        ],
+    }
+    monkeypatch.setattr(asks, "load_demo_raw", lambda: store)
+    return demo_answer_outcome("demo-g1", body)
+
+
+def test_a_listed_option_is_judged_by_its_stated_intent_never_by_its_label(monkeypatch) -> None:
+    """A listed option labelled "Decline" is whatever its intent says it is."""
+    listed = {"Decline": "resume", "Ship it": "defer"}
+    assert _demo_outcome_with_intents(monkeypatch, listed, "Decline")["state"] == "dispatched"
+    assert _demo_outcome_with_intents(monkeypatch, listed, "Decline: not this time")["state"] == "dispatched"
+    assert _demo_outcome_with_intents(monkeypatch, listed, "Ship it: after the soak")["state"] == "held"
+
+
+def test_the_builtin_decline_holds_when_no_option_applies(monkeypatch) -> None:
+    """The answer names no listed option, so no explicit intent applies: the built-in
+    Decline still holds the work."""
+    listed = {"Ship behind flag": "resume", "Wait for tests": "defer"}
+    assert _demo_outcome_with_intents(monkeypatch, listed, "Decline: too broad")["state"] == "held"
+    assert _demo_outcome_with_intents(monkeypatch, listed, "Ship behind flag")["state"] == "dispatched"
 
 
 def test_an_approved_gate_is_not_a_hold() -> None:

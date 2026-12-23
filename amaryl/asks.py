@@ -1021,6 +1021,52 @@ def _dep_list_result(cfg: BoardConfig, issue_id: str, direction: str) -> _backen
     )
 
 
+# The outcome reads (one `up`, then one `down` per unblocked Bead) share this one bound,
+# counted from the first read. Past it the answer carries no outcome: the owner has
+# already been told the gate is resolved, and the founder reads "saved" a moment late
+# rather than waiting on a hung `bd` for each read in turn.
+OUTCOME_TIME_BUDGET_SECONDS = 3.0
+
+
+class _Deadline:
+    """The time left in the outcome reads' one shared bound."""
+
+    def __init__(self, budget: float) -> None:
+        import time
+
+        self._clock = time.monotonic
+        self._end = self._clock() + budget
+
+    def left(self) -> float:
+        return max(0.0, self._end - self._clock())
+
+
+def _bounded_read(read, deadline: _Deadline) -> _backend._BdJsonResult | None:
+    """Run one read under the shared bound. `None` when the bound is already spent or
+    the read outlives the time left: a read that will not answer is no answer.
+
+    The read runs on its own thread, so one that never returns is abandoned at the
+    bound instead of holding the answer. The thread is a daemon and the read is
+    read-only, so leaving it behind is harmless."""
+    left = deadline.left()
+    if left <= 0.0:
+        return None
+    import threading
+
+    box: list[_backend._BdJsonResult] = []
+
+    def run() -> None:
+        try:
+            box.append(read())
+        except Exception:
+            pass  # the caller sees no result, as for a read that failed
+
+    worker = threading.Thread(target=run, name="amaryl-outcome-read", daemon=True)
+    worker.start()
+    worker.join(left)
+    return box[0] if box else None
+
+
 def answer_outcome(
     unblocked: list[dict[str, Any]],
     blockers: list[dict[str, Any]],
@@ -1051,6 +1097,31 @@ def answer_outcome(
     }
 
 
+def _outcome_intent(body: str, feng_intents: Any) -> str:
+    """The intent of the answer: the stated intent of a listed option it names, else
+    `stop` for the built-in Decline choice.
+
+    Decline ends the work, so it is a hold like defer or stop and must never read as
+    "Unblocked". It applies only when no listed option stated an intent for this
+    answer: an option is judged by its stated intent alone, never by its label, so a
+    listed "Decline" with `resume` is a resume. The board writes the built-in choice as
+    `Decline`, `Decline: <note>`, or with `Decline` as the answer's first line.
+    """
+    intent = explicit_intent(body, feng_intents)
+    if intent:
+        return intent
+    return "stop" if _is_builtin_decline(body) else ""
+
+
+def _is_builtin_decline(answer: Any) -> bool:
+    """`Decline` exactly, `Decline: <note>`, or a first line that is exactly `Decline`.
+    Case and surrounding space are normalised, as `explicit_intent` does for options."""
+    lines = str(answer or "").splitlines()
+    lowered = normalize_option_label(answer).lower()
+    first_line = normalize_option_label(lines[0]).lower() if lines else ""
+    return lowered == "decline" or lowered.startswith("decline:") or first_line == "decline"
+
+
 def answer_outcome_for(
     cfg: BoardConfig, issue: dict[str, Any], body: str = ""
 ) -> dict[str, Any] | None:
@@ -1058,29 +1129,31 @@ def answer_outcome_for(
     already reads for WAITING: for each Bead the gate blocked, what still holds it
     (its own `blocks` dependencies, downwards).
 
-    A defer/stop answer is a hold: it frees nothing, so no graph read is needed.
-    The answer is already written by the time this runs, so a failed read is never
-    an error: it returns `None` (the card shows only the plain saved decision, never
-    a fabricated outcome). `None` for anything that is not a gate as well.
+    A hold answer (a defer/stop option, or the built-in Decline) frees nothing, so no
+    graph read is needed. The answer is already written by the time this runs, so a
+    failed read is never an error: it returns `None` (the card shows only the plain
+    saved decision, never a fabricated outcome). `None` for anything that is not a
+    gate as well, and when the reads outlive their shared time bound.
     """
     if not is_gate(issue):
         return None
     gate_id = str(issue.get("id") or "")
     meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
-    intent = explicit_intent(body, meta.get("feng_intents"))
+    intent = _outcome_intent(body, meta.get("feng_intents"))
     if intent in _HOLD_INTENTS:
         return answer_outcome([], [], answered_id=gate_id, intent=intent)
+    deadline = _Deadline(OUTCOME_TIME_BUDGET_SECONDS)
     unblocked = _blocked_beads(issue.get("_blocked_work"))
     if not unblocked:
-        up = _dep_list_result(cfg, gate_id, "up")
-        if not up.ok:
+        up = _bounded_read(lambda: _dep_list_result(cfg, gate_id, "up"), deadline)
+        if up is None or not up.ok:
             return None
         unblocked = _blocked_beads(up.rows)
     blockers: list[dict[str, Any]] = []
     for row in unblocked:
         iid = str(row["id"])
-        down = _dep_list_result(cfg, iid, "down")
-        if not down.ok:
+        down = _bounded_read(lambda iid=iid: _dep_list_result(cfg, iid, "down"), deadline)
+        if down is None or not down.ok:
             return None
         blockers.extend(dep for dep in _blocking_deps(down.rows) if str(dep.get("id")) != iid)
     return answer_outcome(unblocked, blockers, answered_id=gate_id, intent=intent)
@@ -1102,7 +1175,7 @@ def demo_answer_outcome(issue_id: str, body: str = "") -> dict[str, Any] | None:
     if gate is None:
         return None
     meta = gate.get("metadata") if isinstance(gate.get("metadata"), dict) else {}
-    intent = explicit_intent(body, meta.get("feng_intents"))
+    intent = _outcome_intent(body, meta.get("feng_intents"))
     if intent in _HOLD_INTENTS:
         return answer_outcome([], [], answered_id=issue_id, intent=intent)
     issues = {str(i.get("id")): i for i in raw["issues"] if i.get("id")}
