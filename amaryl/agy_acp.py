@@ -19,8 +19,9 @@ import shutil
 import stat
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote
 
 from . import __version__
@@ -56,6 +57,7 @@ from .agy_accounts import (
     write_carryover_store,
 )
 from .backend import stamp_now
+from .acp_schedules import MIN_SCHEDULE_INTERVAL_SECONDS, validate_schedule_fields
 from .config import AgyAccountConfig, BoardConfig
 from .widgets import attach_widgets
 
@@ -110,6 +112,15 @@ _SCHEDULE_INPUT_KEYS = (
     "DurationSeconds",
 )
 _BACKGROUND_MARKER_RE = re.compile(r"running as a background task|\btask[-_ ]?id\b", re.IGNORECASE)
+# Durable schedules created by rescuing an agy-native Run schedule that a new prompt interrupted.
+RESCUED_SCHEDULE_CREATED_BY = "acp-rescued"
+# The id agy's Run schedule tool reports for the background task it started, e.g.
+# ``Scheduled; running later under background task id: conv/schedule-1.``; manage_task names
+# that same id when the agent cancels the schedule.
+_SCHEDULE_TASK_ID_RE = re.compile(r"task\s*id\s*:\s*([^\s.,;]+)", re.IGNORECASE)
+# manage_task actions that stop a background task; any other action (list, read output, ...)
+# leaves armed schedules alone.
+_MANAGE_TASK_CANCEL_ACTIONS = frozenset({"cancel", "kill", "stop", "terminate", "remove", "delete"})
 _PLAN_UPDATE_KINDS = frozenset({"plan_update", "update_plan", "plan"})
 _TELEMETRY_SOURCES = frozenset({"web", "nudge", "nudge-batch", "control", "other"})
 _TELEMETRY_ERROR_KINDS = frozenset({"none", "cancelling", "rpc", "other"})
@@ -357,6 +368,135 @@ def _is_schedule_tool_call(upd: dict[str, Any]) -> bool:
     return _has_any_input_key(upd, _SCHEDULE_INPUT_KEYS)
 
 
+# --- Native Run schedules: pending record, cancellation, and rescue into the durable store ---
+
+def _tool_input_blob(upd: dict[str, Any]) -> dict[str, Any]:
+    for blob in (upd.get("rawInput"), upd.get("args")):
+        if isinstance(blob, dict):
+            return blob
+    return {}
+
+
+def _tool_reply_text(upd: dict[str, Any]) -> str:
+    """Everything a tool call says about itself: its raw output plus its content text."""
+    parts: list[str] = []
+    raw_out = upd.get("rawOutput")
+    if isinstance(raw_out, str):
+        parts.append(raw_out)
+    parts.extend(_iter_tool_content_text(upd.get("content")))
+    return " ".join(parts)
+
+
+def _tool_input_int(raw_input: dict[str, Any], key: str) -> int | None:
+    """Read a positive integer from a tool call's input, or None when absent or invalid."""
+    value = raw_input.get(key)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    return value if isinstance(value, int) and value > 0 else None
+
+
+def schedule_task_id(reply_text: str) -> str:
+    """The background-task id agy's Run schedule tool reports, e.g. ``conv/schedule-1``."""
+    m = _SCHEDULE_TASK_ID_RE.search(reply_text or "")
+    return m.group(1) if m else ""
+
+
+def parse_native_schedule(raw_input: Any, *, now: float) -> dict[str, Any] | None:
+    """Turn a live Run schedule tool call's input into a pending native schedule.
+
+    agy's tool takes either ``DurationSeconds`` (one-shot) or ``CronExpression`` (recurring),
+    the ``Prompt`` to run, and for cron an optional ``MaxIterations``. Returns None when the
+    call carries nothing Amaryl could run later (no spec, or no prompt).
+    """
+    if not isinstance(raw_input, dict):
+        return None
+    prompt = str(raw_input.get("Prompt") or "").strip()
+    if not prompt:
+        return None
+    duration = _tool_input_int(raw_input, "DurationSeconds")
+    cron = str(raw_input.get("CronExpression") or "").strip()
+    if duration is not None:
+        return {"kind": "duration", "prompt": prompt, "armed_at": float(now), "fire_at": float(now) + duration}
+    if cron:
+        return {
+            "kind": "cron",
+            "prompt": prompt,
+            "cron": cron,
+            "max_runs": _tool_input_int(raw_input, "MaxIterations"),
+            "armed_at": float(now),
+            "fire_at": None,
+        }
+    return None
+
+
+def cancelled_task_id(upd: dict[str, Any]) -> str:
+    """The id of the background task a manage_task call cancels, or "" when it cancels none.
+
+    agy's agent cancels one of its own background tasks (a native schedule included) with
+    ``manage_task``, naming the task in ``TaskId``. Other manage_task actions (list, read
+    output, ...) cancel nothing and must leave armed schedules alone.
+    """
+    if str(upd.get("name") or "") != "manage_task":
+        return ""
+    raw_input = _tool_input_blob(upd)
+    action = str(raw_input.get("Action") or raw_input.get("action") or "").strip().lower()
+    if action not in _MANAGE_TASK_CANCEL_ACTIONS:
+        return ""
+    return str(raw_input.get("TaskId") or raw_input.get("task_id") or raw_input.get("taskId") or "").strip()
+
+
+def rescued_schedule_fields(pending: dict[str, Any], *, target: str, tz: str, now: int) -> dict[str, Any] | None:
+    """Translate one pending native schedule into durable-schedule fields.
+
+    Returns None when there is nothing left to rescue: a one-shot whose fire time has passed
+    already fired natively and must not be resurrected. A one-shot with less than the
+    scheduler's minimum interval left is clamped up to that minimum, so the user's timer still
+    fires, only as soon as the scheduler allows.
+    """
+    prompt = str(pending.get("prompt") or "").strip()
+    if not prompt:
+        return None
+    if pending.get("kind") == "cron":
+        return validate_schedule_fields(
+            target=target,
+            prompt=prompt,
+            kind="cron",
+            spec=str(pending.get("cron") or "").strip(),
+            tz=tz,
+            now=now,
+            max_runs=pending.get("max_runs"),
+        )
+    fire_at = pending.get("fire_at")
+    if pending.get("kind") != "duration" or fire_at is None:
+        return None
+    at_ts = int(float(fire_at))
+    if at_ts <= int(now):
+        return None
+    return validate_schedule_fields(
+        target=target,
+        prompt=prompt,
+        kind="once",
+        spec=f"at {stamp_utc(max(at_ts, int(now) + MIN_SCHEDULE_INTERVAL_SECONDS))}",
+        tz=tz,
+        now=now,
+    )
+
+
+def stamp_utc(ts: float) -> str:
+    return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _rescued_schedule_label(schedule: dict[str, Any]) -> str:
+    kind = str(schedule.get("kind") or "")
+    if kind == "cron":
+        cadence = f"cron {schedule.get('spec')}"
+    else:
+        cadence = f"once at {str(schedule.get('spec') or '')[3:]}"
+    runs = f", up to {schedule['max_runs']} runs" if schedule.get("max_runs") else ""
+    return f"{cadence}{runs}"
+
 def _compact_message(msg: dict[str, Any], *, keep_full_diffs: bool = True) -> dict[str, Any]:
     # Always a new dict: compaction rewrites `thoughts`/`tools` below and must never
     # touch the stored record. attach_widgets returns its input when there is nothing
@@ -422,6 +562,27 @@ class AgySessionRecord:
     @property
     def background_pending(self) -> bool:
         return bool(self._background_tool_ids)
+
+    # --- Native Run schedules armed in this session and not yet rescued ---
+    #
+    # agy keeps these timers itself and force-cancels all of them whenever a new
+    # session/prompt arrives. They are remembered here only so the next prompt can move
+    # them into the durable store first (see ``AgyAcpManager._rescue_native_schedules``).
+    # In-memory by design: while nothing interrupts the session they fire natively, and a
+    # daemon restart ends agy's timers along with its process, so there is nothing to save.
+    _native_schedules: list[dict[str, Any]] = field(default_factory=list)
+    # agy background-task id -> id of the durable schedule it was rescued into. agy reports
+    # a schedule's task id when arming it and names the same id when the agent cancels it, so
+    # a cancellation that lands after the rescue can still undo it.
+    _rescued_schedule_ids: dict[str, int] = field(default_factory=dict)
+
+    def live_native_schedules(self, *, now: float) -> list[dict[str, Any]]:
+        """Pending native schedules that have not fired yet, dropping the expired one-shots."""
+        self._native_schedules = [
+            s for s in self._native_schedules
+            if not (s.get("fire_at") is not None and float(s["fire_at"]) <= now)
+        ]
+        return self._native_schedules
 
     def background_summary(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -631,6 +792,10 @@ class AgyAcpManager:
 
         # Persistent 0600 SQLite store for idempotency, per-bead cooldowns, and FIFO queue
         self._queue = AcpQueueStore(None if cfg.demo else cfg.resolved_agy_queue_db)
+        # Called whenever this manager writes a schedule into the durable store, so the owner
+        # of the scheduler loop (the daemon) can recompute its next wake. Optional: an
+        # embedded manager has no scheduler loop to wake.
+        self._on_schedules_changed: Callable[[], None] = lambda: None
 
         # Background non-blocking session loads, startup drains, delta coalescing, and async persistence
         self._load_tasks: dict[str, asyncio.Task[None]] = {}
@@ -1287,6 +1452,103 @@ class AgyAcpManager:
                     q.put_nowait((event, payload))
                 except (asyncio.QueueEmpty, asyncio.QueueFull):
                     pass
+
+    # --- Native Run schedules: remember them while agy owns the timer, rescue on interrupt ---
+
+    def _track_native_schedule(self, rec: AgySessionRecord, upd: dict[str, Any], is_live_schedule_call: bool) -> None:
+        """Record a just-armed native schedule, or honour the agent cancelling one.
+
+        Called for every live tool call. agy's own cancellation of a schedule is a
+        ``manage_task`` call naming the background task it stops. That cancels the pending
+        schedule armed under that id and, when it was already rescued into the durable
+        store, the durable copy too: the agent asked for it to stop, in the very turn the
+        rescue was triggered by or a later one.
+        """
+        now = time.time()
+        rec.live_native_schedules(now=now)
+        killed_id = cancelled_task_id(upd)
+        if killed_id:
+            rec._native_schedules = [
+                s for s in rec._native_schedules if str(s.get("task_id") or "") != killed_id
+            ]
+            self._cancel_rescued_schedule(rec, killed_id)
+            return
+        if not is_live_schedule_call:
+            return
+        pending = parse_native_schedule(_tool_input_blob(upd), now=now)
+        if pending is None:
+            return
+        pending["task_id"] = schedule_task_id(_tool_reply_text(upd))
+        rec._native_schedules.append(pending)
+
+    def _cancel_rescued_schedule(self, rec: AgySessionRecord, task_id: str) -> None:
+        schedule_id = rec._rescued_schedule_ids.pop(task_id, None)
+        if schedule_id is None:
+            return
+        self._queue.cancel_schedule(schedule_id)
+        self._on_schedules_changed()
+        self._broadcast(rec.target_name, "schedules_changed", {"target": rec.target_name})
+        self._emit_session_event(
+            rec,
+            kind="schedule_cancelled",
+            summary="Cancelled the rescued schedule the agent stopped",
+        )
+
+    def _rescue_native_schedules(self, rec: AgySessionRecord) -> list[dict[str, Any]]:
+        """Move this session's pending native schedules into the durable store.
+
+        agy force-cancels every in-session timer as soon as a new session/prompt arrives, so
+        this runs right before the prompt is sent. A one-shot keeps only the time it had left
+        (never a fresh full duration); an untouched timer that already fired natively is
+        skipped, so nothing is ever fired twice. Each rescued schedule is cleared from the
+        record, so it is promoted exactly once.
+        """
+        live = rec.live_native_schedules(now=time.time())
+        if not live:
+            return []
+        now = int(time.time())
+        tz = self.cfg.timezone or "UTC"
+        rescued: list[dict[str, Any]] = []
+        for pending in live:
+            try:
+                fields = rescued_schedule_fields(pending, target=rec.target_name, tz=tz, now=now)
+                if fields is None:
+                    continue
+                schedule = self._queue.create_schedule(
+                    target=fields["target"],
+                    name="",
+                    prompt=fields["prompt"],
+                    kind=fields["kind"],
+                    spec=fields["spec"],
+                    tz=fields["tz"],
+                    max_runs=fields["max_runs"],
+                    expires_at=fields["expires_at"],
+                    next_run_at=fields["next_run_at"],
+                    created_at=now,
+                    created_by=RESCUED_SCHEDULE_CREATED_BY,
+                )
+            except ValueError:
+                # A spec Amaryl's scheduler cannot express (an unsupported cron field, a
+                # prompt over the size limit) is not rescued; the prompt still goes out.
+                continue
+            rescued.append(schedule.to_dict())
+            task_id = str(pending.get("task_id") or "")
+            if task_id:
+                rec._rescued_schedule_ids[task_id] = int(schedule.id)
+        # Promoted or unrescuable, nothing stays pending: an unrescuable one is gone either way.
+        rec._native_schedules.clear()
+        if rescued:
+            self._on_schedules_changed()
+            self._broadcast(rec.target_name, "schedules_changed", {"target": rec.target_name})
+            # Brief note for the activity feed (the daemon's global /events stream). The
+            # schedules themselves are listed by GET /schedules (created_by="acp-rescued").
+            self._emit_session_event(
+                rec,
+                kind="schedule_rescued",
+                summary="Rescued a schedule a new prompt would otherwise cancel: "
+                + "; ".join(_rescued_schedule_label(s) for s in rescued),
+            )
+        return rescued
 
     @staticmethod
     def _copy_tool(tool: dict[str, Any]) -> dict[str, Any]:
@@ -2486,6 +2748,10 @@ class AgyAcpManager:
                 )
             if diffs:
                 existing["diffs"] = diffs
+            if not rec._replaying:
+                # Only a live call arms a timer; history replayed by session/load is a record
+                # of the past. The tool's reply names the background task agy started for it.
+                self._track_native_schedule(rec, upd, kind == "tool_call" and is_schedule)
             compacted = _compact_tool(existing, keep_full_diffs=True)
             existing.clear()
             existing.update(compacted)
@@ -3093,6 +3359,10 @@ class AgyAcpManager:
     ) -> tuple[bool, dict[str, Any]]:
         turn_id = f"turn-{secrets.token_hex(6)}"
         steered = steered_override or len(rec.active_turn_ids) > 0
+        # agy cancels every in-session timer the moment this prompt arrives: move the session's
+        # native schedules into the durable store first, so none is silently lost.
+        if not self.cfg.demo:
+            self._rescue_native_schedules(rec)
         self._cancel_quiet_timer(rec.target_name)
         self._cancel_grace_timer(rec.target_name)
         self._cancel_stall_timer(rec.target_name)

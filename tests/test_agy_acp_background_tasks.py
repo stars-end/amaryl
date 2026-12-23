@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -22,12 +23,19 @@ from amaryl.config import BoardConfig
 #  * a prompt sent while the task is still running reproduces the upstream bug: the task is
 #    force-cancelled and the agent stalls for a long time;
 #  * a prompt that is exactly CRON or DURATION replays agy's native Run schedule tool, which
-#    returns at once and whose tool_call never receives a terminal tool_call_update.
+#    returns at once and whose tool_call never receives a terminal tool_call_update;
+#  * like agy 1.5.31-1.6.3, any later session/prompt force-cancels every armed native
+#    schedule (KILL_SCHEDULE arms one that this cancellation reports), and a KILL_SCHEDULE
+#    prompt replays the agent cancelling its own schedule through manage_task;
+#  * session/load replays the session's on-disk history, like the real loadSession.
 FAKE_BG_ACP_SCRIPT = textwrap.dedent(
     """\
     import json, sys, threading, time
 
     BACKGROUND_WAKE_PROMPT = "__WAKE_PROMPT__"
+
+    # agy keeps a session's history on disk, so a restart can replay it: so does the fake.
+    history_path = sys.argv[1] if len(sys.argv) > 1 else ""
 
     emit_lock = threading.Lock()
 
@@ -36,20 +44,47 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
             sys.stdout.write(json.dumps(obj) + "\\n")
             sys.stdout.flush()
 
-    state = {"task_running": False, "turn": 0, "prompts": [], "cancels": 0}
+    def update(sid, **upd):
+        msg = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": upd}}
+        if history_path:
+            with open(history_path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(msg) + "\\n")
+        emit(msg)
+
+    def replayed_history():
+        if not history_path:
+            return []
+        try:
+            with open(history_path, "r", encoding="utf-8") as handle:
+                return [json.loads(line) for line in handle if line.strip()]
+        except (OSError, ValueError):
+            return []
+
+    state = {"task_running": False, "turn": 0, "prompts": [], "cancels": 0, "armed": [], "schedule_seq": 0}
 
     SCHEDULE_INPUTS = {
         # CRON's reply also carries agy's background-task wording: a schedule is still not one.
+        # CRON/DURATION carry no Prompt: they are the display-only fixtures, and a schedule
+        # with nothing to run is never rescued.
         "CRON": {"CronExpression": "*/15 * * * *"},
+        "CRON_MAX": {"CronExpression": "*/15 * * * *", "MaxIterations": 5, "Prompt": "Post the nightly digest."},
+        "CRON_PROMPT": {"CronExpression": "*/15 * * * *", "Prompt": "Check the review queue."},
         "DURATION": {"DurationSeconds": 900},
+        "DURATION_SOON": {"DurationSeconds": 2},
+        # The real tool takes the prompt it should run later; the fake never fires it, because
+        # the production bug is that agy kills the timer before it can.
+        "DURATION_PROMPT": {"DurationSeconds": 900, "Prompt": "Summarize what changed since the last check."},
+        "KILL_SCHEDULE": {"DurationSeconds": 900, "Prompt": "Report the build status."},
     }
     SCHEDULE_REPLIES = {
         "CRON": "Scheduled; running later under background task id: conv/schedule-1.",
+        "CRON_MAX": "Scheduled; running later under background task id: conv/schedule-2.",
+        "CRON_PROMPT": "Scheduled; running later under background task id: conv/schedule-5.",
         "DURATION": "Scheduled.",
+        "DURATION_SOON": "Scheduled.",
+        "DURATION_PROMPT": "Scheduled; running later under background task id: conv/schedule-3.",
+        "KILL_SCHEDULE": "Scheduled; running later under background task id: conv/schedule-4.",
     }
-
-    def update(sid, **upd):
-        emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": upd}})
 
     def task_done(sid, status, text):
         state["task_running"] = False
@@ -58,15 +93,32 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
 
     def schedule_turn(sid, mid, text):
         # One turn per marker; the marker is the whole prompt so nothing else can match it.
-        schedule_input = SCHEDULE_INPUTS.get(text.strip())
+        marker = text.strip()
+        schedule_input = SCHEDULE_INPUTS.get(marker)
         if schedule_input is None:
             return False
+        state["schedule_seq"] += 1
+        tool_id = "tc-schedule-" + str(state["schedule_seq"])
         # agy's native Run schedule tool returns at once and never sends a terminal
         # tool_call_update: the tool_call stays "in_progress" in the transcript.
-        update(sid, sessionUpdate="tool_call", toolCallId="tc-schedule-1", name="run_schedule", kind="other",
+        update(sid, sessionUpdate="tool_call", toolCallId=tool_id, name="run_schedule", kind="other",
                status="in_progress", title="Run schedule", rawInput=schedule_input,
-               content=[{"type": "content", "content": {"type": "text", "text": SCHEDULE_REPLIES[text.strip()]}}])
+               content=[{"type": "content", "content": {"type": "text", "text": SCHEDULE_REPLIES[marker]}}])
         update(sid, sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Scheduled it."})
+        emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        state["armed"].append({"tool_id": tool_id, "reply": SCHEDULE_REPLIES[marker]})
+        return True
+
+    def kill_scheduled_task(sid, mid, text):
+        # The agent cancels its own armed schedule through manage_task. A later prompt then
+        # must not resurrect a schedule the user already cancelled.
+        if not state["armed"] or "KILL" not in text:
+            return False
+        target = state["armed"][-1]
+        update(sid, sessionUpdate="tool_call", toolCallId="tc-manage-1", name="manage_task", kind="other",
+               status="completed", title="Manage task",
+               rawInput={"Action": "kill", "TaskId": "conv/schedule-4"},
+               content=[{"type": "content", "content": {"type": "text", "text": "Killed task conv/schedule-4."}}])
         emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         return True
 
@@ -83,6 +135,12 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
             emit({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "BgTaskACP", "version": "1.5.31"}, "agentCapabilities": {"loadSession": True}}})
         elif method == "session/new":
             emit({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sid-bg-task-01", "configOptions": []}})
+        elif method == "session/load":
+            # Like the real agy (loadSession: true), loading a saved session replays its
+            # history as session/update notifications before the load itself resolves.
+            for msg in replayed_history():
+                emit(msg)
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sid-bg-task-01", "configOptions": []}})
         elif method == "session/set_config_option":
             emit({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": []}})
         elif method == "session/cancel":
@@ -95,6 +153,12 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
             state["turn"] += 1
             if schedule_turn(sid, mid, text):
                 continue
+            if kill_scheduled_task(sid, mid, text):
+                # The agent cancelled its own timer before agy's blanket cancellation ran.
+                state["armed"] = []
+                continue
+            # Any other prompt: agy force-cancels every in-session timer the moment it arrives.
+            state["armed"] = []
             if "START_TASK" in text:
                 state["task_running"] = True
                 update(sid, sessionUpdate="tool_call", toolCallId="tc-bg-1", name="run_command", kind="execute",
@@ -141,14 +205,29 @@ def _manager(tmp_path: Path, **kwargs) -> AgyAcpManager:
     cfg = BoardConfig(
         agy_enabled=True,
         agy_sessions_file=tmp_path / "agy-sessions.json",
+        # A file-backed store: a rescued schedule must outlive the manager that created it.
+        agy_queue_db=tmp_path / "acp-queue.sqlite",
         agy_targets={"ws:agy": repo_dir},
     )
     return AgyAcpManager(
         cfg,
-        command=[sys.executable, str(script)],
+        # The fake keeps its session history beside the manager's own state, so a restarted
+        # manager (a new fake process) replays what the previous one recorded.
+        command=[sys.executable, str(script), str(tmp_path / "agy-history.jsonl")],
         enable_control_socket=False,
         **kwargs,
     )
+
+
+def _rescued_schedules(mgr: AgyAcpManager) -> list[dict]:
+    """Durable schedules the manager rescued from agy's native Run schedule tool."""
+    return [row.to_dict() for row in mgr._queue.list_schedules("ws:agy")]
+
+
+def _iso(ts: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 async def _wait_for(mgr: AgyAcpManager, pred, *, timeout: float = 3.0):
@@ -265,6 +344,346 @@ def test_native_schedule_tool_call_does_not_latch_session_in_working(tmp_path: P
             await mgr.stop()
 
     asyncio.run(_run())
+
+
+def _schedule_tools_in(rec) -> list[dict]:
+    return [t for m in rec.messages for t in (m.get("tools") or []) if isinstance(t, dict) and t.get("kind") == "schedule"]
+
+
+# --- Native schedules are rescued into Amaryl's durable store when a prompt interrupts agy ---
+
+async def _arm_and_interrupt(mgr: AgyAcpManager, marker: str, follow_up: str = "FOLLOW_UP") -> float:
+    """Arm one native schedule, then send the prompt that makes agy kill it."""
+    await mgr.get_session("ws:agy", wait_for_load=True)
+    armed_at = time.time()
+    await mgr.send_prompt("ws:agy", marker, source="web")
+    await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+    # Nothing is written while the timer is still running natively: it has not been lost yet.
+    assert _rescued_schedules(mgr) == []
+    res = await mgr.send_prompt("ws:agy", follow_up, source="web", allow_steer=False)
+    assert res["ok"] is True and res.get("held") is not True
+    await _wait_for(
+        mgr,
+        lambda s: s["state"] == "idle" and any("Reply to: " + follow_up in str(m.get("text")) for m in s["messages"]),
+    )
+    return armed_at
+
+
+def test_live_duration_schedule_is_rescued_when_a_new_prompt_interrupts_agy(tmp_path: Path) -> None:
+    """The P1 bug: a follow-up prompt silently killed the armed timer. It is now durable."""
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            armed_at = await _arm_and_interrupt(mgr, "DURATION_PROMPT")
+
+            rows = _rescued_schedules(mgr)
+            assert len(rows) == 1
+            row = rows[0]
+            assert row["created_by"] == "acp-rescued"
+            assert row["target"] == "ws:agy"
+            assert row["kind"] == "once"
+            assert row["status"] == "active"
+            # 900s were armed; only what is left of that is scheduled, never a fresh 900s.
+            # (agy floors the fire time to whole seconds, so allow one second of slack.)
+            assert row["spec"].startswith("at ") and row["spec"].endswith("Z")
+            assert int(armed_at) + 900 <= row["next_run_at"] <= int(time.time()) + 900
+            assert row["prompt"] == "Summarize what changed since the last check."
+            assert row["max_runs"] is None
+            assert row["tz"]
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_rescued_schedule_survives_a_manager_restart(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await _arm_and_interrupt(mgr, "DURATION_PROMPT")
+            before = _rescued_schedules(mgr)
+            assert len(before) == 1
+        finally:
+            await mgr.stop()
+
+        # The saved session is reloaded (its history, old schedule call included, is replayed)
+        # and a brand-new prompt goes out. The rescued schedule is still there, exactly once.
+        mgr2 = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr2.start()
+        try:
+            res = await mgr2.send_prompt("ws:agy", "AFTER_RESTART", source="web", allow_steer=False)
+            assert res["ok"] is True
+            await _wait_for(
+                mgr2,
+                lambda s: s["state"] == "idle" and any("Reply to: AFTER_RESTART" in str(m.get("text")) for m in s["messages"]),
+            )
+            after = _rescued_schedules(mgr2)
+            assert [r["id"] for r in after] == [before[0]["id"]]
+            assert after[0]["spec"] == before[0]["spec"]
+            assert after[0]["next_run_at"] == before[0]["next_run_at"]
+        finally:
+            await mgr2.stop()
+
+    asyncio.run(_run())
+
+
+def test_live_cron_schedule_is_rescued_with_max_runs(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await _arm_and_interrupt(mgr, "CRON_MAX")
+            rows = _rescued_schedules(mgr)
+            assert len(rows) == 1
+            row = rows[0]
+            assert row["created_by"] == "acp-rescued"
+            assert row["kind"] == "cron"
+            assert row["spec"] == "*/15 * * * *"
+            assert row["max_runs"] == 5
+            assert row["prompt"] == "Post the nightly digest."
+            assert row["status"] == "active" and row["next_run_at"] > time.time()
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_cron_schedule_without_max_iterations_runs_until_cancelled(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await _arm_and_interrupt(mgr, "CRON_PROMPT")
+            rows = _rescued_schedules(mgr)
+            assert len(rows) == 1
+            assert rows[0]["kind"] == "cron" and rows[0]["max_runs"] is None
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_native_schedule_with_no_prompt_is_never_rescued(tmp_path: Path) -> None:
+    """A schedule with nothing to run cannot become a durable prompt; it is left to agy."""
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "CRON", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+            assert mgr._sessions["ws:agy"]._native_schedules == []
+            res = await mgr.send_prompt("ws:agy", "FOLLOW_UP", source="web", allow_steer=False)
+            assert res["ok"] is True
+            await _wait_for(mgr, lambda s: any("Reply to: FOLLOW_UP" in str(m.get("text")) for m in s["messages"]))
+            assert _rescued_schedules(mgr) == []
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_untouched_native_schedule_is_never_promoted(tmp_path: Path) -> None:
+    """A timer agy is left to run itself fires natively: promoting it would fire twice."""
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "DURATION_SOON", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+            # Its 2s timer runs out with no prompt in between: nothing is ever written.
+            await asyncio.sleep(0.4)
+            assert _rescued_schedules(mgr) == []
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_expired_uninterrupted_schedule_is_not_promoted_by_a_much_later_prompt(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "DURATION_PROMPT", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+            rec = mgr._sessions["ws:agy"]
+            assert len(rec._native_schedules) == 1
+            # The one-shot's fire_at has passed untouched, so it fired natively. A prompt
+            # long after must not resurrect it.
+            rec._native_schedules[0]["fire_at"] = time.time() - 1
+            res = await mgr.send_prompt("ws:agy", "MUCH_LATER", source="web", allow_steer=False)
+            assert res["ok"] is True
+            await _wait_for(mgr, lambda s: any("Reply to: MUCH_LATER" in str(m.get("text")) for m in s["messages"]))
+            assert _rescued_schedules(mgr) == []
+            assert rec._native_schedules == []
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_promoted_schedule_is_not_promoted_again_on_the_next_prompt(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await _arm_and_interrupt(mgr, "DURATION_PROMPT")
+            first = _rescued_schedules(mgr)
+            assert len(first) == 1
+
+            # Two more prompts: still exactly one durable copy of that timer.
+            for text in ("SECOND", "THIRD"):
+                res = await mgr.send_prompt("ws:agy", text, source="web", allow_steer=False)
+                assert res["ok"] is True
+                await _wait_for(
+                    mgr,
+                    lambda s, t=text: any("Reply to: " + t in str(m.get("text")) for m in s["messages"]),
+                )
+                rows = _rescued_schedules(mgr)
+                assert [r["id"] for r in rows] == [first[0]["id"]], f"{text} duplicated the schedule"
+                assert mgr._sessions["ws:agy"]._native_schedules == []
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_rescued_one_shot_with_under_a_minute_left_is_clamped_to_a_minute(tmp_path: Path) -> None:
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "DURATION_PROMPT", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+            # Rewind the timer so only 10s remain: below the scheduler's 1-minute floor.
+            mgr._sessions["ws:agy"]._native_schedules[0]["fire_at"] = time.time() + 10
+            before = time.time()
+            res = await mgr.send_prompt("ws:agy", "FOLLOW_UP", source="web", allow_steer=False)
+            assert res["ok"] is True
+            await _wait_for(mgr, lambda s: any("Reply to: FOLLOW_UP" in str(m.get("text")) for m in s["messages"]))
+            rows = _rescued_schedules(mgr)
+            assert len(rows) == 1
+            assert rows[0]["next_run_at"] >= int(before) + 60
+            assert rows[0]["next_run_at"] <= int(time.time()) + 62
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_schedule_killed_by_the_agent_never_fires(tmp_path: Path) -> None:
+    """The agent's manage_task kill wins over the rescue, so the schedule never fires.
+
+    Every prompt interrupts agy's timers, including the one whose turn cancels the schedule:
+    the rescue has already made it durable by the time the kill lands. The kill names the
+    background task agy reported when arming, and that cancels the durable copy too.
+    """
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "KILL_SCHEDULE", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+            assert len(mgr._sessions["ws:agy"]._native_schedules) == 1
+
+            res = await mgr.send_prompt("ws:agy", "KILL_IT", source="web", allow_steer=False)
+            assert res["ok"] is True
+            killed = lambda s: any(  # noqa: E731
+                "Killed task" in str(t.get("summary")) for m in s["messages"] for t in m.get("tools") or []
+            )
+            await _wait_for(mgr, killed)
+
+            # Rescued a moment earlier, then cancelled by the kill: it will never fire.
+            rows = _rescued_schedules(mgr)
+            assert len(rows) == 1
+            assert rows[0]["status"] == "cancelled" and rows[0]["next_run_at"] is None
+            rec = mgr._sessions["ws:agy"]
+            assert rec._native_schedules == [] and rec._rescued_schedule_ids == {}
+
+            # A later prompt finds nothing to rescue: still exactly one row, still cancelled.
+            await mgr.send_prompt("ws:agy", "LATER", source="web", allow_steer=False)
+            await _wait_for(mgr, lambda s: any("Reply to: LATER" in str(m.get("text")) for m in s["messages"]))
+            rows = _rescued_schedules(mgr)
+            assert [r["status"] for r in rows] == ["cancelled"]
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_manage_task_that_does_not_cancel_leaves_armed_schedules_alone(tmp_path: Path) -> None:
+    """Only a cancelling manage_task drops a schedule; listing or reading tasks must not."""
+
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "DURATION_PROMPT", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+            rec = mgr._sessions["ws:agy"]
+            assert len(rec._native_schedules) == 1
+
+            # The agent inspects its tasks without stopping any.
+            mgr._track_native_schedule(
+                rec,
+                {"toolCallId": "tc-manage-9", "name": "manage_task", "status": "completed",
+                 "rawInput": {"Action": "list"}},
+                False,
+            )
+            assert len(rec._native_schedules) == 1
+            # A kill naming some other task leaves this schedule armed.
+            mgr._track_native_schedule(
+                rec,
+                {"toolCallId": "tc-manage-9", "name": "manage_task", "status": "completed",
+                 "rawInput": {"Action": "kill", "TaskId": "conv/task-77"}},
+                False,
+            )
+            assert len(rec._native_schedules) == 1
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_replayed_schedule_tool_calls_are_never_rescued(tmp_path: Path) -> None:
+    """History replayed by session/load is a record of the past, not a live timer."""
+    async def _arm() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "DURATION_PROMPT", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+        finally:
+            await mgr.stop()
+
+    async def _replay_then_prompt() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            # Loading the saved session replays past tool calls, so the schedule call above
+            # arrives again as a live-looking tool_call while _replaying is set.
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            rec = mgr._sessions["ws:agy"]
+            assert _schedule_tools_in(rec), "the replayed history should carry the schedule call"
+            assert rec._native_schedules == [], "a replayed schedule call must not arm a timer"
+            res = await mgr.send_prompt("ws:agy", "AFTER_REPLAY", source="web", allow_steer=False)
+            assert res["ok"] is True
+            await _wait_for(mgr, lambda s: any("Reply to: AFTER_REPLAY" in str(m.get("text")) for m in s["messages"]))
+            assert _rescued_schedules(mgr) == []
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_arm())
+    asyncio.run(_replay_then_prompt())
 
 
 def test_background_task_keeps_session_waiting_after_end_turn_and_holds_prompts(tmp_path: Path) -> None:

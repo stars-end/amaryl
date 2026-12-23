@@ -130,6 +130,9 @@ def create_acp_app(
         )
 
     scheduler = ScheduleScheduler(schedule_store, _deliver_schedule, clock=effective_clock)
+    # A native schedule the manager rescues arrives through the store, not this route: the
+    # loop must recompute its next wake or it would sleep past the new schedule.
+    mgr._on_schedules_changed = scheduler.wake
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
