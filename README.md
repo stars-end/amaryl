@@ -273,6 +273,7 @@ Copy `config.example.toml` or run `amaryl init`. Every field can also be overrid
 - [Evals Ledger & Optional Magpie Schema](docs/EVALS_SCHEMA.md)
 - [Web PWA Spec](docs/WEB_SPEC.md)
 - [Board Architecture Spec](docs/SPEC.md)
+- [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
 
 ## Development & Tests
