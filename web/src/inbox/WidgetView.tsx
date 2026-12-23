@@ -2,7 +2,7 @@
  * Renderer for session widgets (widget protocol v1, `amaryl-widget` blocks).
  *
  * A widget is a discussion artifact an agent put in its reply: a choice list, a
- * comparison, a table, a diagram, a gallery, a KPI strip, a chart or a diff. The server has already validated
+ * comparison, a table, a diagram, a gallery, a KPI strip, a chart, a diff or a checklist. The server has already validated
  * and parsed it (amaryl/widgets.py) and attached it to the assistant message;
  * the client never parses widget fences itself.
  *
@@ -19,7 +19,7 @@
  * reaching the browser falls back to inert text instead of rendering.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Maximize2, Workflow } from 'lucide-react'
+import { Ban, Check, Circle, Maximize2, Minus, Workflow, X } from 'lucide-react'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
 import { isSafeImageSrc } from '@/components/chat-blocks/schema'
@@ -28,6 +28,8 @@ import { cn } from '@/lib/utils'
 import type {
   WidgetChartSeries,
   WidgetChartTone,
+  WidgetChecklist,
+  WidgetChecklistStatus,
   WidgetChartType,
   WidgetChoiceOption,
   WidgetChoices,
@@ -57,6 +59,10 @@ const MAX_DIFF_LINES = 200
 const MAX_DIFF_LINE_CHARS = 400
 const MAX_DIFF_TEXT_CHARS = 4_000
 const DIFF_COLLAPSE_THRESHOLD = 20
+const CHECKLIST_STATUSES: readonly WidgetChecklistStatus[] = ['done', 'pending', 'blocked', 'failed', 'skipped']
+const MAX_CHECKLIST_ITEMS = 30
+const MAX_CHECKLIST_LABEL_CHARS = 200
+const MAX_CHECKLIST_NOTE_CHARS = 300
 
 const MAX_DIAGRAM_CHARS = 8_000
 const MAX_WIDGET_CHARS = 32_000
@@ -290,6 +296,30 @@ function diffFits(widget: Extract<WidgetV1, { kind: 'diff' }>): boolean {
   return isDiffTextBlock(raw.before) && isDiffTextBlock(raw.after)
 }
 
+const CHECKLIST_KEYS = new Set(['kind', 'title', 'items'])
+const CHECKLIST_ITEM_KEYS = new Set(['label', 'status', 'note'])
+
+function checklistFits(widget: Extract<WidgetV1, { kind: 'checklist' }>): boolean {
+  if (!widgetFits(widget)) return false
+  const raw = widget as unknown as UnknownRecord
+  if (raw.kind !== 'checklist') return false
+  if (!onlyKeys(raw, CHECKLIST_KEYS)) return false
+  if (raw.title !== undefined && !isPlainLabel(raw.title, MAX_TITLE_CHARS)) return false
+  if (!Array.isArray(raw.items) || raw.items.length < 1 || raw.items.length > MAX_CHECKLIST_ITEMS) return false
+  return raw.items.every((item) => {
+    if (!isRecord(item) || !onlyKeys(item, CHECKLIST_ITEM_KEYS)) return false
+    if (!isPlainLabel(item.label, MAX_CHECKLIST_LABEL_CHARS)) return false
+    if (
+      typeof item.status !== 'string' ||
+      !(CHECKLIST_STATUSES as readonly string[]).includes(item.status)
+    ) {
+      return false
+    }
+    if (item.note !== undefined && !isPlainLabel(item.note, MAX_CHECKLIST_NOTE_CHARS)) return false
+    return true
+  })
+}
+
 function WidgetFallback({ kind }: { kind: Exclude<WidgetV1['kind'], 'choices'> }) {
   return (
     <div
@@ -471,7 +501,9 @@ function WidgetTitle({ title, kind }: { title?: string; kind: WidgetV1['kind'] }
                 ? 'Chart'
                 : kind === 'diff'
                   ? 'Diff'
-                  : 'Choices'
+                  : kind === 'checklist'
+                    ? 'Checklist'
+                    : 'Choices'
   return <h3 className="m-0 text-[14px] leading-5 font-semibold tracking-tight text-foreground">{label}</h3>
 }
 
@@ -1658,6 +1690,123 @@ function DiffWidget({ widget }: { widget: WidgetDiff }) {
   )
 }
 
+const CHECKLIST_STATUS_LABELS: Record<WidgetChecklistStatus, string> = {
+  done: 'Done',
+  pending: 'Pending',
+  blocked: 'Blocked',
+  failed: 'Failed',
+  skipped: 'Skipped',
+}
+
+function checklistStatusClass(status: WidgetChecklistStatus): string {
+  switch (status) {
+    case 'done':
+      return 'border-[var(--live-bg)] bg-[var(--live-bg)] text-[var(--color-live)]'
+    case 'blocked':
+      return 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-[var(--color-attn)]'
+    case 'failed':
+      return 'border-[var(--risk-border)] bg-[var(--risk-bg)] text-[var(--color-risk)]'
+    default:
+      return 'border-border bg-muted/60 text-muted-foreground'
+  }
+}
+
+function ChecklistStatusIcon({ status }: { status: WidgetChecklistStatus }) {
+  const props = { 'data-testid': 'checklist-status-icon', 'aria-hidden': true, className: 'size-3 shrink-0' }
+  switch (status) {
+    case 'done':
+      return <Check {...props} />
+    case 'pending':
+      return <Circle {...props} />
+    case 'blocked':
+      return <Ban {...props} />
+    case 'failed':
+      return <X {...props} />
+    default:
+      return <Minus {...props} />
+  }
+}
+
+/**
+ * Display-only checklist: each item shows a status icon plus a visible text
+ * status label (never colour alone), and the group carries a counts summary.
+ * Labels and notes are rendered as text nodes and wrap inside a capped width.
+ */
+function ChecklistWidget({ widget }: { widget: WidgetChecklist }) {
+  const counts: Record<WidgetChecklistStatus, number> = {
+    done: 0,
+    pending: 0,
+    blocked: 0,
+    failed: 0,
+    skipped: 0,
+  }
+  for (const item of widget.items) counts[item.status] += 1
+  const total = widget.items.length
+  const itemWord = total === 1 ? 'item' : 'items'
+  const summaryParts = CHECKLIST_STATUSES.map((status) => `${counts[status]} ${status}`)
+  const summary = `${total} ${itemWord} · ${summaryParts.join(' · ')}`
+  const ariaLabel = `Checklist${widget.title ? `: ${widget.title}` : ''}. ${total} ${itemWord}: ${summaryParts.join(', ')}.`
+
+  return (
+    <div
+      data-testid="widget-checklist"
+      data-widget-kind="checklist"
+      role="group"
+      aria-label={ariaLabel}
+      className="@container flex min-w-0 max-w-[760px] flex-col gap-2"
+    >
+      <WidgetTitle title={widget.title} kind="checklist" />
+      <span
+        data-testid="checklist-summary"
+        className="min-w-0 break-words text-[11px] text-muted-foreground"
+      >
+        {summary}
+      </span>
+      <ul
+        data-testid="checklist-items"
+        className="m-0 flex min-w-0 list-none flex-col divide-y divide-border overflow-hidden rounded-md border border-border bg-card p-0"
+      >
+        {widget.items.map((item, i) => (
+          <li
+            key={`${item.label}-${i}`}
+            data-testid="checklist-item"
+            data-status={item.status}
+            className="flex min-w-0 items-start gap-2 px-2.5 py-2"
+          >
+            <span
+              data-testid="checklist-status"
+              data-status={item.status}
+              className={cn(
+                'mt-0.5 inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] leading-4 font-medium',
+                checklistStatusClass(item.status),
+              )}
+            >
+              <ChecklistStatusIcon status={item.status} />
+              <span>{CHECKLIST_STATUS_LABELS[item.status]}</span>
+            </span>
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span
+                data-testid="checklist-label"
+                className="min-w-0 break-words whitespace-pre-wrap text-[12.5px] leading-5 text-foreground"
+              >
+                {item.label}
+              </span>
+              {item.note ? (
+                <span
+                  data-testid="checklist-note"
+                  className="min-w-0 break-words whitespace-pre-wrap text-[11px] leading-4 text-muted-foreground"
+                >
+                  {item.note}
+                </span>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /** One validated widget, by kind. Unknown kinds render nothing rather than guessing. */
 export function WidgetView({
   widget,
@@ -1683,6 +1832,8 @@ export function WidgetView({
       return chartFits(widget) ? <ChartWidget widget={widget} /> : <WidgetFallback kind="chart" />
     case 'diff':
       return diffFits(widget) ? <DiffWidget widget={widget} /> : <WidgetFallback kind="diff" />
+    case 'checklist':
+      return checklistFits(widget) ? <ChecklistWidget widget={widget} /> : <WidgetFallback kind="checklist" />
     default:
       return null
   }

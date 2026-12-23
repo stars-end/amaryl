@@ -59,7 +59,7 @@ function renderReadingPane(widgets: unknown[]): string {
 }
 
 describe('inbox widget rendering from the published schema examples', () => {
-  it('renders the table, compare, diagram, gallery, kpi_strip, chart and diff examples in the reading pane', () => {
+  it('renders the table, compare, diagram, gallery, kpi_strip, chart, diff and checklist examples in the reading pane', () => {
     const html = renderReadingPane([
       examples.table,
       examples.compare,
@@ -68,6 +68,7 @@ describe('inbox widget rendering from the published schema examples', () => {
       examples.kpi_strip,
       examples.chart,
       examples.diff,
+      examples.checklist,
     ])
     assert.match(html, /data-testid="inbox-reading-pane"/)
     assert.match(html, /data-testid="artifact-pane"/)
@@ -89,6 +90,9 @@ describe('inbox widget rendering from the published schema examples', () => {
     assert.match(html, /https:\/\/example\.com\/screens\/before\.png/)
     assert.match(html, /data-testid="widget-diff"/)
     assert.match(html, /src\/retry\.py/)
+    assert.match(html, /data-testid="widget-checklist"/)
+    assert.match(html, /Release steps/)
+    assert.match(html, /data-testid="checklist-label"[^>]*>Unit tests pass/)
     assert.doesNotMatch(html, /ask-approve/)
   })
 
@@ -789,6 +793,131 @@ describe('diff defensive validation and safe rendering', () => {
       assert.match(html, /data-testid="widget-fallback"/)
       assert.match(html, /data-widget-kind="diff"/)
       assert.doesNotMatch(html, /data-testid="widget-diff"/)
+    }
+  })
+})
+
+
+describe('checklist defensive validation and safe rendering', () => {
+  const validChecklist = () => ({
+    kind: 'checklist',
+    title: 'Release checks',
+    items: [
+      { label: 'Unit tests pass', status: 'done', note: '412 passed in 3.1s' },
+      { label: 'Integration suite queued', status: 'pending' },
+      { label: 'Waiting on security sign-off', status: 'blocked', note: 'Owner review pending' },
+      { label: 'Canary rollout', status: 'failed', note: 'Replica lag peaked at 4.2s' },
+      { label: 'Docs refresh', status: 'skipped' },
+    ],
+  })
+
+  it('renders every status with an icon plus a text label, counts summary, wrap and width cap', () => {
+    const widget = validChecklist()
+    widget.items[0].label = `Long label ${'that keeps going '.repeat(8)}end`
+    const html = renderWidget(widget)
+    assert.match(html, /data-testid="widget-checklist"/)
+    assert.match(html, /data-widget-kind="checklist"/)
+    assert.match(html, /role="group"/)
+    assert.match(
+      html,
+      /aria-label="Checklist: Release checks\. 5 items: 1 done, 1 pending, 1 blocked, 1 failed, 1 skipped\."/,
+    )
+    assert.match(
+      html,
+      /data-testid="checklist-summary"[^>]*>5 items · 1 done · 1 pending · 1 blocked · 1 failed · 1 skipped/,
+    )
+    assert.equal((html.match(/data-testid="checklist-item"/g) || []).length, 5)
+    assert.equal((html.match(/data-testid="checklist-status-icon"/g) || []).length, 5)
+    assert.match(html, /aria-hidden="true"/)
+    for (const status of ['done', 'pending', 'blocked', 'failed', 'skipped']) {
+      assert.match(html, new RegExp(`data-testid="checklist-item"[^>]*data-status="${status}"`))
+      assert.match(html, new RegExp(`data-testid="checklist-status"[^>]*data-status="${status}"`))
+    }
+    for (const label of ['Done', 'Pending', 'Blocked', 'Failed', 'Skipped']) {
+      assert.match(html, new RegExp(`>${label}</span>`))
+    }
+    assert.match(html, /max-w-\[760px\]/)
+    assert.match(html, /break-words/)
+    assert.match(html, /whitespace-pre-wrap/)
+    assert.match(html, /min-w-0/)
+    assert.match(html, /live-bg/)
+    assert.match(html, /attn-bg/)
+    assert.match(html, /risk-bg/)
+    assert.match(html, /data-testid="checklist-label"[^>]*>Long label/)
+    assert.match(html, /data-testid="checklist-note"[^>]*>412 passed in 3\.1s/)
+    assert.doesNotMatch(html, /<button|<input|<a\s|<select|<textarea|type="checkbox"/)
+    assert.doesNotMatch(html, /Approve|Send|Defer/)
+  })
+
+  it('accepts the 30-item, 200-char label and 300-char note limits', () => {
+    const html = renderWidget({
+      kind: 'checklist',
+      items: Array.from({ length: 30 }, (_, i) => ({
+        label: `${i} ${'x'.repeat(200 - String(i).length - 1)}`,
+        status: 'done',
+        note: 'y'.repeat(300),
+      })),
+    })
+    assert.match(html, /data-testid="widget-checklist"/)
+    assert.equal((html.match(/data-testid="checklist-item"/g) || []).length, 30)
+    assert.match(html, /data-testid="checklist-summary"[^>]*>30 items · 30 done · 0 pending/)
+  })
+
+  it('renders safe literal characters as text, never markup', () => {
+    const html = renderWidget({
+      kind: 'checklist',
+      title: 'a & b and 3 > 2',
+      items: [{ label: 'check a + b', status: 'pending', note: '1 + 2 and 3 > 2' }],
+    })
+    assert.match(html, /data-testid="widget-checklist"/)
+    const { document } = parseHTML(`<html><body>${html}</body></html>`)
+    assert.equal(document.querySelector('h3')?.textContent, 'a & b and 3 > 2')
+    assert.equal(document.querySelector('[data-testid="checklist-label"]')?.textContent, 'check a + b')
+    assert.equal(document.querySelector('[data-testid="checklist-note"]')?.textContent, '1 + 2 and 3 > 2')
+  })
+
+  it('falls back for extra keys at every depth, bad shapes, oversize input, booleans and HTML-looking text', () => {
+    const cases = [
+      { ...validChecklist(), onclick: 'alert(1)' },
+      { ...validChecklist(), id: 'widget-id-not-allowed' },
+      { ...validChecklist(), items: [{ ...validChecklist().items[0], extra: 1 }] },
+      { ...validChecklist(), items: [{ ...validChecklist().items[0], detail: 'old', meta: 'old' }] },
+      { kind: 'checklist', items: [] },
+      { kind: 'checklist', items: Array.from({ length: 31 }, () => ({ label: 'Step', status: 'done' })) },
+      { kind: 'checklist' },
+      { kind: 'checklist', items: 'not a list' },
+      { kind: 'checklist', items: ['not an object'] },
+      { kind: 'checklist', items: [{ label: 'Step' }] },
+      { kind: 'checklist', items: [{ status: 'done' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'complete' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'pass' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: true }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 7 }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: null }] },
+      { kind: 'checklist', items: [{ label: true, status: 'done' }] },
+      { kind: 'checklist', items: [{ label: 7, status: 'done' }] },
+      { kind: 'checklist', items: [{ label: '', status: 'done' }] },
+      { kind: 'checklist', items: [{ label: '   ', status: 'done' }] },
+      { kind: 'checklist', items: [{ label: 'x'.repeat(201), status: 'done' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'done', note: '' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'done', note: '   ' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'done', note: true }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'done', note: 7 }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'done', note: 'x'.repeat(301) }] },
+      { ...validChecklist(), title: '<script>alert(1)</script>' },
+      { ...validChecklist(), title: '&amp;' },
+      { ...validChecklist(), title: true },
+      { kind: 'checklist', items: [{ label: '<img src=x onerror=alert(1)>', status: 'done' }] },
+      { kind: 'checklist', items: [{ label: '<b>bold</b>', status: 'done' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'done', note: 'see javascript:alert(1)' }] },
+      { kind: 'checklist', items: [{ label: 'Step', status: 'done', note: '<i>note</i>' }] },
+    ]
+    for (const widget of cases) {
+      const html = renderWidget(widget)
+      assert.match(html, /data-testid="widget-fallback"/)
+      assert.match(html, /data-widget-kind="checklist"/)
+      assert.doesNotMatch(html, /data-testid="widget-checklist"/)
+      assert.doesNotMatch(html, /<script|<img|<b>|<i>/i)
     }
   })
 })

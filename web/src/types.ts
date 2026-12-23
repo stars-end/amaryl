@@ -747,6 +747,20 @@ export interface WidgetDiffBeforeAfter extends WidgetDiffBase {
 
 export type WidgetDiff = WidgetDiffUnified | WidgetDiffBeforeAfter
 
+export type WidgetChecklistStatus = 'done' | 'pending' | 'blocked' | 'failed' | 'skipped'
+
+export interface WidgetChecklistItem {
+  label: string
+  status: WidgetChecklistStatus
+  note?: string
+}
+
+export interface WidgetChecklist {
+  kind: 'checklist'
+  title?: string
+  items: WidgetChecklistItem[]
+}
+
 export type WidgetV1 =
   | WidgetChoices
   | WidgetCompare
@@ -756,6 +770,7 @@ export type WidgetV1 =
   | WidgetKpiStrip
   | WidgetChart
   | WidgetDiff
+  | WidgetChecklist
 export type WidgetKind = WidgetV1['kind']
 
 // --- Decision Artifact v1 (decision-card-layout.v1 + live refs) ---
@@ -828,6 +843,11 @@ export interface DecisionDiffBeforeAfterArtifact extends DecisionArtifactBase {
 }
 
 export type DecisionDiffArtifact = DecisionDiffUnifiedArtifact | DecisionDiffBeforeAfterArtifact
+
+export interface DecisionChecklistArtifact extends DecisionArtifactBase {
+  kind: 'checklist'
+  items: WidgetChecklistItem[]
+}
 
 export interface DecisionLivePoolArtifact extends DecisionArtifactBase {
   kind: 'live_pool'
@@ -915,6 +935,7 @@ export type DecisionArtifact =
   | DecisionKpiStripArtifact
   | DecisionChartArtifact
   | DecisionDiffArtifact
+  | DecisionChecklistArtifact
   | DecisionLivePoolArtifact
   | DecisionLiveQuotaArtifact
   | DecisionLiveEvalsArtifact

@@ -5,7 +5,7 @@
  * resolved_live, warnings). This component re-validates the layout defensively
  * (fallback: one column in artifact order + warning), renders responsive
  * Canvas/GridRow containers via Tailwind container queries, reuses WidgetView
- * for inline table/compare/diagram/gallery/kpi_strip/chart/diff artifacts, and shows explicit
+ * for inline table/compare/diagram/gallery/kpi_strip/chart/diff/checklist artifacts, and shows explicit
  * `Live · <as_of>` or `Unavailable` chrome for live refs.
  *
  * Group C blocks (param_picker, approval_matrix) are controlled components:
@@ -135,6 +135,13 @@ function asWidget(artifact: DecisionArtifact): WidgetV1 | null {
     case 'diff': {
       // Strip the artifact id; WidgetView re-validates the closed diff shape
       // defensively (any extra or mode-mismatched key falls back).
+      const rest: Record<string, unknown> = { ...(artifact as unknown as Record<string, unknown>) }
+      delete rest.id
+      return rest as unknown as WidgetV1
+    }
+    case 'checklist': {
+      // Strip the artifact id; WidgetView re-validates the closed checklist
+      // shape defensively (any extra key or malformed item falls back).
       const rest: Record<string, unknown> = { ...(artifact as unknown as Record<string, unknown>) }
       delete rest.id
       return rest as unknown as WidgetV1

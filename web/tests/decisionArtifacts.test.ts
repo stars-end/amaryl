@@ -718,4 +718,57 @@ describe('DecisionArtifactView', () => {
     assert.match(html, /data-testid="diff-after"/)
     assert.match(html, /@\[560px\]:grid-cols-2/)
   })
+  it('renders a checklist artifact via WidgetView without gate controls and falls back on malformed items', () => {
+    const artifact = {
+      id: 'check',
+      kind: 'checklist',
+      title: 'Release checks',
+      items: [
+        { label: 'Unit tests pass', status: 'done', note: '412 passed in 3.1s' },
+        { label: 'Integration suite queued', status: 'pending' },
+        { label: 'Waiting on security sign-off', status: 'blocked', note: 'Owner review pending' },
+        { label: 'Canary rollout', status: 'failed', note: 'Replica lag peaked at 4.2s' },
+        { label: 'Docs refresh', status: 'skipped' },
+      ],
+    }
+    const layout = {
+      catalog_version: 'decision-card-layout.v1',
+      root: 'root',
+      elements: {
+        root: { type: 'Canvas', children: ['row'] },
+        row: { type: 'GridRow', columns: 1, children: ['a'] },
+        a: { type: 'Artifact', artifact_ref: 'check', children: [] },
+      },
+    }
+    const html = render({
+      view: fixtureView({ artifacts: [artifact], warnings: [], resolved_live: {}, layout }),
+      provenance: 'per helios · 5m',
+    })
+    assert.match(html, /data-artifact-kind="checklist"/)
+    assert.match(html, /data-testid="widget-checklist"/)
+    assert.match(html, /data-testid="checklist-summary"[^>]*>5 items · 1 done · 1 pending · 1 blocked · 1 failed · 1 skipped/)
+    assert.match(html, /data-testid="checklist-label"[^>]*>Unit tests pass/)
+    assert.match(html, /data-testid="checklist-note"[^>]*>Owner review pending/)
+    assert.match(html, /per helios · 5m/)
+    const start = html.indexOf('data-testid="decision-artifact" data-artifact-id="check"')
+    assert.ok(start >= 0)
+    const slice = html.slice(start)
+    assert.doesNotMatch(slice, /<button|<input|<a\s|<select|<textarea/)
+    assert.doesNotMatch(slice, /Approve|Send|Defer/)
+
+    for (const bad of [
+      { ...artifact, items: [] },
+      { ...artifact, items: [{ label: 'Step', status: 'complete' }] },
+      { ...artifact, items: [{ label: '<b>bad</b>', status: 'done' }] },
+      { ...artifact, onclick: 'alert(1)' },
+    ]) {
+      const malformed = render({
+        view: fixtureView({ artifacts: [bad], warnings: [], resolved_live: {}, layout }),
+      })
+      assert.match(malformed, /data-testid="widget-fallback"/)
+      assert.doesNotMatch(malformed, /data-testid="widget-checklist"/)
+      assert.doesNotMatch(malformed, /<script|<b>/i)
+    }
+  })
+
 })
