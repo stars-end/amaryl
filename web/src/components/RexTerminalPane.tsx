@@ -50,6 +50,10 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
   const [error, setError] = useState('')
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  /** How the last composer send reached the pane, as the backend reported it: 'submit' (one
+   *  atomic call on a Rex that supports it), 'send-enter' (the two-step path on an older Rex),
+   *  or '' before any send. Recorded for verification and readback; it never drives the UI. */
+  const [submitMethod, setSubmitMethod] = useState('')
   const viewportRef = useRef<HTMLDivElement>(null)
   const pinnedBottomRef = useRef(true)
   const htmlRef = useRef('')
@@ -200,6 +204,8 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
+          // One request carries the text and its Enter: the backend decides whether the Rex
+          // on PATH takes them atomically (`send --submit`) or as the two-step send + Enter.
           body: JSON.stringify({ text, press_enter: true }),
         })
         if (!resp.ok) {
@@ -210,6 +216,8 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
           if (prevCtx.length > 0) composerCtx?.onRestoreItems(target, prevCtx)
           return false
         }
+        const body = (await resp.json().catch(() => ({}))) as { method?: string }
+        setSubmitMethod(body?.method === 'submit' || body?.method === 'send-enter' ? body.method : '')
         setError('')
         pinnedBottomRef.current = true
         window.setTimeout(() => void fetchScreen(), 220)
@@ -252,6 +260,7 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
       data-state={screen?.state || 'loading'}
       data-wrap={wrap || undefined}
       data-transcript-size={transcriptSize}
+      data-submit={submitMethod || undefined}
     >
       <div
         ref={viewportRef}

@@ -62,6 +62,34 @@ def test_pane_screen_reuses_server_cached_inventory(monkeypatch) -> None:
     assert calls == 1
 
 
+def test_pane_input_api_reports_the_submit_method(monkeypatch) -> None:
+    """The route returns `method` as the pane helper reported it, so a readback against a
+    live Rex can tell the atomic path from the two-step one. The helper itself is covered
+    above; here it is replaced so the route is what is under test, not auth or Rex."""
+    from fastapi.testclient import TestClient
+    from amaryl.web.server import create_app
+
+    cfg = config.BoardConfig(demo=True)
+    seen: list[dict] = []
+
+    def fake_pane_input(_cfg, target, **kwargs):
+        seen.append({"target": target, **kwargs})
+        return {"ok": True, "target": target, "method": "submit"}
+
+    monkeypatch.setattr(rexapi, "pane_input", fake_pane_input)
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    client = TestClient(app)
+
+    resp = client.post("/api/pane-input/session-a:agy", json={"text": "hi", "press_enter": True})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "target": "session-a:agy", "method": "submit"}
+    # One request, one call to the helper: the composer's text and its Enter travel together.
+    (call,) = seen
+    assert call["target"] == "session-a:agy" and call["text"] == "hi" and call["key"] == ""
+    assert call["press_enter"] is True
+
+
 def test_review_targets_synthesizes_pinned_leads_without_rex_tab(tmp_path, monkeypatch) -> None:
     pins = tmp_path / "tab-sessions"
     pins.write_text(
@@ -214,6 +242,8 @@ def test_pane_input_uses_one_atomic_submit_call_on_a_capable_rex(monkeypatch) ->
     assert _pane_calls(fake) == [
         ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "ship it"]
     ]
+    # The response names the path, so a live readback can prove which one ran.
+    assert send(text="ship it") == {"ok": True, "target": "session-a:agy", "method": "submit"}
 
 
 def test_pane_input_atomic_submit_keeps_multiline_payloads_whole(monkeypatch) -> None:
@@ -232,17 +262,29 @@ def test_pane_input_atomic_submit_keeps_multiline_payloads_whole(monkeypatch) ->
     assert sum(1 for argv in _pane_calls(fake) if "send-key" in argv) == 0
 
 
-def test_pane_input_empty_text_submits_without_a_send(monkeypatch) -> None:
-    """Empty text (or only whitespace) is a bare Enter: `--submit` with no text argument, never `--submit ''`."""
+def test_pane_input_empty_text_is_a_bare_atomic_enter(monkeypatch) -> None:
+    """Empty text is a bare Enter through the same single call: `--submit` with no text
+    argument, never an empty-string argument and never a separate `send-key Enter`."""
     fake = _FakeRex(version="rex 1.0.2\n")
     send = _patched_pane_input(monkeypatch, fake)
 
     assert send(text="")["ok"] is True
-    assert send(text="   \n")["ok"] is True
 
     assert _pane_calls(fake) == [
         ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy"],
-        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy"],
+    ]
+
+
+def test_pane_input_whitespace_only_text_is_typed_verbatim(monkeypatch) -> None:
+    """Whitespace is something the composer typed (a deliberate blank line, say): it is
+    the text argument, not treated as empty."""
+    fake = _FakeRex(version="rex 1.0.2\n")
+    send = _patched_pane_input(monkeypatch, fake)
+
+    assert send(text="   \n")["ok"] is True
+
+    assert _pane_calls(fake) == [
+        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "   \n"],
     ]
 
 
@@ -327,13 +369,15 @@ def test_pane_input_falls_back_to_send_then_enter_on_an_older_rex(monkeypatch) -
     fake = _FakeRex(version="rex 1.0.1\n", submit=False)
     send = _patched_pane_input(monkeypatch, fake)
 
-    assert send(text="hello")["ok"] is True
+    result = send(text="hello")
+    assert result["ok"] is True
 
     # The existing behaviour, unchanged: paste, then a separate Enter key.
     assert _pane_calls(fake) == [
         ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "hello"],
         ["rex", "--autostart=false", "send-key", "-s", "founder", "-b", "demo-agy", "Enter"],
     ]
+    assert result == {"ok": True, "target": "session-a:agy", "method": "send-enter"}
 
 
 def test_pane_input_falls_back_when_a_newer_rex_rejects_submit_and_nothing_was_typed(monkeypatch) -> None:
@@ -410,7 +454,7 @@ def test_pane_input_key_path_is_unchanged_and_allowlisted(monkeypatch) -> None:
     fake = _FakeRex(version="rex 1.0.2\n")
     send = _patched_pane_input(monkeypatch, fake)
 
-    assert send(key="C-c") == {"ok": True, "target": "session-a:agy", "key": "C-c"}
+    assert send(key="C-c") == {"ok": True, "target": "session-a:agy", "key": "C-c", "method": "key"}
     assert send(key="Enter")["ok"] is True
     assert send(key="C-w")["ok"] is False  # not allowlisted: nothing runs
 

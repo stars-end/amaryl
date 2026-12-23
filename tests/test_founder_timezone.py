@@ -14,6 +14,7 @@ import pytest
 
 from amaryl import workers
 from amaryl.config import DEFAULT_TIMEZONE, BoardConfig, load_config
+from amaryl import config as _config
 
 
 def test_default_is_pacific_even_on_a_cet_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,3 +118,116 @@ def test_board_internals_emit_the_validated_zone_not_the_raw_config(timezone: st
     payload = poller.serialize_board_state(BoardConfig(timezone=timezone), {})
     assert payload["internals"]["timezone"] == DEFAULT_TIMEZONE
     assert payload["internals"]["timezone"] == BoardConfig(timezone=timezone).founder_timezone
+
+
+# ---- BROWSER=rex-open -----------------------------------------------------------------
+#
+# An agent Amaryl spawns runs on the host, but a URL it wants to open (an OAuth callback,
+# a worker's dev preview) is for the founder's own device. With `[board] browser = "rex-open"`
+# every spawned agent gets `BROWSER=rex-open`, the Rex helper that forwards the localhost
+# port and opens the link on the founder's paired device. Off unless configured, and
+# never wired when the helper is missing from PATH (a dangling BROWSER breaks every URL
+# open in the agent). Amaryl does not forward ports itself: that is Rex's job.
+
+
+def test_browser_is_off_by_default_and_leaves_the_host_browser_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BROWSER", "firefox")
+    monkeypatch.delenv("AMARYL_BROWSER", raising=False)
+    assert BoardConfig().browser == ""
+    assert BoardConfig().agent_env()["BROWSER"] == "firefox"  # inherited, untouched
+    assert workers._sanitized_env()["BROWSER"] == "firefox"
+
+
+def test_browser_loads_from_the_config_file_and_from_the_env(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[board]\nbrowser = "rex-open"\n', encoding="utf-8")
+    assert load_config(path).browser == "rex-open"
+    monkeypatch.setenv("AMARYL_BROWSER", "rex-open")
+    assert load_config(None).browser == "rex-open"
+
+
+def test_unknown_browser_value_is_rejected_at_load(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[board]\nbrowser = "xdg-open"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="browser"):
+        load_config(path)
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr("os.environ", {**os.environ, "AMARYL_BROWSER": "open -a Safari"})
+    try:
+        with pytest.raises(ValueError, match="browser"):
+            load_config(None)
+    finally:
+        monkey.undo()
+
+
+def _rex_open_installed(name: str) -> str | None:
+    """Pretend the Rex helper is installed, and nothing else changed on PATH."""
+    return "/usr/bin/rex-open" if name == "rex-open" else None
+
+
+def test_agent_env_sets_rex_open_when_configured_and_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BROWSER", "firefox")
+    monkeypatch.setattr(_config.shutil, "which", _rex_open_installed)
+    env = BoardConfig(browser="rex-open").agent_env()
+    assert env["BROWSER"] == "rex-open"
+    # An explicit base is respected and overridden for BROWSER, exactly as for TZ.
+    env = BoardConfig(browser="rex-open").agent_env({"BROWSER": "firefox", "KEEP": "1"})
+    assert env == {"TZ": DEFAULT_TIMEZONE, "BROWSER": "rex-open", "KEEP": "1"}
+
+
+def test_agent_env_never_leaves_a_dangling_browser_when_rex_open_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configured but absent from PATH: the host value stays, so a URL open still works."""
+    monkeypatch.setenv("BROWSER", "firefox")
+    monkeypatch.setattr(_config.shutil, "which", lambda name: None)
+    assert BoardConfig(browser="rex-open").agent_env()["BROWSER"] == "firefox"
+    monkeypatch.delenv("BROWSER")
+    assert "BROWSER" not in BoardConfig(browser="rex-open").agent_env()
+
+
+def test_worker_env_sets_rex_open_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BROWSER", "firefox")
+    monkeypatch.setattr(workers.shutil, "which", _rex_open_installed)
+    assert workers._sanitized_env(browser="rex-open")["BROWSER"] == "rex-open"
+    # Unconfigured workers never touch BROWSER.
+    assert workers._sanitized_env()["BROWSER"] == "firefox"
+    # Configured but not installed: no dangling value.
+    monkeypatch.setattr(workers.shutil, "which", lambda name: None)
+    assert workers._sanitized_env(browser="rex-open")["BROWSER"] == "firefox"
+
+
+def test_worker_launch_command_env_has_rex_open_browser(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end: a real local worker launch spawns its runner with BROWSER=rex-open."""
+    monkeypatch.setenv("BROWSER", "firefox")
+    monkeypatch.setattr(workers.shutil, "which", _rex_open_installed)
+    seen = tmp_path / "env.txt"
+    runner = tmp_path / "runner.sh"
+    runner.write_text(f'#!/bin/sh\nprintf %s "$BROWSER" > "{seen}"\n', encoding="utf-8")
+    runner.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (repo / "f").write_text("x")
+    subprocess.run([*git, "add", "f"], check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    adapter = workers.LocalWorktreeWorkerAdapter(
+        base_dir=tmp_path / "wt",
+        state_file=tmp_path / "workers.json",
+        runner_cmd=[str(runner)],
+        timezone="Asia/Tokyo",
+        browser="rex-open",
+    )
+    res = adapter.launch(workers.WorkerLaunchRequest("bd-x", str(repo), "do it"))
+    assert res.ok, res.error
+    for _ in range(50):
+        if seen.exists() and seen.read_text().strip():
+            break
+        time.sleep(0.1)
+    assert seen.read_text().strip() == "rex-open"
+
+
+def test_resolve_worker_adapters_get_the_configured_browser() -> None:
+    cfg = BoardConfig(browser="rex-open", workers_adapter="local")
+    assert workers.resolve_worker_adapter(cfg).browser == "rex-open"
+    cfg = BoardConfig(browser="rex-open", workers_adapter="command")
+    assert workers.resolve_worker_adapter(cfg).browser == "rex-open"
