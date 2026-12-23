@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from amaryl.config import load_config
 
 import amaryl.asks as asks
@@ -134,8 +136,11 @@ def _fake_store(
     monkeypatch.setattr(backend, "_bd_json_result", lambda c, a: backend._BdJsonResult(fake_bd_json(c, a), True))
     monkeypatch.setattr(asks, "_recent_duplicate", lambda *_a: False)
     monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "")
+    # The upstream read stays in the writer's own hands: no `_blocked_work` on the issue
+    # leaves it for the outcome step to fetch, so a case can time that read too.
+    upstream: list[dict] | None = []
     monkeypatch.setattr(asks, "write_confirmed_answer", lambda _cfg, _issue, _mode, body: (True, "written"))
-    monkeypatch.setattr(asks, "_mark_blocked_answered_with_deps", lambda _cfg, _gid: ("", [_open("w-1", "Ship the retry patch")]))
+    monkeypatch.setattr(asks, "_mark_blocked_answered_with_deps", lambda _cfg, _gid: ("", upstream))
     monkeypatch.setattr("amaryl.rexapi.start_delivery", lambda *_a: _StubDelivery())
     backend.clear_read_caches()
     cfg = load_config(demo=True)
@@ -231,6 +236,169 @@ def test_an_unreadable_upstream_graph_returns_no_outcome(monkeypatch, tmp_path: 
     result = answer(cfg, "g-1", "Ship behind flag")
     assert result["ok"] is True, result
     assert "outcome" not in result, result
+
+
+# ---- the owner hears first: delivery never waits on the dependency graph -------------
+
+
+class _RecordingDelivery:
+    """Delivery stub that records when it started, beside every dependency read."""
+
+    status = "started"
+    message = "delivery started"
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str]] = []
+
+    def as_json(self) -> dict:
+        return {"target": "w-1", "status": "started", "message": "delivery started"}
+
+
+def _record_events(monkeypatch, *, down_rows=None, down_sleep=0.0, down_raises=False):
+    """One timeline: every dependency read and the delivery start land on it in order."""
+    import time
+
+    delivery = _RecordingDelivery()
+    real_result = backend._bd_json_result
+
+    def timed_read(cfg_, args):
+        if args[1:3] == ["dep", "list"]:
+            direction = args[args.index("--direction") + 1]
+            delivery.events.append((f"dep:{direction}", str(args[3])))
+            if direction == "down":
+                if down_raises:
+                    raise RuntimeError("bd dep list crashed mid-read")
+                if down_sleep:
+                    time.sleep(down_sleep)
+                return backend._BdJsonResult(list(down_rows or []), True)
+        return real_result(cfg_, args)
+
+    def start(_cfg, issue):
+        delivery.events.append(("delivery", str(issue.get("id"))))
+        return delivery
+
+    monkeypatch.setattr(backend, "_bd_json_result", timed_read)
+    monkeypatch.setattr("amaryl.rexapi.start_delivery", start)
+    return delivery
+
+
+def test_delivery_starts_before_any_dependency_read(monkeypatch, tmp_path: Path) -> None:
+    """The owner is told the gate is resolved at once; the graph read for the outcome is
+    only a courtesy to the founder and must never delay it."""
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
+    delivery = _record_events(monkeypatch, down_rows=[])
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is True, result
+    kinds = [name for name, _ in delivery.events]
+    assert kinds.index("delivery") == 0, delivery.events
+    assert result["outcome"]["state"] == "dispatched", result
+
+
+def test_a_slow_dependency_read_yields_no_outcome_and_never_delays_the_answer(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The outcome reads share one short time bound: past it the answer is still saved and
+    delivered, with no outcome rather than one found too late."""
+    import time
+
+    budget = 0.3
+    monkeypatch.setattr(asks, "OUTCOME_TIME_BUDGET_SECONDS", budget, raising=False)
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
+    delivery = _record_events(monkeypatch, down_rows=[], down_sleep=0.2)
+    started = time.monotonic()
+    result = answer(cfg, "g-1", "Ship behind flag")
+    elapsed = time.monotonic() - started
+    assert result["ok"] is True, result
+    assert "outcome" not in result, result
+    assert result["delivery"]["status"] == "started", result
+    assert [name for name, _ in delivery.events].index("delivery") == 0, delivery.events
+    # One read that eats most of the bound leaves nothing for the next: two slow reads
+    # stop at the bound rather than each taking its own full pause.
+    assert elapsed < budget * 1.5, elapsed
+
+
+def test_a_raising_dependency_read_never_fails_a_saved_answer(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
+    delivery = _record_events(monkeypatch, down_raises=True)
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is True, result
+    assert "outcome" not in result, result
+    assert result["delivery"]["status"] == "started", result
+    assert [name for name, _ in delivery.events].index("delivery") == 0, delivery.events
+
+
+def test_a_raising_outcome_step_never_fails_a_saved_answer(monkeypatch, tmp_path: Path) -> None:
+    """Any failure in the outcome step is contained: the decision is already written."""
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
+
+    def explode(*_a, **_k):
+        raise RuntimeError("dependency graph exploded")
+
+    monkeypatch.setattr("amaryl.rexapi.answer_outcome_for", explode)
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is True, result
+    assert "outcome" not in result, result
+    assert result["delivery"]["status"] == "started", result
+
+
+# ---- the built-in Decline choice is a hold, never "Unblocked" ----------------------
+
+_DECLINE_BODIES = ("Decline", "  decline  ", "Decline: too broad for this quarter", "Decline\ntoo broad for this quarter")
+
+
+@pytest.mark.parametrize("body", _DECLINE_BODIES)
+def test_a_declined_gate_reports_a_hold_not_unblocked(monkeypatch, tmp_path: Path, body: str) -> None:
+    """A gate with no listed options offers Approve / Decline. Declining ends the work, so
+    it must never read as "Unblocked · ready for owner"."""
+    cfg, reads = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
+    result = answer(cfg, "g-1", body)
+    assert result["ok"] is True, result
+    assert result["outcome"] == {"state": "held", "unblocks": [], "blocked_by": []}, result
+    assert not any(a[1:3] == ["dep", "list"] for a in reads), reads
+
+
+@pytest.mark.parametrize("body", _DECLINE_BODIES)
+def test_a_demo_declined_gate_reports_a_hold_not_unblocked(body: str) -> None:
+    from amaryl.asks import demo_answer_outcome
+
+    assert demo_answer_outcome("demo-g1", body) == {"state": "held", "unblocks": [], "blocked_by": []}
+
+
+def test_an_option_named_decline_is_not_a_hold_unless_its_intent_says_so() -> None:
+    """Only the built-in Decline is a hold by its word. A listed option is judged by its
+    stated intent alone, never by what its label says."""
+    from amaryl.asks import explicit_intent
+
+    intents = {"Decline the swap": "resume", "Ship it": "defer"}
+    assert explicit_intent("Decline the swap", intents) == "resume"
+    assert explicit_intent("Ship it: after the soak", intents) == "defer"
+
+
+def test_an_approved_gate_is_not_a_hold() -> None:
+    """Approve lets the work run: the plain Approve / Decline card's other choice."""
+    from amaryl.asks import demo_answer_outcome
+
+    assert demo_answer_outcome("demo-g1", "Approve")["state"] == "dispatched"
+
+
+def test_a_declined_gate_still_wins_when_its_options_state_an_intent(monkeypatch, tmp_path: Path) -> None:
+    """An explicit intent is the authority: a listed option is never second-guessed."""
+    intents = {"Ship behind flag": "resume", "Wait for tests": "defer"}
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []}, feng_intents=intents)
+    assert answer(cfg, "g-1", "Ship behind flag")["outcome"]["state"] == "dispatched"
+    assert answer(cfg, "g-1", "Wait for tests")["outcome"]["state"] == "held"
+
+
+def test_a_declined_demo_answer_route_reports_a_hold(tmp_path: Path) -> None:
+    _cfg, client, payload_sha256 = _demo_cfg(tmp_path)
+    body = {"issue_id": "demo-g1", "body": "Decline: not this quarter", "mode": "a", "lead": ""}
+    digest = payload_sha256({"body": body["body"], "mode": body["mode"], "lead": body["lead"]})
+    cid = client.post("/api/auth/challenge", json={
+        "action": "answer", "issue_id": body["issue_id"], "payload_sha256": digest,
+    }).json()["challenge_id"]
+    res = client.post("/api/answer", json={**body, "challenge_id": cid})
+    assert res.status_code == 200, res.text
+    assert res.json()["outcome"] == {"state": "held", "unblocks": [], "blocked_by": []}, res.text
 
 
 def test_a_refused_answer_carries_no_outcome(monkeypatch, tmp_path: Path) -> None:

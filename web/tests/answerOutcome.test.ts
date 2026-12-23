@@ -111,10 +111,32 @@ describe('the strip copy names the result in the founder’s words', () => {
     assert.equal(s.detail, 'Ready for owner')
   })
 
-  it('toasts carry the same calm words', () => {
-    assert.equal(outcomeToast(dispatched), 'Decision saved, unblocked')
-    assert.equal(outcomeToast(held), 'Decision saved, hold recorded')
-    assert.equal(outcomeToast(blocked), 'Decision saved · work still on hold')
+  it('toasts carry the same words as the strip and name the blocker', () => {
+    assert.equal(outcomeToast(dispatched), 'Decision saved · unblocked')
+    assert.equal(outcomeToast(held), 'Decision saved · hold recorded')
+    assert.equal(outcomeToast(blocked), 'Decision saved · still blocked by Approve the migration plan (g-77)')
+  })
+
+  it('a long blocker title is clipped in the toast, keeping its id', () => {
+    const long = 'Approve the fixture migration plan for the burst quota rollout and the reader cutover'
+    const s = outcomeToast({ ...blocked, blocked_by: [{ id: 'fx-gate-migrate', title: long }] })
+    assert.equal(s, 'Decision saved · still blocked by Approve the fixture migration plan for the bu… (fx-gate-migrate)')
+    assert.ok(s.length < `Decision saved · still blocked by ${long} (fx-gate-migrate)`.length)
+    // Short titles are never touched.
+    assert.equal(
+      outcomeToast({ ...blocked, blocked_by: [{ id: 'g-77', title: 'Approve the migration plan' }] }),
+      'Decision saved · still blocked by Approve the migration plan (g-77)',
+    )
+  })
+
+  it('a blocker with no title is named by its id alone', () => {
+    assert.equal(outcomeToast({ ...blocked, blocked_by: [{ id: 'g-77', title: '' }] }), 'Decision saved · still blocked by g-77')
+  })
+
+  it('the strip and the toast name the same blocker', () => {
+    const one = { ...blocked, blocked_by: [blocked.blocked_by[0]] }
+    assert.equal(outcomeFor(one).detail, 'Approve the migration plan (g-77)')
+    assert.equal(outcomeToast(one), 'Decision saved · still blocked by Approve the migration plan (g-77)')
   })
 })
 
