@@ -21,6 +21,8 @@ import type {
   FleetActivityResponse,
   HealthResponse,
   HostStatusResponse,
+  OpenCodeSessionAsset,
+  OpenCodeSessionAssetPage,
   OpenCodeSessionSnapshot,
   PushSubscriptionPublic,
   PushSubscriptionsResponse,
@@ -1104,6 +1106,37 @@ export async function getOpenCodeMessages(
   )
   if (status >= 400) throw failure(status, data.detail, 'Failed to load OpenCode session')
   return data
+}
+
+/**
+ * One page of a session's media index. Resolves to an `available: false` page when the
+ * OpenCode server has no asset index; rejects only when Amaryl itself cannot be reached
+ * or the session id is rejected (400).
+ */
+export async function getOpenCodeSessionAssets(
+  sessionId: string,
+  opts: {
+    server?: string
+    cursor?: string | null
+    limit?: number
+    types?: OpenCodeSessionAsset['type'][]
+  } = {},
+): Promise<OpenCodeSessionAssetPage> {
+  const qs = ocServerQuery(opts.server, {
+    cursor: opts.cursor || undefined,
+    limit: opts.limit,
+    counts: opts.cursor ? undefined : 'true',
+  })
+  const params = new URLSearchParams(qs.startsWith('?') ? qs.slice(1) : qs)
+  for (const t of opts.types ?? []) params.append('type', t)
+  const all = params.toString()
+  const { status, data } = await fetchRetry<OpenCodeSessionAssetPage & { detail?: string }>(
+    `/api/opencode/sessions/${encodeURIComponent(sessionId)}/assets${all ? `?${all}` : ''}`,
+  )
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load session media')
+  // A pool-host pane loads bytes through the same server as its index page.
+  const serverQuery = qs.startsWith('?') ? `&${qs.slice(1)}` : ''
+  return { ...data, assets: data.assets.map((a) => (a.url && serverQuery ? { ...a, url: `${a.url}${serverQuery}` } : a)) }
 }
 
 export async function sendOpenCodePrompt(

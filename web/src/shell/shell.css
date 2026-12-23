@@ -175,8 +175,10 @@
   .am-pane-hd__title[data-redundant='true'] { display: none; }
   .am-role-badge.am-pane-hd__badge { height: 22px; }
   @container am-pane (max-width: 400px) {
-    /* Narrow column: Row 2 keeps its controls (view, text size); the secondary info badges give way. */
+    /* Narrow column: Row 2 keeps its controls (view, text size); the secondary info badges give way.
+       The Session Media toggle keeps its icon and drops its word. */
     .am-pane-hd__r2 .am-pane-hd__info { display: none; }
+    .am-pane-hd__medialabel { display: none; }
     .am-pane-hd__snippets { display: none; }
     .am-role-badge.am-pane-hd__badge { max-width: 120px; }
   }

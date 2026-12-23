@@ -1124,6 +1124,41 @@ export interface OpenCodeMessage {
   widget_rejections?: WidgetRejection[]
 }
 
+/** One row of a session's media index (OpenCode's experimental session asset index, proxied). */
+export interface OpenCodeSessionAsset {
+  id: string
+  session_id: string
+  type: 'image' | 'video' | 'audio' | 'document'
+  source: 'user' | 'tool' | 'generated' | 'reply' | 'written' | string
+  /** Null when the index row carries no bytes (a file a reply only named). */
+  mime: string | null
+  name: string
+  /** The proxied blob route; null when the asset has no bytes to show. */
+  url: string | null
+  message_id: string | null
+  created_at: string | null
+  bytes: number | null
+  width: number | null
+  height: number | null
+  duration_ms: number | null
+}
+
+/**
+ * One page of the media index. `available: false` means the OpenCode server has no asset index
+ * (an older build answers 404, a server with its flag off answers 503, 401 when Amaryl could not
+ * authenticate): the gallery then shows its fallback instead of an error.
+ */
+export interface OpenCodeSessionAssetPage {
+  session_id: string
+  server: string
+  assets: OpenCodeSessionAsset[]
+  has_more: boolean
+  cursor: string | null
+  counts: Partial<Record<OpenCodeSessionAsset['type'], number>>
+  available: boolean
+  status?: number
+}
+
 export interface OpenCodePermissionRequest {
   id: string
   session_id: string

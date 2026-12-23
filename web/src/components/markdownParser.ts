@@ -1,11 +1,16 @@
 export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
+/**
+ * An inline image `![alt](src)`. `src` is the raw destination as written; the renderer
+ * decides whether it is displayable (`isSafeImageSrc`) and otherwise shows the alt text.
+ */
 export type InlineToken =
   | { type: 'text'; value: string }
   | { type: 'code'; value: string }
   | { type: 'strong'; children: InlineToken[] }
   | { type: 'em'; children: InlineToken[] }
   | { type: 'link'; children: InlineToken[]; href: string }
+  | { type: 'image'; alt: string; src: string }
 
 export interface MarkdownListItem {
   text: string
@@ -154,6 +159,19 @@ export function tokenizeInline(text: string): InlineToken[] {
         out.push({ type: 'em', children: tokenizeInline(text.slice(i + 1, close)) })
         i = close + 1
         continue
+      }
+    }
+
+    // `![alt](src)`: an image, never a link whose label starts with '!'.
+    if (ch === '!' && text[i + 1] === '[') {
+      const closeBracket = findClosingBracket(text, i + 2)
+      if (closeBracket > i + 2 && text[closeBracket + 1] === '(') {
+        const srcMatch = /^((?:https?:\/\/|\/|\.\/|\.\.\/|data:image\/)[^\s)]*)\)/.exec(text.slice(closeBracket + 2))
+        if (srcMatch && srcMatch[1]) {
+          out.push({ type: 'image', alt: text.slice(i + 2, closeBracket), src: srcMatch[1] })
+          i = closeBracket + 2 + srcMatch[0].length
+          continue
+        }
       }
     }
 

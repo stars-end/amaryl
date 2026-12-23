@@ -26,8 +26,10 @@ import {
   type HeadingLevel,
   type InlineToken,
 } from './markdownParser'
-import { resolveRichBlocks } from './chat-blocks/schema'
+import { isSafeImageSrc, resolveRichBlocks } from './chat-blocks/schema'
 import { AmarylRichBlock } from './chat-blocks/AmarylRichBlock'
+import { LightboxHint } from '@/components/ImageLightbox'
+import { useLightbox } from '@/components/lightboxContext'
 import { MermaidBlock } from './chat-blocks/MermaidBlock'
 import { ThinkingHeadlinePill } from './ThinkingHeadlinePill'
 import { resolveThinkingHeadline, resolveThinkingTooltip } from '../lib/thinkingHeadlines'
@@ -55,8 +57,42 @@ export function formatCost(cost?: number): string {
   return cost >= 0.01 ? `$${cost.toFixed(2)}` : `$${cost.toFixed(4)}`
 }
 
+/**
+ * A markdown image inside reply text: a thumbnail button that opens the surface lightbox. A source
+ * the block schema would not display (anything but http(s), same-origin or an inline raster data
+ * URL) renders as its alt text, so a hostile link never becomes an <img src>.
+ */
+export function InlineImage({ src, alt }: { src: string; alt: string }) {
+  const openLightbox = useLightbox()
+  const safe = isSafeImageSrc(src)
+  if (!safe) return <span className="text-muted-foreground">{alt || 'image'}</span>
+  const label = alt || 'Inline image'
+  return (
+    <button
+      type="button"
+      data-testid="inline-image-open"
+      aria-label={`Open image: ${label}`}
+      onClick={() => openLightbox({ src, alt: label, title: label, caption: alt || undefined })}
+      className="group relative my-1 inline-block max-w-full cursor-pointer overflow-hidden rounded-md border border-border bg-muted align-top text-left hover:border-input focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <img
+        src={src}
+        alt={label}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        draggable={false}
+        data-testid="inline-image"
+        className="block max-h-72 w-auto max-w-full min-w-24 object-contain"
+      />
+      <LightboxHint />
+    </button>
+  )
+}
+
 function renderInlineTokens(tokens: InlineToken[]): ReactNode[] {
   return tokens.map((tok, key) => {
+    if (tok.type === 'image') return <InlineImage key={key} src={tok.src} alt={tok.alt} />
     if (tok.type === 'code') return <code key={key}>{tok.value}</code>
     if (tok.type === 'strong') return <strong key={key}>{renderInlineTokens(tok.children)}</strong>
     if (tok.type === 'em') return <em key={key}>{renderInlineTokens(tok.children)}</em>

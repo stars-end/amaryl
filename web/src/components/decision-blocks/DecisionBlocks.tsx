@@ -2,7 +2,8 @@ import { memo, useEffect, useId, useState } from 'react'
 import { ChevronDown, GitPullRequest, Maximize2, ShieldAlert, Workflow } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { ImageLightbox } from '@/components/ImageLightbox'
+import { ImageLightbox, LightboxHint } from '@/components/ImageLightbox'
+import { useLightbox } from '@/components/lightboxContext'
 import { cn } from '@/lib/utils'
 import { holdCue } from '@/lib/optionIntent'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
@@ -119,6 +120,7 @@ export const ScreenshotCompareBlock = memo(function ScreenshotCompareBlock({
 
 /** Mermaid diagram from evidence, lazy-loaded, strict, sanitized; falls back to source. */
 export const MermaidEvidenceBlock = memo(function MermaidEvidenceBlock({ code }: { code: string }) {
+  const openLightbox = useLightbox()
   const rawId = useId()
   const renderId = `amaryl-decision-mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const [svg, setSvg] = useState<string | null>(null)
@@ -167,11 +169,16 @@ export const MermaidEvidenceBlock = memo(function MermaidEvidenceBlock({ code }:
         <Workflow className="size-3.5" /> Diagram
       </div>
       {svg ? (
-        <div
-          data-testid="ask-mermaid-svg"
-          className="min-w-0 max-w-full overflow-x-auto rounded-md border border-border bg-card p-3 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
+        <button
+          type="button"
+          data-testid="ask-mermaid-open"
+          aria-label="Open diagram in lightbox"
+          onClick={() => openLightbox({ svg, alt: 'Decision diagram', title: 'Diagram', caption: 'Decision diagram' })}
+          className="group relative block w-full min-w-0 max-w-full cursor-pointer overflow-x-auto rounded-md border border-border bg-card p-3 text-left hover:border-input focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
+        >
+          <span data-testid="ask-mermaid-svg" className="block" dangerouslySetInnerHTML={{ __html: svg }} />
+          <LightboxHint label="Open diagram in lightbox" />
+        </button>
       ) : (
         <div
           data-testid="ask-mermaid-loading"
