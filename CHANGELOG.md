@@ -6,6 +6,10 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Sessions open instantly from a bounded offline cache of recently viewed conversations on a phone or flaky connection, showing a subtle *Reconnecting...* indicator until the live stream resumes and merges in place; catalog reads and the event stream now negotiate gzip and conditional requests to stay light on cellular.
+
 ### Fixed
 
 - A schedule set with `agy`'s Run schedule tool is no longer lost when another prompt

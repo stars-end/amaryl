@@ -8,8 +8,10 @@ local OpenCode server (:4096) and allowlisted remote worker-pool hosts
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,6 +53,22 @@ TOOL_MAX_DIFFS = 3
 TRUNCATION_MARKER = "… [truncated]"
 DELTA_COALESCE_SECONDS = 0.045
 SSE_HEARTBEAT_SECONDS = 25.0
+# OpenCode keeps idle HTTP connections for 60 seconds; match that so pooled
+# REST connections are reused instead of re-handshaking on every poll.
+OPENCODE_KEEPALIVE_SECONDS = 60.0
+OPENCODE_MAX_CONNECTIONS = 32
+OPENCODE_MAX_KEEPALIVE_CONNECTIONS = 8
+OPENCODE_CATALOG_RESOURCES = frozenset({
+    "config",
+    "model",
+    "provider",
+    "agent",
+    "skill",
+    "project",
+    "location",
+})
+OPENCODE_CATALOG_TTL_SECONDS = 30.0
+OPENCODE_CATALOG_MAX_ENTRIES = 32
 _UNSUPPORTED_PERM_CACHE: TtlCache[str, bool] = TtlCache(ttl_seconds=600.0)
 
 
@@ -762,6 +780,195 @@ def _raise_upstream_http(resp: httpx.Response, *, context: str) -> None:
         raise OpenCodeUpstreamError(detail or f"OpenCode {context} failed (HTTP {resp.status_code}).", status_code=resp.status_code)
 
 
+def opencode_http_limits(
+    *,
+    max_connections: int = OPENCODE_MAX_CONNECTIONS,
+    max_keepalive_connections: int = OPENCODE_MAX_KEEPALIVE_CONNECTIONS,
+) -> httpx.Limits:
+    """Persistent httpx pool limits matching OpenCode's 60s keep-alive timeout."""
+    return httpx.Limits(
+        max_connections=max(1, int(max_connections)),
+        max_keepalive_connections=max(0, int(max_keepalive_connections)),
+        keepalive_expiry=OPENCODE_KEEPALIVE_SECONDS,
+    )
+
+
+def validate_catalog_resource(resource: str) -> str:
+    clean = (resource or "").strip().lower()
+    if clean not in OPENCODE_CATALOG_RESOURCES:
+        raise OpenCodeBadRequestError("Unsupported OpenCode catalog resource.")
+    return clean
+
+
+def _synthesize_weak_etag(body: bytes) -> str:
+    return f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+
+
+def opencode_etag_matches(if_none_match: str, etag: str) -> bool:
+    """Weak-comparison match for If-None-Match against one ETag (RFC 9110)."""
+    header = (if_none_match or "").strip()
+    target = (etag or "").strip()
+    if not header or not target:
+        return False
+    if header == "*":
+        return True
+
+    def _opaque(tag: str) -> str:
+        clean = tag.strip()
+        if clean.startswith("W/"):
+            clean = clean[2:].strip()
+        return clean
+
+    want = _opaque(target)
+    return any(_opaque(part) == want for part in header.split(","))
+
+
+@dataclass(frozen=True)
+class OpenCodeCatalogResult:
+    status_code: int
+    body: bytes
+    etag: str
+    content_type: str
+
+
+@dataclass
+class _CatalogEntry:
+    etag: str
+    body: bytes
+    content_type: str
+    fetched_at: float
+
+
+_DEMO_CATALOG_PAYLOADS: dict[str, dict[str, Any]] = {
+    "config": {"data": {"theme": "demo", "model": "demo/demo-model"}},
+    "model": {"data": [{"id": "demo-model", "providerID": "demo"}]},
+    "provider": {"data": [{"id": "demo", "name": "Demo"}]},
+    "agent": {"data": [{"name": "lead"}]},
+    "skill": {"data": []},
+    "project": {"data": []},
+    "location": {"data": {"cwd": "/demo"}},
+}
+
+
+class OpenCodeCatalogCache:
+    """Small bounded ETag cache/proxy for OpenCode's catalog endpoints.
+
+    Forwards conditional requests upstream, caches the last body + ETag per
+    (upstream, resource), short-circuits matching If-None-Match with a 304 and
+    falls back to a synthesized weak ETag when the upstream omits one.
+    """
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        ttl_seconds: float = OPENCODE_CATALOG_TTL_SECONDS,
+        max_entries: int = OPENCODE_CATALOG_MAX_ENTRIES,
+    ) -> None:
+        self._client = client
+        self._ttl_seconds = max(0.0, float(ttl_seconds))
+        self._max_entries = max(1, int(max_entries))
+        self._entries: OrderedDict[tuple[str, str], _CatalogEntry] = OrderedDict()
+
+    @property
+    def size(self) -> int:
+        return len(self._entries)
+
+    def _store(self, key: tuple[str, str], entry: _CatalogEntry) -> None:
+        self._entries[key] = entry
+        self._entries.move_to_end(key)
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+
+    def _cached_result(self, entry: _CatalogEntry, if_none_match: str) -> OpenCodeCatalogResult:
+        if if_none_match and opencode_etag_matches(if_none_match, entry.etag):
+            return OpenCodeCatalogResult(304, b"", entry.etag, entry.content_type)
+        return OpenCodeCatalogResult(200, entry.body, entry.etag, entry.content_type)
+
+    async def fetch(
+        self,
+        target: OpenCodeTarget,
+        resource: str,
+        *,
+        if_none_match: str = "",
+    ) -> OpenCodeCatalogResult:
+        name = validate_catalog_resource(resource)
+        clean_inm = (if_none_match or "").strip()
+        if target.demo:
+            payload = json.dumps(_DEMO_CATALOG_PAYLOADS[name], separators=(",", ":")).encode("utf-8")
+            etag = _synthesize_weak_etag(payload)
+            if clean_inm and opencode_etag_matches(clean_inm, etag):
+                return OpenCodeCatalogResult(304, b"", etag, "application/json")
+            return OpenCodeCatalogResult(200, payload, etag, "application/json")
+
+        base = target.upstream_base.rstrip("/")
+        key = (base, name)
+        now = time.monotonic()
+        entry = self._entries.get(key)
+        if entry is not None and now - entry.fetched_at <= self._ttl_seconds:
+            self._entries.move_to_end(key)
+            return self._cached_result(entry, clean_inm)
+
+        headers = basic_auth_headers(
+            target.password_file,
+            base_headers={
+                "accept": "application/json",
+                "accept-encoding": "gzip",
+            },
+        )
+        conditional = entry.etag if entry is not None else clean_inm
+        if conditional:
+            headers["If-None-Match"] = conditional
+
+        async def _get(send_conditional: bool) -> httpx.Response:
+            req_headers = dict(headers)
+            if not send_conditional:
+                req_headers.pop("If-None-Match", None)
+            try:
+                return await self._client.get(
+                    f"{base}/api/{name}",
+                    headers=req_headers,
+                    timeout=10.0,
+                )
+            except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+                raise OpenCodeUnavailableError(
+                    f"Cannot reach OpenCode server: {type(exc).__name__}"
+                ) from exc
+
+        try:
+            resp = await _get(bool(conditional))
+            if resp.status_code == 304 and entry is None:
+                # We have no cached body to pair with the upstream 304 (the
+                # client sent an ETag from an earlier process): fetch fresh.
+                resp = await _get(False)
+        except OpenCodeUnavailableError:
+            if entry is not None:
+                # Offline/stale fallback: serve the last known catalog body.
+                return self._cached_result(entry, clean_inm)
+            raise
+
+        if resp.status_code == 304:
+            if entry is None:
+                raise OpenCodeUnavailableError("OpenCode catalog returned 304 without a cached body.")
+            entry.fetched_at = time.monotonic()
+            self._entries.move_to_end(key)
+            return self._cached_result(entry, clean_inm)
+        if resp.status_code >= 400:
+            _raise_upstream_http(resp, context=f"catalog {name}")
+
+        body = resp.content
+        etag = str(resp.headers.get("etag") or "").strip() or _synthesize_weak_etag(body)
+        content_type = str(resp.headers.get("content-type") or "application/json").strip()
+        new_entry = _CatalogEntry(
+            etag=etag,
+            body=body,
+            content_type=content_type,
+            fetched_at=time.monotonic(),
+        )
+        self._store(key, new_entry)
+        return self._cached_result(new_entry, clean_inm)
+
+
 async def fetch_opencode_messages(
     client: httpx.AsyncClient,
     target: OpenCodeTarget,
@@ -1311,6 +1518,9 @@ class _OpenCodeEventChannel:
         # True once a long outage has already been surfaced to panes, so it is
         # reported once rather than on every failed reconnect attempt.
         self.resync_given_up = False
+        # Request gzip on /api/event; falls back to identity if the upstream
+        # answers 406/415 (older OpenCode builds without gzip SSE support).
+        self.accept_gzip = True
 
 
 class OpenCodeEventHub:
@@ -1445,7 +1655,12 @@ class OpenCodeEventHub:
                 received_any = False
                 headers = basic_auth_headers(
                     channel.password_file,
-                    base_headers={"accept": "text/event-stream"},
+                    base_headers={
+                        "accept": "text/event-stream",
+                        # OpenCode 2.6.7 supports gzip-compressed SSE frames;
+                        # httpx decodes the stream incrementally line by line.
+                        "accept-encoding": "gzip" if channel.accept_gzip else "identity",
+                    },
                 )
                 try:
                     async with self._stream_client.stream(
@@ -1453,6 +1668,11 @@ class OpenCodeEventHub:
                         f"{channel.base_url}/api/event",
                         headers=headers,
                     ) as upstream:
+                        if channel.accept_gzip and upstream.status_code in (406, 415):
+                            # Older/unsupported upstreams reject the encoding:
+                            # reconnect cleanly with identity framing.
+                            channel.accept_gzip = False
+                            continue
                         if upstream.status_code < 400:
                             if channel.needs_resync:
                                 # The upstream is reachable again: missed events are

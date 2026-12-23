@@ -70,6 +70,7 @@ from ..opencode_native import (
     DEFAULT_MESSAGE_LIMIT as OC_DEFAULT_MESSAGE_LIMIT,
     DemoOpenCodeStore,
     OpenCodeBadRequestError,
+    OpenCodeCatalogCache,
     OpenCodeEventHub,
     OpenCodeNotFoundError,
     OpenCodeSecurityError,
@@ -78,10 +79,12 @@ from ..opencode_native import (
     OpenCodeUpstreamError,
     abort_opencode_session,
     fetch_opencode_messages,
+    opencode_http_limits,
     reply_opencode_permission,
     resolve_opencode_target,
     send_opencode_prompt,
     stream_opencode_events,
+    validate_catalog_resource,
     validate_perm_id,
     validate_session_id,
 )
@@ -686,17 +689,19 @@ def create_app(
     effectiveness_store = EffectivenessStore(cfg.state_dir, demo=cfg.demo)
     poller.effectiveness = effectiveness_store
     oc_client = httpx.AsyncClient(
+        limits=opencode_http_limits(),
         timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
         follow_redirects=False,
     )
     # Long-lived /api/event SSE streams get their own client/pool so they can never
     # consume REST connection slots needed by message fetch, prompt send, and abort.
     oc_stream_client = httpx.AsyncClient(
-        limits=httpx.Limits(max_connections=32, max_keepalive_connections=8),
+        limits=opencode_http_limits(),
         timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
         follow_redirects=False,
     )
     oc_event_hub = OpenCodeEventHub(oc_stream_client)
+    oc_catalog_cache = OpenCodeCatalogCache(oc_client)
     target_lock = asyncio.Lock()
     target_snapshot: dict[str, Any] = {}
     target_at = float("-inf")
@@ -813,6 +818,9 @@ def create_app(
     app.state.cf_harness = cf_harness
     app.state.demo_oc_store = demo_oc_store
     app.state.opencode_event_hub = oc_event_hub
+    app.state.opencode_client = oc_client
+    app.state.opencode_stream_client = oc_stream_client
+    app.state.opencode_catalog = oc_catalog_cache
     app.state.webauthn_guard = webauthn_guard
     app.state.tailscale_auth = tailscale_auth
     app.state.scopes_tracker = scopes_tracker
@@ -2459,6 +2467,34 @@ def create_app(
         if isinstance(exc, OpenCodeUpstreamError):
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         raise exc
+
+    @app.get("/api/opencode/catalog/{resource}")
+    async def api_opencode_catalog(
+        resource: str,
+        request: Request,
+        server: str = "",
+        pool_host: str = "",
+        _: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        try:
+            clean = validate_catalog_resource(resource)
+        except OpenCodeBadRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        target = _resolve_oc_target(server=server, pool_host=pool_host)
+        if_none_match = str(request.headers.get("if-none-match") or "")
+        try:
+            result = await oc_catalog_cache.fetch(target, clean, if_none_match=if_none_match)
+        except Exception as exc:
+            _raise_oc_http(exc)
+        headers = {
+            "ETag": result.etag,
+            "Cache-Control": "private, no-cache",
+            "Vary": "Accept-Encoding",
+        }
+        if result.status_code == 304:
+            return Response(status_code=304, headers=headers)
+        headers["Content-Type"] = result.content_type
+        return Response(content=result.body, status_code=200, headers=headers)
 
     @app.get("/api/opencode/sessions/{session_id}/messages")
     async def api_opencode_messages(
