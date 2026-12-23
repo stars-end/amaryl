@@ -670,6 +670,103 @@ def test_schedule_whose_reply_arrives_in_a_later_update_is_rescued_once_and_stil
     asyncio.run(_run())
 
 
+def _session_update(update: dict) -> dict:
+    """A session/update notification for the fake's session, carrying one tool-call update."""
+    return {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {"sessionId": "sid-bg-task-01", "update": update},
+    }
+
+
+def test_schedule_update_that_relabels_the_call_keeps_its_task_id_and_never_latches_background(tmp_path: Path) -> None:
+    """A later update carrying the tool's plain kind must not undo the schedule label.
+
+    The call is first reported with only its schedule input. The reply that names the
+    background task then arrives in a tool_call_update to the same call which, like any
+    update, repeats the tool's generic kind ("other"). That must not relabel the call: the
+    reply's "task id" wording would then count as background work and leave the session
+    showing working for good, and the schedule would be remembered without the task id the
+    agent later names to cancel it.
+    """
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            rec = mgr._sessions["ws:agy"]
+            schedule_input = {"DurationSeconds": 900, "Prompt": "Report the deploy status."}
+
+            # The call, first with only its input.
+            mgr._handle_notification(
+                _session_update(
+                    {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-schedule-1",
+                        "name": "run_schedule",
+                        "kind": "other",
+                        "status": "in_progress",
+                        "title": "Run schedule",
+                        "rawInput": schedule_input,
+                    }
+                )
+            )
+            # The reply, in an update to the same call that repeats the generic kind.
+            mgr._handle_notification(
+                _session_update(
+                    {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tc-schedule-1",
+                        "kind": "other",
+                        "status": "in_progress",
+                        "content": [
+                            {"type": "content", "content": {"type": "text", "text": "Scheduled; running later under background task id: conv/schedule-7."}}
+                        ],
+                    }
+                )
+            )
+
+            # Exactly one schedule, keyed by its call and carrying the task id from the reply.
+            assert [(p["tool_id"], p["task_id"]) for p in rec._native_schedules] == [("tc-schedule-1", "conv/schedule-7")]
+            assert [_schedule_tools(rec)[0]["kind"]] == ["schedule"]
+            # Its reply was not taken for background work: nothing is latched, nothing armed.
+            assert rec._background_tool_ids == set()
+            assert rec._active_turn_tool_ids == set()
+            assert rec.background_pending is False
+            assert mgr.get_background_status("ws:agy")["background_pending"] is False
+            assert rec.held_prompt is None
+
+            # Interrupted by a new prompt, it is rescued once into the durable store.
+            await mgr.send_prompt("ws:agy", "FOLLOW_UP", source="web", allow_steer=False)
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and any("Reply to: FOLLOW_UP" in str(m.get("text")) for m in s["messages"]))
+            rows = _rescued_schedules(mgr)
+            assert [(r["prompt"], r["status"]) for r in rows] == [("Report the deploy status.", "active")]
+            assert rec._native_schedules == []
+            assert rec.background_pending is False
+
+            # The agent cancels the task by the id the reply named: the rescued copy goes too.
+            mgr._handle_notification(
+                _session_update(
+                    {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-manage-1",
+                        "name": "manage_task",
+                        "kind": "other",
+                        "status": "completed",
+                        "title": "Manage task",
+                        "rawInput": {"Action": "kill", "TaskId": "conv/schedule-7"},
+                        "content": [{"type": "content", "content": {"type": "text", "text": "Killed task conv/schedule-7."}}],
+                    }
+                )
+            )
+            assert [(r["prompt"], r["status"]) for r in _rescued_schedules(mgr)] == [("Report the deploy status.", "cancelled")]
+            assert rec._rescued_schedule_ids == {}
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
 def test_manage_task_that_does_not_cancel_leaves_armed_schedules_alone(tmp_path: Path) -> None:
     """Only a cancelling manage_task drops a schedule; listing or reading tasks must not."""
 

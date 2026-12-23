@@ -2733,9 +2733,13 @@ class AgyAcpManager:
                 }
                 tools.append(existing)
             else:
+                # A Run schedule call is labelled as one for the session pane, and the update
+                # that carries its reply repeats the tool's generic kind ("other"). So the
+                # label is read before the update is applied, and never overwritten once set.
+                was_schedule = existing.get("kind") == "schedule"
                 if upd.get("title"):
                     existing["title"] = str(upd["title"])
-                if upd.get("kind"):
+                if upd.get("kind") and not was_schedule:
                     existing["kind"] = str(upd["kind"])
                 if upd.get("status"):
                     existing["status"] = str(upd["status"])
