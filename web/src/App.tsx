@@ -3806,8 +3806,15 @@ export function App() {
         open={paletteOpen}
         items={paletteItems}
         issues={board?.all_issues || []}
+        artifacts={artifacts}
         currentTarget={route.name === 'session' ? panes.panes[panes.activePane].targetName : undefined}
         onOpenIssue={setDetailId}
+        // The Artifacts scope jumps to the gallery with that artifact open, the same place
+        // the gallery's own row click lands; opening it marks it seen, like every other open.
+        onOpenArtifact={(artifactId) => {
+          markArtifactSeen(artifactId)
+          navigate({ name: 'artifacts', artifactId })
+        }}
         onClose={() => setPaletteOpen(false)}
       />
       <IntentDialog

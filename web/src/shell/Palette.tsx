@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CircleDot, CornerDownLeft } from 'lucide-react'
+import { CircleDot, CornerDownLeft, Package } from 'lucide-react'
 import {
   CommandDialog,
   CommandEmpty,
@@ -11,10 +11,22 @@ import {
 } from '@/components/ui/command'
 import { cn } from '@/lib/utils'
 import type { CompactIssue } from '../types'
+import type { ArtifactManifest } from '../lib/artifactsGallery'
+import {
+  PALETTE_SCOPES,
+  artifactRows,
+  groupRows,
+  issueRows,
+  nextScope,
+  scopeRows,
+  titleFirstScore,
+  type PaletteGroup,
+  type PaletteScope,
+} from './paletteModel'
 
 export type PaletteItem = {
   id: string
-  group: 'Needs you' | 'Sessions' | 'Go to' | 'Actions' | 'Issues'
+  group: PaletteGroup
   label: string
   sub?: string
   shortcut?: string
@@ -28,29 +40,27 @@ export type PaletteItem = {
 interface Props {
   open: boolean
   items: PaletteItem[]
+  /** The board's issues; the Issues scope and All draw them. */
   issues: CompactIssue[]
+  /** The published artifacts the app already lists on every route; the Artifacts scope draws them. */
+  artifacts: ArtifactManifest[]
   currentTarget?: string
   onOpenIssue: (id: string) => void
+  onOpenArtifact: (id: string) => void
   onClose: () => void
 }
 
-const GROUP_ORDER: PaletteItem['group'][] = ['Needs you', 'Sessions', 'Go to', 'Actions', 'Issues']
-type ScopeKey = 'all' | 'Needs you' | 'Sessions' | 'Issues' | 'Go to' | 'Actions'
+/** Rows per source at most, so a scope with many rows stays one scroll. */
+const ISSUE_ROWS_ALL = 60
+const ARTIFACT_ROWS = 25
 
-const SCOPES: { key: ScopeKey; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'Needs you', label: 'Needs you' },
-  { key: 'Sessions', label: 'Sessions' },
-  { key: 'Issues', label: 'Issues' },
-  { key: 'Go to', label: 'Views' },
-  { key: 'Actions', label: 'Actions' },
-]
-
-export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClose }: Props) {
+export function Palette({ open, items, issues, artifacts, currentTarget, onOpenIssue, onOpenArtifact, onClose }: Props) {
   const [query, setQuery] = useState('')
-  const [scope, setScope] = useState<ScopeKey>('all')
+  const [scope, setScope] = useState<PaletteScope>('all')
   // Freeze item membership/order while the palette is open so live polls never shuffle rows under the cursor.
   const [frozenItems, setFrozenItems] = useState<PaletteItem[]>(items)
+  const [frozenIssues, setFrozenIssues] = useState<CompactIssue[]>(issues)
+  const [frozenArtifacts, setFrozenArtifacts] = useState<ArtifactManifest[]>(artifacts)
   const shiftHeldRef = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -61,53 +71,38 @@ export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClo
       setScope('all')
     }
   }, [open, items])
+  // The board and the artifact listing refresh on their own polls. They refresh the frozen
+  // rows too, but never clear what is being typed: only the items list (sessions) does, as before.
+  useEffect(() => {
+    if (!open) return
+    setFrozenIssues(issues)
+    setFrozenArtifacts(artifacts)
+  }, [open, issues, artifacts])
+
+  // Every row of every scope, attention-ordered: the app's items (needs-you, sessions, views,
+  // actions), then the board's issues, then the published artifacts. Scoping is a filter over
+  // this one list, so All and each tab agree on what a row is. Frozen at open, like the items.
+  const allRows = useMemo<PaletteItem[]>(() => {
+    const src = open ? { items: frozenItems, issues: frozenIssues, artifacts: frozenArtifacts } : { items, issues, artifacts }
+    return [
+      ...src.items,
+      ...issueRows(src.issues, ISSUE_ROWS_ALL).map(toIssueItem(onOpenIssue)),
+      ...artifactRows(src.artifacts.slice(0, ARTIFACT_ROWS)).map(toArtifactItem(onOpenArtifact)),
+    ]
+  }, [open, items, issues, artifacts, frozenItems, frozenIssues, frozenArtifacts, onOpenIssue, onOpenArtifact])
 
   const grouped = useMemo(() => {
-    const source = open ? frozenItems : items
-    const q = query.trim().toLowerCase()
-
-    const scopedBase =
-      scope === 'Issues'
-        ? []
-        : scope === 'all'
-          ? source
-          : source.filter((i) => i.group === scope)
-
+    const q = query.trim()
+    const scoped = scopeRows(allRows, scope)
     // Omit the currently focused idle session when browsing unscoped with no query
     const cleaned =
       !q && currentTarget
-        ? scopedBase.filter((i) => !(i.id === `s:${currentTarget}` && !/new|working|running/i.test(i.sub || '')))
-        : scopedBase
+        ? scoped.filter((i) => !(i.id === `s:${currentTarget}` && !/new|working|running/i.test(i.sub || '')))
+        : scoped
+    return groupRows(cleaned)
+  }, [allRows, scope, query, currentTarget])
 
-    const issueRows: PaletteItem[] =
-      scope === 'Issues' || (q && (scope === 'all' || scope === 'Needs you'))
-        ? issues.slice(0, scope === 'Issues' && !q ? 25 : 60).map((i) => ({
-            id: `issue:${i.id}`,
-            group: 'Issues' as const,
-            label: i.title,
-            sub: `${i.id} · ${i.human_status || i.status}`,
-            keywords: `${i.id} ${i.title} ${i.human_status || i.status}`,
-            icon: <CircleDot size={14} />,
-            run: () => onOpenIssue(i.id),
-          }))
-        : []
-
-    const combined = [...cleaned, ...issueRows]
-    const map = new Map<PaletteItem['group'], PaletteItem[]>()
-    for (const g of GROUP_ORDER) {
-      const rows = combined.filter((i) => i.group === g)
-      if (rows.length > 0) map.set(g, rows)
-    }
-    return map
-  }, [open, frozenItems, items, issues, query, scope, currentTarget, onOpenIssue])
-
-  const cycleScope = (dir: 1 | -1) => {
-    setScope((cur) => {
-      const idx = SCOPES.findIndex((s) => s.key === cur)
-      const next = (idx + dir + SCOPES.length) % SCOPES.length
-      return SCOPES[next].key
-    })
-  }
+  const cycleScope = (dir: 1 | -1) => setScope((cur) => nextScope(cur, dir))
 
   const runItem = (item: PaletteItem, sideOverride?: 'left' | 'right') => {
     const side = sideOverride ?? (shiftHeldRef.current && item.splittable ? 'right' : 'left')
@@ -115,14 +110,11 @@ export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClo
     item.run(side)
   }
 
-  const filterPaletteItem = (value: string, search: string, keywords?: string[]) => {
-    const q = search.trim().toLowerCase()
-    if (!q) return 1
-    const haystack = `${value} ${(keywords || []).join(' ')}`.toLowerCase()
-    const tokens = q.split(/\s+/).filter(Boolean)
-    if (!tokens.every((tok) => haystack.includes(tok))) return 0
-    return haystack.startsWith(q) ? 1 : 0.6
-  }
+  // cmdk asks this for every row and ranks by the number it returns. The row's value is
+  // "label group sub id", so the title-first scorer (paletteModel.ts) reads the label first:
+  // a title match outranks a match on the sub line, a keyword or the id at the tail.
+  const filterPaletteItem = (value: string, search: string, keywords?: string[]) =>
+    titleFirstScore({ id: '', group: 'Actions', label: value, keywords: (keywords || []).join(' ') }, search)
 
   return (
     <CommandDialog
@@ -153,7 +145,7 @@ export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClo
             ref={inputRef}
             value={query}
             onValueChange={setQuery}
-            placeholder="Go to a view, session, ask or Bead…"
+            placeholder="Go to a view, session, artifact, ask or Bead…"
           />
           <kbd className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
             esc
@@ -165,7 +157,7 @@ export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClo
           role="tablist"
           aria-label="Filter scope"
         >
-          {SCOPES.map((s) => {
+          {PALETTE_SCOPES.map((s) => {
             const active = scope === s.key
             return (
               <button
@@ -174,6 +166,8 @@ export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClo
                 role="tab"
                 aria-selected={active}
                 data-active={active}
+                data-scope={s.key}
+                tabIndex={active ? 0 : -1}
                 className={cn(
                   'shrink-0 cursor-pointer rounded-sm border px-2 py-0.5 text-[11px] whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
                   active
@@ -196,8 +190,14 @@ export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClo
         </div>
 
         <CommandList className="max-h-[min(420px,56vh)] p-1">
-          <CommandEmpty>Nothing matches “{query}”.</CommandEmpty>
-          {Array.from(grouped.entries()).map(([group, rows]) => (
+          <CommandEmpty>
+            {query
+              ? `Nothing in ${scopeLabel(scope)} matches “${query}”.`
+              : scope === 'all'
+                ? 'Nothing to show yet.'
+                : `No ${scopeLabel(scope).toLowerCase()} to show yet.`}
+          </CommandEmpty>
+          {grouped.map(([group, rows]) => (
             <CommandGroup key={group} heading={group}>
               {rows.map((item) => (
                 <CommandItem
@@ -241,4 +241,37 @@ export function Palette({ open, items, issues, currentTarget, onOpenIssue, onClo
       </div>
     </CommandDialog>
   )
+}
+
+function scopeLabel(scope: PaletteScope): string {
+  return PALETTE_SCOPES.find((s) => s.key === scope)?.label || 'All'
+}
+
+/** An artifact as a palette row: opens in the gallery (`#/artifacts?a=<id>`). */
+function toArtifactItem(onOpen: (id: string) => void): (r: { id: string; label: string; sub?: string; keywords?: string }) => PaletteItem {
+  return (r) => ({
+    id: r.id,
+    group: 'Artifacts' as const,
+    label: r.label,
+    sub: r.sub,
+    keywords: r.keywords,
+    icon: <Package size={14} />,
+    run: () => {
+      const id = r.id.slice('artifact:'.length)
+      onOpen(id)
+    },
+  })
+}
+
+/** An issue as a palette row: opens the issue detail. */
+function toIssueItem(onOpen: (id: string) => void): (r: { id: string; label: string; sub?: string; keywords?: string }) => PaletteItem {
+  return (r) => ({
+    id: r.id,
+    group: 'Issues' as const,
+    label: r.label,
+    sub: r.sub,
+    keywords: r.keywords,
+    icon: <CircleDot size={14} />,
+    run: () => onOpen(r.id.slice('issue:'.length)),
+  })
 }
