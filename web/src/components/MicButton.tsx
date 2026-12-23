@@ -42,6 +42,7 @@ export const MicButton = memo(function MicButton({ inputRef, onTranscript, class
   const recorder = useVoiceRecorder()
   const holdRef = useRef<'none' | 'pointer' | 'key' | 'toggle'>('none')
   const caretRef = useRef<number | undefined>(undefined)
+  const wrapRef = useRef<HTMLSpanElement>(null)
 
   // Voice can disappear mid-session (an upstream 503, a lost capability): any hold in flight is dropped.
   useEffect(() => {
@@ -77,8 +78,11 @@ export const MicButton = memo(function MicButton({ inputRef, onTranscript, class
     const onKey = (e: KeyboardEvent) => {
       if (!isVoiceShortcut(e)) return
       const el = document.activeElement
-      // The chord belongs to the composer that has focus (its textarea or a button inside it).
-      if (!el || !(el instanceof HTMLElement) || !el.closest('.agy-composer[data-voice]')) return
+      // The chord belongs to the one composer that has focus (its textarea or a button inside it).
+      // Several composers can be mounted at once (one per pane), and each owns a mic: only the
+      // mic inside the focused composer answers, or one keypress would start every recording.
+      const composer = wrapRef.current?.closest('.agy-composer[data-voice]')
+      if (!composer || !(el instanceof Node) || !composer.contains(el)) return
       e.preventDefault()
       if (holdRef.current === 'none') void begin('key')
       else void end()
@@ -119,7 +123,7 @@ export const MicButton = memo(function MicButton({ inputRef, onTranscript, class
   const label = recording ? `Stop recording (${formatElapsed(recorder.elapsedMs)})` : transcribing ? 'Transcribing…' : 'Dictate (hold to talk)'
 
   return (
-    <span className={cn('inline-flex items-center gap-1', className)} data-testid="composer-mic-wrap">
+    <span ref={wrapRef} className={cn('inline-flex items-center gap-1', className)} data-testid="composer-mic-wrap">
       <Button
         type="button"
         variant={recording ? 'default' : 'ghost'}
