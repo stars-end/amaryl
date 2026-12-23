@@ -305,6 +305,143 @@ def test_wheel_carries_only_the_current_bundle_on_a_long_lived_checkout(tmp_path
     )
 
 
+def _stale_staging_checkout(tmp_path: Path) -> tuple[Path, Path]:
+    """The packaging backend as a module pointed at a scratch checkout whose bundle is `new`,
+    next to the bundle `old` it is about to replace."""
+    root = tmp_path / "checkout"
+    (root / "amaryl").mkdir(parents=True)
+    (root / "amaryl" / "__init__.py").write_text("", encoding="utf-8")
+    new = _bundle(tmp_path, "new", "bbbb1111")
+    shutil.copytree(new, root / "amaryl" / "web_dist")
+    return root, _bundle(tmp_path, "old", "0000aaaa")
+
+
+def _load_build_backend(root: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location("amaryl_build_backend_stale_bundle", REPO / "build_backend" / "__init__.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.ROOT = root
+    mod.WEB_DIST = root / "amaryl" / "web_dist"
+    return mod
+
+
+def test_build_hook_drops_the_bundle_staged_by_an_earlier_wheel(tmp_path: Path) -> None:
+    """build_py never prunes build/lib, so the backend must: the staged bundle is removed
+    before setuptools runs, and nothing else in build/lib is touched."""
+    root, old = _stale_staging_checkout(tmp_path)
+    backend = _load_build_backend(root)
+    staged = root / backend.BUILD_LIB_WEB_DIST
+    shutil.copytree(old, staged)
+    (staged.parent / "cli.py").write_text("# an ordinary module\n", encoding="utf-8")
+
+    backend._drop_stale_staged_bundle()
+
+    assert not staged.exists()
+    assert (staged.parent / "cli.py").is_file()
+    # Nothing to do on a fresh checkout (no build/ directory at all).
+    backend._drop_stale_staged_bundle()
+
+
+def test_build_hook_refuses_a_wheel_that_is_not_the_current_bundle(tmp_path: Path) -> None:
+    """Removing the default staging directory cannot cover a build that stages elsewhere,
+    so the finished wheel is what is held to account: one file more (a stale bundle, which
+    would ship and be served) or one file less (the UI missing something) both refuse."""
+    root, old = _stale_staging_checkout(tmp_path)
+    backend = _load_build_backend(root)
+    current = sorted(p.relative_to(root / "amaryl" / "web_dist").as_posix() for p in backend.WEB_DIST.rglob("*") if p.is_file())
+
+    def wheel(extra: Path | None = None, without: str | None = None) -> tuple[Path, Path]:
+        out = tmp_path / "out"
+        out.mkdir(exist_ok=True)
+        path = out / "amaryl-0.0.0-py3-none-any.whl"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("amaryl/__init__.py", "")
+            for rel in current:
+                if rel != without:
+                    zf.write(backend.WEB_DIST / rel, f"amaryl/web_dist/{rel}")
+            if extra is not None:
+                zf.write(extra, f"amaryl/web_dist/assets/{extra.name}")
+        return out, path
+
+    # Exactly the current bundle: accepted (directory entries in the zip do not count).
+    out, path = wheel()
+    with zipfile.ZipFile(path, "a") as zf:
+        zf.writestr("amaryl/web_dist/assets/", "")
+    backend._check_wheel_bundle(str(out), path.name)
+
+    out, path = wheel(extra=old / "assets" / "index-0000aaaa.js")
+    with pytest.raises(SystemExit, match="refusing to ship.*1 file\\(s\\) from an earlier build.*index-0000aaaa.js"):
+        backend._check_wheel_bundle(str(out), path.name)
+
+    out, path = wheel(without="sw.js")
+    with pytest.raises(SystemExit, match="refusing to ship.*1 file\\(s\\) of the current bundle missing.*sw.js"):
+        backend._check_wheel_bundle(str(out), path.name)
+
+
+def _load_backend_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("amaryl_build_backend_wiring", REPO / "build_backend" / "__init__.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AMARYL_TEST_BUILD_WHEEL"), reason="set AMARYL_TEST_BUILD_WHEEL=1 after npm run build (CI wheel job)"
+)
+def test_build_wheel_checks_the_wheel_it_ships_when_setuptools_stages_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`build_wheel` must check the wheel it hands back, not only clean the default
+    build/lib. setuptools takes the staging directory from its `build` command, which a
+    setup.cfg (`[build] build_lib = ...`) can point anywhere, and a stale bundle waiting
+    there is beyond that cleanup's reach. The real wheel built from such a directory is
+    refused; the same build with that directory holding only the current bundle is accepted.
+
+    Each wheel gets its own checkout: setuptools leaves build/bdist.* behind after a wheel,
+    and a second bdist_wheel in the same tree fails on it for reasons of its own."""
+    backend = _load_backend_module()
+    old, new = _bundle(tmp_path, "old", "0000aaaa"), _bundle(tmp_path, "new", "bbbb1111")
+    current = {f"amaryl/web_dist/{p.relative_to(new).as_posix()}" for p in new.rglob("*") if p.is_file()}
+
+    def build_in(name: str, *, staged: Path) -> Path:
+        """One wheel from a scratch checkout holding bundle `new`, setuptools staging into a
+        copy of `staged` (so a stale bundle can be waiting there before the build runs)."""
+        case = tmp_path / name
+        root = case / "checkout"
+        backend.ROOT = root
+        backend.WEB_DIST = root / "amaryl" / "web_dist"
+        shutil.copytree(new, backend.WEB_DIST)
+        # Only the scratch tree's own package: the real `amaryl` is importable from the test
+        # process, so an implicit discovery (`packages.find`) would pick that one up instead.
+        (root / "pyproject.toml").write_text(
+            "[build-system]\nrequires = ['setuptools']\nbuild-backend = 'setuptools.build_meta'\n"
+            '[project]\nname = "amaryl"\nversion = "0.0.0"\n'
+            '[tool.setuptools]\npackages = ["amaryl"]\n'
+            '[tool.setuptools.package-data]\n"amaryl.web_dist" = ["**/*"]\n',
+            encoding="utf-8",
+        )
+        elsewhere = case / "staged-elsewhere"
+        shutil.copytree(staged, elsewhere / "amaryl" / "web_dist")
+        (root / "setup.cfg").write_text(f"[build]\nbuild_lib = {elsewhere}\n", encoding="utf-8")
+        # setuptools reads pyproject.toml / setup.cfg from the working directory, as it does
+        # for an installer running the backend inside the checkout it builds.
+        monkeypatch.chdir(root)
+        out = case / "out"
+        return out / backend.build_wheel(str(out))
+
+    # The old entry chunk is waiting in the redirected staging directory: outside build/lib,
+    # so the cleanup before the build never touches it, and the wheel that would ship it is refused.
+    stale = tmp_path / "refused" / "staged-elsewhere" / "amaryl" / "web_dist" / "assets" / "index-0000aaaa.js"
+    with pytest.raises(SystemExit, match="refusing to ship the wheel amaryl-0.0.0.*index-0000aaaa.js"):
+        build_in("refused", staged=old)
+    assert stale.is_file()
+
+    # Only the current bundle staged: the wheel holds exactly that, and is accepted.
+    assert _wheel_web_dist(build_in("accepted", staged=new)) == current
+
+
 def test_sdist_includes_build_backend_and_package_data(tmp_path: Path) -> None:
     """The in-tree backend must be in the sdist, or a wheel cannot be built from it."""
     manifest = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
@@ -361,8 +498,10 @@ class _FakeSubprocess:
             (self.web / "node_modules").mkdir(parents=True)
             return
         assert cmd == ["npm", "run", "build"], cmd
-        self.dist.mkdir(parents=True, exist_ok=True)
-        (self.dist / "assets").mkdir(exist_ok=True)
+        # Vite builds with `emptyOutDir: true` (web/vite.config.ts): the out dir is
+        # emptied first, so nothing from an earlier build can outlive this one.
+        shutil.rmtree(self.dist, ignore_errors=True)
+        (self.dist / "assets").mkdir(parents=True)
         (self.dist / "index.html").write_text(
             '<meta name="amaryl-build" content="cafe1234" /><script type="module" src="/assets/index-cafe1234.js"></script>',
             encoding="utf-8",
@@ -459,6 +598,34 @@ def test_build_web_retries_a_failed_npm_ci_on_the_next_build(tmp_path: Path, mon
         build_web.build()
     fake.ci_fails = False
     assert _npm_commands(build_web, fake) == [["npm", "ci"], ["npm", "run", "build"]]
+
+
+def test_build_web_leaves_only_the_bundle_it_just_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deploy host builds again and again into the same amaryl/web_dist. Hashed assets
+    are named after their content, so every build whose sources changed leaves a
+    differently named chunk behind: the directory grew into thousands of stale files,
+    old ones included, and they were packed into wheels and served. The build must
+    REPLACE the bundle, never add to it: afterwards a stale asset from an earlier
+    build is gone and the entry chunk the new index.html references is still there.
+
+    `_FakeSubprocess.run` is what empties the directory here, standing in for Vite's
+    `emptyOutDir: true` (web/vite.config.ts); this pins that contract at the seam
+    build_web.py owns and that deploy.sh and the wheel both read from."""
+    build_web, fake = _build_web(tmp_path, monkeypatch)
+    stale = build_web.DIST / "assets" / "index-00000000.js"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("console.log('from an earlier build')", encoding="utf-8")
+    (build_web.DIST / "assets" / "old-chunk-00000000.js").write_text("console.log(0)", encoding="utf-8")
+    (build_web.DIST / "stale-top-level.txt").write_text("earlier build", encoding="utf-8")
+    assert _npm_commands(build_web, fake) == [["npm", "ci"], ["npm", "run", "build"]]
+
+    assert not stale.exists()
+    assert sorted(p.name for p in (build_web.DIST / "assets").iterdir()) == ["index-cafe1234.js"]
+    assert not (build_web.DIST / "stale-top-level.txt").exists()
+    index = (build_web.DIST / "index.html").read_text(encoding="utf-8")
+    (entry,) = re.findall(r'src="(/assets/index-[^"]+\.js)"', index)
+    assert (build_web.DIST / entry.lstrip("/")).is_file()
+    assert bundle_problems(build_web.DIST) == []
 
 
 def _tool_path() -> str:
