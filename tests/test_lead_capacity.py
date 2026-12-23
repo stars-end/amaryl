@@ -528,15 +528,16 @@ def test_bare_repo_names_resolve_to_one_known_owner_and_are_all_queried(
     rec = _GhRecorder([_open_pr(401, "feature-real-2")])
     monkeypatch.setattr(backend.subprocess, "run", rec)
 
-    repos = backend._board_known_repos(cfg, wip, roster)
-    assert sorted(repos) == ["fabric-shed/gears", "fabric-shed/widgets"]
+    repos = backend._board_known_repos(cfg, wip, roster, in_progress=wip)
+    # The board's own one full slug is known too; the two bare names resolve under its owner.
+    assert sorted(repos) == ["fabric-shed/gears", "fabric-shed/tools", "fabric-shed/widgets"]
 
     state = _assemble(tmp_path, wip=wip, roster=roster)
     assert _lead(state, "harbor")["coding_workers"] == 1
     assert _lead(state, "foundry")["pr_pending"] == 1
 
     asked = sorted(c["args"][c["args"].index("--repo") + 1] for c in rec.calls)
-    assert asked == ["fabric-shed/gears", "fabric-shed/widgets"]
+    assert asked == ["fabric-shed/gears", "fabric-shed/tools", "fabric-shed/widgets"]
 
 
 def test_configured_web_lead_repo_resolves_a_bare_name_before_the_single_owner(
@@ -564,8 +565,10 @@ def test_ambiguous_owner_is_skipped_never_guessed(tmp_path: Path) -> None:
         sidebar_repos=["north-shop/tools", "south-shop/relay"],
     )
     roster = [{"slug": "harbor", "lead": "harbor-lane", "role": "lead", "repo": "widgets", "sessions": []}]
+    # `tools` is itself a known full slug; the bare `widgets` names no single owner.
     assert backend._board_known_repos(cfg, [{"metadata": {"repo": "tools"}}], roster) == ["north-shop/tools"]
-    assert "widgets" not in " ".join(backend._board_known_repos(cfg, [], roster))
+    assert backend._board_known_repos(cfg, [], roster) == []
+    assert backend._board_known_repos(cfg, [{"metadata": {"repo": "widgets"}}], roster) == []
 
 
 def test_coordinator_slugs_are_not_queried_and_in_progress_repos_come_first(
@@ -720,8 +723,6 @@ def test_repeated_refresh_during_an_outage_makes_no_new_gh_calls(
         _live("real-ow", metadata={"repo": "widgets"}, labels=["coding"]),
         _live("real-og", metadata={"repo": "gears"}, labels=["coding"]),
     ]
-    state_dir = tmp_path / "state"
-
     def refresh() -> dict[str, Any]:
         return backend._assemble_state(
             _two_bare_repos_cfg(tmp_path), now=NOW, human_gates=[], human_labeled=[], extra_needs=[],
@@ -732,8 +733,8 @@ def test_repeated_refresh_during_an_outage_makes_no_new_gh_calls(
 
     for _ in range(4):
         refresh()
-    assert sorted(rec.calls) == ["fabric-shed/gears", "fabric-shed/widgets"]
-    assert state_dir.name  # the scratch config is what told the board its one owner
+    # The board's own full slug is read too: one attempt per repo, then nothing.
+    assert sorted(rec.calls) == ["fabric-shed/gears", "fabric-shed/tools", "fabric-shed/widgets"]
 
 
 def test_repos_are_read_concurrently_with_a_bounded_pool(

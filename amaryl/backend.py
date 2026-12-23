@@ -810,19 +810,106 @@ def _roster_declared_repos(roster_row: dict[str, Any]) -> list[str]:
     return out
 
 
+def _coordinator_slugs(cfg: BoardConfig, roster: list[dict[str, Any]]) -> set[str]:
+    """Lower-case names that belong to a coordinator: its slug, and the repos it declares.
+
+    A coordinator holds no slots, so its repos are never asked for open PRs.
+    """
+    out: set[str] = set()
+
+    def add(raw: Any) -> None:
+        name = _clean_repo_slug(raw).lower()
+        if name:
+            out.add(name)
+
+    for row in roster or ():
+        if str(row.get("role") or "").strip().lower() != "coordinator":
+            continue
+        add(row.get("slug"))
+        for repo in _roster_declared_repos(row):
+            add(repo)
+    for slug, lm in (cfg.web_leads or {}).items():
+        if str(lm.role or "").strip().lower() == "coordinator" or slug.strip().lower() in out:
+            add(slug)
+            add(lm.repo)
+    return out
+
+
 def _board_known_repos(
     cfg: BoardConfig,
     items: list[dict[str, Any]],
     roster: list[dict[str, Any]],
+    *,
+    in_progress: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """Full owner/name repos the board can ask GitHub about (bare names are ignored)."""
+    """Full `owner/name` repos the board can ask GitHub about, most important first.
+
+    A real board names a repo as a bare name (`widgets`) in a roster row and in a
+    Bead's `metadata.repo`; only a full slug can be queried. A bare name resolves
+    through a configured web lead's repo first, otherwise through the one owner
+    that every full slug on the board shares. When the full slugs name more than
+    one owner the bare name is ambiguous and is skipped: the board never guesses
+    which `widgets` a Bead means.
+
+    Repos of in-progress Beads come first, so the repo cap keeps the ones whose
+    open PRs decide a lead's waiting count. A name that only belongs to a
+    coordinator is left out.
+    """
+    excluded = _coordinator_slugs(cfg, roster)
+    # A bare name -> full slug, for every full slug the board is told about.
+    by_name: dict[str, str] = {}
+    owners: dict[str, str] = {}
+
+    def note(raw: Any) -> None:
+        slug = _clean_github_repo(_clean_repo_slug(raw))
+        if not slug:
+            return
+        owner, _, name = slug.partition("/")
+        owners.setdefault(owner.lower(), owner)
+        by_name.setdefault(name.lower(), slug)
+
+    for lm in (cfg.web_leads or {}).values():
+        note(lm.repo)
+    for name in cfg.sidebar_repos or ():
+        note(name)
+    for row in roster or ():
+        for repo in _roster_declared_repos(row):
+            note(repo)
+    for item in items:
+        note(_repo_from_metadata_or_labels(item))
+        note(default_repo_for_issue(cfg, item))
+    one_owner = next(iter(owners.values())) if len(owners) == 1 else ""
+
+    def resolve(raw: Any) -> str:
+        slug = _clean_repo_slug(raw)
+        if not slug or slug.lower() in excluded:
+            return ""
+        if "/" in slug:
+            return _clean_github_repo(slug)
+        # A configured web lead wins; otherwise the name is unambiguous only
+        # under a single known owner, and never when it is itself an owner.
+        full = by_name.get(slug.lower())
+        if full is not None and full.lower() not in excluded:
+            return full
+        if one_owner and slug.lower() not in owners:
+            return _clean_github_repo(f"{one_owner}/{slug}")
+        return ""
+
     out: list[str] = []
+    seen: set[str] = set()
 
     def add(raw: Any) -> None:
-        slug = _clean_repo_slug(raw)
-        if slug and _clean_github_repo(slug):
+        slug = resolve(raw)
+        if not slug:
+            return
+        low = slug.lower()
+        if low not in seen:
+            seen.add(low)
             out.append(slug)
 
+    for item in in_progress or ():
+        add(_repo_from_metadata_or_labels(item))
+        add(default_repo_for_issue(cfg, item))
     for lm in (cfg.web_leads or {}).values():
         add(lm.repo)
     for name in cfg.sidebar_repos or ():
@@ -849,7 +936,7 @@ def _open_pr_refs_for_state(
         return _head_refs_from(open_prs)
     if cfg.demo:
         return ()
-    repos = _board_known_repos(cfg, [*wip, *all_open, *deferred], roster)
+    repos = _board_known_repos(cfg, [*wip, *all_open, *deferred], roster, in_progress=wip)
     if not repos:
         return ()
     return _head_refs_from(github_open_pr_head_refs(repos))
@@ -872,17 +959,36 @@ def has_open_pr(item: dict[str, Any], open_prs: Any = None) -> bool:
 
 
 def issue_matches_lead(item: dict[str, Any], roster_row: dict[str, Any]) -> bool:
+    """True when an in-progress or deferred Bead belongs to a roster row's lead.
+
+    Four routes, and a Bead must take only one so it is never counted twice:
+
+    * an explicit `metadata.lead` naming the row's lead;
+    * `metadata.repo` naming a repo the row declares (`repo` / `repos`, as a
+      bare name or `owner/name`). This is a positive match on its own: a real
+      Bead often carries no label specific to the lead, only its repo;
+    * a shared label, which is generic and so only counts when the Bead's repo
+      agrees with the row's. A Bead from another repo keeps its label to
+      itself;
+    * a session of the row in the Bead's assignee.
+    """
     lead_name = str(roster_row.get("lead") or "").lower()
     meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
     if lead_name and str(meta.get("lead") or "").lower() == lead_name:
         return True
     item_repo = _clean_repo_slug(meta.get("repo"))
     roster_repos = _roster_declared_repos(roster_row)
+    # A Bead's repo that names a repo this row declares is a match on its own:
+    # a real Bead often carries no label specific to the lead, only its repo.
     repo_ok = True
     if item_repo and roster_repos:
         repo_ok = any(_repos_alias(item_repo, repo) for repo in roster_repos)
+        if repo_ok:
+            return True
     item_labels = {str(x).lower() for x in (item.get("labels") or [])}
     roster_labels = {str(x).lower() for x in (roster_row.get("labels") or [])}
+    # A label is generic: it only counts for a Bead from a repo this row does
+    # not contradict. With no repo on either side the label is all there is.
     if repo_ok and item_labels & roster_labels:
         return True
     assignee = str(item.get("assignee") or "").lower()
