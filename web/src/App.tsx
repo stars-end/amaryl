@@ -55,7 +55,7 @@ import {
 } from './inbox/inboxUnifiedModel'
 import { useInboxTails } from './hooks/useInboxTails'
 import { cardRevision } from './lib/decisionCardModel'
-import { outcomeToast, parseAnswerOutcome } from './lib/answerOutcome'
+import { outcomeToast, parseAnswerOutcome, type AnswerOutcome } from './lib/answerOutcome'
 import { partitionInbox } from './lib/inboxModel'
 import { IssuesView } from './views/IssuesView'
 import {
@@ -186,6 +186,12 @@ export function App() {
   // The result banner and the sending state of a decision sent from the rail card. One slot
   // for both cards showed the rail's "Answered" on the main card and greyed its Approve out.
   const [railFeedback, setRailFeedback] = useState<Feedback | null>(null)
+  // What became of the work of the last answered gate, keyed to that gate's id. It is kept
+  // apart from `feedback`, which is cleared on every card open so a stale status never
+  // shows on another card: an outcome is keyed, so it is safe to keep, and must survive
+  // the move to the next card to show on the answered one when it is in view (the last
+  // card) or is opened later in Answered.
+  const [answerOutcome, setAnswerOutcome] = useState<{ issueId: string; outcome: AnswerOutcome } | null>(null)
   const [railSubmitting, setRailSubmitting] = useState(false)
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
@@ -2407,6 +2413,7 @@ export function App() {
           // Keyed to the gate: the route already moved to the next ask (above), and the
           // result must show on the card of the gate that was answered, never the next one.
           const outcome = parseAnswerOutcome(data.outcome)
+          if (outcome) setAnswerOutcome({ issueId: id, outcome })
           setResult({
             kind: 'ok',
             issueId: id,
@@ -3229,6 +3236,7 @@ export function App() {
         onDiscussAgy={discussDecisionAgy}
         submitting={rail ? railSubmitting : submitting}
         feedback={rail ? railFeedback : feedback}
+        answerOutcome={answerOutcome}
         onSubmitAnswer={(id, body, opts) => answer(id, body, opts, surface)}
         onAskQuestion={(id, body, opts) => question(id, body, opts, surface)}
         onOpenPark={(item) => setParkDefer({ kind: 'park', item, surface })}

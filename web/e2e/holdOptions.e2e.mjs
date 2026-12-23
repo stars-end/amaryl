@@ -17,15 +17,19 @@
  *   2. with the RECOMMENDED defer option preselected the send button says "Hold and send",
  *      never "Approve", the helper line says the work is held, and the confirm dialog is
  *      titled "Confirm hold";
- *   3. a still-blocked outcome names the blocking item on the answered card: the strip says
- *      "Still blocked" with the blocker's title and id;
+ *   3. a still-blocked outcome names the blocking item: the toast says "Decision saved ·
+ *      still blocked by <title> (<id>)", and the answered card (opened in Answered) shows
+ *      the "Still blocked" strip with the blocker's title and id;
  *   4. an unblocked outcome reads "Unblocked" with "Ready for owner: <work>" and the toast
- *      says "Decision saved, unblocked";
+ *      says "Decision saved · unblocked";
  *   5. a defer/stop answer reports a calm "Hold recorded" strip (never the live-green strip
  *      naming held work) and a calm hold toast;
  *   6. a failed dependency-graph read carries no outcome: the answer still succeeds and the
- *      card shows only the plain saved decision, no strip;
- *   7. the strip never appears on a card still asking for a decision.
+ *      board shows only the plain saved decision, no strip;
+ *   7. the strip never appears on a card still asking for a decision;
+ *   8. after an answer the board stays on the card it advanced to, never the answered one:
+ *      with the response delayed, a note typed on the next card is untouched when the
+ *      answer lands, the route is unchanged, and the toast still names the blocker.
  *
  * Review PNGs into SHOTS_DIR: the Hold options, the hold confirm dialog and the still-blocked
  * outcome, each at 3440x1440, 1440x900 and 390x844.
@@ -108,9 +112,10 @@ process.on('exit', () => {
 /**
  * Open the Hold gate's card with `/api/answer` intercepted. `outcome` is what the server
  * reports for the write; the row is moved to WAITING before the response is returned, as the
- * real server's queue push can land first.
+ * real server's queue push can land first. `delay` holds the response, for the case where
+ * the founder has moved on to the next card before the answer lands.
  */
-async function openHoldCard(viewport, { outcome, dpr = 1 } = {}) {
+async function openHoldCard(viewport, { outcome, dpr = 1, delay = 150 } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: dpr })
   const page = await ctx.newPage()
   const errors = []
@@ -127,7 +132,7 @@ async function openHoldCard(viewport, { outcome, dpr = 1 } = {}) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ body: String(body?.body || '') }),
     })
-    await sleep(150)
+    await sleep(delay)
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -159,6 +164,24 @@ const reportErrors = (label, errors) => {
 
 const cardFor = (pane, label) =>
   pane.locator('[data-testid="ask-option-card"]').filter({ hasText: label }).first()
+
+/**
+ * Open the answered Hold gate's card again, from outside the card the board advanced to.
+ * Wide layouts go through the list's Answered section, the way the founder does. The phone
+ * shows one full-screen card with no list behind it, so there the card's own route is used.
+ */
+async function openAnswered(page) {
+  const narrow = page.viewportSize()?.width === 390
+  if (narrow) {
+    await page.goto(`${BASE}/#/needs/${GATE}`)
+    return waitForCard(page, HEADLINE)
+  }
+  await page.locator('[data-testid="inbox-answered"] > button').first().click()
+  const row = page.locator('[data-testid="inbox-row"][data-id="' + GATE + '"]')
+  await row.waitFor({ state: 'visible', timeout: 5000 })
+  await row.locator('button').first().click()
+  return waitForCard(page, HEADLINE)
+}
 
 /**
  * Send the selected option. The Hold gate is a permission ask, so the passkey confirm
@@ -333,7 +356,7 @@ for (const [label, expectCue] of [
   }
 }
 
-// ---- 3 + 4 + 5. the outcome on the answered card ---------------------------------
+// ---- 3 + 4 + 5. the outcome: in the toast at once, on the answered card in Answered ------
 for (const [name, option, outcome, expect] of [
   [
     'still blocked',
@@ -343,7 +366,7 @@ for (const [name, option, outcome, expect] of [
       state: 'blocked',
       headline: 'Still blocked',
       names: [BLOCKER.title, BLOCKER.id],
-      toast: 'Decision saved · work still on hold',
+      toast: `Decision saved · still blocked by ${BLOCKER.title} (${BLOCKER.id})`,
       forbid: ['+1 more'],
     },
   ],
@@ -355,7 +378,7 @@ for (const [name, option, outcome, expect] of [
       state: 'dispatched',
       headline: 'Unblocked',
       names: ['Ready for owner:', UNBLOCKED.title],
-      toast: 'Decision saved, unblocked',
+      toast: 'Decision saved · unblocked',
       forbid: ['Dispatched'],
     },
   ],
@@ -367,7 +390,7 @@ for (const [name, option, outcome, expect] of [
       state: 'held',
       headline: 'Hold recorded',
       names: [],
-      toast: 'Decision saved, hold recorded',
+      toast: 'Decision saved · hold recorded',
       forbid: ['Unblocked', 'Dispatched', UNBLOCKED.title, '--live-bg'],
     },
   ],
@@ -380,11 +403,25 @@ for (const [name, option, outcome, expect] of [
     await cardFor(pane, option).click()
     await settle(page)
     await sendSelected(page, pane)
-    const strip = pane.locator('[data-testid="ask-outcome"]')
-    await strip.waitFor({ state: 'visible', timeout: 8000 })
-    await settle(page)
     if (writes.length !== 1) fail(`${name}: expected exactly one write, got ${writes.length}`)
     if (writes[0]?.issue_id !== GATE) fail(`${name}: the write was for ${JSON.stringify(writes[0]?.issue_id)}`)
+    // The toast says what became of the work, and the board has moved to the next card.
+    const toast = page.locator('[data-testid="app-toast"]')
+    await toast.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${name}: no answer toast`))
+    if (await toast.count()) {
+      const toastText = ((await toast.textContent()) || '').trim()
+      if (toastText !== expect.toast) fail(`${name}: the toast says ${JSON.stringify(toastText)}, expected ${JSON.stringify(expect.toast)}`)
+    }
+    await page.waitForFunction(
+      (g) => window.location.hash !== `#/needs/${g}`,
+      GATE,
+      { timeout: 8000 },
+    ).catch(() => fail(`${name}: the board went back to the answered card (${page.url()})`))
+    // The strip is keyed to the answered gate: it shows when that card is opened in Answered.
+    const answeredPane = await openAnswered(page)
+    const strip = answeredPane.locator('[data-testid="ask-outcome"]')
+    await strip.waitFor({ state: 'visible', timeout: 8000 })
+    await settle(page)
     const state = await strip.getAttribute('data-outcome')
     if (state !== expect.state) fail(`${name}: the strip is "${state}", expected "${expect.state}"`)
     const text = (await strip.textContent()) || ''
@@ -399,18 +436,85 @@ for (const [name, option, outcome, expect] of [
       const liveGreen = await strip.evaluate((el) => /--live-bg/.test(el.className) || /--color-live/.test(el.className))
       if (liveGreen) fail('hold: the strip is still using the live-green unblocked style')
     }
-    // The toast carries the same wording, calm for a hold.
-    const toast = page.locator('[data-testid="app-toast"]')
-    await toast.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${name}: no answer toast`))
-    if (await toast.count()) {
-      const toastText = ((await toast.textContent()) || '').trim()
-      if (!toastText.includes(expect.toast)) fail(`${name}: the toast says ${JSON.stringify(toastText)}, expected ${JSON.stringify(expect.toast)}`)
-    }
     // It is the answered card: the decision form is gone, the recorded answer is shown.
-    if ((await pane.locator('[data-testid="ask-approve"]').count()) !== 0) fail(`${name}: the answered card still shows a send button`)
-    log(`${name}: the answered card's strip says "${expect.headline}" and the toast says "${expect.toast}"`)
+    if ((await answeredPane.locator('[data-testid="ask-approve"]').count()) !== 0) fail(`${name}: the answered card still shows a send button`)
+    log(`${name}: the toast says "${expect.toast}" and the answered card's strip says "${expect.headline}"`)
   } finally {
     reportErrors(`outcome ${name}`, errors)
+    await ctx.close()
+  }
+}
+
+// ---- 8. the board stays on the next card while the answer is in flight -----------------
+{
+  await resetFixture()
+  await holdGateOn()
+  const blocked = { state: 'blocked', unblocks: [UNBLOCKED], blocked_by: [BLOCKER] }
+  // The response is held long enough to type a note on the NEXT card while it is in flight.
+  const { ctx, page, errors, writes } = await openHoldCard({ width: 1440, height: 900 }, { outcome: blocked, delay: 2500 })
+  try {
+    const pane = await waitForCard(page, HEADLINE)
+    await cardFor(pane, RESUME).click()
+    await settle(page)
+    await sendSelected(page, pane)
+    // The inbox advances at once to the next ask; it is NOT the answered gate. The next
+    // card is read from where the board actually went, never assumed.
+    await page.waitForFunction(
+      (g) => window.location.hash.startsWith('#/needs/') && window.location.hash !== `#/needs/${g}`,
+      GATE,
+      { timeout: 8000 },
+    )
+    const NEXT = page.url().split('#/needs/')[1].split(/[?&]/)[0]
+    if (!NEXT || NEXT === GATE) fail(`in flight: the board stayed on the answered card (${page.url()})`)
+    const reading = readingOf(page)
+    const nextHeadline = ((await reading.locator('h1, h2, h3').first().textContent()) || '').trim()
+    if (!nextHeadline || nextHeadline.includes(HEADLINE)) fail(`in flight: the reading pane still shows the answered card: ${JSON.stringify(nextHeadline)}`)
+    // Type a note on the next card while the answer is still in flight.
+    const NOTE = 'A note for the next decision, still being written.'
+    const note = reading.getByPlaceholder('Add a note (optional)').first()
+    await note.fill(NOTE)
+    // The answer lands now: the toast names the blocker...
+    const toast = page.locator('[data-testid="app-toast"]')
+    await page.waitForFunction(
+      () => /still blocked by/.test(document.querySelector('[data-testid="app-toast"]')?.textContent || ''),
+      undefined,
+      { timeout: 8000 },
+    )
+    await settle(page)
+    const toastText = ((await toast.textContent()) || '').trim()
+    if (toastText !== `Decision saved · still blocked by ${BLOCKER.title} (${BLOCKER.id})`) fail(`in flight: the toast says ${JSON.stringify(toastText)}`)
+    // ...and the route and the typed note are exactly as they were.
+    await page.waitForTimeout(400)
+    if (!page.url().endsWith(`#/needs/${NEXT}`)) fail(`in flight: the answer moved the board to ${page.url()}, expected #/needs/${NEXT}`)
+    const noteNow = (await note.inputValue()) ?? ''
+    if (noteNow !== NOTE) fail(`in flight: the note on the next card changed: ${JSON.stringify(noteNow)}`)
+    // No strip on the next card: it is keyed to the answered gate, which is not in view.
+    if ((await reading.locator('[data-testid="ask-outcome"]').count()) !== 0) fail('in flight: an outcome strip landed on the next card')
+    // The answer landing did not even raise the leave guard: that is the board saying the
+    // card was never left. It appears only when the founder deliberately moves on below.
+    if ((await page.locator('[data-testid="ask-note-guard"]').count()) !== 0) fail('in flight: the answer landing raised the note guard, as if the card were being left')
+    if (writes.length !== 1) fail(`in flight: expected exactly one write, got ${writes.length}`)
+    if (writes[0]?.issue_id !== GATE) fail(`in flight: the write was for ${JSON.stringify(writes[0]?.issue_id)}`)
+    // The answered gate, opened in Answered, still carries its strip: the outcome is not
+    // lost. Opening its row leaves a card with a typed note, which goes through the leave
+    // guard exactly as it does at any other time; only the founder's own click raises it.
+    await page.locator('[data-testid="inbox-answered"] > button').first().click()
+    const row = page.locator('[data-testid="inbox-row"][data-id="' + GATE + '"]')
+    await row.waitFor({ state: 'visible', timeout: 5000 })
+    await row.locator('button').first().click()
+    // Only the founder's own click can raise the leave guard, never the answer landing.
+    const guard = page.locator('[data-testid="ask-note-guard"]')
+    await guard.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
+    if (await guard.count()) {
+      await guard.getByRole('button', { name: /Discard note/ }).click()
+      await guard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+    }
+    const strip = (await waitForCard(page, HEADLINE)).locator('[data-testid="ask-outcome"]')
+    await strip.waitFor({ state: 'visible', timeout: 8000 })
+    if ((await strip.getAttribute('data-outcome')) !== 'blocked') fail('in flight: the answered card lost its blocked strip')
+    log(`in flight: the board stayed on #/needs/${NEXT}, the note was untouched, and the toast names the blocker`)
+  } finally {
+    reportErrors('in flight', errors)
     await ctx.close()
   }
 }
@@ -438,6 +542,7 @@ for (const [name, option, outcome, expect] of [
     if (writes.length !== 1) fail(`unreadable graph: expected exactly one write, got ${writes.length}`)
     if (writes[0]?.issue_id !== GATE) fail(`unreadable graph: the write was for ${JSON.stringify(writes[0]?.issue_id)}`)
     if ((await page.locator('[data-testid="ask-outcome"]').count()) !== 0) fail('unreadable graph: an outcome strip was invented')
+    if (page.url().includes(GATE)) fail(`unreadable graph: the board went back to the answered card (${page.url()})`)
     const toast = page.locator('[data-testid="app-toast"]')
     if (await toast.count()) {
       const toastText = ((await toast.textContent()) || '').trim()
@@ -519,11 +624,20 @@ for (const [width, height, dpr, tag] of VIEWPORTS) {
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
 
-    // 3. the still-blocked outcome on the answered card.
+    // 3. the still-blocked outcome on the answered card, opened in Answered.
     await cardFor(pane, RESUME).click()
     await settle(page)
     await sendSelected(page, pane)
-    const strip = pane.locator('[data-testid="ask-outcome"]')
+    const toast = page.locator('[data-testid="app-toast"]')
+    await page.waitForFunction(
+      () => /still blocked by/.test(document.querySelector('[data-testid="app-toast"]')?.textContent || ''),
+      undefined,
+      { timeout: 8000 },
+    )
+    await settle(page)
+    if (SHOTS) await toast.screenshot({ path: path.join(SHOTS, `needs-decision-outcome-toast-${tag}.png`) })
+    const answeredPane = await openAnswered(page)
+    const strip = answeredPane.locator('[data-testid="ask-outcome"]')
     await strip.waitFor({ state: 'visible', timeout: 8000 })
     await strip.scrollIntoViewIfNeeded()
     await settle(page)
