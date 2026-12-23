@@ -118,18 +118,34 @@ export function AgySchedulesList({
 }
 
 /** Fetches this session's schedules and gates cancellation behind an inline confirm. */
-export function AgySchedules({ target, reloadKey = 0 }: { target: string; reloadKey?: number }) {
+export function AgySchedules({
+  target,
+  reloadKey = 0,
+  revision = 0,
+}: {
+  target: string
+  reloadKey?: number
+  /** Changes whenever the daemon reports this session's schedules changed; refetches. */
+  revision?: number
+}) {
   const [schedules, setSchedules] = useState<AgySchedule[]>([])
   const [confirmingId, setConfirmingId] = useState<number | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
 
+  // Reset the confirmation state when the session or view changes, then load its schedules.
   useEffect(() => {
-    let cancelled = false
     setConfirmingId(null)
     setBusyId(null)
     setError('')
+  }, [target, reloadKey])
+
+  // Load on the same triggers, and again whenever the daemon reports a change (a native
+  // schedule rescued into the store mid-session). A change-driven reload only refreshes the
+  // rows: it must not dismiss a confirmation the user is in the middle of.
+  useEffect(() => {
+    let cancelled = false
     void getAgySchedules(target)
       .then((rows) => {
         if (!cancelled) setSchedules(rows)
@@ -140,7 +156,7 @@ export function AgySchedules({ target, reloadKey = 0 }: { target: string; reload
     return () => {
       cancelled = true
     }
-  }, [target, reloadKey])
+  }, [target, reloadKey, revision])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000)

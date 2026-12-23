@@ -67,6 +67,30 @@ describe('agy schedule cadence formatting', () => {
   it('falls back to the raw spec when an every-duration cannot be parsed', () => {
     assert.equal(formatScheduleCadence(sched({ kind: 'every', spec: 'weird' })), 'every weird')
   })
+
+  it("renders a once-at spec as the viewer's local time, never a raw ISO stamp", () => {
+    // A rescued native one-shot is stored as `at <ISO UTC>`; show when it fires, locally.
+    const at = Date.parse('2026-06-01T12:00:00Z')
+    const sameDay = formatScheduleCadence(
+      sched({ kind: 'once', spec: 'at 2026-06-01T12:00:00Z' }),
+      new Date(at - 60 * 60 * 1000),
+    )
+    // The wall-clock reading of that instant in this process's timezone, hour and minute.
+    const expectedTime = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    assert.equal(sameDay, `once at ${expectedTime}`)
+    assert.doesNotMatch(sameDay, /T\d\d:\d\d:\d\dZ/)
+    // On another day than "now", the date is part of the cadence.
+    const otherDay = formatScheduleCadence(
+      sched({ kind: 'once', spec: 'at 2026-06-01T12:00:00Z' }),
+      new Date(Date.parse('2026-08-15T09:00:00Z')),
+    )
+    assert.match(otherDay, /^once at [A-Z][a-z]{2}, [A-Z][a-z]{2} \d+ .*(AM|PM)$/)
+    // A time that cannot be read is shown as written rather than hidden.
+    assert.equal(
+      formatScheduleCadence(sched({ kind: 'once', spec: 'at not-a-time' })),
+      'once at not-a-time',
+    )
+  })
 })
 
 describe('agy schedule row fields', () => {
@@ -223,6 +247,23 @@ describe('agy schedules list markup', () => {
     assert.match(api, /schedule_cancel/)
     assert.match(api, /\/api\/schedules\/\$\{/)
     const pane = read('components/AgySessionPane.tsx')
-    assert.match(pane, /<AgySchedules target=\{target\} reloadKey=\{reloadKey\} \/>/)
+    assert.match(pane, /<AgySchedules target=\{target\} reloadKey=\{reloadKey\} revision=\{schedulesRevision\} \/>/)
+  })
+
+  it('a schedule rescued mid-session shows up without a manual reload', () => {
+    // The daemon broadcasts `schedules_changed` on the target stream when it moves a native
+    // schedule into the durable store; the list must refetch when that arrives.
+    const stream = read('hooks/useAgySessionStream.ts')
+    assert.match(stream, /addEventListener\('schedules_changed'/)
+    assert.match(stream, /schedulesRevision/)
+    const src = read('components/AgySchedules.tsx')
+    assert.match(src, /revision\??: number/)
+    // The fetch effect refetches on the revision ...
+    assert.match(src, /getAgySchedules\(target\)[\s\S]*?\}, \[target, reloadKey, revision\]\)/)
+    // ... while the confirm-reset effect is keyed on the session/view alone, so a
+    // change-driven refetch refreshes the rows without dismissing a confirmation.
+    assert.match(src, /\}, \[target, reloadKey\]\)/)
+    const pane = read('components/AgySessionPane.tsx')
+    assert.match(pane, /schedulesRevision,\s*\n?\s*\} = useAgySessionStream\(/)
   })
 })

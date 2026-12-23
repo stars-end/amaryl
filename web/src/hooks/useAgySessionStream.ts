@@ -34,6 +34,10 @@ export function useAgySessionStream({ target, active, reloadKey }: UseAgySession
   const [snap, setSnapRaw] = useState<AgySessionSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState('')
+  // Bumped whenever the daemon reports that this session's durable schedules changed (a
+  // native schedule rescued into the store, or one cancelled), so the schedules list
+  // refetches without waiting for an unrelated reload.
+  const [schedulesRevision, setSchedulesRevision] = useState(0)
 
   const receivedAnyRef = useRef(false)
   const prevTargetRef = useRef(target)
@@ -131,6 +135,9 @@ export function useAgySessionStream({ target, active, reloadKey }: UseAgySession
     }
     es.addEventListener('snapshot', onSnap)
 
+    const onSchedulesChanged = () => setSchedulesRevision((n) => n + 1)
+    es.addEventListener('schedules_changed', onSchedulesChanged)
+
     const deltaListeners: Array<[AgyStreamDelta['type'], (ev: MessageEvent) => void]> =
       DELTA_EVENT_TYPES.map((evType) => {
         const listener = (ev: MessageEvent) => {
@@ -165,6 +172,7 @@ export function useAgySessionStream({ target, active, reloadKey }: UseAgySession
     return () => {
       batcher.cancel()
       es.removeEventListener('snapshot', onSnap)
+      es.removeEventListener('schedules_changed', onSchedulesChanged)
       for (const [evType, listener] of deltaListeners) {
         es.removeEventListener(evType, listener)
       }
@@ -186,5 +194,6 @@ export function useAgySessionStream({ target, active, reloadKey }: UseAgySession
     err,
     setErr,
     refresh,
+    schedulesRevision,
   }
 }

@@ -111,6 +111,7 @@ export const AgySessionPane = memo(function AgySessionPane({
     err,
     setErr,
     refresh,
+    schedulesRevision,
   } = useAgySessionStream({
     target,
     active,
@@ -1115,7 +1116,7 @@ export const AgySessionPane = memo(function AgySessionPane({
           </div>
         </div>
 
-        <AgySchedules target={target} reloadKey={reloadKey} />
+        <AgySchedules target={target} reloadKey={reloadKey} revision={schedulesRevision} />
 
         {/* Saved Conversations Drawer */}
         {historyOpen && (

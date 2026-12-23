@@ -71,7 +71,7 @@ function formatDurationWords(totalSeconds: number): string {
   return parts.join(' ') || `${totalSeconds} sec`
 }
 
-export function formatScheduleCadence(schedule: AgySchedule): string {
+export function formatScheduleCadence(schedule: AgySchedule, now: Date = new Date()): string {
   const kind = String(schedule.kind || '').trim().toLowerCase()
   const spec = String(schedule.spec || '').trim()
   if (kind === 'cron') return spec
@@ -85,9 +85,27 @@ export function formatScheduleCadence(schedule: AgySchedule): string {
       const seconds = parseDurationSeconds(spec.slice(3).trim())
       return seconds === null ? `once ${spec}` : `once in ${formatDurationWords(seconds)}`
     }
+    if (low.startsWith('at ')) return `once at ${formatOnceAt(spec.slice(3).trim(), now)}`
     return spec ? `once ${spec}` : 'once'
   }
   return spec || kind
+}
+
+/**
+ * When a `once` schedule fires, for a spec of `at <ISO time>` (how a rescued native
+ * one-shot is stored). Shown in the viewer's local time: just the time on the current day,
+ * the weekday and date otherwise. A time that cannot be read is shown as written.
+ */
+function formatOnceAt(raw: string, now: Date): string {
+  const ms = Date.parse(raw)
+  if (!Number.isFinite(ms)) return raw
+  const at = new Date(ms)
+  const sameDay =
+    at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate()
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  if (sameDay) return time
+  const day = at.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
+  return `${day} ${time}`
 }
 
 export function formatScheduleNextRun(
@@ -141,7 +159,7 @@ export function scheduleRows(
     return {
       id: schedule.id,
       name,
-      cadence: formatScheduleCadence(schedule),
+      cadence: formatScheduleCadence(schedule, new Date(nowMs)),
       nextRun: formatScheduleNextRun(schedule.next_run_at, nowMs),
       runsLeft: formatScheduleRunsLeft(schedule),
       lastStatus: formatScheduleLastStatus(schedule),
