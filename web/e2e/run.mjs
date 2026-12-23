@@ -10,6 +10,9 @@
  * picker and an approval matrix, on Home and in the rail), then the Needs
  * Decision triage polish (keepDraft across refreshes, the sticky phone
  * stepper, the 5s undo toast for Defer / Not needed only, and typed units),
+ * then the Hold options and the post-answer outcome (defer and stop options
+ * marked as holds in words, a hold never worded as an approval, and the
+ * answered card saying dispatched or still blocked by a named item),
  * then the session widgets in the inbox reading pane, then ordered-list numbering in
  * session panes, then the artifact gallery, its series version stepper, and its
  * full-window carousel with Pick and its viewer's Annotate mode, the draft-only
@@ -105,6 +108,7 @@ const SPECS = [
   'artifactAlerts.e2e.mjs',
   'fleetUsageAgyQuotaRows.e2e.mjs',
   'leadCapacity.e2e.mjs',
+  'holdOptions.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

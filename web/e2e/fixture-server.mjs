@@ -34,6 +34,8 @@
  *   POST /__fixture/workers?mix=<default|healthy|recent|stalled|empty|pool>[&opencode=down][&pool=split]  pick the worker mix the rail gates run against (`opencode=down` serves the watchdog's "OpenCode isn't responding" verdict; `pool=split` adds a reachable and an unreachable configured pool host)
  *   POST /__fixture/needs-you?target=<name>        mark a target as needs-you (no target: clear all)
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
+ *   POST /__fixture/hold-gate[&on=0]              switch on the Hold gate, whose three options state an intent (resume, defer, stop) with the deferred one recommended; its rows carry `option_details[].intent` as the real queue does
+ *   POST /__fixture/hold-answer {"body": "..."}   move the Hold gate to WAITING with that answer and push `queue_changed`, as the real poller does after a write, so the answered card stays reachable by deep link
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
  *   POST /__fixture/capacity[&off=1]        give two board leads the three lead-capacity counts (coding workers, PRs in CI or the merge queue, deferred holds) and /api/usage a pool with 5 free slots (off through `/__fixture/reset`): the sidebar's Worker stats must show each count under its own label beside the slot row
@@ -271,6 +273,22 @@ function shippedPrComments(id) {
 /** Whether the bound (Group C) gates are in the Needs Decision list; on through `/__fixture/bound-gates`. */
 let boundGatesOn = false
 
+/**
+ * Whether the Hold gate is in the Needs Decision list; on through `/__fixture/hold-gate`.
+ * Its three listed options state an intent: one resumes the work, one defers it and one
+ * stops it, and the DEFERRED one is the recommendation. That is the case the Hold style
+ * exists for: a recommended option that pauses work must never read as an approval.
+ */
+let holdGateOn = false
+
+/**
+ * The Hold gate's in-memory answer, set by `POST /__fixture/hold-answer` with the body the
+ * card wrote: it moves the row to WAITING the way the real poller's optimistic mark does,
+ * so the answered card (and the outcome strip on it) stays reachable by its deep link.
+ * Cleared by `/__fixture/reset`.
+ */
+let holdGateAnswer = null
+
 /** Which guided review fixture `/api/review` serves: `valid`, `invalid`, `notFound`, or a verdict fixture. */
 let reviewFixture = 'valid'
 
@@ -279,7 +297,11 @@ let reviewFixture = 'valid'
  * ones while they are switched on. One list, so the queue, the detail lookup and the question
  * writer can never disagree about which gates exist.
  */
-const allGates = () => (boundGatesOn ? [...queueGates, ...boundGates] : queueGates)
+const allGates = () => [
+  ...queueGates,
+  ...(boundGatesOn ? boundGates : []),
+  ...(holdGateOn ? [answeredHoldGate()] : []),
+]
 
 /** The blocked Bead a gate's question mirrors onto, or none. */
 const blockedIdOf = (id) => {
@@ -978,6 +1000,70 @@ const queueGates = [
     delivery: { state: 'delivered', at: agoMin(60), target: 'sable-ridge:oc', lead: 'sable-ridge:oc', session: 'ses_sable_ridge', detail: 'Delivered to fixture lead.' },
   },
 ]
+
+/** The Hold gate as served right now: still asking, or WAITING once `holdGateAnswer` is set. */
+const answeredHoldGate = () =>
+  holdGateAnswer
+    ? {
+        ...holdGate,
+        needs_you: false,
+        section: 'WAITING',
+        answer: holdGateAnswer,
+        answered_at: now(),
+        delivery: { state: 'sending', at: now(), target: holdGate.id, lead: '', session: '', detail: 'Saving decision…' },
+      }
+    : holdGate
+
+/**
+ * The Hold gate: three listed options that each state an intent, and the recommendation is
+ * the one that DEFERS the work. Opt-in through `POST /__fixture/hold-gate` (off through
+ * `/__fixture/reset`), so every spec that asserts the exact Needs Decision list still runs
+ * against the plain fixture. `option_details` carries the per-option `intent` exactly as the
+ * real `rexapi.queue_items` emits it from the Bead's contract. Invented repo, lead and ids.
+ */
+const holdGate = {
+  id: 'fx-gate-hold',
+  section: 'NEEDS YOU',
+  needs_you: true,
+  title: 'Retire the fixture search index?',
+  subtitle: 'fern-cove · question',
+  detail: 'P1',
+  age: '1h',
+  wait_since: agoMin(70),
+  created_at: agoMin(70),
+  updated_at: agoMin(15),
+  effective_priority: 1,
+  repo_rank: 0,
+  risk: '',
+  tag: 'blocks 1',
+  withdraw_requested: false,
+  comment_count: 0,
+  revision: `${agoMin(15)}#0`,
+  repo: 'fern-cove',
+  lead: 'fern-cove:oc',
+  owner_label: 'fern-cove',
+  urgency: 'blocking_active',
+  // A permission ask is consequential, so a send goes through the passkey confirm dialog:
+  // that dialog is where a hold must be worded as a hold most of all.
+  ask_kind: 'permission',
+  ask_source: 'structured',
+  ask: 'Retire the fixture search index?',
+  ask_headline: 'Retire the fixture search index?',
+  ask_context: 'The fixture search index is read by one worker. Retiring it frees the slot but pauses the worker that still reads it.',
+  rec: 'Wait for the last reader',
+  rec_index: 1,
+  rec_why: 'One worker still reads the index; retiring it now pauses that work.',
+  options: ['Retire the index now', 'Wait for the last reader', 'Keep the index for good'],
+  option_details: [
+    { label: 'Retire the index now', consequence: 'Frees the slot today', tags: ['fast'], intent: 'resume' },
+    { label: 'Wait for the last reader', consequence: 'Delays retiring the index by two days', tags: ['delay'], intent: 'defer' },
+    { label: 'Keep the index for good', consequence: 'Ends the retirement plan', tags: ['final'], intent: 'stop' },
+  ],
+  option_intents: { 'Retire the index now': 'resume', 'Wait for the last reader': 'defer', 'Keep the index for good': 'stop' },
+  evidence: ['Fixture reader log'],
+  blocked_work: [{ id: 'fx-301', title: 'Repoint the fixture reader', status: 'in_progress', priority: 1 }],
+  priority: 1,
+}
 
 /**
  * Gates whose card carries an interactive binding artifact (Needs Decision v1.2, Group C).
@@ -2411,11 +2497,25 @@ const server = createServer(async (req, res) => {
       capacityFixture.on = url.searchParams.get('off') !== '1'
       return json(res, { ok: true, on: capacityFixture.on, totals: CAPACITY_TOTALS })
     }
+    if (p === '/__fixture/hold-gate') {
+      holdGateOn = url.searchParams.get('on') !== '0'
+      return json(res, { ok: true, hold_gate: holdGateOn ? holdGate.id : null })
+    }
+    if (p === '/__fixture/hold-answer') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      holdGateAnswer = String(body?.body || '')
+      // Push the row's move to WAITING the way the real server does after a write.
+      broadcastQueue()
+      return json(res, { ok: true, answered: holdGate.id })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       poolHostsMode = ''
       opencodeDown = false
       boundGatesOn = false
+      holdGateOn = false
+      holdGateAnswer = null
       reviewFixture = 'valid'
       Object.assign(agyAccounts, { on: false, active: 'primary', spare: false, fail: false })
       leadDisplayNames.on = false

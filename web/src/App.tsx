@@ -2415,6 +2415,11 @@ export function App() {
             delivery,
           })
           if (outcome) {
+            // The server said what became of the work: that is worth reading before the
+            // next ask, so come back to the answered gate's card (now in WAITING) to show
+            // it. The founder moves on deliberately. An answer with no outcome (a label
+            // ask, an older server) keeps advancing as before.
+            if (wasOnAskRoute) navigate({ name: 'needs', id })
             showToast(outcome.state === 'blocked' ? 'Decision saved · work still on hold' : 'Decision saved · dispatched')
           } else {
             showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
