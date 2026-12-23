@@ -3,7 +3,7 @@
 Reports:
 - host short hostname
 - host free / total RAM (MemAvailable on Linux, vm_stat/sysctl fallback on macOS)
-- active Antigravity CLI / ACP account email(s) from non-secret log files (never reads token files)
+- active Antigravity CLI / ACP sign-in account labels from non-secret log files, never email addresses (never reads token files)
 - OpenCode server reachability/version and active non-secret provider account labels
 """
 
