@@ -22,12 +22,15 @@
  *      never announced (no alert on page load); a live arrival later in that
  *      same session is still announced;
  *   5. a hidden tab with In-tab alerts on gets a browser Notification and no
- *      toast (the listing is re-read by a global refresh); on a visible tab it
- *      is the toast even with alerts on; with the chime muted nothing chimes
- *      (no AudioContext is made);
+ *      toast, from the app's OWN 30s poll while hidden (no refresh is clicked:
+ *      the founder is in another window); on a visible tab it is the toast even
+ *      with alerts on; with the chime muted nothing chimes (no AudioContext is made);
  *   6. PNGs at 3440x1440, 1440x900 and 390x844 into SHOTS_DIR
  *      (`inbox-artifacts-*.png`, the existing inbox-artifacts screenshot
- *      artifact), with the rail header never clipped and no horizontal overflow.
+ *      artifact), with the rail header never clipped and no horizontal overflow;
+ *   7. the poll runs on EVERY route: on a session, with the rail closed, an
+ *      arrival still raises the toast and the badge still counts it (no focus
+ *      nudge and no refresh: the app's own interval finds it);
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -64,6 +67,74 @@ const VIEWPORTS = {
   ultra: { width: 3440, height: 1440 },
   laptop: { width: 1440, height: 900 },
   phone: { width: 390, height: 844 },
+}
+
+/** The app re-reads `/api/artifacts` every 30s. Waiting on THAT timer is the proof that the poll runs; a nudge is not. */
+const POLL_MS = 30_000
+/** Slack over one poll for the request, the render and the toast's own entrance. */
+const POLL_WAIT_MS = POLL_MS + 12_000
+
+/** A session that owns artifacts in the fixture (e2e/fixture-server.mjs), and its route. */
+const SESSION_TARGET = 'lumen-park:oc'
+const SESSION_HASH = `#/s/${SESSION_TARGET}`
+
+/**
+ * Count every listing read (`GET /api/artifacts`) the page makes from here on, on a
+ * window global. Observed on the wire through Playwright rather than by wrapping
+ * `fetch`, so it holds however the app makes the request.
+ */
+function countListingReads(page) {
+  const onRequest = (req) => {
+    if (req.method() !== 'GET') return
+    const pathname = new URL(req.url()).pathname
+    if (pathname !== '/api/artifacts') return
+    void page
+      .evaluate(() => window.__listingReads.push(performance.now()))
+      .catch(() => {})
+  }
+  return page.evaluate(() => {
+    window.__listingReads = []
+  }).then(() => {
+    page.on('request', onRequest)
+    return () => page.off('request', onRequest)
+  })
+}
+
+/** True once `page` has made a listing read since `after` (a `performance.now()` stamp). */
+async function readListingSince(page, after) {
+  return page.evaluate(({ after }) => window.__listingReads.filter((t) => t > after).length, { after })
+}
+
+/**
+ * Publish `title` and wait for the app's OWN interval to find it: no `focus`
+ * nudge, no refresh click. Resolves the manifest once a listing read has landed
+ * after the publish AND `settleMs` has passed for its render, or null when no read
+ * came within one poll (plus slack). The next poll fires at most 30s after the one
+ * before it, which may itself have just run.
+ */
+async function publishAndWaitForPoll(page, title) {
+  const stopCounting = await countListingReads(page)
+  const publishedAt = await page.evaluate(() => performance.now())
+  const manifest = await publishArtifact({
+    repo: 'lumen-park',
+    title,
+    ownerTarget: SESSION_TARGET,
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+  const deadline = Date.now() + POLL_WAIT_MS
+  let read = false
+  while (manifest && Date.now() < deadline) {
+    if ((await readListingSince(page, publishedAt)) > 0) {
+      read = true
+      await page.waitForTimeout(700)
+      break
+    }
+    await page.waitForTimeout(250)
+  }
+  stopCounting()
+  if (!read) fail(`the app made no listing read for ${POLL_WAIT_MS / 1000}s: its own poll did not run`)
+  return manifest
 }
 
 /** On an ultrawide the rail is docked and open by default; below it, the overlay opens with Ctrl+I. */
@@ -132,11 +203,16 @@ async function wakeListing(page) {
   await page.waitForTimeout(500)
 }
 
-const pillCount = async (page) => {
-  const pill = page.locator(`${RAIL} ${PILL}`).first()
-  if ((await pill.count()) === 0) return 0
-  return Number(((await pill.textContent()) || '').trim())
-}
+// The badge's count, or 0 when no pill is rendered. Read in one evaluate, so a pill
+// that unmounts between a count and a read is a 0 and never a 30s wait: a gate that
+// throws here would hide every gate after it.
+const pillCount = (page) =>
+  page.evaluate((sel) => {
+    const pill = document.querySelector(sel)
+    if (!pill) return 0
+    const text = (pill.textContent || '').trim()
+    return text.endsWith('+') ? 100 : Number(text) || 0
+  }, `${RAIL} ${PILL}`)
 
 async function loadHome(page) {
   await page.goto(`${BASE}/#/home`)
@@ -410,10 +486,12 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
 }
 
 // ---- 5: a hidden tab with In-tab alerts on gets a browser Notification, not a toast ----
-// The listing is re-read on a global refresh. So the hidden-tab case is the real one: the
-// founder has #/artifacts open, the tab goes to the background, and a refresh lands an
-// artifact that was published meanwhile. With In-tab alerts on that is a browser
-// Notification and no in-app toast; with Chime muted, nothing chimes.
+// The real case: the founder has the app open, goes to another window, and an agent
+// publishes. Nothing is clicked and no focus returns, so the listing can only be re-read
+// by the app's OWN interval, which must keep running while the tab is hidden. (An earlier
+// version of this gate clicked the top refresh button, which re-reads regardless and so
+// hid the fact that the interval stopped when the tab was hidden.) With In-tab alerts on
+// that is a browser Notification and no in-app toast; with Chime muted, nothing chimes.
 {
   const label = 'hidden tab'
   // A recorder for browser Notifications: permission granted, every `new Notification` kept.
@@ -443,14 +521,13 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
     localStorage.setItem('amaryl.notify.browser.v1', on ? '1' : '0')
     localStorage.setItem('amaryl.notify.chime.v1', '0')
   }
-  const { ctx, page } = await newPage({ width: 390, height: 844 }, recordNotifications)
-  // The phone shell carries the Refresh button on every route, the gallery's included, so
-  // a refresh there is a real tap; at laptop width the gallery route has no refresh control.
+  const { ctx, page } = await newPage({ width: 1440, height: 900 }, recordNotifications)
   await page.addInitScript(setPrefs, true)
   await resetAndSeedBaseline()
-  await page.goto(`${BASE}/#/artifacts`)
-  await page.locator('[data-testid="artifacts-gallery"]').waitFor({ state: 'visible', timeout: 15000 })
-  // The baseline lands; give it a moment, then make sure nothing has been posted yet.
+  // A session, with the rail closed: the route the review's defect was reported on. The
+  // baseline lands on mount; give it a moment, then make sure nothing has been posted yet.
+  await page.goto(`${BASE}/${SESSION_HASH}`)
+  await page.locator('main.am-main').first().waitFor({ state: 'visible', timeout: 15000 })
   await page.waitForTimeout(700)
   // The tab reads as hidden, as a background tab would.
   await page.evaluate(() => {
@@ -459,20 +536,12 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
     document.dispatchEvent(new Event('visibilitychange'))
   })
   await page.waitForTimeout(200)
-  await publishArtifact({
-    repo: 'lumen-park',
-    title: ARRIVAL_TITLE,
-    ownerTarget: 'lumen-park:oc',
-    ownerHarness: 'opencode',
-    files: [ARTIFACT_DRAFT_HTML_PATH],
-  })
-  // A global refresh re-reads the listing, hidden or not.
-  await page.locator('[data-testid="top-refresh-btn"]').first().click()
-  await page.waitForTimeout(900)
+  // No refresh is clicked and no focus returns: only the app's own interval can find it.
+  await publishAndWaitForPoll(page, ARRIVAL_TITLE)
   const posted = await page.evaluate(() => (window.Notification.posted || []).map((n) => ({ title: n.title, body: n.body })))
-  if (posted.length !== 1) fail(`${label}: expected one browser Notification, got ${posted.length}`)
+  if (posted.length !== 1) fail(`${label}: expected one browser Notification from the poll while hidden, got ${posted.length}`)
   else if (posted[0].title !== 'New artifact' || posted[0].body !== ARRIVAL_TITLE) fail(`${label}: the Notification reads ${JSON.stringify(posted[0])}`)
-  else log(`${label}: a hidden tab with In-tab alerts on gets one browser Notification`)
+  else log(`${label}: a hidden tab with In-tab alerts on gets one browser Notification from its own poll (nothing clicked)`)
   if (await page.locator(TOAST).count()) fail(`${label}: a hidden tab with alerts on also showed the in-app toast`)
   else log(`${label}: no in-app toast on the hidden tab`)
   const chimes = await page.evaluate(() => window.__amarylChimes)
@@ -501,6 +570,68 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
   if (visiblePosted !== 0) fail(`${visibleLabel}: posted ${visiblePosted} browser Notification(s) on a visible tab`)
   else if (await visible.page.locator(TOAST).count()) log(`${visibleLabel}: the in-app toast, and no browser Notification`)
   await visible.ctx.close()
+}
+
+// ---- 7: the poll runs on every route: a session, with the rail closed ----
+// The reported defect: on sessions, fleet, issues and the Feed tab the listing was
+// never re-read, so chatting with the rail closed showed no toast and the badge went
+// stale. Nothing here nudges the app: the session route is simply open, and the app's
+// own interval must find what was published meanwhile.
+{
+  const label = 'session route, rail closed'
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await resetAndSeedBaseline()
+  await page.goto(`${BASE}/${SESSION_HASH}`)
+  await page.locator('main.am-main').first().waitFor({ state: 'visible', timeout: 15000 })
+  // The rail is closed on this route, as it is when the founder is chatting.
+  if (await page.locator(RAIL).count()) fail(`${label}: the rail is open, so this gate would prove nothing about a closed one`)
+  await page.waitForTimeout(700)
+  if (await page.locator(TOAST).count()) fail(`${label}: a toast showed on the session route before anything arrived`)
+  // A fresh device landing on this route seeds its baseline HERE or not at all: if the
+  // first read never ran, no history is marked read, and every artifact in the listing
+  // counts as unread. That is the false alert the baseline exists to prevent. Read the
+  // persisted mark rather than the pill: opening the rail would itself trigger the read
+  // that seeds it, and the gate would pass for the wrong reason.
+  const seededIds = await page.evaluate((key) => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || 'null')
+      return Array.isArray(parsed) ? parsed.length : -1
+    } catch {
+      return -1
+    }
+  }, 'amaryl.inbox.artifacts.known.v1')
+  if (seededIds < 1) fail(`${label}: the baseline was not seeded on the session route (known ids: ${seededIds}), so the history would count as unread`)
+  else log(`${label}: the baseline is seeded on the session route (${seededIds} artifact(s) marked as history)`)
+  // The rail stays closed and untouched from here until the poll has had its chance:
+  // opening it, even to look, is itself a listing read on this route.
+  if (await page.locator(RAIL).count()) fail(`${label}: the rail is open, so this gate would prove nothing about a closed one`)
+  const arrived = await publishAndWaitForPoll(page, ARRIVAL_TITLE)
+  if (!arrived) {
+    await ctx.close()
+  } else {
+    const toast = page.locator(TOAST)
+    await toast.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+    const text = ((await toast.textContent().catch(() => '')) || '').trim()
+    if (!text.includes(`New artifact: ${ARRIVAL_TITLE}`)) {
+      fail(`${label}: no arrival toast on a session with the rail closed (read ${JSON.stringify(text)})`)
+    } else {
+      log(`${label}: the arrival toast shows on a session with the rail closed, from the app's own poll`)
+      const open = toast.getByRole('button', { name: 'Open' })
+      if ((await open.count()) !== 1) fail(`${label}: the toast has no Open button`)
+      // Open lands on the owning session and the badge clears, as it does from Home.
+      await open.click()
+      await page.locator(PANE).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: Open did not open the Artifact pane on the session route`))
+      await page.waitForTimeout(400)
+      log(`${label}: Open opens the Artifact pane on the session route`)
+    }
+    // The badge is in the rail: open it and the arrival is counted, or cleared by Open.
+    await openRail(page, 'laptop')
+    const count = await pillCount(page)
+    const expected = text.includes(`New artifact: ${ARRIVAL_TITLE}`) ? 0 : 1
+    if (count !== expected) fail(`${label}: the badge reads ${count} on the session route, expected ${expected}`)
+    else log(`${label}: the badge ${expected === 1 ? 'counts the arrival on the session route (1)' : 'cleared for the artifact Open showed'}`)
+    await ctx.close()
+  }
 }
 
 await browser.close()

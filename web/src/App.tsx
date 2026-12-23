@@ -1066,17 +1066,28 @@ export function App() {
   // gallery, the inbox (Home / #/needs, which carries the ask card and its PR evidence), the
   // rail's Inbox tab and an open issue detail (its PR links). One listing answers every one
   // of them, so none of those surfaces makes a request of its own.
-  const railShowsInbox = feedOpen && railPane === 'inbox'
-  const reviewsWanted = onArtifactsRoute || route.name === 'home' || route.name === 'needs' || railShowsInbox || detailId !== null
+  // The listing is read on EVERY route, while the app is mounted. It is one small
+  // read, and three things depend on it that are not tied to any one route: the
+  // Artifacts badge, the arrival alert, and the device's baseline. Gating it to
+  // the routes that show a review left the others stale: on a session, fleet or
+  // issues, with the rail closed, an artifact that was published meanwhile raised
+  // no toast, the badge did not move, and a fresh device landing there never
+  // seeded its baseline at all, so its whole history counted as unread.
+  // The interval also keeps running while the tab is hidden, for the same reason:
+  // a hidden tab is exactly where an arrival must reach the founder (a browser
+  // Notification, hooks/useArtifactAlerts.ts), and a poll that paused with the
+  // tab could never deliver one. A hidden poll that changes nothing is one cheap
+  // read; browsers throttle background timers on their own.
   useEffect(() => {
-    if (!reviewsWanted) return
     void refreshArtifacts()
     // A review published while the app is open appears without a reload: re-read on the
-    // tab coming back and every 30s while visible, the cadence the inbox tails use.
+    // tab coming back and every 30s, the cadence the inbox tails use. The wake is for
+    // a return to the tab, so that one waits for the tab to be visible; the interval
+    // does not.
     const wake = () => {
       if (document.visibilityState === 'visible') void refreshArtifacts()
     }
-    const timer = window.setInterval(wake, 30_000)
+    const timer = window.setInterval(() => void refreshArtifacts(), 30_000)
     document.addEventListener('visibilitychange', wake)
     window.addEventListener('focus', wake)
     return () => {
@@ -1084,7 +1095,7 @@ export function App() {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('focus', wake)
     }
-  }, [reviewsWanted, refreshArtifacts])
+  }, [refreshArtifacts])
   // Which published review an Inbox item or a PR link opens. The entries are untrusted and
   // are parsed by the index, never matched raw.
   const reviewLinks = useMemo(() => buildReviewLinks(artifacts), [artifacts])
