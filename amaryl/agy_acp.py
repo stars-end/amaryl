@@ -1691,9 +1691,21 @@ class AgyAcpManager:
                 and buf[-1][0] == event
                 and buf[-1][1].get("message_id") == payload.get("message_id")
             ):
-                buf[-1][1]["text"] = str(buf[-1][1].get("text") or "") + str(payload.get("text") or "")
+                merged = buf[-1][1]
+                merged["text"] = str(merged.get("text") or "") + str(payload.get("text") or "")
                 if payload.get("at"):
-                    buf[-1][1]["at"] = payload["at"]
+                    merged["at"] = payload["at"]
+                # Thinking display fields (v2.6.7+ titles/updates) must survive coalescing
+                # even when the coalesced frame carries no extra text.
+                for key in ("thinking_title", "thinking_update"):
+                    if payload.get(key):
+                        merged[key] = payload[key]
+                if payload.get("thinking_updates"):
+                    updates = list(merged.get("thinking_updates") or [])
+                    for item in payload["thinking_updates"]:
+                        if not updates or updates[-1] != item:
+                            updates.append(item)
+                    merged["thinking_updates"] = updates[-20:]
             else:
                 buf.append((event, dict(payload)))
         elif event == "usage_update":

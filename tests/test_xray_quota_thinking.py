@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from amaryl.agy_acp import (
+    AgyAcpManager,
     AgyRpcError,
     AgySessionRecord,
     _clear_session_error,
@@ -44,6 +46,34 @@ def test_session_error_helpers_toggle_quota_flag():
     snap = rec.snapshot() if hasattr(rec, "snapshot") else None
     if snap is not None:
         assert snap.get("quota_exhausted") is False
+
+
+def test_enqueue_delta_coalescing_keeps_thinking_meta():
+    async def run():
+        mgr = AgyAcpManager.__new__(AgyAcpManager)
+        mgr._subscribers = {"demo:agy": {object()}}
+        mgr._delta_buffers = {}
+        mgr._delta_timers = {}
+        mgr._delta_coalesce_seconds = 60
+        mgr._enqueue_delta(
+            "demo:agy",
+            "thought_delta",
+            {"message_id": "m1", "text": "", "thinking_title": "Plan", "thinking_update": "Step 1"},
+        )
+        mgr._enqueue_delta(
+            "demo:agy",
+            "thought_delta",
+            {"message_id": "m1", "text": "chunk ", "thinking_update": "Step 2", "thinking_updates": ["Step 1", "Step 2"]},
+        )
+        return mgr._delta_buffers["demo:agy"]
+
+    buf = asyncio.run(run())
+    assert len(buf) == 1
+    meta = buf[0][1]
+    assert meta["text"] == "chunk "
+    assert meta["thinking_title"] == "Plan"
+    assert meta["thinking_update"] == "Step 2"
+    assert meta["thinking_updates"] == ["Step 1", "Step 2"]
 
 
 def test_thinking_meta_extraction_accepts_display_and_aliases():

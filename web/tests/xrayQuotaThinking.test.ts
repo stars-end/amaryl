@@ -65,6 +65,11 @@ test('context normalization keeps upstream stats and derives a fallback when abs
   assert.equal(upstream.cache_busts, 1)
   assert.ok(sourceShare(upstream, 'tools') > 0.2 && sourceShare(upstream, 'tools') < 0.25)
   assert.equal(upstream.turns[2].cache_bust, true)
+  const backendDerived = normalizeContextXray(
+    { used: 30000, size: 120000, sources: { messages: 30000 }, origin: 'derived' },
+    null,
+  )
+  assert.equal(backendDerived!.origin, 'derived')
 
   const runaway = normalizeContextXray(
     {

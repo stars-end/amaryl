@@ -41,6 +41,7 @@
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
  *   POST /__fixture/capacity[&off=1]        give two board leads the three lead-capacity counts (coding workers, PRs in CI or the merge queue, deferred holds) and /api/usage a pool with 5 free slots (off through `/__fixture/reset`): the sidebar's Worker stats must show each count under its own label beside the slot row
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
+ *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, and an ACP -32003 quota error (off through `/__fixture/reset`)
  */
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -652,6 +653,152 @@ const SEED_TEXT = 'Here is the plan for this step. '
 const streams = new Map() // target -> { messages, chunks, clients:Set<res> }
 
 /**
+ * Synthetic Session Insights fixtures, off until `/__fixture/session-insights` switches them on
+ * and cleared by `/__fixture/reset`:
+ *   xray      upstream OpenCode context stats + an agy usage/message fallback
+ *   thinking  thinking display titles/updates on the last assistant turn
+ *   quota     an ACP -32003 / provider.quota error on the lumen-park agy session
+ * Only the synthetic lumen-park lead/buddy is decorated, so every other spec keeps its fixture.
+ */
+const sessionInsights = { xray: false, thinking: false, quota: false }
+const INSIGHT_TARGET_AGY = 'lumen-park:agy'
+const INSIGHT_SESSION_OC = 'ses_lumen_park'
+const INSIGHT_THINKING_TITLE = 'Tracing the fixture session route'
+const INSIGHT_THINKING_UPDATE = 'Reading the fixture snapshot'
+const INSIGHT_THINKING_UPDATES = ['Mapping the fixture route', 'Reading the fixture snapshot']
+const INSIGHT_THOUGHTS = 'Step one: inspect the fixture ledger.\nStep two: confirm the fixture route.'
+
+function withThinking(messages) {
+  let decorated = false
+  const out = messages.map((m) => ({ ...m }))
+  for (let i = out.length - 1; i >= 0; i -= 1) {
+    if (out[i].role === 'assistant') {
+      out[i] = {
+        ...out[i],
+        thoughts: INSIGHT_THOUGHTS,
+        thinking_title: INSIGHT_THINKING_TITLE,
+        thinking_update: INSIGHT_THINKING_UPDATE,
+        thinking_updates: [...INSIGHT_THINKING_UPDATES],
+      }
+      decorated = true
+      break
+    }
+  }
+  if (!decorated) {
+    out.push({
+      id: 'insight-assistant',
+      role: 'assistant',
+      text: '',
+      at: now(),
+      thoughts: INSIGHT_THOUGHTS,
+      thinking_title: INSIGHT_THINKING_TITLE,
+      thinking_update: INSIGHT_THINKING_UPDATE,
+      thinking_updates: [...INSIGHT_THINKING_UPDATES],
+    })
+  }
+  return out
+}
+
+function agyInsightMessages(messages) {
+  const out = messages.map((m) => ({ ...m }))
+  let assistantTurn = 0
+  for (const m of out) {
+    if (m.role !== 'assistant') continue
+    assistantTurn += 1
+    m.tokens = {
+      used: 26000 + assistantTurn * 4200,
+      input: 22000 + assistantTurn * 3000,
+      output: 1200 + assistantTurn * 100,
+      reasoning: 500,
+      cache: { read: assistantTurn >= 8 ? 2000 : 1000 + assistantTurn * 1800, write: 1200 },
+    }
+    if (assistantTurn === 2) {
+      m.tools = [{
+        id: 'fx-insight-tool',
+        title: 'Read fixture routes',
+        kind: 'read',
+        status: 'completed',
+        input: 'routes',
+        output: 'fixture route map',
+        summary: 'Fixture route map',
+        diffs: [],
+      }]
+    }
+    if (assistantTurn === 4) m.images = [{ mimeType: 'image/png' }]
+  }
+  out.unshift({ id: 'fx-insight-system', role: 'system', text: 'Synthetic fixture system instructions.', at: now() })
+  out.push({ id: 'fx-insight-compaction', role: 'system', source: 'compaction', text: 'Context compacted', at: now() })
+  return out
+}
+
+function decorateAgySnapshot(snap) {
+  if (!sessionInsights.xray && !sessionInsights.thinking && !sessionInsights.quota) return snap
+  if (snap.target_name !== INSIGHT_TARGET_AGY) return snap
+  const out = { ...snap }
+  let messages = snap.messages
+  if (sessionInsights.xray) {
+    out.usage = { used: 82000, size: 128000 }
+    messages = agyInsightMessages(messages)
+  }
+  if (sessionInsights.thinking) {
+    out.state = 'working'
+    messages = withThinking(messages)
+  }
+  if (sessionInsights.quota) {
+    out.state = 'error'
+    out.error = 'ACP RPC error -32003: provider.quota exhausted'
+    out.quota_exhausted = true
+  }
+  if (messages !== snap.messages) {
+    out.messages = messages
+    out.total_messages = messages.length
+  }
+  return out
+}
+
+function decorateOpenCodeSnapshot(snap) {
+  if (!sessionInsights.xray && !sessionInsights.thinking && !sessionInsights.quota) return snap
+  if (snap.session_id !== INSIGHT_SESSION_OC) return snap
+  const out = { ...snap }
+  if (sessionInsights.xray) {
+    out.model = 'fixture-model'
+    out.cost = 0.42
+    out.tokens = {
+      used: 128000,
+      input: 104000,
+      output: 18000,
+      reasoning: 6000,
+      cache: { read: 30000, write: 5000 },
+      size: 200000,
+    }
+    out.context_stats = {
+      used: 128000,
+      size: 200000,
+      sources: { system: 14000, tools: 31000, messages: 66000, cache: 15000, media: 2000 },
+      compactions: 2,
+      turns: [
+        { turn: 1, tokens: 42000, cache_read: 30000, cache_write: 2000 },
+        { turn: 2, tokens: 68000, cache_read: 9000, cache_write: 2500 },
+        { turn: 3, tokens: 84000, cache_read: 20000, cache_write: 3000 },
+        { turn: 4, tokens: 128000, cache_read: 4000, cache_write: 5000 },
+      ],
+      cache_busts: 2,
+      origin: 'upstream',
+    }
+  }
+  if (sessionInsights.thinking) {
+    out.state = 'working'
+    out.messages = withThinking(snap.messages)
+  }
+  if (sessionInsights.quota) {
+    out.state = 'error'
+    out.error = 'ACP RPC error -32003: provider.quota exhausted'
+    out.quota_exhausted = true
+  }
+  return out
+}
+
+/**
  * A synthetic conversation for the ordered-list numbering gate: a multi-line
  * numbered user prompt, an assistant list interrupted by a paragraph, and
  * nested bullets/continuations/fenced code inside a list starting at 4.
@@ -721,7 +868,7 @@ function streamFor(target) {
 
 function snapshot(target) {
   const s = streamFor(target)
-  return {
+  return decorateAgySnapshot({
     target_name: target,
     label: target.split(':')[0],
     session_id: `acp-${target}`,
@@ -738,7 +885,7 @@ function snapshot(target) {
     config_options: [],
     available_commands: [],
     active_turns: 0,
-  }
+  })
 }
 
 function emit(target, n) {
@@ -2342,7 +2489,7 @@ const server = createServer(async (req, res) => {
     const oc = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)\/events$/.exec(p)
     if (oc) {
       const id = oc[1]
-      const snap = {
+      const snap = decorateOpenCodeSnapshot({
         session_id: id,
         server: 'local',
         title: `${id} lead`,
@@ -2353,7 +2500,7 @@ const server = createServer(async (req, res) => {
         permissions: [],
         has_more: false,
         cursor: null,
-      }
+      })
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache': 'no-cache', connection: 'keep-alive' })
       res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`)
       req.on('close', () => res.end())
@@ -2438,7 +2585,7 @@ const server = createServer(async (req, res) => {
               { id: `${id}-m0`, role: 'user', text: 'Fixture lead conversation. ', created_at: agoMin(120) },
               { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', created_at: agoMin(60) },
             ]
-      return json(res, {
+      return json(res, decorateOpenCodeSnapshot({
         session_id: id,
         server: 'local',
         title: `${id} lead`,
@@ -2449,7 +2596,7 @@ const server = createServer(async (req, res) => {
         permissions: [],
         has_more: false,
         cursor: null,
-      })
+      }))
     }
     return json(res, { detail: 'fixture: not routed' }, 404)
   }
@@ -2542,6 +2689,18 @@ const server = createServer(async (req, res) => {
       opencodeSnapshotText = text && text.trim() ? text : 'Fixture lead conversation. '
       return json(res, { ok: true, text: opencodeSnapshotText })
     }
+    if (p === '/__fixture/session-insights') {
+      if (url.searchParams.get('off') === '1') {
+        Object.assign(sessionInsights, { xray: false, thinking: false, quota: false })
+      } else {
+        for (const key of ['xray', 'thinking', 'quota']) {
+          if (!url.searchParams.has(key)) continue
+          const raw = url.searchParams.get(key)
+          sessionInsights[key] = raw !== '0' && raw !== 'false'
+        }
+      }
+      return json(res, { ok: true, ...sessionInsights })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       poolHostsMode = ''
@@ -2552,6 +2711,7 @@ const server = createServer(async (req, res) => {
       holdGateAnswer = null
       reviewFixture = 'valid'
       Object.assign(agyAccounts, { on: false, active: 'primary', spare: false, fail: false })
+      Object.assign(sessionInsights, { xray: false, thinking: false, quota: false })
       leadDisplayNames.on = false
       capacityFixture.on = false
       for (const s of streams.values()) for (const c of s.clients) c.end()

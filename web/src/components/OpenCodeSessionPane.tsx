@@ -904,8 +904,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             )}
 
             {snap?.model && (
-              <Badge variant="secondary" className="am-pane-hd__meta am-pane-hd__info max-w-44 truncate font-mono text-[10px]" title={`Model: ${snap.model}`}>
-                {snap.model}
+              <Badge variant="secondary" className="am-pane-hd__meta am-pane-hd__info min-w-0 max-w-44 shrink truncate font-mono text-[10px]" title={`Model: ${snap.model}`}>
+                <span className="min-w-0 truncate">{snap.model}</span>
               </Badge>
             )}
 

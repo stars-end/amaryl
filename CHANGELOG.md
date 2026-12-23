@@ -9,6 +9,7 @@ Notable, user-facing changes to Amaryl. The format follows
 ### Added
 
 - Sessions open instantly from a bounded offline cache of recently viewed conversations on a phone or flaky connection, showing a subtle *Reconnecting...* indicator until the live stream resumes and merges in place; catalog reads and the event stream now negotiate gzip and conditional requests to stay light on cellular.
+- Sessions now include a **Context X-Ray** drawer that breaks context-window use down by source, counts compactions and charts per-turn token growth; Compact view shows calm single-line thinking headlines instead of hidden reasoning walls; and an ACP quota-exhausted error (`-32003` or `provider.quota`) shows an inline banner with *Switch account* and *Open Quotas* actions.
 
 ### Fixed
 

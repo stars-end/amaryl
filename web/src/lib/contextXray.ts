@@ -200,7 +200,7 @@ export function normalizeContextXray(
     compactions,
     turns,
     cache_busts: busts,
-    origin: raw.origin === 'upstream' ? 'upstream' : 'upstream',
+    origin: raw.origin === 'derived' ? 'derived' : 'upstream',
   }
 }
 

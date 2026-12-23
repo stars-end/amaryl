@@ -1,1 +1,0 @@
-npm --prefix web test && uv run --with pytest python -m pytest -q -p no:cacheprovider
