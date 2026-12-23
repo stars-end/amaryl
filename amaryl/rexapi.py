@@ -1269,7 +1269,7 @@ def parse_rex_pairing(payload: Any, now: Any = None) -> dict[str, Any]:
         state = "ready"
     elif token or rex_link:
         state = "ready"
-    elif member_dict and member_dict:
+    elif member_present and member_dict:
         state = "not_ready"
     else:
         state = "unavailable"
