@@ -39,6 +39,11 @@ def _is_stale(ts: Any, now: datetime | None = None) -> bool:
     return dt is not None and (now or utc_now()) - dt > timedelta(days=STALE_DAYS)
 
 
+def _capacity_known(lead: dict[str, Any], key: str) -> bool:
+    """True when the state row carried this capacity count (even as `None` for a paused lead)."""
+    return key in lead
+
+
 def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any]:
     """Serialize full `backend.load_state()` into the TUI-parity Web board snapshot."""
     ref_now = demo_now() if cfg.demo else None
@@ -160,6 +165,12 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "active_workers": lead.get("active_workers"),
             "active_workers_estimate": bool(lead.get("active_workers_estimate")),
             "stale_workers": int(lead.get("stale_workers") or 0),
+            # Lead capacity, three separate counts: coding now, PR waiting on CI / the merge
+            # queue, deferred holds. A state row from before these existed falls back to the
+            # slot count for coding and zero for the rest.
+            "coding_workers": lead["coding_workers"] if _capacity_known(lead, "coding_workers") else lead.get("active_workers"),
+            "pr_pending": int(lead.get("pr_pending") or 0) if _capacity_known(lead, "pr_pending") else 0,
+            "deferred_holds": int(lead.get("deferred_holds") or 0) if _capacity_known(lead, "deferred_holds") else 0,
             "is_stale": lead.get("state") != "working" and _is_stale(cur_ts, ref_now),
             "latest_review": cur_rev,
             "current": (
@@ -213,6 +224,9 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "active_workers": 0,
             "active_workers_estimate": False,
             "stale_workers": 0,
+            "coding_workers": 0,
+            "pr_pending": 0,
+            "deferred_holds": 0,
             "is_stale": False,
             "latest_review": None,
             "current": None,

@@ -586,6 +586,30 @@ def has_expired_lease(item: dict[str, Any], now: datetime) -> bool:
     return lease_dt is not None and lease_dt <= now
 
 
+_PR_CLOSED_STATES = {"merged", "closed"}
+
+
+def has_open_pr(item: dict[str, Any]) -> bool:
+    """True when a Bead carries a pull request that has not merged or closed.
+
+    These are the fields the board already reads for a Bead's PR link (`pr_url`,
+    `pull_url`, a `pr_number`): the same Bead that shows a PR on its card is the
+    one whose slot is held while CI or the merge queue runs.
+    """
+    state = str(item.get("pr_state") or item.get("pull_state") or "").strip().lower()
+    if state in _PR_CLOSED_STATES:
+        return False
+    url = str(item.get("pr_url") or item.get("pull_url") or "").strip()
+    if url:
+        return True
+    number = item.get("pr_number") if item.get("pr_number") is not None else item.get("pull_number")
+    if isinstance(number, bool):
+        return False
+    if isinstance(number, (int, float)):
+        return number > 0
+    return bool(re.search(r"\d+", str(number or "")))
+
+
 def issue_matches_lead(item: dict[str, Any], roster_row: dict[str, Any]) -> bool:
     lead_name = str(roster_row.get("lead") or "").lower()
     meta = item.get("metadata") or {}
@@ -658,27 +682,40 @@ def _issue_event(cfg: BoardConfig, item: dict[str, Any], now: datetime, roster: 
     }
 
 
-def _build_assignee_fallback_leads(wip: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+def _build_assignee_fallback_leads(
+    wip: list[dict[str, Any]], now: datetime, deferred: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     """Stock fallback when no roster_path is configured: group in_progress by assignee."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for item in wip:
         asn = str(item.get("assignee") or "").strip() or "unassigned"
         grouped.setdefault(asn, []).append(item)
+    holds_by_assignee: dict[str, int] = {}
+    for item in deferred or []:
+        asn = str(item.get("assignee") or "").strip() or "unassigned"
+        holds_by_assignee[asn] = holds_by_assignee.get(asn, 0) + 1
     leads: list[dict[str, Any]] = []
     for asn, items in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         items.sort(key=lambda i: (priority_sort_key(i), str(i.get("id"))))
-        live_cnt = sum(1 for i in items if is_live_claim(i, now))
-        stale_cnt = len(items) - live_cnt
+        live_items = [i for i in items if is_live_claim(i, now)]
+        # One Bead is one slot; an open PR is waiting on CI / the merge queue even while its
+        # worker's heartbeat is still fresh, so it is never counted as coding.
+        pr_items = [i for i in items if has_open_pr(i)]
+        coding_items = [i for i in live_items if not has_open_pr(i)]
+        stale_cnt = len(items) - len(pr_items) - len(coding_items)
         top = items[0]
         leads.append({
             "roster": {"slug": safe_osc_segment(asn), "lead": clean(asn, 18), "role": "assignee", "paused": False},
-            "state": "working" if live_cnt > 0 else "idle",
+            "state": "working" if live_items else "idle",
             "receipt_age": age_text(top.get("heartbeat_at") or top.get("updated_at"), now),
             "current": top,
             "work": items,
-            "active_workers": live_cnt,
+            "active_workers": len(coding_items) + len(pr_items),
             "stale_workers": stale_cnt,
             "active_workers_estimate": False,
+            "coding_workers": len(coding_items),
+            "pr_pending": len(pr_items),
+            "deferred_holds": holds_by_assignee.get(asn, 0),
         })
     return leads
 
@@ -820,7 +857,13 @@ def _assemble_state(
     recent: list[dict[str, Any]] | None = None,
     gated_ids: set[str] | None = None,
     gate_links: dict[str, list[dict[str, Any]]] | None = None,
+    deferred: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    # Deferred Beads sit outside every active list; the leads only count them as holds.
+    deferred = [
+        d for d in dedupe_by_id(deferred or [])
+        if not _is_noise_issue(d) and str(d.get("status") or "").strip().lower() == "deferred"
+    ]
     # NEEDS YOU: native human gates + native `human` label (+ optional needs_label if configured)
     needs = _founder_asks(cfg, human_gates, human_labeled, extra_needs,
                          gate_links if gate_links is not None else gate_blocked_map(cfg, human_gates))
@@ -1027,28 +1070,44 @@ def _assemble_state(
             own_sessions = {str(s).lower() for s in (r.get("sessions") or [])}
             live_actors: set[str] = set()
             stale_actors: set[str] = set()
+            # In-progress work splits three ways per lead, each counted in items (one Bead is
+            # one slot): a pull request waiting on CI or the merge queue, a worker coding on
+            # it now, or a claim gone quiet. The open PR is read first: a worker that has
+            # pushed keeps a fresh heartbeat while CI runs, but it is no longer coding.
+            coding = 0
+            pr_waiting = 0
             for w in work:
+                if has_open_pr(w):
+                    pr_waiting += 1
+                    continue
                 asn = str(w.get("assignee") or "").strip()
                 if not asn or any(s in asn.lower() for s in own_sessions):
                     continue
                 if is_live_claim(w, now):
                     live_actors.add(asn)
+                    coding += 1
                 else:
                     stale_actors.add(asn)
             stale_actors -= live_actors
+            # `work` is the lead's in-progress items; `deferred` the items it is holding instead.
+            holds = sum(1 for d in deferred if issue_matches_lead(d, r))
+            holds_slots = not (is_paused or r.get("role") == "coordinator")
             leads.append({
                 "roster": r,
                 "state": lstate,
                 "receipt_age": rage,
                 "current": work[0] if work else None,
                 "work": work,
-                "active_workers": None if (is_paused or r.get("role") == "coordinator") else len(live_actors),
-                "stale_workers": 0 if (is_paused or r.get("role") == "coordinator") else len(stale_actors),
+                "active_workers": (coding + pr_waiting) if holds_slots else None,
+                "stale_workers": len(stale_actors) if holds_slots else 0,
                 "active_workers_estimate": True,
+                "coding_workers": coding if holds_slots else None,
+                "pr_pending": pr_waiting if holds_slots else None,
+                "deferred_holds": holds if holds_slots else None,
             })
         leads_mode = "roster"
     else:
-        leads = _build_assignee_fallback_leads(wip, now)
+        leads = _build_assignee_fallback_leads(wip, now, deferred=deferred)
         leads_mode = "assignee_fallback"
 
     ask_details: dict[str, tuple[str, str]] = {}
@@ -1133,6 +1192,7 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
             stale_1d=stale_1d,
             blocked=[],
             closed=closed,
+            deferred=[i for i in issues if i.get("status") == "deferred"],
             roster=raw["roster"],
             roster_source={"configured": True, "demo": True, "rows": len(raw["roster"])},
             roster_error=None,
@@ -1157,12 +1217,14 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
         "all_open": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "open"]),
         "blocked": lambda: _bd_json(cfg, ["--readonly", "blocked", "--json"], strict=False),
         "closed": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "closed", "--closed-after", cutoff_utc], strict=False),
+        # Deferred Beads: counted per lead as holds, never as slots.
+        "deferred": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "deferred"], strict=False),
         "recent": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--all", "--sort", "updated", "--limit", "80",
                                          "--updated-after", activity_cutoff], strict=False),
         "specs": lambda: run_spec_proof_plugin(cfg),
     }
     vals: dict[str, Any] = {}
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         futs = {pool.submit(fn): name for name, fn in jobs.items()}
         for fut in as_completed(futs):
             vals[futs[fut]] = fut.result()
@@ -1226,6 +1288,7 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
         stale_1d=vals["stale_1d"],
         blocked=vals["blocked"],
         closed=vals["closed"],
+        deferred=vals["deferred"],
         roster=roster,
         roster_source=roster_source,
         roster_error=roster_error,
