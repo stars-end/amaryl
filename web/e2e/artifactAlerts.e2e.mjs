@@ -296,10 +296,15 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
   if (!b) fail(`${label}: the toast has no Open button on the phone`)
   else if (b.height < 35.5) fail(`${label}: Open is ${Math.round(b.height)}px tall, expected at least 36px`)
   else log(`${label}: the toast's Open is ${Math.round(b.height)}px tall`)
-  // The toast itself stays whole on screen, above the tab bar.
+  // The toast itself stays whole on screen AND above the phone tab bar. The bar
+  // reserves the bottom 68px (App's `max-md:bottom-[calc(68px+...)]`); the toast's
+  // bottom edge must clear that reserve, or it is sitting on the bar's tabs.
   const t = await page.locator(TOAST).boundingBox().catch(() => null)
-  if (!t || t.y < 0 || t.y + t.height > 844) fail(`${label}: the toast is clipped (${JSON.stringify(t)})`)
-  else log(`${label}: the toast is whole on screen (${Math.round(t.width)}x${Math.round(t.height)})`)
+  const TAB_BAR_RESERVE = 68
+  const clear =
+    Boolean(t) && t.y >= 0 && t.y + t.height <= 844 - TAB_BAR_RESERVE && t.x >= 0 && t.x + t.width <= 390
+  if (!clear) fail(`${label}: the toast is clipped or sits on the tab bar (${JSON.stringify(t)})`)
+  else log(`${label}: the toast is whole on screen, above the tab bar (${Math.round(t.width)}x${Math.round(t.height)}, ${844 - Math.round(t.y + t.height)}px clear)`)
   await ctx.close()
 }
 
