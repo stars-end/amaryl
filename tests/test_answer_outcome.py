@@ -7,6 +7,7 @@ item in the Bead dependency graph (the graph the board already reads for WAITING
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from amaryl.config import load_config
@@ -52,13 +53,28 @@ def test_work_held_by_another_item_names_that_item() -> None:
     assert out["unblocks"] == [{"id": "w-1", "title": "Ship the retry patch"}]
 
 
-def test_closed_and_deferred_blockers_do_not_hold_the_work() -> None:
+def test_only_closed_and_tombstone_blockers_are_resolved() -> None:
     blockers = [
         _open("t-old", "Already done", status="closed"),
-        _open("t-later", "Parked for later", status="deferred"),
+        _open("t-gone", "Deleted for good", status="tombstone"),
     ]
     out = answer_outcome([_open("w-1")], blockers)
     assert out["state"] == "dispatched" and out["blocked_by"] == [], out
+
+
+def test_a_deferred_blocker_still_blocks() -> None:
+    """Deferring a blocker pauses it, not the work it holds."""
+    blockers = [_open("t-later", "Parked for later", status="deferred")]
+    out = answer_outcome([_open("w-1")], blockers)
+    assert out["state"] == "blocked", out
+    assert out["blocked_by"] == [{"id": "t-later", "title": "Parked for later"}], out
+
+
+def test_a_hold_intent_never_reports_the_work_as_freed() -> None:
+    out = answer_outcome([_open("w-1", "Ship the retry patch")], [], intent="defer")
+    assert out == {"state": "held", "unblocks": [], "blocked_by": []}, out
+    stopped = answer_outcome([_open("w-1")], [], intent="stop")
+    assert stopped == {"state": "held", "unblocks": [], "blocked_by": []}, stopped
 
 
 def test_the_answered_gate_itself_is_never_its_own_blocker() -> None:
@@ -81,9 +97,23 @@ def test_missing_titles_and_ids_are_dropped_rather_than_rendered_blank() -> None
 # ---- wired into the answer writer ------------------------------------------
 
 
-def _fake_store(monkeypatch, tmp_path: Path, *, deps_down: dict[str, list[dict]] | None):
+def _fake_store(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    deps_down: dict[str, list[dict]] | None,
+    feng_intents: dict[str, str] | None = None,
+):
+    meta: dict = {"ask": "Ship it?"}
+    if feng_intents:
+        meta = {
+            **meta,
+            "options": "|".join(feng_intents),
+            "rec": next(iter(feng_intents)),
+            "feng_intents": json.dumps(feng_intents),
+        }
     shown = [{"id": "g-1", "status": "open", "issue_type": "gate", "await_type": "human",
-              "updated_at": "2026-01-05T00:00:00Z", "metadata": {"ask": "Ship it?"}}]
+              "updated_at": "2026-01-05T00:00:00Z", "metadata": meta}]
     reads: list[tuple[str, ...]] = []
 
     def fake_bd_json(_cfg, args, strict=True):
@@ -137,21 +167,70 @@ def test_a_resolved_gate_whose_work_is_still_held_reports_the_blocker(monkeypatc
     assert result["outcome"]["unblocks"] == [{"id": "w-1", "title": "Ship the retry patch"}]
 
 
-def test_an_unreadable_graph_never_fails_the_answer(monkeypatch, tmp_path: Path) -> None:
-    """The answer is already written; a failed dep read must not turn it into an error."""
-    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down=None)
-    inner = asks._bd_json
-
-    def loud_down_read(cfg_, args, strict=True):
-        # A strict read (the raised RuntimeError the real `_bd_json(strict=True)` produces).
-        if args[1:3] == ["dep", "list"] and args[args.index("--direction") + 1] == "down":
-            raise RuntimeError("bd dep list failed: read failed")
-        return inner(cfg_, args, strict)
-
-    monkeypatch.setattr(asks, "_bd_json", loud_down_read)
+def test_a_downward_parent_child_row_is_not_a_blocker(monkeypatch, tmp_path: Path) -> None:
+    """The downward dep list carries parent-child rows; only `blocks` rows hold the work."""
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={
+        "w-1": [
+            _open("demo-100", "Helios API v2 launch milestone", dependency_type="parent"),
+            _open("t-9", "Provision the fixture bucket", dependency_type="blocks"),
+        ],
+    })
     result = answer(cfg, "g-1", "Ship behind flag")
     assert result["ok"] is True, result
-    assert result["outcome"]["state"] == "dispatched", result
+    assert result["outcome"]["state"] == "blocked", result
+    assert result["outcome"]["blocked_by"] == [{"id": "t-9", "title": "Provision the fixture bucket"}], result
+
+
+def test_a_deferred_downward_blocker_still_blocks(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={
+        "w-1": [_open("t-later", "Parked for later", status="deferred")],
+    })
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["outcome"]["state"] == "blocked", result
+    assert result["outcome"]["blocked_by"] == [{"id": "t-later", "title": "Parked for later"}], result
+
+
+def test_answering_with_a_defer_or_stop_option_reports_a_hold(monkeypatch, tmp_path: Path) -> None:
+    intents = {"Ship behind flag": "resume", "Wait for tests": "defer", "Stop the rollout": "stop"}
+    for body in ("Wait for tests", "Wait for tests: after the soak", "Stop the rollout"):
+        cfg, reads = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []}, feng_intents=intents)
+        result = answer(cfg, "g-1", body)
+        assert result["ok"] is True, result
+        assert result["outcome"] == {"state": "held", "unblocks": [], "blocked_by": []}, result
+        # A hold frees nothing, so there is no dependency graph to read.
+        assert not any(a[1:3] == ["dep", "list"] for a in reads), reads
+
+
+def test_an_unreadable_graph_returns_no_outcome(monkeypatch, tmp_path: Path) -> None:
+    """The answer is already written; a failed dep read must not turn it into a fabricated result."""
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down=None)
+    real_result = backend._bd_json_result
+
+    def failed_down_read(cfg_, args):
+        if args[1:3] == ["dep", "list"] and args[args.index("--direction") + 1] == "down":
+            return backend._BdJsonResult([], False, "bd dep list failed: read failed")
+        return real_result(cfg_, args)
+
+    monkeypatch.setattr(backend, "_bd_json_result", failed_down_read)
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is True, result
+    assert "outcome" not in result, result
+
+
+def test_an_unreadable_upstream_graph_returns_no_outcome(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={})
+    monkeypatch.setattr(asks, "_mark_blocked_answered_with_deps", lambda _cfg, _gid: ("", []))
+    real_result = backend._bd_json_result
+
+    def failed_up_read(cfg_, args):
+        if args[1:3] == ["dep", "list"] and args[args.index("--direction") + 1] == "up":
+            return backend._BdJsonResult([], False, "bd dep list failed: read failed")
+        return real_result(cfg_, args)
+
+    monkeypatch.setattr(backend, "_bd_json_result", failed_up_read)
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is True, result
+    assert "outcome" not in result, result
 
 
 def test_a_refused_answer_carries_no_outcome(monkeypatch, tmp_path: Path) -> None:
@@ -182,13 +261,47 @@ def test_a_label_ask_answer_carries_no_outcome(monkeypatch, tmp_path: Path) -> N
 # ---- the bundled demo (no `bd`): the same pure builder over the fixture's own graph ----
 
 
-def test_demo_gate_reports_still_blocked_by_its_milestone(monkeypatch) -> None:
+def test_demo_gate_ignores_parent_child_dependency_as_blocker() -> None:
+    """demo-101 lists its milestone as a `parent` dependency, not a blocker."""
     from amaryl.asks import demo_answer_outcome
 
     out = demo_answer_outcome("demo-g1")
+    assert out == {
+        "state": "dispatched",
+        "unblocks": [{"id": "demo-101", "title": "Enable Helios public API v2 burst quota defaults"}],
+        "blocked_by": [],
+    }, out
+
+
+def test_demo_gate_keeps_blocking_dependencies_and_deferred_still_blocks(monkeypatch) -> None:
+    from amaryl.asks import demo_answer_outcome
+
+    raw = {
+        "gates": [{"id": "g-x", "title": "Gate", "blocks": ["w-1"], "metadata": {}}],
+        "issues": [{
+            "id": "w-1",
+            "title": "Work w-1",
+            "status": "in_progress",
+            "dependencies": [
+                {"id": "m-1", "title": "Milestone", "type": "parent"},
+                {"id": "t-9", "title": "Provision the fixture bucket", "type": "blocks", "status": "deferred"},
+                {"id": "t-old", "title": "Already done", "dependency_type": "blocks", "status": "closed"},
+            ],
+        }],
+    }
+    monkeypatch.setattr(asks, "load_demo_raw", lambda: raw)
+    out = demo_answer_outcome("g-x")
     assert out["state"] == "blocked", out
-    assert out["blocked_by"] == [{"id": "demo-100", "title": "Helios API v2 launch milestone"}], out
-    assert out["unblocks"] == [{"id": "demo-101", "title": "Enable Helios public API v2 burst quota defaults"}], out
+    assert out["blocked_by"] == [{"id": "t-9", "title": "Provision the fixture bucket"}], out
+
+
+def test_demo_gate_answering_a_hold_option_reports_a_hold() -> None:
+    from amaryl.asks import demo_answer_outcome
+
+    out = demo_answer_outcome("demo-g2", "Hold until the soak finishes")
+    assert out == {"state": "held", "unblocks": [], "blocked_by": []}, out
+    # A non-hold answer still reports what became of the work it freed.
+    assert demo_answer_outcome("demo-g2", "Release it")["state"] == "dispatched"
 
 
 def test_demo_gate_with_no_other_blocker_reports_dispatched() -> None:
@@ -206,6 +319,16 @@ def test_demo_outcome_is_none_for_anything_that_is_not_a_gate() -> None:
 
     assert demo_answer_outcome("demo-101") is None
     assert demo_answer_outcome("not-a-gate") is None
+
+
+def test_demo_outcome_is_none_when_the_store_read_fails(monkeypatch) -> None:
+    from amaryl.asks import demo_answer_outcome
+
+    def unreadable():
+        raise RuntimeError("demo store read failed")
+
+    monkeypatch.setattr(asks, "load_demo_raw", unreadable)
+    assert demo_answer_outcome("demo-g1") is None
 
 
 # ---- the demo route: `/api/answer` builds its own response and must carry it too ----
@@ -242,7 +365,7 @@ def test_demo_answer_route_reports_the_outcome(tmp_path: Path) -> None:
     assert data["outcome"]["blocked_by"] == [], data
 
 
-def test_demo_answer_route_names_the_blocker_for_a_still_held_gate(tmp_path: Path) -> None:
+def test_demo_answer_route_ignores_parent_child_dependency(tmp_path: Path) -> None:
     _cfg, client, payload_sha256 = _demo_cfg(tmp_path)
     body = {"issue_id": "demo-g1", "body": "Approve the burst tier", "mode": "a", "lead": ""}
     digest = payload_sha256({"body": body["body"], "mode": body["mode"], "lead": body["lead"]})
@@ -252,8 +375,22 @@ def test_demo_answer_route_names_the_blocker_for_a_still_held_gate(tmp_path: Pat
     res = client.post("/api/answer", json={**body, "challenge_id": cid})
     assert res.status_code == 200, res.text
     data = res.json()
-    assert data["outcome"]["state"] == "blocked", data
-    assert data["outcome"]["blocked_by"] == [{"id": "demo-100", "title": "Helios API v2 launch milestone"}], data
+    assert data["outcome"]["state"] == "dispatched", data
+    assert data["outcome"]["blocked_by"] == [], data
+
+
+def test_demo_answer_route_reports_hold_for_a_defer_option(tmp_path: Path) -> None:
+    _cfg, client, payload_sha256 = _demo_cfg(tmp_path)
+    body = {"issue_id": "demo-g2", "body": "Hold until the soak finishes", "mode": "a", "lead": ""}
+    digest = payload_sha256({"body": body["body"], "mode": body["mode"], "lead": body["lead"]})
+    cid = client.post("/api/auth/challenge", json={
+        "action": "answer", "issue_id": body["issue_id"], "payload_sha256": digest,
+    }).json()["challenge_id"]
+    res = client.post("/api/answer", json={**body, "challenge_id": cid})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["ok"] is True
+    assert data["outcome"] == {"state": "held", "unblocks": [], "blocked_by": []}, data
 
 
 def test_demo_nudge_carries_no_outcome(tmp_path: Path) -> None:

@@ -508,8 +508,9 @@ def answer(
     or nudge starts the delivery command detached; its result is not awaited here.
 
     A new answer to a gate also reports `outcome`: whether the work the gate was
-    holding is `dispatched` (free to run) or still `blocked` by another Bead, so the
-    card can say what happened downstream instead of a silent success."""
+    holding is `dispatched` (free to run), still `blocked` by another Bead, or `held`
+    when the answer chose a defer/stop option, so the card can say what happened
+    downstream instead of a silent success. A failed graph read reports no outcome."""
     result = answer_once(
         cfg,
         issue_id,
@@ -522,7 +523,7 @@ def answer(
     if mode in {"a", "n"} and result.get("ok") and not result.get("duplicate"):
         issue = result.get("issue") or {"id": issue_id}
         if mode == "a":
-            outcome = answer_outcome_for(cfg, issue)
+            outcome = answer_outcome_for(cfg, issue, body)
             if outcome is not None:
                 result["outcome"] = outcome
         result["delivery"] = start_delivery(cfg, issue).as_json()

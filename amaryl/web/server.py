@@ -1145,7 +1145,7 @@ def create_app(
                 else f"Answered {req.issue_id} (demo mode)."
             )
             # A resolved gate says what became of the work it held, as the real writer does.
-            outcome = demo_answer_outcome(req.issue_id) if req.mode == "a" else None
+            outcome = demo_answer_outcome(req.issue_id, body_clean) if req.mode == "a" else None
             return _attach_session_cookie(JSONResponse(
                 status_code=200,
                 content={

@@ -16,6 +16,7 @@
         "ask": "Approve 120 req/min default burst tier for Helios v2 public keys?\n[decision]\nbefore: 60 req/min conservative cap shared by every Helios v2 key\nafter: 120 req/min default burst with a per-key override\noption: Approve 120 req/min with per-key override => Lower p99 latency for bulk callers | tags: recommended, fast\noption: Keep conservative 60 req/min => Protects shared capacity | tags: safe\noption: Hold until load test finishes => Delays public rollout by one day | tags: delay\nevidence: spend 2 engineer-days to tune per-key override\nevidence: mermaid flowchart LR; Gate --> APIGateway --> Keys\nevidence: image before https://example.com/helios/before.png | 60 req/min shared cap\nevidence: image after https://example.com/helios/after.png | 120 req/min per-key override\nevidence: pr PR #412\n[/decision]",
         "rec": "Approve 120 req/min with per-key override",
         "options": "Approve 120 req/min with per-key override|Keep conservative 60 req/min|Hold until load test finishes",
+        "feng_intents": "{\"Approve 120 req/min with per-key override\": \"resume\", \"Keep conservative 60 req/min\": \"defer\", \"Hold until load test finishes\": \"defer\"}",
         "repo": "helios",
         "epic": "Helios API v2 launch",
         "pr": "#412",
@@ -46,6 +47,7 @@
         "ask": "Release Helios v2 to production with the new burst tier?\n[decision]\nbefore: v1 serves every public key from the stable cluster\nafter: v2 serves public keys from production after a one-way key migration\nevidence: spend cap $400, used $120 so far\n[/decision]",
         "rec": "Release Friday 09:00 UTC behind the kill switch",
         "options": "Release Friday 09:00 UTC behind the kill switch|Hold until the soak finishes|Release without the kill switch",
+        "feng_intents": "{\"Release Friday 09:00 UTC behind the kill switch\": \"resume\", \"Hold until the soak finishes\": \"defer\", \"Release without the kill switch\": \"resume\"}",
         "repo": "helios",
         "epic": "Helios API v2 launch",
         "pr": "#418",
@@ -74,6 +76,7 @@
         "ask": "Merge the Atlas checkpoint replay guard before the nightly?\n[decision]\nevidence: mermaid flowchart LR; Wal[wal offset] --> Cursor{idempotent cursor?}; Cursor -->|new| Replay[replay segment]; Cursor -->|seen| Skip[skip duplicate]\nevidence: pr https://github.com/example/atlas/pull/931 | replay guard\n[/decision]",
         "rec": "Merge #931",
         "options": "Merge #931|Wait for the recovery test|Close #931",
+        "feng_intents": "{\"Merge #931\": \"resume\", \"Wait for the recovery test\": \"defer\", \"Close #931\": \"stop\"}",
         "repo": "atlas",
         "pr": "#931",
         "pr_url": "https://github.com/example/atlas/pull/931",
@@ -101,6 +104,7 @@
         "ask": "Cut over the Vega read replica to the new indexer?\n[decision]\noption: Cut over at 02:00 => Five minutes of stale reads; no data loss | tags: fast, night window\noption: Cut over now => Users see stale reads for five minutes | tags: fast, visible\noption: Keep the old indexer => No change; the replica stays on the slow path | tags: safe\n[/decision]",
         "rec": "Cut over at 02:00",
         "options": "Cut over at 02:00|Cut over now|Keep the old indexer",
+        "feng_intents": "{\"Cut over at 02:00\": \"resume\", \"Cut over now\": \"resume\", \"Keep the old indexer\": \"stop\"}",
         "repo": "vega",
         "reversible": true
       }

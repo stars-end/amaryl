@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .asks import normalize_option_label, parse_feng_intents
+from .asks import explicit_intent, normalize_option_label, parse_feng_intents
 
 DB_FILENAME = "board-effectiveness.sqlite3"
 KILL_SWITCH_ENV = "AMARYL_EFFECTIVENESS"
@@ -79,21 +79,6 @@ def clean_id(value: Any) -> str:
     """An id-safe token: no whitespace, punctuation outside ids, or free text."""
     out = "".join(ch for ch in str(value or "") if ch.isalnum() or ch in "_.:-/@")
     return out[:128]
-
-
-def explicit_intent(answer: Any, feng_intents: Any) -> str:
-    """The explicit intent for the chosen option, or empty when the answer does not
-    name a listed option (the board writes ``<choice>`` or ``<choice>: <note>``)."""
-    intents = parse_feng_intents(feng_intents)
-    text = normalize_option_label(answer)
-    if not intents or not text:
-        return ""
-    if text in intents:
-        return intents[text]
-    for label in sorted(intents, key=len, reverse=True):
-        if text.startswith(f"{label}:"):
-            return intents[label]
-    return ""
 
 
 def classify_intent(answer: Any, feng_intents: Any = None) -> str:

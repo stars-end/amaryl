@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any, Iterator
 
+from . import backend as _backend
 from .backend import (
     _CACHE_LOCK,
     _bd_json,
@@ -171,6 +172,23 @@ def parse_feng_intents(raw: Any) -> dict[str, str]:
         if normal and value in _VALID_OPTION_INTENTS:
             out[normal] = value
     return out
+
+
+def explicit_intent(answer: Any, feng_intents: Any) -> str:
+    """The explicit intent for the chosen option, or empty when the answer does not
+    name a listed option (the board writes ``<choice>``, ``<choice>: <note>``, or a
+    bound body whose first line is ``<choice>``)."""
+    intents = parse_feng_intents(feng_intents)
+    text = normalize_option_label(answer)
+    if not intents or not text:
+        return ""
+    if text in intents:
+        return intents[text]
+    first_line = normalize_option_label(str(answer or "").splitlines()[0]) if text else ""
+    for label in sorted(intents, key=len, reverse=True):
+        if text.startswith(f"{label}:") or first_line == label:
+            return intents[label]
+    return ""
 
 
 _CI_ALIASES = {
@@ -952,7 +970,8 @@ def _mark_blocked_answered(cfg: BoardConfig, gate_id: str) -> str:
     return note
 
 
-_PAUSED_STATUSES = frozenset({"closed", "deferred"})
+_RESOLVED_STATUSES = frozenset({"closed", "tombstone"})
+_HOLD_INTENTS = frozenset({"defer", "stop"})
 
 
 def _outcome_rows(items: Any) -> list[dict[str, str]]:
@@ -970,27 +989,59 @@ def _outcome_rows(items: Any) -> list[dict[str, str]]:
     return out
 
 
+def _dep_type(row: dict[str, Any]) -> str:
+    return str(row.get("dependency_type") or row.get("type") or "").strip().lower()
+
+
 def _blocked_beads(rows: Any) -> list[dict[str, Any]]:
-    """The work a gate blocks: its upstream `blocks` dependencies that name a Bead."""
+    """The work a gate blocks: its upstream `blocks` dependencies that name a Bead.
+
+    Upstream rows enriched by a `bd show` may no longer carry the dependency type;
+    for this side a missing type keeps its historical `blocks` meaning. Downward
+    blockers are filtered strictly elsewhere: parent-child rows are not blockers.
+    """
     return [
         row for row in (rows if isinstance(rows, list) else [])
-        if isinstance(row, dict) and row.get("id") and str(row.get("dependency_type") or "blocks") == "blocks"
+        if isinstance(row, dict) and row.get("id") and (_dep_type(row) or "blocks") == "blocks"
     ]
 
 
+def _blocking_deps(rows: Any) -> list[dict[str, Any]]:
+    """Downstream dependencies that actually block the work: only `blocks` rows."""
+    return [
+        row for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and row.get("id") and _dep_type(row) == "blocks"
+    ]
+
+
+def _dep_list_result(cfg: BoardConfig, issue_id: str, direction: str) -> _backend._BdJsonResult:
+    """One dependency-graph read whose failure stays visible (never a silent empty list)."""
+    return _backend._bd_json_result(
+        cfg, ["--readonly", "dep", "list", issue_id, "--direction", direction, "--json"]
+    )
+
+
 def answer_outcome(
-    unblocked: list[dict[str, Any]], blockers: list[dict[str, Any]], *, answered_id: str = ""
+    unblocked: list[dict[str, Any]],
+    blockers: list[dict[str, Any]],
+    *,
+    answered_id: str = "",
+    intent: str = "",
 ) -> dict[str, Any]:
     """What became of the work a resolved gate was holding.
 
-    `state` is `blocked` when a Bead the gate unblocks is still held by another item
-    (`blocked_by`, open only: a closed or deferred blocker holds nothing, and the gate
-    that was just answered is never its own blocker), else `dispatched`. `unblocks`
-    names the work the answer frees. Pure: the caller reads the dependency graph.
+    `state` is `held` when the answer chose a defer/stop option (a hold frees
+    nothing), `blocked` when a Bead the gate unblocks is still held by another item
+    (`blocked_by`, open only: a closed or tombstone blocker holds nothing, while a
+    deferred blocker still holds the work; the gate that was just answered is never
+    its own blocker), else `dispatched`. `unblocks` names the work the answer frees.
+    Pure: the caller reads the dependency graph.
     """
+    if str(intent or "").strip().lower() in _HOLD_INTENTS:
+        return {"state": "held", "unblocks": [], "blocked_by": []}
     open_blockers = [
         row for row in blockers
-        if str(row.get("status") or "open").strip().lower() not in _PAUSED_STATUSES
+        if str(row.get("status") or "open").strip().lower() not in _RESOLVED_STATUSES
     ]
     held_by = [row for row in _outcome_rows(open_blockers) if row["id"] != answered_id]
     return {
@@ -1000,45 +1051,60 @@ def answer_outcome(
     }
 
 
-def answer_outcome_for(cfg: BoardConfig, issue: dict[str, Any]) -> dict[str, Any] | None:
+def answer_outcome_for(
+    cfg: BoardConfig, issue: dict[str, Any], body: str = ""
+) -> dict[str, Any] | None:
     """The outcome for an answered gate, read from the Bead dependency graph the board
     already reads for WAITING: for each Bead the gate blocked, what still holds it
-    (its own dependencies, downwards).
+    (its own `blocks` dependencies, downwards).
 
-    The answer is already written by the time this runs, so a failed read is never an
-    error: it reads as `dispatched`, the state the writer just produced. `None` for
-    anything that is not a gate (a label ask has no blocked Bead to look at).
+    A defer/stop answer is a hold: it frees nothing, so no graph read is needed.
+    The answer is already written by the time this runs, so a failed read is never
+    an error: it returns `None` (the card shows only the plain saved decision, never
+    a fabricated outcome). `None` for anything that is not a gate as well.
     """
     if not is_gate(issue):
         return None
     gate_id = str(issue.get("id") or "")
+    meta = issue.get("metadata") if isinstance(issue.get("metadata"), dict) else {}
+    intent = explicit_intent(body, meta.get("feng_intents"))
+    if intent in _HOLD_INTENTS:
+        return answer_outcome([], [], answered_id=gate_id, intent=intent)
     unblocked = _blocked_beads(issue.get("_blocked_work"))
     if not unblocked:
-        unblocked = _blocked_beads(
-            _bd_json(cfg, ["--readonly", "dep", "list", gate_id, "--direction", "up", "--json"], strict=False)
-        )
+        up = _dep_list_result(cfg, gate_id, "up")
+        if not up.ok:
+            return None
+        unblocked = _blocked_beads(up.rows)
     blockers: list[dict[str, Any]] = []
     for row in unblocked:
         iid = str(row["id"])
-        try:
-            deps = _bd_json(cfg, ["--readonly", "dep", "list", iid, "--direction", "down", "--json"], strict=False)
-        except Exception:  # the graph read is best effort; the answer itself is already written
-            deps = []
-        blockers.extend(dep for dep in deps if isinstance(dep, dict) and dep.get("id") != iid)
-    return answer_outcome(unblocked, blockers, answered_id=gate_id)
+        down = _dep_list_result(cfg, iid, "down")
+        if not down.ok:
+            return None
+        blockers.extend(dep for dep in _blocking_deps(down.rows) if str(dep.get("id")) != iid)
+    return answer_outcome(unblocked, blockers, answered_id=gate_id, intent=intent)
 
 
-def demo_answer_outcome(issue_id: str) -> dict[str, Any] | None:
+def demo_answer_outcome(issue_id: str, body: str = "") -> dict[str, Any] | None:
     """`answer_outcome_for` for the bundled demo store, which has no `bd` to read.
 
     The store's own graph is the source: a gate `blocks` its Beads and an issue lists
     its `dependencies`, exactly the rows `fetch_detail` reads for the demo detail view.
-    `None` when the id is not an open gate in the store (a label ask has no blocked Bead).
+    `None` when the id is not an open gate in the store (a label ask has no blocked Bead)
+    or when the store cannot be read.
     """
-    raw = load_demo_raw()
+    try:
+        raw = load_demo_raw()
+    except Exception:
+        return None
     gate = next((g for g in raw["gates"] if str(g.get("id")) == issue_id), None)
     if gate is None:
         return None
+    meta = gate.get("metadata") if isinstance(gate.get("metadata"), dict) else {}
+    intent = explicit_intent(body, meta.get("feng_intents"))
+    if intent in _HOLD_INTENTS:
+        return answer_outcome([], [], answered_id=issue_id, intent=intent)
     issues = {str(i.get("id")): i for i in raw["issues"] if i.get("id")}
     unblocked = [{"id": bid, "title": issues.get(bid, {}).get("title"), "status": issues.get(bid, {}).get("status")}
                  for bid in gate.get("blocks") or [] if bid]
@@ -1048,7 +1114,7 @@ def demo_answer_outcome(issue_id: str) -> dict[str, Any] | None:
             {**dep, "status": dep.get("status") or issues.get(str(dep.get("id")), {}).get("status")}
             for dep in issues.get(row["id"], {}).get("dependencies") or [] if isinstance(dep, dict)
         )
-    return answer_outcome(unblocked, blockers, answered_id=issue_id)
+    return answer_outcome(unblocked, _blocking_deps(blockers), answered_id=issue_id, intent=intent)
 
 
 def question_comment_body(body: str) -> str:
