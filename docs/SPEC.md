@@ -33,7 +33,7 @@ These hold for every version and every agent platform.
    it.
 9. **Staleness comes from Beads timestamps**, never from process liveness.
 10. **A session widget is not a gate.** An agent may put a widget (a choice
-    list, comparison, table, diagram, gallery, KPI strip, chart or diff) in a session reply. A reply to
+    list, comparison, table, diagram, gallery, KPI strip, chart, diff or checklist) in a session reply. A reply to
     it is a normal user message to that session. Only a native human gate on a
     Bead, resolved through Amaryl, is a formal decision, and a widget can never
     stand in for one.
@@ -49,7 +49,7 @@ These hold for every version and every agent platform.
 | Artifact gallery: `#/artifacts` with per-repo filter, viewer, carousel, Pick, and annotations (image, text, HTML) | Shipped |
 | Right rail: Inbox and Feed tabs with an Artifacts route link | Shipped |
 | Two-key decisions: an ordinary ask whose evidence lists the batch | Covered by asks |
-| Widgets: strict `amaryl-widget` blocks in session replies (choices, compare, table, diagram, gallery, kpi_strip, chart, diff) | Protocol v1 defined; parser shipped; UI pending |
+| Widgets: strict `amaryl-widget` blocks in session replies (choices, compare, table, diagram, gallery, kpi_strip, chart, diff, checklist) | Protocol v1 defined; parser shipped; UI pending |
 | Screen layer: Textual now; a thin OpenTUI or small web frontend later | Textual shipped; web PWA spec in [WEB_SPEC.md](WEB_SPEC.md) |
 
 ## Boundaries
@@ -85,7 +85,7 @@ one JSON object inside, no other text:
 {"kind": "choices", "prompt": "Ship behind a flag?", "options": [{"label": "Ship"}, {"label": "Hold"}]}
 ```
 
-**Kinds (v1):** `choices`, `compare`, `table`, `diagram`, `gallery`, `kpi_strip`, `chart`, `diff`. The
+**Kinds (v1):** `choices`, `compare`, `table`, `diagram`, `gallery`, `kpi_strip`, `chart`, `diff`, `checklist`. The
 versioned contract is [`amaryl/schemas/amaryl-widget-v1.schema.json`](../amaryl/schemas/amaryl-widget-v1.schema.json);
 producers validate against that file and [`amaryl/schemas/amaryl-widget-v1.examples.json`](../amaryl/schemas/amaryl-widget-v1.examples.json)
 holds one valid example per kind.
@@ -98,7 +98,7 @@ message is read (agy ACP and OpenCode alike):
   exception: they are rendered literally as text and may contain markup-looking
   characters. Diagram source is Mermaid text without
   `click`/`callback` bindings. Gallery images are absolute `https:` URLs.
-- `kind` must be one of the eight; any other field, at any depth, is rejected.
+- `kind` must be one of the nine; any other field, at any depth, is rejected.
 - Size caps: 16 KiB per block body, at most 4 widgets per message, bounded
   text, row, column, option and item counts (all stated in the schema).
 - Strict JSON: one object, no duplicate keys, no `NaN`/`Infinity`.

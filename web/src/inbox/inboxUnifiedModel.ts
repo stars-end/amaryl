@@ -698,6 +698,10 @@ export function widgetKindLabel(kind: WidgetKind, widget?: WidgetV1): string {
       return 'KPI strip'
     case 'chart':
       return 'Chart'
+    case 'diff':
+      return 'Diff'
+    case 'checklist':
+      return 'Checklist'
     default:
       return 'Artifact'
   }

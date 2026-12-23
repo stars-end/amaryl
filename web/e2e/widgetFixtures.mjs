@@ -197,6 +197,52 @@ export const ALL_KINDS_TAIL = {
             ],
           },
         },
+        {
+          index: 12,
+          widget: {
+            kind: 'checklist',
+            title: 'Release checks',
+            items: [
+              { label: 'Unit tests pass', status: 'done', note: '412 passed in 3.1s' },
+              { label: 'Integration suite queued', status: 'pending' },
+              { label: 'Waiting on security sign-off', status: 'blocked', note: 'Owner review pending' },
+              { label: 'Canary rollout', status: 'failed', note: 'Replica lag peaked at 4.2s' },
+              { label: 'Docs refresh', status: 'skipped' },
+            ],
+          },
+        },
+        {
+          index: 13,
+          widget: {
+            kind: 'checklist',
+            title: 'Long item text',
+            items: [
+              {
+                label:
+                  'Verify the fixture replica cut-over drains every queued write before the primary takes traffic again and confirm the dashboard stays readable',
+                status: 'done',
+                note:
+                  'Note text that also runs long enough to wrap cleanly across several lines inside the checklist card without spilling past the border or widening the reading pane in any viewport.',
+              },
+              {
+                label: `Confirm long-token-${'x'.repeat(100)} wraps`,
+                status: 'pending',
+              },
+            ],
+          },
+        },
+        {
+          index: 14,
+          widget: {
+            kind: 'checklist',
+            title: 'Thirty checks',
+            items: Array.from({ length: 30 }, (_, i) => ({
+              label: `Pre-flight check ${String(i + 1).padStart(2, '0')}: confirm fixture service ${i + 1}`,
+              status: ['done', 'pending', 'blocked', 'failed', 'skipped'][i % 5],
+              ...(i % 5 === 3 ? { note: `Blocked fixture detail ${i + 1}` } : {}),
+            })),
+          },
+        },
       ],
     },
   ],
@@ -268,6 +314,14 @@ export const HOSTILE_TAIL = {
             title: '<script>alert(1)</script>',
             mode: 'unified',
             hunks: [{ lines: [{ op: 'ctx', text: 'safe' }] }],
+          },
+        },
+        {
+          index: 8,
+          widget: {
+            kind: 'checklist',
+            title: '<script>alert(1)</script>',
+            items: Array.from({ length: 31 }, (_, i) => ({ label: `Hostile ${i + 1}`, status: 'done' })),
           },
         },
       ],

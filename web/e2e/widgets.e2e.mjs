@@ -33,13 +33,18 @@
  *      scroll inside the block only, collapsed long diffs behind a Show all
  *      disclosure, a 960px width cap and no gate controls; dedicated element
  *      PNGs widget-shots-diff-<state>-<vp>.png;
+ *   4e. checklist: all five statuses render as a status icon plus a visible text
+ *      status label (never colour alone), a counts summary line and accessible
+ *      group label, long labels wrap inside a 760px width cap, the 30-item
+ *      fixture renders every item, and there are no gate controls; dedicated
+ *      element PNGs widget-shots-checklist-<state>-<vp>.png;
  *   5. hostile payloads (markup in cells, oversized tables, scriptable diagram
  *      source, non-https image sources, too-wide compare, oversized kpi_strip,
- *      malformed chart, malformed diff) fall back to inert content: nothing is
- *      injected as markup or executed;
+ *      malformed chart, malformed diff, malformed checklist) fall back to inert
+ *      content: nothing is injected as markup or executed;
  *   6. zero horizontal overflow at 3440x1440, 1440x900 and 390x844, and the
- *      review PNGs widget-shots-<width>x<height>.png plus the dedicated chart
- *      and diff element PNGs.
+ *      review PNGs widget-shots-<width>x<height>.png plus the dedicated chart,
+ *      diff and checklist element PNGs.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -221,8 +226,9 @@ function interceptPrompts(ctx) {
   try {
     await gate('kinds', async () => {
       const kinds = await pane.locator('[data-widget-kind]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget-kind')))
-      if (JSON.stringify(kinds) !== JSON.stringify(['choices', 'compare', 'table', 'diagram', 'gallery', 'kpi_strip', 'chart', 'chart', 'diff', 'diff', 'diff', 'diff'])) {
-        fail(`kinds: expected choices, compare, table, diagram, gallery, kpi_strip, chart, chart, diff, diff, diff, diff in order, got ${JSON.stringify(kinds)}`)
+      const expectedKinds = ['choices', 'compare', 'table', 'diagram', 'gallery', 'kpi_strip', 'chart', 'chart', 'diff', 'diff', 'diff', 'diff', 'checklist', 'checklist', 'checklist']
+      if (JSON.stringify(kinds) !== JSON.stringify(expectedKinds)) {
+        fail(`kinds: expected choices, compare, table, diagram, gallery, kpi_strip, chart, chart, diff, diff, diff, diff, checklist, checklist, checklist in order, got ${JSON.stringify(kinds)}`)
       } else {
         log('reading pane: every widget kind renders, choices first')
       }
@@ -676,8 +682,114 @@ function interceptPrompts(ctx) {
         }
       }
     })
+
+    await gate('checklist', async () => {
+      const checklists = pane.locator('[data-testid="widget-checklist"]')
+      if ((await checklists.count()) !== 3) {
+        fail(`checklist: expected 3 checklist widgets, got ${await checklists.count()}`)
+        return
+      }
+      const allStatuses = checklists.nth(0)
+      const longLabels = checklists.nth(1)
+      const thirty = checklists.nth(2)
+      const expectedStatuses = ['done', 'pending', 'blocked', 'failed', 'skipped']
+      const expectedLabels = ['Done', 'Pending', 'Blocked', 'Failed', 'Skipped']
+      const statuses = await allStatuses
+        .locator('[data-testid="checklist-item"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-status')))
+      if (JSON.stringify(statuses) !== JSON.stringify(expectedStatuses)) {
+        fail(`checklist: statuses are ${JSON.stringify(statuses)}`)
+      }
+      const pillTexts = await allStatuses
+        .locator('[data-testid="checklist-status"]')
+        .evaluateAll((els) => els.map((el) => (el.textContent || '').trim()))
+      if (JSON.stringify(pillTexts) !== JSON.stringify(expectedLabels)) {
+        fail(`checklist: status labels are ${JSON.stringify(pillTexts)}`)
+      }
+      const icons = await allStatuses
+        .locator('[data-testid="checklist-status-icon"]')
+        .evaluateAll((els) =>
+          els.map((el) => ({ hidden: el.getAttribute('aria-hidden'), tag: el.tagName.toLowerCase() })),
+        )
+      if (icons.length !== 5 || !icons.every((icon) => icon.hidden === 'true' && icon.tag === 'svg')) {
+        fail(`checklist: status icons are wrong (${JSON.stringify(icons)})`)
+      }
+      const summary = (await allStatuses.locator('[data-testid="checklist-summary"]').innerText()).trim()
+      if (summary !== '5 items · 1 done · 1 pending · 1 blocked · 1 failed · 1 skipped') {
+        fail(`checklist: summary is ${JSON.stringify(summary)}`)
+      }
+      const groupLabel = (await allStatuses.getAttribute('aria-label')) || ''
+      if (
+        (await allStatuses.getAttribute('role')) !== 'group' ||
+        !groupLabel.includes('5 items: 1 done, 1 pending, 1 blocked, 1 failed, 1 skipped')
+      ) {
+        fail(
+          `checklist: accessible summary is missing (role=${await allStatuses.getAttribute('role')}, label=${JSON.stringify(groupLabel)})`,
+        )
+      }
+      const toneClasses = await allStatuses
+        .locator('[data-testid="checklist-status"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('class') || ''))
+      if (
+        !toneClasses[0].includes('live-bg') ||
+        !toneClasses[2].includes('attn-bg') ||
+        !toneClasses[3].includes('risk-bg')
+      ) {
+        fail(`checklist: status tones do not use the calm tokens (${JSON.stringify(toneClasses)})`)
+      }
+      const allText = await allStatuses.innerText()
+      if (
+        !allText.includes('Unit tests pass') ||
+        !allText.includes('Owner review pending') ||
+        !allText.includes('Docs refresh')
+      ) {
+        fail('checklist: status fixture text missing')
+      }
+      const controls = pane.locator(
+        '[data-testid="widget-checklist"] button, [data-testid="widget-checklist"] input, [data-testid="widget-checklist"] select, [data-testid="widget-checklist"] textarea, [data-testid="widget-checklist"] [role="checkbox"]',
+      )
+      if ((await controls.count()) !== 0) fail('checklist: rendered interactive controls')
+      const longBox = await longLabels.evaluate((el) => ({
+        width: el.getBoundingClientRect().width,
+        client: el.clientWidth,
+        scroll: el.scrollWidth,
+      }))
+      if (longBox.width > 760 + 1) fail(`checklist: long-label checklist is ${longBox.width.toFixed(1)}px wide (cap 760px)`)
+      if (longBox.scroll > longBox.client + 1) {
+        fail(`checklist: long-label checklist overflows its own box (${longBox.scroll} > ${longBox.client})`)
+      }
+      const wrap = await longLabels
+        .locator('[data-testid="checklist-label"]')
+        .first()
+        .evaluate((el) => ({
+          whiteSpace: getComputedStyle(el).whiteSpace,
+          overflowWrap: getComputedStyle(el).overflowWrap,
+          client: el.clientWidth,
+          scroll: el.scrollWidth,
+          cls: el.getAttribute('class') || '',
+        }))
+      if (wrap.whiteSpace !== 'pre-wrap' || !wrap.cls.includes('break-words') || wrap.scroll > wrap.client + 1) {
+        fail(`checklist: long label does not wrap inside its box (${JSON.stringify(wrap)})`)
+      }
+      const longText = await longLabels.innerText()
+      if (!longText.includes('Confirm long-token-') || !longText.includes('wraps')) {
+        fail('checklist: long label text missing')
+      }
+      const thirtyCount = await thirty.locator('[data-testid="checklist-item"]').count()
+      const thirtySummary = (await thirty.locator('[data-testid="checklist-summary"]').innerText()).trim()
+      if (
+        thirtyCount !== 30 ||
+        thirtySummary !== '30 items · 6 done · 6 pending · 6 blocked · 6 failed · 6 skipped'
+      ) {
+        fail(`checklist: 30-item fixture mismatch (count=${thirtyCount}, summary=${JSON.stringify(thirtySummary)})`)
+      }
+      if (!(await thirty.innerText()).includes('Pre-flight check 30')) fail('checklist: 30-item fixture lost its last item')
+      log(
+        'checklist: all five statuses show icon + text label, counts summary and aria-label, long labels wrap inside a 760px cap and 30 items render with no controls',
+      )
+    })
   } finally {
-    reportErrors('table/gallery/diagram/kpi_strip/chart/diff', errors)
+    reportErrors('table/gallery/diagram/kpi_strip/chart/diff/checklist', errors)
     await ctx.close()
   }
 }
@@ -711,11 +823,12 @@ function interceptPrompts(ctx) {
         !fallbacks.includes('compare') ||
         !fallbacks.includes('kpi_strip') ||
         !fallbacks.includes('chart') ||
-        !fallbacks.includes('diff')
+        !fallbacks.includes('diff') ||
+        !fallbacks.includes('checklist')
       ) {
-        fail(`hostile: the oversized table, too-wide compare, oversized kpi_strip, malformed chart or malformed diff missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
+        fail(`hostile: the oversized table, too-wide compare, oversized kpi_strip, malformed chart, malformed diff or malformed checklist missed the safe fallback (got ${JSON.stringify(fallbacks)})`)
       } else {
-        log('hostile: oversized table, too-wide compare, oversized kpi_strip, malformed chart and malformed diff show the safe fallback')
+        log('hostile: oversized table, too-wide compare, oversized kpi_strip, malformed chart, malformed diff and malformed checklist show the safe fallback')
       }
       if ((await pane.locator('[data-testid="widget-kpi-strip"]').count()) !== 0) {
         fail('hostile: the oversized kpi_strip rendered as a live widget')
@@ -725,6 +838,9 @@ function interceptPrompts(ctx) {
       }
       if ((await pane.locator('[data-testid="widget-diff"]').count()) !== 0) {
         fail('hostile: the malformed diff rendered as a live widget')
+      }
+      if ((await pane.locator('[data-testid="widget-checklist"]').count()) !== 0) {
+        fail('hostile: the malformed checklist rendered as a live widget')
       }
       const diagram = pane.locator('[data-testid="widget-diagram"]')
       if ((await diagram.locator('[data-testid="widget-diagram-svg"]').count()) !== 0) fail('hostile: the scriptable diagram was rendered')
@@ -835,6 +951,34 @@ for (const vp of VIEWPORTS) {
           )
         }
       }
+      const checklists = pane.locator('[data-testid="widget-checklist"]')
+      if ((await checklists.count()) !== 3) {
+        fail(`${vp.name}: expected 3 checklist widgets, got ${await checklists.count()}`)
+      } else {
+        const checklistStates = [
+          ['statuses', checklists.nth(0)],
+          ['long-labels', checklists.nth(1)],
+          ['thirty-items', checklists.nth(2)],
+        ]
+        for (const [name, checklist] of checklistStates) {
+          const box = await checklist.evaluate((el) => ({
+            width: el.getBoundingClientRect().width,
+            client: el.clientWidth,
+            scroll: el.scrollWidth,
+          }))
+          if (box.width > 760 + 1) fail(`${vp.name}: ${name} checklist is ${box.width.toFixed(1)}px wide (cap 760px)`)
+          if (box.scroll > box.client + 1) {
+            fail(`${vp.name}: ${name} checklist overflows its own box (${box.scroll} > ${box.client})`)
+          }
+        }
+        const items = await checklists.nth(0).locator('[data-testid="checklist-item"]').count()
+        const summary = (await checklists.nth(0).locator('[data-testid="checklist-summary"]').innerText()).trim()
+        if (items !== 5 || summary !== '5 items · 1 done · 1 pending · 1 blocked · 1 failed · 1 skipped') {
+          fail(`${vp.name}: checklist status fixture did not render all five statuses`)
+        } else {
+          log(`${vp.name}: checklists cap at 760px, wrap long labels and render all five statuses without overflow`)
+        }
+      }
       const overflow = await overflowReport(page)
       if (overflow) fail(`${vp.name}: horizontal overflow (${overflow})`)
       else log(`${vp.name}: zero horizontal overflow with every widget kind`)
@@ -855,6 +999,17 @@ for (const vp of VIEWPORTS) {
             await diff.scrollIntoViewIfNeeded()
             await settle(page)
             await diff.screenshot({ path: path.join(SHOTS, `widget-shots-diff-${name}-${vp.name}.png`) })
+          }
+        }
+        if ((await checklists.count()) === 3) {
+          for (const [name, checklist] of [
+            ['statuses', checklists.nth(0)],
+            ['long-labels', checklists.nth(1)],
+            ['thirty-items', checklists.nth(2)],
+          ]) {
+            await checklist.scrollIntoViewIfNeeded()
+            await settle(page)
+            await checklist.screenshot({ path: path.join(SHOTS, `widget-shots-checklist-${name}-${vp.name}.png`) })
           }
         }
       }

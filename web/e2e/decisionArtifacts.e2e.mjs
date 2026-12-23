@@ -21,11 +21,15 @@
  *      axis labels, SVG width <= 560px and a card-halo reference label, and unified,
  *      before/after, long-line and collapsed diff artifacts render with markers, line
  *      numbers, calm tones, literal line text, a Show all disclosure, no gate controls
- *      and a 960px width cap;
+ *      and a 960px width cap, and checklist artifacts render all five statuses with
+ *      icon + visible text status, a counts summary and accessible group label, wrap
+ *      long labels inside a 760px width cap, render 30 items and expose no gate
+ *      controls;
  *   3. 390x844 phone deep link: the full-screen card stacks every GridRow to one
  *      column, charts keep their axis labels apart, stay within the SVG width cap
  *      and halo their reference label, diffs cap at 960px with before/after stacked
- *      and long lines scrolling inside the block, with zero horizontal overflow;
+ *      and long lines scrolling inside the block, checklists still wrap and cap at
+ *      760px, with zero horizontal overflow;
  *   4. legal legacy card untouched: a gate without decision_view renders the v1.1
  *      card and no decision-artifacts region;
  *   5. invalid layout falls back to one column in artifact order with a warning;
@@ -34,8 +38,9 @@
  *      decision-artifacts-390x844.png, the live_quota notice card at
  *      decision-artifacts-live-quota-1440x900.png / -390x844.png, dedicated
  *      chart element PNGs decision-artifacts-chart-bar-<vp>.png /
- *      decision-artifacts-chart-line-<vp>.png and dedicated diff element PNGs
- *      decision-artifacts-diff-<state>-<vp>.png (locator scrolled into view).
+ *      decision-artifacts-chart-line-<vp>.png, dedicated diff element PNGs
+ *      decision-artifacts-diff-<state>-<vp>.png and dedicated checklist element
+ *      PNGs decision-artifacts-checklist-<state>-<vp>.png (locator scrolled into view).
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -168,6 +173,24 @@ async function captureDiffShots(root, page, vpName) {
     await diff.scrollIntoViewIfNeeded()
     await settle(page)
     await diff.screenshot({ path: path.join(SHOTS, `decision-artifacts-diff-${name}-${vpName}.png`) })
+  }
+}
+
+/** Dedicated checklist element PNGs (locator scrolled into view; never a full-page crop). */
+async function captureChecklistShots(root, page, vpName) {
+  if (!SHOTS) return
+  for (const [name, id] of [
+    ['statuses', 'fx-checklist-statuses'],
+    ['long-labels', 'fx-checklist-long'],
+    ['thirty-items', 'fx-checklist-thirty'],
+  ]) {
+    const checklist = root.locator(
+      `[data-testid="decision-artifact"][data-artifact-id="${id}"] [data-testid="widget-checklist"]`,
+    )
+    if ((await checklist.count()) !== 1) continue
+    await checklist.scrollIntoViewIfNeeded()
+    await settle(page)
+    await checklist.screenshot({ path: path.join(SHOTS, `decision-artifacts-checklist-${name}-${vpName}.png`) })
   }
 }
 
@@ -346,6 +369,133 @@ async function diffArtifactIssues(root) {
   return issues
 }
 
+/**
+ * Shared checklist artifact checks: all five statuses render as a status icon
+ * plus a visible text label (never colour alone), counts summary and accessible
+ * group label, long labels wrap inside a 760px width cap, 30 items render and
+ * there are no gate controls.
+ */
+async function checklistArtifactIssues(root) {
+  const issues = []
+  const checklists = root.locator('[data-testid="widget-checklist"]')
+  if ((await checklists.count()) !== 3) {
+    return [`expected 3 checklist artifacts, got ${await checklists.count()}`]
+  }
+  const statuses = root.locator(
+    '[data-testid="decision-artifact"][data-artifact-id="fx-checklist-statuses"] [data-testid="widget-checklist"]',
+  )
+  const longChecklist = root.locator(
+    '[data-testid="decision-artifact"][data-artifact-id="fx-checklist-long"] [data-testid="widget-checklist"]',
+  )
+  const thirty = root.locator(
+    '[data-testid="decision-artifact"][data-artifact-id="fx-checklist-thirty"] [data-testid="widget-checklist"]',
+  )
+  for (const [name, checklist] of [
+    ['statuses', statuses],
+    ['long-labels', longChecklist],
+    ['thirty-items', thirty],
+  ]) {
+    if ((await checklist.count()) !== 1) {
+      issues.push(`${name} checklist artifact did not render via WidgetView`)
+      continue
+    }
+    const box = await checklist.evaluate((el) => ({
+      width: el.getBoundingClientRect().width,
+      client: el.clientWidth,
+      scroll: el.scrollWidth,
+    }))
+    if (box.width > 760 + 1) issues.push(`${name} checklist is ${box.width.toFixed(1)}px wide (cap 760px)`)
+    if (box.scroll > box.client + 1) {
+      issues.push(`${name} checklist overflows its own box (${box.scroll} > ${box.client})`)
+    }
+    if (
+      (await checklist.locator('button, input, select, textarea, [role="checkbox"], [data-testid="ask-approve"]').count()) !== 0
+    ) {
+      issues.push(`${name} checklist rendered interactive controls`)
+    }
+  }
+  if (issues.length) return issues
+
+  const itemStatuses = await statuses
+    .locator('[data-testid="checklist-item"]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-status')))
+  if (JSON.stringify(itemStatuses) !== JSON.stringify(['done', 'pending', 'blocked', 'failed', 'skipped'])) {
+    issues.push(`checklist statuses are ${JSON.stringify(itemStatuses)}`)
+  }
+  const pillTexts = await statuses
+    .locator('[data-testid="checklist-status"]')
+    .evaluateAll((els) => els.map((el) => (el.textContent || '').trim()))
+  if (JSON.stringify(pillTexts) !== JSON.stringify(['Done', 'Pending', 'Blocked', 'Failed', 'Skipped'])) {
+    issues.push(`checklist status labels are ${JSON.stringify(pillTexts)}`)
+  }
+  const icons = await statuses
+    .locator('[data-testid="checklist-status-icon"]')
+    .evaluateAll((els) => els.map((el) => ({ hidden: el.getAttribute('aria-hidden'), tag: el.tagName.toLowerCase() })))
+  if (icons.length !== 5 || !icons.every((icon) => icon.hidden === 'true' && icon.tag === 'svg')) {
+    issues.push(`checklist status icons are wrong (${JSON.stringify(icons)})`)
+  }
+  const summary = (await statuses.locator('[data-testid="checklist-summary"]').innerText()).trim()
+  if (summary !== '5 items · 1 done · 1 pending · 1 blocked · 1 failed · 1 skipped') {
+    issues.push(`checklist summary is ${JSON.stringify(summary)}`)
+  }
+  const groupLabel = (await statuses.getAttribute('aria-label')) || ''
+  if (
+    (await statuses.getAttribute('role')) !== 'group' ||
+    !groupLabel.includes('Checklist: Release checks. 5 items: 1 done, 1 pending, 1 blocked, 1 failed, 1 skipped.')
+  ) {
+    issues.push('checklist accessible summary is missing')
+  }
+  const toneClasses = await statuses
+    .locator('[data-testid="checklist-status"]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('class') || ''))
+  if (
+    !toneClasses[0].includes('live-bg') ||
+    !toneClasses[0].includes('text-[var(--color-live)]') ||
+    !toneClasses[2].includes('attn-bg') ||
+    !toneClasses[2].includes('text-[var(--color-attn)]') ||
+    !toneClasses[3].includes('risk-bg') ||
+    !toneClasses[3].includes('text-[var(--color-risk)]')
+  ) {
+    issues.push(`checklist status tones do not use the calm tokens (${JSON.stringify(toneClasses)})`)
+  }
+  const statusesText = await statuses.innerText()
+  for (const expected of ['Unit tests pass', '412 passed in 3.1s', 'Owner review pending', 'Docs refresh']) {
+    if (!statusesText.includes(expected)) issues.push(`checklist status fixture lost ${JSON.stringify(expected)}`)
+  }
+
+  const longText = await longChecklist.innerText()
+  if (
+    !longText.includes('Verify the fixture replica cut-over drains every queued write') ||
+    !longText.includes('Confirm long-token-') ||
+    !longText.includes('wraps') ||
+    !longText.includes('Note text that also runs long enough to wrap cleanly')
+  ) {
+    issues.push('checklist long-label fixture text is missing')
+  }
+  const wrap = await longChecklist.locator('[data-testid="checklist-label"]').first().evaluate((el) => ({
+    whiteSpace: getComputedStyle(el).whiteSpace,
+    scroll: el.scrollWidth,
+    client: el.clientWidth,
+    cls: el.getAttribute('class') || '',
+  }))
+  if (wrap.whiteSpace !== 'pre-wrap' || !wrap.cls.includes('break-words') || wrap.scroll > wrap.client + 1) {
+    issues.push(`checklist long label does not wrap inside its box (${JSON.stringify(wrap)})`)
+  }
+
+  const thirtyCount = await thirty.locator('[data-testid="checklist-item"]').count()
+  const thirtySummary = (await thirty.locator('[data-testid="checklist-summary"]').innerText()).trim()
+  if (
+    thirtyCount !== 30 ||
+    thirtySummary !== '30 items · 6 done · 6 pending · 6 blocked · 6 failed · 6 skipped'
+  ) {
+    issues.push(`checklist 30-item fixture mismatch (count=${thirtyCount}, summary=${JSON.stringify(thirtySummary)})`)
+  }
+  if (!(await thirty.innerText()).includes('Pre-flight check 30')) {
+    issues.push('checklist 30-item fixture lost its last item')
+  }
+  return issues
+}
+
 const browser = await chromium.launch()
 
 async function newPage(viewport) {
@@ -409,21 +559,21 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 16) fail(`3440x1440 rail: expected 16 artifacts, got ${count}`)
-    else log('3440x1440 rail: all 16 artifacts render')
+    if (count !== 19) fail(`3440x1440 rail: expected 19 artifacts, got ${count}`)
+    else log('3440x1440 rail: all 19 artifacts render')
 
     const rows = await gridRowFacts(root)
-    if (rows.length !== 6) fail(`3440x1440 rail: expected 6 GridRows, got ${rows.length}`)
+    if (rows.length !== 4) fail(`3440x1440 rail: expected 4 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
           fail(`3440x1440 rail: GridRow ${i} did not stack to one column (tracks=${JSON.stringify(row.tracks)})`)
-        } else if (row.children.length === 2 && row.children[0].x !== row.children[1].x) {
+        } else if (row.children.length > 1 && row.children.some((child) => child.x !== row.children[0].x)) {
           fail(`3440x1440 rail: GridRow ${i} children are not stacked (${JSON.stringify(row.children)})`)
         }
       }
     }
-    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 4 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('3440x1440 rail: every 2-column GridRow stacks to one column in the 460px rail')
     }
     const railKpi = root.locator('[data-testid="widget-kpi-strip"]')
@@ -464,6 +614,12 @@ const reportErrors = (label, errors) => {
     } else {
       log('3440x1440 rail: unified, before/after, long-line and collapsed diff artifacts render with capped width, inner scroll and no gate controls')
     }
+    const railChecklistIssues = await checklistArtifactIssues(root)
+    if (railChecklistIssues.length) {
+      for (const issue of railChecklistIssues) fail(`3440x1440 rail: ${issue}`)
+    } else {
+      log('3440x1440 rail: checklist artifacts show icon + text status, counts summary, wrapped labels and 30 items within 760px with no gate controls')
+    }
 
     const liveTexts = await root.locator('[data-testid="decision-live-live"]').allInnerTexts()
     const unavailableTexts = await root.locator('[data-testid="decision-live-unavailable"]').allInnerTexts()
@@ -476,12 +632,12 @@ const reportErrors = (label, errors) => {
       log('3440x1440 rail: distinct Live · as_of and Unavailable chrome render')
     }
     const provenance = await root.locator('[data-testid="decision-artifact-provenance"]').allInnerTexts()
-    if (provenance.length !== 11 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
+    if (provenance.length !== 14 || !provenance.every((t) => /^per .+ · .+$/.test(t.trim()))) {
       fail(`3440x1440 rail: inline provenance mismatch: ${JSON.stringify(provenance)}`)
     } else if (!provenance.every((t) => t.trim() === 'per orchid-bay owner · 40m')) {
       fail(`3440x1440 rail: provenance is not the fixture owner/age: ${JSON.stringify(provenance)}`)
     } else {
-      log('3440x1440 rail: 11 inline artifacts carry per <owner> · <age> provenance')
+      log('3440x1440 rail: 14 inline artifacts carry per <owner> · <age> provenance')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`3440x1440: horizontal overflow (${overflow})`)
@@ -492,6 +648,7 @@ const reportErrors = (label, errors) => {
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'decision-artifacts-3440x1440.png') })
     await captureChartShots(root, page, '3440x1440')
     await captureDiffShots(root, page, '3440x1440')
+    await captureChecklistShots(root, page, '3440x1440')
   } finally {
     reportErrors('3440x1440', errors)
     await ctx.close()
@@ -515,7 +672,7 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 16) fail(`1440x900: expected 16 artifacts, got ${count}`)
+    if (count !== 19) fail(`1440x900: expected 19 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
     const expectedTracks = rows.map((r) => (r.declared === '2' ? 2 : 1))
     const actualTracks = rows.map((r) => r.tracks.length)
@@ -737,6 +894,12 @@ const reportErrors = (label, errors) => {
     } else {
       log('1440x900: unified, before/after (side-by-side), long-line and collapsed diff artifacts render with no gate controls')
     }
+    const checklistIssues = await checklistArtifactIssues(root)
+    if (checklistIssues.length) {
+      for (const issue of checklistIssues) fail(`1440x900: ${issue}`)
+    } else {
+      log('1440x900: checklist artifacts show icon + text status, counts summary, wrapped labels and 30 items within 760px with no gate controls')
+    }
     const collapsedDiff = root.locator(
       '[data-testid="decision-artifact"][data-artifact-id="fx-diff-collapsed"] [data-testid="widget-diff"]',
     )
@@ -777,6 +940,7 @@ const reportErrors = (label, errors) => {
     }
     await captureChartShots(root, page, '1440x900')
     await captureDiffShots(root, page, '1440x900')
+    await captureChecklistShots(root, page, '1440x900')
   } finally {
     reportErrors('1440x900', errors)
     await ctx.close()
@@ -795,19 +959,19 @@ const reportErrors = (label, errors) => {
     await settle(page)
 
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 16) fail(`390x844: expected 16 artifacts, got ${count}`)
+    if (count !== 19) fail(`390x844: expected 19 artifacts, got ${count}`)
     const rows = await gridRowFacts(root)
-    if (rows.length !== 6) fail(`390x844: expected 6 GridRows, got ${rows.length}`)
+    if (rows.length !== 4) fail(`390x844: expected 4 GridRows, got ${rows.length}`)
     for (const [i, row] of rows.entries()) {
       if (row.declared === '2') {
         if (row.tracks.length !== 1) {
           fail(`390x844: GridRow ${i} did not stack to one column (tracks=${JSON.stringify(row.tracks)})`)
-        } else if (row.children.length === 2 && row.children[0].x !== row.children[1].x) {
+        } else if (row.children.length > 1 && row.children.some((child) => child.x !== row.children[0].x)) {
           fail(`390x844: GridRow ${i} children are not stacked (${JSON.stringify(row.children)})`)
         }
       }
     }
-    if (rows.length === 6 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
+    if (rows.length === 4 && rows.every((r) => r.declared !== '2' || r.tracks.length === 1)) {
       log('390x844: every 2-column GridRow stacks to one column on the phone')
     }
     const phoneKpi = root.locator('[data-testid="widget-kpi-strip"]')
@@ -845,6 +1009,12 @@ const reportErrors = (label, errors) => {
     } else {
       log('390x844: diffs cap at 960px, stack before/after, scroll long lines inside the block and stay collapsed with no overflow')
     }
+    const phoneChecklistIssues = await checklistArtifactIssues(root)
+    if (phoneChecklistIssues.length) {
+      for (const issue of phoneChecklistIssues) fail(`390x844: ${issue}`)
+    } else {
+      log('390x844: checklist artifacts keep icon + text status, wrap labels and cap at 760px with no overflow or gate controls')
+    }
     if ((await root.locator('[data-testid="decision-live-live"]').count()) !== 4) {
       fail('390x844: live chrome missing on the phone card')
     }
@@ -862,7 +1032,7 @@ const reportErrors = (label, errors) => {
     } else {
       log('390x844: live_quota object notice renders readable text on the phone')
     }
-    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 11) {
+    if ((await root.locator('[data-testid="decision-artifact-provenance"]').count()) !== 14) {
       fail('390x844: inline provenance missing on the phone card')
     }
     const overflow = await overflowReport(page)
@@ -879,6 +1049,7 @@ const reportErrors = (label, errors) => {
     }
     await captureChartShots(root, page, '390x844')
     await captureDiffShots(root, page, '390x844')
+    await captureChecklistShots(root, page, '390x844')
   } finally {
     reportErrors('390x844', errors)
     await ctx.close()
@@ -950,12 +1121,12 @@ const reportErrors = (label, errors) => {
       fail(`invalid-layout: missing 1-column fallback warning (got ${JSON.stringify(warnText.slice(0, 160))})`)
     }
     const count = await root.locator('[data-testid="decision-artifact"]').count()
-    if (count !== 16) fail(`invalid-layout: expected all 16 artifacts in fallback, got ${count}`)
+    if (count !== 19) fail(`invalid-layout: expected all 19 artifacts in fallback, got ${count}`)
     const rows = await gridRowFacts(root)
     if (rows.some((r) => r.tracks.length !== 1)) {
       fail(`invalid-layout: fallback is not one column (tracks=${JSON.stringify(rows.map((r) => r.tracks.length))})`)
     } else {
-      log('invalid-layout: warning + all 16 artifacts render in a one-column fallback')
+      log('invalid-layout: warning + all 19 artifacts render in a one-column fallback')
     }
     const overflow = await overflowReport(page)
     if (overflow) fail(`invalid-layout: horizontal overflow (${overflow})`)
