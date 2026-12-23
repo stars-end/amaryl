@@ -28,6 +28,7 @@ import type {
   PushVapidKeyResponse,
   QueueResponse,
   ReviewTargetsResponse,
+  RexPairingInfo,
   ScopesResponse,
   SoftAlert,
   UsageResponse,
@@ -297,6 +298,17 @@ export async function getPairTargets(): Promise<PairTarget[]> {
   const { status, data } = await fetchJson<{ targets: PairTarget[]; detail?: string }>('/api/pair-targets')
   if (status >= 400 || !Array.isArray(data.targets)) throw new Error('Could not read available pairs. Close this panel and try again.')
   return data.targets
+}
+
+/** Fetch ephemeral Rex pairing info on demand; never cache it and never surface raw server detail. */
+export async function getRexPairing(): Promise<RexPairingInfo> {
+  const { status, data } = await fetchJson<RexPairingInfo & { detail?: string }>('/api/rex/pairing', {
+    cache: 'no-store',
+  })
+  if (status >= 400) {
+    throw new ApiError(status, 'Could not reach the Rex server. Check that Rex is running and try again.')
+  }
+  return data
 }
 
 export async function launchPair(target: string): Promise<string> {

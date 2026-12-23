@@ -17,6 +17,10 @@ Notable, user-facing changes to Amaryl. The format follows
   it had left, and shows in *Active schedules*. Cancelling it from the session cancels
   the moved copy too.
 
+### Added
+
+- **Pair a Rex device from Fleet.** The Host card in Fleet → Usage & Quotas shows Rex pairing readiness and opens an on-demand pairing sheet with a scannable QR code, an *Open in Rex* (`rex://pair`) link, and a copy fallback for iPhone, iPad, and iPhone Duo.
+
 ### Changed
 
 - The Fleet Usage Logins list no longer shows email addresses: signed-in accounts are

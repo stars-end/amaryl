@@ -1,5 +1,6 @@
 import { Activity, Box, Cloud, Cpu, Gauge, KeyRound, Route, Server, Users } from 'lucide-react'
 import { AgyAccountSwitcher } from '../components/AgyAccountSwitcher'
+import { RexPairingSection } from '../components/RexPairingControl'
 import { ListSkeleton } from '../components/issues/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -526,6 +527,8 @@ export function FleetUsageView({
                     aria-label="Host disk usage"
                   />
                 </div>
+
+                <RexPairingSection readiness={data?.compute?.rex_pairing} />
               </CardContent>
             </Card>
 

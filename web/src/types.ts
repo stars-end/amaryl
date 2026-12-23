@@ -1235,6 +1235,24 @@ export interface ComputeHostResources {
   updated_at: string
 }
 
+export interface RexPairingStatus {
+  available: boolean
+  ready: boolean
+  state: string
+  warning: string
+  reason?: string
+  expires_at?: string
+  expires_in_seconds?: number | null
+  checked_at?: string
+}
+
+export interface RexPairingInfo extends RexPairingStatus {
+  deep_link: string
+  qr_payload: string
+  qr_matrix: number[][]
+  qr_error: string
+}
+
 export interface ComputeColabQuota {
   available: boolean
   configured: boolean
@@ -1444,6 +1462,7 @@ export interface UsageResponse {
     colab: ComputeColabQuota
     cloudflare: ComputeCloudflareUsage
     sailbox: ComputeSailboxUsage
+    rex_pairing?: RexPairingStatus
   }
   logins?: LoginsSummary
   capacity?: CapacitySummary
