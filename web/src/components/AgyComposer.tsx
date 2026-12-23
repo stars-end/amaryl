@@ -14,7 +14,8 @@ import {
 } from 'react'
 import { sessionStore } from '../sessions/sessionStore'
 import { useMediaQuery } from '../hooks/useMediaQuery'
-import { ArrowUp, CornerDownRight, HelpCircle, ImagePlus, Quote, Sparkles, Square, X } from 'lucide-react'
+import { insertQuote, toBlockquote } from '../lib/transcriptQuote'
+import { ArrowUp, CornerDownRight, HelpCircle, ImagePlus, Sparkles, Square, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -40,15 +41,14 @@ export interface QueuedPrompt {
   images: PendingImage[]
 }
 
-export interface CitationItem {
-  id: string
-  text: string
-}
-
 export interface AgyComposerHandle {
-  addCitation: (text: string) => void
+  /**
+   * Quote-to-Reply: put a selection into the draft as a Markdown blockquote, after any
+   * text already there, and leave the cursor ready for the reply. Never a send.
+   */
+  addQuote: (text: string) => void
   prefillDraft: (text: string) => void
-  clearAttachmentsAndCitations: () => void
+  clearAttachments: () => void
   focus: () => void
 }
 
@@ -119,7 +119,6 @@ export const AgyComposer = memo(
     const [incomingDraft, setIncomingDraft] = useState<{ text: string; label?: string } | null>(null)
     const waitingOnBackground = status?.kind === 'waiting' || status?.kind === 'stalled'
     const [images, setImages] = useState<PendingImage[]>([])
-    const [citations, setCitations] = useState<CitationItem[]>([])
     // The composer is one line tall at rest. A full desktop placeholder wraps to a second line
     // there and is clipped inside the textarea, so the phone gets a shorter one.
     const phoneComposer = useMediaQuery('(max-width: 767px)')
@@ -213,12 +212,18 @@ export const AgyComposer = memo(
     useImperativeHandle(
       ref,
       () => ({
-        addCitation(text: string) {
-          setCitations((prev) => [
-            ...prev,
-            { id: `${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text },
-          ])
-          inputRef.current?.focus()
+        addQuote(text: string) {
+          const quote = toBlockquote(text)
+          if (!quote) return
+          setDraft((cur) => insertQuote(cur, quote))
+          requestAnimationFrame(() => {
+            growTextarea(inputRef.current)
+            const input = inputRef.current
+            if (!input) return
+            input.focus()
+            // The cursor belongs at the end: the user is about to write the reply.
+            input.setSelectionRange(input.value.length, input.value.length)
+          })
         },
         prefillDraft(text: string) {
           setDraft(text)
@@ -227,8 +232,8 @@ export const AgyComposer = memo(
             inputRef.current?.focus()
           })
         },
-        clearAttachmentsAndCitations() {
-          setCitations([])
+        clearAttachments() {
+          setImages([])
           recallIdxRef.current = -1
         },
         focus() {
@@ -285,33 +290,16 @@ export const AgyComposer = memo(
       }
     }
 
-    const composeWithCitations = (raw: string) => {
-      const trimmed = raw.trim()
-      const ctxHeader = contextItems.length > 0 ? formatContextPromptHeader(contextItems) : ''
-      const cited =
-        citations.length > 0
-          ? citations
-              .map((c) =>
-                c.text
-                  .split('\n')
-                  .map((line) => `> ${line}`)
-                  .join('\n'),
-              )
-              .join('\n\n')
-          : ''
-      return [ctxHeader, cited, trimmed].filter(Boolean).join('\n\n')
-    }
-
     const submit = async (mode: 'auto' | 'steer' | 'queue' = 'auto') => {
-      const fullText = composeWithCitations(draft)
+      const trimmed = draft.trim()
+      const ctxHeader = contextItems.length > 0 ? formatContextPromptHeader(contextItems) : ''
+      const fullText = [ctxHeader, trimmed].filter(Boolean).join('\n\n')
       if (!fullText && images.length === 0) return
       const prevDraft = draft
       const prevImages = images
-      const prevCitations = citations
       const prevContextItems = [...contextItems]
       setDraft('')
       setImages([])
-      setCitations([])
       if (targetName && prevContextItems.length > 0) {
         composerCtx?.onConsumeItems(
           targetName,
@@ -324,7 +312,6 @@ export const AgyComposer = memo(
       if (!ok) {
         setDraft(prevDraft)
         setImages(prevImages)
-        setCitations(prevCitations)
         if (targetName && prevContextItems.length > 0) {
           composerCtx?.onRestoreItems(targetName, prevContextItems)
         }
@@ -404,7 +391,7 @@ export const AgyComposer = memo(
       }
     }
 
-    const hasContent = Boolean(draft.trim() || images.length > 0 || citations.length > 0 || contextItems.length > 0)
+    const hasContent = Boolean(draft.trim() || images.length > 0 || contextItems.length > 0)
 
     return (
       <div
@@ -547,28 +534,6 @@ export const AgyComposer = memo(
                   </Badge>
                 ))}
               </div>
-            </div>
-          )}
-
-          {citations.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 px-1.5 pt-0.5">
-              {citations.map((c) => (
-                <Badge key={c.id} variant="secondary" className="max-w-full gap-1 pr-1">
-                  <Quote size={10} className="shrink-0" aria-hidden />
-                  <span className="max-w-60 truncate">
-                    {c.text.slice(0, 72)}
-                    {c.text.length > 72 ? '…' : ''}
-                  </span>
-                  <button
-                    type="button"
-                    className="inline-flex size-4 cursor-pointer items-center justify-center rounded-sm hover:bg-accent"
-                    aria-label="Remove citation"
-                    onClick={() => setCitations((prev) => prev.filter((x) => x.id !== c.id))}
-                  >
-                    <X size={11} />
-                  </button>
-                </Badge>
-              ))}
             </div>
           )}
 

@@ -176,6 +176,32 @@ export function promptHopKey(e: { key: string; altKey: boolean; metaKey: boolean
   return null
 }
 
+/** One measured row of a virtualized feed, as the virtualizer reports it. */
+export interface MeasuredRow {
+  index: number
+  start: number
+  size: number
+}
+
+/**
+ * The user turns of a virtualized feed, from the virtualizer's measurements. `roles` is the
+ * message list the feed renders (only its `role` is read); rows the virtualizer has not
+ * measured yet are left out, since a hop must land where the feed will really be. `offset`
+ * is how many messages are hidden above the rendered window (the "show earlier" roll-off).
+ */
+export function promptTurnsFromMeasurements(
+  roles: ReadonlyArray<{ role?: string }>,
+  rows: ReadonlyArray<MeasuredRow>,
+  offset = 0,
+): PromptTurn[] {
+  const turns: PromptTurn[] = []
+  for (const row of rows) {
+    if (roles[row.index + offset]?.role !== 'user') continue
+    turns.push({ index: row.index + offset, top: row.start, height: row.size })
+  }
+  return turns.sort((a, b) => a.top - b.top)
+}
+
 /** True while a keydown's target is a field, where a shortcut must not fire. */
 export function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
