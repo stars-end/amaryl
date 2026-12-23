@@ -3080,8 +3080,9 @@ export function App() {
     asOf,
     syncing,
     version: board?.internals?.version,
-    // Worker bead titles for the sidebar's Active Workers rows.
+    // Worker bead titles for the sidebar's Active Workers rows, and the open gates its hover cards name.
     board,
+    gates: needs,
     workerPool,
     unreadAgy: notifications.unreadAgy,
     unreadTargets: notifications.unreadTargets,
