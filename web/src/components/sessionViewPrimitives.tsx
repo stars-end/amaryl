@@ -819,7 +819,8 @@ export const SessionMessageItem = memo(function SessionMessageItem({
           >
             {avatar ?? <AgyStar size={12} />}
           </span>
-          <div className="agy-msg__body min-w-0 flex-1 space-y-1.5">
+          {/* A selection inside this body is offered Quote-to-Reply (hooks/useTranscriptQuote.ts). */}
+          <div className="agy-msg__body min-w-0 flex-1 space-y-1.5" data-quote-surface="">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-foreground">{label}</span>
               {timeLabel && (

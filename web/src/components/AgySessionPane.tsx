@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, MessageSquarePlus, Quote, RefreshCw, Send } from 'lucide-react'
+import { ArrowDown, MessageSquarePlus, RefreshCw, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -60,6 +60,10 @@ import {
 } from '../hooks/agyScrollState'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import { AgyComposer, type AgyComposerHandle, type PendingImage, type QueuedPrompt } from './AgyComposer'
+import { PromptNav, SessionExportMenu, TranscriptQuoteAction } from './TranscriptActions'
+import { useTranscriptQuote } from '../hooks/useTranscriptQuote'
+import { usePromptHop } from '../hooks/usePromptHop'
+import { exportBlob, exportFileName, exportSession, triggerDownload, type ExportFormat } from '../lib/sessionExport'
 import { AgySchedules } from './AgySchedules'
 import {
   AGY_NOISE_LABELS,
@@ -127,7 +131,6 @@ export const AgySessionPane = memo(function AgySessionPane({
   const [diffNotes, setDiffNotes] = useState<DiffAnnotation[]>([])
   const [noiseMode, setNoiseMode] = useState<AgyNoiseMode>(loadNoiseMode)
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
-  const [citePopup, setCitePopup] = useState<{ text: string; top: number; left: number } | null>(null)
   const [sending, setSending] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -150,6 +153,8 @@ export const AgySessionPane = memo(function AgySessionPane({
   const savedScrollTopRef = useRef(sessionStore.scroll(target).scrollTop)
   const activeRef = useRef(active)
   activeRef.current = active
+  // Quote-to-Reply: the selection tracker and its one floating action (replaces Highlight-to-Cite).
+  const { quotePopup, dismissQuote } = useTranscriptQuote({ feedRef, paneRef, active })
   const programmaticScrollRef = useRef(false)
   const programmaticTimerRef = useRef<number | null>(null)
   const scrollRafRef = useRef<number | null>(null)
@@ -256,12 +261,11 @@ export const AgySessionPane = memo(function AgySessionPane({
   useEffect(() => {
     setDiffNotes([])
     setQueued([])
-    setCitePopup(null)
     setClearingCarryover(false)
     setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
     // Scroll position is session-keyed state (sessionStore), not pane-local state: it is
     // deliberately NOT zeroed here, so a move/swap that re-mounts the pane restores it.
-    composerRef.current?.clearAttachmentsAndCitations()
+    composerRef.current?.clearAttachments()
   }, [target, reloadKey])
 
   const effectiveLoading = loading || Boolean(snap?.loading)
@@ -449,64 +453,6 @@ export const AgySessionPane = memo(function AgySessionPane({
 
   useEffect(() => clearPendingScrollSync, [clearPendingScrollSync])
 
-  // Highlight-to-Cite selection tracker scoped strictly to `.agy-feed`
-  useEffect(() => {
-    if (!active) return
-    const feed = feedRef.current
-    if (!feed) return
-
-    let timer: number | null = null
-    const checkSelection = () => {
-      timer = null
-      const sel = window.getSelection()
-      const pane = paneRef.current
-      if (!sel || sel.isCollapsed || !pane) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const txt = sel.toString().trim()
-      if (txt.length < 3 || txt.length > 800) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const anchor = sel.anchorNode
-      const focus = sel.focusNode
-      if (!anchor || !focus || !feed.contains(anchor) || !feed.contains(focus)) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const hostEl = anchor.nodeType === Node.ELEMENT_NODE ? (anchor as HTMLElement) : anchor.parentElement
-      if (!hostEl?.closest('.agy-msg__body')) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const range = sel.getRangeAt(0)
-      const rect = range.getBoundingClientRect()
-      const paneRect = pane.getBoundingClientRect()
-      setCitePopup({
-        text: txt,
-        top: Math.max(44, rect.top - paneRect.top - 34),
-        left: Math.min(
-          Math.max(16, rect.left - paneRect.left + rect.width / 2 - 58),
-          Math.max(16, paneRect.width - 136),
-        ),
-      })
-    }
-
-    const onUp = () => {
-      if (timer !== null) window.clearTimeout(timer)
-      timer = window.setTimeout(checkSelection, 10)
-    }
-
-    feed.addEventListener('mouseup', onUp)
-    feed.addEventListener('keyup', onUp)
-    return () => {
-      if (timer !== null) window.clearTimeout(timer)
-      feed.removeEventListener('mouseup', onUp)
-      feed.removeEventListener('keyup', onUp)
-    }
-  }, [active])
-
   const onScroll = useCallback(() => {
     const el = feedRef.current
     if (!el) return
@@ -535,8 +481,8 @@ export const AgySessionPane = memo(function AgySessionPane({
       )
       scheduleSnapToBottom()
     }
-    setCitePopup((cur) => (cur === null ? cur : null))
-  }, [snap?.messages?.length, scheduleSnapToBottom])
+    dismissQuote()
+  }, [snap?.messages?.length, scheduleSnapToBottom, dismissQuote])
 
   const onJumpToLatest = useCallback(() => {
     stickBottom.current = true
@@ -747,13 +693,11 @@ export const AgySessionPane = memo(function AgySessionPane({
     saveNoiseMode(mode)
   }, [])
 
-  const onAddCitation = useCallback(() => {
-    if (!citePopup) return
-    const text = citePopup.text
-    setCitePopup(null)
+  const onQuote = useCallback((text: string) => {
+    dismissQuote()
     window.getSelection()?.removeAllRanges()
-    composerRef.current?.addCitation(text)
-  }, [citePopup])
+    composerRef.current?.addQuote(text)
+  }, [dismissQuote])
 
   const onSelectDecision = useCallback((replyText: string) => {
     composerRef.current?.prefillDraft(replyText)
@@ -965,6 +909,37 @@ export const AgySessionPane = memo(function AgySessionPane({
   )
   const virtualItems = virtualizer.getVirtualItems()
 
+  const promptHop = usePromptHop({
+    feedRef,
+    virtualizerRef,
+    messages,
+    hiddenCount,
+    active,
+    hasEarlier: totalEarlierCount > 0,
+    onLoadEarlier: () => void onLoadEarlier(),
+  })
+
+  // Export is a pure function of the snapshot the pane already holds: nothing is fetched and
+  // the text is scrubbed (lib/sessionExport.ts) before it is written to a file.
+  const exportTitle = chrome?.name || label || snap?.title || target
+  const onExport = useCallback(
+    (format: ExportFormat) => {
+      const { text } = exportSession(
+        {
+          session_id: snap?.session_id || target,
+          title: snap?.title || exportTitle,
+          state: snap?.state,
+          updated_at: snap?.updated_at,
+          messages,
+        },
+        format,
+        exportTitle,
+      )
+      triggerDownload(exportFileName(exportTitle, format), exportBlob(text, format))
+    },
+    [snap?.session_id, snap?.title, snap?.state, snap?.updated_at, target, exportTitle, messages],
+  )
+
   return (
     <TooltipProvider>
       <div
@@ -1012,15 +987,20 @@ export const AgySessionPane = memo(function AgySessionPane({
               >
                 + New
               </Button>
+              {/* Prompt navigation: only a session with more than one prompt has somewhere to hop. */}
+              {messages.filter((m) => m.role === 'user').length > 1 && (
+                <PromptNav previous={promptHop.previous} next={promptHop.next} onPrevious={promptHop.toPrevious} onNext={promptHop.toNext} />
+              )}
+              <SessionExportMenu title={exportTitle} onExport={onExport} disabled={messages.length === 0} />
               {chrome && (
-                <span className="am-pane-hd__tail flex items-center gap-0.5 max-md:hidden">
+                <span className="am-pane-hd__tail flex items-center gap-0.5">
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="am-pane-hd__btn size-6"
+                        className="am-pane-hd__btn size-6 max-md:hidden"
                         aria-label={`Reload ${label}`}
                         onClick={chrome.onReload}
                       >
@@ -1029,7 +1009,9 @@ export const AgySessionPane = memo(function AgySessionPane({
                     </TooltipTrigger>
                     <TooltipContent>Reload</TooltipContent>
                   </Tooltip>
-                  <PaneOverflowMenu menu={menuChrome?.menu} name={label} />
+                  <span className="max-md:hidden">
+                    <PaneOverflowMenu menu={menuChrome?.menu} name={label} />
+                  </span>
                 </span>
               )}
             </div>
@@ -1159,20 +1141,8 @@ export const AgySessionPane = memo(function AgySessionPane({
           </div>
         )}
 
-        {/* Highlight-to-Cite floating pill */}
-        {citePopup && (
-          <Button
-            type="button"
-            size="sm"
-            className="absolute z-30 h-7 shadow-[var(--shadow-popover)]"
-            style={{ top: citePopup.top, left: citePopup.left }}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onAddCitation}
-          >
-            <Quote size={11} aria-hidden />
-            <span>Cite in composer</span>
-          </Button>
-        )}
+        {/* Quote-to-Reply: the one quote control this pane has */}
+        <TranscriptQuoteAction popup={quotePopup} onQuote={onQuote} />
 
         <div className="agy-feed-wrap">
           <div

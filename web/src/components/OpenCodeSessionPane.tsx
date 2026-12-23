@@ -9,7 +9,6 @@ import {
   Copy,
   MessageSquarePlus,
   MessagesSquare,
-  Quote,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -56,6 +55,10 @@ import {
   shouldRestoreOnMount,
 } from '../hooks/agyScrollState'
 import { AgyComposer, type AgyComposerHandle, type PendingImage, type QueuedPrompt } from './AgyComposer'
+import { PromptNav, SessionExportMenu, TranscriptQuoteAction } from './TranscriptActions'
+import { useTranscriptQuote } from '../hooks/useTranscriptQuote'
+import { usePromptHop } from '../hooks/usePromptHop'
+import { exportBlob, exportFileName, exportSession, triggerDownload, type ExportFormat } from '../lib/sessionExport'
 import {
   AGY_NOISE_LABELS,
   formatDiffNotesPrompt,
@@ -124,9 +127,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const [diffNotes, setDiffNotes] = useState<DiffAnnotation[]>([])
   const [noiseMode, setNoiseMode] = useState<AgyNoiseMode>(loadNoiseMode)
   const [transcriptSize, setTranscriptSize] = useTranscriptSize()
-  const [citePopup, setCitePopup] = useState<{ text: string; top: number; left: number } | null>(null)
   const [sending, setSending] = useState(false)
-  const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [replyingPermId, setReplyingPermId] = useState('')
   const [activePermId, setActivePermId] = useState('')
   const [permCollapsed, setPermCollapsed] = useState(false)
@@ -143,6 +144,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const composerRef = useRef<AgyComposerHandle>(null)
   const activeRef = useRef(active)
   activeRef.current = active
+  // Quote-to-Reply: the selection tracker and its one floating action (replaces Highlight-to-Cite).
+  const { quotePopup, dismissQuote } = useTranscriptQuote({ feedRef, paneRef, active })
   const programmaticScrollRef = useRef(false)
   const programmaticTimerRef = useRef<number | null>(null)
   const scrollRafRef = useRef<number | null>(null)
@@ -165,6 +168,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const prevWorkingRef = useRef(false)
   const sendingRef = useRef(false)
   sendingRef.current = sending
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
 
   const messages = snap?.messages || []
   const hiddenCount = Math.max(0, messages.length - visibleCount)
@@ -251,7 +255,6 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   useEffect(() => {
     setDiffNotes([])
     setQueued([])
-    setCitePopup(null)
     setReplyingPermId('')
     setActivePermId('')
     setPermCollapsed(false)
@@ -259,7 +262,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
     setVisibleCount(DEFAULT_VISIBLE_MESSAGES)
     // Scroll position is session-keyed state (sessionStore), not pane-local state: it is
     // deliberately NOT zeroed here, so a move/swap that re-mounts the pane restores it.
-    composerRef.current?.clearAttachmentsAndCitations()
+    composerRef.current?.clearAttachments()
   }, [targetKey, reloadKey])
 
   useLayoutEffect(() => {
@@ -418,60 +421,6 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
 
   useEffect(() => clearPendingScrollSync, [clearPendingScrollSync])
 
-  useEffect(() => {
-    if (!active) return
-    const feed = feedRef.current
-    if (!feed) return
-    let timer: number | null = null
-    const checkSelection = () => {
-      timer = null
-      const sel = window.getSelection()
-      const pane = paneRef.current
-      if (!sel || sel.isCollapsed || !pane) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const txt = sel.toString().trim()
-      if (txt.length < 3 || txt.length > 800) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const anchor = sel.anchorNode
-      const focus = sel.focusNode
-      if (!anchor || !focus || !feed.contains(anchor) || !feed.contains(focus)) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const hostEl = anchor.nodeType === Node.ELEMENT_NODE ? (anchor as HTMLElement) : anchor.parentElement
-      if (!hostEl?.closest('.agy-msg__body')) {
-        setCitePopup((cur) => (cur === null ? cur : null))
-        return
-      }
-      const range = sel.getRangeAt(0)
-      const rect = range.getBoundingClientRect()
-      const paneRect = pane.getBoundingClientRect()
-      setCitePopup({
-        text: txt,
-        top: Math.max(44, rect.top - paneRect.top - 34),
-        left: Math.min(
-          Math.max(16, rect.left - paneRect.left + rect.width / 2 - 58),
-          Math.max(16, paneRect.width - 136),
-        ),
-      })
-    }
-    const onUp = () => {
-      if (timer !== null) window.clearTimeout(timer)
-      timer = window.setTimeout(checkSelection, 10)
-    }
-    feed.addEventListener('mouseup', onUp)
-    feed.addEventListener('keyup', onUp)
-    return () => {
-      if (timer !== null) window.clearTimeout(timer)
-      feed.removeEventListener('mouseup', onUp)
-      feed.removeEventListener('keyup', onUp)
-    }
-  }, [active])
-
   const onScroll = useCallback(() => {
     const el = feedRef.current
     if (!el) return
@@ -500,8 +449,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
       )
       scheduleSnapToBottom()
     }
-    setCitePopup((cur) => (cur === null ? cur : null))
-  }, [snap?.messages?.length, scheduleSnapToBottom])
+    dismissQuote()
+  }, [snap?.messages?.length, scheduleSnapToBottom, dismissQuote])
 
   const onJumpToLatest = useCallback(() => {
     stickBottom.current = true
@@ -686,13 +635,11 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
     saveNoiseMode(mode)
   }, [])
 
-  const onAddCitation = useCallback(() => {
-    if (!citePopup) return
-    const text = citePopup.text
-    setCitePopup(null)
+  const onQuote = useCallback((text: string) => {
+    dismissQuote()
     window.getSelection()?.removeAllRanges()
-    composerRef.current?.addCitation(text)
-  }, [citePopup])
+    composerRef.current?.addQuote(text)
+  }, [dismissQuote])
 
   const onSelectDecision = useCallback((replyText: string) => {
     composerRef.current?.prefillDraft(replyText)
@@ -808,6 +755,38 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
     }
   }, [hiddenCount, snap?.cursor, loadingEarlier, sessionId, server, messages.length, prependPage, setErr])
 
+  const promptHop = usePromptHop({
+    feedRef,
+    virtualizerRef,
+    messages,
+    hiddenCount,
+    active,
+    hasEarlier: hasServerEarlier || hiddenCount > 0,
+    onLoadEarlier: () => void onLoadEarlier(),
+  })
+
+  // Export is a pure function of the snapshot the pane already holds: nothing is fetched and
+  // the text is scrubbed (lib/sessionExport.ts) before it is written to a file.
+  const onExport = useCallback(
+    (format: ExportFormat) => {
+      const { text } = exportSession(
+        {
+          session_id: sessionId,
+          title: displayName,
+          state: snap?.state,
+          model: snap?.model,
+          cost: snap?.cost,
+          updated_at: snap?.updated_at,
+          messages,
+        },
+        format,
+        displayName,
+      )
+      triggerDownload(exportFileName(displayName, format), exportBlob(text, format))
+    },
+    [sessionId, displayName, snap?.state, snap?.model, snap?.cost, snap?.updated_at, messages],
+  )
+
   const serverBadge = server && server !== 'local' ? server : ''
   const virtualItems = virtualizer.getVirtualItems()
 
@@ -839,26 +818,35 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
             </span>
             </div>
 
-            {chrome && (
-              <span className="am-pane-hd__tail flex shrink-0 items-center gap-0.5 max-md:hidden">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="am-pane-hd__btn size-6"
-                      aria-label={`Reload ${displayName}`}
-                      onClick={chrome.onReload}
-                    >
-                      <RefreshCw size={12} />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Reload</TooltipContent>
-                </Tooltip>
-                <PaneOverflowMenu menu={chrome.menu} name={displayName} />
-              </span>
-            )}
+            <span className="am-pane-hd__tail flex shrink-0 items-center gap-0.5">
+              {/* Prompt navigation: only a session with more than one prompt has somewhere to hop. */}
+              {messages.filter((m) => m.role === 'user').length > 1 && (
+                <PromptNav previous={promptHop.previous} next={promptHop.next} onPrevious={promptHop.toPrevious} onNext={promptHop.toNext} />
+              )}
+              <SessionExportMenu title={displayName} onExport={onExport} disabled={messages.length === 0} />
+              {chrome && (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="am-pane-hd__btn size-6 max-md:hidden"
+                        aria-label={`Reload ${displayName}`}
+                        onClick={chrome.onReload}
+                      >
+                        <RefreshCw size={12} />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>Reload</TooltipContent>
+                  </Tooltip>
+                  <span className="max-md:hidden">
+                    <PaneOverflowMenu menu={chrome.menu} name={displayName} />
+                  </span>
+                </>
+              )}
+            </span>
           </div>
 
           {/* Row 2: host, model, view, text size, context and cost in muted small text. */}
@@ -916,20 +904,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
           </div>
         </div>
 
-        {/* Highlight-to-Cite floating pill */}
-        {citePopup && (
-          <Button
-            type="button"
-            size="sm"
-            className="absolute z-30 h-7 shadow-[var(--shadow-popover)]"
-            style={{ top: citePopup.top, left: citePopup.left }}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onAddCitation}
-          >
-            <Quote size={11} aria-hidden />
-            <span>Cite in composer</span>
-          </Button>
-        )}
+        {/* Quote-to-Reply: the one quote control this pane has */}
+        <TranscriptQuoteAction popup={quotePopup} onQuote={onQuote} />
 
         <div className="agy-feed-wrap">
           <div

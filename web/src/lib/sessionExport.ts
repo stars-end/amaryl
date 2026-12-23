@@ -256,6 +256,37 @@ export function exportSession(
   return { text: format === 'json' ? toJSON(record) : toMarkdown(record), report }
 }
 
+/**
+ * Build the browser Blob for an export. The MIME type is text so a browser opens the
+ * file as text rather than offering to run it, and the charset keeps non-ASCII prose intact.
+ */
+export function exportBlob(text: string, format: ExportFormat): Blob {
+  return new Blob([text], { type: format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8' })
+}
+
+/**
+ * Save an export through a click on an anchor with a `download` attribute: the one
+ * download path every browser allows without a permission prompt. The anchor is never
+ * attached to the document, and the object URL is revoked once the click is dispatched,
+ * so nothing is left behind in the DOM or in memory. Returns false when the environment
+ * has no URL object (tests, SSR), so the caller can say nothing was saved.
+ */
+export function triggerDownload(fileName: string, blob: Blob, doc: Pick<Document, 'createElement'> = document): boolean {
+  const url = URL.createObjectURL?.(blob)
+  if (!url) return false
+  try {
+    const a = doc.createElement('a')
+    a.href = url
+    a.download = fileName
+    a.rel = 'noopener'
+    a.click()
+    return true
+  } finally {
+    // The click is synchronous, but a browser may still be opening the URL: release it on the next tick.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+
 /** A safe, filesystem-friendly file stem for an export. */
 export function exportFileName(title: string, format: ExportFormat): string {
   const stem =
