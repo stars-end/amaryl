@@ -79,6 +79,34 @@ FAKE_SCHEDULE_ACP_SCRIPT = textwrap.dedent(
             sid = params.get("sessionId", "")
             blocks = params.get("prompt") or []
             text = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            if "NATIVE_" in text:
+                # agy's native Run schedule tool. The marker carries the spec:
+                #   NATIVE_ONCE <seconds> / NATIVE_CRON "<expr>" <max iterations|-> / <prompt>
+                head, _, prompt = text.partition("|")
+                words = head.split()
+                if words[0] == "NATIVE_ONCE":
+                    schedule_input = {"DurationSeconds": int(words[1]), "Prompt": prompt.strip()}
+                else:
+                    schedule_input = {"CronExpression": words[1].replace("_", " "), "Prompt": prompt.strip()}
+                    if words[2] != "-":
+                        schedule_input["MaxIterations"] = int(words[2])
+                emit({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": f"tc-native-{counter}",
+                            "name": "run_schedule",
+                            "kind": "other",
+                            "status": "in_progress",
+                            "title": "Run schedule",
+                            "rawInput": schedule_input,
+                            "content": [{"type": "content", "content": {"type": "text", "text": "Scheduled."}}],
+                        },
+                    },
+                })
             if "SLOW" in text:
                 emit({
                     "jsonrpc": "2.0",
@@ -397,6 +425,114 @@ def test_schedule_routes_strict_validation_and_filtering(tmp_path: Path) -> None
         assert cancelled.json()["cancelled"] is True
         assert cancelled.json()["status"] == "cancelled"
         assert cancelled.json()["next_run_at"] is None
+
+
+def test_rescued_native_schedule_is_listed_and_fires_through_the_scheduler(tmp_path: Path) -> None:
+    """A rescued native schedule reaches GET /schedules and the scheduler loop fires it.
+
+    The rescue writes to the store behind the create route's back, so the loop must be woken
+    for it or it would sleep on and never fire the one-shot. With no schedules the loop waits
+    with no timeout at all; only the manager's hook makes it look at the store again.
+    """
+    # The manager stamps a native schedule with the wall clock; align the scheduler's clock.
+    clock = FakeClock(float(int(time.time())))
+    app, cfg, _ = _make_app(tmp_path, clock=clock)
+    mgr = app.state.agy_manager
+    scheduler = app.state.schedule_scheduler
+    # The loop passes through run_once once per wake-up: counting them counts the wakes.
+    passes: list[int] = []
+    real_run_once = scheduler.run_once
+
+    async def _counting_run_once(now: float | None = None) -> list[dict[str, Any]]:
+        passes.append(1)
+        return await real_run_once(now)
+
+    scheduler.run_once = _counting_run_once  # type: ignore[assignment]
+
+    async def _arm_then_interrupt() -> None:
+        await mgr.get_session("repo:agy", wait_for_load=True)
+        await mgr.send_prompt("repo:agy", "NATIVE_ONCE 120 |Post the status update.", source="web")
+        await asyncio.sleep(0.2)
+        # Any later prompt makes agy cancel the timer; the rescue has to beat it.
+        await mgr.send_prompt("repo:agy", "and while you are here, fix the typo", source="web", allow_steer=False)
+        await asyncio.sleep(0.3)
+
+    with TestClient(app) as client:
+        # Drive the manager on the loop the TestClient's lifespan started.
+        asyncio.run_coroutine_threadsafe(_arm_then_interrupt(), mgr._loop).result(timeout=10)
+
+        listing = client.get("/schedules", params={"target": "repo:agy"})
+        assert listing.status_code == 200
+        rows = listing.json()["schedules"]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["created_by"] == "acp-rescued"
+        assert row["kind"] == "once" and row["status"] == "active"
+        assert row["prompt"] == "Post the status update."
+        assert row["spec"].startswith("at ")
+
+        # The loop looked at the store once at startup with nothing in it, then once more
+        # because the rescue woke it. Without that wake it would still be asleep, for good.
+        assert len(passes) == 2, "the rescue must wake the scheduler loop"
+
+        # Its timed wait has now passed: the loop claims the schedule and delivers the prompt.
+        clock.set(float(row["next_run_at"]) + 1)
+        scheduler.wake()
+        _wait_until(
+            lambda: any(
+                "Post the status update." in str(m.get("text"))
+                for m in mgr._sessions["repo:agy"].messages
+            ),
+            timeout=8.0,
+        )
+        after = client.get("/schedules", params={"target": "repo:agy"}).json()["schedules"]
+        assert after[0]["status"] == "completed" and after[0]["runs_completed"] == 1
+
+
+def test_rescued_native_cron_is_listed_with_max_runs_and_fires_repeatedly(tmp_path: Path) -> None:
+    clock = FakeClock(float(int(time.time())))
+    app, cfg, _ = _make_app(tmp_path, clock=clock)
+    mgr = app.state.agy_manager
+
+    async def _arm_then_interrupt() -> None:
+        await mgr.get_session("repo:agy", wait_for_load=True)
+        await mgr.send_prompt("repo:agy", "NATIVE_CRON */2_*_*_*_* 2 |Nightly digest.", source="web")
+        await asyncio.sleep(0.2)
+        await mgr.send_prompt("repo:agy", "unrelated follow-up", source="web", allow_steer=False)
+        await asyncio.sleep(0.3)
+
+    with TestClient(app) as client:
+        asyncio.run_coroutine_threadsafe(_arm_then_interrupt(), mgr._loop).result(timeout=10)
+
+        rows = client.get("/schedules", params={"target": "repo:agy"}).json()["schedules"]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["created_by"] == "acp-rescued"
+        assert row["kind"] == "cron" and row["spec"] == "*/2 * * * *" and row["max_runs"] == 2
+
+        def _deliveries() -> int:
+            # Only the scheduler's own prompts count (the arming prompt names the text too).
+            return sum(
+                1
+                for m in mgr._sessions["repo:agy"].messages
+                if m.get("role") == "user" and m.get("source") == "schedule"
+            )
+
+        def _row() -> dict[str, Any]:
+            return client.get("/schedules", params={"target": "repo:agy"}).json()["schedules"][0]
+
+        # Two ticks, one prompt each.
+        for expected in (1, 2):
+            clock.set(float(_row()["next_run_at"]) + 1)
+            app.state.schedule_scheduler.wake()
+            _wait_until(lambda: _deliveries() == expected, timeout=8.0)
+        # A third tick passes: max_runs has been reached, so nothing more is delivered.
+        clock.set(float(clock()) + 600)
+        app.state.schedule_scheduler.wake()
+        time.sleep(0.5)
+        assert _deliveries() == 2, "max_runs must stop the rescued cron after its iterations"
+        final = _row()
+        assert final["status"] == "completed" and final["runs_completed"] == 2
 
 
 def test_every_schedule_persists_across_daemon_restart_and_fires_once(tmp_path: Path) -> None:
