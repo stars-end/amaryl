@@ -26,7 +26,7 @@ const dispatched: AnswerOutcome = {
   blocked_by: [],
 }
 const blocked: AnswerOutcome = {
-  state: 'dispatched',
+  state: 'blocked',
   unblocks: [{ id: 'w-1', title: 'Ship the retry patch' }],
   blocked_by: [
     { id: 'g-77', title: 'Approve the migration plan' },

@@ -100,6 +100,8 @@ import { formatBindingsPayload } from '../lib/decisionLayout'
 import { reviewForPrUrl, type ReviewLinkIndex } from '../lib/reviewLinks'
 import { OpenReviewAction } from './OpenReviewAction'
 import { holdCue, isHoldIntent, optionIntentFor, submitLabel, type OptionIntent } from '../lib/optionIntent'
+import { outcomeStripFor, type AnswerOutcome } from '../lib/answerOutcome'
+import { AnswerOutcomeStrip } from './AnswerOutcomeStrip'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -107,6 +109,11 @@ export interface AskFeedback {
   currentUpdatedAt?: string
   text: string
   delivery?: string
+  /** The gate this result belongs to. The inbox advances to the next card while the write is
+   * in flight, so a result is only shown on the card whose id matches. */
+  issueId?: string
+  /** What became of the work a resolved gate was holding (dispatched, or still blocked). */
+  outcome?: AnswerOutcome | null
 }
 
 interface AskViewProps {
@@ -870,6 +877,10 @@ export function AskView({
   const contextPills = buildContextPills(ask.decision_context)
   const hasBeforeAfter = Boolean((ask.ask_before || '').trim() || (ask.ask_after || '').trim())
   const isWaiting = !item.needs_you && item.section === 'WAITING'
+  // What became of the work this gate was holding. The result is keyed to the answered id
+  // and only its own card shows it: the inbox advances to the next card while the write is
+  // in flight, so a message keyed to nothing would land on the wrong card.
+  const outcomeStrip = feedback?.kind === 'ok' ? outcomeStripFor(feedback, item.id, { needsYou: item.needs_you }) : null
   // What the leave guard would drop: a typed note, an edited binding draft, or both. The
   // dialog words itself from the same facts the guard decides on.
   const unsentNote = hasUnsentNote(note, baselineNoteRef.current)
@@ -1647,6 +1658,8 @@ export function AskView({
               <p className="mt-1 whitespace-pre-wrap text-sm font-medium text-foreground">
                 {recordedAnswer || 'Answer text not found on the Bead.'}
               </p>
+              {/* What became of the work this gate was holding (see lib/answerOutcome.ts). */}
+              {outcomeStrip && <AnswerOutcomeStrip outcome={feedback?.outcome ?? null} className="mt-2.5" />}
               <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                 {(() => {
                   const owner = item.owner_label || item.owner || ''

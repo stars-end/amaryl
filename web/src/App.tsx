@@ -55,6 +55,7 @@ import {
 } from './inbox/inboxUnifiedModel'
 import { useInboxTails } from './hooks/useInboxTails'
 import { cardRevision } from './lib/decisionCardModel'
+import { parseAnswerOutcome } from './lib/answerOutcome'
 import { partitionInbox } from './lib/inboxModel'
 import { IssuesView } from './views/IssuesView'
 import {
@@ -2403,8 +2404,21 @@ export function App() {
           return false
         } else {
           const delivery = (data.delivery as { message?: string } | undefined)?.message
-          setResult({ kind: 'ok', text: String(data.message || `Answered ${id}.`), delivery })
-          showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
+          // Keyed to the gate: the route already moved to the next ask (above), and the
+          // result must show on the card of the gate that was answered, never the next one.
+          const outcome = parseAnswerOutcome(data.outcome)
+          setResult({
+            kind: 'ok',
+            issueId: id,
+            outcome,
+            text: String(data.message || `Answered ${id}.`),
+            delivery,
+          })
+          if (outcome) {
+            showToast(outcome.state === 'blocked' ? 'Decision saved · work still on hold' : 'Decision saved · dispatched')
+          } else {
+            showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
+          }
           // SSE queue_changed already delivers the updated queue; refresh board quietly in background.
           void getBoard().then((b) => {
             setBoard(b)
