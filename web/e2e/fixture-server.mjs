@@ -40,6 +40,7 @@
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
  *   POST /__fixture/capacity[&off=1]        give two board leads the three lead-capacity counts (coding workers, PRs in CI or the merge queue, deferred holds) and /api/usage a pool with 5 free slots (off through `/__fixture/reset`): the sidebar's Worker stats must show each count under its own label beside the slot row
+ *   POST /__fixture/transcript[&off=1]        give the OpenCode lead `ses_orchid_bay` a five-prompt transcript (off through `/__fixture/reset`), so prompt navigation and Quote-to-Reply have several turns to act on
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  */
 import { createHash } from 'node:crypto'
@@ -292,6 +293,36 @@ let holdGateAnswer = null
 
 /** Which guided review fixture `/api/review` serves: `valid`, `invalid`, `notFound`, or a verdict fixture. */
 let reviewFixture = 'valid'
+
+/**
+ * Whether the OpenCode lead `orchid-bay` serves its long multi-prompt transcript (five user
+ * turns, each followed by an assistant reply with a quotable passage), on through
+ * `/__fixture/transcript` and off through `/__fixture/reset`. Every other OpenCode session
+ * keeps the two-message tail, so the specs that count messages there are untouched.
+ */
+let longTranscriptOn = false
+
+/** The long OpenCode transcript: enough user turns to hop between, and distinct quotable passages. */
+function longOpenCodeMessages(id) {
+  const passages = [
+    'Read paths stay on the primary until the replica catches up.',
+    'The index build is reversible: drop it and the old plan returns.',
+    'Queue depth is the signal to watch, not CPU.',
+    'Cut over during the lowest-traffic window and keep the old config for a day.',
+    'The final check is a row count on both sides before anything is switched off.',
+  ]
+  const messages = []
+  for (let i = 0; i < passages.length; i += 1) {
+    messages.push({ id: `${id}-u${i}`, role: 'user', text: `Prompt number ${i + 1}: what is the next step?`, created_at: agoMin(300 - i * 30) })
+    messages.push({
+      id: `${id}-a${i}`,
+      role: 'assistant',
+      text: `Reply ${i + 1}. ${passages[i]}`,
+      created_at: agoMin(295 - i * 30),
+    })
+  }
+  return messages
+}
 
 /**
  * Every gate row the fixture knows, in the list's flat order: the base gates, then the bound
@@ -2331,7 +2362,7 @@ const server = createServer(async (req, res) => {
         cwd: '/fixtures',
         state: 'idle',
         updated_at: now(),
-        messages: [{ id: `${id}-m0`, role: 'user', text: 'Fixture lead conversation. ', at: now() }, { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', at: now() }],
+        messages: longTranscriptOn && id === 'ses_orchid_bay' ? longOpenCodeMessages(id) : [{ id: `${id}-m0`, role: 'user', text: 'Fixture lead conversation. ', at: now() }, { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', at: now() }],
         permissions: [],
         has_more: false,
         cursor: null,
@@ -2349,7 +2380,9 @@ const server = createServer(async (req, res) => {
     if (ocGet) {
       const id = ocGet[1]
       const messages =
-        id === 'ses_lumen_park'
+        longTranscriptOn && id === 'ses_orchid_bay'
+          ? longOpenCodeMessages(id)
+          : id === 'ses_lumen_park'
           ? [
               { id: `${id}-m0`, role: 'user', text: 'Compare the read paths before the cutover.', created_at: agoMin(90) },
               {
@@ -2519,7 +2552,12 @@ const server = createServer(async (req, res) => {
       broadcastQueue()
       return json(res, { ok: true, answered: holdGate.id })
     }
+    if (p === '/__fixture/transcript') {
+      longTranscriptOn = url.searchParams.get('off') !== '1'
+      return json(res, { ok: true, on: longTranscriptOn, session: 'ses_orchid_bay', turns: longTranscriptOn ? 5 : 0 })
+    }
     if (p === '/__fixture/reset') {
+      longTranscriptOn = false
       workerMix = 'default'
       poolHostsMode = ''
       opencodeDown = false
