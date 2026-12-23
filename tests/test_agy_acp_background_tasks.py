@@ -27,6 +27,8 @@ from amaryl.config import BoardConfig
 #  * like agy 1.5.31-1.6.3, any later session/prompt force-cancels every armed native
 #    schedule (KILL_SCHEDULE arms one that this cancellation reports), and a KILL_SCHEDULE
 #    prompt replays the agent cancelling its own schedule through manage_task;
+#  * SPLIT_REPLY arms one the way an ACP agent may report any tool call: the call first
+#    with only its input, its reply (naming the background task) in a later update to it.
 #  * session/load replays the session's on-disk history, like the real loadSession.
 FAKE_BG_ACP_SCRIPT = textwrap.dedent(
     """\
@@ -75,6 +77,9 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
         # the production bug is that agy kills the timer before it can.
         "DURATION_PROMPT": {"DurationSeconds": 900, "Prompt": "Summarize what changed since the last check."},
         "KILL_SCHEDULE": {"DurationSeconds": 900, "Prompt": "Report the build status."},
+        # Same schedule as KILL_SCHEDULE, but reported the way an ACP agent may report any
+        # tool: the call first with only its input, its reply on a later tool_call_update.
+        "SPLIT_REPLY": {"DurationSeconds": 900, "Prompt": "Report the deploy status."},
     }
     SCHEDULE_REPLIES = {
         "CRON": "Scheduled; running later under background task id: conv/schedule-1.",
@@ -84,6 +89,7 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
         "DURATION_SOON": "Scheduled.",
         "DURATION_PROMPT": "Scheduled; running later under background task id: conv/schedule-3.",
         "KILL_SCHEDULE": "Scheduled; running later under background task id: conv/schedule-4.",
+        "SPLIT_REPLY": "Scheduled; running later under background task id: conv/schedule-6.",
     }
 
     def task_done(sid, status, text):
@@ -99,26 +105,36 @@ FAKE_BG_ACP_SCRIPT = textwrap.dedent(
             return False
         state["schedule_seq"] += 1
         tool_id = "tc-schedule-" + str(state["schedule_seq"])
+        reply = SCHEDULE_REPLIES[marker]
         # agy's native Run schedule tool returns at once and never sends a terminal
         # tool_call_update: the tool_call stays "in_progress" in the transcript.
-        update(sid, sessionUpdate="tool_call", toolCallId=tool_id, name="run_schedule", kind="other",
-               status="in_progress", title="Run schedule", rawInput=schedule_input,
-               content=[{"type": "content", "content": {"type": "text", "text": SCHEDULE_REPLIES[marker]}}])
+        if marker == "SPLIT_REPLY":
+            update(sid, sessionUpdate="tool_call", toolCallId=tool_id, name="run_schedule", kind="other",
+                   status="in_progress", title="Run schedule", rawInput=schedule_input)
+            # The reply, and with it the task id, only arrives in an update to the same call.
+            update(sid, sessionUpdate="tool_call_update", toolCallId=tool_id, status="in_progress",
+                   content=[{"type": "content", "content": {"type": "text", "text": reply}}])
+        else:
+            update(sid, sessionUpdate="tool_call", toolCallId=tool_id, name="run_schedule", kind="other",
+                   status="in_progress", title="Run schedule", rawInput=schedule_input,
+                   content=[{"type": "content", "content": {"type": "text", "text": reply}}])
         update(sid, sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Scheduled it."})
         emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
-        state["armed"].append({"tool_id": tool_id, "reply": SCHEDULE_REPLIES[marker]})
+        state["armed"].append({"tool_id": tool_id, "reply": reply})
         return True
 
     def kill_scheduled_task(sid, mid, text):
-        # The agent cancels its own armed schedule through manage_task. A later prompt then
-        # must not resurrect a schedule the user already cancelled.
+        # The agent cancels its own armed schedule through manage_task, naming the background
+        # task id the Run schedule tool reported. A later prompt then must not resurrect a
+        # schedule the agent already cancelled.
         if not state["armed"] or "KILL" not in text:
             return False
         target = state["armed"][-1]
+        task_id = target["reply"].split("task id: ")[1].rstrip(".")
         update(sid, sessionUpdate="tool_call", toolCallId="tc-manage-1", name="manage_task", kind="other",
                status="completed", title="Manage task",
-               rawInput={"Action": "kill", "TaskId": "conv/schedule-4"},
-               content=[{"type": "content", "content": {"type": "text", "text": "Killed task conv/schedule-4."}}])
+               rawInput={"Action": "kill", "TaskId": task_id},
+               content=[{"type": "content", "content": {"type": "text", "text": "Killed task " + task_id + "."}}])
         emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
         return True
 
@@ -224,12 +240,6 @@ def _rescued_schedules(mgr: AgyAcpManager) -> list[dict]:
     return [row.to_dict() for row in mgr._queue.list_schedules("ws:agy")]
 
 
-def _iso(ts: float) -> str:
-    from datetime import datetime, timezone
-
-    return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 async def _wait_for(mgr: AgyAcpManager, pred, *, timeout: float = 3.0):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -280,12 +290,14 @@ def _user_texts(snap) -> list[str]:
     return [str(m.get("text") or "") for m in snap["messages"] if m.get("role") == "user"]
 
 
-def _schedule_tools(snap) -> list[dict]:
+def _schedule_tools(rec_or_snap) -> list[dict]:
+    """The Run schedule tool calls in a session's transcript (snapshot or record)."""
+    messages = rec_or_snap["messages"] if isinstance(rec_or_snap, dict) else rec_or_snap.messages
     return [
         t
-        for m in snap["messages"]
+        for m in messages
         for t in (m.get("tools") or [])
-        if isinstance(t, dict) and t.get("id") == "tc-schedule-1"
+        if isinstance(t, dict) and t.get("kind") == "schedule"
     ]
 
 
@@ -344,10 +356,6 @@ def test_native_schedule_tool_call_does_not_latch_session_in_working(tmp_path: P
             await mgr.stop()
 
     asyncio.run(_run())
-
-
-def _schedule_tools_in(rec) -> list[dict]:
-    return [t for m in rec.messages for t in (m.get("tools") or []) if isinstance(t, dict) and t.get("kind") == "schedule"]
 
 
 # --- Native schedules are rescued into Amaryl's durable store when a prompt interrupts agy ---
@@ -618,6 +626,50 @@ def test_schedule_killed_by_the_agent_never_fires(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_schedule_whose_reply_arrives_in_a_later_update_is_rescued_once_and_still_cancellable(tmp_path: Path) -> None:
+    """The task id is taken from whichever notification carries the reply, and one call is one schedule.
+
+    An ACP agent may report a tool call first with only its input and send the reply, which
+    is what names the background task, in a later update to the same call. The schedule is
+    still recorded exactly once, and the agent's kill still finds the durable copy.
+    """
+    async def _run() -> None:
+        mgr = _manager(tmp_path, post_reply_idle_seconds=0.08, background_stall_seconds=0)
+        await mgr.start()
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            await mgr.send_prompt("ws:agy", "SPLIT_REPLY", source="web")
+            await _wait_for(mgr, lambda s: s["state"] == "idle" and s["active_turns"] == 0)
+            rec = mgr._sessions["ws:agy"]
+            assert [(p["tool_id"], p["task_id"]) for p in rec._native_schedules] == [("tc-schedule-1", "conv/schedule-6")]
+            # An update that repeats the call's input is still the same call: nothing is added.
+            mgr._handle_notification(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "sid-bg-task-01",
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "tc-schedule-1",
+                            "status": "in_progress",
+                            "rawInput": {"DurationSeconds": 900, "Prompt": "Report the deploy status."},
+                        },
+                    },
+                }
+            )
+            assert len(rec._native_schedules) == 1
+
+            await mgr.send_prompt("ws:agy", "KILL_IT", source="web", allow_steer=False)
+            await _wait_for(mgr, lambda s: any("Killed task" in str(t.get("summary")) for m in s["messages"] for t in m.get("tools") or []))
+            rows = _rescued_schedules(mgr)
+            assert [(r["prompt"], r["status"]) for r in rows] == [("Report the deploy status.", "cancelled")]
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
 def test_manage_task_that_does_not_cancel_leaves_armed_schedules_alone(tmp_path: Path) -> None:
     """Only a cancelling manage_task drops a schedule; listing or reading tasks must not."""
 
@@ -631,22 +683,29 @@ def test_manage_task_that_does_not_cancel_leaves_armed_schedules_alone(tmp_path:
             rec = mgr._sessions["ws:agy"]
             assert len(rec._native_schedules) == 1
 
-            # The agent inspects its tasks without stopping any.
-            mgr._track_native_schedule(
-                rec,
-                {"toolCallId": "tc-manage-9", "name": "manage_task", "status": "completed",
-                 "rawInput": {"Action": "list"}},
-                False,
-            )
-            assert len(rec._native_schedules) == 1
-            # A kill naming some other task leaves this schedule armed.
-            mgr._track_native_schedule(
-                rec,
-                {"toolCallId": "tc-manage-9", "name": "manage_task", "status": "completed",
-                 "rawInput": {"Action": "kill", "TaskId": "conv/task-77"}},
-                False,
-            )
-            assert len(rec._native_schedules) == 1
+            # The agent inspects its tasks without stopping any, then kills an unrelated one.
+            # Neither may disturb the armed schedule.
+            for action, task_id in (("list", None), ("read", "conv/task-77"), ("kill", "conv/task-77")):
+                raw_input = {"Action": action} if task_id is None else {"Action": action, "TaskId": task_id}
+                mgr._handle_notification(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "sid-bg-task-01",
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-manage-9",
+                                "name": "manage_task",
+                                "kind": "other",
+                                "status": "completed",
+                                "title": "Manage task",
+                                "rawInput": raw_input,
+                            },
+                        },
+                    }
+                )
+                assert len(rec._native_schedules) == 1
         finally:
             await mgr.stop()
 
@@ -673,7 +732,7 @@ def test_replayed_schedule_tool_calls_are_never_rescued(tmp_path: Path) -> None:
             # arrives again as a live-looking tool_call while _replaying is set.
             await mgr.get_session("ws:agy", wait_for_load=True)
             rec = mgr._sessions["ws:agy"]
-            assert _schedule_tools_in(rec), "the replayed history should carry the schedule call"
+            assert _schedule_tools(rec), "the replayed history should carry the schedule call"
             assert rec._native_schedules == [], "a replayed schedule call must not arm a timer"
             res = await mgr.send_prompt("ws:agy", "AFTER_REPLAY", source="web", allow_steer=False)
             assert res["ok"] is True

@@ -129,6 +129,9 @@ Notable, user-facing changes to Amaryl. The format follows
   session markdown.
 - A session is no longer left showing *working* for good after the `agy` Run schedule
   tool is called, and prompts held for it are delivered as normal.
+- A schedule set with `agy`'s Run schedule tool is no longer lost when another prompt
+  arrives before it fires: it is moved into Amaryl's durable schedules, keeping the time
+  it had left, and shows in *Active schedules*.
 - A second prompt sent to an `agy` session while one is still waiting no longer
   overwrites the first.
 - In decision cards, numeric table and comparison cells can be formatted with a unit:

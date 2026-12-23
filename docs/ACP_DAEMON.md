@@ -128,6 +128,41 @@ user prompts cannot cancel, reset, stall, or duplicate them.
   output includes `daemon_connected`. JSON timestamps are integer epoch seconds;
   human CLI output formats them as UTC ISO times.
 
+### Rescued native schedules
+
+`agy` 1.5.31–1.6.3 keeps its own Run schedule timers inside the agent session
+and force-cancels **all** of them the moment a new `session/prompt` arrives, so
+asking anything else of the session silently dropped every armed schedule.
+
+The daemon now watches for a live Run schedule tool call and remembers what it
+armed. Right before any prompt is sent to that session, each remembered schedule
+that has not fired yet is moved into the durable store above, through the same
+validation as `POST /schedules`, with `created_by: "acp-rescued"`:
+
+- `DurationSeconds` → `once` at the time the timer would have fired, keeping
+  only the time left (never a fresh full duration; raised to the 1-minute
+  minimum if less than that was left).
+- `CronExpression` → `cron`, with `MaxIterations` as `max_runs`.
+
+A schedule needs a `Prompt` to be rescued: one armed without anything to run is
+left to `agy`. A timer that is never interrupted still fires natively and is
+never promoted, so nothing fires twice, and a promoted schedule is cleared at
+once so nothing is promoted twice. If the agent then cancels the task through
+`manage_task`, the rescued durable copy is cancelled with it.
+
+Rescued schedules appear in `GET /schedules` and in the session pane's *Active
+schedules* list as soon as they are rescued. Each rescue is reported as a
+`schedule_rescued` event on the daemon's global `/events` stream.
+
+Two limits, by design:
+
+- The pending schedules live in the daemon's memory with the session. They are
+  only a bridge to the next prompt, because an uninterrupted timer is `agy`'s
+  to fire; a daemon restart therefore ends them along with `agy`'s own timers.
+- Only an interrupting *prompt* triggers a rescue. Starting a new conversation
+  or switching to another saved one in the same target abandons the timers of
+  the conversation being left rather than carrying them into a different one.
+
 ## Turn Telemetry (`[agy.turn_telemetry]`)
 
 Every ACP turn writes one content-free JSON line recording how it ended: the

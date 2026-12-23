@@ -43,6 +43,7 @@ from .acp_queue import (
     IDEMPOTENCY_TTL_SECONDS,
     QueuedNudge,
 )
+from .acp_schedules import MIN_SCHEDULE_INTERVAL_SECONDS, validate_schedule_fields
 from .agy_accounts import (
     CARRYOVER_HEADER_PREFIX,
     build_accounts_payload,
@@ -57,7 +58,6 @@ from .agy_accounts import (
     write_carryover_store,
 )
 from .backend import stamp_now
-from .acp_schedules import MIN_SCHEDULE_INTERVAL_SECONDS, validate_schedule_fields
 from .config import AgyAccountConfig, BoardConfig
 from .widgets import attach_widgets
 
@@ -489,13 +489,15 @@ def stamp_utc(ts: float) -> str:
 
 
 def _rescued_schedule_label(schedule: dict[str, Any]) -> str:
-    kind = str(schedule.get("kind") or "")
-    if kind == "cron":
-        cadence = f"cron {schedule.get('spec')}"
+    spec = str(schedule.get("spec") or "")
+    if str(schedule.get("kind") or "") == "cron":
+        cadence = f"cron {spec}"
     else:
-        cadence = f"once at {str(schedule.get('spec') or '')[3:]}"
+        # A rescued one-shot is stored as ``at <ISO UTC>``.
+        cadence = f"once at {spec[3:].strip() if spec.lower().startswith('at ') else spec}"
     runs = f", up to {schedule['max_runs']} runs" if schedule.get("max_runs") else ""
     return f"{cadence}{runs}"
+
 
 def _compact_message(msg: dict[str, Any], *, keep_full_diffs: bool = True) -> dict[str, Any]:
     # Always a new dict: compaction rewrites `thoughts`/`tools` below and must never
@@ -1455,14 +1457,18 @@ class AgyAcpManager:
 
     # --- Native Run schedules: remember them while agy owns the timer, rescue on interrupt ---
 
-    def _track_native_schedule(self, rec: AgySessionRecord, upd: dict[str, Any], is_live_schedule_call: bool) -> None:
+    def _track_native_schedule(self, rec: AgySessionRecord, upd: dict[str, Any], *, tool_id: str, is_schedule_call: bool) -> None:
         """Record a just-armed native schedule, or honour the agent cancelling one.
 
-        Called for every live tool call. agy's own cancellation of a schedule is a
-        ``manage_task`` call naming the background task it stops. That cancels the pending
-        schedule armed under that id and, when it was already rescued into the durable
-        store, the durable copy too: the agent asked for it to stop, in the very turn the
-        rescue was triggered by or a later one.
+        Called for every live tool-call notification. The input that arms a schedule and the
+        reply that names its background task may arrive in the same notification or in
+        different ones, so a schedule is keyed by its tool call and remembered once; a
+        notification that repeats the input adds nothing.
+
+        agy's own cancellation of a schedule is a ``manage_task`` call naming the background
+        task it stops. That drops the pending schedule armed under that id and, when it was
+        already rescued into the durable store, cancels the durable copy too: the agent asked
+        for it to stop, in the very turn the rescue was triggered by or a later one.
         """
         now = time.time()
         rec.live_native_schedules(now=now)
@@ -1473,12 +1479,23 @@ class AgyAcpManager:
             ]
             self._cancel_rescued_schedule(rec, killed_id)
             return
-        if not is_live_schedule_call:
+        if not is_schedule_call:
             return
-        pending = parse_native_schedule(_tool_input_blob(upd), now=now)
+        reply_id = schedule_task_id(_tool_reply_text(upd))
+        known = next((s for s in rec._native_schedules if s.get("tool_id") == tool_id), None)
+        if known is not None:
+            # A later update to the call: it may be the one that names the task.
+            if reply_id and not known.get("task_id"):
+                known["task_id"] = reply_id
+            return
+        raw_input = _tool_input_blob(upd)
+        if not raw_input:
+            return
+        pending = parse_native_schedule(raw_input, now=now)
         if pending is None:
             return
-        pending["task_id"] = schedule_task_id(_tool_reply_text(upd))
+        pending["tool_id"] = tool_id
+        pending["task_id"] = reply_id
         rec._native_schedules.append(pending)
 
     def _cancel_rescued_schedule(self, rec: AgySessionRecord, task_id: str) -> None:
@@ -2722,7 +2739,7 @@ class AgyAcpManager:
                     existing["kind"] = str(upd["kind"])
                 if upd.get("status"):
                     existing["status"] = str(upd["status"])
-            is_schedule = _is_schedule_tool_call(upd)
+            is_schedule = _is_schedule_tool_call(upd) or existing.get("kind") == "schedule"
             if is_schedule:
                 # Label only, for the session pane: the UI classes a `schedule` kind as a
                 # scheduled timer. agy reports the call as a generic "other" tool.
@@ -2750,8 +2767,9 @@ class AgyAcpManager:
                 existing["diffs"] = diffs
             if not rec._replaying:
                 # Only a live call arms a timer; history replayed by session/load is a record
-                # of the past. The tool's reply names the background task agy started for it.
-                self._track_native_schedule(rec, upd, kind == "tool_call" and is_schedule)
+                # of the past. Whatever notification of the call carries its input or its
+                # reply, one call is remembered as one schedule.
+                self._track_native_schedule(rec, upd, tool_id=tool_id, is_schedule_call=is_schedule)
             compacted = _compact_tool(existing, keep_full_diffs=True)
             existing.clear()
             existing.update(compacted)
@@ -3148,6 +3166,10 @@ class AgyAcpManager:
         rec.cached_preview = ""
         rec.last_turn_id = ""
         rec.error = ""
+        # The timers remembered here belonged to the conversation being left; the next prompt
+        # in this target runs in a different one and must neither rescue nor cancel them.
+        rec._native_schedules.clear()
+        rec._rescued_schedule_ids.clear()
         if self.cfg.demo:
             rec.session_id = f"demo-acp-{secrets.token_hex(4)}" if want == "new" else want
             rec.loaded = True
