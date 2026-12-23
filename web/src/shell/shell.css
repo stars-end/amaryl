@@ -192,6 +192,10 @@
   .am-pane-hd.am-pane-hd { height: auto; min-height: 40px; flex-wrap: wrap; padding-top: 6px; padding-bottom: 6px; }
   .am-pane-hd__lead { flex-wrap: wrap; }
   .am-pane-hd--rows .am-pane-hd__r1 { flex-wrap: wrap; }
+  /* Phone: Row 2 is pinned to the pane width and wraps, and sheds its secondary info badges
+     (host, model) so the strip fits every 390px viewport regardless of system mono metrics. */
+  .am-pane-hd__r2 { flex-wrap: wrap; width: 100%; }
+  .am-pane-hd__r2 .am-pane-hd__info { display: none; }
 }
 /* The desktop toolbar above the panes: 36px, no title, layout switcher + search in the middle. */
 .am-toolbar { height: var(--toolbar-h); }

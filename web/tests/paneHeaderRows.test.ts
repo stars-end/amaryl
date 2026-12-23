@@ -84,6 +84,10 @@ describe('two-row pane header', () => {
     assert.match(shell, /\.am-pane-hd__r2 \{ flex: 0 0 auto;/)
     const phone = shell.slice(shell.indexOf('@media (max-width: 767px)', shell.indexOf('Pane headers')))
     assert.match(phone, /\.am-pane-hd\.am-pane-hd \{ height: auto;/)
+    // Row 2 stays inside the pane width, wraps instead of widening the header past 390px,
+    // and drops its secondary info badges on the phone (the X-Ray button stays usable).
+    assert.match(phone, /\.am-pane-hd__r2 \{ flex-wrap: wrap; width: 100%; \}/)
+    assert.match(phone, /\.am-pane-hd__r2 \.am-pane-hd__info \{ display: none; \}/)
   })
 })
 
