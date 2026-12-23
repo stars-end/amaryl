@@ -27,7 +27,9 @@
  * Previous / Next prompt by shortcut and button), then the Rex terminal pane's composer submit (one request
  * carries a multiline message and its Enter, the pane reports the path the server took, a
  * refused send keeps the draft, and the pane has no horizontal overflow at 3440x1440,
- * 1440x900 and 390x844), against the built
+ * 1440x900 and 390x844), then the Session Media gallery (lazy pages of a session's images,
+ * screenshots, plots, video and documents, its clean fallback when the server has no media
+ * index, and click-to-lightbox Mermaid diagrams and inline images in a reply), against the built
  * `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -123,6 +125,8 @@ const SPECS = [
   'voiceComposer.e2e.mjs',
   'paletteHoverPreview.e2e.mjs',
   'transcriptActions.e2e.mjs',
+  // Appended last so every earlier spec keeps its CI shard (the shards take every n-th spec).
+  'sessionMediaGallery.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
