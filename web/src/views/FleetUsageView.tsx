@@ -11,6 +11,7 @@ import { FLEET_CONTENT_CAP } from '../lib/layoutCaps'
 import type { AgyAccountsResponse, UsageLimitNotice, UsageProvider, UsageResponse } from '../types'
 import { formatPT, formatPTTooltip } from '../utils/time'
 import {
+  buildAgyQuotaRows,
   buildCapacityCardModel,
   buildProviderTrafficModel,
   buildRoutingPoolsModel,
@@ -29,6 +30,7 @@ import {
   sailboxTone,
   shouldShowAgyAccountSwitcher,
   summarizeLogins,
+  type AgyAccountStatusRowModel,
   type ProviderTrafficRowModel,
   type QuotaTone,
   type RoutingHopPillModel,
@@ -120,22 +122,42 @@ function renderTrafficChips(row: ProviderTrafficRowModel, providerId: string) {
   )
 }
 
+/** How a Provider Quotas row names its Antigravity account (multi-account setups only). */
+interface AgyQuotaRowMeta {
+  key: string
+  accountId: string
+  sourceTag: string
+  active: boolean
+  stale?: boolean
+}
+
 function renderQuotaProviderRow(
   provider: UsageProvider,
   sourceTag: string,
   lockouts: UsageLimitNotice[] = [],
   traffic?: ProviderTrafficRowModel,
+  agy?: AgyQuotaRowMeta,
 ) {
   const providerLockouts = noticesForProvider(provider, lockouts)
   return (
     <div
-      key={`${sourceTag}:${provider.id}`}
+      key={agy?.key ?? `${sourceTag}:${provider.id}`}
       data-provider-id={provider.id}
+      data-agy-quota-key={agy?.key}
+      data-agy-account={agy?.accountId}
+      data-agy-active={agy?.active ? 'true' : undefined}
+      data-agy-stale={agy?.stale ? 'true' : undefined}
       className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-muted/50 p-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="break-words text-xs font-semibold text-foreground">{provider.label}</span>
+          {agy?.active && (
+            <Badge variant="accent" className="shrink-0 text-[10px]" data-testid="agy-quota-active-pill">
+              active
+            </Badge>
+          )}
+          {agy?.stale && <Badge variant="attn">stale</Badge>}
           {provider.plan && (
             <Badge variant="secondary" className="font-mono text-[10px]">
               {provider.plan}
@@ -152,7 +174,14 @@ function renderQuotaProviderRow(
             </Badge>
           )}
         </span>
-        <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
+        <Badge
+          variant="outline"
+          className={cn(
+            'max-w-full font-mono text-[10px]',
+            // An account tag carries a user-chosen label, so it wraps on a phone instead of clipping.
+            agy ? 'min-w-0 whitespace-normal break-words text-left' : 'shrink-0',
+          )}
+        >
           {sourceTag}
         </Badge>
       </div>
@@ -285,6 +314,29 @@ function renderPaygProviderRow(row: ProviderTrafficRowModel) {
   )
 }
 
+/**
+ * One configured Antigravity account that has no quota to show (signed out, or its quota
+ * poll errored). A single calm line: it names the account and its state so a dormant
+ * account is never silently missing from the list.
+ */
+function renderAgyAccountStatusRow(row: AgyAccountStatusRowModel) {
+  return (
+    <div
+      key={row.key}
+      data-testid="agy-account-status"
+      data-agy-quota-key={row.key}
+      data-agy-account={row.accountId}
+      data-agy-active={row.active ? 'true' : undefined}
+      data-agy-status={row.statusLabel}
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-dashed border-border px-2.5 py-1.5 text-[11px] text-muted-foreground"
+    >
+      <span className="font-mono text-[10px]">{row.sourceTag}</span>
+      <span className="min-w-0 break-words">{row.statusLabel}</span>
+      {row.detail && <span className="min-w-0 basis-full break-words">{row.detail}</span>}
+    </div>
+  )
+}
+
 export function FleetUsageView({
   data,
   loading,
@@ -377,11 +429,14 @@ export function FleetUsageView({
 
   const gwLabel = data?.gateway.label || 'Gateway'
   const gwProviders = data?.gateway.providers ?? []
-  const agyGroups = data?.agy.groups ?? []
-  const quotaProviders = [...gwProviders, ...agyGroups]
+  // Every configured Antigravity account, active first: one row per provider group, so a
+  // multi-account setup shows each account's Gemini and Claude & GPT bars. An account with
+  // no groups (signed out / errored) stays as a compact status row. Single-account setups
+  // fall back to the top-level usage.agy.groups, untagged, exactly as before.
+  const agyQuotaRows = buildAgyQuotaRows(data, agyAccounts)
+  const agyQuotaGroups = agyQuotaRows.flatMap((row) => (row.kind === 'quota' ? [row.provider] : []))
+  const quotaProviders = [...gwProviders, ...agyQuotaGroups]
   const { accounts: configuredAgyAccounts } = resolveAgyAccounts(data, agyAccounts)
-  const activeAgyAccount = configuredAgyAccounts.length > 1 ? configuredAgyAccounts.find((a) => a.active) : undefined
-  const agySourceTag = activeAgyAccount ? `agy · ${activeAgyAccount.label}` : 'agy'
 
   const burnTooltip =
     colab?.burn_method === 'active_hours'
@@ -962,15 +1017,32 @@ export function FleetUsageView({
                   <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                     Provider Quotas (% left)
                   </div>
-                  {gwProviders.length === 0 && agyGroups.length === 0 ? (
+                  {gwProviders.length === 0 && agyQuotaRows.length === 0 ? (
                     <p className="text-xs text-muted-foreground">No LLM quota providers detected.</p>
                   ) : (
                     <div className="flex flex-col gap-2">
                       {gwProviders.map((p) =>
                         renderQuotaProviderRow(p, gwLabel, capacity.lockouts, traffic.byId.get(providerTrafficKey(p.id))),
                       )}
-                      {agyGroups.map((g) =>
-                        renderQuotaProviderRow(g, agySourceTag, capacity.lockouts, traffic.byId.get(providerTrafficKey(g.id))),
+                      {agyQuotaRows.map((row) =>
+                        row.kind === 'status' ? (
+                          renderAgyAccountStatusRow(row)
+                        ) : (
+                          renderQuotaProviderRow(
+                            row.provider,
+                            row.sourceTag,
+                            capacity.lockouts,
+                            // Traffic is keyed by provider id (gemini / 3p) for the active account only.
+                            row.active ? traffic.byId.get(providerTrafficKey(row.provider.id)) : undefined,
+                            {
+                              key: row.key,
+                              accountId: row.accountId,
+                              sourceTag: row.sourceTag,
+                              active: row.active,
+                              stale: configuredAgyAccounts.find((a) => a.id === row.accountId)?.stale,
+                            },
+                          )
+                        ),
                       )}
                     </div>
                   )}

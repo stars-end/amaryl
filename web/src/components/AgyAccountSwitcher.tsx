@@ -3,7 +3,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { AgyAccountQuota } from '../types'
-import { formatAgyAccountSummary, shouldShowAgyAccountSwitcher } from '../views/fleetUsageModel'
+import { formatAgyAccountSummary, safeAgyAccountLabel, shouldShowAgyAccountSwitcher } from '../views/fleetUsageModel'
 
 interface AgyAccountSwitcherProps {
   accounts: AgyAccountQuota[]
@@ -21,6 +21,11 @@ function statusDotClass(acct: AgyAccountQuota): string {
   if (acct.active) return 'bg-[var(--color-accent-ink)]'
   if (acct.signed_in) return 'bg-[var(--color-live)]'
   return 'bg-[var(--color-attn)]'
+}
+
+/** The account's safe display label: the configured label, or its id when the label is an address. */
+function accountLabel(acct: AgyAccountQuota): string {
+  return safeAgyAccountLabel(acct.label, acct.id)
 }
 
 /**
@@ -50,13 +55,14 @@ export function AgyAccountSwitcher({
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         <span>Active</span>
         <Badge variant="accent" className="max-w-full truncate" data-testid="agy-account-active">
-          {activeAccount?.label || 'Account'}
+          {activeAccount ? accountLabel(activeAccount) : 'Account'}
         </Badge>
       </div>
       <div className="flex flex-col gap-1.5">
         {accounts.map((acct) => {
           const summary = formatAgyAccountSummary(acct)
           const isSwitching = switchingAccountId === acct.id
+          const label = accountLabel(acct)
           return (
             <div
               key={acct.id}
@@ -66,7 +72,7 @@ export function AgyAccountSwitcher({
             >
               <div className="flex min-w-0 items-center gap-2" title={summary.detailText}>
                 <span className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(acct))} aria-hidden />
-                <span className="truncate font-medium text-foreground">{acct.label}</span>
+                <span className="truncate font-medium text-foreground">{label}</span>
                 {acct.active && <Badge variant="accent">active</Badge>}
               </div>
               <div className="flex items-center gap-2">
@@ -81,7 +87,7 @@ export function AgyAccountSwitcher({
                     className="max-sm:h-11"
                     disabled={busy}
                     aria-busy={isSwitching || undefined}
-                    aria-label={`Switch Antigravity account to ${acct.label}`}
+                    aria-label={`Switch Antigravity account to ${label}`}
                     onClick={() => void onSwitch(acct.id)}
                   >
                     {isSwitching && <RefreshCw size={10} className="animate-spin" aria-hidden />}

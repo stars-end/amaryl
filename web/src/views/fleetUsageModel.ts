@@ -12,6 +12,7 @@ import type {
   RoutingGroup,
   RoutingHop,
   UsageLimitNotice,
+  UsageProvider,
   UsageResponse,
 } from '../types.ts'
 
@@ -406,6 +407,139 @@ export function resolveAgyAccounts(
 
 export function shouldShowAgyAccountSwitcher(accounts?: AgyAccountQuota[] | null): boolean {
   return Array.isArray(accounts) && accounts.length > 1
+}
+
+// ---- Antigravity quotas per provider/account combo --------------------------------------
+
+/**
+ * One quota-backed row: a single provider group (Gemini, Claude & GPT, ...) of a single
+ * configured account. `key` is the composite `agy:<accountId>:<groupId>`, so the same group
+ * id on two accounts never collides as a React key or a DOM marker.
+ */
+export interface AgyQuotaRowModel {
+  kind: 'quota'
+  key: string
+  accountId: string
+  /** Safe account label only; an address is never rendered. */
+  label: string
+  /** `agy · <label>` with 2+ accounts, plain `agy` for a single-account setup. */
+  sourceTag: string
+  active: boolean
+  /** True when 2+ accounts are configured, i.e. the account tag and active pill are shown. */
+  multiAccount: boolean
+  provider: UsageProvider
+}
+
+/**
+ * A configured account with no quota to show: signed out, or its quota poll errored. It
+ * stays visible as one calm line instead of silently disappearing from the list.
+ */
+export interface AgyAccountStatusRowModel {
+  kind: 'status'
+  key: string
+  accountId: string
+  label: string
+  sourceTag: string
+  active: boolean
+  multiAccount: boolean
+  /** `Signed out` or `No quota data`. */
+  statusLabel: string
+  /** The account's error, when it carried one. */
+  detail: string
+  tone: QuotaTone
+}
+
+export type AgyQuotaRow = AgyQuotaRowModel | AgyAccountStatusRowModel
+
+/** Account text that is shown to a user. An address is never rendered; an id is safe by construction. */
+export function safeAgyAccountLabel(label: unknown, accountId: unknown): string {
+  const id = typeof accountId === 'string' ? accountId.trim() : ''
+  const text = typeof label === 'string' ? label.trim() : ''
+  if (!text || text.includes('@')) return id
+  return text
+}
+
+/**
+ * Expands the configured Antigravity accounts into Provider Quotas rows: the active
+ * account first, then the remaining accounts in configured order, each contributing one
+ * row per provider group (Gemini and Claude & GPT with their 5h / 7d windows).
+ *
+ * An account with no groups (signed out, or its quota poll errored) yields one `status`
+ * row instead of being dropped.
+ *
+ * With fewer than two configured accounts this is the previous shape: the top-level
+ * `usage.agy.groups` under the plain `agy` tag, with no account tag or active pill.
+ */
+export function buildAgyQuotaRows(
+  usage?: UsageResponse | null,
+  accountsResp?: AgyAccountsResponse | null,
+): AgyQuotaRow[] {
+  const { accounts } = resolveAgyAccounts(usage, accountsResp)
+  const multiAccount = accounts.length > 1
+  if (!multiAccount) {
+    const topGroups = Array.isArray(usage?.agy?.groups) ? usage!.agy!.groups : []
+    return topGroups
+      .filter((g): g is UsageProvider => Boolean(g) && typeof g.id === 'string' && g.id.trim() !== '')
+      .map((provider) => ({
+        kind: 'quota' as const,
+        key: `agy:${provider.id}`,
+        accountId: '',
+        label: '',
+        sourceTag: 'agy',
+        active: false,
+        multiAccount: false,
+        provider,
+      }))
+  }
+
+  const seen = new Set<string>()
+  const rows: AgyQuotaRow[] = []
+  const emit = (account: AgyAccountQuota, isActive: boolean) => {
+    const accountId = typeof account.id === 'string' ? account.id.trim() : ''
+    if (!accountId || seen.has(accountId)) return
+    seen.add(accountId)
+    const label = safeAgyAccountLabel(account.label, accountId)
+    const sourceTag = `agy · ${label}`
+    const groups = Array.isArray(account.groups) ? account.groups : []
+    const quotaGroups = groups.filter((g): g is UsageProvider => Boolean(g) && typeof g.id === 'string' && g.id.trim() !== '')
+    if (quotaGroups.length > 0) {
+      for (const provider of quotaGroups) {
+        rows.push({
+          kind: 'quota',
+          key: `agy:${accountId}:${provider.id}`,
+          accountId,
+          label,
+          sourceTag,
+          active: isActive,
+          multiAccount,
+          provider,
+        })
+      }
+      return
+    }
+    rows.push({
+      kind: 'status',
+      key: `agy:${accountId}:status`,
+      accountId,
+      label,
+      sourceTag,
+      active: isActive,
+      multiAccount,
+      statusLabel: account.signed_in ? 'No quota data' : 'Signed out',
+      // An error string comes from the backend's own sanitizer; an address is still never shown.
+      detail: typeof account.error === 'string' && !account.error.includes('@') ? account.error.trim() : '',
+      // Muted, never red: a dormant account is something to act on later, not an outage.
+      tone: 'muted',
+    })
+  }
+
+  for (const account of accounts) {
+    if (account?.active) emit(account, true)
+  }
+  for (const account of accounts) {
+    if (account && !account.active) emit(account, false)
+  }
+  return rows
 }
 
 // ---- Pay-as-you-go & overflow providers (24h traffic) --------------------------------
