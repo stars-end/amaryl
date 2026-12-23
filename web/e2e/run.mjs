@@ -112,6 +112,7 @@ const SPECS = [
   'holdOptions.e2e.mjs',
   'fleetUsageLoginsPrivacy.e2e.mjs',
   'offlineCache.e2e.mjs',
+  'rexFleetPairing.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

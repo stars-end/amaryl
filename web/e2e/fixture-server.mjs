@@ -2303,6 +2303,22 @@ const server = createServer(async (req, res) => {
       })
     }
     if (p === '/api/host-status' || p === '/api/fleet-activity') return json(res, {})
+    if (p === '/api/rex/pairing') {
+      return json(res, {
+        available: false,
+        ready: false,
+        state: 'unavailable',
+        warning: 'Rex pairing is unavailable.',
+        reason: 'unavailable',
+        expires_at: '',
+        expires_in_seconds: null,
+        deep_link: '',
+        qr_payload: '',
+        qr_matrix: [],
+        qr_error: '',
+        checked_at: now(),
+      })
+    }
     if (p === '/api/evals') return json(res, url.searchParams.get('window') === '24h' ? sidebarEvals() : evalsFixture())
     if (p === '/api/push/vapid-key') return json(res, {})
     if (p === '/api/cf-harness/targets') return json(res, { targets: [] })

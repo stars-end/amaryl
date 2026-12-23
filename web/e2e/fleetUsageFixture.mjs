@@ -536,6 +536,67 @@ export function fleetUsageDrainingFixture(nowMs = Date.now()) {
   }
 }
 
+/** Synthetic QR matrix for the Rex pairing modal gate. Not a real QR encoding. */
+function syntheticRexQrMatrix(size = 25) {
+  const finder = (r, c, r0, c0) =>
+    r >= r0 && r < r0 + 7 && c >= c0 && c < c0 + 7 &&
+    (r === r0 || r === r0 + 6 || c === c0 || c === c0 + 6 || (r >= r0 + 2 && r <= r0 + 4 && c >= c0 + 2 && c <= c0 + 4))
+  return Array.from({ length: size }, (_, r) =>
+    Array.from({ length: size }, (_, c) => {
+      if (finder(r, c, 0, 0) || finder(r, c, 0, size - 7) || finder(r, c, size - 7, 0)) return 1
+      return (r * 31 + c * 17 + r * c) % 7 < 3 ? 1 : 0
+    }),
+  )
+}
+
+/**
+ * Fleet Usage payload whose Host card carries a synthetic Rex pairing readiness
+ * warning, for the Fleet pairing health gate. No real token or host data.
+ */
+export function fleetUsageRexPairingFixture(nowMs = Date.now(), readiness = {}) {
+  const base = fleetUsageFixture(nowMs)
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return {
+    ...base,
+    compute: {
+      ...base.compute,
+      rex_pairing: {
+        available: true,
+        ready: false,
+        state: 'expired',
+        warning: 'Rex pairing code expired.',
+        reason: 'expired',
+        expires_at: '',
+        expires_in_seconds: null,
+        checked_at: iso(nowMs),
+        ...readiness,
+      },
+    },
+  }
+}
+
+export const SYNTHETIC_REX_PAIR_TOKEN = 'synthetic-pair-token-9c4f2a'
+export const SYNTHETIC_REX_PAIR_LINK = `rex://pair?token=${SYNTHETIC_REX_PAIR_TOKEN}`
+
+/** On-demand Rex pairing route payload with a synthetic token and QR payload. */
+export function rexPairingReadyFixture(nowMs = Date.now(), overrides = {}) {
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return {
+    available: true,
+    ready: true,
+    state: 'ready',
+    warning: '',
+    reason: '',
+    expires_at: iso(nowMs + 5 * 60_000),
+    expires_in_seconds: 300,
+    deep_link: SYNTHETIC_REX_PAIR_LINK,
+    qr_payload: SYNTHETIC_REX_PAIR_LINK,
+    qr_matrix: syntheticRexQrMatrix(),
+    qr_error: '',
+    checked_at: iso(nowMs),
+    ...overrides,
+  }
+}
 /**
  * Fleet Usage payload whose login rows deliberately carry synthetic email
  * addresses in both the account and detail fields (as an old backend or an
