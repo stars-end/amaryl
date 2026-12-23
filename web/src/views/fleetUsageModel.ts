@@ -356,6 +356,26 @@ export function buildPopoverMicroBars(usage: UsageResponse | null | undefined): 
   ]
 }
 
+const LOGIN_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+
+function sanitizeLoginDetail(raw: unknown): string {
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text || !text.includes('@')) return text
+  const redacted = text.replace(LOGIN_EMAIL_RE, '[redacted]').replace(/@/g, '').replace(/\s{2,}/g, ' ').trim()
+  return redacted === '[redacted]' ? '' : redacted
+}
+
+function sanitizeLoginItem(item: LoginStatusItem): LoginStatusItem {
+  const rawAccount = typeof item.account === 'string' ? item.account.trim() : ''
+  const rawDetail = typeof item.detail === 'string' ? item.detail.trim() : ''
+  const fallbackAccount = typeof item.id === 'string' && item.id.startsWith('gw:') ? 'active' : 'signed in'
+  return {
+    ...item,
+    account: rawAccount.includes('@') ? fallbackAccount : rawAccount,
+    detail: sanitizeLoginDetail(rawDetail),
+  }
+}
+
 export function summarizeLogins(logins?: LoginsSummary | null): LoginsSummaryModel {
   if (!logins || logins.total_count === 0) {
     return {
@@ -366,6 +386,7 @@ export function summarizeLogins(logins?: LoginsSummary | null): LoginsSummaryMod
       items: [],
     }
   }
+  const items = (Array.isArray(logins.items) ? logins.items : []).map(sanitizeLoginItem)
   const degradedCount = logins.degraded.length
   if (degradedCount === 0) {
     return {
@@ -373,7 +394,7 @@ export function summarizeLogins(logins?: LoginsSummary | null): LoginsSummaryMod
       tone: 'live',
       hasDegraded: false,
       autoExpand: false,
-      items: logins.items,
+      items,
     }
   }
   return {
@@ -381,7 +402,7 @@ export function summarizeLogins(logins?: LoginsSummary | null): LoginsSummaryMod
     tone: logins.healthy_count === 0 ? 'risk' : 'attn',
     hasDegraded: true,
     autoExpand: true,
-    items: logins.items,
+    items,
   }
 }
 

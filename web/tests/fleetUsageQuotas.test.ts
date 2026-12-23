@@ -254,4 +254,49 @@ describe('Compact Logins summary & degraded-only expansion (bd-5khg4.19)', () =>
     assert.equal(empty.tone, 'muted')
     assert.equal(empty.autoExpand, false)
   })
+
+  it('never renders an email address from a login row account or detail', () => {
+    const summary = summarizeLogins({
+      healthy_count: 2,
+      total_count: 3,
+      degraded: [
+        {
+          id: 'gw:openai',
+          label: 'OpenAI',
+          account: 'openai.login@example.com',
+          healthy: false,
+          status: 'expired',
+          detail: 'token for openai.login@example.com expired',
+        },
+      ],
+      items: [
+        {
+          id: 'agy',
+          label: 'agy',
+          account: 'alpha@example.com',
+          healthy: true,
+          status: 'healthy',
+          detail: 'signed in as alpha@example.com',
+        },
+        { id: 'gw:claude', label: 'Claude', account: 'claude.login@example.com', healthy: true, status: 'healthy' },
+        {
+          id: 'gw:openai',
+          label: 'OpenAI',
+          account: 'openai.login@example.com',
+          healthy: false,
+          status: 'expired',
+          detail: 'token for openai.login@example.com expired',
+        },
+      ],
+    })
+    const dump = JSON.stringify(summary)
+    assert.equal(dump.includes('@'), false)
+    assert.equal(dump.includes('example.com'), false)
+    assert.equal(summary.items[0].account, 'signed in')
+    assert.equal(summary.items[1].account, 'active')
+    assert.equal(summary.items[2].account, 'active')
+    assert.equal(summary.items[2].detail.includes('example.com'), false)
+    assert.equal(summary.tone, 'attn')
+    assert.equal(summary.autoExpand, true)
+  })
 })

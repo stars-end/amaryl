@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .agy_accounts import resolve_active_account
+from .agy_accounts import resolve_active_account, safe_account_label
 from .backend import stamp_now
 from .config import BoardConfig
 from .opencode_client import loopback_opencode_base, probe_info
@@ -120,8 +120,9 @@ def read_agy_login(
     *,
     agy_home: Path | None = None,
     pid_alive_fn: Any = _pid_alive,
+    display_label: str = "",
 ) -> dict[str, Any]:
-    """Read signed-in Antigravity email(s) from non-secret cli.log and live acp-worker logs."""
+    """Detect signed-in Antigravity accounts from non-secret logs; never return their emails."""
     root = agy_home or (Path.home() / ".gemini/antigravity-cli")
     log_dir = root / "log"
     cli_email = ""
@@ -154,10 +155,15 @@ def read_agy_login(
     if cli_email and cli_email not in accounts:
         accounts.append(cli_email)
 
-    primary = worker_accounts[0] if worker_accounts else cli_email
+    clean_label = str(display_label or "").strip()
+    if "@" in clean_label:
+        clean_label = ""
+    safe_label = clean_label[:80] or "signed in"
+    if not accounts:
+        return {"account": "", "accounts": [], "drift": False}
     return {
-        "account": primary,
-        "accounts": accounts,
+        "account": safe_label,
+        "accounts": [safe_label for _ in accounts],
         "drift": len(accounts) > 1,
     }
 
@@ -167,7 +173,7 @@ def _clean_gateway_account_label(provider_id: str, raw_account: str) -> str:
     if not acc:
         return "active"
     if "@" in acc:
-        return acc
+        return "active"
     low = acc.lower()
     if low == provider_id or low.startswith(("plan ", "balance ", "account ")):
         return "active"
@@ -254,15 +260,15 @@ def demo_host_status() -> dict[str, Any]:
             "used_pct": 33,
         },
         "agy": {
-            "account": "founder@example.com",
-            "accounts": ["founder@example.com"],
+            "account": "signed in",
+            "accounts": ["signed in"],
             "drift": False,
         },
         "opencode": {
             "reachable": True,
             "version": "2.4.0",
             "accounts": [
-                {"provider": "Claude", "account": "founder@example.com"},
+                {"provider": "Claude", "account": "active"},
                 {"provider": "OpenAI", "account": "active"},
                 {"provider": "Gemini", "account": "active"},
             ],
@@ -304,7 +310,7 @@ class HostStatusTracker:
         override = str(self._active_account_getter() or "").strip() if self._active_account_getter else ""
         active_acct = resolve_active_account(self.cfg, active_account_override=override)
         agy_home = (Path.home() / ".gemini" / active_acct.app_data_dir) if active_acct is not None else None
-        agy = read_agy_login(agy_home=agy_home)
+        agy = read_agy_login(agy_home=agy_home, display_label=safe_account_label(active_acct))
         oc_info = probe_opencode_info(self.cfg)
         oc_accounts: list[dict[str, str]] = []
         gdir = self.cfg.resolved_usage_gateway_dir

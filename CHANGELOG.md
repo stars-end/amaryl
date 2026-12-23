@@ -13,6 +13,12 @@ Notable, user-facing changes to Amaryl. The format follows
   it had left, and shows in *Active schedules*. Cancelling it from the session cancels
   the moved copy too.
 
+### Changed
+
+- The Fleet Usage Logins list no longer shows email addresses: signed-in accounts are
+  shown with their configured account label or id, or a neutral status label, and
+  gateway accounts with an email label show as active.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

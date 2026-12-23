@@ -14,7 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from amaryl.config import BoardConfig, load_config
+from amaryl.config import AgyAccountConfig, BoardConfig, load_config
 from amaryl.usage import (
     UsageTracker,
     build_logins_summary,
@@ -419,6 +419,12 @@ def test_logins_summary_and_api_usage_quotas_endpoints(tmp_path: Path) -> None:
     statuses = {item["label"]: item["status"] for item in summary["items"]}
     assert statuses["agy"] == "drift"
     assert statuses["OpenCode"] == "offline"
+    by_label = {item["label"]: item for item in summary["items"]}
+    assert by_label["agy"]["account"] == "signed in"
+    assert by_label["agy"]["detail"] == "2 agy accounts signed in"
+    assert by_label["Claude"]["account"] == "active"
+    assert "@" not in json.dumps(summary)
+    assert "@" not in json.dumps(summary["degraded"])
 
     # /api/usage and /api/usage/quotas in demo mode expose compute + logins + backwards-compat gateway/agy
     demo_cfg = BoardConfig(
@@ -454,6 +460,127 @@ def test_logins_summary_and_api_usage_quotas_endpoints(tmp_path: Path) -> None:
             assert body["logins"]["healthy_count"] == 6
             assert body["logins"]["total_count"] == 8
             assert sorted(item["id"] for item in body["logins"]["degraded"]) == ["gw:ember-spark", "gw:openai"]
+            assert "@" not in json.dumps(body["logins"])
+            demo_by_id = {item["id"]: item for item in body["logins"]["items"]}
+            assert demo_by_id["agy"]["account"] == "signed in"
+            assert demo_by_id["gw:claude"]["account"] == "active"
+
+
+def test_build_logins_summary_agy_uses_configured_label_and_hides_drift_addresses() -> None:
+    cfg = BoardConfig(
+        agy_enabled=True,
+        agy_accounts={"primary": AgyAccountConfig(id="primary", label="primary@example.com", app_data_dir="antigravity-cli")},
+        agy_default_account="primary",
+    )
+    healthy = build_logins_summary(
+        cfg,
+        gateway_data={},
+        agy_quota={"stale": False, "error": ""},
+        agy_login={"account": "alpha@example.com", "accounts": ["alpha@example.com"], "drift": False},
+        opencode_info={},
+        gateway_provider_states=[],
+    )
+    agy_row = next(item for item in healthy["items"] if item["id"] == "agy")
+    assert agy_row == {"id": "agy", "label": "agy", "account": "primary", "healthy": True, "status": "healthy", "detail": ""}
+    assert "@" not in json.dumps(healthy)
+
+    drift = build_logins_summary(
+        BoardConfig(agy_enabled=True),
+        gateway_data={},
+        agy_quota={"stale": False, "error": ""},
+        agy_login={"account": "alpha@example.com", "accounts": ["alpha@example.com", "beta@example.com"], "drift": True},
+        opencode_info={},
+        gateway_provider_states=[],
+    )
+    drift_row = next(item for item in drift["items"] if item["id"] == "agy")
+    assert drift_row["status"] == "drift"
+    assert drift_row["healthy"] is False
+    assert drift_row["account"] == "signed in"
+    assert drift_row["detail"] == "2 agy accounts signed in"
+    assert "@" not in json.dumps(drift)
+    assert drift["degraded"] == [drift_row]
+
+
+def test_build_logins_summary_agy_expired_and_missing_states_hide_emails() -> None:
+    expired = build_logins_summary(
+        BoardConfig(agy_enabled=True),
+        gateway_data={},
+        agy_quota={"stale": True, "error": "token expired for alpha@example.com"},
+        agy_login={"account": "alpha@example.com", "accounts": ["alpha@example.com"], "drift": False},
+        opencode_info={},
+        gateway_provider_states=[],
+    )
+    expired_row = next(item for item in expired["items"] if item["id"] == "agy")
+    assert expired_row["status"] == "expired"
+    assert expired_row["healthy"] is False
+    assert expired_row["account"] == "signed in"
+    assert "alpha@example.com" not in expired_row["detail"]
+    assert "@" not in json.dumps(expired)
+    assert expired["degraded"] == [expired_row]
+
+    missing = build_logins_summary(
+        BoardConfig(agy_enabled=True),
+        gateway_data={},
+        agy_quota={"stale": False, "error": ""},
+        agy_login={},
+        opencode_info={},
+        gateway_provider_states=[],
+    )
+    missing_row = next(item for item in missing["items"] if item["id"] == "agy")
+    assert missing_row == {
+        "id": "agy",
+        "label": "agy",
+        "account": "not detected",
+        "healthy": False,
+        "status": "missing",
+        "detail": "No active agy login detected",
+    }
+    assert "@" not in json.dumps(missing)
+    assert missing["degraded"] == [missing_row]
+
+
+def test_build_logins_summary_gateway_fresh_stale_offline_hide_email_labels(tmp_path: Path) -> None:
+    cfg = BoardConfig(usage_gateway_dir=tmp_path / "gw")
+    (tmp_path / "gw").mkdir()
+    states = [
+        {"provider": "Claude", "account": "alpha@example.com", "fresh": True},
+        {"provider": "OpenAI", "account": "beta@example.com", "fresh": False},
+    ]
+    fresh_stale = build_logins_summary(
+        cfg,
+        gateway_data={"label": "Gateway", "gateway_alive": True},
+        agy_quota={},
+        agy_login={},
+        opencode_info={},
+        gateway_provider_states=states,
+    )
+    rows = {item["label"]: item for item in fresh_stale["items"]}
+    assert rows["Claude"]["status"] == "healthy"
+    assert rows["Claude"]["healthy"] is True
+    assert rows["Claude"]["account"] == "active"
+    assert rows["OpenAI"]["status"] == "expired"
+    assert rows["OpenAI"]["healthy"] is False
+    assert rows["OpenAI"]["account"] == "active"
+    assert rows["OpenAI"]["detail"] == "Gateway quota snapshot stale"
+    assert "@" not in json.dumps(fresh_stale)
+    assert "@" not in json.dumps(fresh_stale["degraded"])
+
+    (tmp_path / "gw" / "gateway.json").write_text(json.dumps({"pid": 99999999}), encoding="utf-8")
+    offline = build_logins_summary(
+        cfg,
+        gateway_data={"label": "Gateway", "gateway_alive": False},
+        agy_quota={},
+        agy_login={},
+        opencode_info={},
+        gateway_provider_states=states,
+    )
+    offline_rows = {item["label"]: item for item in offline["items"]}
+    assert offline_rows["Claude"]["status"] == "offline"
+    assert offline_rows["Claude"]["healthy"] is False
+    assert offline_rows["Claude"]["account"] == "active"
+    assert offline_rows["OpenAI"]["account"] == "active"
+    assert "@" not in json.dumps(offline)
+    assert "@" not in json.dumps(offline["degraded"])
 
 
 def test_load_config_parses_extended_usage_fields(tmp_path: Path) -> None:

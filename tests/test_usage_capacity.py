@@ -85,9 +85,9 @@ def test_routing_capacity_single_pass_counts_429_1302_upstream_errors_and_pace(t
     assert snap["capacity"]["providers"] == tel["provider_capacity"]
 
 
-def test_capacity_provider_names_strip_login_email_but_logins_keep_account(tmp_path: Path) -> None:
+def test_capacity_provider_names_strip_login_email_and_logins_hide_it(tmp_path: Path) -> None:
     # A routing log can label a provider with its login account: "name@email (note)".
-    # Capacity rows must show a clean provider label; the Logins list keeps the account on purpose.
+    # Capacity rows must show a clean provider label; the Logins list hides the address too.
     raw_label = "kiro@someone@example.com (IAM Identity Center)"
     routing_dir = tmp_path / "routing"
     routing_dir.mkdir()
@@ -123,10 +123,11 @@ def test_capacity_provider_names_strip_login_email_but_logins_keep_account(tmp_p
     assert names == ["Claude", "Kiro (IAM Identity Center)"]
     assert all("@" not in name for name in names)
 
-    # The Logins list still shows the login account so logins can be told apart.
+    # The Logins list hides the login email behind the generic active label.
     kiro_login = next(item for item in snap["logins"]["items"] if item["id"] == "gw:kiro")
-    assert kiro_login["account"] == raw_label
+    assert kiro_login["account"] == "active"
     assert kiro_login["label"] == "Kiro"
+    assert "@" not in json.dumps(snap["logins"])
 
 
 def test_clean_provider_name_strips_login_email_and_keeps_note() -> None:

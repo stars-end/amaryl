@@ -8,8 +8,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from amaryl.config import BoardConfig
-from amaryl.host_status import parse_proc_meminfo, read_agy_login, read_gateway_accounts
+from amaryl.config import AgyAccountConfig, BoardConfig
+from amaryl.host_status import HostStatusTracker, parse_proc_meminfo, read_agy_login, read_gateway_accounts
 from amaryl.web.server import create_app
 
 
@@ -40,14 +40,22 @@ def test_read_agy_login_detects_live_worker_drift_and_ignores_dead_pids(tmp_path
         "OAuth: authenticated successfully as dead@example.com\n", encoding="utf-8"
     )
 
-    # When only PID 111 is alive -> single account, no drift
+    # When only PID 111 is alive -> single account, no drift; no address leaves the reader
     clean = read_agy_login(agy_home=tmp_path, pid_alive_fn=lambda pid: pid == 111)
-    assert clean == {"account": "alpha@example.com", "accounts": ["alpha@example.com"], "drift": False}
+    assert clean == {"account": "signed in", "accounts": ["signed in"], "drift": False}
+    assert "@" not in json.dumps(clean)
 
-    # When PIDs 111 and 222 are both alive -> drift flagged, dead PID 333 ignored
+    # A configured non-email label is used instead of a generic word.
+    labeled = read_agy_login(agy_home=tmp_path, pid_alive_fn=lambda pid: pid == 111, display_label="primary")
+    assert labeled == {"account": "primary", "accounts": ["primary"], "drift": False}
+
+    # When PIDs 111 and 222 are both alive -> drift flagged, dead PID 333 ignored, count kept
     drifted = read_agy_login(agy_home=tmp_path, pid_alive_fn=lambda pid: pid in (111, 222))
     assert drifted["drift"] is True
-    assert set(drifted["accounts"]) == {"alpha@example.com", "beta@example.com"}
+    assert drifted["account"] == "signed in"
+    assert len(drifted["accounts"]) == 2
+    assert all(account == "signed in" for account in drifted["accounts"])
+    assert "@" not in json.dumps(drifted)
 
 
 def test_read_gateway_accounts_filters_stale_and_antigravity(tmp_path: Path):
@@ -62,10 +70,11 @@ def test_read_gateway_accounts_filters_stale_and_antigravity(tmp_path: Path):
     (tmp_path / "quotas.json").write_text(json.dumps(quotas), encoding="utf-8")
     rows = read_gateway_accounts(tmp_path, stale_hours=36, now=now)
     assert rows == [
-        {"provider": "Claude", "account": "fresh@example.com"},
+        {"provider": "Claude", "account": "active"},
         {"provider": "OpenAI", "account": "active"},
         {"provider": "Gemini", "account": "active"},
     ]
+    assert "@" not in json.dumps(rows)
 
 
 def test_api_host_status_demo_endpoint(tmp_path: Path):
@@ -81,5 +90,25 @@ def test_api_host_status_demo_endpoint(tmp_path: Path):
         body = resp.json()
         assert body["hostname"] == "demo-host"
         assert body["memory"]["available"] is True
-        assert body["agy"]["account"] == "founder@example.com"
+        assert body["agy"]["account"] == "signed in"
+        assert body["agy"]["accounts"] == ["signed in"]
         assert body["opencode"]["reachable"] is True
+        assert all(row["account"] == "active" for row in body["opencode"]["accounts"])
+        assert "@" not in json.dumps(body)
+
+
+def test_host_status_tracker_uses_configured_label_and_never_exposes_email(tmp_path: Path, monkeypatch):
+    home = tmp_path / "home"
+    root = home / ".gemini" / "antigravity-cli"
+    root.mkdir(parents=True)
+    (root / "cli.log").write_text("OAuth: authenticated successfully as alpha@example.com\n", encoding="utf-8")
+    monkeypatch.setattr("amaryl.host_status.Path.home", classmethod(lambda cls: home))
+    cfg = BoardConfig(
+        credential_file=tmp_path / "board-token",
+        web_webauthn_file=tmp_path / "webauthn.json",
+        agy_accounts={"primary": AgyAccountConfig(id="primary", label="Primary", app_data_dir="antigravity-cli")},
+        agy_default_account="primary",
+    )
+    snap = HostStatusTracker(cfg).snapshot(force=True)
+    assert snap["agy"] == {"account": "Primary", "accounts": ["Primary"], "drift": False}
+    assert "@" not in json.dumps(snap["agy"])

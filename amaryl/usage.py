@@ -33,7 +33,7 @@ from typing import Any, Callable, Mapping
 
 import httpx
 
-from .agy_accounts import read_active_account_id, resolve_active_account, resolve_agy_bin
+from .agy_accounts import read_active_account_id, resolve_active_account, resolve_agy_bin, safe_account_label
 from .backend import parse_time, stamp_now
 from .config import AgyAccountConfig, BoardConfig, validate_agy_app_data_dir
 from .magpie_providers import (
@@ -1712,6 +1712,47 @@ def fetch_sailbox_usage(
             http_client.close()
 
 
+def _login_display_text(raw: Any, *, fallback: str = "", limit: int = 120) -> str:
+    """Sanitize a login-row display field so no email address leaves build_logins_summary."""
+    text = str(raw or "").replace("\n", " ").strip()
+    if not text:
+        return fallback
+    if "@" in text:
+        text = _EMAIL_RE.sub("[redacted]", text)
+        text = text.replace("@", "").strip()
+    return (text or fallback)[:limit]
+
+
+def _sanitize_login_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Defense in depth at the summary boundary: every emitted row and degraded copy is email-free."""
+    clean = dict(row)
+    if "@" in str(clean.get("id") or ""):
+        clean["id"] = _login_display_text(clean.get("id"), fallback="login", limit=80)
+    if "@" in str(clean.get("label") or ""):
+        clean["label"] = _login_display_text(clean.get("label"), fallback="", limit=80)
+    if "@" in str(clean.get("account") or ""):
+        clean["account"] = "active"
+    if "@" in str(clean.get("detail") or ""):
+        clean["detail"] = _login_display_text(clean.get("detail"), fallback="")
+    return clean
+
+
+def _safe_agy_account_label(raw_account: Any, configured_label: str, fallback: str) -> str:
+    if configured_label:
+        return configured_label
+    raw = str(raw_account or "").strip()
+    if raw and "@" not in raw:
+        return raw[:80]
+    return fallback
+
+
+def _gateway_login_account_label(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text or "@" in text:
+        return "active"
+    return text[:40]
+
+
 def build_logins_summary(
     cfg: BoardConfig,
     *,
@@ -1726,6 +1767,7 @@ def build_logins_summary(
     """Compute normalized login health summary (`healthy_count`, `total_count`, `degraded`, `items`)."""
     items: list[dict[str, Any]] = []
     ref_now = now or datetime.now(timezone.utc)
+    configured_agy_label = safe_account_label(resolve_active_account(cfg))
 
     if cfg.agy_enabled or cfg.usage_agy_enabled or agy_login.get("account"):
         acct = str(agy_login.get("account") or "").strip()
@@ -1734,22 +1776,28 @@ def build_logins_summary(
         agy_err = str(agy_quota.get("error") or "").strip()
         auth_err = bool(agy_quota.get("stale") and any(w in agy_err.lower() for w in ("auth", "login", "token", "expired", "401")))
         if drift:
+            account_count = len(accounts) or (1 if acct else 0)
+            detail = (
+                f"{account_count} agy {'account' if account_count == 1 else 'accounts'} signed in"
+                if account_count
+                else "Multiple agy accounts signed in"
+            )
             items.append({
                 "id": "agy",
                 "label": "agy",
-                "account": acct or ", ".join(accounts[:2]),
+                "account": _safe_agy_account_label(acct, configured_agy_label, "signed in"),
                 "healthy": False,
                 "status": "drift",
-                "detail": f"Multiple agy accounts: {', '.join(accounts[:3])}",
+                "detail": detail,
             })
         elif auth_err:
             items.append({
                 "id": "agy",
                 "label": "agy",
-                "account": acct or "auth error",
+                "account": _safe_agy_account_label(acct, configured_agy_label, "signed in" if acct else "auth error"),
                 "healthy": False,
                 "status": "expired",
-                "detail": agy_err[:100],
+                "detail": _login_display_text(agy_err, fallback="Authentication error", limit=100),
             })
         elif not acct:
             items.append({
@@ -1764,7 +1812,7 @@ def build_logins_summary(
             items.append({
                 "id": "agy",
                 "label": "agy",
-                "account": acct,
+                "account": _safe_agy_account_label(acct, configured_agy_label, "signed in"),
                 "healthy": True,
                 "status": "healthy",
                 "detail": "",
@@ -1810,7 +1858,7 @@ def build_logins_summary(
         if not pname or _provider_key(pname) in seen_providers:
             continue
         fresh = bool(row.get("fresh"))
-        acct = str(row.get("account") or "active").strip()
+        acct = _gateway_login_account_label(row.get("account"))
         # A quota-backed provider can still be locked out or resting right now: that
         # is the more actionable state than "healthy because its snapshot is fresh".
         # `gateway_provider_states` carries the display label, so match on id or label.
@@ -1858,6 +1906,7 @@ def build_logins_summary(
         seen_providers.update(_traffic_keys(traffic_row))
         items.append(_login_row_for_traffic(traffic_row, now=ref_now))
 
+    items = [_sanitize_login_row(item) for item in items]
     healthy_count = sum(1 for item in items if item["healthy"])
     degraded = [dict(item) for item in items if not item["healthy"]]
     return {
@@ -2749,9 +2798,9 @@ def _demo_logins(now_dt: datetime) -> dict[str, Any]:
     the demo rows can never drift from what the Pay-as-you-go section renders.
     """
     items: list[dict[str, Any]] = [
-        {"id": "agy", "label": "agy", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
+        {"id": "agy", "label": "agy", "account": "signed in", "healthy": True, "status": "healthy", "detail": ""},
         {"id": "opencode", "label": "OpenCode", "account": "v2.4.0", "healthy": True, "status": "healthy", "detail": ""},
-        {"id": "gw:claude", "label": "Claude", "account": "founder@example.com", "healthy": True, "status": "healthy", "detail": ""},
+        {"id": "gw:claude", "label": "Claude", "account": "active", "healthy": True, "status": "healthy", "detail": ""},
     ]
     for entry in _demo_provider_traffic(now_dt)["items"]:
         row = _login_row_for_traffic(entry, now=now_dt)
@@ -3220,7 +3269,7 @@ class UsageTracker:
         )
         active_acct = resolve_active_account(self.cfg, active_account_override=self._active_account_id())
         agy_home = (Path.home() / ".gemini" / active_acct.app_data_dir) if active_acct is not None else None
-        agy_login = host_status.read_agy_login(agy_home=agy_home)
+        agy_login = host_status.read_agy_login(agy_home=agy_home, display_label=safe_account_label(active_acct))
         oc_info = host_status.probe_opencode_info(self.cfg)
         gw_states: list[dict[str, Any]] = []
         gdir = self.cfg.resolved_usage_gateway_dir

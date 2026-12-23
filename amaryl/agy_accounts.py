@@ -123,6 +123,17 @@ def build_accounts_payload(cfg: BoardConfig, active_id: str) -> dict[str, Any]:
     }
 
 
+def safe_account_label(account: AgyAccountConfig | None) -> str:
+    """Non-email display label for a configured account: label, then id, else empty."""
+    if account is None:
+        return ""
+    for candidate in (account.label, account.id):
+        text = str(candidate or "").strip()
+        if text and "@" not in text:
+            return text[:80]
+    return ""
+
+
 def resolve_active_account(
     cfg: BoardConfig,
     *,

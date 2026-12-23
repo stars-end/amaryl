@@ -535,3 +535,46 @@ export function fleetUsageDrainingFixture(nowMs = Date.now()) {
     },
   }
 }
+
+/**
+ * Fleet Usage payload whose login rows deliberately carry synthetic email
+ * addresses in both the account and detail fields (as an old backend or an
+ * unexpected caller could). The web layer must neutralize them before rendering.
+ */
+export function fleetUsageEmailLoginsFixture(nowMs = Date.now()) {
+  const base = fleetUsageFixture(nowMs)
+  const items = base.logins.items.map((item) => {
+    if (item.id === 'agy') {
+      return {
+        ...item,
+        account: 'alpha@example.com',
+        detail: 'Multiple agy accounts: alpha@example.com, beta@example.com',
+      }
+    }
+    if (item.id === 'gw:claude') {
+      return {
+        ...item,
+        account: 'claude.login@example.com',
+        detail: 'signed in as claude.login@example.com',
+      }
+    }
+    if (item.id === 'gw:openai') {
+      return {
+        ...item,
+        account: 'openai.login@example.com',
+        detail: 'token for openai.login@example.com expired',
+      }
+    }
+    return item
+  })
+  const degraded = items.filter((item) => !item.healthy)
+  return {
+    ...base,
+    logins: {
+      healthy_count: items.length - degraded.length,
+      total_count: items.length,
+      degraded,
+      items,
+    },
+  }
+}
