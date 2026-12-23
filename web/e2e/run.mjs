@@ -104,6 +104,7 @@ const SPECS = [
   'inboxArtifacts.e2e.mjs',
   'artifactAlerts.e2e.mjs',
   'fleetUsageAgyQuotaRows.e2e.mjs',
+  'leadCapacity.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

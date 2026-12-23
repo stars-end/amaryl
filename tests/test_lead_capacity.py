@@ -269,6 +269,20 @@ def test_board_snapshot_carries_the_three_counts(tmp_path: Path) -> None:
     assert north["pr_pending"] == 2
     assert north["deferred_holds"] == 1
     assert north["active_workers"] == 3
+    assert north["paused"] is False
+
+
+def test_board_snapshot_marks_a_paused_lead_so_the_ui_gives_it_no_breakdown_row(tmp_path: Path) -> None:
+    """A paused lead's counts are null on the wire, and the row says it is paused: no slot, no row."""
+    state = _assemble(tmp_path, wip=[], roster=[
+        {"slug": "north", "lead": "north-lane", "role": "lead", "sessions": []},
+        {"slug": "resting", "lead": "resting-lane", "role": "lead", "paused": True, "sessions": []},
+    ])
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state")
+    board = serialize_board_state(cfg, state)
+    resting = next(l for l in board["leads"] if l["slug"] == "resting")
+    assert resting["paused"] is True
+    assert resting["coding_workers"] is None and resting["pr_pending"] is None and resting["deferred_holds"] is None
 
 
 def test_board_snapshot_capacity_defaults_when_a_state_row_lacks_the_fields(tmp_path: Path) -> None:

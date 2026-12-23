@@ -36,6 +36,7 @@
  *   POST /__fixture/bound-gates[&on=0]             switch the two gates whose card carries an interactive binding artifact (a param picker with a slider, an approval matrix) into the Needs Decision list
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
+ *   POST /__fixture/capacity[&off=1]        give two board leads the three lead-capacity counts (coding workers, PRs in CI or the merge queue, deferred holds) and /api/usage a pool with 5 free slots (off through `/__fixture/reset`): the sidebar's Worker stats must show each count under its own label beside the slot row
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  */
 import { createHash } from 'node:crypto'
@@ -1629,6 +1630,50 @@ const agyAccounts = { on: false, active: 'primary', spare: false, fail: false }
  * for a configured lead. Reset by `/__fixture/reset`.
  */
 const leadDisplayNames = { on: false }
+
+/**
+ * Lead capacity fixture, off until `/__fixture/capacity` switches it on and cleared by
+ * `/__fixture/reset`: the board's lead rows carry the three counts the way the real
+ * serializer emits them (coding workers, PRs waiting on CI or the merge queue, deferred
+ * holds), and `/api/usage` carries a pool with matching running workers and capacity.
+ * The totals are chosen so no two counts are equal and none is zero or one: a strip that
+ * folded two counts together, dropped one, or pluralised wrongly cannot pass by accident.
+ */
+const capacityFixture = { on: false }
+/** Per-lead counts; the strip totals them across leads. */
+const CAPACITY_LEADS = {
+  'lumen-park': { coding_workers: 3, pr_pending: 2, deferred_holds: 1 },
+  'orchid-bay': { coding_workers: 1, pr_pending: 1, deferred_holds: 2 },
+}
+/** 7 of 12 pool slots taken, so 5 are free. */
+const CAPACITY_POOL = { remote_active_workers: 7, remote_capacity: 12, max_capacity: 12 }
+const CAPACITY_TOTALS = {
+  coding: 4,
+  prPending: 3,
+  deferredHolds: 3,
+  free: 5,
+}
+
+/** The board as served right now: the base board with any switched-on fixture applied. */
+const boardNow = () => {
+  if (!capacityFixture.on) return leadDisplayNames.on ? boardWithLeadDisplayNames() : emptyBoard
+  // The real serializer's shape: the three counts, `active_workers` as coding + PR waits, and
+  // `paused` on every row. The display-name fixture composes on top of this.
+  const base = leadDisplayNames.on ? boardWithLeadDisplayNames() : emptyBoard
+  return {
+    ...base,
+    leads: base.leads.map((row) => {
+      const counts = CAPACITY_LEADS[row.slug]
+      return counts ? { ...row, ...counts, active_workers: counts.coding_workers + counts.pr_pending, paused: false } : { ...row, paused: false }
+    }),
+  }
+}
+
+/** `/api/usage` with the capacity fixture's pool swapped in, when it is on. */
+const usageWithCapacity = (base) =>
+  capacityFixture.on
+    ? { ...base, compute: { ...base.compute, colab: { ...base.compute.colab, ...CAPACITY_POOL } } }
+    : base
 /** The answered gate becomes a stuck delivery with a renamed owner while the fixture is on. */
 const withLeadDisplayQueue = (gate) => {
   if (!gate || !leadDisplayNames.on || gate.id !== 'fx-gate-answered') return gate
@@ -2005,7 +2050,7 @@ const server = createServer(async (req, res) => {
       })
       return undefined
     }
-    if (p === '/api/board') return json(res, boardWithLeadDisplayNames())
+    if (p === '/api/board') return json(res, boardNow())
     if (p === '/api/queue') return json(res, liveQueue())
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
     if (detailMatch) {
@@ -2123,7 +2168,7 @@ const server = createServer(async (req, res) => {
       briefRefreshes.set(repo, now())
       return json(res, { ok: true, repo })
     }
-    if (p === '/api/usage') return json(res, usageWithAgy())
+    if (p === '/api/usage') return json(res, usageWithCapacity(usageWithAgy()))
     if (p === '/api/agy/accounts') return json(res, agyAccounts.on ? agyAccountsPayload() : { ok: true, active_account: '', accounts: [] })
     if (p === '/api/agy/account') {
       if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
@@ -2361,6 +2406,11 @@ const server = createServer(async (req, res) => {
       leadDisplayNames.on = url.searchParams.get('off') !== '1'
       return json(res, { ok: true, on: leadDisplayNames.on })
     }
+    // Switch the lead capacity fixture on (`off=1` switches it off).
+    if (p === '/__fixture/capacity') {
+      capacityFixture.on = url.searchParams.get('off') !== '1'
+      return json(res, { ok: true, on: capacityFixture.on, totals: CAPACITY_TOTALS })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       poolHostsMode = ''
@@ -2369,6 +2419,7 @@ const server = createServer(async (req, res) => {
       reviewFixture = 'valid'
       Object.assign(agyAccounts, { on: false, active: 'primary', spare: false, fail: false })
       leadDisplayNames.on = false
+      capacityFixture.on = false
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()

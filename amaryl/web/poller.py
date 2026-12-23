@@ -166,11 +166,13 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "active_workers_estimate": bool(lead.get("active_workers_estimate")),
             "stale_workers": int(lead.get("stale_workers") or 0),
             # Lead capacity, three separate counts: coding now, PR waiting on CI / the merge
-            # queue, deferred holds. A state row from before these existed falls back to the
-            # slot count for coding and zero for the rest.
+            # queue, deferred holds. Null on a paused or coordinator lead (it holds no slots),
+            # and a state row from before these existed falls back to the slot count for
+            # coding and zero for the rest. Null passes through as null, never as a zero: a
+            # lead that holds nothing is not the same as a lead with nothing waiting.
             "coding_workers": lead["coding_workers"] if _capacity_known(lead, "coding_workers") else lead.get("active_workers"),
-            "pr_pending": int(lead.get("pr_pending") or 0) if _capacity_known(lead, "pr_pending") else 0,
-            "deferred_holds": int(lead.get("deferred_holds") or 0) if _capacity_known(lead, "deferred_holds") else 0,
+            "pr_pending": lead["pr_pending"] if _capacity_known(lead, "pr_pending") else 0,
+            "deferred_holds": lead["deferred_holds"] if _capacity_known(lead, "deferred_holds") else 0,
             "is_stale": lead.get("state") != "working" and _is_stale(cur_ts, ref_now),
             "latest_review": cur_rev,
             "current": (
@@ -184,6 +186,8 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
                 else None
             ),
             "order": order_val,
+            # A paused lead holds no slots (the backend reports its counts as null).
+            "paused": bool(r.get("paused")),
         }
         role_val = (cfg_meta.role if cfg_meta and cfg_meta.role else str(r.get("role") or "")).strip()
         repo_val = (cfg_meta.repo if cfg_meta and cfg_meta.repo else str(r.get("repo") or "")).strip()
@@ -231,6 +235,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "latest_review": None,
             "current": None,
             "order": cfg_meta.order if cfg_meta.order is not None else len(leads),
+            "paused": False,
         }
         if cfg_meta.role:
             extra["role"] = cfg_meta.role

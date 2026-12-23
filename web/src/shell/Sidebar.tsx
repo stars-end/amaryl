@@ -525,7 +525,7 @@ export function Sidebar(props: SidebarProps) {
                       : 'No workers running'
               }
             />
-            <WorkerStats model={workers} pool={poolMetrics} tall={tallDesktopSidebar} leadRow={model.leadRow} onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })} />
+            <WorkerStats model={workers} pool={poolMetrics} tall={tallDesktopSidebar} leadRow={model.leadRow} leads={props.board?.leads} onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })} />
             <RecentWorkers recent={workers.recent} panes={panes} onOpenSession={props.onOpenSession} />
           </div>
 

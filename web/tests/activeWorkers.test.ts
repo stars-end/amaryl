@@ -219,6 +219,95 @@ test('active workers: a per-repo stat row shows a lead display_name; data-repo, 
   assert.doesNotMatch(renderHtml(), /Lumen Park Studio/)
 })
 
+test('worker stats: lead capacity shows coding, PRs in CI and deferred holds as their own rows beside the pool slots', async () => {
+  const { WorkerStats } = (await loadTsx('src/shell/WorkerStats.tsx')) as { WorkerStats: (p: never) => unknown }
+  const usage = { compute: { colab: { available: true, remote_active_workers: 5, remote_capacity: 8 } } } as never
+  const base = buildActiveWorkers(model(), usage)
+  const row = (slug: string, over: Partial<LeadRow>): LeadRow => ({
+    slug, lead: `lead-${slug}`, state: 'working', receipt_age: '', active_workers_estimate: true,
+    stale_workers: 0, is_stale: false, current: null, ...over,
+  })
+  // Counts are chosen so no two are equal and none is zero or one: a row that summed two
+  // counts, or borrowed the pool's slot figures, cannot read right by accident.
+  const leads = [
+    row('lumen-park', { coding_workers: 4, pr_pending: 7, deferred_holds: 3, display_name: 'Lumen Park Studio' }),
+    row('quill-ferry', { coding_workers: 6, pr_pending: 2, deferred_holds: 9 }),
+  ]
+  const html = String(
+    renderToStaticMarkup(
+      createElement(WorkerStats as never, {
+        model: base,
+        pool: buildQuotaPoolMetrics(usage as never),
+        tall: true,
+        leads,
+        onOpenUsage: () => {},
+      } as never),
+    ),
+  )
+  const stat = (key: string) => {
+    // The row is the element whose data-stat is exactly `key` and that has child parts.
+    const m = new RegExp(`<[^>]*data-stat="${key}"[^>]*>((?:(?!<[^>]*data-stat="${key}").)*?)<span[^>]*>([^<]*)<`).exec(html)
+    return m ? m[2].trim() : null
+  }
+  const value = (key: string) => {
+    const m = new RegExp(`data-stat-value="${key}"[^>]*>(\\d+)<`).exec(html)
+    return m ? m[1] : null
+  }
+  // The three totals, each under its own label: 4+6, 7+2, 3+9.
+  assert.equal(stat('lead-coding'), 'Coding', 'the coding total has its own labelled row')
+  assert.equal(stat('lead-pr-pending'), 'In CI', 'the PR wait total has its own labelled row')
+  assert.equal(stat('lead-deferred'), 'Deferred', 'the deferred total has its own labelled row')
+  assert.equal(value('lead-coding'), '10')
+  assert.equal(value('lead-pr-pending'), '9')
+  assert.equal(value('lead-deferred'), '12')
+  // The pool's slots row is still the pool's, from /api/usage, not a lead count. (It keeps its
+  // own established markup, `data-stat="slots"`, which the sidebar e2e reads.)
+  assert.equal(stat('slots-row'), 'Slots')
+  assert.match(html, /<span class="[^"]*" data-stat="slots">\s*5 \/ 8 slots\s*<\/span>/)
+  // Per-lead breakdown rows, keyed on the slug, carry that lead's own counts in the totals'
+  // order (coding · in CI · deferred). A row holds spans only, so it ends at its first `</div>`.
+  const perLead = [...html.split('data-stat="lead-row"').slice(1)].map((chunk) => [
+    /data-lead="([^"]+)"/.exec(chunk)?.[1] ?? '',
+    chunk.slice(0, chunk.indexOf('</div>')),
+  ])
+  assert.equal(perLead.length, 2, 'one breakdown row per lead with work')
+  const counts = (body: string) => [...body.matchAll(/data-count="([a-z]+)"[^>]*>(\d+)/g)].map((m) => `${m[1]}=${m[2]}`)
+  assert.deepEqual(counts(perLead.find(([slug]) => slug === 'lumen-park')![1]), ['c=4', 'pr=7', 'd=3'])
+  assert.deepEqual(counts(perLead.find(([slug]) => slug === 'quill-ferry')![1]), ['c=6', 'pr=2', 'd=9'])
+  // The lead rows' numbers are read against a column header in the same order as the labelled
+  // total rows, so no number depends on its position alone.
+  const header = /data-stat="lead-header"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? ''
+  assert.match(header, />Lead</)
+  assert.match(header, /data-col="c"[^>]*>code</)
+  assert.match(header, /data-col="pr"[^>]*>CI</)
+  assert.match(header, /data-col="d"[^>]*>def</)
+  // A lead is named by its display name when the board carries one.
+  assert.match(html, /data-lead="lumen-park"[^>]*>[\s\S]*?Lumen Park Studio/)
+})
+
+test('worker stats: lead capacity rows are omitted when the board carries no lead counts, and never read as made-up zeros', async () => {
+  const { WorkerStats } = (await loadTsx('src/shell/WorkerStats.tsx')) as { WorkerStats: (p: never) => unknown }
+  const render = (leads: unknown) =>
+    String(
+      renderToStaticMarkup(
+        createElement(WorkerStats as never, {
+          model: buildActiveWorkers(model(), { compute: { colab: { available: true, remote_active_workers: 5, remote_capacity: 8 } } } as never),
+          pool: buildQuotaPoolMetrics(null),
+          tall: true,
+          leads,
+          onOpenUsage: () => {},
+        } as never),
+      ),
+    )
+  // No board lead rows (still loading, or a board from before the counts existed): no capacity rows.
+  for (const leads of [undefined, null, [], [{ slug: 'old', lead: 'old-lane', active_workers: 2, active_workers_estimate: true }]]) {
+    const html = render(leads)
+    assert.doesNotMatch(html, /data-stat="lead-coding"|data-stat="lead-pr-pending"|data-stat="lead-deferred"|data-stat="lead-row"/, `no capacity rows for ${JSON.stringify(leads)}`)
+  }
+  // A lead whose counts are all zero adds no breakdown row: the rows are a breakdown of the totals.
+  assert.doesNotMatch(render([{ slug: 'idle', lead: 'idle-lane', coding_workers: 0, pr_pending: 0, deferred_holds: 0 }]), /data-stat="lead-row"/)
+})
+
 test('active workers: label is the bead title when the board knows it, else the bead id; host and elapsed from the payload', () => {
   const out = buildActiveWorkers(model({ issueTitle: (id) => (id === 'fx-c' ? 'Fixture permission gate' : undefined) }))
   assert.equal(out.running[0].label, 'Fixture permission gate')

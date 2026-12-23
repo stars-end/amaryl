@@ -329,6 +329,8 @@ export interface LeadRow {
   is_stale: boolean
   latest_review?: PeerReviewItem | null
   role?: string
+  /** A paused lead holds no slots: its capacity counts are null and it gets no breakdown row. */
+  paused?: boolean
   repo?: string
   order?: number
   glyph?: string

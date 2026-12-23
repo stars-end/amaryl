@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
-import type { LeadRow, SoftAlert, UsageResponse } from '../types'
+import type { LeadRow, SoftAlert } from '../types'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatTodayLabel, getDisplayTimeZone } from '../utils/time'
 import type { HomeInboxData, HomeInboxSelection } from './inboxUnifiedModel'
@@ -35,8 +35,6 @@ export interface UnifiedInboxViewProps {
   repoHues?: Record<string, number>
   /** Lead rows, for a configured display_name on a brief's product label. Display only. */
   leads?: LeadRow[]
-  /** `/api/usage`, for the live free pool slots beside the lead capacity counts. */
-  usage?: UsageResponse | null
   /** Defaults to `split`. */
   layout?: UnifiedInboxLayout
   onSelect: (key: string) => void
@@ -83,7 +81,6 @@ export function UnifiedInboxView({
   briefRefreshErrors,
   repoHues,
   leads = [],
-  usage = null,
   layout = 'split',
   onSelect,
   onBack,
@@ -158,7 +155,6 @@ export function UnifiedInboxView({
           briefRefreshErrors={briefRefreshErrors}
           repoHues={repoHues}
           leads={leads}
-          usage={usage}
           divided={showDetail}
           dividedFrom={stacked ? 'below' : 'right'}
           titleBar={!stacked}

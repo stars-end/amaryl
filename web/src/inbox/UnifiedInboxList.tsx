@@ -13,8 +13,7 @@ import { AgyStar } from '../shell/Emblem'
 import { FeedButton } from '../shell/FeedButton'
 import { PushNotificationBell } from '../shell/PushNotificationControl'
 import type { WebPushHandle } from '../hooks/useWebPush'
-import type { LeadRow, UsageResponse } from '../types'
-import { LeadCapacityStrip } from './LeadCapacityStrip'
+import type { LeadRow } from '../types'
 import { formatBriefTime, resolveProductDisplayName } from '../views/homeScopesModel'
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { reviewForInboxItem } from '../lib/reviewLinks'
@@ -58,8 +57,6 @@ export interface UnifiedInboxListProps {
   repoHues?: Record<string, number>
   /** Lead rows, for a configured display_name on a brief's product label. Display only. */
   leads?: LeadRow[]
-  /** `/api/usage`, for the live free pool slots beside the lead capacity counts. */
-  usage?: UsageResponse | null
   /** A reading pane shares this view with the list: the list carries the rule between them. */
   divided?: boolean
   /** Which edge of the list the pane is on. Defaults to `right`. */
@@ -427,7 +424,6 @@ export function UnifiedInboxList({
   briefRefreshErrors,
   repoHues,
   leads = [],
-  usage = null,
   divided = false,
   dividedFrom = 'right',
   titleBar = true,
@@ -480,7 +476,6 @@ export function UnifiedInboxList({
           </div>
         </div>
       )}
-      <LeadCapacityStrip leads={leads} usage={usage ?? null} />
       {demoBanner}
 
       <section aria-label="Needs Decision" data-testid="inbox-section-decisions" data-section="decisions">
