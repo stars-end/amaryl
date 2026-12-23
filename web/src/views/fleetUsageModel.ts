@@ -365,12 +365,21 @@ function sanitizeLoginDetail(raw: unknown): string {
   return redacted === '[redacted]' ? '' : redacted
 }
 
+function sanitizeLoginLabel(rawLabel: unknown, rawId: unknown): string {
+  const text = typeof rawLabel === 'string' ? rawLabel.trim() : ''
+  if (text && !text.includes('@')) return text
+  const id = typeof rawId === 'string' ? rawId.trim() : ''
+  if (id && !id.includes('@')) return id.replace(/^gw:/, '') || id
+  return 'Login'
+}
+
 function sanitizeLoginItem(item: LoginStatusItem): LoginStatusItem {
   const rawAccount = typeof item.account === 'string' ? item.account.trim() : ''
   const rawDetail = typeof item.detail === 'string' ? item.detail.trim() : ''
   const fallbackAccount = typeof item.id === 'string' && item.id.startsWith('gw:') ? 'active' : 'signed in'
   return {
     ...item,
+    label: sanitizeLoginLabel(item.label, item.id),
     account: rawAccount.includes('@') ? fallbackAccount : rawAccount,
     detail: sanitizeLoginDetail(rawDetail),
   }

@@ -299,4 +299,38 @@ describe('Compact Logins summary & degraded-only expansion (bd-5khg4.19)', () =>
     assert.equal(summary.tone, 'attn')
     assert.equal(summary.autoExpand, true)
   })
+
+  it('replaces an email label with a safe non-email fallback consistent with the row', () => {
+    const summary = summarizeLogins({
+      healthy_count: 2,
+      total_count: 4,
+      degraded: [],
+      items: [
+        { id: 'agy', label: 'agy', account: 'signed in', healthy: true, status: 'healthy' },
+        { id: 'gw:claude', label: 'Claude', account: 'active', healthy: true, status: 'healthy' },
+        {
+          id: 'gw:openai',
+          label: 'provider.login@example.com',
+          account: 'active',
+          healthy: true,
+          status: 'healthy',
+        },
+        {
+          id: '',
+          label: 'another.login@example.com',
+          account: 'signed in',
+          healthy: true,
+          status: 'healthy',
+        },
+      ],
+    })
+    const dump = JSON.stringify(summary)
+    assert.equal(dump.includes('@'), false)
+    assert.equal(/example\.com/i.test(dump), false)
+    assert.equal(summary.items[0].label, 'agy')
+    assert.equal(summary.items[1].label, 'Claude')
+    assert.equal(summary.items[2].label, 'openai')
+    assert.equal(summary.items[3].label, 'Login')
+    assert.equal(summary.items[2].account, 'active')
+  })
 })

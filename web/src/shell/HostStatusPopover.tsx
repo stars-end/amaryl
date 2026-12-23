@@ -131,7 +131,7 @@ export function HostStatusPopover({
         side={variant === 'side' ? 'top' : 'top'}
         align="start"
         sideOffset={8}
-        className="sb-host-pop flex w-[272px] max-w-[calc(100vw-24px)] flex-col gap-2.5 p-2.5 text-xs"
+        className="sb-host-pop z-[70] flex w-[272px] max-w-[calc(100vw-24px)] flex-col gap-2.5 p-2.5 text-xs"
         role="region"
         aria-label="Compute quotas and login status"
       >

@@ -501,6 +501,32 @@ def test_build_logins_summary_agy_uses_configured_label_and_hides_drift_addresse
     assert drift["degraded"] == [drift_row]
 
 
+def test_build_logins_summary_agy_uses_switched_account_label_from_override() -> None:
+    cfg = BoardConfig(
+        agy_enabled=True,
+        agy_accounts={
+            "primary": AgyAccountConfig(id="primary", label="Primary", app_data_dir="antigravity-cli"),
+            "secondary": AgyAccountConfig(id="secondary", label="Secondary", app_data_dir="antigravity-secondary"),
+        },
+        agy_default_account="primary",
+    )
+    common = {
+        "gateway_data": {},
+        "agy_quota": {"stale": False, "error": ""},
+        "agy_login": {"account": "Secondary", "accounts": ["Secondary"], "drift": False},
+        "opencode_info": {},
+        "gateway_provider_states": [],
+    }
+    switched = build_logins_summary(cfg, **common, active_account_override="secondary")
+    switched_row = next(item for item in switched["items"] if item["id"] == "agy")
+    assert switched_row["account"] == "Secondary"
+    assert switched_row["healthy"] is True
+
+    default = build_logins_summary(cfg, **common)
+    default_row = next(item for item in default["items"] if item["id"] == "agy")
+    assert default_row["account"] == "Primary"
+
+
 def test_build_logins_summary_agy_expired_and_missing_states_hide_emails() -> None:
     expired = build_logins_summary(
         BoardConfig(agy_enabled=True),

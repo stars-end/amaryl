@@ -10,8 +10,10 @@
  *
  *   node e2e/fleetUsageLoginsPrivacy.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
- * Writes PNGs `fleet-usage-logins-privacy-<WxH>.png` and
- * `fleet-usage-logins-privacy-popover-<WxH>.png` to SHOTS_DIR when set.
+ * Writes PNGs `fleet-usage-logins-privacy-<WxH>.png` (an element screenshot of
+ * the logins list after scrolling it into view, so all rows are visible) and
+ * `fleet-usage-logins-privacy-popover-<WxH>.png` (after the open animation has
+ * settled and the popover is confirmed on top) to SHOTS_DIR when set.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -77,22 +79,121 @@ async function openSidebarSheetIfNeeded(page) {
   }
 }
 
+async function assertNoHorizontalOverflow(locator, label, tag) {
+  const dims = await locator.evaluate((el) => ({
+    scrollWidth: el.scrollWidth,
+    clientWidth: el.clientWidth,
+  }))
+  if (dims.scrollWidth > dims.clientWidth + 1) {
+    fail(`${tag}: ${label} overflows horizontally (${dims.scrollWidth} > ${dims.clientWidth})`)
+  }
+}
+
+async function waitForPopoverSettled(page, popover) {
+  const handle = await popover.elementHandle()
+  if (!handle) {
+    fail('host-status popover has no element handle')
+    return
+  }
+  await page.waitForFunction(
+    (el) => {
+      if (!el || !el.isConnected) return false
+      if (el.dataset.state && el.dataset.state !== 'open') return false
+      const style = getComputedStyle(el)
+      if (!(Number.parseFloat(style.opacity) >= 0.99)) return false
+      if (style.scale && style.scale !== 'none') {
+        const parts = style.scale.trim().split(/\s+/).map(Number)
+        if (parts.some((part) => !Number.isFinite(part) || Math.abs(part - 1) > 0.01)) return false
+      }
+      const transform = style.transform
+      if (transform && transform !== 'none') {
+        const match = transform.match(/^matrix(3d)?\(([^)]+)\)$/)
+        if (!match) return false
+        const values = match[2].split(',').map(Number)
+        if (values.length < 6) return false
+        const sx = values[0]
+        const sy = match[1] ? values[5] : values[3]
+        const tx = match[1] ? values[12] : values[4]
+        const ty = match[1] ? values[13] : values[5]
+        if (Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01) return false
+        if (Math.abs(tx) > 0.5 || Math.abs(ty) > 0.5) return false
+      }
+      const translate = style.translate
+      if (translate && translate !== 'none') {
+        const offsets = translate.trim().split(/\s+/).map(Number.parseFloat)
+        if (offsets.some((offset) => Number.isFinite(offset) && Math.abs(offset) > 0.5)) return false
+      }
+      return true
+    },
+    handle,
+    { timeout: 5000 },
+  )
+  await handle.dispose()
+  // Let any trailing compositor transition finish before capturing the screenshot.
+  await page.waitForTimeout(150)
+}
+
+async function assertPopoverNotCovered(page, popover, tag, isPhone) {
+  const result = await popover.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    if (rect.width < 1 || rect.height < 1) return { ok: false, reason: 'empty box' }
+    const x = rect.left + rect.width / 2
+    const points = [
+      [x, rect.top + Math.min(12, rect.height / 2)],
+      [x, rect.top + rect.height / 2],
+      [x, rect.bottom - Math.min(12, rect.height / 2)],
+    ]
+    for (const [px, py] of points) {
+      if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue
+      const hit = document.elementFromPoint(px, py)
+      if (!hit || !(hit === el || el.contains(hit))) {
+        const className = typeof hit?.className === 'string' ? hit.className.slice(0, 60) : ''
+        return {
+          ok: false,
+          reason: `${hit?.tagName || 'none'} ${className} at ${Math.round(px)},${Math.round(py)}`,
+        }
+      }
+    }
+    return { ok: true, zIndex: Number.parseInt(getComputedStyle(el).zIndex || '0', 10) }
+  })
+  if (!result.ok) {
+    fail(`${tag}: host-status popover is covered or behind the sidebar sheet (${result.reason})`)
+    return
+  }
+  if (isPhone) {
+    const sheet = page.locator('.am-sheet[role="dialog"][aria-label="Sessions"]')
+    const sheetCount = await sheet.count()
+    if (sheetCount > 0) {
+      const sheetZ = await sheet.evaluate((el) => Number.parseInt(getComputedStyle(el).zIndex || '0', 10))
+      if (result.zIndex <= sheetZ) {
+        fail(`${tag}: host-status popover z-index ${result.zIndex} is not above the sidebar sheet z-index ${sheetZ}`)
+      }
+    }
+  }
+}
+
 for (const viewport of VIEWPORTS) {
   const tag = `${viewport[0]}x${viewport[1]}`
+  const isPhone = viewport[0] <= 700
   const { ctx, page } = await open(viewport)
 
   const loginItems = page.locator('[data-testid="login-item"]')
   if ((await loginItems.count()) !== 15) fail(`${tag}: expected all 15 login rows, got ${await loginItems.count()}`)
-  const loginsText = await page.locator('[data-testid="logins-list"]').innerText()
+  const loginsList = page.locator('[data-testid="logins-list"]')
+  const loginsText = await loginsList.innerText()
   if (loginsText.includes('@')) fail(`${tag}: Logins & Session Health list leaks an email address`)
   if (EXAMPLE_DOMAIN.test(loginsText)) fail(`${tag}: logins list leaks an example.com address`)
   for (const expected of ['signed in', 'active', 'locked out']) {
     if (!loginsText.includes(expected)) fail(`${tag}: logins list missing sanitized "${expected}"`)
   }
+  await loginsList.scrollIntoViewIfNeeded()
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  )
+  await assertNoHorizontalOverflow(loginsList, 'logins list', tag)
   if (SHOTS) {
-    await page.screenshot({
+    await loginsList.screenshot({
       path: path.join(SHOTS, `fleet-usage-logins-privacy-${tag}.png`),
-      fullPage: true,
     })
   }
 
@@ -103,12 +204,15 @@ for (const viewport of VIEWPORTS) {
   const popover = page.locator('[role="region"][aria-label="Compute quotas and login status"]')
   await popover.waitFor({ state: 'visible', timeout: 10000 })
   await popover.getByText(/Logins ·/).first().waitFor({ state: 'visible', timeout: 5000 })
+  await waitForPopoverSettled(page, popover)
   const popoverText = await popover.innerText()
   if (popoverText.includes('@')) fail(`${tag}: host-status popover leaks an email address`)
   if (EXAMPLE_DOMAIN.test(popoverText)) fail(`${tag}: host-status popover leaks an example.com address`)
   for (const expected of ['signed in', 'active']) {
     if (!popoverText.includes(expected)) fail(`${tag}: host-status popover missing sanitized "${expected}"`)
   }
+  await assertNoHorizontalOverflow(popover, 'host-status popover', tag)
+  await assertPopoverNotCovered(page, popover, tag, isPhone)
   if (SHOTS) {
     await page.screenshot({
       path: path.join(SHOTS, `fleet-usage-logins-privacy-popover-${tag}.png`),

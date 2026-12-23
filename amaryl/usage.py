@@ -1763,11 +1763,14 @@ def build_logins_summary(
     gateway_provider_states: list[dict[str, Any]],
     provider_traffic: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
+    active_account_override: str = "",
 ) -> dict[str, Any]:
     """Compute normalized login health summary (`healthy_count`, `total_count`, `degraded`, `items`)."""
     items: list[dict[str, Any]] = []
     ref_now = now or datetime.now(timezone.utc)
-    configured_agy_label = safe_account_label(resolve_active_account(cfg))
+    configured_agy_label = safe_account_label(
+        resolve_active_account(cfg, active_account_override=active_account_override)
+    )
 
     if cfg.agy_enabled or cfg.usage_agy_enabled or agy_login.get("account"):
         acct = str(agy_login.get("account") or "").strip()
@@ -3383,6 +3386,7 @@ class UsageTracker:
             gateway_provider_states=local.get("gateway_provider_states") or [],
             provider_traffic=traffic.get("items") or [],
             now=self._now(),
+            active_account_override=self._active_account_id(),
         )
         return {
             "as_of": stamp_now(),
