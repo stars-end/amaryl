@@ -24,6 +24,8 @@ import {
   XCircle,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { ListenButton } from '@/components/ListenButton'
+import { decisionReadbackText } from '@/lib/voiceModel'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -919,6 +921,16 @@ export function AskView({
     ask.ask_source === 'comment' || ask.ask_source === 'none'
       ? beadTitle || ask.ask_headline || item.id
       : ask.ask_headline || ask.ask || item.subtitle
+  // What the Listen control reads aloud: the card's own headline, question, options and
+  // recommendation, from the same values the card draws. Its SHA is the cache key.
+  // The recommendation strip (below) reads `ask.rec` with `ask.rec_why`; the readback says the same.
+  const readback = decisionReadbackText({
+    headline,
+    question: ask.ask_source === 'comment' ? ask.ask_comment?.text : ask.ask_context || ask.ask,
+    options: (ask.options || []).map((o) => String(o || '')),
+    recommended: !isWaiting && ask.rec ? ask.rec : undefined,
+    why: !isWaiting && ask.rec ? ask.rec_why : undefined,
+  })
 
   // "Need more information" is a non-consuming reply (onAskQuestion), never an answer body.
   const isQuestion = choice?.kind === 'info'
@@ -1411,6 +1423,8 @@ export function AskView({
                 )}
               </div>
             )}
+            {/* Hands-free readback of this card, above its headline. It renders nothing when speech is unavailable. */}
+            <ListenButton surface="decision" text={readback} />
             <h1 className="text-lg font-semibold leading-snug tracking-tight text-foreground">
               {headline}
             </h1>

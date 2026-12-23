@@ -21,6 +21,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Textarea } from '@/components/ui/textarea'
 import { ComposerContext } from '../sessions/paneMeta'
 import { formatContextChipLabel, formatContextPromptHeader } from '../views/homeScopesModel'
+import { MicButton, VOICE_SHORTCUT_DISPLAY } from './MicButton'
+import { insertTranscript } from '../lib/voiceModel'
+import { useAudioCapabilities } from '../lib/audioCapabilities'
 import type { AgySessionStatus } from '../views/agySessionStatusModel'
 
 export interface PendingImage {
@@ -120,6 +123,8 @@ export const AgyComposer = memo(
     // The composer is one line tall at rest. A full desktop placeholder wraps to a second line
     // there and is clipped inside the textarea, so the phone gets a shorter one.
     const phoneComposer = useMediaQuery('(max-width: 767px)')
+    // The shortcut help row only lists dictation when the mic itself is on screen.
+    const micShown = useAudioCapabilities().recordingSupported
     const composerCtx = useContext(ComposerContext)
     const contextItems = (targetName && composerCtx?.itemsByTarget[targetName]) || []
     const lastFocusTickRef = useRef(0)
@@ -130,6 +135,24 @@ export const AgyComposer = memo(
 
     const inputRef = useRef<HTMLTextAreaElement>(null)
     const fileRef = useRef<HTMLInputElement>(null)
+
+    // A transcript is text for the founder to review: it lands at the caret (or after the
+    // draft) and nothing is sent until Send is pressed.
+    const insertVoiceTranscript = useCallback(
+      (text: string, caret: number | undefined) => {
+        setDraft((cur) => insertTranscript(cur, text, caret === undefined ? 'append' : 'caret', caret))
+        if (recallIdxRef.current >= 0) recallIdxRef.current = -1
+        requestAnimationFrame(() => {
+          growTextarea(inputRef.current)
+          inputRef.current?.focus()
+          if (caret !== undefined && inputRef.current) {
+            const at = Math.min(caret + text.length + 1, inputRef.current.value.length)
+            inputRef.current.setSelectionRange(at, at)
+          }
+        })
+      },
+      [setDraft],
+    )
     const recallIdxRef = useRef<number>(-1)
     const recallDraftRef = useRef<string>('')
 
@@ -384,7 +407,10 @@ export const AgyComposer = memo(
     const hasContent = Boolean(draft.trim() || images.length > 0 || citations.length > 0 || contextItems.length > 0)
 
     return (
-      <div className="agy-composer shrink-0 border-t border-border bg-card px-3 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+8px)]">
+      <div
+        className="agy-composer shrink-0 border-t border-border bg-card px-3 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
+        data-voice={composerKind}
+      >
         {queued.length > 0 && (
           <div
             className="mb-2 space-y-1 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs"
@@ -620,6 +646,7 @@ export const AgyComposer = memo(
                   </Button>
                 </>
               )}
+              <MicButton inputRef={inputRef} onTranscript={insertVoiceTranscript} />
               <Popover>
                 <PopoverTrigger asChild>
                   <Button
@@ -651,6 +678,12 @@ export const AgyComposer = memo(
                     <span>Recall prompt</span>
                     <kbd className="font-mono">↑ / ↓</kbd>
                   </div>
+                  {micShown && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Dictate (hold to talk)</span>
+                      <kbd className="font-mono">{VOICE_SHORTCUT_DISPLAY}</kbd>
+                    </div>
+                  )}
                   {showImageAttach && (
                     <div className="flex justify-between text-muted-foreground">
                       <span>Attach screenshot</span>

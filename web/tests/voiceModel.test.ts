@@ -198,6 +198,19 @@ describe('decision readback', () => {
     const text = decisionReadbackText({ headline: 'Decide', options: [' ', ''], recommended: '' })
     assert.equal(text, 'Decide')
   })
+
+  it('a legacy ask with missing fields (no options, no rec, no context) reads its headline and never throws', () => {
+    assert.equal(decisionReadbackText({ headline: 'Ship the fix', options: undefined, question: undefined, why: null }), 'Ship the fix')
+    assert.equal(decisionReadbackText({ options: ['a'] }), 'Options: a.')
+    assert.equal(decisionReadbackText({}), '')
+  })
+})
+
+describe('brief readback with partial data', () => {
+  it('missing tracks and counts read as none and zero, never a crash', () => {
+    assert.equal(briefReadbackText({ name: 'Repo', headline: 'Hi', tracks: null }), 'Repo briefing. Hi 0 pull requests merged today, 0 closed.')
+    assert.equal(briefReadbackText({}), '0 pull requests merged today, 0 closed.')
+  })
 })
 
 describe('readback cache key', () => {
