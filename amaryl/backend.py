@@ -60,12 +60,18 @@ _BEADS_API_CLIENTS: dict[str, httpx.Client] = {}
 _BEADS_API_TOKEN_CACHE: dict[str, tuple[int, int, str]] = {}
 _BEADS_API_DOWN_UNTIL: dict[str, float] = {}
 _BEADS_API_DOWN_BACKOFF_SECONDS = 10.0
-# Open-PR head branches read from GitHub, keyed by the repo set the board knows.
-_OPEN_PR_CACHE: dict[tuple[str, ...], tuple[float, frozenset[str]]] = {}
+# Open-PR head branches read from GitHub, one entry per repo so a failing repo
+# never decides whether the others are cached. Each entry is the last read that
+# succeeded: a repo that then fails keeps serving it for the backoff window.
+_OPEN_PR_CACHE: dict[str, _OpenPrEntry] = {}
 _OPEN_PR_CACHE_TTL_SECONDS = 30.0
-_MAX_OPEN_PR_CACHE = 32
+# A repo whose read failed is not read again before this has passed, so a gh
+# outage costs one attempt per repo rather than one per refresh.
+_GH_OPEN_PR_FAILURE_BACKOFF_S = 15.0
+_MAX_OPEN_PR_CACHE = 64
 _GH_OPEN_PR_MAX_REPOS = 8
 _GH_OPEN_PR_LIMIT = 200
+_GH_OPEN_PR_MAX_WORKERS = 4
 _FEATURE_BRANCH_SUFFIX_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -697,12 +703,8 @@ def _read_open_pr_head_refs_for_repo(repo: str) -> list[str] | None:
     return refs
 
 
-def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> frozenset[str]:
-    """Cached, bounded open-PR head branches for the board's known repos.
-
-    Fail-open: an unavailable or failing `gh` yields an empty set, leaving each
-    Bead's own top-level PR fields as the fallback.
-    """
+def _normalise_repo_list(repos: list[str] | tuple[str, ...]) -> list[str]:
+    """Distinct `owner/name` slugs, in the order given, up to the repo cap."""
     clean_repos: list[str] = []
     seen: set[str] = set()
     for raw in repos or ():
@@ -716,30 +718,78 @@ def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> frozenset[st
         clean_repos.append(slug)
         if len(clean_repos) >= _GH_OPEN_PR_MAX_REPOS:
             break
+    return clean_repos
+
+
+def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> frozenset[str]:
+    """Open-PR head branches for the board's known repos, cached per repo.
+
+    The repos are read concurrently by a small bounded pool. A cache entry lasts
+    the TTL after a successful read; after a failure the repo is not read again
+    for the shorter backoff, and keeps serving its last good value, so one
+    failing repo neither stalls the refresh nor disables caching for the rest.
+    Fail-open throughout: a repo that has never been read yields nothing.
+    """
+    clean_repos = _normalise_repo_list(repos)
     if not clean_repos:
         return frozenset()
-    key = tuple(r.lower() for r in clean_repos)
     now = time.monotonic()
-    with _CACHE_LOCK:
-        cached = _OPEN_PR_CACHE.get(key)
-        if cached is not None and (now - cached[0]) < _OPEN_PR_CACHE_TTL_SECONDS:
-            return cached[1]
+    stale: list[str] = []
     refs: set[str] = set()
-    all_ok = True
-    for repo in clean_repos:
-        found = _read_open_pr_head_refs_for_repo(repo)
-        if found is None:
-            all_ok = False
-        elif found:
+    with _CACHE_LOCK:
+        for repo in clean_repos:
+            cached = _OPEN_PR_CACHE.get(repo.lower())
+            if cached is None:
+                stale.append(repo)
+                continue
+            # Whatever happens next, a repo keeps the last value it was read as.
+            refs.update(cached.refs)
+            if not cached.fresh_at(now):
+                stale.append(repo)
+    if not stale:
+        return frozenset(refs)
+    reads: list[tuple[str, list[str] | None]] = []
+    if len(stale) == 1:
+        reads.append((stale[0], _read_open_pr_head_refs_for_repo(stale[0])))
+    else:
+        with ThreadPoolExecutor(max_workers=min(_GH_OPEN_PR_MAX_WORKERS, len(stale))) as pool:
+            reads.extend(zip(stale, pool.map(_read_open_pr_head_refs_for_repo, stale)))
+    for repo, found in reads:
+        _store_open_pr_refs(repo, found, now)
+        if found:
             refs.update(found)
-    result = frozenset(refs)
-    # Cache only clean reads; a failure stays fail-open and retries on the next refresh.
-    if all_ok:
-        with _CACHE_LOCK:
-            if len(_OPEN_PR_CACHE) >= _MAX_OPEN_PR_CACHE:
-                _OPEN_PR_CACHE.pop(next(iter(_OPEN_PR_CACHE)))
-            _OPEN_PR_CACHE[key] = (now, result)
-    return result
+    return frozenset(refs)
+
+
+@dataclass(frozen=True)
+class _OpenPrEntry:
+    """One repo's open-PR read: its head branches, and when they stop being current.
+
+    A failed read keeps the last good branches but expires after the short
+    backoff rather than the TTL, so the repo is retried soon while the refresh
+    is never left without a value for it. `read_ok` is False for such an entry,
+    so a failure is distinguishable from a repo that has no open pull requests.
+    """
+
+    refs: frozenset[str]
+    expires_at: float
+    read_ok: bool
+
+    def fresh_at(self, now: float) -> bool:
+        return now < self.expires_at
+
+
+def _store_open_pr_refs(repo: str, found: list[str] | None, now: float) -> None:
+    key = repo.lower()
+    with _CACHE_LOCK:
+        if found is not None:
+            entry = _OpenPrEntry(frozenset(found), now + _OPEN_PR_CACHE_TTL_SECONDS, True)
+        else:
+            previous = _OPEN_PR_CACHE.get(key)
+            entry = _OpenPrEntry(previous.refs if previous else frozenset(), now + _GH_OPEN_PR_FAILURE_BACKOFF_S, False)
+        if len(_OPEN_PR_CACHE) >= _MAX_OPEN_PR_CACHE and key not in _OPEN_PR_CACHE:
+            _OPEN_PR_CACHE.pop(next(iter(_OPEN_PR_CACHE)))
+        _OPEN_PR_CACHE[key] = entry
 
 
 def _roster_declared_repos(roster_row: dict[str, Any]) -> list[str]:
