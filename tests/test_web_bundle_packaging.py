@@ -8,6 +8,7 @@ else is pure Python and always runs.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import re
@@ -17,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -270,34 +272,72 @@ def _wheel_web_dist(wheel: Path) -> set[str]:
         return {n for n in zf.namelist() if n.startswith("amaryl/web_dist/")}
 
 
+# Files of this repo a scratch checkout needs to build a real wheel with the real packaging
+# backend: the backend itself, the bundle reader it imports, and the packaging metadata.
+_SCRATCH_CHECKOUT_FILES = (
+    "pyproject.toml",
+    "MANIFEST.in",
+    "build_backend/__init__.py",
+    "amaryl/__init__.py",
+    "amaryl/web/__init__.py",
+    "amaryl/web/bundle.py",
+)
+
+_BACKEND_DRIVER = r'''
+import importlib.util, sys
+from pathlib import Path
+
+root, out = Path(sys.argv[1]), Path(sys.argv[2])
+out.mkdir(parents=True, exist_ok=True)
+spec = importlib.util.spec_from_file_location("amaryl_build_backend_under_test", root / "build_backend" / "__init__.py")
+backend = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backend)
+print(backend.build_wheel(str(out)))
+'''
+
+
+def _scratch_checkout(parent: Path, bundle: Path) -> Path:
+    """A throwaway copy of the packaging-relevant tree with `bundle` as its web_dist."""
+    root = parent / "checkout"
+    for rel in _SCRATCH_CHECKOUT_FILES:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, root / rel)
+    (root / "README.md").write_text("amaryl\n", encoding="utf-8")
+    shutil.copytree(bundle, root / "amaryl" / "web_dist")
+    return root
+
+
+def _run_backend(python: str, root: Path, out: Path) -> subprocess.CompletedProcess[str]:
+    """Run the checkout's packaging backend's build_wheel, as an installer would: in its own
+    process, inside the checkout (setuptools reads pyproject.toml / setup.cfg from the cwd)."""
+    driver = root.parent / "run_backend.py"
+    driver.write_text(_BACKEND_DRIVER, encoding="utf-8")
+    return subprocess.run([python, str(driver), str(root), str(out)], cwd=root, capture_output=True, text=True)
+
+
 @pytest.mark.skipif(
     not os.environ.get("AMARYL_TEST_BUILD_WHEEL"), reason="set AMARYL_TEST_BUILD_WHEEL=1 after npm run build (CI wheel job)"
 )
-def test_wheel_carries_only_the_current_bundle_on_a_long_lived_checkout(tmp_path: Path) -> None:
+def test_wheel_carries_only_the_current_bundle_on_a_long_lived_checkout(tmp_path: Path, build_python: str) -> None:
     """A deploy host builds wheel after wheel from one checkout, and `build/` (gitignored)
     survives every one of them. setuptools' build_py only ever copies INTO build/lib, so
     each bundle whose hashed assets changed since the last deploy left its old files
     there, and the wheel shipped the union: about 5800 assets after enough deploys, old
     ones included. Vite already replaces amaryl/web_dist itself, so the stale files come
     from build/lib alone, and the wheel must hold exactly the current bundle."""
-    root = tmp_path / "checkout"
-    for rel in ("pyproject.toml", "MANIFEST.in", "build_backend/__init__.py", "amaryl/__init__.py", "amaryl/web/bundle.py"):
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / rel, root / rel)
-    (root / "README.md").write_text("amaryl\n", encoding="utf-8")
+    old, new = _bundle(tmp_path, "old", "0000aaaa"), _bundle(tmp_path, "new", "bbbb1111")
+    root = _scratch_checkout(tmp_path, old)
 
     def build(source: Path) -> set[str]:
-        shutil.rmtree(root / "amaryl" / "web_dist", ignore_errors=True)
-        shutil.copytree(source, root / "amaryl" / "web_dist")
+        shutil.rmtree(root / "amaryl" / "web_dist")
+        shutil.copytree(source, root / "amaryl" / "web_dist")  # the web build replaced it
         out = tmp_path / "dist"
         shutil.rmtree(out, ignore_errors=True)
-        cmd = [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(out), str(root)]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = _run_backend(build_python, root, out)
         assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         (wheel,) = out.glob("amaryl-*.whl")
         return _wheel_web_dist(wheel)
 
-    old, new = _bundle(tmp_path, "old", "0000aaaa"), _bundle(tmp_path, "new", "bbbb1111")
     assert build(old) == {f"amaryl/web_dist/{p.relative_to(old).as_posix()}" for p in old.rglob("*") if p.is_file()}
     # The next deploy: the current bundle no longer has the old hashed asset, but build/lib still does.
     assert build(new) == {f"amaryl/web_dist/{p.relative_to(new).as_posix()}" for p in new.rglob("*") if p.is_file()}, (
@@ -306,24 +346,17 @@ def test_wheel_carries_only_the_current_bundle_on_a_long_lived_checkout(tmp_path
 
 
 def _stale_staging_checkout(tmp_path: Path) -> tuple[Path, Path]:
-    """The packaging backend as a module pointed at a scratch checkout whose bundle is `new`,
-    next to the bundle `old` it is about to replace."""
-    root = tmp_path / "checkout"
-    (root / "amaryl").mkdir(parents=True)
-    (root / "amaryl" / "__init__.py").write_text("", encoding="utf-8")
-    new = _bundle(tmp_path, "new", "bbbb1111")
-    shutil.copytree(new, root / "amaryl" / "web_dist")
+    """A scratch checkout whose bundle is `new`, next to the bundle `old` it replaced."""
+    root = _scratch_checkout(tmp_path, _bundle(tmp_path, "new", "bbbb1111"))
     return root, _bundle(tmp_path, "old", "0000aaaa")
 
 
 def _load_build_backend(root: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location("amaryl_build_backend_stale_bundle", REPO / "build_backend" / "__init__.py")
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    mod.ROOT = root
-    mod.WEB_DIST = root / "amaryl" / "web_dist"
-    return mod
+    """The packaging backend loaded from this repo, pointed at the scratch checkout `root`."""
+    backend = _load_build_hook(root)
+    backend.ROOT = root
+    backend.WEB_DIST = root / "amaryl" / "web_dist"
+    return backend
 
 
 def test_build_hook_drops_the_bundle_staged_by_an_earlier_wheel(tmp_path: Path) -> None:
@@ -379,20 +412,33 @@ def test_build_hook_refuses_a_wheel_that_is_not_the_current_bundle(tmp_path: Pat
         backend._check_wheel_bundle(str(out), path.name)
 
 
-def _load_backend_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("amaryl_build_backend_wiring", REPO / "build_backend" / "__init__.py")
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+@contextlib.contextmanager
+def _isolated_build_env_python() -> Iterator[str]:
+    """A Python that has setuptools: `build`'s own isolated environment, the kind
+    `python -m build` installs a project's build requirements into. The interpreter running
+    pytest has none (CI installs `build` and the package, and setup-python ships no
+    setuptools), and the packaging backend needs it to build."""
+    import build.env
+
+    with build.env.DefaultIsolatedEnv() as env:
+        env.install(["setuptools>=68"])
+        yield env.python_executable
+
+
+@pytest.fixture(scope="session")
+def build_python() -> Iterator[str]:
+    """A session-wide Python with setuptools, for the tests that build a real wheel.
+
+    Only the `AMARYL_TEST_BUILD_WHEEL`-gated tests ask for it, so the plain suite never
+    creates the environment."""
+    with _isolated_build_env_python() as python:
+        yield python
 
 
 @pytest.mark.skipif(
     not os.environ.get("AMARYL_TEST_BUILD_WHEEL"), reason="set AMARYL_TEST_BUILD_WHEEL=1 after npm run build (CI wheel job)"
 )
-def test_build_wheel_checks_the_wheel_it_ships_when_setuptools_stages_elsewhere(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_build_wheel_checks_the_wheel_it_ships_when_setuptools_stages_elsewhere(tmp_path: Path, build_python: str) -> None:
     """`build_wheel` must check the wheel it hands back, not only clean the default
     build/lib. setuptools takes the staging directory from its `build` command, which a
     setup.cfg (`[build] build_lib = ...`) can point anywhere, and a stale bundle waiting
@@ -401,45 +447,32 @@ def test_build_wheel_checks_the_wheel_it_ships_when_setuptools_stages_elsewhere(
 
     Each wheel gets its own checkout: setuptools leaves build/bdist.* behind after a wheel,
     and a second bdist_wheel in the same tree fails on it for reasons of its own."""
-    backend = _load_backend_module()
     old, new = _bundle(tmp_path, "old", "0000aaaa"), _bundle(tmp_path, "new", "bbbb1111")
     current = {f"amaryl/web_dist/{p.relative_to(new).as_posix()}" for p in new.rglob("*") if p.is_file()}
 
-    def build_in(name: str, *, staged: Path) -> Path:
-        """One wheel from a scratch checkout holding bundle `new`, setuptools staging into a
-        copy of `staged` (so a stale bundle can be waiting there before the build runs)."""
+    def build_in(name: str, *, staged: Path) -> subprocess.CompletedProcess[str]:
+        """One wheel, with setuptools staging into a copy of `staged`: a stale bundle can be
+        waiting there before the build runs."""
         case = tmp_path / name
-        root = case / "checkout"
-        backend.ROOT = root
-        backend.WEB_DIST = root / "amaryl" / "web_dist"
-        shutil.copytree(new, backend.WEB_DIST)
-        # Only the scratch tree's own package: the real `amaryl` is importable from the test
-        # process, so an implicit discovery (`packages.find`) would pick that one up instead.
-        (root / "pyproject.toml").write_text(
-            "[build-system]\nrequires = ['setuptools']\nbuild-backend = 'setuptools.build_meta'\n"
-            '[project]\nname = "amaryl"\nversion = "0.0.0"\n'
-            '[tool.setuptools]\npackages = ["amaryl"]\n'
-            '[tool.setuptools.package-data]\n"amaryl.web_dist" = ["**/*"]\n',
-            encoding="utf-8",
-        )
+        root = _scratch_checkout(case, new)
         elsewhere = case / "staged-elsewhere"
         shutil.copytree(staged, elsewhere / "amaryl" / "web_dist")
         (root / "setup.cfg").write_text(f"[build]\nbuild_lib = {elsewhere}\n", encoding="utf-8")
-        # setuptools reads pyproject.toml / setup.cfg from the working directory, as it does
-        # for an installer running the backend inside the checkout it builds.
-        monkeypatch.chdir(root)
-        out = case / "out"
-        return out / backend.build_wheel(str(out))
+        return _run_backend(build_python, root, case / "out")
 
     # The old entry chunk is waiting in the redirected staging directory: outside build/lib,
     # so the cleanup before the build never touches it, and the wheel that would ship it is refused.
     stale = tmp_path / "refused" / "staged-elsewhere" / "amaryl" / "web_dist" / "assets" / "index-0000aaaa.js"
-    with pytest.raises(SystemExit, match="refusing to ship the wheel amaryl-0.0.0.*index-0000aaaa.js"):
-        build_in("refused", staged=old)
-    assert stale.is_file()
+    refused = build_in("refused", staged=old)
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert "refusing to ship the wheel amaryl-" in refused.stderr and "index-0000aaaa.js" in refused.stderr
+    assert stale.is_file(), "outside build/lib, so the cleanup before the build never touched it"
 
     # Only the current bundle staged: the wheel holds exactly that, and is accepted.
-    assert _wheel_web_dist(build_in("accepted", staged=new)) == current
+    accepted = build_in("accepted", staged=new)
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    (wheel,) = (tmp_path / "accepted" / "out").glob("amaryl-*.whl")
+    assert _wheel_web_dist(wheel) == current
 
 
 def test_sdist_includes_build_backend_and_package_data(tmp_path: Path) -> None:
