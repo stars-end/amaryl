@@ -6,6 +6,20 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Links from an agent open on your own device.** `[board] browser = "rex-open"` (or
+  `AMARYL_BROWSER=rex-open`) hands every agent and worker Amaryl starts a
+  `BROWSER=rex-open`, so a `localhost` URL an agent wants to open (an OAuth sign-in
+  callback, a worker's dev preview) is forwarded with its port and opens on the Mac,
+  phone or other paired device running Rex, instead of on a host with no display. It
+  is only set when `rex-open` is installed, and is off by default.
+- **One-call submit in the Rex terminal pane.** On a Rex server at 1.0.2 or newer the
+  composer's text and its Enter are sent together (`send --submit`), so a slow paste
+  can no longer have its Enter arrive first and a multiline message is not split by the
+  paste race. An older Rex keeps the previous two-step send, and nothing is ever sent
+  twice.
+
 ### Fixed
 
 - A schedule set with `agy`'s Run schedule tool is no longer lost when another prompt

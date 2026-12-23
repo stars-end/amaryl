@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import secrets
 import string
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -111,6 +112,10 @@ def render_comment(template: str, **values: str) -> str:
 
 # Default founder-facing timezone (Pacific Time); overridable with [board] timezone.
 DEFAULT_TIMEZONE = "America/Los_Angeles"
+# Every `[board] browser` value Amaryl knows how to hand to a spawned agent. Each names a
+# program that opens a URL on the founder's own device from a headless host; the one
+# Rex ships forwards the localhost port and opens the link on a paired device.
+VALID_BROWSERS: frozenset[str] = frozenset({"rex-open"})
 
 
 @dataclass(slots=True)
@@ -122,6 +127,11 @@ class BoardConfig:
     # Founder-facing timezone (IANA). Rendered timestamps and every agent/worker
     # environment Amaryl spawns follow it, never the host VM clock.
     timezone: str = DEFAULT_TIMEZONE
+    # The browser handed to every agent/worker environment Amaryl spawns, for when the
+    # agent runs on one machine but its URLs (an OAuth callback, a dev preview) are for
+    # the founder's own device. "" keeps whatever the host has; "rex-open" is the Rex
+    # helper that forwards the localhost port and opens the link on a paired device.
+    browser: str = ""
     # The board re-reads its asks on this Textual timer; the other panels every full_refresh_seconds.
     refresh_seconds: int = 30
     full_refresh_seconds: int = 300
@@ -468,14 +478,23 @@ class BoardConfig:
         """Validated IANA name for display and for TZ= in spawned agent processes."""
         return str(self.tz.key)
 
+    @property
+    def agent_browser(self) -> str:
+        """The `BROWSER` value for a spawned agent, or "" to leave the host's alone."""
+        return resolved_agent_browser(self.browser)
+
     def agent_env(self, base: dict[str, str] | None = None) -> dict[str, str]:
         """Environment for an agent/worker/session process Amaryl spawns or relays.
 
         The host VM may run in any zone; the founder clock wins so injected local
-        time matches what the founder sees.
+        time matches what the founder sees. Likewise the founder's browser wins over
+        the host's when one is configured and installed (see `agent_browser`).
         """
         env = dict(os.environ if base is None else base)
         env["TZ"] = self.founder_timezone
+        browser = self.agent_browser
+        if browser:
+            env["BROWSER"] = browser
         return env
 
     @property
@@ -524,6 +543,34 @@ class BoardConfig:
         if self.beads_host:
             env["BEADS_DOLT_SERVER_HOST"] = self.beads_host
         return env
+
+
+def resolved_agent_browser(browser: str, *, which: Callable[[str], str | None] | None = None) -> str:
+    """The `BROWSER` to hand a process Amaryl spawns, or "" to leave the host's alone.
+
+    `[board] browser = "rex-open"` asks for the Rex helper that forwards a localhost
+    port and opens the link on the founder's own device. It is only handed out when
+    that program is on PATH: a `BROWSER` naming nothing breaks every URL open in the
+    agent, so an unmet request keeps the host's value instead. `which` is injectable
+    so a test need not install anything.
+    """
+    wanted = (browser or "").strip()
+    if wanted not in VALID_BROWSERS:
+        return ""
+    lookup = which or shutil.which
+    if lookup(wanted) is None:
+        return ""
+    return wanted
+
+
+def _validate_browser(raw: Any) -> str:
+    """A `[board] browser` value: one of VALID_BROWSERS, or empty. Anything else is a
+    typo that would otherwise silently become a dangling BROWSER, so it is refused."""
+    value = str(raw or "").strip()
+    if value and value not in VALID_BROWSERS:
+        valid = ", ".join(sorted(VALID_BROWSERS))
+        raise ValueError(f"[board] browser {value!r} is not supported; expected one of: {valid}")
+    return value
 
 
 def _expand(raw: str) -> Path:
@@ -762,6 +809,8 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     for key in ("title", "owner_name", "actor", "timezone"):
         if board.get(key):
             setattr(cfg, key, str(board[key]))
+    if board.get("browser"):
+        cfg.browser = _validate_browser(board["browser"])
     if "owner_actors" in board:
         cfg.owner_actors = _parse_list(board["owner_actors"])
     if board.get("refresh_seconds"):
@@ -1156,6 +1205,8 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         val = os.environ.get(env_key)
         if val:
             setattr(cfg, attr, val)
+    if os.environ.get("AMARYL_BROWSER"):
+        cfg.browser = _validate_browser(os.environ["AMARYL_BROWSER"])
     if os.environ.get("AMARYL_BEADS_API_URL"):
         cfg.beads_api_url = _validate_loopback_api_url(os.environ["AMARYL_BEADS_API_URL"])
     if os.environ.get("AMARYL_BEADS_API_TOKEN_FILE"):
@@ -1405,6 +1456,8 @@ def _apply_demo_presentation(cfg: BoardConfig, data: dict[str, Any]) -> BoardCon
     for key in ("title", "owner_name", "actor", "timezone"):
         if board.get(key):
             setattr(cfg, key, str(board[key]))
+    if board.get("browser"):
+        cfg.browser = _validate_browser(board["browser"])
     if "owner_actors" in board:
         cfg.owner_actors = _parse_list(board["owner_actors"])
     if board.get("refresh_seconds"):

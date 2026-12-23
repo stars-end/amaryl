@@ -40,6 +40,7 @@
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
  *   POST /__fixture/capacity[&off=1]        give two board leads the three lead-capacity counts (coding workers, PRs in CI or the merge queue, deferred holds) and /api/usage a pool with 5 free slots (off through `/__fixture/reset`): the sidebar's Worker stats must show each count under its own label beside the slot row
+ *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen; `/api/pane-input` then records each send and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), or a 400 with `fail=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  */
 import { createHash } from 'node:crypto'
@@ -357,7 +358,8 @@ function targets() {
       block_id: `acp-${repo}`,
       app: 'antigravity',
       state: 'idle',
-      delivery_mode: 'agy-acp',
+      // The Rex terminal fixture's pane is the live terminal itself: no ACP conversation route.
+      ...(rexTerminal.on && `${repo}:agy` === rexTerminal.target ? { delivery_mode: 'rex-send-idle' } : { delivery_mode: 'agy-acp' }),
       directory: `/fixtures/${repo}`,
       session_title: `${repo} buddy`,
       updated_at: now(),
@@ -1727,6 +1729,20 @@ const leadDisplayNames = { on: false }
  * folded two counts together, dropped one, or pluralised wrongly cannot pass by accident.
  */
 const capacityFixture = { on: false }
+/**
+ * Rex terminal pane fixture, off until `/__fixture/rex-terminal` switches it on and cleared by
+ * `/__fixture/reset`. While on, the first repo's `:agy` target drops its `agy-acp` route so the
+ * Sessions deck mounts the live terminal pane for it, `/api/pane-screen/<target>` serves a synthetic
+ * screen, and `/api/pane-input/<target>` records every send and answers the way the real server
+ * does: `ok` with the `method` it took (`submit`: text and Enter in one call; `send-enter`: the
+ * two-step fallback on an older Rex), or `fail` for a refused send.
+ */
+const rexTerminal = { on: false, method: 'submit', fail: false, target: '', sends: [] }
+const REX_TERMINAL_SCREEN =
+  '<div style="font-family: monospace; white-space: pre;">' +
+  '<div style="display: inline; color: rgb(122, 162, 247); font-weight: bold;">agy (fixture)</div>\n' +
+  'Ready for a prompt.\n' +
+  '</div>'
 /** Per-lead counts; the strip totals them across leads. */
 const CAPACITY_LEADS = {
   'lumen-park': { coding_workers: 3, pr_pending: 2, deferred_holds: 1 },
@@ -2116,6 +2132,21 @@ const server = createServer(async (req, res) => {
     if (p === '/api/shipping-speed') {
       const r = shippingSpeed(url)
       return json(res, r.body, r.status)
+    }
+    // Rex terminal pane (while the fixture is on): the synthetic screen and the recorded sends.
+    // The client encodes the ':' of the target name in the path (lumen-park%3Aagy), so match decoded.
+    if (rexTerminal.on) {
+      const rexPaneRoute = /^\/api\/(pane-screen|pane-input)\/(.+)$/.exec(p)
+      if (rexPaneRoute && decodeURIComponent(rexPaneRoute[2]) === rexTerminal.target) {
+        if (rexPaneRoute[1] === 'pane-screen') {
+          return json(res, { target: rexTerminal.target, block_id: `acp-${rexTerminal.target.split(':')[0]}`, app: 'antigravity', state: 'idle', html: REX_TERMINAL_SCREEN })
+        }
+        if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+        const body = await readJson(req)
+        rexTerminal.sends.push({ text: String(body?.text ?? ''), key: String(body?.key ?? ''), press_enter: body?.press_enter !== false })
+        if (rexTerminal.fail) return json(res, { ok: false, detail: 'Fixture: Rex send failed' }, 400)
+        return json(res, { ok: true, target: rexTerminal.target, method: rexTerminal.method })
+      }
     }
     if (p === '/api/review-targets') {
       const payload = { available: true, session: 'fixture', opencode: opencodeDown ? 'down' : 'ok', opencode_restart: false, default_lead: '', pin_command: '', sidebar, targets: targets() }
@@ -2507,6 +2538,15 @@ const server = createServer(async (req, res) => {
       capacityFixture.on = url.searchParams.get('off') !== '1'
       return json(res, { ok: true, on: capacityFixture.on, totals: CAPACITY_TOTALS })
     }
+    if (p === '/__fixture/rex-terminal') {
+      if (req.method === 'GET') return json(res, { ...rexTerminal, sends: [...rexTerminal.sends] })
+      rexTerminal.on = url.searchParams.get('off') !== '1'
+      rexTerminal.method = url.searchParams.get('method') === 'send-enter' ? 'send-enter' : 'submit'
+      rexTerminal.fail = url.searchParams.get('fail') === '1'
+      rexTerminal.target = rexTerminal.on ? `${REPOS[0]}:agy` : ''
+      rexTerminal.sends = []
+      return json(res, { ok: true, on: rexTerminal.on, target: rexTerminal.target, method: rexTerminal.method, fail: rexTerminal.fail })
+    }
     if (p === '/__fixture/hold-gate') {
       holdGateOn = url.searchParams.get('on') !== '0'
       return json(res, { ok: true, hold_gate: holdGateOn ? holdGate.id : null })
@@ -2530,6 +2570,7 @@ const server = createServer(async (req, res) => {
       Object.assign(agyAccounts, { on: false, active: 'primary', spare: false, fail: false })
       leadDisplayNames.on = false
       capacityFixture.on = false
+      Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, target: '', sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()
