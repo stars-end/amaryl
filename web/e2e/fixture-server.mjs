@@ -43,8 +43,10 @@
  *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen; `/api/pane-input` then records each send and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), or a 400 with `fail=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, and an ACP -32003 quota error (off through `/__fixture/reset`)
+ *   POST /__fixture/session-media[&mode=<paged|404|503>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
  */
 import { createHash } from 'node:crypto'
+import { deflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
@@ -200,6 +202,122 @@ let poolHostsMode = ''
 let opencodeDown = false
 /** Synthetic first user message in every OpenCode session's live SSE snapshot (tests can vary it). */
 let opencodeSnapshotText = 'Fixture lead conversation. '
+/**
+ * Session media fixtures (the Session Media gallery gate). 'off' leaves `ses_sable_ridge` on the
+ * plain lead tail; 'paged' gives that session a reply with a Mermaid diagram and an inline image
+ * plus a two-page asset index (24 + 6 rows, one cursor) whose bytes the content route serves;
+ * '404' / '503' answer the index route the way Amaryl's proxy does when the OpenCode server has
+ * no asset index (an `available: false` page carrying the upstream status).
+ */
+let sessionMediaMode = 'off'
+const SESSION_MEDIA_SESSION = 'ses_sable_ridge'
+/** A 4x4 opaque teal PNG, generated here (no binary fixture on disk). */
+const MEDIA_TILE_PNG = (() => {
+  const zlib = { deflateSync }
+  const w = 48
+  const h = 36
+  const raw = Buffer.alloc((w * 3 + 1) * h)
+  for (let y = 0; y < h; y += 1) {
+    raw[y * (w * 3 + 1)] = 0
+    for (let x = 0; x < w; x += 1) {
+      const o = y * (w * 3 + 1) + 1 + x * 3
+      raw[o] = 30 + Math.round((x / w) * 120)
+      raw[o + 1] = 120 + Math.round((y / h) * 100)
+      raw[o + 2] = 170
+    }
+  }
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    return c >>> 0
+  })
+  const crc32 = (buf) => {
+    let c = 0xffffffff
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(body))
+    return Buffer.concat([len, body, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+})()
+const MEDIA_INLINE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" rx="10" fill="#f4e3c1"/><circle cx="40" cy="40" r="22" fill="#2b6777"/><rect x="72" y="24" width="36" height="32" rx="6" fill="#c05746"/></svg>'
+/** The synthetic index rows: 30 images, then 2 documents and 1 video (so a filter has something to hide). */
+function sessionMediaAssets() {
+  const out = []
+  for (let i = 0; i < 30; i += 1) {
+    out.push({
+      id: `media_img_${String(i + 1).padStart(2, '0')}`,
+      type: 'image',
+      source: i % 3 === 0 ? 'user' : 'tool',
+      mime: 'image/png',
+      name: `plot-${String(i + 1).padStart(2, '0')}.png`,
+      blobID: `blob_plot_${String(i + 1).padStart(2, '0')}`,
+      messageID: `${SESSION_MEDIA_SESSION}-m1`,
+      time: { created: Date.now() - (30 - i) * 60_000 },
+      bytes: 2048 + i * 97,
+      size: { width: i % 2 ? 480 : 1200, height: i % 2 ? 320 : 675 },
+    })
+  }
+  out.push(
+    {
+      id: 'media_doc_01',
+      type: 'document',
+      source: 'generated',
+      mime: 'application/pdf',
+      name: 'checkout-flow-spec.pdf',
+      blobID: 'blob_doc_01',
+      messageID: `${SESSION_MEDIA_SESSION}-m1`,
+      time: { created: Date.now() - 90_000 },
+      bytes: 182_000,
+    },
+    {
+      id: 'media_doc_02',
+      type: 'document',
+      source: 'written',
+      mime: null,
+      name: 'notes/named-only.md',
+      blobID: null,
+      messageID: null,
+      time: null,
+      bytes: null,
+    },
+    {
+      id: 'media_vid_01',
+      type: 'video',
+      source: 'generated',
+      mime: 'video/mp4',
+      name: 'checkout-walkthrough.mp4',
+      blobID: 'blob_vid_01',
+      messageID: `${SESSION_MEDIA_SESSION}-m1`,
+      time: { created: Date.now() - 120_000 },
+      bytes: 4_200_000,
+      size: { width: 1920, height: 1080 },
+      durationMs: 65000,
+    },
+  )
+  return out
+}
+/** Every asset-bytes request the content route has served, for the lazy-paging gate. */
+const mediaContentHits = []
+/** The proxied blob route the gallery and the inline image load their bytes from. */
+const sessionMediaContentUrl = (blob) => `/api/opencode/sessions/${SESSION_MEDIA_SESSION}/assets/${blob}/content`
 
 function workersFor(repo) {
   const base = WORKERS[repo] ?? []
@@ -2527,6 +2645,61 @@ const server = createServer(async (req, res) => {
       const s = streamFor(decodeURIComponent(h[1]))
       return json(res, { target_name: decodeURIComponent(h[1]), session_id: 'acp', messages: s.messages.slice(-30), window_offset: 0, end_offset: s.messages.length, total_messages: s.messages.length, has_more: false })
     }
+    // Session media: the asset index (paged by `cursor`, 24 rows a page, as the gallery asks) and
+    // each asset's bytes. The shapes are Amaryl's proxied ones (normalize_session_assets).
+    const ocAssets = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)\/assets$/.exec(p)
+    if (ocAssets) {
+      const id = ocAssets[1]
+      if (sessionMediaMode === 'off') return json(res, { detail: 'fixture: session media is off' }, 404)
+      if (sessionMediaMode !== 'paged') {
+        return json(res, {
+          session_id: id,
+          server: 'local',
+          assets: [],
+          has_more: false,
+          cursor: null,
+          counts: {},
+          available: false,
+          status: sessionMediaMode === '503' ? 503 : 404,
+        })
+      }
+      const types = url.searchParams.getAll('type')
+      const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 60, 200))
+      const cursor = url.searchParams.get('cursor') || ''
+      const all = sessionMediaAssets().filter((a) => types.length === 0 || types.includes(a.type))
+      const start = cursor ? Number(cursor) : 0
+      const pageRows = all.slice(start, start + limit)
+      const next = start + pageRows.length
+      return json(res, {
+        session_id: id,
+        server: 'local',
+        assets: pageRows.map((a) => ({
+          ...a,
+          session_id: id,
+          url: a.blobID ? sessionMediaContentUrl(a.blobID) : null,
+          created_at: a.time ? new Date(a.time.created).toISOString() : null,
+          width: a.size?.width ?? null,
+          height: a.size?.height ?? null,
+          duration_ms: a.durationMs ?? null,
+        })),
+        has_more: next < all.length,
+        cursor: next < all.length ? String(next) : null,
+        counts: url.searchParams.get('counts') ? { image: 30, document: 2, video: 1 } : {},
+        available: true,
+      })
+    }
+    const ocAssetContent = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)\/assets\/([A-Za-z0-9._:-]+)\/content$/.exec(p)
+    if (ocAssetContent) {
+      const [, id, blob] = ocAssetContent
+      if (sessionMediaMode === 'off' || id !== SESSION_MEDIA_SESSION) return json(res, { detail: 'fixture: not routed' }, 404)
+      mediaContentHits.push(blob)
+      if (blob === 'blob_inline_hero') {
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' })
+        return res.end(MEDIA_INLINE_SVG)
+      }
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' })
+      return res.end(MEDIA_TILE_PNG)
+    }
     const oc = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)\/events$/.exec(p)
     if (oc) {
       const id = oc[1]
@@ -2622,7 +2795,28 @@ const server = createServer(async (req, res) => {
                 ],
               },
             ]
-          : [
+          : sessionMediaMode !== 'off' && id === SESSION_MEDIA_SESSION
+            ? [
+                { id: `${id}-m0`, role: 'user', text: 'Sketch the checkout flow and show me the hero shot. ', created_at: agoMin(120) },
+                {
+                  id: `${id}-m1`,
+                  role: 'assistant',
+                  created_at: agoMin(60),
+                  text: [
+                    'Here is the checkout flow.',
+                    '',
+                    '```mermaid',
+                    'flowchart LR',
+                    '  Cart --> Checkout --> Paid',
+                    '```',
+                    '',
+                    'And the hero shot it produced:',
+                    '',
+                    `![Hero shot](${sessionMediaContentUrl('blob_plot_01')})`,
+                  ].join('\n'),
+                },
+              ]
+            : [
               { id: `${id}-m0`, role: 'user', text: 'Fixture lead conversation. ', created_at: agoMin(120) },
               { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', created_at: agoMin(60) },
             ]
@@ -2734,6 +2928,18 @@ const server = createServer(async (req, res) => {
       broadcastQueue()
       return json(res, { ok: true, answered: holdGate.id })
     }
+    // Switch the Session Media fixtures on (`mode=paged|404|503`); `off=1` switches them off.
+    if (p === '/__fixture/session-media') {
+      const off = url.searchParams.get('off') === '1'
+      const requested = url.searchParams.get('mode') || 'paged'
+      sessionMediaMode = off ? 'off' : ['paged', '404', '503'].includes(requested) ? requested : 'paged'
+      mediaContentHits.length = 0
+      return json(res, { ok: true, mode: sessionMediaMode })
+    }
+    // The asset bytes the content route has served since the last switch (the lazy-paging gate).
+    if (p === '/__fixture/session-media-hits') {
+      return json(res, { hits: [...mediaContentHits] })
+    }
     if (p === '/__fixture/opencode-snapshot') {
       const text = url.searchParams.get('text')
       opencodeSnapshotText = text && text.trim() ? text : 'Fixture lead conversation. '
@@ -2756,6 +2962,8 @@ const server = createServer(async (req, res) => {
       poolHostsMode = ''
       opencodeDown = false
       opencodeSnapshotText = 'Fixture lead conversation. '
+      sessionMediaMode = 'off'
+      mediaContentHits.length = 0
       boundGatesOn = false
       holdGateOn = false
       holdGateAnswer = null
