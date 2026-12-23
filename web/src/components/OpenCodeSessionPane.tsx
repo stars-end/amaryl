@@ -108,6 +108,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
     err,
     setErr,
     refresh,
+    reconnecting,
   } = useOpenCodeSessionStream({
     sessionId,
     server,
@@ -837,6 +838,18 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
               <span className={cn('sb-dot', isWorking ? 'sb-dot--live' : 'sb-dot--idle')} aria-hidden />
               <span className="truncate">{displayName}</span>
             </span>
+            {reconnecting && (
+              <span
+                role="status"
+                aria-live="polite"
+                data-testid="opencode-reconnecting-pill"
+                title="Showing the cached snapshot until OpenCode reconnects"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+              >
+                <span className="inline-block size-1.5 rounded-full bg-[var(--color-accent-ink)]" aria-hidden />
+                Reconnecting...
+              </span>
+            )}
             </div>
 
             {chrome && (

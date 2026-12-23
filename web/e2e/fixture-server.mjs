@@ -196,6 +196,8 @@ let workerMix = 'default'
 let poolHostsMode = ''
 /** Served as `opencode: 'down'` (the real backend's watchdog verdict) until the next mix pick. */
 let opencodeDown = false
+/** Synthetic first user message in every OpenCode session's live SSE snapshot (tests can vary it). */
+let opencodeSnapshotText = 'Fixture lead conversation. '
 
 function workersFor(repo) {
   const base = WORKERS[repo] ?? []
@@ -2331,7 +2333,7 @@ const server = createServer(async (req, res) => {
         cwd: '/fixtures',
         state: 'idle',
         updated_at: now(),
-        messages: [{ id: `${id}-m0`, role: 'user', text: 'Fixture lead conversation. ', at: now() }, { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', at: now() }],
+        messages: [{ id: `${id}-m0`, role: 'user', text: opencodeSnapshotText, at: now() }, { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', at: now() }],
         permissions: [],
         has_more: false,
         cursor: null,
@@ -2519,10 +2521,16 @@ const server = createServer(async (req, res) => {
       broadcastQueue()
       return json(res, { ok: true, answered: holdGate.id })
     }
+    if (p === '/__fixture/opencode-snapshot') {
+      const text = url.searchParams.get('text')
+      opencodeSnapshotText = text && text.trim() ? text : 'Fixture lead conversation. '
+      return json(res, { ok: true, text: opencodeSnapshotText })
+    }
     if (p === '/__fixture/reset') {
       workerMix = 'default'
       poolHostsMode = ''
       opencodeDown = false
+      opencodeSnapshotText = 'Fixture lead conversation. '
       boundGatesOn = false
       holdGateOn = false
       holdGateAnswer = null

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getOpenCodeMessages } from '../api'
 import type { OpenCodeMessage, OpenCodeSessionSnapshot } from '../types'
+import {
+  readCachedSessionSnapshot,
+  writeCachedSessionSnapshot,
+} from '../sessions/sessionSnapshotCache'
 import { createAgyFrameBatcher } from './agyStreamState'
 import {
   appendOptimisticOpenCodeMessage,
@@ -43,9 +47,18 @@ export function useOpenCodeSessionStream({
   const [snap, setSnapRaw] = useState<OpenCodeSessionSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState('')
+  const [live, setLive] = useState(false)
 
   const receivedAnyRef = useRef(false)
+  const hasLiveRef = useRef(false)
   const prevKeyRef = useRef(`${sessionId}:${server}`)
+  const writeTimerRef = useRef<number | null>(null)
+  const lastWrittenKeyRef = useRef('')
+
+  const markLive = useCallback(() => {
+    hasLiveRef.current = true
+    setLive(true)
+  }, [])
 
   const setSnap = useCallback((next: OpenCodeSessionSnapshot | null) => {
     if (next === null) {
@@ -53,8 +66,9 @@ export function useOpenCodeSessionStream({
       return
     }
     receivedAnyRef.current = true
+    markLive()
     setSnapRaw((prev) => reconcileOpenCodeSnapshot(prev, next))
-  }, [])
+  }, [markLive])
 
   const appendOptimistic = useCallback(
     (msg: OpenCodeMessage) => {
@@ -79,6 +93,7 @@ export function useOpenCodeSessionStream({
     try {
       const data = await getOpenCodeMessages(sessionId, { server })
       receivedAnyRef.current = true
+      markLive()
       setSnapRaw((prev) => reconcileOpenCodeSnapshot(prev, data))
       setErr(data.error || '')
     } catch (e) {
@@ -86,19 +101,66 @@ export function useOpenCodeSessionStream({
     } finally {
       setLoading(false)
     }
-  }, [sessionId, server])
+  }, [sessionId, server, markLive])
 
   useEffect(() => {
     const key = `${sessionId}:${server}`
     const changed = prevKeyRef.current !== key
     prevKeyRef.current = key
     receivedAnyRef.current = false
+    hasLiveRef.current = false
     setErr('')
     if (changed) {
       setSnapRaw(null)
       setLoading(true)
+      setLive(false)
     }
   }, [sessionId, server, reloadKey])
+
+  // Stale-while-revalidate: paint the last cached snapshot immediately on a
+  // cold launch (before the SSE snapshot arrives), then let the live stream
+  // reconcile over it.
+  useEffect(() => {
+    if (!active || !sessionId) return
+    let cancelled = false
+    const key = `${sessionId}:${server}`
+    void readCachedSessionSnapshot(sessionId, server).then((cached) => {
+      if (cancelled || !cached || hasLiveRef.current) return
+      if (prevKeyRef.current !== key) return
+      setSnapRaw((prev) => prev ?? cached)
+      setLoading(false)
+      setLive(false)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [active, sessionId, server])
+
+  // Persist viewed snapshots (bounded LRU in IndexedDB); first snapshot writes
+  // immediately, later stream deltas are debounced.
+  useEffect(() => {
+    if (!snap || !sessionId) return
+    const key = `${sessionId}:${server}`
+    if (writeTimerRef.current !== null) {
+      window.clearTimeout(writeTimerRef.current)
+      writeTimerRef.current = null
+    }
+    if (lastWrittenKeyRef.current !== key) {
+      lastWrittenKeyRef.current = key
+      void writeCachedSessionSnapshot(sessionId, server, snap)
+      return
+    }
+    writeTimerRef.current = window.setTimeout(() => {
+      writeTimerRef.current = null
+      void writeCachedSessionSnapshot(sessionId, server, snap)
+    }, 300)
+    return () => {
+      if (writeTimerRef.current !== null) {
+        window.clearTimeout(writeTimerRef.current)
+        writeTimerRef.current = null
+      }
+    }
+  }, [snap, sessionId, server])
 
   useEffect(() => {
     if (!active || !sessionId) return
@@ -110,6 +172,7 @@ export function useOpenCodeSessionStream({
           try {
             const parsed = JSON.parse(snapshotRaw) as OpenCodeSessionSnapshot
             receivedAnyRef.current = true
+            markLive()
             setSnapRaw((prev) => {
               const reconciled = reconcileOpenCodeSnapshot(prev, parsed)
               return deltas.length > 0
@@ -127,6 +190,7 @@ export function useOpenCodeSessionStream({
           return
         }
         if (deltas.length > 0) {
+          markLive()
           setSnapRaw((prev) =>
             applyOpenCodeDeltaEvents(prev, deltas as unknown as OpenCodeStreamDelta[]),
           )
@@ -164,6 +228,8 @@ export function useOpenCodeSessionStream({
       })
 
     const onStreamErr = (ev: Event) => {
+      hasLiveRef.current = false
+      setLive(false)
       const dataStr = (ev as MessageEvent).data
       if (typeof dataStr === 'string' && dataStr) {
         try {
@@ -197,7 +263,9 @@ export function useOpenCodeSessionStream({
       es.close()
       document.removeEventListener('visibilitychange', onVis)
     }
-  }, [active, sessionId, server, reloadKey, refresh])
+  }, [active, sessionId, server, reloadKey, refresh, markLive])
+
+  const reconnecting = snap !== null && !live
 
   return {
     snap,
@@ -210,5 +278,6 @@ export function useOpenCodeSessionStream({
     err,
     setErr,
     refresh,
+    reconnecting,
   }
 }
