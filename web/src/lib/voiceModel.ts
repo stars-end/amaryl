@@ -63,7 +63,7 @@ export type TranscriptInsertMode = 'append' | 'caret'
  * and joined to whatever is already there with a space. An empty transcript leaves
  * the draft untouched so a mis-tap never wipes typed work.
  */
-export function insertTranscript(draft: string, transcript: string, mode: TranscriptInsertMode = 'append', caret?: number): string {
+export function insertTranscript(draft: string, transcript: string | null | undefined, mode: TranscriptInsertMode = 'append', caret?: number): string {
   const clean = normalizeTranscript(transcript)
   if (!clean) return draft
   if (mode === 'append') {
@@ -78,9 +78,9 @@ export function insertTranscript(draft: string, transcript: string, mode: Transc
   return `${left}${clean}${right}`
 }
 
-/** One paragraph: line breaks and repeated spaces collapse, surrounding punctuation-free whitespace is trimmed. */
-export function normalizeTranscript(transcript: string): string {
-  return transcript.replace(/\s+/g, ' ').trim()
+/** One paragraph: line breaks and repeated spaces collapse, surrounding whitespace is trimmed. A missing value is ''. */
+export function normalizeTranscript(transcript: string | null | undefined): string {
+  return typeof transcript === 'string' ? transcript.replace(/\s+/g, ' ').trim() : ''
 }
 
 export type VoiceErrorKind = 'unavailable' | 'refused' | 'empty' | 'network' | 'permission'
@@ -114,12 +114,13 @@ export function speechUnavailable(status: number): boolean {
 
 // --- Readback -----------------------------------------------------------------
 
+/** Every field is optional-tolerant: the card's own values are partial on a legacy ask. */
 export interface BriefReadbackInput {
-  name: string
-  headline: string
-  tracks: ReadonlyArray<{ name: string; status: string }>
-  merged: number
-  closed: number
+  name?: string | null
+  headline?: string | null
+  tracks?: ReadonlyArray<{ name?: string | null; status?: string | null }> | null
+  merged?: number | null
+  closed?: number | null
 }
 
 /** What a briefing says aloud: its name, headline, each track by name and status, then today's counts. */
@@ -129,21 +130,23 @@ export function briefReadbackText(input: BriefReadbackInput): string {
   const headline = normalizeTranscript(input.headline)
   if (name) parts.push(`${name} briefing.`)
   if (headline && !/^no brief published/i.test(headline)) parts.push(headline)
-  const tracks = input.tracks.filter((t) => normalizeTranscript(t.name))
+  const tracks = (input.tracks || []).filter((t) => normalizeTranscript(t.name))
   if (tracks.length > 0) {
     parts.push(`Tracks: ${tracks.map((t) => `${normalizeTranscript(t.name)}, ${normalizeTranscript(t.status)}`).join('. ')}.`)
   }
-  parts.push(`${input.merged} ${input.merged === 1 ? 'pull request' : 'pull requests'} merged today, ${input.closed} closed.`)
+  const merged = typeof input.merged === 'number' ? input.merged : 0
+  const closed = typeof input.closed === 'number' ? input.closed : 0
+  parts.push(`${merged} ${merged === 1 ? 'pull request' : 'pull requests'} merged today, ${closed} closed.`)
   return parts.join(' ')
 }
 
 export interface DecisionReadbackInput {
-  headline: string
+  headline?: string | null
   /** The question itself, when it came from a comment. */
-  question?: string
-  recommended?: string
-  why?: string
-  options: ReadonlyArray<string>
+  question?: string | null
+  recommended?: string | null
+  why?: string | null
+  options?: ReadonlyArray<string | null | undefined> | null
 }
 
 /** What a Needs Decision card says aloud: the headline, the question, the options, then the recommendation and why. */
@@ -153,7 +156,7 @@ export function decisionReadbackText(input: DecisionReadbackInput): string {
   if (headline) parts.push(headline)
   const question = normalizeTranscript(input.question ?? '')
   if (question && question !== headline) parts.push(question)
-  const options = input.options.map((o) => normalizeTranscript(o)).filter(Boolean)
+  const options = (input.options || []).map((o) => normalizeTranscript(o)).filter(Boolean)
   if (options.length > 0) parts.push(`Options: ${options.join('; ')}.`)
   const recommended = normalizeTranscript(input.recommended ?? '')
   if (recommended) parts.push(`Recommended: ${recommended}.`)
@@ -163,7 +166,7 @@ export function decisionReadbackText(input: DecisionReadbackInput): string {
 }
 
 /** The text is the identity: two renderings of one briefing share a cache entry, a changed one never reuses stale speech. */
-export function readbackCacheKey(text: string): string {
+export function readbackCacheKey(text: string | null | undefined): string {
   return `speech:${readbackSha(text)}`
 }
 
@@ -174,12 +177,13 @@ export function readbackCacheKey(text: string): string {
  * change whenever one word of the briefing changes. Collisions only cost one
  * re-synthesis, never a wrong readback, because the cached entry also stores its text.
  */
-export function readbackSha(text: string): string {
+export function readbackSha(text: string | null | undefined): string {
   // Two 32-bit lanes stand in for one 64-bit word: JavaScript numbers lose the low bits past 2^53.
   let h1 = 0x811c9dc5
   let h2 = 0x01000193
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i)
+  const s = typeof text === 'string' ? text : ''
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i)
     h1 = (h1 ^ c) >>> 0
     h1 = Math.imul(h1, 0x01000193) >>> 0
     h2 = (h2 ^ ((c + 0x9e3779b9 + i) >>> 0)) >>> 0

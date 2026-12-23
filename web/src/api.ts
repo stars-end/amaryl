@@ -1364,3 +1364,116 @@ export async function getArtifactFile(artifactId: string, fileName: string): Pro
   }
   return res.text()
 }
+
+// --- Voice: hold-to-talk transcription and briefing readback (amaryl/audio.py) ---
+//
+// Both are reads in effect: a transcript only lands in a composer draft (never sent
+// without the founder's confirmation) and speech is readback of text already on screen,
+// so neither signs a write challenge. The audio body goes straight to the proxy, which
+// forwards it in memory and never retains it; nothing here caches a recording.
+
+export interface AudioCapabilities {
+  transcription: boolean
+  speech: boolean
+}
+
+export interface AudioTarget {
+  server?: string
+  pool_host?: string
+}
+
+function audioQuery(target: AudioTarget = {}): string {
+  const params = new URLSearchParams()
+  const server = (target.server || '').trim()
+  const host = (target.pool_host || '').trim()
+  if (server && server !== 'local') params.set('server', server)
+  if (host) params.set('pool_host', host)
+  const qs = params.toString()
+  return qs ? `?${qs}` : ''
+}
+
+/** Which voice controls to show. Anything unusable is simply false; this never throws for a missing endpoint. */
+export async function getAudioCapabilities(target: AudioTarget = {}): Promise<AudioCapabilities> {
+  try {
+    const res = await fetch(`/api/audio/capabilities${audioQuery(target)}`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    if (!res.ok) return { transcription: false, speech: false }
+    const data: unknown = await res.json()
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { transcription: false, speech: false }
+    const record = data as Record<string, unknown>
+    return { transcription: record.transcription === true, speech: record.speech === true }
+  } catch {
+    return { transcription: false, speech: false }
+  }
+}
+
+/**
+ * Transcribe one recorded clip through the Amaryl proxy. The body is the audio
+ * and its type is the Content-Type, so the server can refuse a wrong or
+ * oversized clip before reading a byte. Throws an ApiError carrying the status
+ * (503 = unavailable, 413 = too long, 415 = unreadable, 422 = nothing heard).
+ */
+export async function transcribeAudio(
+  audio: Blob,
+  opts: AudioTarget & { language?: string } = {},
+): Promise<string> {
+  const params = new URLSearchParams(audioQuery(opts).replace(/^\?/, ''))
+  const language = (opts.language || '').trim()
+  if (language) params.set('language', language)
+  const qs = params.toString()
+  let res: Response
+  try {
+    res = await fetch(`/api/audio/transcription${qs ? `?${qs}` : ''}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': audio.type || 'audio/webm', Accept: 'application/json' },
+      body: audio,
+    })
+  } catch {
+    throw new Error(UNREACHABLE)
+  }
+  observeServerBuildHeader(res.headers.get('X-Amaryl-Build'))
+  let data: unknown = null
+  try {
+    data = await res.json()
+  } catch {
+    data = null
+  }
+  const detail =
+    data && typeof data === 'object' && !Array.isArray(data) && typeof (data as { detail?: unknown }).detail === 'string'
+      ? (data as { detail: string }).detail
+      : undefined
+  if (!res.ok) throw failure(res.status, detail, 'Failed to transcribe the recording')
+  const text = data && typeof data === 'object' ? (data as { text?: unknown }).text : undefined
+  return typeof text === 'string' ? text : ''
+}
+
+/** One readback's audio, straight from the proxy. The proxy does not cache; the caller does, per briefing SHA. */
+export async function synthesizeSpeech(text: string, target: AudioTarget = {}): Promise<{ blob: Blob; contentType: string }> {
+  let res: Response
+  try {
+    res = await fetch('/api/audio/speech', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'audio/*' },
+      body: JSON.stringify({ text, ...(target.server ? { server: target.server } : {}), ...(target.pool_host ? { pool_host: target.pool_host } : {}) }),
+    })
+  } catch {
+    throw new Error(UNREACHABLE)
+  }
+  observeServerBuildHeader(res.headers.get('X-Amaryl-Build'))
+  if (!res.ok) {
+    let detail: string | undefined
+    try {
+      const parsed = (await res.json()) as { detail?: unknown }
+      if (typeof parsed.detail === 'string') detail = parsed.detail
+    } catch {
+      detail = undefined
+    }
+    throw failure(res.status, detail, 'Failed to read this aloud')
+  }
+  const blob = await res.blob()
+  return { blob, contentType: res.headers.get('content-type') || 'audio/mpeg' }
+}
