@@ -251,6 +251,60 @@ def test_wheel_from_clean_checkout_bundles_web_dist(tmp_path: Path) -> None:
     assert "__AMARYL_BUILD__" not in index + sw
 
 
+def _bundle(tmp_path: Path, name: str, build_id: str) -> Path:
+    """A minimal but servable bundle: index.html, sw.js and the hashed entry it references."""
+    dist = tmp_path / name
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text(
+        f'<meta name="amaryl-build" content="{build_id}" />'
+        f'<script type="module" src="/assets/index-{build_id}.js"></script>',
+        encoding="utf-8",
+    )
+    (dist / "assets" / f"index-{build_id}.js").write_text("console.log(1)", encoding="utf-8")
+    (dist / "sw.js").write_text(f"const CACHE = 'amaryl-shell-{build_id}';", encoding="utf-8")
+    return dist
+
+
+def _wheel_web_dist(wheel: Path) -> set[str]:
+    with zipfile.ZipFile(wheel) as zf:
+        return {n for n in zf.namelist() if n.startswith("amaryl/web_dist/")}
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AMARYL_TEST_BUILD_WHEEL"), reason="set AMARYL_TEST_BUILD_WHEEL=1 after npm run build (CI wheel job)"
+)
+def test_wheel_carries_only_the_current_bundle_on_a_long_lived_checkout(tmp_path: Path) -> None:
+    """A deploy host builds wheel after wheel from one checkout, and `build/` (gitignored)
+    survives every one of them. setuptools' build_py only ever copies INTO build/lib, so
+    each bundle whose hashed assets changed since the last deploy left its old files
+    there, and the wheel shipped the union: about 5800 assets after enough deploys, old
+    ones included. Vite already replaces amaryl/web_dist itself, so the stale files come
+    from build/lib alone, and the wheel must hold exactly the current bundle."""
+    root = tmp_path / "checkout"
+    for rel in ("pyproject.toml", "MANIFEST.in", "build_backend/__init__.py", "amaryl/__init__.py", "amaryl/web/bundle.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, root / rel)
+    (root / "README.md").write_text("amaryl\n", encoding="utf-8")
+
+    def build(source: Path) -> set[str]:
+        shutil.rmtree(root / "amaryl" / "web_dist", ignore_errors=True)
+        shutil.copytree(source, root / "amaryl" / "web_dist")
+        out = tmp_path / "dist"
+        shutil.rmtree(out, ignore_errors=True)
+        cmd = [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(out), str(root)]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+        (wheel,) = out.glob("amaryl-*.whl")
+        return _wheel_web_dist(wheel)
+
+    old, new = _bundle(tmp_path, "old", "0000aaaa"), _bundle(tmp_path, "new", "bbbb1111")
+    assert build(old) == {f"amaryl/web_dist/{p.relative_to(old).as_posix()}" for p in old.rglob("*") if p.is_file()}
+    # The next deploy: the current bundle no longer has the old hashed asset, but build/lib still does.
+    assert build(new) == {f"amaryl/web_dist/{p.relative_to(new).as_posix()}" for p in new.rglob("*") if p.is_file()}, (
+        "the wheel still carries assets from a previous build's bundle (stale build/lib/amaryl/web_dist)"
+    )
+
+
 def test_sdist_includes_build_backend_and_package_data(tmp_path: Path) -> None:
     """The in-tree backend must be in the sdist, or a wheel cannot be built from it."""
     manifest = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
