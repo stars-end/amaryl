@@ -251,3 +251,23 @@ export function artifactArrivalCopy(title: string): { title: string; body: strin
     actionLabel: 'Open',
   }
 }
+
+// ---- The artifact a route is showing ----
+
+/** The two routes that display one stored artifact: the gallery's viewer, and the guided review. */
+export type ArtifactRoute = { name: 'artifacts' | 'review'; artifactId?: string }
+
+/**
+ * The artifact a route is showing, or undefined when it shows none. Read off the
+ * route rather than from a click, so every way of arriving there counts: an
+ * Inbox row's Open review, a PR link's, and a pasted deep link alike.
+ *
+ * Both routes carry an `artifactId`, and the two name different things. The
+ * gallery's is the artifact its viewer is displaying; the review's is the
+ * stored review its viewer has loaded. Either way the founder is reading that
+ * artifact, so it is read and the badge clears for it. Leaving the review route
+ * out is leaving the badge on after the thing it counts was opened.
+ */
+export function openRouteArtifactId(route: ArtifactRoute): string | undefined {
+  return route.artifactId || undefined
+}

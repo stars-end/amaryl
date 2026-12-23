@@ -22,6 +22,7 @@ import {
   loadKnownArtifacts,
   loadSeenArtifacts,
   markArtifactSeen,
+  openRouteArtifactId,
   saveKnownArtifacts,
   saveSeenArtifacts,
   unreadArtifactIds,
@@ -225,6 +226,34 @@ describe('opening an artifact marks it read', () => {
     const dup = [manifest({ id: hex(1) }), manifest({ id: hex(1) }), { id: 'bad', status: 'ready' } as unknown as ArtifactManifest]
     assert.deepEqual(unreadArtifactIds(dup, { reviewed: new Set(), seen: new Set() }), [hex(1)])
     assert.deepEqual(unreadArtifactIds(null, { reviewed: new Set(), seen: new Set() }), [])
+  })
+})
+
+describe('the artifact a route is showing is open, so it is read', () => {
+  // Read off the route rather than from a click, so every way of arriving on a
+  // route counts: an Inbox row's Open review, a PR link's, and a pasted deep link.
+  // Both artifact-bearing routes carry an `artifactId`, and the two name different
+  // things: the gallery's is the artifact it is displaying, the review's is the
+  // stored review its viewer has loaded. Either way the founder is reading it.
+  const routeOf = (name: 'artifacts' | 'review', artifactId?: string) => ({ name, ...(artifactId ? { artifactId } : {}) })
+
+  it('names the artifact the gallery route is displaying', () => {
+    assert.equal(openRouteArtifactId(routeOf('artifacts', hex(1))), hex(1))
+  })
+
+  it('names the artifact the review route has loaded, like the gallery', () => {
+    // The guided review viewer IS the artifact, shown: opening it is reading it. To
+    // leave this out is to leave the badge on after the founder opened the thing.
+    assert.equal(openRouteArtifactId(routeOf('review', hex(1))), hex(1))
+  })
+
+  it('names nothing on a route that names no artifact, or is not an artifact route', () => {
+    assert.equal(openRouteArtifactId(routeOf('artifacts')), undefined)
+    assert.equal(openRouteArtifactId(routeOf('review')), undefined)
+    assert.equal(openRouteArtifactId({ name: 'home' } as never), undefined)
+    assert.equal(openRouteArtifactId({ name: 'session', target: 'lumen-park:oc' } as never), undefined)
+    // The gallery's repo filter is not an artifact, and a session's target is not one.
+    assert.equal(openRouteArtifactId({ name: 'artifacts', repo: 'lumen-park' } as never), undefined)
   })
 })
 

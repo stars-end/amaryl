@@ -31,11 +31,14 @@
  *   7. the poll runs on EVERY route: on a session, with the rail closed, an
  *      arrival still raises the toast and the badge still counts it (no focus
  *      nudge and no refresh: the app's own interval finds it);
+ *   8. opening a review clears the badge: by Open review from an Inbox row
+ *      (openReview), and by a deep link to `#/review?artifact=<id>`;
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { ARTIFACT_DRAFT_HTML_PATH } from './artifactFixture.mjs'
+import { REVIEW_ARTIFACT_PATH } from './reviewFixture.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
 const SHOTS = process.env.SHOTS_DIR || ''
@@ -53,6 +56,7 @@ const hostErrors = []
 
 const BASELINE_TITLE = 'Checkout flow baseline'
 const ARRIVAL_TITLE = 'Pricing spec draft'
+const REVIEW_TITLE = 'Checkout flow review'
 const INBOX = 'main.am-main [data-testid="unified-inbox"]'
 const RAIL = '[data-testid="inbox-rail"]'
 const LINK = '[data-testid="inbox-rail-artifacts"]'
@@ -632,6 +636,82 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
     else log(`${label}: the badge ${expected === 1 ? 'counts the arrival on the session route (1)' : 'cleared for the artifact Open showed'}`)
     await ctx.close()
   }
+}
+
+// ---- 8: opening a review clears the badge ----
+// A stored review is an artifact like any other and is counted by the badge. The
+// reported defect: Open review routes to `#/review?artifact=<id>`, and both that
+// action and the route it lands on left the seen mark alone, so the badge stayed.
+// Two ways onto the route, because both must count: the action (openReview) and a
+// pasted deep link. The badge is read in the rail, opened after the review has loaded.
+{
+  const label = 'review clears the badge'
+  const publishReview = async () => {
+    const ingest = await fetch(`${BASE}/api/artifacts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ repo: 'lumen-park', title: REVIEW_TITLE, ownerTarget: SESSION_TARGET, ownerHarness: 'opencode', files: [REVIEW_ARTIFACT_PATH] }),
+    })
+    if (!ingest.ok) {
+      fail(`${label}: the fixture did not publish the review (${ingest.status})`)
+      return null
+    }
+    return ingest.json()
+  }
+
+  // 8a. Open review from an Inbox row (the `openReview` action).
+  const action = await newPage({ width: 1440, height: 900 })
+  await resetAndSeedBaseline()
+  await loadHome(action.page)
+  const review = await publishReview()
+  if (!review?.id) {
+    fail(`${label}: the review has no id`)
+  } else {
+    // The review arrives live, so it is unread and counted.
+    await wakeListing(action.page)
+    await action.page.locator(ROW, { hasText: REVIEW_TITLE }).waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label} (row): the review is not in the Inbox`))
+    await openRail(action.page, 'laptop')
+    const before = await pillCount(action.page)
+    if (before !== 1) fail(`${label} (row): the badge reads ${before} before Open review, expected 1`)
+    else log(`${label} (row): the badge counts the unread review (1)`)
+    // Dismiss the arrival toast's slot so the click is on the row's own action.
+    await action.page.waitForTimeout(5800)
+    const openReviewBtn = action.page.locator('main.am-main [data-testid="inbox-row-open-review"]').first()
+    await openReviewBtn.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label} (row): the Inbox row offers no Open review`))
+    if (await openReviewBtn.count()) {
+      await openReviewBtn.click()
+      await action.page.locator('[data-testid="guided-review"]').waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail(`${label} (row): Open review did not open the guided review`))
+      await action.page.waitForTimeout(400)
+      // The route change closed the overlay rail; open it and read the badge.
+      await openRail(action.page, 'laptop')
+      const afterAction = await pillCount(action.page)
+      if (afterAction !== 0) fail(`${label} (row): the badge reads ${afterAction} after Open review, expected it cleared`)
+      else log(`${label} (row): Open review clears the badge`)
+    }
+  }
+  await action.ctx.close()
+
+  // 8b. A deep link to the review (`#/review?artifact=<id>`): the route alone marks it.
+  const link = await newPage({ width: 1440, height: 900 })
+  await resetAndSeedBaseline()
+  await loadHome(link.page)
+  const deepLinked = await publishReview()
+  if (!deepLinked?.id) {
+    fail(`${label}: the deep-linked review has no id`)
+  } else {
+    await wakeListing(link.page)
+    await openRail(link.page, 'laptop')
+    const beforeLink = await pillCount(link.page)
+    if (beforeLink !== 1) fail(`${label} (deep link): the badge reads ${beforeLink} before the deep link, expected 1`)
+    await link.page.goto(`${BASE}/#/review?artifact=${deepLinked.id}`)
+    await link.page.locator('[data-testid="guided-review"]').waitFor({ state: 'visible', timeout: 15000 }).catch(() => fail(`${label} (deep link): the guided review did not load`))
+    await link.page.waitForTimeout(400)
+    await openRail(link.page, 'laptop')
+    const afterLink = await pillCount(link.page)
+    if (afterLink !== 0) fail(`${label} (deep link): the badge reads ${afterLink} after the deep link, expected it cleared`)
+    else log(`${label} (deep link): a deep link to the review clears the badge`)
+  }
+  await link.ctx.close()
 }
 
 await browser.close()

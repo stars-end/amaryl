@@ -76,7 +76,7 @@ import {
 import { performFullReload, resolveBootBuildId, shouldReloadOnRefresh } from './hooks/refreshModel'
 import { useSessionNotifications } from './hooks/useSessionNotifications'
 import { useArtifactAlerts } from './hooks/useArtifactAlerts'
-import { artifactArrivalCopy, type ArrivedArtifact } from './lib/artifactAlerts'
+import { artifactArrivalCopy, openRouteArtifactId, type ArrivedArtifact } from './lib/artifactAlerts'
 import {
   loadTurnSeenMap,
   recordTurnSeen,
@@ -1829,15 +1829,17 @@ export function App() {
     },
   })
   const markArtifactSeen = artifactAlerts.markSeen
-  // A deep link to one artifact (`#/artifacts?a=<id>`) is opening it as surely as
-  // selecting it in the gallery: the viewer is showing it, so the badge clears for it.
-  // Read off the route rather than from a click, so every way of arriving there counts.
-  // `onArtifactsRoute` narrows to the gallery's own route: a review deep link carries an
-  // `artifactId` too, and is not this.
-  const openGalleryArtifactId = onArtifactsRoute ? route.artifactId : undefined
+  // The artifact a route is showing is open: the viewer is displaying it, so the badge
+  // clears for it. Read off the route rather than from a click, so every way of arriving
+  // there counts (an Inbox row, a PR link, a pasted deep link). Both artifact routes
+  // qualify, each through its own `artifactId`: the gallery's is the artifact its viewer
+  // shows, and the review's is the stored review the guided viewer has loaded. The
+  // decision is lib/artifactAlerts.ts's, in one place.
+  const openRouteArtifact = route.name === 'artifacts' || route.name === 'review' ? route : null
+  const openRouteArtifactIdNow = openRouteArtifact ? openRouteArtifactId(openRouteArtifact) : undefined
   useEffect(() => {
-    if (openGalleryArtifactId) markArtifactSeen(openGalleryArtifactId)
-  }, [openGalleryArtifactId, markArtifactSeen])
+    if (openRouteArtifactIdNow) markArtifactSeen(openRouteArtifactIdNow)
+  }, [openRouteArtifactIdNow, markArtifactSeen])
 
   const markTurnSeen = useCallback(
     (refOrTarget: TargetTurnRef | string) => {
@@ -3179,6 +3181,10 @@ export function App() {
     setDetailId(null)
     setDetailListIds([])
     if (railOverlay) closeFeed()
+    // Opening a review is reading it: mark it seen here, and not only in the route
+    // effect above, so the badge clears on the click itself. The effect still covers
+    // a deep link, which never passes through here.
+    markArtifactSeen(artifactId)
     navigate({ name: 'review', artifactId })
   }
   const renderAsk = (item: QueueItem | null, surface: 'main' | 'rail') => {
