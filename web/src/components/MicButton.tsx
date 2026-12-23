@@ -54,15 +54,16 @@ export const MicButton = memo(function MicButton({ inputRef, onTranscript, class
       holdRef.current = mode
       const el = inputRef.current
       caretRef.current = el ? el.selectionStart ?? undefined : undefined
-      await recorder.start()
-      if (recorder.state === 'idle' && holdRef.current === mode) holdRef.current = 'none'
+      // The recorder says whether it started. Reading `recorder.state` here would see the
+      // render this closure was built on (still idle), and end a hold that is in fact running.
+      const started = await recorder.start()
+      if (!started && holdRef.current === mode) holdRef.current = 'none'
     },
     [inputRef, recorder],
   )
 
   const end = useCallback(async () => {
-    const mode = holdRef.current
-    if (mode === 'none') return
+    if (holdRef.current === 'none') return
     holdRef.current = 'none'
     const text = await recorder.stop()
     if (text) onTranscript(text, caretRef.current)

@@ -28,7 +28,8 @@ export interface VoiceRecorder {
   error: VoiceError | null
   /** True when the last failure was a 503: the caller hides the mic for this session. */
   unavailable: boolean
-  start: () => Promise<void>
+  /** Resolves true only when a recorder is now running; false (with `error` set) when it never started. */
+  start: () => Promise<boolean>
   stop: () => Promise<string | null>
   /** Drop the clip without uploading it (a cancelled hold, an unmount). */
   cancel: () => void
@@ -115,20 +116,20 @@ export function useVoiceRecorder(): VoiceRecorder {
     }
   }, [release, stopTimer])
 
-  const start = useCallback(async () => {
-    if (recorderRef.current) return
+  const start = useCallback(async (): Promise<boolean> => {
+    if (recorderRef.current) return false
     setError(null)
     const devices = navigator.mediaDevices
     if (!devices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setError({ kind: 'permission', message: 'This browser cannot record audio.' })
-      return
+      return false
     }
     let stream: MediaStream
     try {
       stream = await devices.getUserMedia({ audio: true })
     } catch (err) {
       setError(permissionError(err instanceof DOMException ? err.name : undefined))
-      return
+      return false
     }
     const mime = supportedMime()
     let recorder: MediaRecorder
@@ -141,7 +142,7 @@ export function useVoiceRecorder(): VoiceRecorder {
       } catch (err) {
         for (const track of stream.getTracks()) track.stop()
         setError(permissionError(err instanceof DOMException ? err.name : undefined))
-        return
+        return false
       }
     }
     mimeRef.current = recorder.mimeType || mime || 'audio/webm'
@@ -157,6 +158,7 @@ export function useVoiceRecorder(): VoiceRecorder {
     setState('recording')
     timerRef.current = setInterval(() => setElapsedMs(Date.now() - startedAtRef.current), 200)
     capRef.current = setTimeout(() => void finish(), MAX_RECORDING_MS)
+    return true
   }, [finish])
 
   const stop = useCallback(async (): Promise<string | null> => {
