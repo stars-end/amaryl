@@ -75,6 +75,17 @@ VALID: dict[str, dict] = {
             }
         ],
     },
+    "checklist": {
+        "kind": "checklist",
+        "title": "Release steps",
+        "items": [
+            {"label": "Unit tests pass", "status": "done", "note": "412 passed in 3.1s"},
+            {"label": "Integration suite queued", "status": "pending"},
+            {"label": "Waiting on security sign-off", "status": "blocked", "note": "Owner review pending"},
+            {"label": "Canary rollout", "status": "failed", "note": "Replica lag peaked at 4.2s"},
+            {"label": "Docs refresh", "status": "skipped"},
+        ],
+    },
 }
 
 
@@ -549,6 +560,87 @@ def test_diff_is_validated_through_extraction() -> None:
         {"kind": "diff", "mode": "unified", "hunks": [{"lines": [{"op": "add"}]}]},
         {"kind": "diff", "mode": "before_after", "before": "old"},
         {"kind": "diff", "mode": "unified", "title": "<b>bad</b>", "hunks": [{"lines": [{"op": "ctx", "text": "x"}]}]},
+    ):
+        rejected = W.extract_widgets(fence(obj))
+        assert rejected.widgets == []
+        assert rejected.rejections[0].reason in ("schema", "raw_html")
+
+
+def test_checklist_accepts_each_status_and_bounds() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for status in W.CHECKLIST_STATUSES:
+        obj = {"kind": "checklist", "items": [{"label": "Step", "status": status}]}
+        assert W.validate_widget(obj) == obj
+        assert W.validate_against_schema(obj, schema) == [], status
+    maxed = {
+        "kind": "checklist",
+        "title": "All the steps",
+        "items": [
+            {
+                "label": "x" * W.MAX_CHECKLIST_LABEL_CHARS,
+                "status": "done",
+                "note": "y" * W.MAX_CHECKLIST_NOTE_CHARS,
+            }
+        ] * W.MAX_CHECKLIST_ITEMS,
+    }
+    assert W.validate_widget(maxed) == maxed
+    assert W.validate_against_schema(maxed, schema) == []
+    literal = {
+        "kind": "checklist",
+        "title": "a & b and 3 > 2",
+        "items": [{"label": "check a + b", "status": "pending", "note": "1 + 2 and 3 > 2"}],
+    }
+    assert W.validate_widget(literal) == literal
+    assert W.validate_against_schema(literal, schema) == []
+    assert [w.widget["kind"] for w in W.extract_widgets(fence(VALID["checklist"])).widgets] == ["checklist"]
+
+
+def test_checklist_is_closed_at_every_depth() -> None:
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = json.loads(json.dumps(VALID["checklist"]))
+    empty_items = {"kind": "checklist", "items": [{"label": "Step", "status": "done"}]}
+    bad = [
+        {**good, "onclick": "alert(1)"},
+        {**good, "id": "widget-id-not-allowed"},
+        {**good, "items": [{**good["items"][0], "extra": 1}]},
+        {**good, "items": [{**good["items"][0], "detail": "old field", "meta": "old field"}]},
+        {"kind": "checklist", "items": []},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done"}] * 31},
+        {"kind": "checklist"},
+        {"kind": "checklist", "items": "not a list"},
+        {"kind": "checklist", "items": ["not an object"]},
+        {"kind": "checklist", "items": [{"label": "Step"}]},
+        {"kind": "checklist", "items": [{"status": "done"}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "complete"}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "pass"}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": True}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": 7}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": None}]},
+        {"kind": "checklist", "items": [{"label": "", "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": "   ", "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": True, "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": 7, "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": "x" * (W.MAX_CHECKLIST_LABEL_CHARS + 1), "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done", "note": ""}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done", "note": "   "}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done", "note": True}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done", "note": 7}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done", "note": "x" * (W.MAX_CHECKLIST_NOTE_CHARS + 1)}]},
+        {"kind": "checklist", "title": "<script>alert(1)</script>", "items": [{"label": "Step", "status": "done"}]},
+        {"kind": "checklist", "title": "&amp;", "items": [{"label": "Step", "status": "done"}]},
+        {"kind": "checklist", "title": True, "items": [{"label": "Step", "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": "<img src=x onerror=alert(1)>", "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": "<script>alert(1)</script>", "status": "done"}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done", "note": "see javascript:alert(1)"}]},
+        {"kind": "checklist", "items": [{"label": "Step", "status": "done", "note": "<b>bold</b>"}]},
+    ]
+    for obj in bad:
+        assert W.validate_against_schema(obj, schema), obj
+        with pytest.raises(W.WidgetError):
+            W.validate_widget(obj)
+    for obj in (
+        {"kind": "checklist", "items": [{"label": "Step", "status": "complete"}]},
+        {"kind": "checklist", "items": [{"label": "<b>bad</b>", "status": "done"}]},
     ):
         rejected = W.extract_widgets(fence(obj))
         assert rejected.widgets == []

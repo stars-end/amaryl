@@ -168,6 +168,18 @@ VALID = {
             }
         ],
     },
+    "checklist": {
+        "id": "checklist1",
+        "kind": "checklist",
+        "title": "Release checks",
+        "items": [
+            {"label": "Unit tests pass", "status": "done", "note": "412 passed in 3.1s"},
+            {"label": "Integration suite queued", "status": "pending"},
+            {"label": "Waiting on security sign-off", "status": "blocked", "note": "Owner review pending"},
+            {"label": "Canary rollout", "status": "failed", "note": "Replica lag peaked at 4.2s"},
+            {"label": "Docs refresh", "status": "skipped"},
+        ],
+    },
 }
 
 # Card option metadata as the producer/Amaryl store it: pipe-delimited labels (or a
@@ -560,6 +572,97 @@ def test_diff_artifact_renders_in_decision_view() -> None:
     view = D.build_decision_view(cfg, _issue(artifacts, _layout_one_row(["diff1"])), issue_id="gate-1")
     assert view is not None
     assert [a["kind"] for a in view["artifacts"]] == ["diff"]
+    assert view["warnings"] == []
+
+
+def test_checklist_accepts_each_status_and_bounds() -> None:
+    from amaryl import decision_artifacts as D
+    from amaryl import widgets as W
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    for status in W.CHECKLIST_STATUSES:
+        artifact = {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": status}]}
+        assert D.validate_artifact(artifact) == artifact
+        assert D.validate_against_schema(artifact, schema) == [], status
+    maxed = {
+        "id": "checkmax",
+        "kind": "checklist",
+        "title": "All the steps",
+        "items": [
+            {
+                "label": "x" * W.MAX_CHECKLIST_LABEL_CHARS,
+                "status": "done",
+                "note": "y" * W.MAX_CHECKLIST_NOTE_CHARS,
+            }
+        ] * W.MAX_CHECKLIST_ITEMS,
+    }
+    assert D.validate_artifact(maxed) == maxed
+    assert D.validate_against_schema(maxed, schema) == []
+    literal = {
+        "id": "checklit",
+        "kind": "checklist",
+        "title": "a & b and 3 > 2",
+        "items": [{"label": "check a + b", "status": "pending", "note": "1 + 2 and 3 > 2"}],
+    }
+    assert D.validate_artifact(literal) == literal
+    assert D.validate_against_schema(literal, schema) == []
+
+
+def test_checklist_is_closed_and_rejects_bad_shapes_and_markup() -> None:
+    from amaryl import decision_artifacts as D
+    from amaryl import widgets as W
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    good = copy.deepcopy(VALID["checklist"])
+    bad = [
+        {key: val for key, val in good.items() if key != "id"},
+        {**good, "id": "Bad-ID"},
+        {**good, "onclick": "alert(1)"},
+        {**good, "items": [{**good["items"][0], "extra": 1}]},
+        {**good, "items": [{**good["items"][0], "detail": "old field", "meta": "old field"}]},
+        {"id": "check1", "kind": "checklist", "items": []},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "done"}] * 31},
+        {"id": "check1", "kind": "checklist"},
+        {"id": "check1", "kind": "checklist", "items": "not a list"},
+        {"id": "check1", "kind": "checklist", "items": ["not an object"]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "complete"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "pass"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": True}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": 7}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": None}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "", "status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "   ", "status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": True, "status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": 7, "status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "x" * (W.MAX_CHECKLIST_LABEL_CHARS + 1), "status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "done", "note": ""}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "done", "note": True}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "done", "note": 7}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "done", "note": "x" * (W.MAX_CHECKLIST_NOTE_CHARS + 1)}]},
+        {**good, "title": "<script>alert(1)</script>"},
+        {**good, "title": "&amp;"},
+        {**good, "title": True},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "<img src=x onerror=alert(1)>", "status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "<script>alert(1)</script>", "status": "done"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "done", "note": "see javascript:alert(1)"}]},
+        {"id": "check1", "kind": "checklist", "items": [{"label": "Step", "status": "done", "note": "<b>bold</b>"}]},
+    ]
+    for obj in bad:
+        assert D.validate_against_schema(obj, schema), obj
+        with pytest.raises(D.DecisionArtifactError):
+            D.validate_artifact(obj)
+
+
+def test_checklist_artifact_renders_in_decision_view() -> None:
+    from amaryl import decision_artifacts as D
+
+    cfg = BoardConfig(demo=False)
+    artifacts = [copy.deepcopy(VALID["checklist"])]
+    view = D.build_decision_view(cfg, _issue(artifacts, _layout_one_row(["checklist1"])), issue_id="gate-1")
+    assert view is not None
+    assert [a["kind"] for a in view["artifacts"]] == ["checklist"]
     assert view["warnings"] == []
 
 

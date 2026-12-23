@@ -78,5 +78,16 @@
         ]
       }
     ]
+  },
+  "checklist": {
+    "kind": "checklist",
+    "title": "Release steps",
+    "items": [
+      {"label": "Unit tests pass", "status": "done", "note": "412 passed in 3.1s"},
+      {"label": "Integration suite queued", "status": "pending"},
+      {"label": "Waiting on security sign-off", "status": "blocked", "note": "Owner review pending"},
+      {"label": "Canary rollout", "status": "failed", "note": "Replica lag peaked at 4.2s"},
+      {"label": "Docs refresh", "status": "skipped"}
+    ]
   }
 }

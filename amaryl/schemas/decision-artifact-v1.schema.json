@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/stars-end/amaryl/main/amaryl/schemas/decision-artifact-v1.schema.json",
   "title": "Amaryl decision artifact v1",
-  "description": "One validated decision artifact on a human gate. The gate metadata key decision_artifacts holds a compact sorted JSON array of 1-8 of these (<= 24576 bytes); decision_layout holds an optional layout JSON (<= 4096 bytes, <= 24 nodes). Every object is closed at every depth. Text fields are plain text: no HTML tags, entities, script or javascript:/data: URLs. Inline artifacts (table, compare, diagram, gallery, kpi_strip, chart, diff) render client-side; live refs (live_pool, live_quota, live_evals, live_shipping, live_bead_tree) hydrate server-side from local readers only; Group C artifacts (param_picker, approval_matrix, at most one per card) validate and pass through display-only.",
+  "description": "One validated decision artifact on a human gate. The gate metadata key decision_artifacts holds a compact sorted JSON array of 1-8 of these (<= 24576 bytes); decision_layout holds an optional layout JSON (<= 4096 bytes, <= 24 nodes). Every object is closed at every depth. Text fields are plain text: no HTML tags, entities, script or javascript:/data: URLs. Inline artifacts (table, compare, diagram, gallery, kpi_strip, chart, diff, checklist) render client-side; live refs (live_pool, live_quota, live_evals, live_shipping, live_bead_tree) hydrate server-side from local readers only; Group C artifacts (param_picker, approval_matrix, at most one per card) validate and pass through display-only.",
   "type": "object",
   "oneOf": [
     {
@@ -46,6 +46,9 @@
     },
     {
       "$ref": "#/$defs/diff"
+    },
+    {
+      "$ref": "#/$defs/checklist"
     }
   ],
   "$defs": {
@@ -1251,6 +1254,77 @@
           }
         }
       ]
+    },
+    "checklistStatus": {
+      "enum": [
+        "done",
+        "pending",
+        "blocked",
+        "failed",
+        "skipped"
+      ]
+    },
+    "checklistLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^(?!\\s*$)(?![\\s\\S]*(?:<[\\s/]*[a-zA-Z!?]|&#?\\w+;|[\\s'\\\"(=](?:javascript|data)\\s*:))",
+      "description": "Checklist item label: plain text (<=200 chars)."
+    },
+    "checklistNote": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^(?!\\s*$)(?![\\s\\S]*(?:<[\\s/]*[a-zA-Z!?]|&#?\\w+;|[\\s'\\\"(=](?:javascript|data)\\s*:))",
+      "description": "Optional checklist item note: plain text (<=300 chars)."
+    },
+    "checklistItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "status"
+      ],
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/checklistLabel"
+        },
+        "status": {
+          "$ref": "#/$defs/checklistStatus"
+        },
+        "note": {
+          "$ref": "#/$defs/checklistNote"
+        }
+      }
+    },
+    "checklist": {
+      "description": "A compact read-only checklist: 1-30 items with a plain-text label and one status (done, pending, blocked, failed, skipped), each with an optional note. Status is shown as an icon plus a text label, never colour alone. Display only; never a gate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "items"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/artifactId"
+        },
+        "kind": {
+          "const": "checklist"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 30,
+          "items": {
+            "$ref": "#/$defs/checklistItem"
+          }
+        }
+      }
     }
   }
 }

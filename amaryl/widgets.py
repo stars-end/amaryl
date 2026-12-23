@@ -2,7 +2,7 @@
 
 A widget is a small, declarative JSON object an agent puts in its reply so the
 board can show it as a structured block (a choice list, a comparison, a table,
-a diagram, a gallery, a KPI strip, a chart or a diff). The wire format is one fenced code
+a diagram, a gallery, a KPI strip, a chart, a diff or a checklist). The wire format is one fenced code
 block:
 
     ```amaryl-widget
@@ -12,7 +12,7 @@ block:
 Rules, all enforced here on the server:
 
 - Exactly one JSON object per block; nothing but the block inside the fence.
-- ``kind`` is one of the eight known kinds and every other field must be one the
+- ``kind`` is one of the nine known kinds and every other field must be one the
   kind declares (no extra fields, at any depth).
 - Block size is capped in bytes, and so is the number of widgets per message.
 - Text fields are plain text: no HTML tags, no ``javascript:`` URLs, no
@@ -70,8 +70,13 @@ MAX_DIFF_LINES = 200
 MAX_DIFF_LINE_CHARS = 400
 MAX_DIFF_TEXT_CHARS = 4_000
 
+CHECKLIST_STATUSES = ("done", "pending", "blocked", "failed", "skipped")
+MAX_CHECKLIST_ITEMS = 30
+MAX_CHECKLIST_LABEL_CHARS = 200
+MAX_CHECKLIST_NOTE_CHARS = 300
+
 WIDGET_KINDS: tuple[str, ...] = (
-    "choices", "compare", "table", "diagram", "gallery", "kpi_strip", "chart", "diff",
+    "choices", "compare", "table", "diagram", "gallery", "kpi_strip", "chart", "diff", "checklist",
 )
 
 # Field sets per kind. `required` must be present; `optional` may be. Anything else is an error.
@@ -89,6 +94,10 @@ _SPEC: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "diff": (
         frozenset({"kind", "mode"}),
         frozenset({"title", "path", "language", "hunks", "before", "after"}),
+    ),
+    "checklist": (
+        frozenset({"kind", "items"}),
+        frozenset({"title"}),
     ),
 }
 
@@ -399,6 +408,38 @@ def validate_diff(obj: dict[str, Any], where: str, *, error_cls: type[Exception]
                 )
 
 
+_CHECKLIST_ITEM_FIELDS = frozenset({"label", "status", "note"})
+
+
+def validate_checklist(obj: dict[str, Any], where: str, *, error_cls: type[Exception] = WidgetError) -> None:
+    """Shared closed-shape validation for ``checklist`` (widget + decision artifact)."""
+    if "title" in obj:
+        _check_plain_text(obj["title"], f"{where}.title", max_chars=MAX_TITLE_CHARS, error_cls=error_cls)
+    items = obj.get("items")
+    if not isinstance(items, list) or not (1 <= len(items) <= MAX_CHECKLIST_ITEMS):
+        raise error_cls(f"{where}.items must be a list of 1 to {MAX_CHECKLIST_ITEMS} items")
+    for i, item in enumerate(items):
+        iw = f"{where}.items[{i}]"
+        if not isinstance(item, dict):
+            raise error_cls(f"{iw} must be an object")
+        extra = set(item) - _CHECKLIST_ITEM_FIELDS
+        if extra:
+            raise error_cls(f"{iw}: unexpected field(s) {sorted(extra)}")
+        missing = {"label", "status"} - set(item)
+        if missing:
+            raise error_cls(f"{iw}: missing field(s) {sorted(missing)}")
+        _check_plain_text(
+            item["label"], f"{iw}.label", max_chars=MAX_CHECKLIST_LABEL_CHARS, error_cls=error_cls
+        )
+        status = item["status"]
+        if not isinstance(status, str) or status not in CHECKLIST_STATUSES:
+            raise error_cls(f"{iw}.status must be done, pending, blocked, failed or skipped")
+        if "note" in item:
+            _check_plain_text(
+                item["note"], f"{iw}.note", max_chars=MAX_CHECKLIST_NOTE_CHARS, error_cls=error_cls
+            )
+
+
 def _check_cell(value: Any, where: str) -> None:
     if value is None or isinstance(value, bool) or (isinstance(value, (int, float)) and value == value):
         return
@@ -508,6 +549,11 @@ def _validate_diff(obj: dict[str, Any]) -> None:
     validate_diff(obj, "diff")
 
 
+def _validate_checklist(obj: dict[str, Any]) -> None:
+    _check_title(obj, "checklist")
+    validate_checklist(obj, "checklist")
+
+
 def _is_https_url(src: str) -> bool:
     from urllib.parse import urlsplit
 
@@ -544,6 +590,7 @@ _VALIDATORS = {
     "kpi_strip": _validate_kpi_strip,
     "chart": _validate_chart,
     "diff": _validate_diff,
+    "checklist": _validate_checklist,
 }
 
 
