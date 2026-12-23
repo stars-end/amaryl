@@ -1550,6 +1550,62 @@ _ALLOWED_REX_KEYS = frozenset({
     "Space",
 })
 
+# The first Rex server whose `send` takes `--submit` (text and Enter in one call, so a
+# slow paste can no longer have its Enter land first, and a multiline payload is not
+# split by a paste race). Older servers keep the two-step send + Enter.
+_REX_ATOMIC_SUBMIT_MIN_VERSION = (1, 0, 2)
+_REX_VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+# Tri-state cache for this server process: None = not probed yet.
+_REX_SUBMIT_CAPABLE: bool | None = None
+
+
+def rex_version(version_output: str) -> tuple[int, int, int] | None:
+    """The `major.minor.patch` in what `rex --version` printed, or None when there is none.
+
+    Reads `rex 1.0.2`, `Rex Server 1.0.2-preview.3`, `rex version 1.0.2+abc` and a bare
+    `1.0.2`; a build without a release number (`rex dev`) has no version.
+    """
+    match = _REX_VERSION_RE.search(version_output or "")
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def rex_supports_atomic_submit() -> bool:
+    """Whether the `rex` on PATH takes `send --submit`. Probed once per process; an
+    older, missing or unreadable Rex is simply not capable, and sends take the
+    two-step path."""
+    global _REX_SUBMIT_CAPABLE
+    if _REX_SUBMIT_CAPABLE is not None:
+        return _REX_SUBMIT_CAPABLE
+    try:
+        proc = subprocess.run(
+            ["rex", "--version"], timeout=4, capture_output=True, text=True, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        _REX_SUBMIT_CAPABLE = False
+        return False
+    found = rex_version(proc.stdout) or rex_version(proc.stderr)
+    _REX_SUBMIT_CAPABLE = found is not None and found >= _REX_ATOMIC_SUBMIT_MIN_VERSION
+    return _REX_SUBMIT_CAPABLE
+
+
+def _is_unknown_flag_refusal(proc: subprocess.CompletedProcess) -> bool:
+    """A usage error for a flag this Rex does not know. Nothing reached the pane, so the
+    text is safe to send again through the two-step path. Any other failure (a session
+    that is gone, a transport error) may already have typed the text and is never retried."""
+    if proc.returncode not in (1, 2):
+        return False
+    said = f"{proc.stderr or ''}\n{proc.stdout or ''}"
+    if "--submit" not in said:
+        return False
+    return bool(re.search(
+        r"unexpected argument|unknown (option|flag|argument)|unrecognized|unexpected (option|flag)"
+        r"|invalid flag|no such flag",
+        said,
+        re.IGNORECASE,
+    ))
+
 
 class _TerminalHtmlSanitizer(HTMLParser):
     """Strict allowlist sanitizer for `rex capture --format=html` output."""
@@ -1680,6 +1736,7 @@ def pane_input(
     inventory: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Send text or a single allowlisted control key to an enumerated live agy pane in Rex."""
+    global _REX_SUBMIT_CAPABLE
     resolved = _resolve_agy_target(cfg, target, inventory=inventory)
     if not resolved:
         return {"ok": False, "detail": "Live agy pane not found."}
@@ -1701,11 +1758,37 @@ def pane_input(
                 text=True,
                 check=True,
             )
-            return {"ok": True, "target": target, "key": clean_key}
+            return {"ok": True, "target": target, "key": clean_key, "method": "key"}
         clean_text = text[:4000]
+        target_args = ["-s", session, "-b", block]
+        if press_enter and rex_supports_atomic_submit():
+            # One process: the text and its Enter reach the pane together, so neither can
+            # arrive first and a multiline payload is not split by the paste race. Empty
+            # text is a bare Enter (`--submit` with no text argument); whitespace-only
+            # text is something the composer typed and goes through verbatim.
+            submit_argv = ["rex", "--autostart=false", "send", "--submit", *target_args]
+            if clean_text:
+                submit_argv.append(clean_text)
+            proc = subprocess.run(
+                submit_argv,
+                timeout=4,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return {"ok": True, "target": target, "method": "submit"}
+            if not _is_unknown_flag_refusal(proc):
+                return {
+                    "ok": False,
+                    "detail": clean(proc.stderr or proc.stdout, 200) or "Rex submit failed.",
+                }
+            # A usage refusal typed nothing: remember it and fall through to the
+            # two-step path, which this Rex does support.
+            _REX_SUBMIT_CAPABLE = False
         if clean_text:
             subprocess.run(
-                ["rex", "--autostart=false", "send", "-s", session, "-b", block, clean_text],
+                ["rex", "--autostart=false", "send", *target_args, clean_text],
                 timeout=4,
                 capture_output=True,
                 text=True,
@@ -1716,13 +1799,13 @@ def pane_input(
                 import time as _time
                 _time.sleep(0.15)
             subprocess.run(
-                ["rex", "--autostart=false", "send-key", "-s", session, "-b", block, "Enter"],
+                ["rex", "--autostart=false", "send-key", *target_args, "Enter"],
                 timeout=4,
                 capture_output=True,
                 text=True,
                 check=True,
             )
-        return {"ok": True, "target": target}
+        return {"ok": True, "target": target, "method": "send-enter"}
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "detail": f"Rex send failed: {exc}"}
 
