@@ -16,6 +16,8 @@ import type { InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inbox
 import { artifactHeadline, artifactMeta, briefStale, briefTracks, type HomeInboxSelection } from './inboxUnifiedModel'
 import { WidgetList, type WidgetChoiceSelection } from './WidgetView'
 import { OpenReviewAction } from '../components/OpenReviewAction'
+import { ListenButton } from '../components/ListenButton'
+import { briefReadbackText } from '../lib/voiceModel'
 import type { ArtifactManifest } from '../lib/artifactsGallery'
 
 /** Stands in for an absent Open review handler; the action renders nothing then, so it never runs. */
@@ -295,6 +297,15 @@ function BriefPane({
   const briefClock = formatBriefTime(product.updated_at)
   const tracks = briefTracks(product)
   const name = resolveProductDisplayName(item.repo, [product], leads)
+  // Exactly what the Listen control reads aloud. Its SHA is the cache key, so a briefing that
+  // did not change is synthesised once.
+  const readback = briefReadbackText({
+    name,
+    headline: product.headline,
+    tracks: tracks.map((t) => ({ name: t.name, status: t.status })),
+    merged: product.merged_24h,
+    closed: product.closed_24h,
+  })
   const clock = refreshing
     ? `Brief · ${briefClock} · writing new brief…`
     : stale
@@ -332,6 +343,7 @@ function BriefPane({
               <span className="ml-2 align-middle text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">Platform</span>
             )}
           </h2>
+          <ListenButton surface="brief" text={readback} className="-ml-1" />
           {onRefresh && (
             <div className="flex flex-wrap items-center gap-2">
               <Button
