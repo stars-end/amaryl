@@ -31,8 +31,9 @@
  *      with the response delayed, a note typed on the next card is untouched when the
  *      answer lands, the route is unchanged, and the toast still names the blocker.
  *
- * Review PNGs into SHOTS_DIR: the Hold options, the hold confirm dialog and the still-blocked
- * outcome, each at 3440x1440, 1440x900 and 390x844.
+ * Review PNGs into SHOTS_DIR: the Hold options, the hold confirm dialog, the still-blocked
+ * toast and the still-blocked outcome strip, each at 3440x1440, 1440x900 and 390x844
+ * (needs-decision-hold-options-, -hold-confirm-, -outcome-toast-, -outcome-blocked-).
  */
 
 import { chromium } from 'playwright'
