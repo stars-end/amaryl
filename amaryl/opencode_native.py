@@ -1386,6 +1386,211 @@ async def fetch_opencode_messages(
     )
 
 
+ASSET_TYPES = ("image", "video", "audio", "document")
+ASSET_SOURCES = ("user", "tool", "generated", "reply", "written")
+DEFAULT_ASSET_LIMIT = 60
+MAX_ASSET_LIMIT = 200
+# OpenCode mints this experimental route only while the session_asset flag is on; without it
+# the server answers 404 (route missing in older builds) or 503 (flag off). Both mean "no index".
+ASSET_UNAVAILABLE_STATUS = frozenset({404, 405, 501, 503})
+_SAFE_MIME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#async def send_opencode_prompt(^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#async def send_opencode_prompt(^_.+-]*$")
+_ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$")
+
+# Inline raster images, video, audio, PDF and office documents the gallery and lightbox embed.
+_ASSET_CONTENT_MIMES = frozenset(
+    {
+        "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/svg+xml",
+        "video/mp4", "video/webm", "video/ogg", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm",
+        "application/pdf",
+    }
+)
+
+
+def _asset_int(raw: Any) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = int(raw)
+    return val if val >= 0 else None
+
+
+def _asset_text(raw: Any, *, max_chars: int = 240) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    clean = raw.strip()
+    return clean[:max_chars] if clean else None
+
+
+def normalize_session_assets(
+    raw_assets: Any,
+    raw_cursor: Any = None,
+    raw_counts: Any = None,
+    *,
+    session_id: str,
+    server_key: str,
+) -> dict[str, Any]:
+    """Reduce OpenCode's SessionAsset.ListResponse to the fields the media gallery shows.
+
+    Paths and environment ids stay upstream: the browser cannot open a file on the
+    OpenCode host, so each asset resolves to its blob through Amaryl's own proxy.
+    """
+    assets: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for raw in raw_assets if isinstance(raw_assets, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        asset_id = _asset_text(raw.get("id"), max_chars=160)
+        kind = raw.get("type")
+        if not asset_id or not _ASSET_ID_RE.fullmatch(asset_id) or kind not in ASSET_TYPES:
+            continue
+        if asset_id in seen_ids:
+            continue
+        seen_ids.add(asset_id)
+        mime = _asset_text(raw.get("mime"), max_chars=120)
+        blob_id = _asset_text(raw.get("blobID"), max_chars=200)
+        name = _asset_text(raw.get("name"), max_chars=200) or _asset_text(raw.get("path"), max_chars=400)
+        asset: dict[str, Any] = {
+            "id": asset_id,
+            "session_id": session_id,
+            "type": kind,
+            "source": raw.get("source") if raw.get("source") in ASSET_SOURCES else "tool",
+            "mime": mime if mime and _SAFE_MIME_RE.fullmatch(mime) else None,
+            "name": name.rsplit("/", 1)[-1] if name else f"{kind} asset",
+            # The blob route the browser loads through Amaryl; null when the index row has no
+            # bytes (a file only named by a reply that no longer exists).
+            "url": f"/api/opencode/sessions/{session_id}/assets/{blob_id}/content" if blob_id else None,
+            "message_id": _asset_text(raw.get("messageID"), max_chars=160),
+            "created_at": (_ms_to_iso(raw["time"].get("created")) if isinstance(raw.get("time"), dict) else "") or None,
+            "size": _asset_int(raw.get("size")),
+        }
+        assets.append(asset)
+
+    next_cursor = raw_cursor.get("next") if isinstance(raw_cursor, dict) else None
+    counts: dict[str, int] = {}
+    if isinstance(raw_counts, dict):
+        for kind in ASSET_TYPES:
+            val = _asset_int(raw_counts.get(kind))
+            if val is not None:
+                counts[kind] = val
+    return {
+        "session_id": session_id,
+        "server": server_key,
+        "assets": assets,
+        "has_more": bool(isinstance(next_cursor, str) and next_cursor),
+        "cursor": next_cursor if isinstance(next_cursor, str) and next_cursor else None,
+        "counts": counts,
+        "available": True,
+    }
+
+
+def unavailable_session_assets(session_id: str, server_key: str, status_code: int) -> dict[str, Any]:
+    """The index-less answer: an empty gallery the UI words by status (404 / 503 / unauthenticated)."""
+    return {
+        "session_id": session_id,
+        "server": server_key,
+        "assets": [],
+        "has_more": False,
+        "cursor": None,
+        "counts": {},
+        "available": False,
+        "status": int(status_code),
+    }
+
+
+async def fetch_opencode_session_assets(
+    client: httpx.AsyncClient,
+    target: OpenCodeTarget,
+    session_id: str,
+    *,
+    types: tuple[str, ...] = ASSET_TYPES,
+    order: str = "desc",
+    limit: int = DEFAULT_ASSET_LIMIT,
+    cursor: str = "",
+    counts: bool = False,
+) -> dict[str, Any]:
+    """Page through OpenCode's experimental session asset index.
+
+    Never raises for an upstream that lacks the route or has the flag off: the
+    caller gets an `available: false` page so the gallery shows its fallback
+    instead of an error banner.
+    """
+    sid = validate_session_id(session_id)
+    eff_limit = max(1, min(int(limit or DEFAULT_ASSET_LIMIT), MAX_ASSET_LIMIT))
+    eff_order = order if order in ("asc", "desc") else "desc"
+    eff_types = tuple(t for t in types if t in ASSET_TYPES) or ASSET_TYPES
+    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    base = target.upstream_base.rstrip("/")
+
+    params: list[tuple[str, str]] = [("limit", str(eff_limit)), ("order", eff_order)]
+    if counts:
+        params.append(("counts", "true"))
+    if cursor:
+        params.append(("cursor", cursor))
+    else:
+        # Only the first page states the filters; a cursor page must repeat the same ones.
+        params.extend(("type", t) for t in eff_types)
+
+    try:
+        resp = await client.get(
+            f"{base}/api/experimental/session/{quote(sid, safe='')}/asset",
+            params=params,
+            headers=headers,
+            timeout=10.0,
+        )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+
+    if resp.status_code in ASSET_UNAVAILABLE_STATUS:
+        return unavailable_session_assets(sid, target.server_key, resp.status_code)
+    if resp.status_code == 401:
+        # Amaryl could not authenticate upstream; the UI shows the same fallback, not a 502.
+        return unavailable_session_assets(sid, target.server_key, 401)
+    if resp.status_code >= 400:
+        _raise_upstream_http(resp, context="session assets")
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise OpenCodeUpstreamError("OpenCode session assets returned a non-JSON body.") from exc
+    if not isinstance(payload, dict):
+        raise OpenCodeUpstreamError("OpenCode session assets returned an unexpected body.")
+    return normalize_session_assets(
+        payload.get("data"),
+        payload.get("cursor"),
+        payload.get("counts"),
+        session_id=sid,
+        server_key=target.server_key,
+    )
+
+
+async def fetch_opencode_blob_content(
+    client: httpx.AsyncClient,
+    target: OpenCodeTarget,
+    session_id: str,
+    blob_id: str,
+) -> tuple[bytes, str]:
+    """Read one asset's bytes from the OpenCode blob store (the gallery and lightbox source)."""
+    sid = validate_session_id(session_id)
+    clean_blob = validate_perm_id(blob_id)
+    headers = basic_auth_headers(target.password_file, base_headers={"accept": "*/*"})
+    base = target.upstream_base.rstrip("/")
+    try:
+        resp = await client.get(
+            f"{base}/api/experimental/blob/{quote(clean_blob, safe='')}/content",
+            headers=headers,
+            timeout=20.0,
+            follow_redirects=False,
+        )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+    if resp.status_code >= 400:
+        _raise_upstream_http(resp, context="asset content")
+    content_type = resp.headers.get("content-type", "")
+    mime = content_type.split(";", 1)[0].strip().lower()
+    if mime not in _ASSET_CONTENT_MIMES:
+        raise OpenCodeUpstreamError("OpenCode asset content has an unsupported media type.")
+    return resp.content, mime
+
+
 async def send_opencode_prompt(
     client: httpx.AsyncClient,
     target: OpenCodeTarget,
