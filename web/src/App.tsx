@@ -2414,16 +2414,12 @@ export function App() {
             text: String(data.message || `Answered ${id}.`),
             delivery,
           })
-          if (outcome) {
-            // The server said what became of the work: that is worth reading before the
-            // next ask, so come back to the answered gate's card (now in WAITING) to show
-            // it. The founder moves on deliberately. An answer with no outcome (a label
-            // ask, an older server) keeps advancing as before.
-            if (wasOnAskRoute) navigate({ name: 'needs', id })
-            showToast(outcomeToast(outcome))
-          } else {
-            showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
-          }
+          // The board stays on the card it advanced to: the founder is never pulled back to
+          // the answered gate. The toast says what became of the work, and the strip stays
+          // keyed to the answered gate's id, so it shows whenever that card is in view (the
+          // last card, where nothing was advanced to) or is opened later in Answered.
+          if (outcome) showToast(outcomeToast(outcome))
+          else showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
           // SSE queue_changed already delivers the updated queue; refresh board quietly in background.
           void getBoard().then((b) => {
             setBoard(b)

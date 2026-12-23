@@ -8,6 +8,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import {
+  TOAST_TITLE_MAX,
   outcomeFor,
   outcomeStripFor,
   outcomeToast,
@@ -119,13 +120,19 @@ describe('the strip copy names the result in the founder’s words', () => {
 
   it('a long blocker title is clipped in the toast, keeping its id', () => {
     const long = 'Approve the fixture migration plan for the burst quota rollout and the reader cutover'
-    const s = outcomeToast({ ...blocked, blocked_by: [{ id: 'fx-gate-migrate', title: long }] })
-    assert.equal(s, 'Decision saved · still blocked by Approve the fixture migration plan for the bu… (fx-gate-migrate)')
-    assert.ok(s.length < `Decision saved · still blocked by ${long} (fx-gate-migrate)`.length)
-    // Short titles are never touched.
+    const id = 'fx-gate-migrate'
+    const s = outcomeToast({ ...blocked, blocked_by: [{ id, title: long }] })
+    // Clipped to the title limit: the first characters, trimmed, then an ellipsis.
+    assert.equal(s, `Decision saved · still blocked by ${long.slice(0, TOAST_TITLE_MAX - 1).trimEnd()}… (${id})`)
+    assert.ok(s.endsWith(`… (${id})`))
+    assert.ok(s.length < `Decision saved · still blocked by ${long} (${id})`.length)
+    assert.equal(TOAST_TITLE_MAX, 44)
+    // A title exactly at the limit is left whole; one past it is clipped.
+    const atLimit = 'x'.repeat(TOAST_TITLE_MAX)
+    assert.equal(outcomeToast({ ...blocked, blocked_by: [{ id, title: atLimit }] }), `Decision saved · still blocked by ${atLimit} (${id})`)
     assert.equal(
-      outcomeToast({ ...blocked, blocked_by: [{ id: 'g-77', title: 'Approve the migration plan' }] }),
-      'Decision saved · still blocked by Approve the migration plan (g-77)',
+      outcomeToast({ ...blocked, blocked_by: [{ id, title: `${atLimit}y` }] }),
+      `Decision saved · still blocked by ${atLimit.slice(0, TOAST_TITLE_MAX - 1)}… (${id})`,
     )
   })
 

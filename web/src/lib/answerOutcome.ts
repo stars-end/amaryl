@@ -97,11 +97,29 @@ export function outcomeFor(outcome: AnswerOutcome): OutcomeCopy {
   return { tone: 'live', headline: 'Unblocked', detail }
 }
 
-/** The toast for an outcome, kept beside the strip copy so both say the same thing. */
+/**
+ * The toast for an outcome. The inbox has already moved on to the next card by the time
+ * the answer lands, so this is the one place the founder reads the result: a still-blocked
+ * answer names the item holding the work, clipped when its title is long.
+ */
+export const TOAST_TITLE_MAX = 44
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
+}
+
+/** `TITLE (ID)` for the toast; the id alone when the Bead has no title. */
+function toastName(row: OutcomeRow): string {
+  return row.title ? `${clip(row.title, TOAST_TITLE_MAX)} (${row.id})` : row.id
+}
+
 export function outcomeToast(outcome: AnswerOutcome): string {
-  if (outcome.state === 'blocked') return 'Decision saved · work still on hold'
-  if (outcome.state === 'held') return 'Decision saved, hold recorded'
-  return 'Decision saved, unblocked'
+  if (outcome.state === 'blocked') {
+    const blocker = outcome.blocked_by[0]
+    return blocker ? `Decision saved · still blocked by ${toastName(blocker)}` : 'Decision saved · still blocked'
+  }
+  if (outcome.state === 'held') return 'Decision saved · hold recorded'
+  return 'Decision saved · unblocked'
 }
 
 export interface OutcomeStrip {
