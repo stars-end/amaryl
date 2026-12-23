@@ -883,16 +883,20 @@ def _board_known_repos(
 
     def resolve(raw: Any) -> str:
         slug = _clean_repo_slug(raw)
-        if not slug or slug.lower() in excluded:
+        if not slug:
+            return ""
+        low = slug.lower()
+        # A coordinator's repo is out whether it is named bare or as a full slug.
+        if low in excluded or low.partition("/")[2] in excluded:
             return ""
         if "/" in slug:
             return _clean_github_repo(slug)
         # A configured web lead wins; otherwise the name is unambiguous only
         # under a single known owner, and never when it is itself an owner.
-        full = by_name.get(slug.lower())
-        if full is not None and full.lower() not in excluded:
+        full = by_name.get(low)
+        if full is not None:
             return full
-        if one_owner and slug.lower() not in owners:
+        if one_owner and low not in owners:
             return _clean_github_repo(f"{one_owner}/{slug}")
         return ""
 
@@ -900,6 +904,8 @@ def _board_known_repos(
     seen: set[str] = set()
 
     def add(raw: Any) -> None:
+        if len(out) >= _GH_OPEN_PR_MAX_REPOS:
+            return
         slug = resolve(raw)
         if not slug:
             return

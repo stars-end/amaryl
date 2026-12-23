@@ -579,11 +579,13 @@ def test_ambiguous_owner_is_skipped_never_guessed(tmp_path: Path) -> None:
     # The two full slugs are known as themselves; the bare `widgets` names no single owner.
     assert sorted(backend._board_known_repos(cfg, [{"metadata": {"repo": "tools"}}], roster)) == [
         "north-shop/tools", "south-shop/relay"]
-    # A bare name under two owners is skipped, never guessed onto either.
-    assert backend._board_known_repos(cfg, [{"metadata": {"repo": "widgets"}}], roster) == []
+    # A bare name under two owners is skipped, never guessed onto either: only the two
+    # full slugs come back, and neither is a guess at which `widgets` was meant.
+    assert sorted(backend._board_known_repos(cfg, [{"metadata": {"repo": "widgets"}}], roster)) == [
+        "north-shop/tools", "south-shop/relay"]
     # The same name under one owner only does resolve.
     cfg.sidebar_repos = ["north-shop/tools"]
-    assert backend._board_known_repos(cfg, [{"metadata": {"repo": "widgets"}}], roster) == ["north-shop/widgets"]
+    assert backend._board_known_repos(cfg, [{"metadata": {"repo": "widgets"}}], roster) == ["north-shop/tools", "north-shop/widgets"]
 
 
 def test_coordinator_slugs_are_not_queried_and_in_progress_repos_come_first(
@@ -600,7 +602,8 @@ def test_coordinator_slugs_are_not_queried_and_in_progress_repos_come_first(
     ]
     wip = [{"id": f"busy-{n}", "metadata": {"repo": "widgets"}} for n in range(3)]
     monkeypatch.setattr(backend, "_GH_OPEN_PR_MAX_REPOS", 2)
-    repos = backend._board_known_repos(cfg, wip, roster)
+    repos = backend._board_known_repos(cfg, wip, roster, in_progress=wip)
+    # The in-progress Beads' repo is read first, so the cap keeps it; the coordinator's is never read.
     assert repos[0] == "orchard/widgets"
     assert "orchard/commits" not in repos
     assert len(repos) == len(set(repos)) == 2
