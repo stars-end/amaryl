@@ -152,6 +152,51 @@ describe('unread count', () => {
     // With only the baseline history read, the arrival is the one unread artifact.
     assert.deepEqual(unreadArtifactIds([manifest({ id: hex(1) }), manifest({ id: hex(2) })], { reviewed: new Set(), seen: first.seedSeen }), [hex(2)])
   })
+
+  it('never alerts on page load: what arrived while the app was closed is counted, not announced', () => {
+    // Day one: this device's baseline is the one artifact it listed.
+    const dayOne = diffArrivedArtifacts(null, [manifest({ id: hex(1) })])
+    // The app is closed, and an agent publishes a second artifact. Day two, the app opens:
+    // the FIRST read of the session finds it. It is unread (the badge counts it), but the
+    // founder just opened the app: a toast and a chime for it would be an alert on page load.
+    const reopened = diffArrivedArtifacts(dayOne.known, [manifest({ id: hex(1) }), manifest({ id: hex(2), title: 'Overnight build' })], { sessionStart: true })
+    assert.deepEqual(reopened.arrived, [], 'nothing is announced on the first read of a session')
+    assert.deepEqual(reopened.unannounced.map((a) => a.id), [hex(2)], 'but it is reported, so the badge counts it')
+    assert.equal(reopened.known.has(hex(2)), true, 'and it joins the baseline, so it is never announced later either')
+    // The poll after that is an ordinary one: the same listing announces nothing.
+    const later = diffArrivedArtifacts(reopened.known, [manifest({ id: hex(1) }), manifest({ id: hex(2) })])
+    assert.deepEqual(later.arrived, [])
+    // An artifact that arrives DURING the session, on a later read, is announced.
+    const live = diffArrivedArtifacts(later.known, [manifest({ id: hex(1) }), manifest({ id: hex(2) }), manifest({ id: hex(3) })])
+    assert.deepEqual(live.arrived.map((a) => a.id), [hex(3)])
+  })
+
+  it('on a later read of the same session an arrival is announced, not merely counted', () => {
+    // The flag is the caller's statement that this is the session's first read. Absent, a new
+    // id is a live arrival: that is the whole point of the alert.
+    const known = new Set([hex(1)])
+    const live = diffArrivedArtifacts(known, [manifest({ id: hex(1) }), manifest({ id: hex(2) })])
+    assert.deepEqual(live.arrived.map((a) => a.id), [hex(2)])
+    assert.deepEqual(live.unannounced, [])
+  })
+
+  it('stays quiet when the first read is run twice (React StrictMode re-runs an effect)', () => {
+    // The hook folds a read's ids into the baseline BEFORE it clears the session-start flag, so
+    // a re-run of the same effect sees the same listing as unchanged. Walk exactly that order.
+    const listing = [manifest({ id: hex(1) }), manifest({ id: hex(2) })]
+    let known: ReadonlySet<string> | null = new Set([hex(1)])
+    let sessionStart = true
+    const announce: string[] = []
+    for (let run = 0; run < 2; run += 1) {
+      const out = diffArrivedArtifacts(known, listing, { sessionStart })
+      known = out.known
+      sessionStart = false
+      announce.push(...out.arrived.map((a) => a.id))
+    }
+    assert.deepEqual(announce, [], 'the re-run announces what the first run correctly did not')
+    // And the artifact is still unread: quiet is not the same as read.
+    assert.deepEqual(unreadArtifactIds(listing, { reviewed: new Set(), seen: new Set() }), [hex(1), hex(2)])
+  })
 })
 
 describe('opening an artifact marks it read', () => {

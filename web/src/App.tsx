@@ -1818,13 +1818,15 @@ export function App() {
     },
   })
   const markArtifactSeen = artifactAlerts.markSeen
-  // A deep link to one artifact (`#/artifacts?artifact=<id>`) is opening it as surely as
+  // A deep link to one artifact (`#/artifacts?a=<id>`) is opening it as surely as
   // selecting it in the gallery: the viewer is showing it, so the badge clears for it.
-  // Observed from the route, so every way of arriving there counts.
-  const routeArtifactId = route.name === 'artifacts' ? route.artifactId : undefined
+  // Read off the route rather than from a click, so every way of arriving there counts.
+  // `onArtifactsRoute` narrows to the gallery's own route: a review deep link carries an
+  // `artifactId` too, and is not this.
+  const openGalleryArtifactId = onArtifactsRoute ? route.artifactId : undefined
   useEffect(() => {
-    if (routeArtifactId) markArtifactSeen(routeArtifactId)
-  }, [routeArtifactId, markArtifactSeen])
+    if (openGalleryArtifactId) markArtifactSeen(openGalleryArtifactId)
+  }, [openGalleryArtifactId, markArtifactSeen])
 
   const markTurnSeen = useCallback(
     (refOrTarget: TargetTurnRef | string) => {

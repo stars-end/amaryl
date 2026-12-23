@@ -17,7 +17,10 @@
  *      counts it; an unchanged re-read shows no second toast;
  *   3. Open: the toast's Open opens the artifact in the side-by-side pane (the
  *      full-screen sheet on a phone) and the badge clears for it;
- *   4. Done on an Inbox row clears the badge too, and opening survives a reload;
+ *   4. Done on an Inbox row clears the badge too, and opening survives a reload.
+ *      What arrives while the app is CLOSED is counted on the next page load but
+ *      never announced (no alert on page load); a live arrival later in that
+ *      same session is still announced;
  *   5. a hidden tab with In-tab alerts on gets a browser Notification and no
  *      toast (the listing is re-read by a global refresh); on a visible tab it
  *      is the toast even with alerts on; with the chime muted nothing chimes
@@ -338,6 +341,66 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
   const afterReload = await pillCount(page)
   if (afterReload !== 0) fail(`${label}: the badge reads ${afterReload} after a reload, expected it stayed cleared`)
   else log(`${label}: the marks survive a reload`)
+  await ctx.close()
+}
+
+// ---- 4b: never alert on page load, but count what arrived while the app was closed ----
+// The one path a fresh context cannot show: a device that already has a baseline, an
+// artifact published while the app is CLOSED, and then a page load. The badge must count it
+// (it is unread) and nothing may be announced: the founder just opened the app. A live
+// arrival later in that same session must still announce.
+{
+  const label = 'page load'
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await resetAndSeedBaseline()
+  // Session one: the baseline is seeded on this device and nothing is unread.
+  await loadHome(page)
+  await page.waitForTimeout(400)
+  // The app is closed. (The context, and so the device's storage, lives on.)
+  await page.close()
+  const reopened = await ctx.newPage()
+  reopened.on('pageerror', (e) => hostErrors.push(`pageerror: ${e.message}`))
+  await publishArtifact({
+    repo: 'lumen-park',
+    title: ARRIVAL_TITLE,
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+  // Session two opens on that same device. Give the listing time to land and be diffed.
+  await loadHome(reopened)
+  await reopened.waitForTimeout(1200)
+  if (await reopened.locator(TOAST).count()) fail(`${label}: a toast showed on page load for an artifact published while the app was closed`)
+  else log(`${label}: no toast on page load for an artifact that arrived while the app was closed`)
+  await openRail(reopened, 'laptop')
+  const onLoad = await pillCount(reopened)
+  if (onLoad !== 1) fail(`${label}: the badge reads ${onLoad} on page load, expected 1 (it is unread, not announced)`)
+  else log(`${label}: the badge still counts it (1), so it is not lost`)
+  // A poll of the now-open session is not another page load: nothing is announced either,
+  // because the id joined the device's baseline on that first read.
+  await wakeListing(reopened)
+  await reopened.waitForTimeout(500)
+  if (await reopened.locator(TOAST).count()) fail(`${label}: the poll after page load announced the closed-period artifact`)
+  else log(`${label}: the poll after page load announces nothing`)
+  // An artifact published NOW, with the session open, is a live arrival: it announces.
+  await publishArtifact({
+    repo: 'lumen-park',
+    title: 'Live while open',
+    ownerTarget: 'lumen-park:oc',
+    ownerHarness: 'opencode',
+    files: [ARTIFACT_DRAFT_HTML_PATH],
+  })
+  await wakeListing(reopened)
+  const live = reopened.locator(TOAST)
+  await live.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: a live arrival later in the session was not announced`))
+  if (await live.count()) {
+    const text = ((await live.textContent()) || '').trim()
+    if (!text.includes('New artifact: Live while open')) fail(`${label}: the live toast reads ${JSON.stringify(text)}`)
+    else log(`${label}: a live arrival later in the session is still announced`)
+  }
+  const both = await pillCount(reopened)
+  if (both !== 2) fail(`${label}: the badge reads ${both} with two unread, expected 2`)
+  else log(`${label}: the badge counts both unread artifacts (2)`)
   await ctx.close()
 }
 

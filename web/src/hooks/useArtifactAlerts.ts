@@ -74,6 +74,10 @@ export function useArtifactAlerts(opts: UseArtifactAlertsOptions): ArtifactAlert
   // its own. Only the unread count it produces does.
   const [baseline] = useState(() => loadKnownArtifacts(opts.storage ?? defaultStorage()))
   const knownRef = useRef<ReadonlySet<string> | null>(baseline)
+  // True until the session's first successful read. A page load (or a reload) remounts this
+  // hook, so the flag starts over with every session: that is what makes the first read of
+  // each session quiet, for an artifact that was published while the app was closed.
+  const sessionStartRef = useRef(true)
   // The prefs and the callback are read live at the moment an arrival lands, so a toggle
   // or a new callback never re-runs the effect below (which would re-seed the baseline).
   const liveRef = useRef(opts)
@@ -98,7 +102,9 @@ export function useArtifactAlerts(opts: UseArtifactAlertsOptions): ArtifactAlert
   // The arrival diff. One effect, keyed on the listing alone: it runs once per read.
   useEffect(() => {
     if (!listingReady) return
-    const { arrived, known, seedSeen } = diffArrivedArtifacts(knownRef.current, listing)
+    const { arrived, known, seedSeen } = diffArrivedArtifacts(knownRef.current, listing, { sessionStart: sessionStartRef.current })
+    // Every read after this one is an ordinary poll of a session already open.
+    sessionStartRef.current = false
     const grew = knownRef.current === null || known.size !== knownRef.current.size
     knownRef.current = known
     // Written only when an id joined, so an unchanged poll writes nothing to storage.

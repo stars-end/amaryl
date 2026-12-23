@@ -126,15 +126,33 @@ export function unreadArtifactIds(
 
 // ---- Arrival diff ----
 
+/** One artifact that joined the listing since the last read. */
 export interface ArrivedArtifact {
   id: string
   title: string
 }
 
+export interface ArrivalDiff {
+  /** The live arrivals: published while this session was open. These are announced. */
+  arrived: ArrivedArtifact[]
+  /**
+   * New to this device, but found on the session's FIRST read, so published while the app
+   * was closed. Counted by the badge, never announced: the founder just opened the app, and
+   * a toast or chime for these would be an alert on page load.
+   */
+  unannounced: ArrivedArtifact[]
+  /** The baseline to carry forward. Only ever grows. */
+  known: ReadonlySet<string>
+  /** True when this read was the device's baseline (its first read ever). */
+  baseline: boolean
+  /** The history a baseline read seeds as read, so a fresh device starts with no badge. */
+  seedSeen: ReadonlySet<string>
+}
+
 /**
- * The artifacts that arrived since the last read, the baseline to carry forward,
- * and the history to seed as read. `previousKnown` is what the last call
- * returned; `null` means this is the first read, which IS the baseline.
+ * The artifacts that joined the listing since the last read, and the baseline to
+ * carry forward. `previousKnown` is what the last call returned; `null` means
+ * this is the first read EVER, which IS the baseline and arrives nothing.
  *
  * The baseline is the set of ids this device has ever listed. It answers one
  * question alone: has this id arrived before? A first read arrives nothing, and
@@ -146,6 +164,12 @@ export interface ArrivedArtifact {
  * once, but never the seen set: an arrival stays unread until the founder opens
  * it (`markArtifactSeen`). Announcing it is not reading it.
  *
+ * `sessionStart` is the caller's statement that this is the first read of the
+ * current session (a page load, or a reload). The ids new to the device on that
+ * read were published while the app was closed: they go to `unannounced`, so
+ * the badge counts them and nothing alerts on page load. They still join the
+ * baseline, so a later poll does not announce them either.
+ *
  * The baseline only grows, so an artifact that leaves the listing and returns
  * is not announced twice. Only a ready manifest arrives: a draft that shows up
  * is a work in progress, and publishing it later is the arrival.
@@ -153,7 +177,8 @@ export interface ArrivedArtifact {
 export function diffArrivedArtifacts(
   previousKnown: ReadonlySet<string> | null,
   listing: readonly unknown[] | null | undefined,
-): { arrived: ArrivedArtifact[]; known: ReadonlySet<string>; baseline: boolean; seedSeen: ReadonlySet<string> } {
+  opts: { sessionStart?: boolean } = {},
+): ArrivalDiff {
   const ready: ArtifactManifest[] = []
   const listed = new Set<string>()
   for (const entry of Array.isArray(listing) ? listing : []) {
@@ -164,9 +189,10 @@ export function diffArrivedArtifacts(
   }
   // The baseline, and every later read, remembers every id it lists.
   const known = previousKnown ? new Set([...previousKnown, ...listed]) : listed
-  if (!previousKnown) return { arrived: [], known, baseline: true, seedSeen: listed }
-  const arrived = ready.filter((manifest) => !previousKnown.has(manifest.id)).map((manifest) => ({ id: manifest.id, title: manifest.title }))
-  return { arrived, known, baseline: false, seedSeen: new Set() }
+  if (!previousKnown) return { arrived: [], unannounced: [], known, baseline: true, seedSeen: listed }
+  const joined = ready.filter((manifest) => !previousKnown.has(manifest.id)).map((manifest) => ({ id: manifest.id, title: manifest.title }))
+  if (opts.sessionStart) return { arrived: [], unannounced: joined, known, baseline: false, seedSeen: new Set() }
+  return { arrived: joined, unannounced: [], known, baseline: false, seedSeen: new Set() }
 }
 
 // ---- Channel ----
