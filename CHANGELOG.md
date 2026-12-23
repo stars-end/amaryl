@@ -102,12 +102,13 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ### Fixed
 
-- **Fleet Usage no longer shows login email addresses.** Capacity provider names are
-  built from the provider's own label, with the account part removed. Providers that
-  are switched off or hidden are left out, and a provider shown under several
-  account keys appears once. The `agy` account switcher and the per-account quota rows
-  follow the same rule: an account label that is an email address is shown as the
-  account's id instead.
+- **Provider names, quota rows and the `agy` account switcher no longer show email
+  addresses.** Capacity provider names are built from the provider's own label, with the
+  account part removed. Providers that are switched off or hidden are left out, and a
+  provider shown under several account keys appears once. The `agy` account switcher and
+  the per-account quota rows follow the same rule: an account label that is an email
+  address is shown as the account's id instead. The Logins list still names the signed-in
+  accounts.
 - **Leads with pull requests in CI no longer look idle.** A lead's active work counted
   only live claims, so it fell as soon as a worker pushed a pull request and stopped,
   and deferred items were left out altogether. It is now counted per item, in the three
@@ -149,9 +150,9 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ### Security
 
-- **`domutils` pinned to the patched 4.1.2.** The web project now overrides `domutils`
-  to 4.1.2 across its whole dependency tree, which removes the older 3.2.2 copy that a
-  test dependency had pulled in. The bundle Amaryl serves was never affected: the package
-  is used only by the web project's tests.
+- **`domutils` raised to the patched 4.1.2 or later.** The web project now overrides
+  `domutils` to `^4.1.2` across its whole dependency tree, which removes the older 3.2.2
+  copy that a test dependency had pulled in. The bundle Amaryl serves was never affected:
+  the package is used only by the web project's tests.
 
 [0.10.0]: https://github.com/stars-end/amaryl/compare/v0.9.2...v0.10.0
