@@ -10,6 +10,7 @@ Notable, user-facing changes to Amaryl. The format follows
 
 - Sessions open instantly from a bounded offline cache of recently viewed conversations on a phone or flaky connection, showing a subtle *Reconnecting...* indicator until the live stream resumes and merges in place; catalog reads and the event stream now negotiate gzip and conditional requests to stay light on cellular.
 - Sessions now include a **Context X-Ray** drawer that breaks context-window use down by source, counts compactions and charts per-turn token growth; Compact view shows calm single-line thinking headlines instead of hidden reasoning walls; and an ACP quota-exhausted error (`-32003` or `provider.quota`) shows an inline banner with *Switch account* and *Open Quotas* actions.
+- Hold-to-talk dictation in the composer: hold the mic button (or press ⇧⌘M on a Mac, Shift+Ctrl+M elsewhere) to record, and the transcript drops into the draft ready to edit and send; nothing is sent until you confirm. Inbox briefings and Needs Decision cards get a *Listen* button that reads the text aloud with play/pause and 1x, 1.25x or 1.5x speed. Both controls hide themselves when the microphone or the OpenCode speech endpoints are unavailable, and a clip or readback that cannot be served degrades to a clean error instead of a failure state.
 
 ### Fixed
 
