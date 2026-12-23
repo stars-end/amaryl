@@ -684,10 +684,6 @@ class _GhByRepo:
                 self.active -= 1
 
 
-def _two_bare_repos_cfg(tmp_path: Path) -> BoardConfig:
-    return _one_full_slug_cfg(tmp_path, "fabric-shed/tools")
-
-
 def test_one_failing_repo_does_not_disable_caching_for_the_others(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -751,12 +747,7 @@ def test_repeated_refresh_during_an_outage_makes_no_new_gh_calls(
         _live("real-og", metadata={"repo": "gears"}, labels=["coding"]),
     ]
     def refresh() -> dict[str, Any]:
-        return backend._assemble_state(
-            _two_bare_repos_cfg(tmp_path), now=NOW, human_gates=[], human_labeled=[], extra_needs=[],
-            focus_labeled=[], wip=wip, unassigned=[], all_open=[], stale_1d=[], blocked=[], closed=[],
-            roster=roster, roster_source={}, roster_error=None, lead_status={"leads": []},
-            lead_status_error=None, specs=[], comments_by_id={}, recent=[], gated_ids=set(), gate_links={},
-        )
+        return _assemble_with_cfg(_one_full_slug_cfg(tmp_path, "fabric-shed/tools"), tmp_path, wip=wip, roster=roster)
 
     for _ in range(4):
         refresh()
