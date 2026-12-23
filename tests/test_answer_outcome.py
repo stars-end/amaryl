@@ -206,3 +206,64 @@ def test_demo_outcome_is_none_for_anything_that_is_not_a_gate() -> None:
 
     assert demo_answer_outcome("demo-101") is None
     assert demo_answer_outcome("not-a-gate") is None
+
+
+# ---- the demo route: `/api/answer` builds its own response and must carry it too ----
+
+
+def _demo_cfg(tmp_path: Path):
+    from fastapi.testclient import TestClient
+    from amaryl.web.security import payload_sha256
+    from amaryl.web.server import create_app
+
+    cfg = load_config(demo=True)
+    cfg.state_dir = tmp_path / "state"
+    cfg.web_webauthn_file = tmp_path / "webauthn.json"
+    cfg.web_rp_id = "localhost"
+    cfg.web_origin = "http://127.0.0.1:8787"
+    client = TestClient(create_app(cfg, unsafe_demo_auth=True, start_poller=False))
+    return cfg, client, payload_sha256
+
+
+def test_demo_answer_route_reports_the_outcome(tmp_path: Path) -> None:
+    _cfg, client, payload_sha256 = _demo_cfg(tmp_path)
+    # The digest covers the mutation {body, mode, lead}; the gate is bound by the challenge.
+    body = {"issue_id": "demo-g2", "body": "Release it", "mode": "a", "lead": ""}
+    digest = payload_sha256({"body": body["body"], "mode": body["mode"], "lead": body["lead"]})
+    cid = client.post("/api/auth/challenge", json={
+        "action": "answer", "issue_id": body["issue_id"], "payload_sha256": digest,
+    }).json()["challenge_id"]
+    res = client.post("/api/answer", json={**body, "challenge_id": cid})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["ok"] is True
+    assert data["outcome"]["state"] == "dispatched", data
+    assert data["outcome"]["unblocks"] == [{"id": "demo-104", "title": "Helios webhook replay idempotency verification"}], data
+    assert data["outcome"]["blocked_by"] == [], data
+
+
+def test_demo_answer_route_names_the_blocker_for_a_still_held_gate(tmp_path: Path) -> None:
+    _cfg, client, payload_sha256 = _demo_cfg(tmp_path)
+    body = {"issue_id": "demo-g1", "body": "Approve the burst tier", "mode": "a", "lead": ""}
+    digest = payload_sha256({"body": body["body"], "mode": body["mode"], "lead": body["lead"]})
+    cid = client.post("/api/auth/challenge", json={
+        "action": "answer", "issue_id": body["issue_id"], "payload_sha256": digest,
+    }).json()["challenge_id"]
+    res = client.post("/api/answer", json={**body, "challenge_id": cid})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["outcome"]["state"] == "blocked", data
+    assert data["outcome"]["blocked_by"] == [{"id": "demo-100", "title": "Helios API v2 launch milestone"}], data
+
+
+def test_demo_nudge_carries_no_outcome(tmp_path: Path) -> None:
+    """A nudge resolves nothing, so there is no downstream result to report."""
+    _cfg, client, payload_sha256 = _demo_cfg(tmp_path)
+    body = {"issue_id": "demo-g2", "body": "Any update?", "mode": "n", "lead": "helios-lead"}
+    digest = payload_sha256({"body": body["body"], "mode": body["mode"], "lead": body["lead"]})
+    cid = client.post("/api/auth/challenge", json={
+        "action": "answer", "issue_id": body["issue_id"], "payload_sha256": digest,
+    }).json()["challenge_id"]
+    res = client.post("/api/answer", json={**body, "challenge_id": cid})
+    assert res.status_code == 200, res.text
+    assert "outcome" not in res.json(), res.text
