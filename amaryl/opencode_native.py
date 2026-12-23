@@ -1448,6 +1448,9 @@ def normalize_session_assets(
         mime = _asset_text(raw.get("mime"), max_chars=120)
         blob_id = _asset_text(raw.get("blobID"), max_chars=200)
         name = _asset_text(raw.get("name"), max_chars=200) or _asset_text(raw.get("path"), max_chars=400)
+        # Upstream's `size` is an image's pixel box; `bytes` and `durationMs` are the length of
+        # any asset's bytes and of a video or audio clip. A row may carry any subset of them.
+        box = raw.get("size") if isinstance(raw.get("size"), dict) else {}
         asset: dict[str, Any] = {
             "id": asset_id,
             "session_id": session_id,
@@ -1460,7 +1463,10 @@ def normalize_session_assets(
             "url": f"/api/opencode/sessions/{session_id}/assets/{blob_id}/content" if blob_id else None,
             "message_id": _asset_text(raw.get("messageID"), max_chars=160),
             "created_at": (_ms_to_iso(raw["time"].get("created")) if isinstance(raw.get("time"), dict) else "") or None,
-            "size": _asset_int(raw.get("size")),
+            "bytes": _asset_int(raw.get("bytes")),
+            "width": _asset_int(box.get("width")),
+            "height": _asset_int(box.get("height")),
+            "duration_ms": _asset_int(raw.get("durationMs")),
         }
         assets.append(asset)
 

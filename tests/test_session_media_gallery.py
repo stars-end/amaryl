@@ -73,12 +73,25 @@ def test_normalize_session_assets_keeps_only_safe_rows_and_proxies_urls() -> Non
     assert shot["name"] == "shot.png"
     assert shot["created_at"] == "2024-12-08T23:20:00Z"
     assert shot["mime"] == "image/png"
+    # Upstream's `size` is an image's pixel box and `bytes` its length: the gallery reserves
+    # the box before a thumbnail loads and labels the length.
+    assert shot["bytes"] == 73 and shot["width"] == 640 and shot["height"] == 480
     doc = page["assets"][1]
     assert doc["type"] == "document" and doc["name"] == "notes.pdf"
     assert page["assets"][2]["mime"] is None
     assert page["assets"][3]["url"] is None
     video = page["assets"][4]
     assert video["source"] == "tool" and video["name"] == "video asset" and video["created_at"] is None
+    # A row with no box or length (a bare index entry) carries nulls, never invented numbers.
+    assert video["bytes"] is None and video["width"] is None and video["height"] is None
+    clip = opencode_native.normalize_session_assets(
+        [_asset("msg_a1:file:9", type="video", mime="video/mp4", size=None, durationMs=4210)],
+        None,
+        None,
+        session_id="ses_media_1",
+        server_key="local",
+    )["assets"][0]
+    assert clip["duration_ms"] == 4210 and clip["width"] is None
     # A dropped row from the index without a cursor or counts pages out cleanly.
     last = opencode_native.normalize_session_assets(None, None, None, session_id="ses_media_1", server_key="local")
     assert last == {
