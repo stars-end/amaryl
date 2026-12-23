@@ -1,0 +1,179 @@
+"""What happened downstream after the founder resolved a gate.
+
+The card used to show only "Resolved gate X." and move on. It now also says whether the
+answer was dispatched to the owner's work, or whether that work is still held by another
+item in the Bead dependency graph (the graph the board already reads for WAITING).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from amaryl.config import load_config
+
+import amaryl.asks as asks
+import amaryl.backend as backend
+from amaryl.asks import answer_outcome
+from amaryl.rexapi import answer
+
+
+class _StubDelivery:
+    status = "started"
+    message = "delivery started"
+
+    def as_json(self) -> dict:
+        return {"target": "w-1", "status": "started", "message": "delivery started"}
+
+
+def _open(iid: str, title: str = "", **extra) -> dict:
+    return {"id": iid, "title": title or f"Work {iid}", "status": "open", "dependency_type": "blocks", **extra}
+
+
+# ---- the pure builder -------------------------------------------------------
+
+
+def test_unblocked_work_reads_as_dispatched() -> None:
+    out = answer_outcome([_open("w-1", "Ship the retry patch")], [])
+    assert out == {"state": "dispatched", "unblocks": [{"id": "w-1", "title": "Ship the retry patch"}], "blocked_by": []}
+
+
+def test_work_held_by_another_item_names_that_item() -> None:
+    """The gate is resolved but the Bead it unblocks still waits on another blocker."""
+    blockers = [
+        _open("g-77", "Approve the migration plan", issue_type="gate", await_type="human"),
+        _open("t-9", "Provision the fixture bucket"),
+    ]
+    out = answer_outcome([_open("w-1", "Ship the retry patch")], blockers)
+    assert out["state"] == "blocked"
+    assert out["blocked_by"] == [
+        {"id": "g-77", "title": "Approve the migration plan"},
+        {"id": "t-9", "title": "Provision the fixture bucket"},
+    ]
+    assert out["unblocks"] == [{"id": "w-1", "title": "Ship the retry patch"}]
+
+
+def test_closed_and_deferred_blockers_do_not_hold_the_work() -> None:
+    blockers = [
+        _open("t-old", "Already done", status="closed"),
+        _open("t-later", "Parked for later", status="deferred"),
+    ]
+    out = answer_outcome([_open("w-1")], blockers)
+    assert out["state"] == "dispatched" and out["blocked_by"] == [], out
+
+
+def test_the_answered_gate_itself_is_never_its_own_blocker() -> None:
+    """The dep read can still list the gate that was just resolved (a stale graph)."""
+    out = answer_outcome([_open("w-1")], [_open("g-1", "This very gate", status="open")], answered_id="g-1")
+    assert out["state"] == "dispatched" and out["blocked_by"] == [], out
+
+
+def test_a_gate_that_blocks_nothing_reads_as_dispatched_with_nothing_to_unblock() -> None:
+    out = answer_outcome([], [])
+    assert out == {"state": "dispatched", "unblocks": [], "blocked_by": []}
+
+
+def test_missing_titles_and_ids_are_dropped_rather_than_rendered_blank() -> None:
+    out = answer_outcome([{"id": "", "title": "no id"}, _open("w-2")], [{"id": "x", "title": None}, {"title": "no id"}])
+    assert out["unblocks"] == [{"id": "w-2", "title": "Work w-2"}]
+    assert out["blocked_by"] == [{"id": "x", "title": ""}]
+
+
+# ---- wired into the answer writer ------------------------------------------
+
+
+def _fake_store(monkeypatch, tmp_path: Path, *, deps_down: dict[str, list[dict]] | None):
+    shown = [{"id": "g-1", "status": "open", "issue_type": "gate", "await_type": "human",
+              "updated_at": "2026-01-05T00:00:00Z", "metadata": {"ask": "Ship it?"}}]
+    reads: list[tuple[str, ...]] = []
+
+    def fake_bd_json(_cfg, args, strict=True):
+        reads.append(tuple(args))
+        if args[1] == "show":
+            return [dict(shown[0])]
+        if args[1:3] == ["dep", "list"]:
+            direction = args[args.index("--direction") + 1]
+            if direction == "up":
+                return [_open("w-1", "Ship the retry patch")]
+            return list((deps_down or {}).get(args[3], []))
+        if args[1] == "comments":
+            return []
+        return []
+
+    monkeypatch.setattr(asks, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    monkeypatch.setattr(backend, "_bd_json_result", lambda c, a: backend._BdJsonResult(fake_bd_json(c, a), True))
+    monkeypatch.setattr(asks, "_recent_duplicate", lambda *_a: False)
+    monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "")
+    monkeypatch.setattr(asks, "write_confirmed_answer", lambda _cfg, _issue, _mode, body: (True, "written"))
+    monkeypatch.setattr(asks, "_mark_blocked_answered_with_deps", lambda _cfg, _gid: ("", [_open("w-1", "Ship the retry patch")]))
+    monkeypatch.setattr("amaryl.rexapi.start_delivery", lambda *_a: _StubDelivery())
+    backend.clear_read_caches()
+    cfg = load_config(demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    return cfg, reads
+
+
+def test_a_resolved_gate_that_unblocks_work_reports_dispatched(monkeypatch, tmp_path: Path) -> None:
+    cfg, reads = _fake_store(monkeypatch, tmp_path, deps_down={"w-1": []})
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is True, result
+    assert result["outcome"] == {
+        "state": "dispatched",
+        "unblocks": [{"id": "w-1", "title": "Ship the retry patch"}],
+        "blocked_by": [],
+    }, result
+    # The graph read is the Bead the gate blocks, downwards: what still holds it.
+    assert ("--readonly", "dep", "list", "w-1", "--direction", "down", "--json") in reads, reads
+
+
+def test_a_resolved_gate_whose_work_is_still_held_reports_the_blocker(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={
+        "w-1": [_open("g-77", "Approve the migration plan", issue_type="gate", await_type="human")],
+    })
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["outcome"]["state"] == "blocked", result
+    assert result["outcome"]["blocked_by"] == [{"id": "g-77", "title": "Approve the migration plan"}]
+    assert result["outcome"]["unblocks"] == [{"id": "w-1", "title": "Ship the retry patch"}]
+
+
+def test_an_unreadable_graph_never_fails_the_answer(monkeypatch, tmp_path: Path) -> None:
+    """The answer is already written; a failed dep read must not turn it into an error."""
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down=None)
+    inner = asks._bd_json
+
+    def loud_down_read(cfg_, args, strict=True):
+        # A strict read (the raised RuntimeError the real `_bd_json(strict=True)` produces).
+        if args[1:3] == ["dep", "list"] and args[args.index("--direction") + 1] == "down":
+            raise RuntimeError("bd dep list failed: read failed")
+        return inner(cfg_, args, strict)
+
+    monkeypatch.setattr(asks, "_bd_json", loud_down_read)
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is True, result
+    assert result["outcome"]["state"] == "dispatched", result
+
+
+def test_a_refused_answer_carries_no_outcome(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={})
+    monkeypatch.setattr(asks, "already_answered", lambda _cfg, _issue: "already answered at 2026-01-05T00:00:00Z")
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is False and "outcome" not in result, result
+
+
+def test_a_failed_write_carries_no_outcome(monkeypatch, tmp_path: Path) -> None:
+    cfg, _ = _fake_store(monkeypatch, tmp_path, deps_down={})
+    monkeypatch.setattr(asks, "write_confirmed_answer", lambda _cfg, _issue, _mode, body: (False, "bd gate resolve failed"))
+    result = answer(cfg, "g-1", "Ship behind flag")
+    assert result["ok"] is False and "outcome" not in result, result
+
+
+def test_a_label_ask_answer_carries_no_outcome(monkeypatch, tmp_path: Path) -> None:
+    """Only a gate has a blocked Bead to look at; a label ask is delivered as before."""
+    cfg, reads = _fake_store(monkeypatch, tmp_path, deps_down={})
+    monkeypatch.setattr(asks, "_fresh", lambda _cfg, _iid: {
+        "id": "ask-1", "status": "open", "updated_at": "2026-01-05T00:00:00Z", "labels": ["needs-me"], "metadata": {},
+    })
+    result = answer(cfg, "ask-1", "Tuesday")
+    assert result["ok"] is True and "outcome" not in result, result
+    assert not any(a[1:3] == ["dep", "list"] and a[-2] == "down" for a in reads), reads
