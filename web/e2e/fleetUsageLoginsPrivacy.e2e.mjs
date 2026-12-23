@@ -28,6 +28,7 @@ const VIEWPORTS = [
   [390, 844],
 ]
 
+const EXAMPLE_DOMAIN = /example\.com/i
 const failures = []
 const fail = (msg) => {
   failures.push(msg)
@@ -84,7 +85,7 @@ for (const viewport of VIEWPORTS) {
   if ((await loginItems.count()) !== 15) fail(`${tag}: expected all 15 login rows, got ${await loginItems.count()}`)
   const loginsText = await page.locator('[data-testid="logins-list"]').innerText()
   if (loginsText.includes('@')) fail(`${tag}: Logins & Session Health list leaks an email address`)
-  if (loginsText.includes('example.com')) fail(`${tag}: logins list leaks an example.com address`)
+  if (EXAMPLE_DOMAIN.test(loginsText)) fail(`${tag}: logins list leaks an example.com address`)
   for (const expected of ['signed in', 'active', 'locked out']) {
     if (!loginsText.includes(expected)) fail(`${tag}: logins list missing sanitized "${expected}"`)
   }
@@ -104,7 +105,7 @@ for (const viewport of VIEWPORTS) {
   await popover.getByText(/Logins ·/).first().waitFor({ state: 'visible', timeout: 5000 })
   const popoverText = await popover.innerText()
   if (popoverText.includes('@')) fail(`${tag}: host-status popover leaks an email address`)
-  if (popoverText.includes('example.com')) fail(`${tag}: host-status popover leaks an example.com address`)
+  if (EXAMPLE_DOMAIN.test(popoverText)) fail(`${tag}: host-status popover leaks an example.com address`)
   for (const expected of ['signed in', 'active']) {
     if (!popoverText.includes(expected)) fail(`${tag}: host-status popover missing sanitized "${expected}"`)
   }
