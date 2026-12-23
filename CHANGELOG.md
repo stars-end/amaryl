@@ -21,6 +21,7 @@ Notable, user-facing changes to Amaryl. The format follows
   can no longer have its Enter arrive first and a multiline message is not split by the
   paste race. An older Rex keeps the previous two-step send, and nothing is ever sent
   twice.
+- Hold-to-talk dictation in the composer: hold the mic button (or press ⇧⌘M on a Mac, Shift+Ctrl+M elsewhere) to record, and the transcript drops into the draft ready to edit and send; nothing is sent until you confirm. Inbox briefings and Needs Decision cards get a *Listen* button that reads the text aloud with play/pause and 1x, 1.25x or 1.5x speed. Both controls hide themselves when the microphone or the OpenCode speech endpoints are unavailable, and a clip or readback that cannot be served degrades to a clean error instead of a failure state.
 
 ### Fixed
 
