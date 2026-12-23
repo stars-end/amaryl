@@ -13,7 +13,7 @@ import {
   Settings,
   X,
 } from 'lucide-react'
-import type { BoardResponse } from '../types'
+import type { BoardResponse, QueueItem } from '../types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -25,11 +25,13 @@ import { isLive, targetLabel, type PaneSide, type SessionModel } from '../sessio
 import type { Panes } from '../sessions/usePanes'
 import { OverdueNudges } from './OverdueNudges'
 import { ActiveWorkers, RailPrefsProvider, RailSectionShell, RecentWorkers, useRailPrefs, useRailSection } from './ActiveWorkers'
-import { buildActiveWorkers, type ActiveWorkersModel } from './activeWorkersModel'
+import { buildActiveWorkers, type ActiveWorkerRow, type ActiveWorkersModel } from './activeWorkersModel'
 import { WorkerStats } from './WorkerStats'
 import { buildRepoGroups, isNeedsYou, type RepoGroup } from './sidebarRepoModel'
 import { overdueHash } from '../lib/telemetryModel'
 import { parseHash } from '../app/route'
+import { HoverPreviewProvider } from './HoverPreviewCard'
+import { buildHoverPreview } from './hoverPreviewModel'
 import { Emblem } from './Emblem'
 import { HostStatusPopover } from './HostStatusPopover'
 import { UsageCard } from './UsageCard'
@@ -74,6 +76,8 @@ export interface SidebarProps {
   board?: BoardResponse | null
   /** Configured worker-pool hosts from `/api/review-targets`, including unreachable ones. */
   workerPool?: WorkerPoolHost[] | null
+  /** The open queue gates (Needs you rows); the hover preview names the gate that blocks a worker's Bead. */
+  gates?: QueueItem[] | null
   onSync: () => void
   onHelp: () => void
   onSettings: () => void
@@ -186,6 +190,28 @@ export function Sidebar(props: SidebarProps) {
   )
   const poolMetrics = useMemo(() => buildQuotaPoolMetrics(props.usage), [props.usage])
   const needsCount = props.needsCount + workers.needsYouCount
+  // The hover card of a worker row: its worker and owner target from the session model, its Bead's board
+  // title, and the open gate that blocks the Bead. All of it is already in memory; a hover fetches nothing.
+  // Desktop side rail only: the phone sheet is tapped, and a card would compete with the sheet.
+  const hoverCards = variant === 'side'
+  const gates = props.gates
+  const hover = useMemo(
+    () =>
+      hoverCards
+        ? (row: ActiveWorkerRow) => {
+            const found = row.key.startsWith('worker:') ? model.findWorker(row.key) : undefined
+            return buildHoverPreview({
+              target: found?.owner,
+              worker: found?.worker,
+              label: row.label,
+              repo: row.repo,
+              gates,
+              nowMs,
+            })
+          }
+        : undefined,
+    [hoverCards, model, gates, nowMs],
+  )
   // The rail's fold choices (workers, slots, recent, stats), remembered per device.
   const [railPrefs, toggleRailPref] = useRailPrefs()
 
@@ -504,6 +530,7 @@ export function Sidebar(props: SidebarProps) {
               </div>
             )}
 
+            <HoverPreviewProvider enabled={hoverCards}>
             <ActiveWorkers
               running={workers.running}
               attention={workers.attention}
@@ -512,6 +539,7 @@ export function Sidebar(props: SidebarProps) {
               panes={panes}
               onOpenSession={props.onOpenSession}
               onOpenFleet={() => props.onNavigate({ name: 'fleet' })}
+              hover={hover}
               // The section draws the rail's one empty-state line. It names the session inventory, not the
               // worker count: an empty list means nothing until the list itself has arrived. With OpenCode
               // down the banner above already says so, and the rail adds nothing under it.
@@ -526,7 +554,8 @@ export function Sidebar(props: SidebarProps) {
               }
             />
             <WorkerStats model={workers} pool={poolMetrics} tall={tallDesktopSidebar} leadRow={model.leadRow} leads={props.board?.leads} onOpenUsage={() => props.onNavigate({ name: 'fleet', tab: 'usage' })} />
-            <RecentWorkers recent={workers.recent} panes={panes} onOpenSession={props.onOpenSession} />
+            <RecentWorkers recent={workers.recent} panes={panes} onOpenSession={props.onOpenSession} hover={hover} />
+            </HoverPreviewProvider>
           </div>
 
           {variant === 'sheet' && (

@@ -22,6 +22,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import type { ActiveWorkerRow } from './activeWorkersModel'
+import { HoverPreviewRow } from './HoverPreviewCard'
+import { hasPreview, type HoverPreview } from './hoverPreviewModel'
 import type { Panes } from '../sessions/usePanes'
 import type { PaneSide } from '../sessions/model'
 import { RAIL_PREFS_EVENT, loadRailPrefs, railPref, saveRailPrefs, type RailPrefs, type RailSection } from './sidebarRailModel.ts'
@@ -115,6 +117,9 @@ export function RailSectionShell({
   )
 }
 
+/** What the hover card says about a worker row; null when hover cards are off or there is nothing to say. */
+export type HoverSource = (row: ActiveWorkerRow) => HoverPreview | null
+
 function WorkerRow({
   row,
   slot,
@@ -122,6 +127,7 @@ function WorkerRow({
   active,
   recent,
   onOpen,
+  hover,
 }: {
   row: ActiveWorkerRow
   /** 0-based slot index the worker sits in, or -1. */
@@ -130,10 +136,12 @@ function WorkerRow({
   active: boolean
   recent?: boolean
   onOpen: (side: PaneSide) => void
+  /** The row's hover preview (desktop); null leaves the row untouched. */
+  hover?: HoverSource
 }) {
   const needsYou = row.needsYou
   const failed = row.state === 'failed'
-  return (
+  const rowNode = (
     <button
       type="button"
       className={cn(
@@ -209,6 +217,17 @@ function WorkerRow({
       )}
     </button>
   )
+  const preview = hover?.(row) ?? null
+  if (!preview || !hasPreview(preview)) return rowNode
+  return (
+    <HoverPreviewRow
+      rowKey={`${row.key}${recent ? ':recent' : ''}`}
+      preview={preview}
+      title={rowNode.props.title}
+    >
+      {rowNode}
+    </HoverPreviewRow>
+  )
 }
 
 export interface ActiveWorkersProps {
@@ -221,6 +240,8 @@ export interface ActiveWorkersProps {
   panes: Panes
   onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
   onOpenFleet: () => void
+  /** The hover preview of each worker row (desktop side rail only); omit to leave rows untouched. */
+  hover?: HoverSource
   /**
    * The rail's one empty-state line, shown when no worker is on the books. The sidebar knows whether the
    * session inventory is still loading or unreachable, so it names the line; this section owns drawing
@@ -230,7 +251,7 @@ export interface ActiveWorkersProps {
   emptyText?: string
 }
 
-export function ActiveWorkers({ running, attention, summaryText, unreachableHosts = [], panes, onOpenSession, onOpenFleet, emptyText = '' }: ActiveWorkersProps) {
+export function ActiveWorkers({ running, attention, summaryText, unreachableHosts = [], panes, onOpenSession, onOpenFleet, emptyText = '', hover }: ActiveWorkersProps) {
   const [expanded, toggle] = useRailSection('workers', false)
   const open = (row: ActiveWorkerRow) => (side: PaneSide) =>
     onOpenSession(row.key, side, row.label, row.url)
@@ -240,7 +261,7 @@ export function ActiveWorkers({ running, attention, summaryText, unreachableHost
     <>
       {list.map((row) => {
         const slot = panes.slots.findIndex((s) => s.targetName === row.key)
-        return <WorkerRow key={row.key} row={row} slot={slot} onScreen={slot >= 0 && panes.onScreenSlot(slot)} active={slot >= 0 && panes.activeSlot === slot} onOpen={open(row)} />
+        return <WorkerRow key={row.key} row={row} slot={slot} onScreen={slot >= 0 && panes.onScreenSlot(slot)} active={slot >= 0 && panes.activeSlot === slot} onOpen={open(row)} hover={hover} />
       })}
       {withFleetLink && (
         <button
@@ -300,10 +321,13 @@ export function RecentWorkers({
   recent,
   panes,
   onOpenSession,
+  hover,
 }: {
   recent: ActiveWorkerRow[]
   panes: Panes
   onOpenSession: (name: string, side: PaneSide, label?: string, url?: string | null) => void
+  /** The hover preview of each row (desktop side rail only); omit to leave rows untouched. */
+  hover?: HoverSource
 }) {
   const [open, toggle] = useRailSection('recent', false)
   if (recent.length === 0) return null
@@ -327,6 +351,7 @@ export function RecentWorkers({
             active={slot >= 0 && panes.activeSlot === slot}
             recent
             onOpen={(side) => onOpenSession(row.key, side, row.label, row.url)}
+            hover={hover}
           />
         )
       })}
