@@ -79,6 +79,7 @@ from ..host_status import HostStatusTracker
 from ..scopes import ScopesTracker, get_demo_scope_detail, trigger_scope_sync, validate_repo_slug
 from ..shipping_speed import ApiLatencyStats, ShippingSpeedReader, WINDOWS as SPEED_WINDOWS, load_demo_snapshot
 from ..opencode_native import (
+    ASSET_TYPES,
     DEFAULT_MESSAGE_LIMIT as OC_DEFAULT_MESSAGE_LIMIT,
     DemoOpenCodeStore,
     OpenCodeBadRequestError,
@@ -90,12 +91,15 @@ from ..opencode_native import (
     OpenCodeUnavailableError,
     OpenCodeUpstreamError,
     abort_opencode_session,
+    fetch_opencode_blob_content,
     fetch_opencode_messages,
+    fetch_opencode_session_assets,
     opencode_http_limits,
     reply_opencode_permission,
     resolve_opencode_target,
     send_opencode_prompt,
     stream_opencode_events,
+    unavailable_session_assets,
     validate_catalog_resource,
     validate_perm_id,
     validate_session_id,
@@ -2542,6 +2546,89 @@ def create_app(
             return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
         except Exception as exc:
             _raise_oc_http(exc)
+
+    @app.get("/api/opencode/sessions/{session_id}/assets")
+    async def api_opencode_session_assets(
+        session_id: str,
+        server: str = "",
+        pool_host: str = "",
+        type: list[str] = Query(default=[]),
+        order: str = "desc",
+        limit: int = 60,
+        cursor: str = "",
+        counts: bool = False,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        """One page of the session's media index (images, video, audio, documents).
+
+        OpenCode's route is experimental: a server without it, or with its flag
+        off, answers 404 / 503 and this returns an `available: false` page so
+        the gallery shows its fallback rather than an error.
+        """
+        try:
+            sid = validate_session_id(session_id)
+        except OpenCodeBadRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        target = _resolve_oc_target(server=server, pool_host=pool_host)
+        if target.demo and demo_oc_store is not None:
+            return JSONResponse(
+                unavailable_session_assets(sid, target.server_key, 404),
+                headers={"Cache-Control": "private, no-store"},
+            )
+        if cursor and len(cursor) > 64:
+            raise HTTPException(status_code=400, detail="Invalid asset cursor.")
+        eff_types = tuple(sorted({t for t in type if t in ASSET_TYPES}))
+        try:
+            payload = await fetch_opencode_session_assets(
+                oc_client,
+                target,
+                sid,
+                types=eff_types,
+                order=order if order in ("asc", "desc") else "desc",
+                limit=limit,
+                cursor=cursor,
+                counts=counts,
+            )
+        except OpenCodeBadRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OpenCodeSecurityError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except OpenCodeUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OpenCodeUpstreamError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/opencode/sessions/{session_id}/assets/{blob_id}/content")
+    async def api_opencode_asset_content(
+        session_id: str,
+        blob_id: str,
+        server: str = "",
+        pool_host: str = "",
+        _: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        """An asset's bytes, proxied from the OpenCode blob store behind Amaryl's auth."""
+        try:
+            sid = validate_session_id(session_id)
+            blob = validate_perm_id(blob_id)
+        except OpenCodeBadRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        target = _resolve_oc_target(server=server, pool_host=pool_host)
+        try:
+            content, mime = await fetch_opencode_blob_content(oc_client, target, sid, blob)
+        except OpenCodeBadRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (OpenCodeNotFoundError, OpenCodeSecurityError) as exc:
+            raise HTTPException(status_code=404, detail="OpenCode asset not found.") from exc
+        except OpenCodeUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except OpenCodeUpstreamError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return Response(
+            content,
+            media_type=mime,
+            headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/api/opencode/sessions/{session_id}/events")
     async def api_opencode_events(
