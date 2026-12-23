@@ -320,6 +320,12 @@ export interface LeadRow {
   active_workers?: number | null
   active_workers_estimate: boolean
   stale_workers: number
+  /** Lead capacity, three separate counts (all in items). Null for a paused or coordinator lead; absent on an older payload. */
+  coding_workers?: number | null
+  /** In-progress Beads with an open PR: waiting on CI or the merge queue. */
+  pr_pending?: number | null
+  /** Beads this lead has deferred. A hold is parked, not a slot. */
+  deferred_holds?: number | null
   is_stale: boolean
   latest_review?: PeerReviewItem | null
   role?: string

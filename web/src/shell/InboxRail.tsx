@@ -12,7 +12,7 @@ import {
   type RailPrefs,
   type RailTab,
 } from '../lib/feedDock'
-import type { LeadRow, SoftAlert } from '../types'
+import type { LeadRow, SoftAlert, UsageResponse } from '../types'
 import type { HomeInboxData, HomeInboxSelection } from '../inbox/inboxUnifiedModel'
 import { UnifiedInboxView, type InboxWidgetChoiceHandler } from '../inbox/UnifiedInboxView'
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
@@ -49,6 +49,8 @@ interface Props {
   repoHues?: Record<string, number>
   /** Lead rows, for a configured display_name on a brief's product label. Display only. */
   leads?: LeadRow[]
+  /** `/api/usage`, for the live free pool slots beside the lead capacity counts. */
+  usage?: UsageResponse | null
   onSelect: (key: string) => void
   onBack: () => void
   onOpenSession: (targetName: string) => void
@@ -120,6 +122,7 @@ export function InboxRail({
   briefRefreshErrors,
   repoHues,
   leads = [],
+  usage = null,
   onSelect,
   onBack,
   onOpenSession,
@@ -341,6 +344,7 @@ export function InboxRail({
               briefRefreshErrors={briefRefreshErrors}
               repoHues={repoHues}
               leads={leads}
+              usage={usage}
               onSelect={onSelect}
               onBack={onBack}
               onOpenSession={onOpenSession}

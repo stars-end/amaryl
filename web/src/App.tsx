@@ -3343,6 +3343,7 @@ export function App() {
         briefRefreshErrors={briefRefreshErrors}
         repoHues={inboxRepoHues}
         leads={board?.leads}
+        usage={usage}
         onSettings={openSettings}
         onSelect={(key) => {
           const parsed = parseSelectionKey(key)
@@ -3728,6 +3729,7 @@ export function App() {
           briefRefreshErrors={briefRefreshErrors}
           repoHues={inboxRepoHues}
           leads={board?.leads}
+          usage={usage}
           // The rail reads in place: every row kind, decisions included, opens in the pane
           // below the list without taking over the main view. (Home's list still navigates
           // to the decision page.) A gate deep link shown in the rail gives way to the
