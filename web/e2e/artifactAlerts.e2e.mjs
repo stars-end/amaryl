@@ -33,6 +33,7 @@
  *      nudge and no refresh: the app's own interval finds it);
  *   8. opening a review clears the badge: by Open review from an Inbox row
  *      (openReview), and by a deep link to `#/review?artifact=<id>`;
+ *   9. several artifacts landing in one poll are said once, as a count.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -712,6 +713,39 @@ for (const [name, vp] of Object.entries(VIEWPORTS)) {
     else log(`${label} (deep link): a deep link to the review clears the badge`)
   }
   await link.ctx.close()
+}
+
+// ---- 9: several artifacts in one poll are said once ----
+// The toast is one slot, so a toast per artifact of a batch would replace each with the
+// next and only the last would ever be read. One poll that lands three says so once.
+{
+  const label = 'batch'
+  const { ctx, page } = await newPage({ width: 1440, height: 900 })
+  await resetAndSeedBaseline()
+  await loadHome(page)
+  await openRail(page, 'laptop')
+  // Publish three back to back, between polls, so one read lands all of them.
+  for (const title of ['Pricing spec', 'Checkout flow', 'Onboarding notes']) {
+    await publishArtifact({
+      repo: 'lumen-park',
+      title,
+      ownerTarget: SESSION_TARGET,
+      ownerHarness: 'opencode',
+      files: [ARTIFACT_DRAFT_HTML_PATH],
+    })
+  }
+  await wakeListing(page)
+  const toast = page.locator(TOAST)
+  await toast.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+  const text = ((await toast.textContent().catch(() => '')) || '').trim()
+  if (text !== 'New artifacts: 3') fail(`${label}: the toast reads ${JSON.stringify(text)}, expected "New artifacts: 3"`)
+  else log(`${label}: one poll with three arrivals says "New artifacts: 3", once`)
+  if ((await toast.getByRole('button', { name: 'Open' }).count()) !== 0) fail(`${label}: a batch toast offers an Open, which would pick one of three`)
+  else log(`${label}: a batch toast offers no Open (the gallery holds all three)`)
+  const count = await pillCount(page)
+  if (count !== 3) fail(`${label}: the badge reads ${count}, expected 3`)
+  else log(`${label}: the badge counts all three (3)`)
+  await ctx.close()
 }
 
 await browser.close()

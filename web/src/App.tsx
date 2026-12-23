@@ -76,7 +76,7 @@ import {
 import { performFullReload, resolveBootBuildId, shouldReloadOnRefresh } from './hooks/refreshModel'
 import { useSessionNotifications } from './hooks/useSessionNotifications'
 import { useArtifactAlerts } from './hooks/useArtifactAlerts'
-import { artifactArrivalCopy, openRouteArtifactId, type ArrivedArtifact } from './lib/artifactAlerts'
+import { artifactArrivalCopy, artifactArrivalsCopy, openRouteArtifactId, type ArrivedArtifact } from './lib/artifactAlerts'
 import {
   loadTurnSeenMap,
   recordTurnSeen,
@@ -1807,25 +1807,38 @@ export function App() {
     reviewed: reviewedArtifacts,
     isHidden: isTabHidden,
     prefs: { browserEnabled: notifications.browserEnabled, chimeEnabled: notifications.chimeEnabled },
-    onArrival: (arrived: ArrivedArtifact, channel) => {
-      const copy = artifactArrivalCopy(arrived.title)
+    onArrival: (arrived: readonly ArrivedArtifact[], channel) => {
       if (channel === 'browser') {
-        // The same guard the session cues use: only with the permission in hand.
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          try {
-            const n = new Notification(copy.title, { body: copy.body, tag: `amaryl:artifact:${arrived.id}` })
-            n.onclick = () => {
-              window.focus()
-              openArtifactByIdRef.current(arrived.id)
-              n.close()
+        // One browser Notification per artifact: the system tray is not a single slot,
+        // and each carries the click that opens its own artifact.
+        for (const artifact of arrived) {
+          const copy = artifactArrivalCopy(artifact.title)
+          // The same guard the session cues use: only with the permission in hand.
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              const n = new Notification(copy.title, { body: copy.body, tag: `amaryl:artifact:${artifact.id}` })
+              n.onclick = () => {
+                window.focus()
+                openArtifactByIdRef.current(artifact.id)
+                n.close()
+              }
+            } catch {
+              /* ignore notification failure */
             }
-          } catch {
-            /* ignore notification failure */
           }
         }
         return
       }
-      showToast(copy.toastText, { action: { label: copy.actionLabel, onClick: () => openArtifactByIdRef.current(arrived.id) } })
+      // The toast is a single slot, so a batch is said once, as a count. Raising one
+      // toast per artifact would replace each with the next, and only the last would
+      // ever be read. One arrival is named, and carries Open.
+      const copy = artifactArrivalsCopy(arrived)
+      if (!copy.toastText) return
+      const [first] = arrived
+      showToast(
+        copy.toastText,
+        copy.actionLabel && first ? { action: { label: copy.actionLabel, onClick: () => openArtifactByIdRef.current(first.id) } } : undefined,
+      )
     },
   })
   const markArtifactSeen = artifactAlerts.markSeen

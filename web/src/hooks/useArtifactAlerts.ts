@@ -5,8 +5,8 @@
  * (lib/artifactAlerts.ts), beside the listing `App` already reads. It answers:
  *   - `unreadArtifactsCount`: for the Artifacts badge on the rail.
  *   - `markSeen(id)`: every path that opens an artifact calls it.
- *   - an arrival alert, once per artifact that joins the listing after the
- *     device's baseline.
+ *   - an arrival alert, once per read that finds artifacts that joined the listing
+ *     after the device's baseline, carrying the whole batch of them.
  *
  * The alert respects the same two settings as the session cues, read live
  * through a ref so a toggle takes effect at the next arrival with no resubscribe:
@@ -45,8 +45,12 @@ export interface UseArtifactAlertsOptions {
   isHidden: boolean
   prefs: ArtifactAlertPrefs
   storage?: { getItem(key: string): string | null; setItem(key: string, value: string): void } | null
-  /** One arrival alert. The toast carries an Open action; a browser Notification carries its own click. */
-  onArrival: (arrived: ArrivedArtifact, channel: ArtifactAlertChannel) => void
+  /**
+   * One alert per read, carrying every artifact that arrived on it. A read can land
+   * several at once, and the in-app toast is a single slot: the caller says a batch
+   * once (lib/artifactAlerts.ts, `artifactArrivalsCopy`) rather than once per artifact.
+   */
+  onArrival: (arrived: readonly ArrivedArtifact[], channel: ArtifactAlertChannel) => void
 }
 
 export interface ArtifactAlertsHandle {
@@ -113,10 +117,10 @@ export function useArtifactAlerts(opts: UseArtifactAlertsOptions): ArtifactAlert
     if (seedSeen.size > 0) markSeenAll(seedSeen)
     if (arrived.length === 0) return
     const { channel, chime } = artifactArrivalDecision(liveRef.current.prefs, liveRef.current.isHidden)
-    // One chime for the batch, one alert per artifact: two artifacts landing together
-    // are two things to open, and the badge counts both.
+    // One chime for the batch, and one alert carrying the whole batch: the caller
+    // decides how a batch is said. The badge counts every artifact of it either way.
     if (chime) playSubtleChime()
-    for (const artifact of arrived) liveRef.current.onArrival(artifact, channel)
+    liveRef.current.onArrival(arrived, channel)
   }, [listing, listingReady, markSeenAll])
 
   const markSeen = useCallback((artifactId: string) => markSeenAll([artifactId]), [markSeenAll])

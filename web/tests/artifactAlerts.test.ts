@@ -18,6 +18,7 @@ import {
   ARTIFACT_SEEN_KEY,
   artifactArrivalCopy,
   artifactArrivalDecision,
+  artifactArrivalsCopy,
   diffArrivedArtifacts,
   loadKnownArtifacts,
   loadSeenArtifacts,
@@ -368,5 +369,37 @@ describe('arrival copy', () => {
     const copy = artifactArrivalCopy(long)
     assert.ok(copy.toastText.length < 110, `the toast text is ${copy.toastText.length} chars`)
     assert.match(copy.toastText, /…$/)
+  })
+})
+
+describe('several arrivals in one poll', () => {
+  // The toast is one slot: raising one per artifact of a batch would replace each
+  // with the next, so the founder would see only the last and the rest would never
+  // have been said. One poll that lands several is said once, as a count.
+  const titles = ['Pricing spec', 'Checkout flow', 'Onboarding notes']
+
+  it('one arrival is still named on its own', () => {
+    assert.equal(artifactArrivalsCopy([{ id: hex(1), title: 'Pricing spec' }]).toastText, 'New artifact: Pricing spec')
+    assert.deepEqual(artifactArrivalsCopy([{ id: hex(1), title: 'Pricing spec' }]), artifactArrivalCopy('Pricing spec'))
+  })
+
+  it('summarises a batch by its count, naming no single one of them', () => {
+    const copy = artifactArrivalsCopy(titles.map((title, i) => ({ id: hex(i + 1), title })))
+    assert.equal(copy.toastText, 'New artifacts: 3')
+    assert.equal(copy.title, 'New artifacts')
+    assert.equal(copy.body, '3 published')
+    // An Open that named one of three would silently pick a winner: a batch has none.
+    assert.equal(copy.actionLabel, '')
+  })
+
+  it('keeps the Open action for a single arrival, and drops it for a batch', () => {
+    assert.equal(artifactArrivalsCopy([{ id: hex(1), title: 'Pricing spec' }]).actionLabel, 'Open')
+    assert.equal(artifactArrivalsCopy(titles.map((title, i) => ({ id: hex(i + 1), title }))).actionLabel, '')
+  })
+
+  it('says nothing for an empty batch, rather than announcing zero', () => {
+    const copy = artifactArrivalsCopy([])
+    assert.equal(copy.toastText, '')
+    assert.equal(copy.actionLabel, '')
   })
 })

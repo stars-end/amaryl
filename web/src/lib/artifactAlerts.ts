@@ -252,6 +252,29 @@ export function artifactArrivalCopy(title: string): { title: string; body: strin
   }
 }
 
+/**
+ * The copy for one poll's arrivals. The toast is a single slot, so a batch is
+ * said once, as a count: raising a toast per artifact would replace each with
+ * the next, and only the last would ever be read. A batch carries no Open,
+ * because an Open naming one of three would silently choose for the founder.
+ * The gallery, and the badge's count, hold the rest.
+ *
+ * An empty batch says nothing (an empty `toastText`): it is the caller's cue
+ * to raise no toast at all, rather than announce zero.
+ */
+export function artifactArrivalsCopy(arrived: readonly ArrivedArtifact[]): { title: string; body: string; toastText: string; actionLabel: string } {
+  if (arrived.length === 0) return { title: '', body: '', toastText: '', actionLabel: '' }
+  // One arrival is named, exactly as it always was.
+  if (arrived.length === 1) return artifactArrivalCopy(arrived[0].title)
+  const count = arrived.length
+  return {
+    title: 'New artifacts',
+    body: `${count} published`,
+    toastText: `New artifacts: ${count}`,
+    actionLabel: '',
+  }
+}
+
 // ---- The artifact a route is showing ----
 
 /** The two routes that display one stored artifact: the gallery's viewer, and the guided review. */
