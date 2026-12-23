@@ -186,19 +186,19 @@ def test_agent_env_never_leaves_a_dangling_browser_when_rex_open_is_missing(monk
 
 def test_worker_env_sets_rex_open_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BROWSER", "firefox")
-    monkeypatch.setattr(workers.shutil, "which", _rex_open_installed)
+    monkeypatch.setattr(_config.shutil, "which", _rex_open_installed)
     assert workers._sanitized_env(browser="rex-open")["BROWSER"] == "rex-open"
     # Unconfigured workers never touch BROWSER.
     assert workers._sanitized_env()["BROWSER"] == "firefox"
     # Configured but not installed: no dangling value.
-    monkeypatch.setattr(workers.shutil, "which", lambda name: None)
+    monkeypatch.setattr(_config.shutil, "which", lambda name: None)
     assert workers._sanitized_env(browser="rex-open")["BROWSER"] == "firefox"
 
 
 def test_worker_launch_command_env_has_rex_open_browser(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """End to end: a real local worker launch spawns its runner with BROWSER=rex-open."""
     monkeypatch.setenv("BROWSER", "firefox")
-    monkeypatch.setattr(workers.shutil, "which", _rex_open_installed)
+    monkeypatch.setattr(_config.shutil, "which", _rex_open_installed)
     seen = tmp_path / "env.txt"
     runner = tmp_path / "runner.sh"
     runner.write_text(f'#!/bin/sh\nprintf %s "$BROWSER" > "{seen}"\n', encoding="utf-8")

@@ -12,6 +12,13 @@ actor = "amaryl"
 # Founder-facing timezone (IANA): every rendered timestamp and every agent/worker
 # process Amaryl spawns uses it, whatever the host VM clock is.
 timezone = "America/Los_Angeles"
+# The browser handed to every agent/worker process Amaryl spawns, for an agent that
+# runs on a headless host while its URLs (an OAuth callback, a dev preview) are for
+# your own device. "" keeps whatever the host has. "rex-open" is the helper from the
+# Rex terminal server: it forwards the link's localhost port and opens the URL on
+# your paired Mac, phone or other device. Only applied when that program is on PATH.
+# Env override: AMARYL_BROWSER
+browser = ""
 # The board refreshes its asks on its own timer every refresh_seconds,
 # and the other panels every full_refresh_seconds.
 refresh_seconds = 30

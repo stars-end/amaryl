@@ -129,6 +129,18 @@ For daily use, run Amaryl on the **host** where your git checkouts and coding ag
 - **[Tailscale](https://tailscale.com)** connected on both your host and your Mac/phone (`tailscale up` + HTTPS/MagicDNS enabled in your tailnet)
 - **[Antigravity (`agy`)](https://antigravity.google)** *(optional)* for paired interactive steering & companion second opinions
 
+### Opening a Link on Your Own Device (`board.browser`)
+
+An agent on the host sometimes needs to open a `localhost` URL that only makes sense
+where you are: an OAuth sign-in callback, a worker's dev-preview server. Set
+`[board] browser = "rex-open"` (or `AMARYL_BROWSER=rex-open`) when the host also runs
+the Rex terminal server you are paired with. Every agent and
+worker Amaryl starts then gets `BROWSER=rex-open`, so a link is forwarded with its
+port and opens on your Mac, phone or other paired device instead of on a machine with
+no display. Amaryl only sets it when `rex-open` is on `PATH`, so a host without Rex
+keeps its own `BROWSER`; the option is off by default and Amaryl never forwards a
+port itself.
+
 ### Step 1 — Initialize Beads, OpenCode+`agy` Config, and Background Service
 
 Run inside your primary git repository:
@@ -253,6 +265,7 @@ Copy `config.example.toml` or run `amaryl init`. Every field can also be overrid
 | `beads.needs_label` / `answered_label` | `AMARYL_NEEDS_LABEL` / `AMARYL_ANSWERED_LABEL` | `""` / `"answered"` |
 | `beads.focus_label` | `AMARYL_FOCUS_LABEL` | `""` *(fallback: `in_progress` by priority)* |
 | `board.owner_name` | `AMARYL_OWNER_NAME` | `"Human"` |
+| `board.browser` | `AMARYL_BROWSER` | `""` *(empty: the host's own `BROWSER`; see below)* |
 | `board.credential_file` | `AMARYL_CREDENTIAL_FILE` | `~/.config/amaryl/board-token` |
 | `web.local_only` | `AMARYL_WEB_LOCAL_ONLY` | `false` |
 | `web.local_token_file` | `AMARYL_WEB_LOCAL_TOKEN_FILE` | `~/.config/amaryl/local-token` |

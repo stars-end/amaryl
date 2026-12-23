@@ -10,6 +10,17 @@ Notable, user-facing changes to Amaryl. The format follows
 
 - Sessions open instantly from a bounded offline cache of recently viewed conversations on a phone or flaky connection, showing a subtle *Reconnecting...* indicator until the live stream resumes and merges in place; catalog reads and the event stream now negotiate gzip and conditional requests to stay light on cellular.
 - Sessions now include a **Context X-Ray** drawer that breaks context-window use down by source, counts compactions and charts per-turn token growth; Compact view shows calm single-line thinking headlines instead of hidden reasoning walls; and an ACP quota-exhausted error (`-32003` or `provider.quota`) shows an inline banner with *Switch account* and *Open Quotas* actions.
+- **Links from an agent open on your own device.** `[board] browser = "rex-open"` (or
+  `AMARYL_BROWSER=rex-open`) hands every agent and worker Amaryl starts a
+  `BROWSER=rex-open`, so a `localhost` URL an agent wants to open (an OAuth sign-in
+  callback, a worker's dev preview) is forwarded with its port and opens on the Mac,
+  phone or other paired device running Rex, instead of on a host with no display. It
+  is only set when `rex-open` is installed, and is off by default.
+- **One-call submit in the Rex terminal pane.** On a Rex server at 1.0.2 or newer the
+  composer's text and its Enter are sent together (`send --submit`), so a slow paste
+  can no longer have its Enter arrive first and a multiline message is not split by the
+  paste race. An older Rex keeps the previous two-step send, and nothing is ever sent
+  twice.
 
 ### Fixed
 
