@@ -12,15 +12,26 @@ Every id here is invented; nothing refers to a real tracker, repo or person.
 
 from __future__ import annotations
 
+import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from amaryl import backend
 from amaryl.config import BoardConfig
 from amaryl.web.poller import serialize_board_state
 
 NOW = datetime(2031, 3, 4, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _clean_open_pr_cache() -> None:
+    backend.clear_read_caches()
+    yield
+    backend.clear_read_caches()
 
 
 def _iso(dt: datetime) -> str:
@@ -302,3 +313,177 @@ def test_board_snapshot_capacity_defaults_when_a_state_row_lacks_the_fields(tmp_
     assert north["coding_workers"] == 2
     assert north["pr_pending"] == 0
     assert north["deferred_holds"] == 0
+
+
+# --- GitHub-derived open PRs and repo-scoped lead attribution ---
+
+
+class _GhRecorder:
+    """Stand-in for subprocess.run, answering the board's one bounded `gh pr list` read."""
+
+    def __init__(
+        self,
+        rows: list[dict[str, Any]] | None = None,
+        *,
+        returncode: int = 0,
+        stdout: str | None = None,
+        raise_exc: BaseException | None = None,
+    ) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.rows = rows or []
+        self.returncode = returncode
+        self.stdout = json.dumps(self.rows) if stdout is None else stdout
+        self.raise_exc = raise_exc
+
+    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append({"args": list(args), **kwargs})
+        if self.raise_exc is not None:
+            raise self.raise_exc
+        return subprocess.CompletedProcess(args, self.returncode, stdout=self.stdout, stderr="")
+
+
+def _open_pr(number: int, head: str) -> dict[str, Any]:
+    return {
+        "number": number,
+        "headRefName": head,
+        "url": f"https://git.example.org/sandbox/relay/pull/{number}",
+    }
+
+
+def test_github_open_pr_branches_count_as_lead_capacity_without_prefix_collisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real Beads carry no PR fields: an open branch feature-<id>[-suffix] is the PR."""
+    repo = "acme-atelier/widgets"
+    roster = [{"slug": "harbor", "lead": "harbor-lane", "role": "lead", "repos": [repo], "sessions": []}]
+    wip = [
+        _live("syn-code", metadata={"lead": "harbor-lane", "repo": repo}),
+        _live("syn-8", metadata={"lead": "harbor-lane", "repo": repo}),
+        _pr_open("syn-7.1", metadata={"lead": "harbor-lane", "repo": repo}),
+        _pr_open("syn-7.11", metadata={"lead": "harbor-lane", "repo": repo}),
+    ]
+    rec = _GhRecorder([
+        _open_pr(201, "feature-syn-7.1-r2"),
+        _open_pr(202, "feature-syn-7.11"),
+        # A branch for syn-81 must not also match syn-8.
+        _open_pr(203, "feature-syn-81"),
+    ])
+    monkeypatch.setattr(backend.subprocess, "run", rec)
+
+    state = _assemble(tmp_path, wip=wip, roster=roster)
+    lead = _lead(state, "harbor")
+    assert lead["coding_workers"] == 2
+    assert lead["pr_pending"] == 2
+    assert lead["active_workers"] == 4
+    assert lead["stale_workers"] == 0
+
+    assert len(rec.calls) == 1
+    call = rec.calls[0]
+    assert call["args"][:3] == ["gh", "pr", "list"]
+    assert call["args"][call["args"].index("--state") + 1] == "open"
+    assert "number,headRefName,url" in call["args"]
+    assert repo in call["args"]
+    assert call["shell"] is False
+    assert call["check"] is False
+    assert call["timeout"] <= 10.0
+
+    # A second refresh inside the short TTL reuses the cached read.
+    again = _assemble(tmp_path, wip=wip, roster=roster)
+    assert _lead(again, "harbor")["pr_pending"] == 2
+    assert len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("failure", ["missing", "timeout", "exit", "bad_json"])
+def test_gh_open_pr_read_failure_falls_back_to_bead_pr_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    repo = "acme-atelier/api"
+    roster = [{"slug": "harbor", "lead": "harbor-lane", "role": "lead", "repo": repo, "sessions": []}]
+    wip = [
+        _pr_open("syn-field", metadata={"lead": "harbor-lane", "repo": repo},
+                 pr_url="https://git.example.org/sandbox/relay/pull/301"),
+        _pr_open("syn-gh-only", metadata={"lead": "harbor-lane", "repo": repo}),
+    ]
+    if failure == "missing":
+        rec = _GhRecorder(raise_exc=FileNotFoundError("gh"))
+    elif failure == "timeout":
+        rec = _GhRecorder(raise_exc=subprocess.TimeoutExpired(cmd=["gh"], timeout=3.0))
+    elif failure == "exit":
+        rec = _GhRecorder(returncode=1, stdout="failure")
+    else:
+        rec = _GhRecorder(stdout="{not json")
+    monkeypatch.setattr(backend.subprocess, "run", rec)
+
+    state = _assemble(tmp_path, wip=wip, roster=roster)
+    lead = _lead(state, "harbor")
+    assert lead["pr_pending"] == 1
+    assert lead["coding_workers"] == 0
+    assert lead["active_workers"] == 1
+    assert len(rec.calls) == 1
+
+
+def test_bead_top_level_pr_fields_remain_a_fallback_when_github_has_no_matching_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = "acme-atelier/reports"
+    roster = [{"slug": "harbor", "lead": "harbor-lane", "role": "lead", "repo": repo, "sessions": []}]
+    wip = [
+        _pr_open("syn-legacy", metadata={"lead": "harbor-lane", "repo": repo},
+                 pr_url="https://git.example.org/sandbox/relay/pull/302"),
+    ]
+    rec = _GhRecorder([])
+    monkeypatch.setattr(backend.subprocess, "run", rec)
+    state = _assemble(tmp_path, wip=wip, roster=roster)
+    assert _lead(state, "harbor")["pr_pending"] == 1
+
+
+def test_issue_matches_lead_requires_a_repo_match_before_a_generic_label() -> None:
+    widgets = {
+        "slug": "harbor", "lead": "harbor-lane", "role": "lead",
+        "labels": ["shared-work"], "repo": "acme-atelier/widgets", "sessions": [],
+    }
+    api = {
+        "slug": "foundry", "lead": "foundry-lane", "role": "lead",
+        "labels": ["shared-work"], "repos": ["acme-atelier/api"], "sessions": [],
+    }
+    # Owner/name and bare repo names normalise to the same repo in either direction.
+    assert backend.issue_matches_lead({"labels": ["shared-work"], "metadata": {"repo": "widgets"}}, widgets)
+    assert backend.issue_matches_lead({"labels": ["shared-work"], "metadata": {"repo": "acme-atelier/api"}}, api)
+    assert backend.issue_matches_lead(
+        {"labels": ["shared-work"], "metadata": {"repo": "widgets"}},
+        {**widgets, "repo": "widgets"},
+    )
+    # A different repo carrying the same generic label belongs to neither lead.
+    other = {"labels": ["shared-work"], "metadata": {"repo": "acme-atelier/reports"}}
+    assert not backend.issue_matches_lead(other, widgets)
+    assert not backend.issue_matches_lead(other, api)
+    # Same bare name under a different owner is still a different repo.
+    assert not backend.issue_matches_lead(
+        {"labels": ["shared-work"], "metadata": {"repo": "other-org/widgets"}}, widgets
+    )
+    # Without metadata.repo the old label route still applies.
+    assert backend.issue_matches_lead({"labels": ["shared-work"]}, widgets)
+    # An explicit metadata.lead match is not a label fallback and still wins.
+    assert backend.issue_matches_lead(
+        {"metadata": {"lead": "harbor-lane", "repo": "acme-atelier/api"}}, widgets
+    )
+
+
+def test_cross_repo_generic_label_does_not_steal_lead_capacity(tmp_path: Path) -> None:
+    roster = [
+        {
+            "slug": "harbor", "lead": "harbor-lane", "role": "lead",
+            "labels": ["shared-work"], "repo": "acme-atelier/widgets", "sessions": [],
+        },
+        {
+            "slug": "foundry", "lead": "foundry-lane", "role": "lead",
+            "labels": ["shared-work"], "repos": ["acme-atelier/api"], "sessions": [],
+        },
+    ]
+    wip = [
+        _live("syn-widgets", metadata={"repo": "acme-atelier/widgets"}, labels=["shared-work"]),
+        _live("syn-api", metadata={"repo": "acme-atelier/api"}, labels=["shared-work"], assignee="agent:coder-b"),
+    ]
+    state = _assemble(tmp_path, wip=wip, roster=roster)
+    assert _lead(state, "harbor")["coding_workers"] == 1
+    assert _lead(state, "foundry")["coding_workers"] == 1

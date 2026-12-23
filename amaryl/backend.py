@@ -60,6 +60,13 @@ _BEADS_API_CLIENTS: dict[str, httpx.Client] = {}
 _BEADS_API_TOKEN_CACHE: dict[str, tuple[int, int, str]] = {}
 _BEADS_API_DOWN_UNTIL: dict[str, float] = {}
 _BEADS_API_DOWN_BACKOFF_SECONDS = 10.0
+# Open-PR head branches read from GitHub, keyed by the repo set the board knows.
+_OPEN_PR_CACHE: dict[tuple[str, ...], tuple[float, frozenset[str]]] = {}
+_OPEN_PR_CACHE_TTL_SECONDS = 30.0
+_MAX_OPEN_PR_CACHE = 32
+_GH_OPEN_PR_MAX_REPOS = 8
+_GH_OPEN_PR_LIMIT = 200
+_FEATURE_BRANCH_SUFFIX_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _cache_scope(cfg: BoardConfig) -> str:
@@ -73,6 +80,7 @@ def clear_read_caches(issue_id: str | None = None) -> None:
             _COMMENTS_CACHE.clear()
             _GATE_DEPS_CACHE.clear()
             _BEADS_API_DOWN_UNTIL.clear()
+            _OPEN_PR_CACHE.clear()
             return
         for k in [k for k in _COMMENTS_CACHE if k[1] == issue_id]:
             _COMMENTS_CACHE.pop(k, None)
@@ -589,13 +597,7 @@ def has_expired_lease(item: dict[str, Any], now: datetime) -> bool:
 _PR_CLOSED_STATES = {"merged", "closed"}
 
 
-def has_open_pr(item: dict[str, Any]) -> bool:
-    """True when a Bead carries a pull request that has not merged or closed.
-
-    These are the fields the board already reads for a Bead's PR link (`pr_url`,
-    `pull_url`, a `pr_number`): the same Bead that shows a PR on its card is the
-    one whose slot is held while CI or the merge queue runs.
-    """
+def _pr_fields_are_open(item: dict[str, Any]) -> bool:
     state = str(item.get("pr_state") or item.get("pull_state") or "").strip().lower()
     if state in _PR_CLOSED_STATES:
         return False
@@ -610,14 +612,228 @@ def has_open_pr(item: dict[str, Any]) -> bool:
     return bool(re.search(r"\d+", str(number or "")))
 
 
+def head_ref_matches_bead(head_ref: str, bead_id: str) -> bool:
+    """True for exactly `feature-<id>` or `feature-<id>-<suffix>`, never a prefix collision.
+
+    A bead id `.1` cannot match a branch for `.11`: the suffix must start with `-`.
+    """
+    head = str(head_ref or "").strip()
+    bid = str(bead_id or "").strip()
+    if not head or not bid:
+        return False
+    prefix = f"feature-{bid}"
+    if head == prefix:
+        return True
+    if not head.startswith(prefix + "-"):
+        return False
+    return bool(_FEATURE_BRANCH_SUFFIX_RE.fullmatch(head[len(prefix) + 1:]))
+
+
+def _head_refs_from(open_prs: Any) -> tuple[str, ...]:
+    """Normalise a head-branch lookup from strings, PR dicts, or a single branch string."""
+    if open_prs is None:
+        return ()
+    if isinstance(open_prs, str):
+        ref = open_prs.strip()
+        return (ref,) if ref else ()
+    if isinstance(open_prs, dict):
+        ref = open_prs.get("headRefName") or open_prs.get("head_ref") or open_prs.get("head")
+        if isinstance(ref, str):
+            ref = ref.strip()
+            return (ref,) if ref else ()
+        entries: list[Any] = list(open_prs.keys())
+    elif isinstance(open_prs, frozenset) and all(isinstance(x, str) for x in open_prs):
+        return tuple(x.strip() for x in open_prs if x.strip())
+    else:
+        entries = list(open_prs)
+    refs: list[str] = []
+    for entry in entries:
+        if isinstance(entry, str):
+            ref = entry.strip()
+        elif isinstance(entry, dict):
+            ref = str(entry.get("headRefName") or entry.get("head_ref") or entry.get("head") or "").strip()
+        else:
+            continue
+        if ref:
+            refs.append(ref)
+    return tuple(refs)
+
+
+def _read_open_pr_head_refs_for_repo(repo: str) -> list[str] | None:
+    """One bounded `gh pr list` read for one owner/name repo; None on any failure."""
+    try:
+        proc = subprocess.run(
+            [
+                "gh", "pr", "list",
+                "--state", "open",
+                "--json", "number,headRefName,url",
+                "--repo", repo,
+                "--limit", str(_GH_OPEN_PR_LIMIT),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_GH_TIMEOUT_S,
+            check=False,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (subprocess.TimeoutExpired, OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+    refs: list[str] = []
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        ref = row.get("headRefName")
+        if isinstance(ref, str) and ref.strip():
+            refs.append(ref.strip())
+    return refs
+
+
+def github_open_pr_head_refs(repos: list[str] | tuple[str, ...]) -> frozenset[str]:
+    """Cached, bounded open-PR head branches for the board's known repos.
+
+    Fail-open: an unavailable or failing `gh` yields an empty set, leaving each
+    Bead's own top-level PR fields as the fallback.
+    """
+    clean_repos: list[str] = []
+    seen: set[str] = set()
+    for raw in repos or ():
+        slug = _clean_github_repo(_clean_repo_slug(raw))
+        if not slug:
+            continue
+        low = slug.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        clean_repos.append(slug)
+        if len(clean_repos) >= _GH_OPEN_PR_MAX_REPOS:
+            break
+    if not clean_repos:
+        return frozenset()
+    key = tuple(r.lower() for r in clean_repos)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _OPEN_PR_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _OPEN_PR_CACHE_TTL_SECONDS:
+            return cached[1]
+    refs: set[str] = set()
+    all_ok = True
+    for repo in clean_repos:
+        found = _read_open_pr_head_refs_for_repo(repo)
+        if found is None:
+            all_ok = False
+        elif found:
+            refs.update(found)
+    result = frozenset(refs)
+    # Cache only clean reads; a failure stays fail-open and retries on the next refresh.
+    if all_ok:
+        with _CACHE_LOCK:
+            if len(_OPEN_PR_CACHE) >= _MAX_OPEN_PR_CACHE:
+                _OPEN_PR_CACHE.pop(next(iter(_OPEN_PR_CACHE)))
+            _OPEN_PR_CACHE[key] = (now, result)
+    return result
+
+
+def _roster_declared_repos(roster_row: dict[str, Any]) -> list[str]:
+    """Repos a roster row declares, accepting `repo` or `repos` and bare/owner names."""
+    out: list[str] = []
+    for key in ("repo", "repos"):
+        raw = roster_row.get(key)
+        if isinstance(raw, str):
+            values = [raw]
+        elif isinstance(raw, (list, tuple, set, frozenset)):
+            values = [v for v in raw if isinstance(v, str)]
+        else:
+            values = []
+        for value in values:
+            slug = _clean_repo_slug(value)
+            if slug and slug not in out:
+                out.append(slug)
+    return out
+
+
+def _board_known_repos(
+    cfg: BoardConfig,
+    items: list[dict[str, Any]],
+    roster: list[dict[str, Any]],
+) -> list[str]:
+    """Full owner/name repos the board can ask GitHub about (bare names are ignored)."""
+    out: list[str] = []
+
+    def add(raw: Any) -> None:
+        slug = _clean_repo_slug(raw)
+        if slug and _clean_github_repo(slug):
+            out.append(slug)
+
+    for lm in (cfg.web_leads or {}).values():
+        add(lm.repo)
+    for name in cfg.sidebar_repos or ():
+        add(name)
+    for row in roster or ():
+        for repo in _roster_declared_repos(row):
+            add(repo)
+    for item in items:
+        add(_repo_from_metadata_or_labels(item))
+        add(default_repo_for_issue(cfg, item))
+    return out
+
+
+def _open_pr_refs_for_state(
+    cfg: BoardConfig,
+    *,
+    wip: list[dict[str, Any]],
+    all_open: list[dict[str, Any]],
+    deferred: list[dict[str, Any]],
+    roster: list[dict[str, Any]],
+    open_prs: Any = None,
+) -> tuple[str, ...]:
+    if open_prs is not None:
+        return _head_refs_from(open_prs)
+    if cfg.demo:
+        return ()
+    repos = _board_known_repos(cfg, [*wip, *all_open, *deferred], roster)
+    if not repos:
+        return ()
+    return _head_refs_from(github_open_pr_head_refs(repos))
+
+
+def has_open_pr(item: dict[str, Any], open_prs: Any = None) -> bool:
+    """True when a Bead has an open PR on its own fields or a matching GitHub head branch.
+
+    Top-level `pr_url` / `pull_url` / `pr_number` stays the fallback when GitHub
+    is unavailable or has no branch for the Bead. A GitHub branch matches only
+    `feature-<id>` or `feature-<id>-<suffix>` exactly.
+    """
+    if _pr_fields_are_open(item):
+        return True
+    state = str(item.get("pr_state") or item.get("pull_state") or "").strip().lower()
+    if state in _PR_CLOSED_STATES:
+        return False
+    bead_id = str(item.get("id") or "")
+    return any(head_ref_matches_bead(ref, bead_id) for ref in _head_refs_from(open_prs))
+
+
 def issue_matches_lead(item: dict[str, Any], roster_row: dict[str, Any]) -> bool:
     lead_name = str(roster_row.get("lead") or "").lower()
-    meta = item.get("metadata") or {}
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
     if lead_name and str(meta.get("lead") or "").lower() == lead_name:
         return True
+    item_repo = _clean_repo_slug(meta.get("repo"))
+    roster_repos = _roster_declared_repos(roster_row)
+    repo_ok = True
+    if item_repo and roster_repos:
+        repo_ok = any(_repos_alias(item_repo, repo) for repo in roster_repos)
     item_labels = {str(x).lower() for x in (item.get("labels") or [])}
     roster_labels = {str(x).lower() for x in (roster_row.get("labels") or [])}
-    if item_labels & roster_labels:
+    if repo_ok and item_labels & roster_labels:
         return True
     assignee = str(item.get("assignee") or "").lower()
     for sess in roster_row.get("sessions") or []:
@@ -683,7 +899,10 @@ def _issue_event(cfg: BoardConfig, item: dict[str, Any], now: datetime, roster: 
 
 
 def _build_assignee_fallback_leads(
-    wip: list[dict[str, Any]], now: datetime, deferred: list[dict[str, Any]] | None = None
+    wip: list[dict[str, Any]],
+    now: datetime,
+    deferred: list[dict[str, Any]] | None = None,
+    open_pr_refs: Any = None,
 ) -> list[dict[str, Any]]:
     """Stock fallback when no roster_path is configured: group in_progress by assignee."""
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -700,8 +919,8 @@ def _build_assignee_fallback_leads(
         live_items = [i for i in items if is_live_claim(i, now)]
         # One Bead is one slot; an open PR is waiting on CI / the merge queue even while its
         # worker's heartbeat is still fresh, so it is never counted as coding.
-        pr_items = [i for i in items if has_open_pr(i)]
-        coding_items = [i for i in live_items if not has_open_pr(i)]
+        pr_items = [i for i in items if has_open_pr(i, open_pr_refs)]
+        coding_items = [i for i in live_items if not has_open_pr(i, open_pr_refs)]
         stale_cnt = len(items) - len(pr_items) - len(coding_items)
         top = items[0]
         leads.append({
@@ -858,6 +1077,7 @@ def _assemble_state(
     gated_ids: set[str] | None = None,
     gate_links: dict[str, list[dict[str, Any]]] | None = None,
     deferred: list[dict[str, Any]] | None = None,
+    open_prs: Any = None,
 ) -> dict[str, Any]:
     # Deferred Beads sit outside every active list; the leads only count them as holds.
     deferred = [
@@ -870,6 +1090,9 @@ def _assemble_state(
 
     wip = [item for item in dedupe_by_id(wip) if not _is_noise_issue(item)]
     all_open = dedupe_by_id(all_open)
+    open_pr_refs = _open_pr_refs_for_state(
+        cfg, wip=wip, all_open=all_open, deferred=deferred, roster=roster, open_prs=open_prs
+    )
 
     # FOCUS: optional label; stock fallback = in_progress sorted by priority!
     if cfg.focus_label and focus_labeled:
@@ -1077,7 +1300,7 @@ def _assemble_state(
             coding = 0
             pr_waiting = 0
             for w in work:
-                if has_open_pr(w):
+                if has_open_pr(w, open_pr_refs):
                     pr_waiting += 1
                     continue
                 asn = str(w.get("assignee") or "").strip()
@@ -1107,7 +1330,7 @@ def _assemble_state(
             })
         leads_mode = "roster"
     else:
-        leads = _build_assignee_fallback_leads(wip, now, deferred=deferred)
+        leads = _build_assignee_fallback_leads(wip, now, deferred=deferred, open_pr_refs=open_pr_refs)
         leads_mode = "assignee_fallback"
 
     ask_details: dict[str, tuple[str, str]] = {}
