@@ -55,7 +55,7 @@ import {
 } from './inbox/inboxUnifiedModel'
 import { useInboxTails } from './hooks/useInboxTails'
 import { cardRevision } from './lib/decisionCardModel'
-import { parseAnswerOutcome } from './lib/answerOutcome'
+import { outcomeToast, parseAnswerOutcome } from './lib/answerOutcome'
 import { partitionInbox } from './lib/inboxModel'
 import { IssuesView } from './views/IssuesView'
 import {
@@ -2420,7 +2420,7 @@ export function App() {
             // it. The founder moves on deliberately. An answer with no outcome (a label
             // ask, an older server) keeps advancing as before.
             if (wasOnAskRoute) navigate({ name: 'needs', id })
-            showToast(outcome.state === 'blocked' ? 'Decision saved · work still on hold' : 'Decision saved · dispatched')
+            showToast(outcomeToast(outcome))
           } else {
             showToast(delivery ? `Decision saved · ${delivery}` : 'Decision saved')
           }

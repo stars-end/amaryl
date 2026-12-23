@@ -112,7 +112,7 @@ export interface AskFeedback {
   /** The gate this result belongs to. The inbox advances to the next card while the write is
    * in flight, so a result is only shown on the card whose id matches. */
   issueId?: string
-  /** What became of the work a resolved gate was holding (dispatched, or still blocked). */
+  /** What became of the work a resolved gate was holding (unblocked, still blocked, or a hold). */
   outcome?: AnswerOutcome | null
 }
 

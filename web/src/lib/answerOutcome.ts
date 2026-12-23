@@ -5,18 +5,24 @@
 // result as `outcome` on the answer; this module keeps the result tied to the gate that was
 // answered (the inbox advances to the next card as soon as the answer is sent, so a plain
 // message would land on the wrong card) and words it so the blocking item is NAMED.
+//
+// A defer/stop answer is a Hold: it frees nothing, so its copy is calm, names no work as
+// ready, and never renders the live-green unblocked strip.
 
 export interface OutcomeRow {
   id: string
   title: string
 }
 
+export type OutcomeState = 'dispatched' | 'blocked' | 'held'
+
 export interface AnswerOutcome {
-  /** `blocked` when at least one open Bead still holds the unblocked work. */
-  state: 'dispatched' | 'blocked'
-  /** The work the answer frees. */
+  /** `blocked` when at least one open Bead still holds the unblocked work; `held` for a
+   * defer/stop answer; `dispatched` when the answered gate freed its work. */
+  state: OutcomeState
+  /** The work the answer frees. Empty for `held`. */
   unblocks: OutcomeRow[]
-  /** Open Beads that still hold that work. Empty when `dispatched`. */
+  /** Open Beads that still hold that work. Empty when `dispatched` or `held`. */
   blocked_by: OutcomeRow[]
 }
 
@@ -36,12 +42,14 @@ function rows(value: unknown): OutcomeRow[] {
 
 /**
  * The outcome from an answer response, or null when the response carries none the card
- * can show (an older server, a label ask, a refused write). The state follows the rows,
- * not the server's word: a non-empty `blocked_by` is a block whatever `state` said.
+ * can show (an older server, a label ask, a refused write, a failed graph read). The state
+ * follows the rows, not the server's word: a non-empty `blocked_by` is a block whatever
+ * `state` said. A hold never names rows: it freed nothing.
  */
 export function parseAnswerOutcome(value: unknown): AnswerOutcome | null {
   if (!value || typeof value !== 'object') return null
   const raw = value as { state?: unknown; unblocks?: unknown; blocked_by?: unknown }
+  if (raw.state === 'held') return { state: 'held', unblocks: [], blocked_by: [] }
   if (raw.state !== 'dispatched' && raw.state !== 'blocked') return null
   const blockedBy = rows(raw.blocked_by)
   const unblocks = rows(raw.unblocks)
@@ -49,13 +57,13 @@ export function parseAnswerOutcome(value: unknown): AnswerOutcome | null {
 }
 
 export interface OutcomeCopy {
-  tone: 'live' | 'attn'
+  tone: 'live' | 'attn' | 'calm'
   headline: string
   detail: string
 }
 
-/** One blocking item as the founder reads it: its title, with its id when it has none. */
-function blockerLabel(row: OutcomeRow): string {
+/** One listed row as the founder reads it: its title, with its id when it has none. */
+function rowLabel(row: OutcomeRow): string {
   return row.title || row.id
 }
 
@@ -69,25 +77,36 @@ function blockedDetail(blockedBy: OutcomeRow[]): string {
 
 /**
  * The words for an outcome. `blocked` leads with the blocking item because that is the one
- * thing the founder can act on next; `dispatched` names the work the answer frees.
+ * thing the founder can act on next; `dispatched` names the work now ready for its owner;
+ * `held` is calm and names no work, because a hold frees nothing.
  */
 export function outcomeFor(outcome: AnswerOutcome): OutcomeCopy {
   if (outcome.state === 'blocked') {
     return { tone: 'attn', headline: 'Still blocked', detail: blockedDetail(outcome.blocked_by) }
   }
+  if (outcome.state === 'held') {
+    return { tone: 'calm', headline: 'Hold recorded', detail: 'The work stays held.' }
+  }
   const freed = outcome.unblocks[0]
   const rest = outcome.unblocks.length - 1
   const detail = freed
     ? rest > 0
-      ? `${blockerLabel(freed)} +${rest} more`
-      : blockerLabel(freed)
-    : 'On its way to the owner'
-  return { tone: 'live', headline: 'Dispatched', detail }
+      ? `Ready for owner: ${rowLabel(freed)} +${rest} more`
+      : `Ready for owner: ${rowLabel(freed)}`
+    : 'Ready for owner'
+  return { tone: 'live', headline: 'Unblocked', detail }
+}
+
+/** The toast for an outcome, kept beside the strip copy so both say the same thing. */
+export function outcomeToast(outcome: AnswerOutcome): string {
+  if (outcome.state === 'blocked') return 'Decision saved · work still on hold'
+  if (outcome.state === 'held') return 'Decision saved, hold recorded'
+  return 'Decision saved, unblocked'
 }
 
 export interface OutcomeStrip {
   issueId: string
-  /** Null when the server reported no outcome (an older server, or a label ask). */
+  /** Null when the server reported no outcome (an older server, a label ask, a failed read). */
   outcome: AnswerOutcome | null
 }
 
