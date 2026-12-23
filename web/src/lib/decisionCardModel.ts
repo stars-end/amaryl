@@ -1,4 +1,5 @@
 import { detectStaleRevision } from '../hooks/staleRevisionGuard.ts'
+import { parseOptionIntent } from './optionIntent.ts'
 import type { DecisionContext, EvidenceItem, OptionDetail } from '../types.ts'
 
 /** localStorage key for the last revision the founder saw on each ask. */
@@ -77,8 +78,11 @@ export function optionDetailFor(
   if (!exact) return null
   const consequence = String(exact.consequence || '').trim()
   const tags = (exact.tags || []).map((tag) => String(tag).trim()).filter(Boolean)
-  if (!consequence && tags.length === 0) return null
-  return { label: exact.label, consequence, tags }
+  const intent = parseOptionIntent(exact.intent)
+  // An intent alone is a detail too: a Hold option must be drawable as one even
+  // when the Bead gave it no consequence or tags.
+  if (!consequence && tags.length === 0 && !intent) return null
+  return { label: exact.label, consequence, tags, ...(intent ? { intent } : {}) }
 }
 
 /** Typed evidence display fallback: legacy strings become plain text items. */

@@ -128,7 +128,12 @@ describe('option cards carry and show the intent', () => {
     const html = renderToStaticMarkup(createElement(OptionCardsBlock as never, { cards, selectedKey: 'opt:1', onSelect: () => {}, labelId: 'x' }))
     assert.match(html, /data-testid="ask-option-card"[^>]*data-intent="defer"/)
     assert.match(html, /data-testid="ask-option-card"[^>]*data-intent="stop"/)
-    assert.match(html, /data-testid="ask-option-card"[^>]*data-intent="resume"/)
+    // An option with no stated intent (or a stated resume) is an ordinary card.
+    assert.doesNotMatch(html, /data-testid="ask-option-card"[^>]*data-intent="resume"[^>]*data-hold/)
+    const plain = html.match(/<button[^>]*>[^<]*<span[^>]*><span[^>]*><\/span><span class="min-w-0 flex-1"><span[^>]*><span[^>]*>Approve and continue<\/span><\/span>/)
+    assert.ok(plain, 'the plain option renders without a cue between its label and its block end')
+    assert.match(html, /Hold · Stop/)
+    assert.match(html, /Hold · Not now/)
     assert.match(html, /data-hold="true"/)
     // The cue is text in the card, next to the label, so it is read and not only seen.
     assert.match(html, /data-testid="ask-option-cue">[^<]*Not now/)

@@ -1,3 +1,4 @@
+import { parseOptionIntent, type OptionIntent } from './optionIntent.ts'
 import type { DecisionContext, EvidenceItem, OptionDetail } from '../types.ts'
 
 /**
@@ -137,11 +138,13 @@ export interface OptionCard {
   consequence: string
   tags: string[]
   recommended: boolean
+  /** The option's stated intent; absent when the Bead gave none (a legacy ask). */
+  intent?: OptionIntent
 }
 
 /**
  * Side-by-side option cards when at least two listed options carry a
- * consequence or tags. The option at `recIndex` is preselected.
+ * consequence, tags or an intent. The option at `recIndex` is preselected.
  */
 export function optionCardsFor(opts: {
   options?: readonly string[] | null
@@ -155,9 +158,10 @@ export function optionCardsFor(opts: {
     const detail = (opts.details || []).find((d) => d.label === label)
     const consequence = String(detail?.consequence || '').trim()
     const tags = (detail?.tags || []).map((t) => String(t).trim()).filter(Boolean).slice(0, 4)
-    cards.push({ index, label, consequence, tags, recommended: opts.recIndex === index })
+    const intent = parseOptionIntent(detail?.intent)
+    cards.push({ index, label, consequence, tags, recommended: opts.recIndex === index, ...(intent ? { intent } : {}) })
   })
-  const detailed = cards.filter((c) => c.consequence || c.tags.length > 0).length
+  const detailed = cards.filter((c) => c.consequence || c.tags.length > 0 || c.intent).length
   return detailed >= 2 ? cards : []
 }
 

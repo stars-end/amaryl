@@ -34,6 +34,7 @@ from .. import __version__, rexapi
 from ..alert_priority import AlertPriorityService
 from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
+from ..asks import demo_answer_outcome
 from ..asks import detail_ask
 from ..asks import question_comment_body
 from ..artifacts import (
@@ -1143,6 +1144,8 @@ def create_app(
                 if req.mode == "n"
                 else f"Answered {req.issue_id} (demo mode)."
             )
+            # A resolved gate says what became of the work it held, as the real writer does.
+            outcome = demo_answer_outcome(req.issue_id) if req.mode == "a" else None
             return _attach_session_cookie(JSONResponse(
                 status_code=200,
                 content={
@@ -1151,6 +1154,7 @@ def create_app(
                     "already_answered": False,
                     "duplicate": False,
                     "message": msg,
+                    **({"outcome": outcome} if outcome is not None else {}),
                     "delivery": delivery_info if req.mode in {"a", "n"} else None,
                 },
             ), new_session)

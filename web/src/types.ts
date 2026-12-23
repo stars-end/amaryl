@@ -56,6 +56,13 @@ export interface OptionDetail {
   label: string
   consequence?: string
   tags?: string[]
+  /**
+   * What choosing this option does to the work, as the Bead states it:
+   * `resume` lets it run, `defer` pauses it, `stop` ends it, `reroute` sends it
+   * elsewhere. A `defer` or `stop` option is a Hold and is drawn and worded as
+   * one. Absent on a legacy ask: the option is treated as an ordinary choice.
+   */
+  intent?: 'resume' | 'stop' | 'defer' | 'reroute'
 }
 
 /** Typed evidence entry: image, mermaid, pr, spend, link, or text. */

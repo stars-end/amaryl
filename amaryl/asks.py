@@ -952,6 +952,105 @@ def _mark_blocked_answered(cfg: BoardConfig, gate_id: str) -> str:
     return note
 
 
+_PAUSED_STATUSES = frozenset({"closed", "deferred"})
+
+
+def _outcome_rows(items: Any) -> list[dict[str, str]]:
+    """`{id, title}` for the dependency rows that name a Bead; titles are clipped like every card field."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        iid = str(item.get("id") or "").strip()
+        if not iid or iid in seen:
+            continue
+        seen.add(iid)
+        out.append({"id": iid, "title": clean(item.get("title"), 120)})
+    return out
+
+
+def _blocked_beads(rows: Any) -> list[dict[str, Any]]:
+    """The work a gate blocks: its upstream `blocks` dependencies that name a Bead."""
+    return [
+        row for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and row.get("id") and str(row.get("dependency_type") or "blocks") == "blocks"
+    ]
+
+
+def answer_outcome(
+    unblocked: list[dict[str, Any]], blockers: list[dict[str, Any]], *, answered_id: str = ""
+) -> dict[str, Any]:
+    """What became of the work a resolved gate was holding.
+
+    `state` is `blocked` when a Bead the gate unblocks is still held by another item
+    (`blocked_by`, open only: a closed or deferred blocker holds nothing, and the gate
+    that was just answered is never its own blocker), else `dispatched`. `unblocks`
+    names the work the answer frees. Pure: the caller reads the dependency graph.
+    """
+    open_blockers = [
+        row for row in blockers
+        if str(row.get("status") or "open").strip().lower() not in _PAUSED_STATUSES
+    ]
+    held_by = [row for row in _outcome_rows(open_blockers) if row["id"] != answered_id]
+    return {
+        "state": "blocked" if held_by else "dispatched",
+        "unblocks": _outcome_rows(unblocked),
+        "blocked_by": held_by,
+    }
+
+
+def answer_outcome_for(cfg: BoardConfig, issue: dict[str, Any]) -> dict[str, Any] | None:
+    """The outcome for an answered gate, read from the Bead dependency graph the board
+    already reads for WAITING: for each Bead the gate blocked, what still holds it
+    (its own dependencies, downwards).
+
+    The answer is already written by the time this runs, so a failed read is never an
+    error: it reads as `dispatched`, the state the writer just produced. `None` for
+    anything that is not a gate (a label ask has no blocked Bead to look at).
+    """
+    if not is_gate(issue):
+        return None
+    gate_id = str(issue.get("id") or "")
+    unblocked = _blocked_beads(issue.get("_blocked_work"))
+    if not unblocked:
+        unblocked = _blocked_beads(
+            _bd_json(cfg, ["--readonly", "dep", "list", gate_id, "--direction", "up", "--json"], strict=False)
+        )
+    blockers: list[dict[str, Any]] = []
+    for row in unblocked:
+        iid = str(row["id"])
+        try:
+            deps = _bd_json(cfg, ["--readonly", "dep", "list", iid, "--direction", "down", "--json"], strict=False)
+        except Exception:  # the graph read is best effort; the answer itself is already written
+            deps = []
+        blockers.extend(dep for dep in deps if isinstance(dep, dict) and dep.get("id") != iid)
+    return answer_outcome(unblocked, blockers, answered_id=gate_id)
+
+
+def demo_answer_outcome(issue_id: str) -> dict[str, Any] | None:
+    """`answer_outcome_for` for the bundled demo store, which has no `bd` to read.
+
+    The store's own graph is the source: a gate `blocks` its Beads and an issue lists
+    its `dependencies`, exactly the rows `fetch_detail` reads for the demo detail view.
+    `None` when the id is not an open gate in the store (a label ask has no blocked Bead).
+    """
+    raw = load_demo_raw()
+    gate = next((g for g in raw["gates"] if str(g.get("id")) == issue_id), None)
+    if gate is None:
+        return None
+    issues = {str(i.get("id")): i for i in raw["issues"] if i.get("id")}
+    unblocked = [{"id": bid, "title": issues.get(bid, {}).get("title"), "status": issues.get(bid, {}).get("status")}
+                 for bid in gate.get("blocks") or [] if bid]
+    blockers = []
+    for row in unblocked:
+        blockers.extend(
+            {**dep, "status": dep.get("status") or issues.get(str(dep.get("id")), {}).get("status")}
+            for dep in issues.get(row["id"], {}).get("dependencies") or [] if isinstance(dep, dict)
+        )
+    return answer_outcome(unblocked, blockers, answered_id=issue_id)
+
+
 def question_comment_body(body: str) -> str:
     """The comment the board writes for a "Need more information" reply."""
     return f"{QUESTION_PREFIX} {clean(body, 2000)}"

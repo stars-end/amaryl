@@ -99,6 +99,7 @@ import {
 import { formatBindingsPayload } from '../lib/decisionLayout'
 import { reviewForPrUrl, type ReviewLinkIndex } from '../lib/reviewLinks'
 import { OpenReviewAction } from './OpenReviewAction'
+import { holdCue, isHoldIntent, optionIntentFor, submitLabel, type OptionIntent } from '../lib/optionIntent'
 
 export interface AskFeedback {
   kind: 'ok' | 'conflict' | 'error'
@@ -164,6 +165,8 @@ interface Choice {
   label: string
   hint?: string
   recommended?: boolean
+  /** The option's stated intent; only set for a listed option whose Bead states one. */
+  intent?: OptionIntent
 }
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
@@ -359,12 +362,17 @@ function buildChoices(ask: AskFields): Choice[] {
   const options = ask.options || []
   if (options.length > 0) {
     return [
-      ...options.map((label, i) => ({
-        key: `opt:${i}`,
-        kind: 'option' as const,
-        label,
-        recommended: ask.rec_index === i,
-      })),
+      ...options.map((label, i) => {
+        // Only the Bead's stated intent makes an option a Hold; the label's words never do.
+        const intent = optionIntentFor(ask.option_details, label)
+        return {
+          key: `opt:${i}`,
+          kind: 'option' as const,
+          label,
+          recommended: ask.rec_index === i,
+          ...(intent ? { intent } : {}),
+        }
+      }),
       { key: 'info', kind: 'info', label: 'Need more information', hint: 'Ask the owner a question' },
       { key: 'other', kind: 'other', label: 'Something else', hint: 'Write your own answer' },
     ]
@@ -894,6 +902,9 @@ export function AskView({
 
   // "Need more information" is a non-consuming reply (onAskQuestion), never an answer body.
   const isQuestion = choice?.kind === 'info'
+  // A Hold is a selected defer/stop option: every word the card says about the
+  // send (button, helper line, confirm dialog) says "hold", never "approve".
+  const selectedHold = choice?.kind === 'option' && isHoldIntent(choice.intent)
   // The Group C artifacts that bind this option, and the payload they will sign: the draft
   // of each, keyed by artifact id. One pair feeds the body, the commitment-bar preview and
   // the passkey dialog, so none of them can disagree with what is signed.
@@ -916,13 +927,12 @@ export function AskView({
       : ''
   const approvalWithNote =
     note.trim().length > 0 && Boolean(choice && (choice.kind === 'option' || choice.kind === 'approve' || choice.kind === 'decline'))
-  const approveLabel = submitting
-    ? 'Sending…'
-    : isQuestion
-      ? 'Ask the owner'
-      : approvalWithNote
-        ? 'Approve with Notes'
-        : 'Approve and send'
+  const approveLabel = submitLabel({
+    kind: choice?.kind ?? 'approve',
+    intent: choice?.kind === 'option' ? choice.intent : '',
+    note: approvalWithNote,
+    submitting,
+  })
   const canSend =
     Boolean(choice) && !submitting && !isWaiting && (!needsNote(choice) || note.trim().length > 0) &&
     !(choice?.kind === 'info' && !onAskQuestion)
@@ -1044,18 +1054,27 @@ export function AskView({
   const renderChoice = (c: Choice, idx: number) => {
     const selected = c.key === choiceKey
     const detail = c.kind === 'option' ? optionDetailFor(ask.option_details, c.label) : null
+    // A Hold option (defer/stop) carries a text cue next to its label, so it never
+    // reads as the resume option beside it. The calm amber frame only repeats the cue.
+    const cue = c.kind === 'option' ? holdCue(c.intent) : ''
+    const hold = cue !== ''
     return (
       <button
         key={c.key}
         type="button"
         role="radio"
         aria-checked={selected}
+        data-hold={hold || undefined}
         onClick={() => setChoiceKey(c.key)}
         className={cn(
           'flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 text-left text-[13px] transition-colors max-sm:min-h-11',
           selected
-            ? 'border-[var(--color-accent-border)] bg-accent text-foreground'
-            : 'border-border bg-card text-foreground hover:border-input hover:bg-accent/50',
+            ? hold
+              ? 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-foreground'
+              : 'border-[var(--color-accent-border)] bg-accent text-foreground'
+            : hold
+              ? 'border-[var(--attn-border)] bg-card text-foreground hover:bg-[var(--attn-bg)]'
+              : 'border-border bg-card text-foreground hover:border-input hover:bg-accent/50',
         )}
       >
         <span
@@ -1068,7 +1087,14 @@ export function AskView({
           {selected && <span className="size-1.5 rounded-full bg-primary-foreground" />}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block break-words font-medium leading-snug">{c.label}</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="min-w-0 break-words font-medium leading-snug">{c.label}</span>
+            {hold && (
+              <Badge variant="attn" data-testid="ask-option-cue">
+                Hold · {cue}
+              </Badge>
+            )}
+          </span>
           {c.hint && <span className="block text-xs text-muted-foreground">{c.hint}</span>}
           {detail && (
             <span className="mt-1 block min-w-0 space-y-1">
@@ -1096,7 +1122,7 @@ export function AskView({
             </span>
           )}
         </span>
-        {c.recommended && <Badge variant="accent">Recommended</Badge>}
+        {c.recommended && <Badge variant={hold ? 'outline' : 'accent'}>{hold ? 'Recommended hold' : 'Recommended'}</Badge>}
         {idx < 4 && (
           <kbd className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">{idx + 1}</kbd>
         )}
@@ -1797,8 +1823,12 @@ export function AskView({
                           : isQuestion
                             ? `Asks ${item.owner_label || item.owner || 'the owner'} on ${item.id}. The gate stays open until you decide.`
                             : needsConfirm
-                              ? 'You will review this before it is sent.'
-                              : `Sends to ${item.owner || 'the owner'} and records it on ${item.id}.`}
+                              ? selectedHold
+                                ? 'This holds the work and approves nothing. You will review it before it is sent.'
+                                : 'You will review this before it is sent.'
+                              : selectedHold
+                                ? `Holds the work and records it on ${item.id}. Nothing is approved.`
+                                : `Sends to ${item.owner || 'the owner'} and records it on ${item.id}.`}
                   </p>
                 </div>
               </form>
@@ -1811,9 +1841,14 @@ export function AskView({
         <DialogContent data-testid="ask-confirm-dialog">
           <DialogHeader>
             <DialogTitle>
-              {ask.red_zone ? 'Confirm Red Zone decision' : 'Confirm approval decision'}
+              {selectedHold
+                ? 'Confirm hold'
+                : ask.red_zone
+                  ? 'Confirm Red Zone decision'
+                  : 'Confirm approval decision'}
             </DialogTitle>
             <DialogDescription>
+              {selectedHold ? `${holdCue(choice?.intent)} · ` : ''}
               {item.id}
               {beadTitle ? ` · ${beadTitle}` : ''}
             </DialogDescription>
@@ -1845,7 +1880,9 @@ export function AskView({
               </p>
             )}
             <p className="text-xs text-muted-foreground">
-              The first answer wins. The owner acts on it as soon as it is delivered.
+              {selectedHold
+                ? 'This records a hold. No work is approved, and the owner pauses or stops when it is delivered.'
+                : 'The first answer wins. The owner acts on it as soon as it is delivered.'}
             </p>
           </div>
 

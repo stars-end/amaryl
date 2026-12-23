@@ -177,3 +177,32 @@ def test_a_label_ask_answer_carries_no_outcome(monkeypatch, tmp_path: Path) -> N
     result = answer(cfg, "ask-1", "Tuesday")
     assert result["ok"] is True and "outcome" not in result, result
     assert not any(a[1:3] == ["dep", "list"] and a[-2] == "down" for a in reads), reads
+
+
+# ---- the bundled demo (no `bd`): the same pure builder over the fixture's own graph ----
+
+
+def test_demo_gate_reports_still_blocked_by_its_milestone(monkeypatch) -> None:
+    from amaryl.asks import demo_answer_outcome
+
+    out = demo_answer_outcome("demo-g1")
+    assert out["state"] == "blocked", out
+    assert out["blocked_by"] == [{"id": "demo-100", "title": "Helios API v2 launch milestone"}], out
+    assert out["unblocks"] == [{"id": "demo-101", "title": "Enable Helios public API v2 burst quota defaults"}], out
+
+
+def test_demo_gate_with_no_other_blocker_reports_dispatched() -> None:
+    from amaryl.asks import demo_answer_outcome
+
+    assert demo_answer_outcome("demo-g2") == {
+        "state": "dispatched",
+        "unblocks": [{"id": "demo-104", "title": "Helios webhook replay idempotency verification"}],
+        "blocked_by": [],
+    }
+
+
+def test_demo_outcome_is_none_for_anything_that_is_not_a_gate() -> None:
+    from amaryl.asks import demo_answer_outcome
+
+    assert demo_answer_outcome("demo-101") is None
+    assert demo_answer_outcome("not-a-gate") is None

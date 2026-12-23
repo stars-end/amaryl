@@ -29,7 +29,15 @@ PAIR_SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,100}$")
 PAIR_TAB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 PAIR_LAUNCH_LOCK_PATH = Path.home() / ".local" / "state" / "amaryl" / "pair-launch.lock"
 
-from .asks import answer_once, ask_fields, ask_question_once, load_ask_comments, load_waiting, question_comment_body
+from .asks import (
+    answer_once,
+    answer_outcome_for,
+    ask_fields,
+    ask_question_once,
+    load_ask_comments,
+    load_waiting,
+    question_comment_body,
+)
 from .decision_artifacts import decision_artifact_summary
 from .backend import (
     _bd_json,
@@ -497,7 +505,11 @@ def answer(
     force: bool = False,
 ) -> dict[str, Any]:
     """Write one answer (a) or lead nudge (n); the first answer wins. A new answer
-    or nudge starts the delivery command detached; its result is not awaited here."""
+    or nudge starts the delivery command detached; its result is not awaited here.
+
+    A new answer to a gate also reports `outcome`: whether the work the gate was
+    holding is `dispatched` (free to run) or still `blocked` by another Bead, so the
+    card can say what happened downstream instead of a silent success."""
     result = answer_once(
         cfg,
         issue_id,
@@ -508,7 +520,12 @@ def answer(
         force=force,
     )
     if mode in {"a", "n"} and result.get("ok") and not result.get("duplicate"):
-        result["delivery"] = start_delivery(cfg, result.get("issue") or {"id": issue_id}).as_json()
+        issue = result.get("issue") or {"id": issue_id}
+        if mode == "a":
+            outcome = answer_outcome_for(cfg, issue)
+            if outcome is not None:
+                result["outcome"] = outcome
+        result["delivery"] = start_delivery(cfg, issue).as_json()
     result.pop("issue", None)
     return result
 

@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { cn } from '@/lib/utils'
+import { holdCue } from '@/lib/optionIntent'
 import { loadMermaid, sanitizeMermaidSvg } from '@/components/chat-blocks/mermaidLoader'
 import {
   MAX_MERMAID_CHARS,
@@ -347,6 +348,10 @@ export const OptionCardsBlock = memo(function OptionCardsBlock({
     >
       {cards.map((c) => {
         const selected = selectedKey === `opt:${c.index}`
+        // A Hold option (defer/stop) is marked with a text cue, never colour alone: the
+        // amber frame only repeats what the cue already says.
+        const cue = holdCue(c.intent)
+        const hold = cue !== ''
         return (
           <button
             key={c.label}
@@ -355,12 +360,18 @@ export const OptionCardsBlock = memo(function OptionCardsBlock({
             aria-checked={selected}
             data-testid="ask-option-card"
             data-recommended={c.recommended || undefined}
+            data-intent={c.intent || undefined}
+            data-hold={hold || undefined}
             onClick={() => onSelect(c.index)}
             className={cn(
               'flex min-h-11 min-w-0 cursor-pointer flex-col items-start gap-1.5 rounded-md border px-3 py-2.5 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
               selected
-                ? 'border-[var(--color-accent-border)] bg-accent text-foreground'
-                : 'border-border bg-card text-foreground hover:border-input hover:bg-accent/50',
+                ? hold
+                  ? 'border-[var(--attn-border)] bg-[var(--attn-bg)] text-foreground'
+                  : 'border-[var(--color-accent-border)] bg-accent text-foreground'
+                : hold
+                  ? 'border-[var(--attn-border)] bg-card text-foreground hover:bg-[var(--attn-bg)]'
+                  : 'border-border bg-card text-foreground hover:border-input hover:bg-accent/50',
             )}
           >
             <span className="flex w-full min-w-0 items-start gap-2">
@@ -374,14 +385,25 @@ export const OptionCardsBlock = memo(function OptionCardsBlock({
                 {selected && <span className="size-1.5 rounded-full bg-primary-foreground" />}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block break-words font-medium leading-snug">{c.label}</span>
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="min-w-0 break-words font-medium leading-snug">{c.label}</span>
+                  {hold && (
+                    <Badge variant="attn" data-testid="ask-option-cue">
+                      Hold · {cue}
+                    </Badge>
+                  )}
+                </span>
                 {c.consequence && (
                   <span data-testid="ask-option-consequence" className="mt-0.5 block break-words text-xs leading-snug text-muted-foreground">
                     {c.consequence}
                   </span>
                 )}
               </span>
-              {c.recommended && <Badge variant="accent">Recommended</Badge>}
+              {c.recommended && (
+                <Badge variant={hold ? 'outline' : 'accent'}>
+                  {hold ? 'Recommended hold' : 'Recommended'}
+                </Badge>
+              )}
             </span>
             {c.tags.length > 0 && (
               <span className="flex flex-wrap gap-1 pl-6">
