@@ -174,12 +174,23 @@
      (it would only truncate beside the trigger); the title's own ink rule still applies when it shows. */
   .am-pane-hd__title[data-redundant='true'] { display: none; }
   .am-role-badge.am-pane-hd__badge { height: 22px; }
-  @container am-pane (max-width: 400px) {
-    /* Narrow column: Row 2 keeps its controls (view, text size); the secondary info badges give way.
-       The Session Media toggle keeps its icon and drops its word. */
+  /* Row 2 is one non-wrapping line, so it sheds by priority as the column narrows, and every control
+     stays reachable. The full strip (host, model, View, text size, Media, context and cost, X-Ray)
+     only fits a column of about 550px; below that the low-value words give way before anything is
+     clipped:
+     the model/host badge (otherwise flex crushes it to an unreadable stub), the Media word (the
+     icon keeps its aria-label and title) and the redundant View word (the value reads alone). */
+  @container am-pane (max-width: 540px) {
     .am-pane-hd__r2 .am-pane-hd__info { display: none; }
     .am-pane-hd__medialabel { display: none; }
+    .am-pane-hd__viewlabel { display: none; }
     .am-pane-hd__snippets { display: none; }
+  }
+  /* A narrow column (about 380px and less of room) cannot hold the remaining strip either, so the
+     context badge loses its meter bar and X-Ray drops its word (the icon keeps its aria-label). */
+  @container am-pane (max-width: 400px) {
+    .am-pane-hd__meter { display: none; }
+    .am-pane-hd__xraylabel { display: none; }
     .am-role-badge.am-pane-hd__badge { max-width: 120px; }
   }
   /* Compact tier: the Agy Row 1 text actions (Threads, + New) give up their words and show the

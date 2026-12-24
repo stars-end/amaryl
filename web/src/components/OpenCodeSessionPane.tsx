@@ -951,7 +951,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
                     <Progress
                       value={Math.max(4, Math.round(fill * 100))}
                       tone="accent"
-                      className="hidden h-1 w-7 sm:block"
+                      className="am-pane-hd__meter hidden h-1 w-7 sm:block"
                     />
                     <span>{tokenText}</span>
                   </>
@@ -971,7 +971,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
                 onClick={() => setXrayOpen((v) => !v)}
               >
                 <Activity size={12} aria-hidden />
-                <span className="max-sm:hidden">X-Ray</span>
+                <span className="am-pane-hd__xraylabel max-sm:hidden">X-Ray</span>
               </Button>
             )}
           </div>

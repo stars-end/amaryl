@@ -1118,7 +1118,7 @@ export const AgySessionPane = memo(function AgySessionPane({
                 <Progress
                   value={Math.max(4, Math.round(fill * 100))}
                   tone="accent"
-                  className="h-1 w-7"
+                  className="am-pane-hd__meter h-1 w-7"
                 />
                 <span>{tokenText}</span>
               </Badge>
@@ -1135,7 +1135,7 @@ export const AgySessionPane = memo(function AgySessionPane({
                 onClick={() => setXrayOpen((v) => !v)}
               >
                 <Activity size={12} aria-hidden />
-                <span className="max-sm:hidden">X-Ray</span>
+                <span className="am-pane-hd__xraylabel max-sm:hidden">X-Ray</span>
               </Button>
             )}
           </div>
