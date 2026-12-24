@@ -186,13 +186,20 @@ for (const vp of VIEWPORTS) {
     else log(`${vp.tag}: holding the mic records`)
     // The label names the hold in whole seconds (so a sub-second hold honestly reads 0:00) and
     // advances as it is held: hold past the first second and wait for the label to say so.
+    // The label is "Stop recording (m:ss)", the elapsed time in parentheses (MicButton's formatElapsed).
+    const ELAPSED = /^Stop recording \((\d+):(\d\d)\)$/
     const label = (await mic.getAttribute('aria-label')) || ''
-    if (!/^Stop recording \d+:\d\d$/.test(label)) fail(`${vp.tag} hold: label is ${JSON.stringify(label)}`)
+    if (!ELAPSED.test(label)) fail(`${vp.tag} hold: label is ${JSON.stringify(label)}`)
     const advanced = await page
-      .waitForFunction(() => /^Stop recording \d+:0[1-9]$/.test(document.querySelector('[data-testid="composer-mic"]')?.getAttribute('aria-label') || ''), null, { timeout: 3000 })
+      .waitForFunction((re) => {
+        const m = re.exec(document.querySelector('[data-testid="composer-mic"]')?.getAttribute('aria-label') || '')
+        return !!m && !(m[1] === '0' && m[2] === '00')
+      }, ELAPSED, { timeout: 3000 })
       .then(() => true, () => false)
     const later = (await mic.getAttribute('aria-label')) || ''
-    if (!advanced || !/^Stop recording \d+:0[1-9]$/.test(later)) fail(`${vp.tag} hold: the label did not advance past 0:00 while held (${JSON.stringify(label)} -> ${JSON.stringify(later)})`)
+    const laterMatch = ELAPSED.exec(later)
+    // Passed the first second: the label still names a hold (matched ELAPSED) and is no longer 0:00.
+    if (!advanced || !laterMatch || (laterMatch[1] === '0' && laterMatch[2] === '00')) fail(`${vp.tag} hold: the label did not advance past 0:00 while held (${JSON.stringify(label)} -> ${JSON.stringify(later)})`)
     else log(`${vp.tag}: the recording label advances while held (${later})`)
     const during = await voiceCounters(page)
     if (during.recorders !== 1 || during.gum !== 1) fail(`${vp.tag} hold: expected one recorder and one microphone, saw ${JSON.stringify(during)}`)
