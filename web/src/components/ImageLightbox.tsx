@@ -161,12 +161,15 @@ export function ImageLightbox({
 
   return (
     <Dialog open={open !== null} onOpenChange={(o) => !o && onClose()}>
+      {/* A flex column, not the dialog's grid: the stage takes what is left and the caption keeps
+          its natural one-line height (a grid would split a fixed-height modal evenly between the two). */}
       <DialogContent
         showCloseButton={false}
         data-testid={testId}
         data-zoomed={scale > 1 || undefined}
         className={cn(
-          'max-w-[min(1200px,calc(100vw-2rem))] overflow-hidden p-0 sm:max-w-[min(1200px,calc(100vw-2rem))]',
+          'flex flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(1200px,calc(100vw-2rem))]',
+          'max-w-[min(1200px,calc(100vw-2rem))]',
           isDiagram ? 'h-[min(85vh,900px)]' : 'max-h-[calc(100dvh-2rem)]',
         )}
         onWheel={onWheel}
@@ -179,8 +182,14 @@ export function ImageLightbox({
                 ? 'Diagram. Ctrl and scroll, or use the buttons, to zoom; drag to pan; Escape closes.'
                 : 'Image. Ctrl and scroll, or use the buttons, to zoom; drag to pan; Escape closes.'}
             </DialogDescription>
+            {/* The stage is the positioning context for the zoom toolbar, so the toolbar can only
+                overlay media, never the caption strip below it. Its floor keeps the toolbar clear of
+                a tiny thumbnail. */}
             <div
-              className={cn('relative touch-none select-none bg-muted', isDiagram ? 'h-full min-h-0' : 'max-h-[85vh] overflow-hidden')}
+              className={cn(
+                'relative touch-none select-none overflow-hidden bg-muted',
+                isDiagram ? 'min-h-[12rem] flex-1' : 'max-h-[85vh] shrink-0',
+              )}
               data-testid={`${testId}-stage`}
             >
               <div
@@ -222,10 +231,15 @@ export function ImageLightbox({
                   />
                 )}
               </div>
+              <ZoomControls scale={scale} onZoom={zoomBy} onReset={reset} />
             </div>
-            <ZoomControls scale={scale} onZoom={zoomBy} onReset={reset} />
             {open.caption && (
-              <p className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground">{open.caption}</p>
+              <p
+                data-testid={`${testId}-caption`}
+                className="shrink-0 border-t border-border px-4 py-2.5 text-xs text-muted-foreground"
+              >
+                {open.caption}
+              </p>
             )}
             <button
               type="button"

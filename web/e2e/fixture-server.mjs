@@ -43,7 +43,7 @@
  *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen; `/api/pane-input` then records each send and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), or a 400 with `fail=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, and an ACP -32003 quota error (off through `/__fixture/reset`)
- *   POST /__fixture/session-media[&mode=<paged|404|503>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
+ *   POST /__fixture/session-media[&mode=<paged|404|503>&kinds=<all|image>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`; `kinds=image` is an images-only index): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
  */
 import { createHash } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
@@ -210,6 +210,8 @@ let opencodeSnapshotText = 'Fixture lead conversation. '
  * no asset index (an `available: false` page carrying the upstream status).
  */
 let sessionMediaMode = 'off'
+/** When 'image', the index carries only its image rows: a session that produced no video or documents. */
+let sessionMediaKinds = 'all'
 const SESSION_MEDIA_SESSION = 'ses_sable_ridge'
 /** A 4x4 opaque teal PNG, generated here (no binary fixture on disk). */
 const MEDIA_TILE_PNG = (() => {
@@ -2696,7 +2698,8 @@ const server = createServer(async (req, res) => {
       const types = url.searchParams.getAll('type')
       const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 60, 200))
       const cursor = url.searchParams.get('cursor') || ''
-      const all = sessionMediaAssets().filter((a) => types.length === 0 || types.includes(a.type))
+      const rows = sessionMediaKinds === 'image' ? sessionMediaAssets().filter((a) => a.type === 'image') : sessionMediaAssets()
+      const all = rows.filter((a) => types.length === 0 || types.includes(a.type))
       const start = cursor ? Number(cursor) : 0
       const pageRows = all.slice(start, start + limit)
       const next = start + pageRows.length
@@ -2716,7 +2719,9 @@ const server = createServer(async (req, res) => {
         })),
         has_more: next < all.length,
         cursor: next < all.length ? String(next) : null,
-        counts: url.searchParams.get('counts') ? { image: 30, document: 2, video: 1 } : {},
+        counts: url.searchParams.get('counts')
+          ? sessionMediaKinds === 'image' ? { image: 30 } : { image: 30, document: 2, video: 1 }
+          : {},
         available: true,
       })
     }
@@ -2942,11 +2947,13 @@ const server = createServer(async (req, res) => {
       broadcastQueue()
       return json(res, { ok: true, answered: holdGate.id })
     }
-    // Switch the Session Media fixtures on (`mode=paged|404|503`); `off=1` switches them off.
+    // Switch the Session Media fixtures on (`mode=paged|404|503`, `kinds=image` for an images-only
+    // index); `off=1` switches them off.
     if (p === '/__fixture/session-media') {
       const off = url.searchParams.get('off') === '1'
       const requested = url.searchParams.get('mode') || 'paged'
       sessionMediaMode = off ? 'off' : ['paged', '404', '503'].includes(requested) ? requested : 'paged'
+      sessionMediaKinds = url.searchParams.get('kinds') === 'image' ? 'image' : 'all'
       mediaContentHits.length = 0
       return json(res, { ok: true, mode: sessionMediaMode })
     }
@@ -2977,6 +2984,7 @@ const server = createServer(async (req, res) => {
       opencodeDown = false
       opencodeSnapshotText = 'Fixture lead conversation. '
       sessionMediaMode = 'off'
+      sessionMediaKinds = 'all'
       mediaContentHits.length = 0
       boundGatesOn = false
       holdGateOn = false

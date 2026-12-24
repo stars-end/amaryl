@@ -1,7 +1,9 @@
 /**
  * Lazy Mermaid loader shared by the chat MermaidBlock and the decision card
- * diagram evidence. `securityLevel: 'strict'` disables clicks, scripts and
- * HTML labels in the rendered SVG; `sanitizeMermaidSvg` is the second layer.
+ * diagram evidence. `securityLevel: 'strict'` disables clicks and scripts in
+ * the rendered SVG; `sanitizeMermaidSvg` is the second layer. Labels are drawn as
+ * SVG `<text>` (`htmlLabels: false`) so they survive that second layer, which
+ * strips `<foreignObject>`.
  */
 /**
  * Mermaid's `base` theme, read from the scheme tokens on :root so a diagram follows the active
@@ -60,6 +62,12 @@ export async function loadMermaid() {
       securityLevel: 'strict',
       theme: 'base',
       themeVariables: mermaidThemeVariables(),
+      // Native SVG <text> labels, not the <foreignObject> HTML that is Mermaid's default: the
+      // sanitizer must strip foreignObject (it can carry a whole HTML document), which would leave
+      // every node an unlabelled box. Text drawn as SVG survives sanitizing. The flowchart key is
+      // deprecated in favour of the root one but is set too, so a build that still reads it agrees.
+      htmlLabels: false,
+      flowchart: { htmlLabels: false },
     })
     mermaidInitialized = true
     mermaidScheme = scheme

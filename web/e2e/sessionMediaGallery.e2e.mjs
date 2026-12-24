@@ -20,6 +20,11 @@
  *      diagram's SVG and its zoom toolbar, and Escape closes it; the inline image and a
  *      gallery tile open the same lightbox with the image, and Escape closes it; the lightbox
  *      never leaves the viewport;
+ *   3b. the lightbox layout: one caption strip at natural height, inside the dialog and on screen,
+ *      that never overlaps the zoom toolbar (tile image and diagram lightboxes);
+ *   3c. the Mermaid diagram draws its labels (Cart, Checkout, Paid) as SVG text, inline and in the
+ *      lightbox: the sanitizer strips <foreignObject>, so HTML labels render as blank boxes;
+ *   3d. a filter with nothing to show keeps the filter bar, so the user can switch back to All;
  *   4. no horizontal overflow at any size, and review PNGs land in SHOTS_DIR:
  *      session-media-3440x1440.png, session-media-1440x900.png and session-media-390x844.png
  *      (the gallery on its first page), plus session-media-lightbox-<size>.png and
@@ -74,6 +79,87 @@ const settle = async (page) => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   })
   await page.waitForTimeout(100)
+}
+
+/**
+ * The lightbox's layout facts as bounding boxes: the dialog, its stage, the zoom toolbar and the
+ * caption, plus the viewport. The gate then asserts the caption is inside the dialog, on screen,
+ * and clear of the toolbar.
+ */
+const lightboxLayout = (page, testId) =>
+  page
+    .locator(`[data-testid="${testId}"]:visible`)
+    .first()
+    .evaluate((el, id) => {
+      const rect = (x) => {
+        const b = x.getBoundingClientRect()
+        return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height }
+      }
+      const pick = (suffix) => el.querySelector(`[data-testid="${id}-${suffix}"]`)
+      const caption = pick('caption')
+      const zoom = el.querySelector('[data-testid="lightbox-zoom"]')
+      const stage = pick('stage')
+      return {
+        dialog: rect(el),
+        stage: stage ? rect(stage) : null,
+        zoom: zoom ? rect(zoom) : null,
+        caption: caption ? { ...rect(caption), text: (caption.textContent || '').trim() } : null,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      }
+    }, testId)
+
+/**
+ * The lightbox layout gate: a caption strip that is fully inside the dialog and on screen and never
+ * overlaps the zoom toolbar, at its natural one-line height (a grid that split a fixed-height modal
+ * would stretch it into an empty void), with the toolbar inside the stage it belongs to.
+ * Returns a failure message, or '' when the layout is sound.
+ */
+const lightboxLayoutProblem = (l) => {
+  const TOL = 1
+  if (!l.caption) return `the lightbox shows no caption (${JSON.stringify(l)})`
+  if (!l.zoom || !l.stage) return `the lightbox lacks its zoom toolbar or stage (${JSON.stringify(l)})`
+  const { caption, zoom, dialog, stage, viewport } = l
+  const overlaps =
+    Math.min(caption.right, zoom.right) - Math.max(caption.left, zoom.left) > TOL &&
+    Math.min(caption.bottom, zoom.bottom) - Math.max(caption.top, zoom.top) > TOL
+  if (overlaps) {
+    return `the zoom toolbar (top ${zoom.top.toFixed(0)}, bottom ${zoom.bottom.toFixed(0)}) overlaps the caption "${caption.text}" (top ${caption.top.toFixed(0)}, bottom ${caption.bottom.toFixed(0)})`
+  }
+  const visible =
+    caption.top >= dialog.top - TOL &&
+    caption.bottom <= dialog.bottom + TOL &&
+    caption.top >= -TOL &&
+    caption.bottom <= viewport.height + TOL &&
+    caption.left >= -TOL &&
+    caption.right <= viewport.width + TOL
+  if (!visible) return `the caption "${caption.text}" is not fully visible inside the dialog and on screen (${JSON.stringify(caption)})`
+  if (caption.height > 64) {
+    return `the caption "${caption.text}" is ${caption.height.toFixed(0)}px tall: an empty void under a one-line caption`
+  }
+  if (zoom.top < stage.top - TOL || zoom.bottom > stage.bottom + TOL) {
+    return `the zoom toolbar (bottom ${zoom.bottom.toFixed(0)}) sits outside the stage (bottom ${stage.bottom.toFixed(0)})`
+  }
+  return ''
+}
+
+/** The Mermaid labels actually drawn in an SVG: the text of every <text>, and no <foreignObject>. */
+const mermaidLabels = (scope) =>
+  scope.evaluate((el) => {
+    const svg = el.querySelector('svg')
+    if (!svg) return { svg: false, labels: [], foreignObjects: 0 }
+    return {
+      svg: true,
+      labels: [...svg.querySelectorAll('text')].map((t) => (t.textContent || '').trim()).filter(Boolean),
+      foreignObjects: svg.querySelectorAll('foreignObject').length,
+    }
+  })
+
+/** '' when the diagram draws each label as SVG text; otherwise what is missing. */
+const mermaidLabelProblem = (facts) => {
+  if (!facts.svg) return 'the diagram renders no SVG'
+  if (facts.foreignObjects) return `the diagram still carries ${facts.foreignObjects} <foreignObject> label(s)`
+  const missing = ['Cart', 'Checkout', 'Paid'].filter((w) => !facts.labels.some((t) => t.split(/\s+/).includes(w)))
+  return missing.length ? `the diagram's SVG text labels are ${JSON.stringify(facts.labels)}, missing ${missing.join(', ')}` : ''
 }
 
 /** Record every asset-index page request (its query) and every content request. */
@@ -245,6 +331,9 @@ for (const vp of VIEWPORTS) {
       fail(`${vp.tag}: the tile lightbox starts at scale ${tileShot.zoom}, inside=${tileShot.inside}`)
     } else log(`${vp.tag}: a gallery tile opens the surface lightbox with its image, fitted`)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `session-media-lightbox-${vp.tag}.png`) })
+    const tileLayoutProblem = lightboxLayoutProblem(await lightboxLayout(page, 'oc-pane-lightbox'))
+    if (tileLayoutProblem) fail(`${vp.tag}: the tile lightbox layout is unsound: ${tileLayoutProblem}`)
+    else log(`${vp.tag}: the tile lightbox keeps its caption clear of the zoom toolbar, fully visible`)
     await page.keyboard.press('Escape')
     await paneLightbox.waitFor({ state: 'hidden', timeout: 5000 })
     if ((await page.locator('[data-testid="oc-pane-lightbox"][data-state="open"]').count()) !== 0) fail(`${vp.tag}: Escape left the tile lightbox open`)
@@ -288,9 +377,12 @@ for (const vp of VIEWPORTS) {
       nodes: [...el.querySelectorAll('[data-amaryl-mermaid-svg] svg .node')].map((n) => n.id),
       hint: el.querySelector('[data-testid="lightbox-hint"]') !== null,
     }))
+    const inlineLabelProblem = mermaidLabelProblem(await mermaidLabels(mermaidOpen.locator('[data-amaryl-mermaid-svg]')))
     if (!mermaidFacts.svg || !mermaidFacts.nodes.some((id) => /-Cart-\d+$/.test(id)) || !mermaidFacts.nodes.some((id) => /-Paid-\d+$/.test(id))) {
       fail(`${vp.tag}: the reply's Mermaid block did not render its SVG (${JSON.stringify(mermaidFacts)})`)
-    } else log(`${vp.tag}: the reply renders the Mermaid diagram as a click target with a lightbox hint`)
+    } else if (inlineLabelProblem) {
+      fail(`${vp.tag}: the reply's Mermaid diagram has blanked labels: ${inlineLabelProblem}`)
+    } else log(`${vp.tag}: the reply renders the Mermaid diagram as a click target with a lightbox hint, its labels Cart, Checkout and Paid drawn as SVG text`)
     await mermaidOpen.click()
     await paneLightbox.waitFor({ state: 'visible', timeout: 5000 })
     await settle(page)
@@ -305,9 +397,13 @@ for (const vp of VIEWPORTS) {
         focus: el.contains(document.activeElement),
       }
     })
+    const lbLabelProblem = mermaidLabelProblem(await mermaidLabels(paneLightbox.locator('[data-testid="oc-pane-lightbox-diagram"]')))
+    const diagramLayoutProblem = lightboxLayoutProblem(await lightboxLayout(page, 'oc-pane-lightbox'))
     if (!diagramShot.svg || !diagramShot.nodes.some((id) => /-Paid-\d+$/.test(id))) fail(`${vp.tag}: the diagram lightbox does not show the SVG (${JSON.stringify(diagramShot)})`)
     else if (diagramShot.zoom !== '1.00' || !diagramShot.inside) fail(`${vp.tag}: the diagram lightbox starts at scale ${diagramShot.zoom}, inside=${diagramShot.inside}`)
-    else log(`${vp.tag}: clicking the diagram opens the lightbox with the rendered SVG`)
+    else if (lbLabelProblem) fail(`${vp.tag}: the diagram lightbox has blanked labels: ${lbLabelProblem}`)
+    else if (diagramLayoutProblem) fail(`${vp.tag}: the diagram lightbox layout is unsound: ${diagramLayoutProblem}`)
+    else log(`${vp.tag}: clicking the diagram opens the lightbox with the rendered SVG and its labels, the caption clear of the zoom toolbar`)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `session-media-diagram-lightbox-${vp.tag}.png`) })
     // Zoom in, then Escape: the lightbox closes (and the next subject starts fitted again).
     await paneLightbox.getByRole('button', { name: 'Zoom in' }).click()
@@ -379,6 +475,50 @@ for (const vp of VIEWPORTS) {
       await page.locator('[data-testid="media-close"]').click()
       await drawer.waitFor({ state: 'hidden', timeout: 5000 })
     }
+    await control('?mode=paged')
+
+    // ---- 3d. a filter with nothing to show keeps the filter bar ---------------------------------
+    // An images-only session: Video then has nothing to list, and the bar must stay so the user
+    // can get back to All without closing the drawer.
+    await control('?mode=paged&kinds=image')
+    await toggle.click()
+    await drawer.waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="media-tile"]').length >= 24,
+      null,
+      { timeout: 15000 },
+    )
+    await settle(page)
+    await page.locator('[data-testid="media-filter-video"]').click()
+    await page.waitForFunction(() => document.querySelector('[data-testid="media-empty"]') !== null, null, { timeout: 10000 })
+    await settle(page)
+    const stranded = await page.evaluate(() => ({
+      filters: [...document.querySelectorAll('[data-testid^="media-filter-"]')].map((el) => el.getAttribute('data-testid')),
+      empty: document.querySelector('[data-testid="media-empty"]')?.textContent ?? '',
+      tiles: document.querySelectorAll('[data-testid="media-tile"]').length,
+    }))
+    if (stranded.tiles !== 0 || !/No video in this session yet/.test(stranded.empty)) {
+      fail(`${vp.tag}: the Video filter on an images-only session shows ${JSON.stringify(stranded)}`)
+    } else if (stranded.filters.length !== 4 || !stranded.filters.includes('media-filter-all')) {
+      fail(`${vp.tag}: an empty Video filter dropped the filter bar to ${JSON.stringify(stranded.filters)}: no way back to All`)
+    } else log(`${vp.tag}: an empty filter keeps the filter bar (no way to get stranded)`)
+    await page.locator('[data-testid="media-filter-all"]').click()
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="media-tile"]').length >= 24,
+      null,
+      { timeout: 10000 },
+    )
+    await settle(page)
+    const backToAll = await page.evaluate(() => ({
+      pressed: document.querySelector('[data-testid="media-filter-all"]')?.getAttribute('aria-pressed'),
+      tiles: document.querySelectorAll('[data-testid="media-tile"]').length,
+      empty: document.querySelector('[data-testid="media-empty"]') !== null,
+    }))
+    if (backToAll.pressed !== 'true' || backToAll.tiles < 24 || backToAll.empty) {
+      fail(`${vp.tag}: switching back to All did not restore the gallery ${JSON.stringify(backToAll)}`)
+    } else log(`${vp.tag}: All restores the gallery from an empty filter`)
+    await page.locator('[data-testid="media-close"]').click()
+    await drawer.waitFor({ state: 'hidden', timeout: 5000 })
     await control('?mode=paged')
 
     // The transcript itself has no horizontal overflow (the diagram and the image sit in their column).

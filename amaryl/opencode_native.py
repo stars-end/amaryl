@@ -1390,6 +1390,9 @@ ASSET_TYPES = ("image", "video", "audio", "document")
 ASSET_SOURCES = ("user", "tool", "generated", "reply", "written")
 DEFAULT_ASSET_LIMIT = 60
 MAX_ASSET_LIMIT = 200
+# The most one proxied asset may occupy in memory. The gallery's subjects are screenshots, plots
+# and short clips; a blob past this is refused with a 413 instead of being buffered whole.
+MAX_ASSET_CONTENT_BYTES = 40 * 1024 * 1024
 # OpenCode mints this experimental route only while the session_asset flag is on; without it
 # the server answers 404 (route missing in older builds) or 503 (flag off). Both mean "no index".
 ASSET_UNAVAILABLE_STATUS = frozenset({404, 405, 501, 503})
@@ -1581,21 +1584,42 @@ async def fetch_opencode_blob_content(
     headers = basic_auth_headers(target.password_file, base_headers={"accept": "*/*"})
     base = target.upstream_base.rstrip("/")
     try:
-        resp = await client.get(
+        # Streamed, never buffered whole: the body is read under a byte cap so a huge or hostile
+        # blob costs at most MAX_ASSET_CONTENT_BYTES of memory, and the connection is released early
+        # once the cap is crossed.
+        async with client.stream(
+            "GET",
             f"{base}/api/experimental/blob/{quote(clean_blob, safe='')}/content",
             headers=headers,
             timeout=20.0,
             follow_redirects=False,
-        )
+        ) as resp:
+            if resp.status_code >= 400:
+                await resp.aread()
+                _raise_upstream_http(resp, context="asset content")
+            content_type = resp.headers.get("content-type", "")
+            mime = content_type.split(";", 1)[0].strip().lower()
+            if mime not in _ASSET_CONTENT_MIMES:
+                raise OpenCodeUpstreamError("OpenCode asset content has an unsupported media type.")
+            declared = resp.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_ASSET_CONTENT_BYTES:
+                raise OpenCodeUpstreamError(
+                    f"OpenCode asset content exceeds the {MAX_ASSET_CONTENT_BYTES // (1024 * 1024)} MB cap.",
+                    status_code=413,
+                )
+            chunks: list[bytes] = []
+            received = 0
+            async for chunk in resp.aiter_bytes():
+                received += len(chunk)
+                if received > MAX_ASSET_CONTENT_BYTES:
+                    raise OpenCodeUpstreamError(
+                        f"OpenCode asset content exceeds the {MAX_ASSET_CONTENT_BYTES // (1024 * 1024)} MB cap.",
+                        status_code=413,
+                    )
+                chunks.append(chunk)
     except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
         raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
-    if resp.status_code >= 400:
-        _raise_upstream_http(resp, context="asset content")
-    content_type = resp.headers.get("content-type", "")
-    mime = content_type.split(";", 1)[0].strip().lower()
-    if mime not in _ASSET_CONTENT_MIMES:
-        raise OpenCodeUpstreamError("OpenCode asset content has an unsupported media type.")
-    return resp.content, mime
+    return b"".join(chunks), mime
 
 
 async def send_opencode_prompt(
