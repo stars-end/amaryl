@@ -15,6 +15,8 @@
 export interface ExportableToolCall {
   id?: string
   title?: string
+  /** An OpenCode call may carry only the tool's name (`read`, `bash`): it is the label then. */
+  name?: string
   kind?: string
   status?: string
   input?: string
@@ -29,6 +31,8 @@ export interface ExportableMessage {
   thoughts?: string
   reasoning?: string
   tools?: ExportableToolCall[]
+  /** The OpenCode spelling of the same list (OpenCodeSessionPane reads tool_calls first). */
+  tool_calls?: ExportableToolCall[]
   created_at?: string
   at?: string
 }
@@ -119,6 +123,35 @@ export function oneLine(v: unknown, max = MAX_TITLE): string {
 }
 
 /**
+ * A message's tool calls, normalised to the export's allow-listed shape. A message spells the
+ * same list `tools` (agy) or `tool_calls` (OpenCode), and the panes read `tool_calls` first
+ * wherever both are present (hooks/opencodeStreamState.ts), so the export does the same: one
+ * list per message, never both. A call contributes its label, kind, status and summary and
+ * nothing else — never its input or output, which is where a command's secrets live. An
+ * OpenCode call that carries only a `name` (the tool id, e.g. `read`) is labelled by it.
+ */
+export function exportTools(m: ExportableMessage, take: (text: string) => string): ExportableToolCall[] {
+  const objects = (list: unknown): ExportableToolCall[] =>
+    Array.isArray(list) ? (list.filter((t) => Boolean(t) && typeof t === 'object') as ExportableToolCall[]) : []
+  const toolCalls = objects(m.tool_calls)
+  const raw = toolCalls.length > 0 ? toolCalls : objects(m.tools)
+  return raw
+    .map((t) => {
+      const title = take(oneLine(t.title || t.name, 200))
+      const kind = oneLine(t.kind, 40)
+      const status = oneLine(t.status, 40)
+      const summary = take(str(t.summary).slice(0, 400))
+      return {
+        ...(title ? { title } : {}),
+        ...(kind ? { kind } : {}),
+        ...(status ? { status } : {}),
+        ...(summary ? { summary } : {}),
+      }
+    })
+    .filter((t) => Object.keys(t).length > 0)
+}
+
+/**
  * Reduce a session snapshot to the exportable record. Unknown fields are dropped
  * (allow-list), and every text field is scrubbed. `now` is injectable for tests.
  */
@@ -142,17 +175,7 @@ export function toExportRecord(
     if (!m || typeof m !== 'object') continue
     const text = take(str(m.text))
     const thoughts = take(str(m.thoughts || m.reasoning))
-    const tools = Array.isArray(m.tools)
-      ? m.tools
-          .filter((t): t is ExportableToolCall => Boolean(t) && typeof t === 'object')
-          .map((t) => ({
-            ...(t.title ? { title: take(oneLine(t.title, 200)) } : {}),
-            ...(t.kind ? { kind: oneLine(t.kind, 40) } : {}),
-            ...(t.status ? { status: oneLine(t.status, 40) } : {}),
-            ...(t.summary ? { summary: take(str(t.summary).slice(0, 400)) } : {}),
-          }))
-          .filter((t) => Object.keys(t).length > 0)
-      : []
+    const tools = exportTools(m, take)
     // A message with no text and no tools carries nothing a reader can use.
     if (!text && !thoughts && tools.length === 0) continue
     const out: ExportableMessage = {
@@ -166,14 +189,15 @@ export function toExportRecord(
     if (at) out.created_at = at
     turns.push(out)
   }
-  const title = take(oneLine(session.title || label))
+  // A whitespace-only title is no title: fall back to the label here, so the fallback is scrubbed too.
+  const title = take(oneLine(session.title) || oneLine(label))
   const model = take(oneLine(session.model, 80))
   const updated = oneLine(session.updated_at, 60)
   return {
     record: {
       session: {
         id: oneLine(session.session_id, 120),
-        title: title || label,
+        title,
         exportedAt: now.toISOString(),
         ...(updated ? { updated_at: updated } : {}),
         ...(model ? { model } : {}),
@@ -186,6 +210,60 @@ export function toExportRecord(
 
 const roleLabel = (role: string): string =>
   role === 'user' ? 'You' : role === 'assistant' ? 'Assistant' : role === 'system' ? 'System' : role
+
+/**
+ * An opening or closing fence line, per CommonMark 4.5: up to three spaces of indent, then a run
+ * of three or more backticks or tildes. The rest of the line is the info string. A backtick fence
+ * refuses a backtick anywhere in its info string (that line is not a fence at all). A tilde fence
+ * may carry anything. Returns the run's character, length and info string, or null for an
+ * ordinary line.
+ */
+const FENCE_LINE = /^(?: {0,3})(`{3,}|~{3,})(.*)$/
+
+/** The fence a line opens or closes (its character, the run's length and its info string), or null. */
+function fenceOf(line: string): { char: string; length: number; info: string } | null {
+  const m = FENCE_LINE.exec(line)
+  if (!m) return null
+  const run = m[1]
+  if (run[0] === '`' && m[2].includes('`')) return null
+  return { char: run[0], length: run.length, info: m[2] }
+}
+
+/**
+ * The fence a turn's text ends inside, or null when every fence it opens is closed. A fence is
+ * closed only by a run of the SAME character at least as long as its opening run, alone on its
+ * line: an info string belongs to an opener, so ```js` inside an open backtick fence is content,
+ * not a closer. A shorter or other-character run is just content too. An indented code block (a
+ * line starting with four spaces or a tab) is literal text: a fence written inside it neither
+ * opens nor closes anything.
+ */
+export function openFenceAtEnd(text: string): { char: string; length: number } | null {
+  let open: { char: string; length: number } | null = null
+  for (const line of text.split('\n')) {
+    if (open) {
+      const f = fenceOf(line)
+      // Only a bare run closes: the same character, long enough, and nothing but whitespace after it.
+      if (f && f.char === open.char && f.length >= open.length && f.info.trim() === '') open = null
+      continue
+    }
+    // An indented code block is literal text, and its lines never match FENCE_LINE (they start
+    // with four spaces or a tab, past the three a fence may have): nothing to do but skip them.
+    if (/^(?: {4}|\t)/.test(line)) continue
+    const f = fenceOf(line)
+    if (f) open = { char: f.char, length: f.length }
+  }
+  return open
+}
+
+/**
+ * A turn's text with every fence it leaves open closed at its end, so the next turn's
+ * `## Assistant` / `## You` heading is still a heading in the exported Markdown. Balanced
+ * text is returned as it is.
+ */
+export function closeOpenFences(text: string): string {
+  const open = openFenceAtEnd(text)
+  return open ? `${text}\n${open.char.repeat(open.length)}` : text
+}
 
 /** Quote a block so a pasted fence or heading in a message cannot break the export's structure. */
 function fenced(lang: string, body: string): string {
@@ -209,14 +287,12 @@ export function toMarkdown(record: ExportRecord): string {
     lines.push(`## ${roleLabel(turn.role)}`)
     if (turn.created_at) lines.push(`_${turn.created_at}_`)
     lines.push('')
-    if (turn.text) {
-      // The original markdown is preserved: an export is most useful when its
-      // headings, lists and code survive. A trailing fence guards against an
-      // unclosed fence in the source swallowing the next heading.
-      lines.push(turn.text.replace(/\s+$/, ''), '')
-    }
+    // The original markdown is preserved: an export is most useful when its headings, lists and
+    // code survive. A fence the turn leaves open (a reply cut off mid-code-block) is closed at
+    // the turn's end, so it cannot swallow the next turn's heading (closeOpenFences).
+    if (turn.text) lines.push(closeOpenFences(turn.text.replace(/\s+$/, '')), '')
     if (turn.thoughts) {
-      lines.push('<details>', '<summary>Thinking</summary>', '', turn.thoughts.replace(/\s+$/, ''), '', '</details>', '')
+      lines.push('<details>', '<summary>Thinking</summary>', '', closeOpenFences(turn.thoughts.replace(/\s+$/, '')), '', '</details>', '')
     }
     for (const tool of turn.tools || []) {
       const parts = [tool.title, tool.kind ? `(${tool.kind})` : '', tool.status ? `[${tool.status}]` : ''].filter(Boolean).join(' ')
@@ -292,7 +368,7 @@ export function exportFileName(title: string, format: ExportFormat): string {
   const stem =
     title
       .normalize('NFKD')
-      .replace(/[^`a-zA-Z0-9.-]+/g, '-')
+      .replace(/[^a-zA-Z0-9.-]+/g, '-')
       .replace(/^[.-]+|[.-]+$/g, '')
       .slice(0, 60) || 'session'
   return `${stem}.${format === 'json' ? 'json' : 'md'}`
