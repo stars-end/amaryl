@@ -151,8 +151,9 @@ describe('a real Mermaid diagram survives sanitizing', () => {
     const { svg } = await mermaid.render('sanitizer-labels', 'flowchart LR\n  Cart --> Checkout --> Paid')
     const clean = sanitizeMermaidSvg(svg)
     assert.doesNotMatch(clean, /foreignObject/i)
-    const labels = [...clean.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)]
-      .map((m) => m[1].replace(/<[^>]+>/g, '').trim())
+    const doc = new DOMParser().parseFromString(clean, 'image/svg+xml')
+    const labels = [...doc.querySelectorAll('text')]
+      .map((el) => (el.textContent ?? '').trim())
       .filter(Boolean)
     for (const word of ['Cart', 'Checkout', 'Paid']) {
       assert.ok(labels.includes(word), `labels are ${JSON.stringify(labels)}, missing ${word}`)
