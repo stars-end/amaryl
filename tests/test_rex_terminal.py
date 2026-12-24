@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from amaryl import config, rexapi
@@ -173,9 +175,17 @@ def test_review_targets_synthesizes_pinned_leads_without_rex_tab(tmp_path, monke
 # Every test here fakes `subprocess.run`: none depends on a live Rex session.
 
 
+# What the real CLI prints for `rex version`: the release on the first line, then its
+# build facts. (`rex --version` is NOT a flag it knows: see `_FakeRex`.)
+REX_VERSION_OUTPUT = "rex 1.0.2\ncommit: 9f3c1ab\nbuilt: 2026-12-20\n"
+
+
 class _FakeRex:
-    """A fake `rex` CLI. `version` is what `rex --version` prints; `submit` is whether
-    `send --submit` is accepted. Every call is recorded as `(argv, kwargs)`."""
+    """A fake `rex` CLI with the real one's shape. `version` is what `rex version`
+    prints; `submit` is whether `send --submit` is accepted. `rex --version` is refused
+    the way the real CLI refuses a flag it does not know (exit 2, no version), so a probe
+    that still relies on it cannot pass by accident. Every call is recorded as
+    `(argv, kwargs)`."""
 
     def __init__(self, *, version: str = "", submit: bool = True, missing: bool = False) -> None:
         self.version = version
@@ -190,13 +200,14 @@ class _FakeRex:
         self.calls.append((argv, dict(kwargs)))
         if self.missing:
             raise FileNotFoundError("rex")
-        if argv == ["rex", "--version"]:
+        if argv == ["rex", "version"]:
             return _sp.CompletedProcess(argv, 0, self.version, "")
+        if argv == ["rex", "--version"]:
+            return _sp.CompletedProcess(argv, 2, "", "Error: unknown flag: --version\n")
         if "--submit" in argv and not self.submit:
-            # What a CLI prints for a flag it does not know: a usage error; nothing was typed.
-            return _sp.CompletedProcess(
-                argv, 2, "", "error: unexpected argument '--submit' found\nUsage: rex send [OPTIONS] <TEXT>\n"
-            )
+            # The real CLI's wording for a flag it does not know (see `test_rex_supports_atomic_submit_asks_the_version_subcommand_not_the_flag`):
+            # a usage error; nothing was typed.
+            return _sp.CompletedProcess(argv, 2, "", "Error: unknown flag: --submit\n")
         return _sp.CompletedProcess(argv, 0, "", "")
 
 
@@ -228,8 +239,8 @@ def _patched_pane_input(monkeypatch, fake: _FakeRex):
 
 
 def _pane_calls(fake: _FakeRex) -> list[list[str]]:
-    """The calls that reached the pane: everything but the `rex --version` probe."""
-    return [argv for argv, _ in fake.calls if argv != ["rex", "--version"]]
+    """The calls that reached the pane: everything but the `rex version` probe."""
+    return [argv for argv, _ in fake.calls if argv != ["rex", "version"]]
 
 
 def test_pane_input_uses_one_atomic_submit_call_on_a_capable_rex(monkeypatch) -> None:
@@ -240,8 +251,10 @@ def test_pane_input_uses_one_atomic_submit_call_on_a_capable_rex(monkeypatch) ->
 
     # Exactly one call reaches the pane, and it is the atomic one: text and submit together.
     assert _pane_calls(fake) == [
-        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "ship it"]
+        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "--", "ship it"]
     ]
+    # The version probe is the real CLI's subcommand, never the flag it refuses.
+    assert [argv for argv, _ in fake.calls][:1] == [["rex", "version"]]
     # The response names the path, so a live readback can prove which one ran.
     assert send(text="ship it") == {"ok": True, "target": "session-a:agy", "method": "submit"}
 
@@ -253,9 +266,9 @@ def test_pane_input_atomic_submit_keeps_multiline_payloads_whole(monkeypatch) ->
 
     assert send(text=text)["ok"] is True
 
-    ((pane_argv, kwargs),) = [c for c in fake.calls if c[0] != ["rex", "--version"]]
+    ((pane_argv, kwargs),) = [c for c in fake.calls if c[0] != ["rex", "version"]]
     assert pane_argv[-1] == text  # embedded newlines, the blank line and tabs: one argv element, verbatim
-    assert pane_argv[3] == "--submit"
+    assert pane_argv[3] == "--submit" and pane_argv[-2] == "--"
     # No shell, so nothing in the text can be read as a flag or a command.
     assert kwargs.get("shell") in (None, False)
     # Nothing is sent a second time: no separate Enter, no retry through the two-step path.
@@ -264,54 +277,81 @@ def test_pane_input_atomic_submit_keeps_multiline_payloads_whole(monkeypatch) ->
 
 def test_pane_input_empty_text_is_a_bare_atomic_enter(monkeypatch) -> None:
     """Empty text is a bare Enter through the same single call: `--submit` with no text
-    argument, never an empty-string argument and never a separate `send-key Enter`."""
-    fake = _FakeRex(version="rex 1.0.2\n")
+    argument, never an empty-string argument and never a separate `send-key Enter`.
+
+    With no text argument `rex send` reads its text from stdin, so the call must find
+    stdin closed: with the server's stdin inherited it would sit and wait for EOF until
+    the 4s timeout, and the Enter would never arrive."""
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
     send = _patched_pane_input(monkeypatch, fake)
 
     assert send(text="")["ok"] is True
 
-    assert _pane_calls(fake) == [
-        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy"],
+    ((pane_argv, kwargs),) = [c for c in fake.calls if c[0] != ["rex", "version"]]
+    assert pane_argv == [
+        "rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy",
     ]
+    assert kwargs.get("stdin") == subprocess.DEVNULL
+    # The empty send took the one-call path, not the two-step one.
+    assert not any("send-key" in argv for argv, _ in fake.calls)
+
+
+def test_pane_input_never_leaves_rex_waiting_on_stdin(monkeypatch) -> None:
+    """Every call that reaches a pane closes stdin: an empty two-step Enter on an older
+    Rex, a text-only send, and a control key all run the same `rex send` family, and none
+    of them should be able to block on a stdin that never reaches EOF."""
+    older = _FakeRex(version="rex 1.0.1\ncommit: 1a2b3c4\nbuilt: 2026-11-02\n", submit=False)
+    send = _patched_pane_input(monkeypatch, older)
+
+    assert send(text="")["ok"] is True  # the older Rex: a bare Enter through send-key
+    assert send(text="draft only", press_enter=False)["ok"] is True
+    assert send(key="C-c")["ok"] is True
+
+    pane_calls = [c for c in older.calls if c[0] != ["rex", "version"]]
+    assert len(pane_calls) == 3
+    assert all(kwargs.get("stdin") == subprocess.DEVNULL for _, kwargs in pane_calls)
 
 
 def test_pane_input_whitespace_only_text_is_typed_verbatim(monkeypatch) -> None:
     """Whitespace is something the composer typed (a deliberate blank line, say): it is
     the text argument, not treated as empty."""
-    fake = _FakeRex(version="rex 1.0.2\n")
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
     send = _patched_pane_input(monkeypatch, fake)
 
     assert send(text="   \n")["ok"] is True
 
     assert _pane_calls(fake) == [
-        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "   \n"],
+        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "--", "   \n"],
     ]
 
 
 def test_pane_input_press_enter_false_sends_text_without_submitting(monkeypatch) -> None:
-    fake = _FakeRex(version="rex 1.0.2\n")
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
     send = _patched_pane_input(monkeypatch, fake)
 
     assert send(text="draft only", press_enter=False)["ok"] is True
 
-    ((pane_argv, _),) = [c for c in fake.calls if c[0] != ["rex", "--version"]]
-    assert pane_argv == ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "draft only"]
+    ((pane_argv, _),) = [c for c in fake.calls if c[0] != ["rex", "version"]]
+    assert pane_argv == [
+        "rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "--", "draft only",
+    ]
 
 
 def test_pane_input_truncates_text_before_the_atomic_submit(monkeypatch) -> None:
     """The 4000-character composer bound holds on the atomic path too."""
-    fake = _FakeRex(version="rex 1.0.2\n")
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
     send = _patched_pane_input(monkeypatch, fake)
 
     assert send(text="x" * 5000)["ok"] is True
 
-    ((pane_argv, _),) = [c for c in fake.calls if c[0] != ["rex", "--version"]]
-    assert len(pane_argv[-1]) == 4000
+    ((pane_argv, _),) = [c for c in fake.calls if c[0] != ["rex", "version"]]
+    assert pane_argv[-2] == "--" and len(pane_argv[-1]) == 4000
 
 
 @pytest.mark.parametrize(
     "version",
     [
+        REX_VERSION_OUTPUT,  # the real `rex version`: release, commit, build date
         "rex 1.0.2\n",
         "rex 1.0.2 (built 2026-12-20)\n",
         "Rex Server 1.0.2-preview.1\n",
@@ -325,13 +365,15 @@ def test_rex_supports_atomic_submit_on_1_0_2_or_newer(monkeypatch, version: str)
     fake = _FakeRex(version=version)
     _patched_pane_input(monkeypatch, fake)
     assert rexapi.rex_supports_atomic_submit() is True
-    assert [argv for argv, _ in fake.calls] == [["rex", "--version"]]
+    # The real CLI's subcommand, asked once; `--version`, which it refuses, is never tried
+    # once the subcommand has answered.
+    assert [argv for argv, _ in fake.calls] == [["rex", "version"]]
 
 
 @pytest.mark.parametrize(
     "version",
     [
-        "rex 1.0.1\n",  # the installed server may still be 1.0.1
+        "rex 1.0.1\ncommit: 1a2b3c4\nbuilt: 2026-11-02\n",  # the installed server may still be 1.0.1
         "rex 1.0.1-preview.9\n",
         "rex 1.0.0\n",
         "rex 0.9.14\n",
@@ -350,6 +392,82 @@ def test_rex_does_not_report_atomic_submit_before_1_0_2_or_without_a_version(mon
     assert rexapi.rex_supports_atomic_submit() is False
 
 
+def test_rex_version_reads_the_real_subcommands_output() -> None:
+    """`rex version` prints the release first and its build facts after it; the release
+    is the version, whichever line a build fact lands on."""
+    assert rexapi.rex_version(REX_VERSION_OUTPUT) == (1, 0, 2)
+    assert rexapi.rex_version("rex 1.0.1\ncommit: 1a2b3c4\nbuilt: 2026-11-02\n") == (1, 0, 1)
+    assert rexapi.rex_version("rex dev\ncommit: 1a2b3c4\nbuilt: 2026-11-02\n") is None
+    # Only the release line is read: a build fact shaped like a version (a dotted build
+    # date) must not turn a dev build into a "newer" one.
+    assert rexapi.rex_version("rex dev\ncommit: 1a2b3c4\nbuilt: 2026.12.20\n") is None
+
+
+def test_rex_supports_atomic_submit_asks_the_version_subcommand_not_the_flag(monkeypatch) -> None:
+    """The regression this guards: the probe used to run `rex --version`, which the real
+    CLI refuses (`Error: unknown flag: --version`, exit 2, no version). The capability
+    then stayed False on every real Rex and the atomic submit never activated. `rex version`
+    is the subcommand that answers."""
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
+    _patched_pane_input(monkeypatch, fake)
+
+    assert rexapi.rex_supports_atomic_submit() is True
+    assert [argv for argv, _ in fake.calls] == [["rex", "version"]]
+
+
+def test_rex_supports_atomic_submit_falls_back_to_the_version_flag_only_when_the_subcommand_fails(
+    monkeypatch,
+) -> None:
+    """A build without the `version` subcommand (older or differently built) is still asked
+    for `--version`; a version found there counts, and nothing is tried a third time."""
+    import subprocess as _sp
+
+    class _NoVersionSubcommand(_FakeRex):
+        def __call__(self, argv, **kwargs):
+            argv = list(argv)
+            if argv == ["rex", "version"]:
+                self.calls.append((argv, dict(kwargs)))
+                return _sp.CompletedProcess(argv, 1, "", "Error: unknown command \"version\"\n")
+            return super().__call__(argv, **kwargs)
+
+    class _FlagPrintsVersion(_NoVersionSubcommand):
+        def __call__(self, argv, **kwargs):
+            argv = list(argv)
+            if argv == ["rex", "--version"]:
+                self.calls.append((argv, dict(kwargs)))
+                return _sp.CompletedProcess(argv, 0, "rex 1.0.2\n", "")
+            return super().__call__(argv, **kwargs)
+
+    refuses_both = _NoVersionSubcommand(version=REX_VERSION_OUTPUT)
+    _patched_pane_input(monkeypatch, refuses_both)
+    assert rexapi.rex_supports_atomic_submit() is False
+    assert [argv for argv, _ in refuses_both.calls] == [["rex", "version"], ["rex", "--version"]]
+
+    flag_answers = _FlagPrintsVersion()
+    _patched_pane_input(monkeypatch, flag_answers)
+    assert rexapi.rex_supports_atomic_submit() is True
+    assert [argv for argv, _ in flag_answers.calls] == [["rex", "version"], ["rex", "--version"]]
+
+
+def test_rex_supports_atomic_submit_ignores_a_version_the_subcommand_prints_while_failing(monkeypatch) -> None:
+    """Only a `rex version` that exits 0 is believed: a build that prints a release line on
+    its way to an error has not said which server is running."""
+    import subprocess as _sp
+
+    class _FailsWithVersion(_FakeRex):
+        def __call__(self, argv, **kwargs):
+            argv = list(argv)
+            if argv == ["rex", "version"]:
+                self.calls.append((argv, dict(kwargs)))
+                return _sp.CompletedProcess(argv, 1, "rex 1.0.2\n", "Error: server not running\n")
+            return super().__call__(argv, **kwargs)
+
+    fake = _FailsWithVersion()
+    _patched_pane_input(monkeypatch, fake)
+    assert rexapi.rex_supports_atomic_submit() is False
+    assert rexapi._REX_SUBMIT_CAPABLE is False  # settled, not left to be asked again per send
+
+
 def test_rex_supports_atomic_submit_is_false_without_a_rex_binary(monkeypatch) -> None:
     fake = _FakeRex(missing=True)
     _patched_pane_input(monkeypatch, fake)
@@ -357,16 +475,16 @@ def test_rex_supports_atomic_submit_is_false_without_a_rex_binary(monkeypatch) -
 
 
 def test_rex_supports_atomic_submit_probes_the_version_once_per_process(monkeypatch) -> None:
-    fake = _FakeRex(version="rex 1.0.2\n")
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
     _patched_pane_input(monkeypatch, fake)
 
     assert rexapi.rex_supports_atomic_submit() is True
     assert rexapi.rex_supports_atomic_submit() is True
-    assert [argv for argv, _ in fake.calls] == [["rex", "--version"]]
+    assert [argv for argv, _ in fake.calls] == [["rex", "version"]]
 
 
 def test_pane_input_falls_back_to_send_then_enter_on_an_older_rex(monkeypatch) -> None:
-    fake = _FakeRex(version="rex 1.0.1\n", submit=False)
+    fake = _FakeRex(version="rex 1.0.1\ncommit: 1a2b3c4\nbuilt: 2026-11-02\n", submit=False)
     send = _patched_pane_input(monkeypatch, fake)
 
     result = send(text="hello")
@@ -374,7 +492,7 @@ def test_pane_input_falls_back_to_send_then_enter_on_an_older_rex(monkeypatch) -
 
     # The existing behaviour, unchanged: paste, then a separate Enter key.
     assert _pane_calls(fake) == [
-        ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "hello"],
+        ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "--", "hello"],
         ["rex", "--autostart=false", "send-key", "-s", "founder", "-b", "demo-agy", "Enter"],
     ]
     assert result == {"ok": True, "target": "session-a:agy", "method": "send-enter"}
@@ -383,7 +501,7 @@ def test_pane_input_falls_back_to_send_then_enter_on_an_older_rex(monkeypatch) -
 def test_pane_input_falls_back_when_a_newer_rex_rejects_submit_and_nothing_was_typed(monkeypatch) -> None:
     """1.0.2 by version but `--submit` refused (a build without the flag): the refusal
     is a usage error that typed nothing, so the text still goes out through the two-step path."""
-    fake = _FakeRex(version="rex 1.0.2\n", submit=False)
+    fake = _FakeRex(version=REX_VERSION_OUTPUT, submit=False)
     send = _patched_pane_input(monkeypatch, fake)
 
     assert send(text="hello")["ok"] is True
@@ -391,7 +509,7 @@ def test_pane_input_falls_back_when_a_newer_rex_rejects_submit_and_nothing_was_t
     calls = _pane_calls(fake)
     assert calls[0][3] == "--submit"  # tried atomically first
     assert calls[1:] == [
-        ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "hello"],
+        ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "--", "hello"],
         ["rex", "--autostart=false", "send-key", "-s", "founder", "-b", "demo-agy", "Enter"],
     ]
     # The refusal is remembered: the next send goes straight to the two-step path, once.
@@ -399,7 +517,7 @@ def test_pane_input_falls_back_when_a_newer_rex_rejects_submit_and_nothing_was_t
     assert send(text="again")["ok"] is True
     assert rexapi.rex_supports_atomic_submit() is False
     assert _pane_calls(fake) == [
-        ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "again"],
+        ["rex", "--autostart=false", "send", "-s", "founder", "-b", "demo-agy", "--", "again"],
         ["rex", "--autostart=false", "send-key", "-s", "founder", "-b", "demo-agy", "Enter"],
     ]
 
@@ -413,8 +531,8 @@ def test_pane_input_does_not_resend_when_the_atomic_submit_fails_after_running(m
         def __call__(self, argv, **kwargs):
             argv = list(argv)
             self.calls.append((argv, dict(kwargs)))
-            if argv == ["rex", "--version"]:
-                return _sp.CompletedProcess(argv, 0, "rex 1.0.2\n", "")
+            if argv == ["rex", "version"]:
+                return _sp.CompletedProcess(argv, 0, REX_VERSION_OUTPUT, "")
             raise _sp.TimeoutExpired(argv, 4)
 
     fake = _TimedOut()
@@ -424,7 +542,9 @@ def test_pane_input_does_not_resend_when_the_atomic_submit_fails_after_running(m
 
     assert result["ok"] is False
     assert result["detail"].startswith("Rex send failed")
-    assert _pane_calls(fake) == [["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "hello"]]
+    assert _pane_calls(fake) == [
+        ["rex", "--autostart=false", "send", "--submit", "-s", "founder", "-b", "demo-agy", "--", "hello"]
+    ]
 
 
 def test_pane_input_does_not_resend_when_the_atomic_submit_fails_with_a_non_usage_error(monkeypatch) -> None:
@@ -436,8 +556,8 @@ def test_pane_input_does_not_resend_when_the_atomic_submit_fails_with_a_non_usag
         def __call__(self, argv, **kwargs):
             argv = list(argv)
             self.calls.append((argv, dict(kwargs)))
-            if argv == ["rex", "--version"]:
-                return _sp.CompletedProcess(argv, 0, "rex 1.0.2\n", "")
+            if argv == ["rex", "version"]:
+                return _sp.CompletedProcess(argv, 0, REX_VERSION_OUTPUT, "")
             return _sp.CompletedProcess(argv, 1, "", "error: session not found")
 
     fake = _Refused()
@@ -450,8 +570,42 @@ def test_pane_input_does_not_resend_when_the_atomic_submit_fails_with_a_non_usag
     assert len(_pane_calls(fake)) == 1
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "--force",  # a long flag Rex does not take: an unknown-flag error, or worse, one it does
+        "-rf /",  # a short-flag cluster that reads as a command of its own
+        "-",  # a bare dash
+        "----",  # dashes past the separator
+        "\n--submit",  # a leading newline keeps the text from being a flag even without `--`
+    ],
+)
+@pytest.mark.parametrize("path", ["submit", "send-enter"])
+def test_pane_input_passes_a_message_that_starts_with_a_dash_as_text(monkeypatch, message: str, path: str) -> None:
+    """`--` ends the flags before the text, on both paths: a message that begins with `-`
+    is typed into the pane instead of being read as an option. Without it `rex send
+    --submit -s founder -b demo-agy --force` would be a command, not a message."""
+    fake = _FakeRex(
+        version=REX_VERSION_OUTPUT if path == "submit" else "rex 1.0.1\n",
+        submit=path == "submit",
+    )
+    send = _patched_pane_input(monkeypatch, fake)
+
+    assert send(text=message) == {"ok": True, "target": "session-a:agy", "method": path}
+
+    sent = _pane_calls(fake)
+    # One send carries the text, and on the two-step path exactly one Enter follows it.
+    (send_argv,) = [argv for argv in sent if argv[2] == "send"]
+    assert len(sent) == (1 if path == "submit" else 2)
+    if path == "send-enter":
+        assert sent[1][2] == "send-key" and sent[1][-1] == "Enter"
+    # The separator sits right before the text, after every option Rex is given.
+    assert send_argv[-2:] == ["--", message]
+    assert "--" not in send_argv[:-2]
+
+
 def test_pane_input_key_path_is_unchanged_and_allowlisted(monkeypatch) -> None:
-    fake = _FakeRex(version="rex 1.0.2\n")
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
     send = _patched_pane_input(monkeypatch, fake)
 
     assert send(key="C-c") == {"ok": True, "target": "session-a:agy", "key": "C-c", "method": "key"}

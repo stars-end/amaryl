@@ -1973,15 +1973,41 @@ _REX_SUBMIT_CAPABLE: bool | None = None
 
 
 def rex_version(version_output: str) -> tuple[int, int, int] | None:
-    """The `major.minor.patch` in what `rex --version` printed, or None when there is none.
+    """The `major.minor.patch` in the release line of what `rex version` printed, or
+    None when there is none.
 
-    Reads `rex 1.0.2`, `Rex Server 1.0.2-preview.3`, `rex version 1.0.2+abc` and a bare
+    The release is on the first line (`rex 1.0.2`); the lines after it are build facts
+    (`commit:`, `built:`) and are not looked at, so a dotted date cannot pose as a
+    version. Reads `Rex Server 1.0.2-preview.3`, `rex version 1.0.2+abc` and a bare
     `1.0.2`; a build without a release number (`rex dev`) has no version.
     """
-    match = _REX_VERSION_RE.search(version_output or "")
+    first_line = next((line for line in (version_output or "").splitlines() if line.strip()), "")
+    match = _REX_VERSION_RE.search(first_line)
     if not match:
         return None
     return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def _rex_version_output() -> str:
+    """What the `rex` on PATH reports as its version, or "" when it reports nothing.
+
+    `rex version` is the real CLI's subcommand (`rex 1.0.2`, then its commit and build
+    date on the following lines). `rex --version` is a flag Rex does not know (exit 2,
+    `Error: unknown flag: --version`, no version), so it is only asked when the
+    subcommand did not answer. Either way only an exit status of 0 is believed: a run that
+    prints a release line on its way to an error has not said which server is running.
+    """
+    for argv in (["rex", "version"], ["rex", "--version"]):
+        try:
+            proc = subprocess.run(
+                argv, timeout=4, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            # Either stream: where a build prints its release line is not worth guessing at.
+            return f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    return ""
 
 
 def rex_supports_atomic_submit() -> bool:
@@ -1991,14 +2017,7 @@ def rex_supports_atomic_submit() -> bool:
     global _REX_SUBMIT_CAPABLE
     if _REX_SUBMIT_CAPABLE is not None:
         return _REX_SUBMIT_CAPABLE
-    try:
-        proc = subprocess.run(
-            ["rex", "--version"], timeout=4, capture_output=True, text=True, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        _REX_SUBMIT_CAPABLE = False
-        return False
-    found = rex_version(proc.stdout) or rex_version(proc.stderr)
+    found = rex_version(_rex_version_output())
     _REX_SUBMIT_CAPABLE = found is not None and found >= _REX_ATOMIC_SUBMIT_MIN_VERSION
     return _REX_SUBMIT_CAPABLE
 
@@ -2139,6 +2158,24 @@ def pane_screen(
         return None
 
 
+def _rex_pane_run(argv: list[str], *, check: bool = False) -> subprocess.CompletedProcess:
+    """Run one `rex` command against a pane, with stdin closed.
+
+    `rex send` with no text argument reads its text from stdin, so a bare `--submit`
+    (an empty composer) that inherited the server's stdin would sit waiting for an EOF
+    that never comes until the 4s timeout, and its Enter would never arrive. Every pane
+    send closes stdin, so no `rex` call here can block on it.
+    """
+    return subprocess.run(
+        argv,
+        timeout=4,
+        capture_output=True,
+        text=True,
+        check=check,
+        stdin=subprocess.DEVNULL,
+    )
+
+
 def pane_input(
     cfg: BoardConfig,
     target: str,
@@ -2164,11 +2201,8 @@ def pane_input(
             clean_key = key.strip()
             if clean_key not in _ALLOWED_REX_KEYS:
                 return {"ok": False, "detail": f"Key not allowed: {clean_key}"}
-            subprocess.run(
+            _rex_pane_run(
                 ["rex", "--autostart=false", "send-key", "-s", session, "-b", block, clean_key],
-                timeout=4,
-                capture_output=True,
-                text=True,
                 check=True,
             )
             return {"ok": True, "target": target, "key": clean_key, "method": "key"}
@@ -2181,14 +2215,8 @@ def pane_input(
             # text is something the composer typed and goes through verbatim.
             submit_argv = ["rex", "--autostart=false", "send", "--submit", *target_args]
             if clean_text:
-                submit_argv.append(clean_text)
-            proc = subprocess.run(
-                submit_argv,
-                timeout=4,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+                submit_argv += ["--", clean_text]
+            proc = _rex_pane_run(submit_argv)
             if proc.returncode == 0:
                 return {"ok": True, "target": target, "method": "submit"}
             if not _is_unknown_flag_refusal(proc):
@@ -2200,22 +2228,16 @@ def pane_input(
             # two-step path, which this Rex does support.
             _REX_SUBMIT_CAPABLE = False
         if clean_text:
-            subprocess.run(
-                ["rex", "--autostart=false", "send", *target_args, clean_text],
-                timeout=4,
-                capture_output=True,
-                text=True,
+            _rex_pane_run(
+                ["rex", "--autostart=false", "send", *target_args, "--", clean_text],
                 check=True,
             )
         if press_enter:
             if clean_text:
                 import time as _time
                 _time.sleep(0.15)
-            subprocess.run(
+            _rex_pane_run(
                 ["rex", "--autostart=false", "send-key", *target_args, "Enter"],
-                timeout=4,
-                capture_output=True,
-                text=True,
                 check=True,
             )
         return {"ok": True, "target": target, "method": "send-enter"}
