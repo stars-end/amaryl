@@ -129,12 +129,20 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
     >
       <div
         className="flex flex-col"
-        onKeyDown={(e) => {
+        onKeyDownCapture={(e) => {
           shiftHeldRef.current = e.shiftKey
           if (e.key === 'Tab') {
+            // Tab is the scope cycle. Taken in the capture phase and stopped here, so neither the
+            // browser nor a child handler moves focus: the typed query and the arrow keys stay
+            // with the input whichever scope is showing.
             e.preventDefault()
+            e.stopPropagation()
             cycleScope(e.shiftKey ? -1 : 1)
+            inputRef.current?.focus()
           }
+        }}
+        onKeyDown={(e) => {
+          shiftHeldRef.current = e.shiftKey
         }}
         onKeyUp={(e) => {
           shiftHeldRef.current = e.shiftKey
@@ -167,7 +175,9 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
                 aria-selected={active}
                 data-active={active}
                 data-scope={s.key}
-                tabIndex={active ? 0 : -1}
+                // Not a Tab stop: Tab cycles the scopes from the input, so a button here would
+                // only catch a stray shift-tab and take the keyboard away from the query.
+                tabIndex={-1}
                 className={cn(
                   'shrink-0 cursor-pointer rounded-sm border px-2 py-0.5 text-[11px] whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
                   active
@@ -183,7 +193,8 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
               </button>
             )
           })}
-          <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[10.5px] whitespace-nowrap text-muted-foreground">
+          {/* The Tab hint is a keyboard affordance: hidden on the phone, where it only crowded the strip. */}
+          <span className="ml-auto hidden shrink-0 items-center gap-1 text-[10.5px] whitespace-nowrap text-muted-foreground sm:inline-flex">
             <kbd className="rounded-sm border border-border bg-muted px-1 font-mono text-[10px] leading-4">Tab</kbd>
             <span>scope</span>
           </span>
