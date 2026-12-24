@@ -590,6 +590,18 @@ jobs:
           if-no-files-found: ignore
           # Intermediate: the `screenshots` job reassembles these under the final names.
           retention-days: 1
+      # The transcript actions in session panes: the open Export Session menu, the floating
+      # Quote action over a selection, and the Previous / Next prompt controls in the header.
+      - name: Transcript actions screenshots (Export Session menu, Quote action, prompt nav; 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcript-actions-shots-shard${{ matrix.shard }}
+          path: e2e-shots/transcript-actions-*.png
+          # Only the `screenshots` job enforces non-empty; a shard may lack this spec.
+          if-no-files-found: ignore
+          # Intermediate: the `screenshots` job reassembles these under the final names.
+          retention-days: 1
 
       - name: Simplified sidebar screenshots (default/expanded 3440x1440 and 1440x900, phone 390x844)
         if: always() && env.DOCS_ONLY != 'true'
@@ -824,7 +836,7 @@ jobs:
         agy-accounts-shots
         shipping-speed-shots model-quality-shots pane-headers-shots toolbar-shots
         needs-decision-shots rail-inbox-shots inbox-alerts-shots schedules-shots markdown-lists-shots decision-artifacts-shots
-        inbox-priority-shots inbox-artifacts-shots
+        inbox-priority-shots inbox-artifacts-shots transcript-actions-shots
         artifacts-shots artifacts-draft-shots review-shots
         widget-shots
         scheme-catppuccin scheme-calm scheme-vivid scheme-midnight
@@ -1004,6 +1016,15 @@ jobs:
           name: markdown-lists-shots
           path: markdown-lists-shots/
           # The markdown-lists gate writes all three on every green run.
+          if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
+          retention-days: 14
+      - name: Upload Transcript actions screenshots (Export Session menu, Quote action, prompt nav; 3440x1440, 1440x900, 390x844)
+        if: always() && env.DOCS_ONLY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcript-actions-shots
+          path: transcript-actions-shots/
+          # The transcript-actions gate writes all three states on every green run.
           if-no-files-found: ${{ env.STRICT == 'true' && 'error' || 'ignore' }}
           retention-days: 14
       - name: Upload Decision artifacts screenshots (3440x1440 Home + docked rail, 1440x900, 390x844)

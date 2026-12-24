@@ -22,7 +22,9 @@
  * fail-closed Approve gate, the passkey path for a linked Red Zone gate), then
  * opening a stored review artifact from the gallery (#/review?artifact=<id>), then
  * Open review from an Inbox item and from a PR link (the review each one matches, and
- * no action when none does), against the built
+ * no action when none does), then the transcript actions in session panes (Export Session as
+ * Markdown / JSON with nothing internal in the file, Quote-to-Reply into the composer, and
+ * Previous / Next prompt by shortcut and button), against the built
  * `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -111,6 +113,7 @@ const SPECS = [
   'leadCapacity.e2e.mjs',
   'holdOptions.e2e.mjs',
   'fleetUsageLoginsPrivacy.e2e.mjs',
+  'transcriptActions.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

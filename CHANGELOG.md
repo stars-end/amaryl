@@ -6,6 +6,17 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Export Session, Quote-to-Reply and prompt navigation in sessions.** The session
+  header of every OpenCode and agy pane has an *Export session* menu that saves the
+  conversation as Markdown or JSON, serialised in the browser with credentials and
+  internal transport details scrubbed. Selecting text in an assistant message offers a
+  floating *Quote* action that puts a Markdown blockquote of the passage in the
+  composer. *Previous / Next prompt* (`Alt+[` / `Alt+]`, or the compact buttons in the
+  header) jumps between your prompts in a long session; the shortcuts never fire while
+  you are typing.
+
 ### Fixed
 
 - A schedule set with `agy`'s Run schedule tool is no longer lost when another prompt
