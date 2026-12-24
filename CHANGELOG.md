@@ -23,6 +23,7 @@ Notable, user-facing changes to Amaryl. The format follows
   paste race. An older Rex keeps the previous two-step send, and nothing is ever sent
   twice.
 - Hold-to-talk dictation in the composer: hold the mic button (or press ⇧⌘M on a Mac, Shift+Ctrl+M elsewhere) to record, and the transcript drops into the draft ready to edit and send; nothing is sent until you confirm. Inbox briefings and Needs Decision cards get a *Listen* button that reads the text aloud with play/pause and 1x, 1.25x or 1.5x speed. Both controls hide themselves when the microphone or the OpenCode speech endpoints are unavailable, and a clip or readback that cannot be served degrades to a clean error instead of a failure state.
+- Sessions now have a **Media** gallery: a drawer that pages through every image, screenshot, plot, video and document produced in an OpenCode session, loading each page as you scroll and showing a plain notice when the session has no media index; clicking a Mermaid diagram or an inline image in a reply, briefing or decision card opens it in the lightbox with zoom and pan, and `Esc` closes it.
 
 ### Fixed
 
