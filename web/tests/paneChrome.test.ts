@@ -125,14 +125,54 @@ describe('pane header layout', () => {
     assert.ok(Number(wide[1]) >= 60 && Number(wide[1]) <= 72, `row header ${wide[1]}px outside 60-72`)
     assert.match(paneCss, /\.am-quad-grid\[data-arrangement='row'\] \.am-quad-cell:nth-child\(even\) \.am-pane-frame \{ --pane-base: var\(--s2\); \}/)
   })
-  it('has @container breakpoints at 400px (Row 2 info badges gone, controls kept) and 280px (badge dot only); the Row 1 title is never hidden', () => {
+  it('has @container breakpoints at 540px, 400px (Row 2 info badges gone, controls kept) and 280px (badge dot only); the Row 1 title is never hidden', () => {
     const css = read('../src/shell/shell.css')
-    assert.match(css, /@container am-pane \(max-width: 400px\)/)
-    assert.match(css, /@container am-pane \(max-width: 280px\)/)
-    const wide = css.slice(css.indexOf('@container am-pane (max-width: 400px)'), css.indexOf('@container am-pane (max-width: 280px)'))
-    const narrow = css.slice(css.indexOf('@container am-pane (max-width: 280px)'))
+    // Every Row 2 tier, widest first, as [max-width, body]: the tiers are cumulative (a narrower pane
+    // matches every wider tier too), which is what lets the low-value words give way in stages.
+    // A tier body holds rules, so it is read by brace matching, not by a regex that stops at the first `}`.
+    const tierAt = (from: number): [number, string, number] | null => {
+      const open = css.indexOf('@container am-pane (max-width: ', from)
+      if (open < 0) return null
+      const width = Number(/max-width: (\d+)px/.exec(css.slice(open, open + 40))?.[1])
+      const lbrace = css.indexOf('{', open)
+      let depth = 0
+      for (let i = lbrace; i < css.length; i += 1) {
+        if (css[i] === '{') depth += 1
+        else if (css[i] === '}' && (depth -= 1) === 0) return [width, css.slice(lbrace + 1, i), i + 1]
+      }
+      return null
+    }
+    const tiers: Array<readonly [number, string]> = []
+    for (let t = tierAt(0); t; t = tierAt(t[2])) tiers.push([t[0], t[1]])
+    const widths = tiers.map(([w]) => w)
+    assert.deepEqual(widths, [540, 400, 280], 'Row 2 sheds at 540px, 400px and 280px, widest first')
+    // What a pane of a given width sheds: its own tier plus every wider one.
+    const shedsAt = (pane: number) => tiers.filter(([w]) => pane <= w).map(([, body]) => body).join('\n')
+    const wide = shedsAt(400)
+    const narrow = shedsAt(280)
     assert.match(wide, /\.am-pane-hd__r2 \.am-pane-hd__info \{ display: none; \}/)
-    assert.doesNotMatch(wide, /\.am-pane-hd__r2 \.am-pane-hd__meta \{ display: none; \}/)
+    // The info badges are gone by 400px and stay gone below it (the 540px tier is what hides them).
+    assert.doesNotMatch(shedsAt(541), /\.am-pane-hd__info \{ display: none; \}/, 'a 541px pane still shows its model badge')
+    // Row 2 sheds words and badges only: no tier hides a control whole.
+    for (const [, body] of tiers) assert.doesNotMatch(body, /\.am-pane-hd__r2 \.am-pane-hd__meta \{ display: none; \}/)
+    for (const [, body] of tiers) assert.doesNotMatch(body, /\.am-pane-hd__(view|media|control) \{ display: none; \}/, 'a tier hid a control')
+    // Both header toggles keep a word somewhere: the Media word and the X-Ray word show at the wide tier.
+    assert.doesNotMatch(shedsAt(541), /am-pane-hd__(medialabel|xraylabel) \{ display: none; \}/, 'a wide pane names both toggles')
+    // ...and shed in priority order as the column narrows: Media's word first (with View's), X-Ray's last.
+    assert.match(tiers[0][1], /\.am-pane-hd__medialabel \{ display: none; \}/)
+    assert.match(tiers[0][1], /\.am-pane-hd__viewlabel \{ display: none; \}/)
+    assert.doesNotMatch(tiers[0][1], /am-pane-hd__(xraylabel|meter) \{ display: none; \}/, 'X-Ray keeps its word down to the 400px tier')
+    assert.match(tiers[1][1], /\.am-pane-hd__xraylabel \{ display: none; \}/)
+    assert.match(tiers[1][1], /\.am-pane-hd__meter \{ display: none; \}/)
+    // Every toggle that drops its word still names itself for assistive tech and hover.
+    const oc = read('../src/components/OpenCodeSessionPane.tsx')
+    const media = oc.slice(oc.indexOf('data-testid="session-media-toggle"'), oc.indexOf('data-testid="session-media-toggle"') + 500)
+    assert.match(media, /aria-label="Toggle session media"/)
+    assert.match(media, /title="/)
+    // ...and the X-Ray button names itself in words (aria-label) wherever its word is hidden.
+    assert.match(oc, /aria-label="Context X-Ray"/)
+    const agy = read('../src/components/AgySessionPane.tsx')
+    assert.match(agy, /am-pane-hd__xraylabel[^"]*">X-Ray<\/span>/)
     // The title is Row 1's whole point: no tier may hide it (it was `display: none` at <=280px and <=520px).
     assert.doesNotMatch(css, /\.am-pane-hd__title \{ display: none; \}/)
     // The trigger always spells out `<repo> / <title>` and its harness, even in the narrow tier;
