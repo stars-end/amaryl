@@ -5,8 +5,9 @@
  *   scope filter   a named scope keeps only its own groups; All keeps every row in the
  *                  app's attention order
  *   title-first    a label prefix outranks a label word start, which outranks a label
- *                  substring, which outranks a match on the sub line / keywords alone;
- *                  every query token must match; equal scores keep the attention order
+ *                  substring, which outranks a match on the sub line / keywords / the row's
+ *                  id alone; every query token must match; equal scores keep the attention order
+ *   by id          every row is found by the id it opens with, in that lowest tier
  *   sources        issues and artifacts become rows from the board / listing the app
  *                  already holds; a malformed entry (a non-store artifact id) yields no row
  *   empty scope    a scope with nothing of its own is an empty list, never a throw
@@ -132,13 +133,16 @@ describe('palette scopes: filtering', () => {
 })
 
 describe('palette sources: issues and artifacts from data the app already holds', () => {
-  it('an issue row is titled by its issue, with id and status on the sub line and the id as a keyword', () => {
+  it('an issue row is titled by its issue, with id and status on the sub line and the status as a keyword', () => {
     const [r] = issueRows([issue('fx-201', 'Tighten fixture search ranking', { human_status: 'in progress' })], 25)
     assert.equal(r.id, 'issue:fx-201')
     assert.equal(r.group, 'Issues')
     assert.equal(r.label, 'Tighten fixture search ranking')
     assert.equal(r.sub, 'fx-201 · in progress')
-    assert.match(r.keywords || '', /fx-201/)
+    assert.equal(r.keywords, 'in progress')
+    // The id is found through the row's own id, not a copy of it in the keywords.
+    assert.equal(titleFirstScore(r, 'fx-201'), TITLE_SCORE.elsewhere)
+    assert.equal(titleFirstScore(r, 'fx-20'), TITLE_SCORE.elsewhere)
   })
 
   it('issue rows are capped and an empty board yields no row', () => {
@@ -250,5 +254,32 @@ describe('title-first ranking', () => {
     ]
     assert.deepEqual(rankTitleFirst(scopeRows(rows, 'commands'), 'home').map((r) => r.id), ['view:home'])
     assert.deepEqual(rankTitleFirst(scopeRows(rows, 'sessions'), 'home').map((r) => r.id), ['s:home-agent'])
+  })
+
+  it('every row is found by the id it opens with, whatever its group and without a keyword for it', () => {
+    // A lead session row as the app builds it: no keywords, the session title on the sub line.
+    const lead = row('s:lumen-park:oc', 'Sessions', 'lumen-park', { sub: 'lumen-park lead' })
+    assert.equal(titleFirstScore(lead, 's:lumen-park:oc'), TITLE_SCORE.elsewhere)
+    assert.equal(titleFirstScore(lead, 's:lumen-park'), TITLE_SCORE.elsewhere)
+    assert.equal(titleFirstScore(lead, 'lumen-park:oc'), TITLE_SCORE.elsewhere)
+    const worker = row('worker:w_qf_3', 'Sessions', 'Cut over the read replica?', { sub: 'quill-ferry worker · running' })
+    assert.equal(titleFirstScore(worker, 'worker:w_qf_3'), TITLE_SCORE.elsewhere)
+    const view = row('view:issues-triage', 'Go to', 'Issues · Triage')
+    assert.equal(titleFirstScore(view, 'issues-triage'), TITLE_SCORE.elsewhere)
+    // The id is the lowest tier: a token in a title outranks the same token found in another row's id.
+    const byTitle = row('act:x', 'Actions', 'Triage the board')
+    assert.equal(titleFirstScore(byTitle, 'triage'), TITLE_SCORE.prefix)
+    assert.deepEqual(rankTitleFirst([view, byTitle], 'triage').map((r) => r.id), ['act:x', 'view:issues-triage'])
+  })
+
+  it('an id match ranks with the attention order among equals and still needs every token', () => {
+    const a = row('s:a:oc', 'Sessions', 'Alpha', { sub: 'idle' })
+    const b = row('s:b:oc', 'Sessions', 'Beta', { sub: 'working' })
+    assert.deepEqual(rankTitleFirst([a, b], ':oc').map((r) => r.id), ['s:a:oc', 's:b:oc'], 'equal id matches keep the input order')
+    assert.equal(titleFirstScore(a, 'a:oc working'), 0, 'one unmatched token drops the row')
+    assert.equal(titleFirstScore(b, 'b:oc working'), TITLE_SCORE.elsewhere, 'id and sub line may each supply a token')
+    // A missing id is not a match for anything, and the empty query still scores every row.
+    assert.equal(titleFirstScore({ id: '', group: 'Actions', label: 'No id' }, 'no-id'), 0)
+    assert.equal(titleFirstScore({ id: '', group: 'Actions', label: 'No id' }, ''), TITLE_SCORE.prefix)
   })
 })

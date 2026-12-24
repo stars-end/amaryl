@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CircleDot, CornerDownLeft, Package } from 'lucide-react'
 import {
   CommandDialog,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -18,8 +17,8 @@ import {
   groupRows,
   issueRows,
   nextScope,
+  rankTitleFirst,
   scopeRows,
-  titleFirstScore,
   type PaletteGroup,
   type PaletteScope,
 } from './paletteModel'
@@ -91,6 +90,11 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
     ]
   }, [open, items, issues, artifacts, frozenItems, frozenIssues, frozenArtifacts, onOpenIssue, onOpenArtifact])
 
+  // Ranking is ours, not cmdk's. cmdk only re-sorts while the query is non-empty, so a query
+  // narrowed and broadened again (fx-201 -> fixture) left rows in DOM order, with the narrowed
+  // row still selected; and it scored the whole "label group sub id" string as one label, so an
+  // id match ranked like a title match. Here the real row goes to the title-first scorer
+  // (paletteModel.ts) on every edit, and cmdk draws and navigates exactly these rows.
   const grouped = useMemo(() => {
     const q = query.trim()
     const scoped = scopeRows(allRows, scope)
@@ -99,7 +103,7 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
       !q && currentTarget
         ? scoped.filter((i) => !(i.id === `s:${currentTarget}` && !/new|working|running/i.test(i.sub || '')))
         : scoped
-    return groupRows(cleaned)
+    return groupRows(rankTitleFirst(cleaned, q))
   }, [allRows, scope, query, currentTarget])
 
   const cycleScope = (dir: 1 | -1) => setScope((cur) => nextScope(cur, dir))
@@ -110,12 +114,6 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
     item.run(side)
   }
 
-  // cmdk asks this for every row and ranks by the number it returns. The row's value is
-  // "label group sub id", so the title-first scorer (paletteModel.ts) reads the label first:
-  // a title match outranks a match on the sub line, a keyword or the id at the tail.
-  const filterPaletteItem = (value: string, search: string, keywords?: string[]) =>
-    titleFirstScore({ id: '', group: 'Actions', label: value, keywords: (keywords || []).join(' ') }, search)
-
   return (
     <CommandDialog
       open={open}
@@ -124,7 +122,7 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
       }}
       title="Search"
       description="Go to a view, session, ask or Bead"
-      filter={filterPaletteItem}
+      shouldFilter={false}
       className="top-[14vh] translate-y-0 sm:max-w-[600px]"
     >
       <div
@@ -153,6 +151,9 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
             ref={inputRef}
             value={query}
             onValueChange={setQuery}
+            // Clear of the esc badge: on the phone the placeholder is wider than the input, and
+            // its tail ran under the badge.
+            className="pr-12"
             placeholder="Go to a view, session, artifact, ask or Bead…"
           />
           <kbd className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
@@ -201,13 +202,17 @@ export function Palette({ open, items, issues, artifacts, currentTarget, onOpenI
         </div>
 
         <CommandList className="max-h-[min(420px,56vh)] p-1">
-          <CommandEmpty>
-            {query
-              ? `Nothing in ${scopeLabel(scope)} matches “${query}”.`
-              : scope === 'all'
-                ? 'Nothing to show yet.'
-                : `No ${scopeLabel(scope).toLowerCase()} to show yet.`}
-          </CommandEmpty>
+          {/* Ours, not cmdk's <Empty>: with shouldFilter off, cmdk never counts a row out, so its
+              own would never show. Same marker and wording, so the selector contract holds. */}
+          {grouped.length === 0 && (
+            <div cmdk-empty="" role="presentation" className="py-6 text-center text-xs text-muted-foreground">
+              {query
+                ? `Nothing in ${scopeLabel(scope)} matches “${query}”.`
+                : scope === 'all'
+                  ? 'Nothing to show yet.'
+                  : `No ${scopeLabel(scope).toLowerCase()} to show yet.`}
+            </div>
+          )}
           {grouped.map(([group, rows]) => (
             <CommandGroup key={group} heading={group}>
               {rows.map((item) => (

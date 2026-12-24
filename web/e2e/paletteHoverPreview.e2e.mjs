@@ -16,10 +16,12 @@
  *      the views and actions only; the tab strip stays inside the palette with no horizontal scroll;
  *   3. Tab / Shift+Tab cycle the scopes (wrapping) without leaving the input, and clicking a tab
  *      selects it;
- *   4. ranking is title-first: within Issues, the Bead whose title starts with the query outranks
- *      one that merely contains it, which outranks one matched only by its id on the sub line; in All,
- *      the artifact titled with the query outranks a view whose keyword merely mentions it; a query
- *      that matches nothing in a scope shows the scope's empty state, in words;
+ *   4. ranking is title-first and survives a query edit: within Issues, the Bead whose title starts
+ *      with the query outranks one that merely contains it, which outranks one matched only by its id
+ *      on the sub line, and narrowing to a Bead id then broadening back (fx-201 -> fixture) keeps the
+ *      title prefixes first with the selection following; in All, the artifact titled with the query
+ *      outranks a view whose keyword merely mentions it, and a titled row outranks one matched only on
+ *      its sub line; a query that matches nothing in a scope shows the scope's empty state, in words;
  *   5. keyboard selection works per scope: ArrowDown moves the selected row, Enter runs it (an issue
  *      opens its detail, an artifact opens the gallery with that artifact), Escape closes the palette;
  *   6. the desktop sidebar shows one hover preview card beside a worker row (where, status, the open
@@ -27,8 +29,10 @@
  *      mouse leave and on Escape; nothing is fetched on hover;
  *   7. on the phone (390x844, touch) the palette still works with its scope tabs, but no hover card
  *      ever renders;
- *   8. no horizontal overflow and no clipped tab at 3440x1440 (4x1), 1440x900 (2x1) and 390x844; PNGs
- *      of the scoped results (All and Issues) and of the hover card (desktop) / its absence (phone).
+ *   8. no horizontal overflow and no clipped tab at 3440x1440 (4x1), 1440x900 (2x1) and 390x844; every
+ *      ranked row sits inside the palette, and the search text and its placeholder end clear of the
+ *      esc badge; PNGs of the scoped results (All and Issues) and of the hover card (desktop) / its
+ *      absence (phone).
  *
  * Writes PNGs to SHOTS_DIR for lead review; they are CI artifacts, never committed.
  */
@@ -149,6 +153,35 @@ const rows = (page) =>
 const rowLabels = async (page) => (await rows(page)).map((r) => r.text)
 const headings = async (page) => [...new Set((await rows(page)).map((r) => r.heading))]
 
+/** The title of the row cmdk has selected (its arrow-key target), or null when none is. */
+const selectedTitle = (page) =>
+  page.locator(`${ITEMS}[aria-selected="true"]`).first().evaluate((el) => el.querySelector('span.text-xs')?.textContent?.replace(/\s+/g, ' ').trim() ?? null).catch(() => null)
+
+/** Type into the search box one edit at a time (each fill is one query edit, as a user's backspace would be). */
+async function typeQueries(page, queries) {
+  for (const q of queries) {
+    await page.locator(INPUT).fill(q)
+    await page.waitForTimeout(250)
+  }
+}
+
+/**
+ * Assert the prefix order holds after the query was narrowed to a Bead id and broadened back,
+ * which is where cmdk's own sorting fell back to DOM order (it only sorts while the query is
+ * non-empty): both label prefixes first and shortest-first, the first of them selected.
+ */
+async function expectPrefixOrderAfterEdit(page, tier, issueId) {
+  await typeQueries(page, [issueId, 'fixture'])
+  const titles = (await rows(page)).map((r) => r.label)
+  const prefixes = ['Fixture permission gate', 'Fixture question for the founder']
+  const selected = await selectedTitle(page)
+  if (titles.slice(0, 2).join('|') !== prefixes.join('|'))
+    fail(`rank-edit-${tier}: after ${issueId} -> fixture the label prefixes are not first and shortest-first: ${titles.slice(0, 4).join(' ; ')}`)
+  else log(`rank-edit-${tier}: after ${issueId} -> fixture the two label prefixes are still first, shorter title first`)
+  if (selected !== prefixes[0]) fail(`rank-edit-${tier}: after ${issueId} -> fixture the selected row is "${selected}", expected "${prefixes[0]}"`)
+  else log(`rank-edit-${tier}: the selection follows the ranking ("${prefixes[0]}" is selected)`)
+}
+
 async function pickScope(page, scope) {
   await page.locator(TAB(scope)).click({ timeout: 5000 })
   await page.waitForTimeout(200)
@@ -180,6 +213,44 @@ async function chromeFacts(page) {
       }
     },
     { palette: PALETTE, tablist: TABLIST },
+  )
+}
+
+/**
+ * The search box and the esc badge beside it. `textRight` is where the input's text (and its
+ * placeholder) ends, padding excluded; `badgeLeft` where the badge begins. `clearance` >= 0 means
+ * nothing typed or hinted runs under the badge. On the phone the placeholder is wider than the
+ * box, so it is clipped at `textRight`: that is where its tail is painted.
+ */
+async function inputFacts(page) {
+  return page.evaluate((input) => {
+    const el = document.querySelector(input)
+    const badge = el?.closest('[data-slot="command-input-wrapper"]')?.parentElement?.querySelector('kbd')
+    if (!el || !badge) return null
+    const cs = getComputedStyle(el)
+    const box = el.getBoundingClientRect()
+    const badgeBox = badge.getBoundingClientRect()
+    const textLeft = box.left + parseFloat(cs.paddingLeft)
+    const textRight = box.right - parseFloat(cs.paddingRight)
+    return { textLeft, textRight, badgeLeft: badgeBox.left, badgeRight: badgeBox.right, clearance: badgeBox.left - textRight, textWidth: textRight - textLeft }
+  }, INPUT)
+}
+
+/** No drawn row runs past the palette's edge, and the list itself does not scroll sideways. */
+async function listFacts(page) {
+  return page.evaluate(
+    ({ palette, list }) => {
+      const root = document.querySelector(palette)?.getBoundingClientRect()
+      const el = document.querySelector(list)
+      if (!root || !el) return null
+      const rows = [...el.querySelectorAll('[cmdk-item]')]
+      const clipped = rows.filter((r) => {
+        const b = r.getBoundingClientRect()
+        return b.left < root.left - 1 || b.right > root.right + 1
+      }).length
+      return { rows: rows.length, clipped, listScrollsX: el.scrollWidth > el.clientWidth + 1 }
+    },
+    { palette: PALETTE, list: '[cmdk-list]' },
   )
 }
 
@@ -236,6 +307,10 @@ for (const [width, height, tier] of [[3440, 1440, '4x1'], [1440, 900, '2x1']]) {
     else log(`all-${tier}: All lists the fixture Bead "${ISSUE_TITLE_PREFIX}"`)
     if (!ARTIFACT_TITLES.every((t) => allLabels.some((l) => l.startsWith(t)))) fail(`all-${tier}: All does not list the fixture artifacts (${ARTIFACT_TITLES.join(' / ')})`)
     else log(`all-${tier}: All lists the three fixture artifacts`)
+    const input = await inputFacts(page)
+    if (!input) fail(`input-${tier}: the search box or its esc badge is missing`)
+    else if (input.clearance < 4) fail(`input-${tier}: the search text ends ${Math.round(input.clearance)}px from the esc badge`)
+    else log(`input-${tier}: the search text ends ${Math.round(input.clearance)}px clear of the esc badge`)
     await shot(page, `palette-hover-preview-palette-all-${tier}-${width}x${height}.png`)
 
     // 2. Each named scope draws only its own groups.
@@ -331,8 +406,16 @@ for (const [width, height, tier] of [[3440, 1440, '4x1'], [1440, 900, '2x1']]) {
     const byId = (await rows(page)).map((r) => r.text)
     if (byId.length !== 1 || !byId[0].includes(ISSUE_ID_ONLY)) fail(`rank-id-${tier}: "${ISSUE_ID_ONLY}" lists ${byId.length} rows (${byId.join(' ; ')}), expected the one Bead`)
     else log(`rank-id-${tier}: "${ISSUE_ID_ONLY}" finds its Bead through the id alone: "${byId[0]}"`)
-    await page.locator(INPUT).fill('fixture')
-    await page.waitForTimeout(250)
+    // 4a. The ranking must hold after a query edit, not only on the first keystroke. Narrowing to
+    // a Bead id and broadening back to "fixture" is where a palette that lets cmdk sort fell back
+    // to DOM order, leaving the narrowed Bead first and still selected while the two label
+    // prefixes dropped down the list. The screenshot below is taken of exactly this state.
+    await expectPrefixOrderAfterEdit(page, tier, ISSUE_ID_ONLY)
+    await expectPrefixOrderAfterEdit(page, tier, 'fx-201')
+    const list = await listFacts(page)
+    if (!list) fail(`layout-issues-${tier}: the palette list is missing`)
+    else if (list.clipped > 0 || list.listScrollsX) fail(`layout-issues-${tier}: ${list.clipped} of ${list.rows} rows run past the palette edge (list scrolls sideways: ${list.listScrollsX})`)
+    else log(`layout-issues-${tier}: all ${list.rows} ranked rows sit inside the palette; the list does not scroll sideways`)
     await shot(page, `palette-hover-preview-palette-issues-${tier}-${width}x${height}.png`)
 
     // 4b. Title-first ranking in All: an artifact titled with the query outranks a view that only mentions it as a keyword.
@@ -347,6 +430,20 @@ for (const [width, height, tier] of [[3440, 1440, '4x1'], [1440, 900, '2x1']]) {
     const home = (await rows(page)).map((r) => r.label)
     if (home[0] !== 'Home') fail(`rank-all-${tier}: the first row for "home" is "${home[0] ?? '(none)'}", expected the Home view`)
     else log(`rank-all-${tier}: "home" puts the Home view first of ${home.length}`)
+    // A title match outranks a sub-line match for the same query. For "ark": the lumen-park lead
+    // has it inside a title word ("lumen-park"), the running worker "Tighten fixture search
+    // ranking" has it only on its sub line ("lumen-park worker · running"), and the attention
+    // order lists that worker above the lead. A palette that scores the whole "label group sub id"
+    // string as one label takes the sub line for a title and keeps the worker first; ranked on
+    // the real row, the lead comes first.
+    await page.locator(INPUT).fill('ark')
+    await page.waitForTimeout(250)
+    const arkRows = (await rows(page)).map((r) => r.label)
+    const leadPos = arkRows.indexOf('lumen-park')
+    const workerPos = arkRows.indexOf(ISSUE_TITLE_PREFIX)
+    if (leadPos < 0 || workerPos < 0) fail(`rank-title-vs-sub-${tier}: "ark" does not list both the lumen-park lead and its worker (${arkRows.slice(0, 6).join(' ; ')})`)
+    else if (leadPos > workerPos) fail(`rank-title-vs-sub-${tier}: for "ark" the sub-line-only worker "${ISSUE_TITLE_PREFIX}" (#${workerPos + 1}) outranks the titled lead "lumen-park" (#${leadPos + 1})`)
+    else log(`rank-title-vs-sub-${tier}: for "ark" the titled lead "lumen-park" (#${leadPos + 1}) outranks its sub-line-only worker (#${workerPos + 1})`)
 
     // 4c. Nothing in a scope: the empty state names the scope and the query.
     await pickScope(page, 'artifacts')
@@ -357,8 +454,14 @@ for (const [width, height, tier] of [[3440, 1440, '4x1'], [1440, 900, '2x1']]) {
     else log(`empty-artifacts-${tier}: "${empty}"`)
     if ((await page.locator(ITEMS).count()) !== 0) fail(`empty-artifacts-${tier}: rows are still drawn under the empty state`)
     await shot(page, `palette-hover-preview-palette-empty-${tier}-${width}x${height}.png`)
+    // The empty state is the palette's own now (cmdk no longer counts rows out), so it must also
+    // leave when rows come back, and never sit above them.
     await page.locator(INPUT).fill('')
-    await page.waitForTimeout(200)
+    await page.waitForTimeout(250)
+    const restored = await page.locator(ITEMS).count()
+    const emptyAfter = await page.locator('[cmdk-empty]').count()
+    if (restored === 0 || emptyAfter !== 0) fail(`empty-clear-${tier}: clearing the query leaves ${restored} rows and ${emptyAfter} empty state(s)`)
+    else log(`empty-clear-${tier}: clearing the query brings back ${restored} rows and removes the empty state`)
 
     // 5. Keyboard selection per scope: ArrowDown, Enter runs the row, Escape closes.
     await pickScope(page, 'issues')
@@ -577,6 +680,12 @@ await gate('7. phone 390x844: palette yes, hover card no', async () => {
   await shot(page, 'palette-hover-preview-palette-issues-phone-390x844.png')
   await page.locator(INPUT).fill('')
   await pickScope(page, 'all')
+  // The esc badge sits over the right end of the search box; the placeholder (wider than the box
+  // at this width) and anything typed must end clear of it, not run underneath.
+  const input = await inputFacts(page)
+  if (!input) fail('phone-input: the search box or its esc badge is missing')
+  else if (input.clearance < 4) fail(`phone-input: the search text ends ${Math.round(input.clearance)}px from the esc badge (text ends at ${Math.round(input.textRight)}, badge starts at ${Math.round(input.badgeLeft)})`)
+  else log(`phone-input: the search text ends ${Math.round(input.clearance)}px clear of the esc badge (${Math.round(input.textWidth)}px of the box usable)`)
   await shot(page, 'palette-hover-preview-palette-all-phone-390x844.png')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(300)

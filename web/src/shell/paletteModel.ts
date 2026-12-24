@@ -81,8 +81,9 @@ export function groupRows<R extends PaletteRow>(rows: readonly R[]): Array<[Pale
 
 /**
  * Issues as palette rows: label first (the title), the id and status as the sub line, the
- * id as a keyword so `fx-201` finds its row however the title reads. Most recently
- * updated first, as the board orders them; at most `limit` rows.
+ * status as a keyword (the id is searched on its own, see `titleFirstScore`), so `fx-201`
+ * and `in progress` each find the row however the title reads. Most recently updated
+ * first, as the board orders them; at most `limit` rows.
  */
 export function issueRows(issues: readonly CompactIssue[], limit: number): PaletteRow[] {
   return issues.slice(0, Math.max(0, limit)).map((i) => ({
@@ -90,7 +91,7 @@ export function issueRows(issues: readonly CompactIssue[], limit: number): Palet
     group: 'Issues' as const,
     label: i.title,
     sub: `${i.id} · ${i.human_status || i.status}`,
-    keywords: `${i.id} ${i.human_status || i.status}`,
+    keywords: i.human_status || i.status,
   }))
 }
 
@@ -122,7 +123,12 @@ export const TITLE_SCORE = { prefix: 1, wordStart: 0.8, contains: 0.6, elsewhere
  *   1     the label starts with the whole query
  *   0.8   every token starts a label word (`fix ran` matches "Fix the ranking")
  *   0.6   a token is inside a label but not at a word start (`anki` in "ranking")
- *   0.35  a token matches only the sub line or a keyword (an id, a repo, a status)
+ *   0.35  a token matches only the sub line, a keyword or the row's id (a Bead id, a repo,
+ *         a status, a session target)
+ *
+ * The row's id is searched on its own: every row can be found by the id it opens with
+ * (`fx-201`, `s:lumen-park:oc`), whatever its group, without each source having to
+ * copy the id into its keywords. Like a keyword, it never outranks a title match.
  *
  * 0 means no match. Rows rank by this score, descending; equal scores keep the order
  * they came in (the app's attention order), which is also the order of an empty query.
@@ -133,7 +139,7 @@ export function titleFirstScore(row: PaletteRow, query: string): number {
   const q = query.trim().toLowerCase()
   if (!q) return TITLE_SCORE.prefix
   const label = (row.label || '').toLowerCase()
-  const elsewhere = `${row.sub || ''} ${row.keywords || ''}`.toLowerCase()
+  const elsewhere = `${row.sub || ''} ${row.keywords || ''} ${row.id || ''}`.toLowerCase()
   const tokens = q.split(/\s+/).filter(Boolean)
   if (label.startsWith(q)) return TITLE_SCORE.prefix
   let score: number = TITLE_SCORE.wordStart

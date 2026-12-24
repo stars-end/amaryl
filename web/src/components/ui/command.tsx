@@ -34,6 +34,7 @@ function CommandDialog({
   className,
   showCloseButton = false,
   filter,
+  shouldFilter,
   ...props
 }: React.ComponentProps<typeof Dialog> & {
   title?: string
@@ -41,6 +42,8 @@ function CommandDialog({
   className?: string
   showCloseButton?: boolean
   filter?: React.ComponentProps<typeof CommandPrimitive>['filter']
+  /** Pass-through to cmdk `Command`. `false` when the caller filters and orders its rows itself. */
+  shouldFilter?: React.ComponentProps<typeof CommandPrimitive>['shouldFilter']
 }) {
   return (
     <Dialog {...props}>
@@ -54,6 +57,7 @@ function CommandDialog({
       >
         <Command
           filter={filter}
+          shouldFilter={shouldFilter}
           className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group]]:px-1.5 [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-input-wrapper]_svg]:size-3.5 [&_[cmdk-input]]:h-9 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-1.5 [&_[cmdk-item]_svg]:size-3.5"
         >
           {children}
