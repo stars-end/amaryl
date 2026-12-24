@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
-import { Activity, ArrowDown, MessageSquarePlus, RefreshCw, Send } from 'lucide-react'
+import { Activity, ArrowDown, History, MessageSquarePlus, RefreshCw, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -985,26 +985,33 @@ export const AgySessionPane = memo(function AgySessionPane({
             </div>
 
             <div className="am-pane-hd__tail flex shrink-0 items-center gap-1.5">
+              {/* Threads / + New keep their words while the pane is wide enough for Row 1's identity beside
+                  them; a narrower pane shows the icons alone (the pane's compact tier, shell.css), with the
+                  same name on aria-label and title. */}
               <Button
                 type="button"
                 variant={historyOpen ? 'secondary' : 'ghost'}
                 size="sm"
-                className="h-6 px-2 text-[11px]"
+                className="am-pane-hd__action h-6 px-2 text-[11px]"
+                aria-label="Threads"
                 aria-expanded={historyOpen}
                 onClick={() => void toggleHistory()}
                 title="Switch or resume a conversation"
               >
-                Threads
+                <History size={13} aria-hidden className="am-pane-hd__action-icon" />
+                <span className="am-pane-hd__action-word">Threads</span>
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-[11px]"
+                className="am-pane-hd__action h-6 px-2 text-[11px]"
+                aria-label="+ New"
                 onClick={() => void onSwitch('new')}
                 title="Start a fresh conversation"
               >
-                + New
+                <MessageSquarePlus size={13} aria-hidden className="am-pane-hd__action-icon" />
+                <span className="am-pane-hd__action-word">+ New</span>
               </Button>
               {/* Prompt navigation: only a session with more than one prompt has somewhere to hop. */}
               {messages.filter((m) => m.role === 'user').length > 1 && (

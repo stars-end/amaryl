@@ -77,6 +77,38 @@ describe('two-row pane header', () => {
     assert.match(read('../src/sessions/SessionCanvas.tsx'), /top-\[calc\(var\(--toolbar-h\)\+var\(--pane-header-h\)\+8px\)\]/)
   })
 
+  it('the Agy Row 1 text actions (Threads, + New) go icon-only in the compact pane tier, and never lose their name', () => {
+    const shell = read('../src/shell/shell.css')
+    const agy = read('../src/components/AgySessionPane.tsx')
+    // Both buttons carry the icon, the word and an accessible name, so the name survives when the
+    // compact tier hides the word (aria-label names the button; the visible word is not its name source).
+    for (const [label, word, icon] of [['Threads', 'Threads', 'History'], ['+ New', '+ New', 'MessageSquarePlus']]) {
+      const at = agy.indexOf(`aria-label="${label}"`)
+      assert.ok(at > 0, `${label}: the button has an aria-label`)
+      const button = agy.slice(at, agy.indexOf('</Button>', at))
+      assert.match(button, new RegExp(`<${icon} [^>]*am-pane-hd__action-icon`), `${label}: carries its ${icon} icon`)
+      assert.ok(button.includes(`am-pane-hd__action-word">${word}<`), `${label}: carries its word`)
+      assert.match(button, /title="[^"]+"/, `${label}: keeps its tooltip`)
+    }
+    // The compact tier hides the word and paints the icon in the SAME container query. Its icon rule is
+    // prefixed (.am-pane-frame) so it outranks the unconditional default below whatever the source
+    // order: a same-specificity default placed after this block wins instead, and the compact tier shows
+    // empty 24px buttons (the identity still fits, so the e2e fit gates alone stay green).
+    const compact = /@container am-pane \(max-width: (\d+)px\) \{\s*\.am-pane-hd__action-word \{ display: none; \}\s*\.am-pane-hd__action \{ width: 24px; padding: 0; \}\s*(\.am-pane-frame )?\.am-pane-hd__action-icon \{ display: block; \}/.exec(shell)
+    assert.ok(compact, 'the compact tier hides the words and shows the icons together')
+    // Above the 400px middle tier: a 2x1 column is ~410-480px, where the words squeezed the trigger
+    // label. Below a 4x1 column (~690px), where Row 1 keeps its text buttons.
+    assert.ok(Number(compact[1]) > 400 && Number(compact[1]) < 600, `compact tier at ${compact[1]}px`)
+    assert.equal(compact[2], '.am-pane-frame ', 'the compact tier icon rule is prefixed, so it outranks the default')
+    // The icon default is the bare class, and it is the only other rule for the icon: a bare selector is
+    // what the prefixed compact-tier rule outranks, and it is no @media / @container rule, so the phone
+    // header (no size container) never paints the icon beside its word either.
+    const defaults = shell.match(/^[^\n]*\.am-pane-hd__action-icon \{ display: none; \}/gm) ?? []
+    assert.equal(defaults.length, 1, 'exactly one icon default')
+    assert.equal(defaults[0], '.am-pane-hd__action-icon { display: none; }', 'the icon default is a bare class (no .am-pane-frame prefix), so the compact tier outranks it')
+    assert.equal((shell.match(/\.am-pane-hd__action-icon \{ display:/g) || []).length, 2, 'the icon has exactly two display rules: the default and the compact tier')
+  })
+
   it('the header is a fixed-height two-row box on desktop, and may wrap on phone', () => {
     const shell = read('../src/shell/shell.css')
     assert.match(shell, /\.am-pane-hd \{ height: var\(--pane-header-h\); min-height: var\(--pane-header-h\);/)

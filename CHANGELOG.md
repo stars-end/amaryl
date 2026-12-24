@@ -31,6 +31,9 @@ Notable, user-facing changes to Amaryl. The format follows
   composer. *Previous / Next prompt* (`Alt+[` / `Alt+]`, or the compact buttons in the
   header) jumps between your prompts in a long session; the shortcuts never fire while
   you are typing.
+  In a narrower pane (the 2x1 split) the agy header's *Threads* and *+ New* show as
+  icons, so the session name stays whole beside the new controls; a wider pane keeps the text
+  buttons.
 
 ### Fixed
 
