@@ -12,7 +12,7 @@
  * composer, across two panes — offers nothing.
  */
 import { useCallback, useEffect, useState, type RefObject } from 'react'
-import { QUOTE_SURFACE_ATTR, quotePlacement, selectableText } from '../lib/transcriptQuote'
+import { QUOTE_SURFACE_ATTR, quotePlacement, selectableText, selectionVisibleInFeed } from '../lib/transcriptQuote'
 
 export interface QuotePopup {
   /** The selection, trimmed. */
@@ -44,7 +44,6 @@ export function useTranscriptQuote({ feedRef, paneRef, active }: TranscriptQuote
     if (!active) return
     const feed = feedRef.current
     if (!feed) return
-    let timer: number | null = null
     const checkSelection = () => {
       timer = null
       const sel = window.getSelection()
@@ -73,27 +72,46 @@ export function useTranscriptQuote({ feedRef, paneRef, active }: TranscriptQuote
         setPopup(hide)
         return
       }
-      const rect = sel.getRangeAt(0).getBoundingClientRect()
+      const selBox = sel.getRangeAt(0).getBoundingClientRect()
       const paneRect = pane.getBoundingClientRect()
-      const place = quotePlacement(
-        { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
-        { top: paneRect.top, left: paneRect.left, width: paneRect.width, height: paneRect.height },
-      )
+      const feedRect = feed.getBoundingClientRect()
+      // The feed clips its content, so a selection scrolled out of it has no visible passage to
+      // float beside: offering Quote there would park the action over the pane header or the
+      // composer. Only a selection at least partly inside the feed's viewport is offered one.
+      if (!selectionVisibleInFeed(selBox, feedRect)) {
+        setPopup(hide)
+        return
+      }
+      // The header's height is read off the feed's own top edge (the feed begins where the
+      // header ends): it is 60px on the desktop, 64px in a 4-up row and taller on a phone.
+      const box = (r: DOMRect) => ({ top: r.top, left: r.left, width: r.width, height: r.height })
+      const place = quotePlacement({ sel: box(selBox), pane: box(paneRect), feed: box(feedRect) })
       setPopup((cur) =>
         cur && cur.text === text && cur.top === place.top && cur.left === place.left ? cur : { text, top: place.top, left: place.left },
       )
     }
-    // The selection is final only after the pointer (or Shift+arrow run) is released.
-    const onUp = () => {
+    // Re-check shortly after the event: the selection is final only once the pointer (or a
+    // Shift+arrow run) is released, and a scroll has settled.
+    let timer: number | null = null
+    const recheck = () => {
       if (timer !== null) window.clearTimeout(timer)
       timer = window.setTimeout(checkSelection, 10)
     }
-    feed.addEventListener('mouseup', onUp)
-    feed.addEventListener('keyup', onUp)
+    // The action is placed against the selection's on-screen box, so it is re-placed whenever
+    // that box moves without the selection changing: a scroll carries the passage away (and off
+    // screen, where the action is withdrawn), a resize lays it out again. Left alone it would
+    // hang where the passage used to be, over the pane header. Scroll events do not bubble, so
+    // one capture-phase listener on the document sees the feed's own scroll and any ancestor's.
+    feed.addEventListener('mouseup', recheck)
+    feed.addEventListener('keyup', recheck)
+    document.addEventListener('scroll', recheck, { passive: true, capture: true })
+    window.addEventListener('resize', recheck)
     return () => {
       if (timer !== null) window.clearTimeout(timer)
-      feed.removeEventListener('mouseup', onUp)
-      feed.removeEventListener('keyup', onUp)
+      feed.removeEventListener('mouseup', recheck)
+      feed.removeEventListener('keyup', recheck)
+      document.removeEventListener('scroll', recheck, { capture: true })
+      window.removeEventListener('resize', recheck)
     }
   }, [active, feedRef, paneRef])
 

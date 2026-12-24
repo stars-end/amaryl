@@ -20,24 +20,14 @@ export interface QuotePlacement {
   left: number
 }
 
-export interface SelectionBox {
-  top: number
-  left: number
-  width: number
-  height: number
-}
-
-export interface PaneBox {
-  top: number
-  left: number
-  width: number
-  height: number
-}
-
-/** Size of the floating Quote action, used to keep it inside the pane. */
-const QUOTE_PILL = { width: 116, height: 28, gap: 10, margin: 16 }
-/** The pane's own header sits above the feed; never park the action under it. */
-const HEADER_RESERVE = 44
+/**
+ * The floating Quote action's footprint, which components/TranscriptActions.tsx renders to
+ * exactly these pixel values (it sets them as inline styles). One label and one icon make the
+ * width stable, so the placement maths and the element share a single source of truth: a
+ * Tailwind class alone would not do, since the shell's 13px root font turns h-7 into 22.75px
+ * and left the old hardcoded 116x28 box centring the action 25px off the selection.
+ */
+export const QUOTE_PILL = { width: 68, height: 24, gap: 10, margin: 16 } as const
 
 /**
  * Normalize a selected passage into a clean blockquote body: whitespace runs
@@ -75,18 +65,65 @@ export function insertQuote(draft: string, quote: string): string {
   return `${head}\n\n${quote}\n\n`
 }
 
+/** A box in viewport coordinates, as getBoundingClientRect reports it. */
+export interface Box {
+  top: number
+  left: number
+  width: number
+  height: number
+}
+
+export type SelectionBox = Box
+export type PaneBox = Box
+
 /**
- * Where the floating Quote action goes for a selection whose bounding box is
- * `sel` inside a pane of `pane`: centred above the selection, kept inside the
- * pane's edges and below its header.
+ * The pane header's real footprint, in pane coordinates. The feed starts exactly where the
+ * header ends (both are children of the pane's column), so this is measured, never assumed:
+ * it differs by layout (60px on the desktop, 64px in a 4-up row, taller on a phone) and a
+ * constant would drift the first time a header row changed size.
  */
-export function quotePlacement(sel: SelectionBox, pane: PaneBox): QuotePlacement {
+export function headerHeight(feedRect: Pick<Box, 'top'>, paneRect: Pick<Box, 'top'>): number {
+  return Math.max(0, feedRect.top - paneRect.top)
+}
+
+/**
+ * True when some of the selection is inside the part of the feed that is on screen. The feed
+ * clips its content, so a selection scrolled out of it has no visible passage to attach an
+ * action to: one offered there would float over the header or the composer, pointing at
+ * nothing. A multi-line selection merely clipped at an edge is still a visible passage.
+ */
+export function selectionVisibleInFeed(sel: Box, feed: Pick<Box, 'top' | 'height'>): boolean {
+  const feedBottom = feed.top + feed.height
+  return Math.min(sel.top + sel.height, feedBottom) - Math.max(sel.top, feed.top) > 0
+}
+
+export interface QuotePlacementInput {
+  sel: SelectionBox
+  pane: PaneBox
+  /** The feed's box, in the same viewport coordinates (it is what bounds the action). */
+  feed: Box
+}
+
+/**
+ * Where the floating Quote action goes for a selection `sel` in a pane `pane` whose feed is
+ * `feed` (all viewport boxes): centred on the selection and clamped to the pane's edges. It
+ * goes above the selection, or below it when there is no room above inside the feed, so it
+ * never covers the pane header and never leaves the feed. When the selection fills the feed
+ * the action overlaps the selection's top line rather than any of the pane's controls.
+ */
+export function quotePlacement({ sel, pane, feed }: QuotePlacementInput): QuotePlacement {
   const rel = { top: sel.top - pane.top, left: sel.left - pane.left }
   const centre = rel.left + sel.width / 2 - QUOTE_PILL.width / 2
   const maxLeft = Math.max(QUOTE_PILL.margin, pane.width - QUOTE_PILL.width - QUOTE_PILL.margin)
+  // Everything in pane coordinates: the feed's visible band is where the action may sit.
+  const bandTop = headerHeight(feed, pane)
+  const bandBottom = feed.top + feed.height - pane.top
+  const above = rel.top - QUOTE_PILL.height - QUOTE_PILL.gap
+  const below = rel.top + sel.height + QUOTE_PILL.gap
+  const top = above >= bandTop ? above : below + QUOTE_PILL.height <= bandBottom ? below : bandTop
   return {
     text: '',
-    top: Math.max(HEADER_RESERVE, rel.top - QUOTE_PILL.height - QUOTE_PILL.gap),
+    top,
     left: Math.min(Math.max(QUOTE_PILL.margin, centre), maxLeft),
   }
 }

@@ -181,16 +181,21 @@
     .am-role-badge.am-pane-hd__badge { max-width: 120px; }
   }
   /* Compact tier: the Agy Row 1 text actions (Threads, + New) give up their words and show the
-     icon alone, as 24px icon buttons beside the prompt navigation, export, reload and pane menu
-     (Row 1's tail: 226px -> 168px), so the identity keeps its whole label. The name stays on
-     aria-label and title. In a wider pane neither icon is painted and the buttons are the plain
-     text buttons, so a wide Row 1 is unchanged.
+     icon alone, in the same 1.5rem box as the prompt navigation, export, reload and pane menu
+     beside them (size-6 is 19.5px at the shell's 13px root; 24px was wider than every other
+     control in the row), and the tail's gaps tighten from gap-1.5 to gap-1. Together Row 1's tail
+     shrinks 226px -> 153px, so the identity keeps its whole label. The name stays on aria-label
+     and title. In a wider pane neither icon is painted and the buttons are the plain text
+     buttons, so a wide Row 1 is unchanged.
      480px is the measured fit: a 2x1 column is 410-480px, where the words left the trigger label
-     22-60px short of its text; above 480px the text buttons fit beside the whole label. */
+     22-60px short of its text; above 480px the text buttons fit beside the whole label. The
+     tighter footprint is what lets the switcher label show "lumen-park / buddy" whole in the
+     426px agy column at 1440x900, where 24px buttons with gap-1.5 clipped it by ~9px. */
   @container am-pane (max-width: 480px) {
     .am-pane-hd__action-word { display: none; }
-    .am-pane-hd__action { width: 24px; padding: 0; }
+    .am-pane-hd__action { width: 1.5rem; padding: 0; }
     .am-pane-frame .am-pane-hd__action-icon { display: block; }
+    .am-pane-hd--agy > .am-pane-hd__r1 > .am-pane-hd__tail { gap: 0.25rem; }
   }
   @container am-pane (max-width: 280px) {
     .am-role-badge.am-pane-hd__badge { max-width: none; padding: 0 5px; }

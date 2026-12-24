@@ -4,6 +4,7 @@
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 import {
   QUOTE_MAX,
@@ -15,8 +16,11 @@ import {
   isTypingTarget,
   promptHopKey,
   promptTurnsFromMeasurements,
+  QUOTE_PILL,
   quotePlacement,
+  headerHeight,
   selectableText,
+  selectionVisibleInFeed,
   toBlockquote,
 } from '../src/lib/transcriptQuote.ts'
 
@@ -84,30 +88,111 @@ describe('selectableText: bounds on what is offered a Quote action', () => {
   })
 })
 
-describe('quotePlacement: the action stays inside the pane', () => {
+describe('quotePlacement: the action stays inside the feed, clear of the pane header', () => {
+  // A pane whose header is 60px tall (the desktop header): the feed fills the rest of the pane.
+  // Coordinates are viewport boxes, as getBoundingClientRect reports them.
   const pane = { top: 100, left: 200, width: 800, height: 600 }
+  const sel = (top, extra = {}) => ({ top, left: 500, width: 200, height: 20, ...extra })
+  const place = (selection, header = 60, box = pane) =>
+    quotePlacement({ sel: selection, pane: box, feed: { ...box, top: box.top + header, height: box.height - header } })
 
   it('sits centred above the selection', () => {
-    const p = quotePlacement({ top: 400, left: 500, width: 200, height: 20 }, pane)
-    assert.deepEqual({ top: p.top, left: p.left }, { top: 262, left: 342 })
+    const p = place(sel(400))
+    // 400 - 100 (pane) - 24 (pill) - 10 (gap); centred: 500 - 200 + 100 - 68 / 2.
+    assert.deepEqual({ top: p.top, left: p.left }, { top: 266, left: 366 })
   })
 
-  it('is never parked under the pane header', () => {
-    const p = quotePlacement({ top: 100, left: 200, width: 200, height: 20 }, pane)
-    assert.equal(p.top, 44)
+  it('is placed against the MEASURED header height, never a constant', () => {
+    // All returned values are in PANE coordinates (the action is an absolute child of the pane).
+    // A selection with room above it lands exactly one gap above it, whatever the header is.
+    assert.equal(place(sel(300), 60).top, 300 - 100 - QUOTE_PILL.height - QUOTE_PILL.gap)
+    assert.equal(place(sel(300), 64).top, 300 - 100 - QUOTE_PILL.height - QUOTE_PILL.gap)
+    assert.equal(place(sel(300), 84.5).top, 300 - 100 - QUOTE_PILL.height - QUOTE_PILL.gap)
+    // The header reserve is read off the feed's top edge: it follows the layout, not a constant.
+    // (The old code pinned 44px; the real header is 60px on the desktop, 64px in a 4-up row.)
+    assert.equal(headerHeight({ top: 160 }, { top: 100 }), 60)
+    assert.equal(headerHeight({ top: 164 }, { top: 100 }), 64)
+    assert.equal(headerHeight({ top: 184.5 }, { top: 100 }), 84.5, 'the phone header')
+    assert.equal(headerHeight({ top: 90 }, { top: 100 }), 0, 'never negative')
+    // The decisive case: the SAME selection and the same pane, under two header heights. The
+    // action needs pill + gap = 34px of clearance above a passage. Pane y = 100 has 40px under
+    // a 60px header (fits above) but only 15.5px under the 84.5px phone header (must flip below,
+    // instead of landing on Row 2 as the old 44px reserve let it).
+    const line = sel(100 + 100)
+    assert.equal(place(line, 60).top, 100 - QUOTE_PILL.height - QUOTE_PILL.gap, '60px header: above the selection')
+    assert.equal(place(line, 60).top >= 60, true, 'clear of the header')
+    assert.equal(place(line, 84.5).top, 100 + 20 + QUOTE_PILL.gap, '84.5px header: flipped below, clear of Row 2')
   })
 
+  it('never covers the header: a passage at the very top of the feed flips the action BELOW it', () => {
+    // The passage starts on the feed's first line (pane y = 60 = the feed's top): no room above.
+    const p = place(sel(160))
+    assert.equal(p.top, 60 + 20 + QUOTE_PILL.gap, 'the action sits below the selection')
+    assert.ok(p.top >= 60, 'and entirely below the header')
+    // Exactly enough room above (pill + gap = 34px): the action's top is the feed's top edge.
+    assert.equal(place(sel(160 + 34)).top, 60)
+    // One pixel short of enough room: it flips below rather than touching the header.
+    assert.equal(place(sel(160 + 33)).top, 93 + 20 + QUOTE_PILL.gap)
+    // One pixel more than enough: it takes the room above.
+    assert.equal(place(sel(160 + 35)).top, 61)
+  })
+
+  it('never leaves the feed at the bottom either', () => {
+    // A passage whose last line is clipped by the feed's bottom edge (viewport 690..720 across
+    // the feed's bottom at 700): there is room above it, so the action goes above. Below would
+    // be outside the feed, over the composer.
+    const p = place(sel(690, { height: 30 }))
+    // Pane coordinates: the passage is at y = 690 - 100 = 590; the action's bottom is one gap
+    // above it, and its top is clear of the header.
+    assert.equal(p.top + QUOTE_PILL.height + QUOTE_PILL.gap, 590)
+    assert.ok(p.top >= 60)
+  })
+
+  it('a selection that fills the whole feed puts the action at the feed top rather than on the header', () => {
+    // Neither above nor below fits; the action overlays the selection's first line instead.
+    const p = place(sel(160, { height: 520 }))
+    assert.equal(p.top, 60)
+  })
   it('clamps to the left and right edges on a narrow pane', () => {
     const narrow = { ...pane, width: 320 }
-    const farLeft = quotePlacement({ top: 400, left: 200, width: 10, height: 20 }, narrow)
+    const farLeft = place(sel(400, { left: 200, width: 10 }), 60, narrow)
     assert.equal(farLeft.left, 16)
-    const farRight = quotePlacement({ top: 400, left: 500, width: 10, height: 20 }, narrow)
-    assert.equal(farRight.left, 320 - 116 - 16)
+    const farRight = place(sel(400, { left: 500, width: 10 }), 60, narrow)
+    assert.equal(farRight.left, 320 - 68 - 16)
   })
 
   it('never goes negative on a pane narrower than the action', () => {
     const tiny = { ...pane, width: 80 }
-    assert.ok(quotePlacement({ top: 400, left: 900, width: 10, height: 20 }, tiny).left >= 16)
+    assert.ok(place(sel(400, { left: 900, width: 10 }), 60, tiny).left >= 16)
+  })
+})
+
+describe('selectionVisibleInFeed: only a selection with something on screen is offered an action', () => {
+  const feed = { top: 160, height: 480 }
+
+  it('a selection inside the feed is visible, including one clipped at an edge', () => {
+    assert.equal(selectionVisibleInFeed({ top: 300, left: 0, width: 10, height: 20 }, feed), true)
+    assert.equal(selectionVisibleInFeed({ top: 150, left: 0, width: 10, height: 20 }, feed), true, 'clipped at the top edge')
+    assert.equal(selectionVisibleInFeed({ top: 630, left: 0, width: 10, height: 20 }, feed), true, 'clipped at the bottom edge')
+  })
+
+  it('a selection scrolled out of the feed is not: that is the case that parked the action on the header', () => {
+    // The reviewer's reproduction: the passage is scrolled above the feed, its rect sits at
+    // y = -182, and the old code clamped the action to top: 44px, i.e. onto header Row 2.
+    assert.equal(selectionVisibleInFeed({ top: -182, left: 321, width: 246, height: 19 }, feed), false)
+    assert.equal(selectionVisibleInFeed({ top: -862, left: 100, width: 251, height: 19 }, feed), false, 'on the phone')
+    assert.equal(selectionVisibleInFeed({ top: 700, left: 0, width: 10, height: 40 }, feed), false, 'scrolled below the feed')
+    assert.equal(selectionVisibleInFeed({ top: 140, left: 0, width: 10, height: 20 }, feed), false, 'ends exactly at the feed top: nothing visible')
+  })
+})
+
+describe('QUOTE_PILL: the placement maths and the rendered action share one footprint', () => {
+  it('is the box components/TranscriptActions.tsx pins the action to', () => {
+    // The action sets these as inline styles; the maths above is written against them.
+    assert.deepEqual({ ...QUOTE_PILL }, { width: 68, height: 24, gap: 10, margin: 16 })
+    const src = readFileSync(new URL('../src/components/TranscriptActions.tsx', import.meta.url), 'utf8')
+    assert.match(src, /width: QUOTE_PILL\.width, height: QUOTE_PILL\.height/, 'the action is sized from QUOTE_PILL')
+    assert.ok(!/className="[^"]*\bh-7\b/.test(src), 'a Tailwind h-7 is 22.75px at the 13px root: the size must come from QUOTE_PILL')
   })
 })
 

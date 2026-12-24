@@ -34,6 +34,10 @@ Notable, user-facing changes to Amaryl. The format follows
   In a narrower pane (the 2x1 split) the agy header's *Threads* and *+ New* show as
   icons, so the session name stays whole beside the new controls; a wider pane keeps the text
   buttons.
+  Exports list the assistant's tool calls as title, kind, status and summary (never their
+  raw input or output), and a Markdown export closes a code block a reply leaves open so
+  the rest of the file stays readable. The Quote action follows the visible selection,
+  sits below the pane header, and is only offered for text on screen.
 
 ### Fixed
 

@@ -16,12 +16,14 @@
  *   2. the exported file never carries what the pane knows but a reader does not need: no
  *      internal pane id, no workspace path, no server tag;
  *   3. Quote-to-Reply: a selection inside an assistant message surfaces exactly one floating
- *      Quote action; clicking it puts a Markdown blockquote of the passage in the composer,
- *      and a selection inside a user prompt offers nothing;
+ *      Quote action, below the pane header (never over Row 2); clicking it puts a Markdown
+ *      blockquote of the passage in the composer, and a selection inside a user prompt
+ *      offers nothing;
  *   4. Jump to Previous / Next prompt: Alt+] and Alt+[ (and the compact buttons) move the
  *      feed between user turns, and the shortcuts do nothing while typing in the composer;
  *   5. no horizontal overflow or clipping: the export trigger, the prompt nav and the Quote
- *      action stay inside their pane, and review PNGs land in SHOTS_DIR
+ *      action stay inside their pane, and the agy pane shows its whole session switcher label
+ *      with *Threads* and *+ New* reachable by name; review PNGs land in SHOTS_DIR
  *      (transcript-actions-<viewport>-<state>.png).
  */
 import { chromium } from 'playwright'
@@ -146,12 +148,59 @@ const turnAt = (tops, scrollTop) => {
   return n
 }
 
-/** Select the text node range holding `needle` inside the nth quote surface, then release the pointer. */
-async function selectIn(page, pane, surfaceIndex, needle) {
+/**
+ * Select the text holding `needle` inside an assistant quote surface, then release the
+ * pointer. The panes virtualize their transcript, so the surface may not be mounted where
+ * the feed currently sits and may be scrolled out of view: bring the passage into the
+ * middle of the feed first (the Quote action is only offered for a visible passage).
+ */
+async function selectIn(page, pane, needle) {
+  const visible = await pane.evaluate(async (el, needle) => {
+    const feed = el.querySelector('.agy-feed')
+    if (!feed) return false
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 30))))
+    const surfaceWith = () => [...el.querySelectorAll('[data-quote-surface]')].find((s) => (s.textContent || '').includes(needle)) || null
+    const rangeFor = (surface) => {
+      const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT)
+      let node
+      while ((node = walker.nextNode())) {
+        const i = node.textContent.indexOf(needle)
+        if (i !== -1) {
+          const range = document.createRange()
+          range.setStart(node, i)
+          range.setEnd(node, i + needle.length)
+          return range
+        }
+      }
+      return null
+    }
+    let surface = surfaceWith()
+    if (!surface) {
+      // The row is unmounted: walk from the top of the feed until it comes into range.
+      feed.scrollTop = 0
+      await frame()
+      const end = feed.scrollHeight
+      while (!(surface = surfaceWith()) && feed.scrollTop + feed.clientHeight < end) {
+        feed.scrollTop += Math.max(40, Math.round(feed.clientHeight * 0.6))
+        await frame()
+      }
+    }
+    if (!surface) return false
+    // Centre the passage in the feed's visible band; the virtualizer may re-layout or recycle
+    // the row while scrolling, so resolve the surface again once it has settled.
+    const range = rangeFor(surface)
+    if (!range) return false
+    const r = range.getBoundingClientRect()
+    const fr = feed.getBoundingClientRect()
+    feed.scrollTop += Math.round(r.top + r.height / 2 - (fr.top + fr.height / 2))
+    await frame()
+    return Boolean(surfaceWith())
+  }, needle)
+  if (!visible) return false
+  await settle(page)
   const ok = await pane.evaluate(
-    (el, { surfaceIndex, needle }) => {
-      const surfaces = el.querySelectorAll('[data-quote-surface]')
-      const surface = surfaces[surfaceIndex]
+    (el, needle) => {
+      const surface = [...el.querySelectorAll('[data-quote-surface]')].find((s) => (s.textContent || '').includes(needle))
       if (!surface) return false
       const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT)
       let node
@@ -169,7 +218,7 @@ async function selectIn(page, pane, surfaceIndex, needle) {
       }
       return false
     },
-    { surfaceIndex, needle },
+    needle,
   )
   if (!ok) return false
   // The hook reads the selection after the pointer is released inside the feed.
@@ -324,19 +373,29 @@ for (const vp of VIEWPORTS) {
     const surfaces = await pane.locator('[data-quote-surface]').count()
     if (surfaces < PROMPTS) fail(`${vp.tag}: ${surfaces} quote surfaces in the OpenCode pane, expected at least ${PROMPTS}`)
 
-    if (!(await selectIn(page, pane, 2, PASSAGE))) {
+    if (!(await selectIn(page, pane, PASSAGE))) {
       fail(`${vp.tag}: could not select the passage inside the third assistant reply`)
     } else {
       await quoteAction(pane).first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
       const actions = await quoteAction(pane).count()
       if (actions !== 1) fail(`${vp.tag}: ${actions} Quote actions for one selection, expected exactly 1`)
       else {
-        // Exactly one quote control per pane: no second floating control anywhere.
+        // The export menu can still be leaving a closing ghost after the last export: wait
+        // until it is gone before measuring or capturing the review screenshot. A menu that
+        // refuses to close is a failure, not something to swallow.
+        await page.locator('[data-testid="export-session-content"]').waitFor({ state: 'hidden', timeout: 5000 })
+        await settle(page)
+        // Exactly one quote control per pane: no second floating control anywhere, and it
+        // sits below the pane header (Row 2) rather than covering the controls.
         const box = await quoteAction(pane).boundingBox()
         const paneBox = await pane.boundingBox()
+        const headerBox = await pane.locator('.am-pane-hd').boundingBox()
+        const headerBottom = headerBox ? headerBox.y + headerBox.height : Number.NEGATIVE_INFINITY
         if (!box || !paneBox || box.x < paneBox.x - 1 || box.x + box.width > paneBox.x + paneBox.width + 1 || box.y < paneBox.y - 1 || box.y + box.height > paneBox.y + paneBox.height + 1) {
           fail(`${vp.tag}: the Quote action is clipped outside its pane (${JSON.stringify(box)} in ${JSON.stringify(paneBox)})`)
-        } else log(`${vp.tag}: one floating Quote action, inside the pane`)
+        } else if (!headerBox || box.y < headerBottom - 1) {
+          fail(`${vp.tag}: the Quote action covers the pane header (action top ${box.y.toFixed(1)} above header bottom ${headerBottom.toFixed(1)})`)
+        } else log(`${vp.tag}: one floating Quote action, inside the pane and below the pane header`)
         await shot(page, `${vp.tag}-quote`)
         await quoteAction(pane).click()
         // The blockquote lands in the composer in the same tick as the click; poll for it so the
@@ -562,13 +621,61 @@ for (const vp of VIEWPORTS) {
       return page.locator(sel).first()
     })()
     if (agyPane) {
+      // Row 1 of the agy pane at 1440x900 (the 2x1 layout) must show the whole identity:
+      // "<repo> / <session title>" is never truncated, and Threads / + New stay reachable in
+      // the compact tier by their accessible names and tooltips.
+      const row1 = await agyPane.evaluate((el) => {
+        const paneRect = el.getBoundingClientRect()
+        const inside = (r) => r.width > 0 && r.height > 0 && r.left >= paneRect.left - 1 && r.right <= paneRect.right + 1 && r.top >= paneRect.top - 1 && r.bottom <= paneRect.bottom + 1
+        const hd = el.querySelector('.am-pane-hd')
+        const title = el.querySelector('[data-testid="switcher-title"]')
+        const label = el.querySelector('[data-testid="switcher-label"]')
+        const action = (name) => {
+          const btn = hd?.querySelector(`button[aria-label="${name}"]`)
+          if (!btn) return null
+          const r = btn.getBoundingClientRect()
+          return {
+            visible: btn.getClientRects().length > 0 && inside(r),
+            ariaLabel: btn.getAttribute('aria-label'),
+            title: btn.getAttribute('title'),
+          }
+        }
+        return {
+          title: title
+            ? {
+                text: (title.textContent || '').trim(),
+                labelText: (label?.textContent || '').replace(/\s+/g, ' ').trim(),
+                scrollWidth: title.scrollWidth,
+                clientWidth: title.clientWidth,
+                visible: inside(title.getBoundingClientRect()),
+              }
+            : null,
+          threads: action('Threads'),
+          fresh: action('+ New'),
+          headerOverflow: hd ? hd.scrollWidth > hd.clientWidth + 1 : false,
+        }
+      })
+      if (!row1.title || !row1.title.visible || !row1.title.clientWidth) {
+        fail(`${vp.tag}: the agy pane's session switcher title is not visible (${JSON.stringify(row1.title)})`)
+      } else if (row1.title.scrollWidth > row1.title.clientWidth) {
+        fail(`${vp.tag}: the agy pane truncates the session switcher title (${JSON.stringify(row1.title)})`)
+      } else if (!row1.title.labelText.includes('lumen-park / buddy')) {
+        fail(`${vp.tag}: the agy pane's session switcher label is ${JSON.stringify(row1.title.labelText)}, expected "lumen-park / buddy"`)
+      } else log(`${vp.tag}: the agy pane shows the whole session switcher label "${row1.title.labelText}"`)
+      for (const [name, info] of [['Threads', row1.threads], ['+ New', row1.fresh]]) {
+        if (!info || !info.visible || !info.ariaLabel || !info.title) {
+          fail(`${vp.tag}: the agy pane's ${name} action is not reachable in the header (${JSON.stringify(info)})`)
+        }
+      }
+      if (row1.threads && row1.fresh) log(`${vp.tag}: Threads and + New stay reachable in the agy header with their accessible names`)
+      if (row1.headerOverflow) fail(`${vp.tag}: the agy pane header overflows horizontally`)
       const agyMd = await exportVia(page, agyPane, 'markdown')
       if (!agyMd) fail(`${vp.tag}: the agy pane's Export as Markdown saved no file`)
       else if (!/^## You$/m.test(agyMd.text) || !agyMd.text.includes('Here is the plan for this step.')) {
         fail(`${vp.tag}: the agy Markdown export has no turns from the conversation`)
       } else log(`${vp.tag}: the agy pane exports its conversation as Markdown too`)
 
-      if (!(await selectIn(page, agyPane, 0, 'Here is the plan for this step.'))) {
+      if (!(await selectIn(page, agyPane, 'Here is the plan for this step.'))) {
         fail(`${vp.tag}: could not select text inside an agy assistant message`)
       } else {
         await quoteAction(agyPane).first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})

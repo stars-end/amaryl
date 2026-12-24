@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ExportFormat } from '../lib/sessionExport'
+import { QUOTE_PILL } from '../lib/transcriptQuote'
 import type { QuotePopup } from '../hooks/useTranscriptQuote'
 
 /**
@@ -29,14 +30,16 @@ export function TranscriptQuoteAction({
   onQuote: (text: string) => void
 }) {
   if (!popup) return null
+  // The footprint is pinned to QUOTE_PILL, which the placement maths in lib/transcriptQuote.ts
+  // is written against (the shell's 13px root makes Tailwind's h-7 22.75px, not 28px).
   return (
     <Button
       type="button"
       size="sm"
       variant="secondary"
       data-testid="quote-action"
-      className="absolute z-30 h-7 rounded-full border-input bg-popover shadow-[var(--shadow-popover)]"
-      style={{ top: popup.top, left: popup.left }}
+      className="absolute z-30 rounded-full border-input bg-popover shadow-[var(--shadow-popover)]"
+      style={{ top: popup.top, left: popup.left, width: QUOTE_PILL.width, height: QUOTE_PILL.height }}
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => onQuote(popup.text)}
     >

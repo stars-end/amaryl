@@ -93,9 +93,17 @@ describe('two-row pane header', () => {
     // The compact tier hides the word and paints the icon in the SAME container query. Its icon rule is
     // prefixed (.am-pane-frame) so it outranks the unconditional default below whatever the source
     // order: a same-specificity default placed after this block wins instead, and the compact tier shows
-    // empty 24px buttons (the identity still fits, so the e2e fit gates alone stay green).
-    const compact = /@container am-pane \(max-width: (\d+)px\) \{\s*\.am-pane-hd__action-word \{ display: none; \}\s*\.am-pane-hd__action \{ width: 24px; padding: 0; \}\s*(\.am-pane-frame )?\.am-pane-hd__action-icon \{ display: block; \}/.exec(shell)
+    // empty icon buttons (the identity still fits, so the e2e fit gates alone stay green).
+    // The icon buttons are the same 1.5rem box as the other Row 1 icon buttons (size-6, 19.5px at
+    // the 13px root): the old 24px was wider than every control beside them and, with gap-1.5,
+    // clipped the switcher title by ~9px in the 1440x900 2x1 agy column.
+    const compact = /@container am-pane \(max-width: (\d+)px\) \{\s*\.am-pane-hd__action-word \{ display: none; \}\s*\.am-pane-hd__action \{ width: 1\.5rem; padding: 0; \}\s*(\.am-pane-frame )?\.am-pane-hd__action-icon \{ display: block; \}/.exec(shell)
     assert.ok(compact, 'the compact tier hides the words and shows the icons together')
+    // The compact tier also tightens the Agy tail's gaps (gap-1.5 -> gap-1): the footprint, not
+    // only the words, gives the trigger label its room. Scoped to the agy header: the OpenCode
+    // Row 1 tail already uses gap-0.5 and must not be widened.
+    assert.match(shell, /\.am-pane-hd--agy > \.am-pane-hd__r1 > \.am-pane-hd__tail \{ gap: 0\.25rem; \}/, 'the compact tier tightens the agy tail gap')
+    assert.equal((shell.match(/\.am-pane-hd__r1 > \.am-pane-hd__tail \{ gap:/g) || []).length, 1, 'only the agy tail gap is overridden, inside the compact tier')
     // Above the 400px middle tier: a 2x1 column is ~410-480px, where the words squeezed the trigger
     // label. Below a 4x1 column (~690px), where Row 1 keeps its text buttons.
     assert.ok(Number(compact[1]) > 400 && Number(compact[1]) < 600, `compact tier at ${compact[1]}px`)
