@@ -23,6 +23,14 @@ Notable, user-facing changes to Amaryl. The format follows
   paste race. An older Rex keeps the previous two-step send, and nothing is ever sent
   twice.
 - Hold-to-talk dictation in the composer: hold the mic button (or press ⇧⌘M on a Mac, Shift+Ctrl+M elsewhere) to record, and the transcript drops into the draft ready to edit and send; nothing is sent until you confirm. Inbox briefings and Needs Decision cards get a *Listen* button that reads the text aloud with play/pause and 1x, 1.25x or 1.5x speed. Both controls hide themselves when the microphone or the OpenCode speech endpoints are unavailable, and a clip or readback that cannot be served degrades to a clean error instead of a failure state.
+- **Export Session, Quote-to-Reply and prompt navigation in sessions.** The session
+  header of every OpenCode and agy pane has an *Export session* menu that saves the
+  conversation as Markdown or JSON, serialised in the browser with credentials and
+  internal transport details scrubbed. Selecting text in an assistant message offers a
+  floating *Quote* action that puts a Markdown blockquote of the passage in the
+  composer. *Previous / Next prompt* (`Alt+[` / `Alt+]`, or the compact buttons in the
+  header) jumps between your prompts in a long session; the shortcuts never fire while
+  you are typing.
 
 ### Fixed
 

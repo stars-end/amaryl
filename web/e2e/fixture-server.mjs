@@ -315,13 +315,17 @@ function longOpenCodeMessages(id) {
     'Cut over during the lowest-traffic window and keep the old config for a day.',
     'The final check is a row count on both sides before anything is switched off.',
   ]
+  // Each reply carries a few filler lines so the five turns overflow a 1440px-tall feed:
+  // prompt navigation only has work to do once the transcript scrolls.
+  const filler = (i) =>
+    Array.from({ length: 6 }, (_, k) => `Detail ${k + 1} of reply ${i + 1}: nothing changes for the reader until the step is done.`).join('\n\n')
   const messages = []
   for (let i = 0; i < passages.length; i += 1) {
     messages.push({ id: `${id}-u${i}`, role: 'user', text: `Prompt number ${i + 1}: what is the next step?`, created_at: agoMin(300 - i * 30) })
     messages.push({
       id: `${id}-a${i}`,
       role: 'assistant',
-      text: `Reply ${i + 1}. ${passages[i]}`,
+      text: `Reply ${i + 1}. ${passages[i]}\n\n${filler(i)}`,
       created_at: agoMin(295 - i * 30),
     })
   }
