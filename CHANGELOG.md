@@ -8,6 +8,7 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ### Added
 
+- The Cmd+K Quick Search has scope tabs (All, Sessions, Artifacts, Issues, Commands) and ranks titles first: a title that starts with the query comes before one that merely contains it or matches only its id or repo. Tab cycles the scopes while the query stays in the input, an empty scope says so in words, and a source that fails simply leaves its rows out. On desktop, hovering a worker row in the sidebar shows a calm preview card (repo and folder, status and age, the open gate or blocker, the last message) that switches at once between rows, dismisses with Escape, and never fetches; it is off on touch and phone layouts.
 - Sessions open instantly from a bounded offline cache of recently viewed conversations on a phone or flaky connection, showing a subtle *Reconnecting...* indicator until the live stream resumes and merges in place; catalog reads and the event stream now negotiate gzip and conditional requests to stay light on cellular.
 - Sessions now include a **Context X-Ray** drawer that breaks context-window use down by source, counts compactions and charts per-turn token growth; Compact view shows calm single-line thinking headlines instead of hidden reasoning walls; and an ACP quota-exhausted error (`-32003` or `provider.quota`) shows an inline banner with *Switch account* and *Open Quotas* actions.
 - **Links from an agent open on your own device.** `[board] browser = "rex-open"` (or

@@ -119,6 +119,7 @@ const SPECS = [
   'sessionInsights.e2e.mjs',
   'rexTerminalSubmit.e2e.mjs',
   'voiceComposer.e2e.mjs',
+  'paletteHoverPreview.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
