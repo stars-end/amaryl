@@ -14,6 +14,7 @@ import {
   insertQuote,
   isTypingTarget,
   promptHopKey,
+  promptTurnsFromMeasurements,
   quotePlacement,
   selectableText,
   toBlockquote,
@@ -141,6 +142,31 @@ describe('hopTarget: Previous / Next land on user turns outside the viewport', (
     assert.deepEqual(hopAvailability({ turns, scrollTop: 600, clientHeight: 400 }), { previous: true, next: true })
     assert.deepEqual(hopAvailability({ turns, scrollTop: 0, clientHeight: 400 }), { previous: false, next: true })
     assert.deepEqual(hopAvailability({ turns: [], scrollTop: 0, clientHeight: 400 }), { previous: false, next: false })
+  })
+
+  // In a real transcript a user turn and its reply are two rows, so the k-th user turn is not
+  // the k-th message. `hopTarget` answers with the turn's PLACE among the user turns; a caller
+  // that scrolls by message index has to go through `turns[place].index` (hooks/usePromptHop.ts).
+  it('names a turn by its place among the user turns, not by its message index', () => {
+    const roles = ['user', 'assistant', 'user', 'assistant', 'user', 'assistant']
+    const rows = roles.map((role, index) => ({ index, start: index * 300, size: 280 }))
+    const turns = promptTurnsFromMeasurements(roles.map((role) => ({ role })), rows)
+    assert.deepEqual(turns.map((t) => t.index), [0, 2, 4], 'user turns are messages 0, 2 and 4')
+    assert.deepEqual(turns.map((t) => t.top), [0, 600, 1200])
+    const place = hopTarget({ turns, scrollTop: 0, clientHeight: 500 }, 'next')
+    assert.equal(place, 1, 'the second user turn (message 2) is the first one below the viewport')
+    assert.equal(turns[place].index, 2, 'and its message index is 2, not 1')
+  })
+
+  it('shifts the scroll position into the virtualizer space before comparing', () => {
+    // Turn tops come from the virtualizer, counted from the first row; `scrollTop` counts from
+    // the feed's top edge, which sits above the rows by the content's padding. Compared raw, a
+    // turn just below the visible bottom reads as on screen and Next goes dark one turn early.
+    const turns = [0, 500, 1000, 1432].map((index, k) => ({ index: k * 2, top: index, height: 72 }))
+    const raw = { turns, scrollTop: 716, clientHeight: 715 }
+    const shifted = { turns, scrollTop: 716 - 13, clientHeight: 715 }
+    assert.equal(hopTarget(raw, 'next'), -1, 'raw: 1432 is within 716 + 715 + 2, so wrongly "visible"')
+    assert.equal(hopTarget(shifted, 'next'), 3, 'shifted: the last turn is below the visible bottom')
   })
 
   it('scrolls a turn to just below the feed edge, never to a negative offset', () => {

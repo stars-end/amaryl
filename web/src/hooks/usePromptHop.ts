@@ -23,6 +23,8 @@ export interface HopVirtualizer {
 
 export interface PromptHopOptions {
   feedRef: RefObject<HTMLElement | null>
+  /** The feed's scrolled content (the element the virtualizer's rows live in). */
+  contentRef: RefObject<HTMLElement | null>
   virtualizerRef: RefObject<HopVirtualizer | null>
   /** The messages the feed renders (only `role` is read). */
   messages: ReadonlyArray<{ role?: string }>
@@ -46,11 +48,25 @@ const readRows = (v: HopVirtualizer | null): MeasuredRow[] =>
   v ? v.measurementsCache.map(({ index, start, size }) => ({ index, start, size })) : []
 
 /**
+ * Pixels between the feed's scroll origin and the rows the virtualizer measures from.
+ * The virtualizer counts from the first row, while `scrollTop` counts from the feed's top
+ * edge, and the rows sit below the content element's own padding: turn tops and the scroll
+ * position are only comparable once the scroll position is shifted by this margin. Read from
+ * layout (the rectangles move together with the scroll, and the padding is the content's
+ * own), so it needs no knowledge of the padding itself; 0 when either element is not mounted.
+ */
+export function feedScrollMargin(feed: HTMLElement | null, content: HTMLElement | null): number {
+  if (!feed || !content) return 0
+  const paddingTop = Number.parseFloat(getComputedStyle(content).paddingTop) || 0
+  return content.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop + paddingTop
+}
+
+/**
  * Offer Previous / Next over the user turns around the viewport. `hasEarlier` keeps
  * Previous available at the top of the loaded transcript: pressing it then loads the
  * earlier page instead of reporting nowhere to go.
  */
-export function usePromptHop({ feedRef, virtualizerRef, messages, hiddenCount, active, hasEarlier, onLoadEarlier }: PromptHopOptions): PromptHopState {
+export function usePromptHop({ feedRef, contentRef, virtualizerRef, messages, hiddenCount, active, hasEarlier, onLoadEarlier }: PromptHopOptions): PromptHopState {
   const [availability, setAvailability] = useState<{ previous: boolean; next: boolean }>({ previous: false, next: false })
 
   const compute = useCallback(() => {
@@ -59,10 +75,12 @@ export function usePromptHop({ feedRef, virtualizerRef, messages, hiddenCount, a
     if (!feed || rows.length === 0) return { previous: false, next: false }
     const turns = promptTurnsFromMeasurements(messages, rows, hiddenCount)
     if (turns.length === 0) return { previous: false, next: false }
-    const avail = hopAvailability({ turns, scrollTop: feed.scrollTop, clientHeight: feed.clientHeight })
+    const margin = feedScrollMargin(feed, contentRef.current)
+    const scrollTop = feed.scrollTop - margin
+    const avail = hopAvailability({ turns, scrollTop, clientHeight: feed.clientHeight })
     // Above the loaded window there may still be an earlier turn the feed cannot see.
     return { previous: avail.previous || hasEarlier, next: avail.next }
-  }, [feedRef, virtualizerRef, messages, hiddenCount, hasEarlier])
+  }, [feedRef, contentRef, virtualizerRef, messages, hiddenCount, hasEarlier])
 
   const sync = useCallback(() => {
     setAvailability((cur) => {
@@ -87,16 +105,23 @@ export function usePromptHop({ feedRef, virtualizerRef, messages, hiddenCount, a
       const rows = readRows(v)
       const turns = promptTurnsFromMeasurements(messages, rows, hiddenCount)
       if (turns.length === 0) return
-      const idx = hopTarget({ turns, scrollTop: feed.scrollTop, clientHeight: feed.clientHeight }, dir)
-      if (idx < 0) {
+      // `scrollTop` above was shifted into the virtualizer's space by the margin; the same
+      // shift applies here, so "at the very top" means the top of the content.
+      const margin = feedScrollMargin(feed, contentRef.current)
+      const scrollTop = feed.scrollTop - margin
+      const turn = hopTarget({ turns, scrollTop, clientHeight: feed.clientHeight }, dir)
+      if (turn < 0) {
         // Previous at the very top of the loaded transcript: go and get what came before.
         if (dir === 'previous' && hasEarlier) onLoadEarlier()
         return
       }
-      // The target is a message index; the virtualizer indexes the rendered window.
-      v.scrollToIndex(idx - hiddenCount, { align: 'start', behavior: 'smooth' })
+      // `hopTarget` names the turn by its place among the user turns; the virtualizer
+      // indexes messages (a user turn and its reply are two rows), so go through the turn's
+      // own message index. A `start` alignment puts the turn at the top of the content,
+      // i.e. just below the feed's padding.
+      v.scrollToIndex(turns[turn].index - hiddenCount, { align: 'start', behavior: 'smooth' })
     },
-    [feedRef, virtualizerRef, messages, hiddenCount, hasEarlier, onLoadEarlier],
+    [feedRef, contentRef, virtualizerRef, messages, hiddenCount, hasEarlier, onLoadEarlier],
   )
 
   useEffect(() => {
