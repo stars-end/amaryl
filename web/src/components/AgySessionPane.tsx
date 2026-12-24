@@ -911,6 +911,7 @@ export const AgySessionPane = memo(function AgySessionPane({
 
   const promptHop = usePromptHop({
     feedRef,
+    contentRef: feedContentRef,
     virtualizerRef,
     messages,
     hiddenCount,

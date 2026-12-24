@@ -757,6 +757,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
 
   const promptHop = usePromptHop({
     feedRef,
+    contentRef: feedContentRef,
     virtualizerRef,
     messages,
     hiddenCount,
