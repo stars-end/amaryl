@@ -397,12 +397,19 @@ def test_routes_transcribe_a_clip_and_read_text_aloud(tmp_path: Path) -> None:
             assert caps.json() == {"transcription": True, "speech": True}
 
         posts = [x for x in recorded if x["path"].startswith("/api/experimental/")]
-        assert [x["path"] for x in posts] == [
-            "/api/experimental/generate/transcription",
-            "/api/experimental/generate/speech",
+        # The clip and the readback are the two sequential calls above, in order. The capabilities
+        # probe then sends one empty POST per route, concurrently (asyncio.gather), so which of the
+        # two lands first at the upstream is not something the route promises: compare that pair
+        # as a multiset.
+        assert [x["path"] for x in posts[:2]] == [
             "/api/experimental/generate/transcription",
             "/api/experimental/generate/speech",
         ]
+        assert sorted(x["path"] for x in posts[2:]) == [
+            "/api/experimental/generate/speech",
+            "/api/experimental/generate/transcription",
+        ]
+        assert len(posts) == 4
         # The clip reached the upstream whole (multipart framing adds a little around it).
         assert posts[0]["ctype"].startswith("multipart/form-data")
         assert posts[0]["length"] > len(clip)
