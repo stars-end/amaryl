@@ -1,5 +1,6 @@
 /**
- * Session Media: the `/api/opencode/sessions/:id/assets` client and the gallery's pure paging helpers.
+ * Session Media: the `/api/opencode/sessions/:id/assets` client, the gallery's pure paging helpers,
+ * and the gallery itself around a filter that has nothing to show.
  *
  * The client asks for one page at a time (the cursor page repeats the page size but neither the
  * first page's filters nor its counts), and gives every asset's content URL the pane's server
@@ -169,6 +170,84 @@ describe('mediaFallback', () => {
     assert.equal(mediaFallback(401).title, 'The media index is not readable')
     assert.equal(mediaFallback(undefined).title, 'No media index on this server')
     for (const status of [404, 503, 401, undefined]) assert.ok(!/error|failed|exception/i.test(mediaFallback(status).title))
+  })
+})
+
+describe('the filter bar around an empty filter', () => {
+  it('stays on a filter with nothing to show, and All restores the gallery', async () => {
+    // The review's stranded-user case: an images-only session has no video, so Video lists nothing.
+    // The bar must survive that empty page, or the user cannot leave the filter they chose.
+    const { installDomGlobals } = await import('./helpers/installDom.ts')
+    installDomGlobals()
+    const React = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const calls: URL[] = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://amaryl.test')
+      calls.push(url)
+      const types = url.searchParams.getAll('type')
+      const assets = types.length === 1 && types[0] === 'video' ? [] : [asset({ id: 'a' }), asset({ id: 'b' })]
+      return jsonResponse(page({ assets, counts: {} }))
+    }) as typeof fetch
+    const host = (globalThis as { document: Document }).document.createElement('div')
+    const root = createRoot(host)
+    // Effects, a fetch round trip and the state update it triggers each need their own tick.
+    const settle = () =>
+      React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    const click = async (testId: string) => {
+      const el = host.querySelector(`[data-testid="${testId}"]`)
+      assert.ok(el, `the gallery renders ${testId}`)
+      await React.act(async () => {
+        (el as HTMLElement).click()
+      })
+      await settle()
+    }
+    const facts = () => ({
+      filters: [...host.querySelectorAll('[data-testid^="media-filter-"]')].map((el) => el.getAttribute('data-testid')),
+      tiles: host.querySelectorAll('[data-testid="media-tile"]').length,
+      empty: host.querySelector('[data-testid="media-empty"]')?.textContent ?? '',
+    })
+    try {
+      await React.act(async () => {
+        root.render(
+          React.createElement(gallery.SessionMediaGallery as never, { sessionId: 'ses_fixture', server: 'local', onClose: () => {} }),
+        )
+      })
+      await settle()
+      assert.equal(facts().tiles, 2, 'the gallery opens on All with its images')
+
+      await click('media-filter-video')
+      const stranded = facts()
+      assert.equal(stranded.tiles, 0)
+      assert.match(stranded.empty, /No video in this session yet/)
+      assert.deepEqual(
+        stranded.filters,
+        ['media-filter-all', 'media-filter-image', 'media-filter-video', 'media-filter-document'],
+        'an empty filter keeps the whole bar, so the user is never stranded',
+      )
+
+      await click('media-filter-all')
+      const restored = facts()
+      assert.equal(restored.tiles, 2, 'All lists the images again')
+      assert.equal(restored.empty, '')
+      assert.equal(host.querySelector('[data-testid="media-filter-all"]')?.getAttribute('aria-pressed'), 'true')
+      // Each filter change re-asks the index for its own first page, never a cursor page.
+      assert.deepEqual(
+        calls.map((u) => u.searchParams.getAll('type')),
+        [
+          ['image', 'video', 'audio', 'document'],
+          ['video'],
+          ['image', 'video', 'audio', 'document'],
+        ],
+      )
+    } finally {
+      globalThis.fetch = originalFetch
+      await React.act(async () => root.unmount())
+    }
   })
 })
 

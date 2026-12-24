@@ -2765,11 +2765,17 @@ const server = createServer(async (req, res) => {
       const [, id, blob] = ocAssetContent
       if (sessionMediaMode === 'off' || id !== SESSION_MEDIA_SESSION) return json(res, { detail: 'fixture: not routed' }, 404)
       mediaContentHits.push(blob)
+      // The proxy's sandbox, mirrored so the e2e images load under the production header.
+      const headers = {
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "sandbox; default-src 'none'",
+      }
       if (blob === 'blob_inline_hero') {
-        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' })
+        res.writeHead(200, { ...headers, 'content-type': 'image/svg+xml' })
         return res.end(MEDIA_INLINE_SVG)
       }
-      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' })
+      res.writeHead(200, { ...headers, 'content-type': 'image/png' })
       return res.end(MEDIA_TILE_PNG)
     }
     const oc = /^\/api\/opencode\/sessions\/([A-Za-z0-9_-]+)\/events$/.exec(p)

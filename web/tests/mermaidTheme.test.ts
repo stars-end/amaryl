@@ -61,6 +61,8 @@ describe('mermaid theme follows the scheme', () => {
     await loadMermaid()
     assert.equal(inits.length, 1)
     assert.equal((inits[0].themeVariables as Record<string, string>).primaryBorderColor, '#cba6f7')
+    assert.equal(inits[0].htmlLabels, false, 'labels are drawn as SVG text that survives sanitizing')
+    assert.deepEqual(inits[0].flowchart, { htmlLabels: false })
 
     // Nothing changed: no re-initialise.
     await loadMermaid()
@@ -72,5 +74,6 @@ describe('mermaid theme follows the scheme', () => {
     assert.equal(inits.length, 2, 'a scheme change must re-initialise mermaid')
     assert.equal((inits[1].themeVariables as Record<string, string>).primaryBorderColor, '#2fc7d6')
     assert.equal(inits[1].securityLevel, 'strict', 'the re-init keeps the security settings')
+    assert.equal(inits[1].htmlLabels, false, 'the re-init keeps SVG text labels')
   })
 })

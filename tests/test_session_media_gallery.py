@@ -246,9 +246,44 @@ def test_fetch_blob_content_caps_the_bytes_it_buffers(tmp_path: Path) -> None:
             for _ in range((cap // len(block)) + 2):
                 yield block
 
+    class EndlessStream(httpx.AsyncByteStream):
+        """A body that never ends: the reader must stop pulling at the cap and release the stream."""
+
+        def __init__(self) -> None:
+            self.served = 0
+            self.closed = False
+
+        async def __aiter__(self):
+            block = b"\x00" * (64 * 1024)
+            while True:
+                self.served += len(block)
+                yield block
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    endless = EndlessStream()
+
+    class CutStream(httpx.AsyncByteStream):
+        """A body the upstream cuts off after its first chunk (a truncated chunked read)."""
+
+        async def __aiter__(self):
+            yield b"\x89PNG\r\n\x1a\n"
+            raise httpx.RemoteProtocolError("peer closed connection without sending the full body")
+
     def handler(request: httpx.Request) -> httpx.Response:
         name = request.url.path.rsplit("/", 2)[1]
         seen.append(name)
+        if name == "blob_endless":
+            return httpx.Response(200, stream=endless, headers={"content-type": "image/png"})
+        if name == "blob_cut_midbody":
+            return httpx.Response(200, stream=CutStream(), headers={"content-type": "image/png"})
+        if name == "blob_bad_encoding":
+            return httpx.Response(
+                200,
+                content=b"not gzip",
+                headers={"content-type": "image/png", "content-encoding": "gzip"},
+            )
         if name == "blob_at_cap":
             # Exactly the cap is still one asset.
             return httpx.Response(200, content=b"\x01" * cap, headers={"content-type": "image/png"})
@@ -269,9 +304,31 @@ def test_fetch_blob_content_caps_the_bytes_it_buffers(tmp_path: Path) -> None:
             with pytest.raises(opencode_native.OpenCodeUpstreamError) as declared:
                 await opencode_native.fetch_opencode_blob_content(client, target, "ses_media_1", "blob_declared_huge")
             assert declared.value.status_code == 413
+            # The body is read by Amaryl itself now, so an upstream that dies mid-stream is a
+            # reachable failure: it must resolve to the same clean "unavailable" as a server that
+            # never answered, never escape as a raw transport error (a 500).
+            with pytest.raises(opencode_native.OpenCodeUnavailableError):
+                await opencode_native.fetch_opencode_blob_content(client, target, "ses_media_1", "blob_cut_midbody")
+            # A body whose claimed compression cannot be decoded fails the same way.
+            with pytest.raises(opencode_native.OpenCodeUnavailableError):
+                await opencode_native.fetch_opencode_blob_content(client, target, "ses_media_1", "blob_bad_encoding")
+            # The cap is a bound on memory, not only on the status: against a body that never ends
+            # the reader pulls no more than one chunk past the cap, then releases the stream.
+            with pytest.raises(opencode_native.OpenCodeUpstreamError) as endless_refused:
+                await opencode_native.fetch_opencode_blob_content(client, target, "ses_media_1", "blob_endless")
+            assert endless_refused.value.status_code == 413
 
     asyncio.run(_run())
-    assert seen == ["blob_at_cap", "blob_over_cap", "blob_declared_huge"]
+    assert seen == [
+        "blob_at_cap",
+        "blob_over_cap",
+        "blob_declared_huge",
+        "blob_cut_midbody",
+        "blob_bad_encoding",
+        "blob_endless",
+    ]
+    assert cap < endless.served <= cap + 1024 * 1024, f"pulled {endless.served} bytes from an endless body (cap {cap})"
+    assert endless.closed, "the upstream stream was not released once the cap was crossed"
 
 
 # --- Route-level: the auth guard, the demo fallback and the proxied headers -------------------
@@ -308,6 +365,8 @@ def _make_media_server(*, asset_status: int) -> tuple[ThreadingHTTPServer, threa
                 # Chunked, no Content-Length: more than the cap ever reaches the socket, so only a
                 # bounded read can end this request cheaply.
                 return self._send_chunked_over_cap()
+            if path.endswith("/blob_cut/content"):
+                return self._send_cut_mid_body()
             if path.endswith("/content"):
                 return self._send(200, b"\x89PNG\r\n\x1a\n", "image/png")
             return self._send(404, b'{"error": "not found"}', "application/json")
@@ -325,6 +384,21 @@ def _make_media_server(*, asset_status: int) -> tuple[ThreadingHTTPServer, threa
                 self.wfile.write(b"0\r\n\r\n")
             except (BrokenPipeError, ConnectionResetError):
                 # Expected: the proxy closes the connection as soon as it crosses the cap.
+                pass
+
+        def _send_cut_mid_body(self) -> None:
+            # One chunk, then the socket closes with no terminating chunk: an upstream that dies
+            # while it is still sending.
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"8\r\n\x89PNG\r\n\x1a\n\r\n")
+            self.wfile.flush()
+            self.close_connection = True
+            try:
+                self.connection.shutdown(1)
+            except OSError:
                 pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -436,6 +510,10 @@ def test_assets_route_normalizes_upstream_pages_and_blob_headers(tmp_path: Path)
             # clean error) rather than buffered until the process runs out of memory.
             huge = client.get("/api/opencode/sessions/ses_media_1/assets/blob_huge_nolen/content")
             assert huge.status_code == 413, huge.text[:200]
+            # An upstream that dies mid-body is the same "cannot reach" as one that never answered:
+            # a clean 503, never a 500 from a raw transport error escaping the streaming read.
+            cut = client.get("/api/opencode/sessions/ses_media_1/assets/blob_cut/content")
+            assert cut.status_code == 503, (cut.status_code, cut.text[:200])
     finally:
         srv.shutdown()
         thread.join(timeout=3)

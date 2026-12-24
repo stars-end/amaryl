@@ -1617,7 +1617,16 @@ async def fetch_opencode_blob_content(
                         status_code=413,
                     )
                 chunks.append(chunk)
-    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+    except (
+        # The body is read here rather than by httpx, so an upstream that fails mid-stream or
+        # sends an undecodable body is reachable. RemoteProtocolError is a ProtocolError and
+        # DecodingError a RequestError; neither is a NetworkError.
+        httpx.ConnectError,
+        httpx.TimeoutException,
+        httpx.NetworkError,
+        httpx.RemoteProtocolError,
+        httpx.DecodingError,
+    ) as exc:
         raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
     return b"".join(chunks), mime
 

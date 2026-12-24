@@ -142,14 +142,20 @@ const lightboxLayoutProblem = (l) => {
   return ''
 }
 
-/** The Mermaid labels actually drawn in an SVG: the text of every <text>, and no <foreignObject>. */
+/** The Mermaid labels actually drawn in an SVG: the text of every visible <text>, and no <foreignObject>. */
 const mermaidLabels = (scope) =>
   scope.evaluate((el) => {
     const svg = el.querySelector('svg')
     if (!svg) return { svg: false, labels: [], foreignObjects: 0 }
+    const drawn = (t) => {
+      const style = getComputedStyle(t)
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false
+      const box = t.getBoundingClientRect()
+      return box.width > 0 && box.height > 0
+    }
     return {
       svg: true,
-      labels: [...svg.querySelectorAll('text')].map((t) => (t.textContent || '').trim()).filter(Boolean),
+      labels: [...svg.querySelectorAll('text')].filter(drawn).map((t) => (t.textContent || '').trim()).filter(Boolean),
       foreignObjects: svg.querySelectorAll('foreignObject').length,
     }
   })
@@ -370,8 +376,8 @@ for (const vp of VIEWPORTS) {
     const mermaidOpen = pane.locator('[data-testid="mermaid-open"]').first()
     await mermaidOpen.scrollIntoViewIfNeeded()
     await settle(page)
-    // Mermaid names each node group after its label (id `…-flowchart-<Label>-<n>`); the strict
-    // security level draws no HTML labels, so the node ids are the rendered labels' proof.
+    // Mermaid names each node group after its label (id `…-flowchart-<Label>-<n>`), so the node
+    // ids confirm the expected diagram rendered; the label check below asserts its text is drawn.
     const mermaidFacts = await mermaidOpen.evaluate((el) => ({
       svg: el.querySelector('[data-amaryl-mermaid-svg] svg') !== null,
       nodes: [...el.querySelectorAll('[data-amaryl-mermaid-svg] svg .node')].map((n) => n.id),

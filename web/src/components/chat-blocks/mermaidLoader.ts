@@ -64,8 +64,8 @@ export async function loadMermaid() {
       themeVariables: mermaidThemeVariables(),
       // Native SVG <text> labels, not the <foreignObject> HTML that is Mermaid's default: the
       // sanitizer must strip foreignObject (it can carry a whole HTML document), which would leave
-      // every node an unlabelled box. Text drawn as SVG survives sanitizing. The flowchart key is
-      // deprecated in favour of the root one but is set too, so a build that still reads it agrees.
+      // every node an unlabelled box. Mermaid 12 reads the root key; the flowchart key is set too
+      // so any build that reads the per-diagram setting agrees.
       htmlLabels: false,
       flowchart: { htmlLabels: false },
     })
