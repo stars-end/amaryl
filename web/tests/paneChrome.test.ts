@@ -145,7 +145,8 @@ describe('pane header layout', () => {
     const tiers: Array<readonly [number, string]> = []
     for (let t = tierAt(0); t; t = tierAt(t[2])) tiers.push([t[0], t[1]])
     const widths = tiers.map(([w]) => w)
-    assert.deepEqual(widths, [540, 400, 280], 'Row 2 sheds at 540px, 400px and 280px, widest first')
+    // The 480px tier is the Agy Row 1 compact tier (between the 400px and 280px Row 2 tiers in source order).
+    assert.deepEqual(widths, [540, 400, 480, 280], 'Row 2 sheds at 540px, 400px and 280px, with the 480px Agy compact tier')
     // What a pane of a given width sheds: its own tier plus every wider one.
     const shedsAt = (pane: number) => tiers.filter(([w]) => pane <= w).map(([, body]) => body).join('\n')
     const wide = shedsAt(400)
