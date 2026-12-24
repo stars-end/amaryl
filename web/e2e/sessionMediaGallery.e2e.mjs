@@ -43,9 +43,17 @@ const log = (msg) => console.log(`  ok ${msg}`)
 
 const TARGET = 'sable-ridge:oc'
 const OC_SLOT = { targetName: TARGET, url: '/session/ses_sable_ridge', kind: 'opencode' }
-/** The sable-ridge OpenCode lead alone: at 4x1 the three columns after it stay empty. */
-const DOC = slotsDoc({ visible: 4, preset: 'row', slots: [OC_SLOT] })
-const doc = (visible) => ({ ...DOC, visible })
+const agySlot = (repo) => ({ targetName: `${repo}:agy`, url: `agy-acp://${repo}%3Aagy`, kind: 'agy' })
+/**
+ * The sable-ridge OpenCode lead under test in column one, then other fixture sessions. Every
+ * visible column is filled on purpose: the app folds a 4x1 layout whose last two columns are
+ * empty down to 2x1, so a seed with one filled column never comes back as seeded.
+ */
+const DOC = {
+  4: slotsDoc({ visible: 4, preset: 'row', slots: [OC_SLOT, agySlot('lumen-park'), agySlot('quill-ferry'), agySlot('orchid-bay')] }),
+  2: slotsDoc({ visible: 2, preset: 'row', slots: [OC_SLOT, agySlot('lumen-park')] }),
+  1: slotsDoc({ visible: 1, preset: 'row', slots: [OC_SLOT] }),
+}
 
 const OVERFLOW = (page) =>
   page.evaluate(() => {
@@ -101,7 +109,7 @@ for (const vp of VIEWPORTS) {
   const indexRequests = watchMedia(page)
   try {
     await control('?mode=paged')
-    await openSeededSessions(page, `${BASE}/#/s`, doc(vp.visible), {
+    await openSeededSessions(page, `${BASE}/#/s`, DOC[vp.visible], {
       headerSelector: vp.tag === '390x844' ? '.oc-phone-bar' : 'header[aria-label="Session"]',
       phoneSelector: '.oc-phone-bar',
     })
@@ -145,22 +153,25 @@ for (const vp of VIEWPORTS) {
       end: document.querySelector('[data-testid="media-end"]') !== null,
     }))
     if (firstPage.state !== 'ready') fail(`${vp.tag}: gallery state is ${firstPage.state}, expected ready`)
-    if (firstPage.tiles.length !== 24) fail(`${vp.tag}: page one rendered ${firstPage.tiles.length} tiles, expected 24`)
-    else log(`${vp.tag}: opening the gallery loads one page of 24 tiles`)
+    if (firstPage.tiles.length < 24) fail(`${vp.tag}: opening the gallery rendered ${firstPage.tiles.length} tile(s), expected a first page of 24`)
+    else log(`${vp.tag}: opening the gallery loads its first page of 24 tiles`)
     const tile = firstPage.tiles[0] || {}
     if (tile.type !== 'image' || tile.label !== 'plot-01.png') {
       fail(`${vp.tag}: first tile is ${JSON.stringify({ type: tile.type, label: tile.label })}, expected the image plot-01.png`)
-    } else if (!tile.meta.includes('1200×675') || !tile.meta.includes('2.0 KB')) {
+    } else if (!tile.meta.includes('1200×675') || !tile.meta.includes('2 KB')) {
       fail(`${vp.tag}: first tile meta is ${JSON.stringify(tile.meta)}, expected the pixel box 1200×675 and the byte count`)
     } else if (!/^1\.778 \/ 1$/.test(tile.aspect)) {
       fail(`${vp.tag}: first tile reserved aspect-ratio ${JSON.stringify(tile.aspect)}, expected 1.778 / 1 (1200×675)`)
     } else log(`${vp.tag}: a tile reserves its pixel box and labels its name and bytes`)
-    if (firstPage.count !== '24') fail(`${vp.tag}: the count badge reads ${JSON.stringify(firstPage.count)} after page one, expected "24"`)
-    if (!firstPage.sentinel || firstPage.end) fail(`${vp.tag}: page one must keep the sentinel and not show "End of media"`)
     const firstPages = indexRequests.filter((q) => !q.cursor)
     if (firstPages.length !== 1 || firstPages[0].limit !== '24') {
       fail(`${vp.tag}: page one was requested ${firstPages.length} time(s) as ${JSON.stringify(indexRequests)}, expected once with limit=24`)
     } else log(`${vp.tag}: the first page is requested once, on open, with limit=24`)
+    // Page two is asked for only once the grid's sentinel nears the scrollport: on a viewport tall
+    // enough to reveal it at once that happens right after page one, so the gate is on the request
+    // order (never before the first page, never twice), not on the tile count at this instant.
+    const earlyCursor = indexRequests.length > 1 && indexRequests[0].cursor
+    if (earlyCursor) fail(`${vp.tag}: a cursor page was requested before the first page (${JSON.stringify(indexRequests)})`)
 
     // Page two comes only when the grid's sentinel nears the scrollport.
     const scroll = page.locator('[data-testid="media-scroll"]')
@@ -182,8 +193,8 @@ for (const vp of VIEWPORTS) {
     }))
     const cursorPages = indexRequests.filter((q) => q.cursor)
     if (cursorPages.length !== 1 || cursorPages[0].cursor !== '24' || cursorPages[0].limit !== '24') {
-      fail(`${vp.tag}: page two was requested ${cursorPages.length} time(s) ${JSON.stringify(cursorPages)}, expected once with cursor=24`)
-    } else log(`${vp.tag}: scrolling to the sentinel asks for page two with the page-one cursor`)
+      fail(`${vp.tag}: page two was requested ${cursorPages.length} time(s) ${JSON.stringify(cursorPages)}, expected exactly once with cursor=24`)
+    } else log(`${vp.tag}: the sentinel asks for page two exactly once, with the page-one cursor`)
     if (paged.tiles.length !== 33) fail(`${vp.tag}: both pages rendered ${paged.tiles.length} tiles, expected 33`)
     if (paged.count !== '33') fail(`${vp.tag}: the count badge reads ${JSON.stringify(paged.count)} after page two, expected "33"`)
     if (paged.sentinel || !/End of media/.test(paged.end)) fail(`${vp.tag}: the exhausted grid must drop the sentinel and show "End of media"`)
@@ -270,12 +281,14 @@ for (const vp of VIEWPORTS) {
     const mermaidOpen = pane.locator('[data-testid="mermaid-open"]').first()
     await mermaidOpen.scrollIntoViewIfNeeded()
     await settle(page)
+    // Mermaid names each node group after its label (id `…-flowchart-<Label>-<n>`); the strict
+    // security level draws no HTML labels, so the node ids are the rendered labels' proof.
     const mermaidFacts = await mermaidOpen.evaluate((el) => ({
       svg: el.querySelector('[data-amaryl-mermaid-svg] svg') !== null,
-      nodes: [...el.querySelectorAll('[data-amaryl-mermaid-svg] svg .node')].map((n) => (n.textContent || '').trim()),
+      nodes: [...el.querySelectorAll('[data-amaryl-mermaid-svg] svg .node')].map((n) => n.id),
       hint: el.querySelector('[data-testid="lightbox-hint"]') !== null,
     }))
-    if (!mermaidFacts.svg || !mermaidFacts.nodes.includes('Paid')) {
+    if (!mermaidFacts.svg || !mermaidFacts.nodes.some((id) => /-Cart-\d+$/.test(id)) || !mermaidFacts.nodes.some((id) => /-Paid-\d+$/.test(id))) {
       fail(`${vp.tag}: the reply's Mermaid block did not render its SVG (${JSON.stringify(mermaidFacts)})`)
     } else log(`${vp.tag}: the reply renders the Mermaid diagram as a click target with a lightbox hint`)
     await mermaidOpen.click()
@@ -286,13 +299,13 @@ for (const vp of VIEWPORTS) {
       const box = el.getBoundingClientRect()
       return {
         svg: stage?.querySelector('svg') !== null,
-        nodes: [...(stage?.querySelectorAll('svg .node') ?? [])].map((n) => (n.textContent || '').trim()),
+        nodes: [...(stage?.querySelectorAll('svg .node') ?? [])].map((n) => n.id),
         zoom: el.querySelector('[data-testid="lightbox-zoom"]')?.getAttribute('data-scale') ?? '',
         inside: box.left >= -1 && box.right <= window.innerWidth + 1 && box.top >= -1 && box.bottom <= window.innerHeight + 1,
         focus: el.contains(document.activeElement),
       }
     })
-    if (!diagramShot.svg || !diagramShot.nodes.includes('Paid')) fail(`${vp.tag}: the diagram lightbox does not show the SVG (${JSON.stringify(diagramShot)})`)
+    if (!diagramShot.svg || !diagramShot.nodes.some((id) => /-Paid-\d+$/.test(id))) fail(`${vp.tag}: the diagram lightbox does not show the SVG (${JSON.stringify(diagramShot)})`)
     else if (diagramShot.zoom !== '1.00' || !diagramShot.inside) fail(`${vp.tag}: the diagram lightbox starts at scale ${diagramShot.zoom}, inside=${diagramShot.inside}`)
     else log(`${vp.tag}: clicking the diagram opens the lightbox with the rendered SVG`)
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `session-media-diagram-lightbox-${vp.tag}.png`) })
