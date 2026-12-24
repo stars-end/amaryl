@@ -4,9 +4,10 @@
  *
  *   node e2e/voiceComposer.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
  *
- * The fixture backend has no voice routes, so every `/api/audio/*` request is
- * answered here (`voiceFixture.mjs`): capabilities, speech and transcription,
- * each counted. A fake MediaRecorder and microphone are installed before the app
+ * The fixture backend has no OpenCode, so its own capabilities route says neither
+ * endpoint exists (the answer every other spec's screen gets). Here every
+ * `/api/audio/*` request is answered by `page.route` instead (`voiceFixture.mjs`):
+ * capabilities, speech and transcription, each counted. A fake MediaRecorder and microphone are installed before the app
  * loads, so a hold is a real hold (press, speak, release) without a device.
  *
  * Gates, at 3440x1440, 1440x900 and 390x844:

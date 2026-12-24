@@ -2497,6 +2497,16 @@ const server = createServer(async (req, res) => {
         checked_at: now(),
       })
     }
+    // The voice controls ask this once per app load, on every screen a composer mic or a
+    // Listen control mounts on. The fixture has no OpenCode, so like a real install without
+    // one it answers "neither endpoint exists" and no voice control is drawn; the voice
+    // gate's own page.route mocks answer the available and the refused cases.
+    if (p === '/api/audio/capabilities') {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      // Unconfigured, like a real install without OpenCode, and never cached (the real route's header).
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'private, no-store' })
+      return res.end(JSON.stringify({ transcription: false, speech: false }))
+    }
     if (p === '/api/evals') return json(res, url.searchParams.get('window') === '24h' ? sidebarEvals() : evalsFixture())
     if (p === '/api/push/vapid-key') return json(res, {})
     if (p === '/api/cf-harness/targets') return json(res, { targets: [] })
