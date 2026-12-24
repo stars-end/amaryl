@@ -1134,8 +1134,9 @@ export async function getOpenCodeSessionAssets(
     `/api/opencode/sessions/${encodeURIComponent(sessionId)}/assets${all ? `?${all}` : ''}`,
   )
   if (status >= 400) throw failure(status, data.detail, 'Failed to load session media')
-  // A pool-host pane loads bytes through the same server as its index page.
-  const serverQuery = qs.startsWith('?') ? `&${qs.slice(1)}` : ''
+  // A pool-host pane loads bytes through the same server as its index page: the content route
+  // takes the server alone, never the index page's own cursor, limit or type filters.
+  const serverQuery = ocServerQuery(opts.server)
   return { ...data, assets: data.assets.map((a) => (a.url && serverQuery ? { ...a, url: `${a.url}${serverQuery}` } : a)) }
 }
 

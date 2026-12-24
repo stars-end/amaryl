@@ -258,6 +258,36 @@ const MEDIA_TILE_PNG = (() => {
 })()
 const MEDIA_INLINE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" rx="10" fill="#f4e3c1"/><circle cx="40" cy="40" r="22" fill="#2b6777"/><rect x="72" y="24" width="36" height="32" rx="6" fill="#c05746"/></svg>'
+/**
+ * The session-media reply: the lead's tail once the fixture is switched on, given by both the
+ * SSE snapshot frame (what the pane paints from) and the messages page (its reload path).
+ */
+function sessionMediaReply(id) {
+  return [
+    { id: `${id}-m0`, role: 'user', text: 'Sketch the checkout flow and show me the hero shot. ' },
+    {
+      id: `${id}-m1`,
+      role: 'assistant',
+      text: [
+        'Here is the checkout flow.',
+        '',
+        '```mermaid',
+        'flowchart LR',
+        '  Cart --> Checkout --> Paid',
+        '```',
+        '',
+        'And the hero shot it produced:',
+        '',
+        `![Hero shot](${sessionMediaContentUrl('blob_plot_01')})`,
+      ].join('\n'),
+    },
+  ]
+}
+/** The session-media tail with its message times (`at` for the SSE frame, `created_at` for the page), or null. */
+function sessionMediaTail(id, timeKey) {
+  if (sessionMediaMode === 'off' || id !== SESSION_MEDIA_SESSION) return null
+  return sessionMediaReply(id).map((m, i) => ({ ...m, [timeKey]: i === 0 ? agoMin(120) : agoMin(60) }))
+}
 /** The synthetic index rows: 30 images, then 2 documents and 1 video (so a filter has something to hide). */
 function sessionMediaAssets() {
   const out = []
@@ -2676,6 +2706,8 @@ const server = createServer(async (req, res) => {
         assets: pageRows.map((a) => ({
           ...a,
           session_id: id,
+          // The proxy's shape: the file's name without its folder, and null (not absent) optional fields.
+          name: a.name ? a.name.slice(a.name.lastIndexOf('/') + 1) : a.name,
           url: a.blobID ? sessionMediaContentUrl(a.blobID) : null,
           created_at: a.time ? new Date(a.time.created).toISOString() : null,
           width: a.size?.width ?? null,
@@ -2710,7 +2742,10 @@ const server = createServer(async (req, res) => {
         cwd: '/fixtures',
         state: 'idle',
         updated_at: now(),
-        messages: [{ id: `${id}-m0`, role: 'user', text: opencodeSnapshotText, at: now() }, { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', at: now() }],
+        messages: sessionMediaTail(id, 'at') || [
+          { id: `${id}-m0`, role: 'user', text: opencodeSnapshotText, at: now() },
+          { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', at: now() },
+        ],
         permissions: [],
         has_more: false,
         cursor: null,
@@ -2795,28 +2830,7 @@ const server = createServer(async (req, res) => {
                 ],
               },
             ]
-          : sessionMediaMode !== 'off' && id === SESSION_MEDIA_SESSION
-            ? [
-                { id: `${id}-m0`, role: 'user', text: 'Sketch the checkout flow and show me the hero shot. ', created_at: agoMin(120) },
-                {
-                  id: `${id}-m1`,
-                  role: 'assistant',
-                  created_at: agoMin(60),
-                  text: [
-                    'Here is the checkout flow.',
-                    '',
-                    '```mermaid',
-                    'flowchart LR',
-                    '  Cart --> Checkout --> Paid',
-                    '```',
-                    '',
-                    'And the hero shot it produced:',
-                    '',
-                    `![Hero shot](${sessionMediaContentUrl('blob_plot_01')})`,
-                  ].join('\n'),
-                },
-              ]
-            : [
+          : sessionMediaTail(id, 'created_at') || [
               { id: `${id}-m0`, role: 'user', text: 'Fixture lead conversation. ', created_at: agoMin(120) },
               { id: `${id}-m1`, role: 'assistant', text: 'Lead is idle. ', created_at: agoMin(60) },
             ]
