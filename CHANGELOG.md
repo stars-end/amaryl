@@ -38,6 +38,7 @@ Notable, user-facing changes to Amaryl. The format follows
   raw input or output), and a Markdown export closes a code block a reply leaves open so
   the rest of the file stays readable. The Quote action follows the visible selection,
   sits below the pane header, and is only offered for text on screen.
+- Sessions now have a **Media** gallery: a drawer that pages through every image, screenshot, plot, video and document produced in an OpenCode session, loading each page as you scroll and showing a plain notice when the session has no media index; clicking a Mermaid diagram or an inline image in a reply, briefing or decision card opens it in the lightbox with zoom and pan, and `Esc` closes it.
 
 ### Fixed
 
