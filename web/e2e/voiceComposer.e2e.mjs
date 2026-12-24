@@ -181,13 +181,19 @@ for (const vp of VIEWPORTS) {
 
     await textarea.click()
     await page.keyboard.type('Draft: ')
-    await holdMic(page, mic)
+    await holdMic(page, mic, 1300)
     if ((await micState(mic)) !== 'recording') fail(`${vp.tag} hold: the mic did not record while held (state ${await micState(mic)})`)
     else log(`${vp.tag}: holding the mic records`)
-    // The label ticks every 200ms; past the first tick it names the hold's length so far.
+    // The label names the hold in whole seconds (so a sub-second hold honestly reads 0:00) and
+    // advances as it is held: hold past the first second and wait for the label to say so.
     const label = (await mic.getAttribute('aria-label')) || ''
     if (!/^Stop recording \d+:\d\d$/.test(label)) fail(`${vp.tag} hold: label is ${JSON.stringify(label)}`)
-    else if (!/\(0:0[1-9]\)/.test(label)) fail(`${vp.tag} hold: a 700ms hold still reads ${JSON.stringify(label)}`)
+    const advanced = await page
+      .waitForFunction(() => /^Stop recording \d+:0[1-9]$/.test(document.querySelector('[data-testid="composer-mic"]')?.getAttribute('aria-label') || ''), null, { timeout: 3000 })
+      .then(() => true, () => false)
+    const later = (await mic.getAttribute('aria-label')) || ''
+    if (!advanced || !/^Stop recording \d+:0[1-9]$/.test(later)) fail(`${vp.tag} hold: the label did not advance past 0:00 while held (${JSON.stringify(label)} -> ${JSON.stringify(later)})`)
+    else log(`${vp.tag}: the recording label advances while held (${later})`)
     const during = await voiceCounters(page)
     if (during.recorders !== 1 || during.gum !== 1) fail(`${vp.tag} hold: expected one recorder and one microphone, saw ${JSON.stringify(during)}`)
     if (!/"audio":true/.test(during.constraints)) fail(`${vp.tag} hold: getUserMedia asked for ${during.constraints}`)
@@ -330,7 +336,7 @@ for (const vp of VIEWPORTS) {
     const said = seen.speechTexts[1] || ''
     const headline = (await card.locator('h1').first().innerText()).replace(/\s+/g, ' ').trim()
     if (!headline || said.indexOf(headline) !== 0) fail(`${vp.tag} decision: the readback does not start with the card's headline ${JSON.stringify(headline)} (${JSON.stringify(said.slice(0, 60))})`)
-    if (!/^Options: .+; .+\./m.test(said)) fail(`${vp.tag} decision: the readback lists no options (${JSON.stringify(said.slice(0, 120))})`)
+    if (!/ Options: .+; .+\./.test(said)) fail(`${vp.tag} decision: the readback lists no options (${JSON.stringify(said.slice(0, 120))})`)
     else log(`${vp.tag}: a decision card reads its own headline and options`)
     if (SHOTS) {
       await settle(page)
@@ -416,13 +422,22 @@ for (const vp of VIEWPORTS) {
     else log('1440x900: a 503 takes the Listen control away')
 
     await openSession(page)
-    const { mic, composer } = firstComposer(page)
+    const { mic } = firstComposer(page)
     if ((await mic.count()) === 0) fail(`503: no mic before the refusal`)
+    // Name the composer this mic lives in now, while it exists, by the attribute the composer owns.
+    // (A locator derived from the mic re-targets the other composer's mic once this one unmounts,
+    // and so can never observe the detach.)
+    const kind = await mic.evaluate((el) => el.closest('.agy-composer[data-voice]')?.getAttribute('data-voice') || '')
+    if (!kind) fail('503: the first mic is not inside a composer')
+    const refused = page.locator(`.agy-composer[data-voice="${kind}"] [data-testid="composer-mic"]`)
     await holdMic(page, mic, 500)
     await page.mouse.up()
     // The composer that was refused loses its mic for the session; it is the only one that asked.
-    const gone = await composer.locator('[data-testid="composer-mic"]').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)
-    if (!gone) fail(`503: the refused composer kept its mic`)
+    const gone = await refused.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)
+    if (!gone) fail(`503: the refused composer (${kind}) kept its mic`)
+    // The sibling composer never asked, so its own mic stays: a refusal is per composer, not global.
+    const kept = await page.locator('[data-testid="composer-mic"]').count()
+    if (kept !== 1) fail(`503: ${kept} mic(s) left on screen; the composer that never asked should keep exactly one`)
     if (seen.transcribe !== 1) fail(`503: ${seen.transcribe} transcription requests`)
     else log('1440x900: a 503 takes the mic away')
     for (const e of errors) fail(`503: ${e}`)
