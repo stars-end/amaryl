@@ -2607,7 +2607,11 @@ def create_app(
         pool_host: str = "",
         _: CallerIdentity = Depends(require_caller),
     ) -> Response:
-        """An asset's bytes, proxied from the OpenCode blob store behind Amaryl's auth."""
+        """An asset's bytes, proxied from the OpenCode blob store behind Amaryl's auth.
+
+        Served inline and same-origin, and an asset may be SVG (scriptable when navigated to
+        directly), so the response is sandboxed exactly like an artifact frame.
+        """
         try:
             sid = validate_session_id(session_id)
             blob = validate_perm_id(blob_id)
@@ -2627,7 +2631,11 @@ def create_app(
         return Response(
             content,
             media_type=mime,
-            headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+            },
         )
 
     @app.get("/api/opencode/sessions/{session_id}/events")

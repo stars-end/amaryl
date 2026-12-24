@@ -282,7 +282,11 @@ export function SessionMediaGallery({
         </button>
       </div>
 
-      {state.phase === 'ready' && list.assets.length > 0 && !unavailable ? (
+      {/* Kept on an empty filtered page too: hiding it would strand the user on a filter they cannot
+          leave. It goes on the first load of "All", on an error, on the no-index fallback, and on an
+          empty "All" page (nothing to filter); while a chosen filter reloads it stays put. */}
+      {(state.phase === 'ready' && !unavailable && (list.assets.length > 0 || filter !== 'all')) ||
+      (state.phase === 'loading' && filter !== 'all') ? (
         <div role="group" aria-label="Filter media" className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-1.5">
           {MEDIA_FILTERS.map((f) => {
             return (

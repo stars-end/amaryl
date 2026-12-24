@@ -134,6 +134,31 @@ describe('a real Mermaid diagram survives sanitizing', () => {
     for (const m of clean.matchAll(/url\(\s*['"]?([^'")]+)/gi)) assert.ok(m[1].startsWith('#'), m[1])
   })
 
+  it("draws node labels as SVG text that survives sanitizing (the loader's own config)", async () => {
+    // Through the production loader, not a bare initialize: Mermaid's default labels are
+    // <foreignObject> HTML, which the sanitizer must strip, leaving every node an unlabelled box.
+    const tokens: Record<string, string> = {
+      '--s2': '#11111a', '--s5': '#2a2a3a', '--t1': '#abcdef', '--c-accent': '#cba6f7', '--t3': '#aabbcc',
+      '--s4': '#333344', '--s3': '#262636',
+    }
+    Object.defineProperty(globalThis, 'getComputedStyle', {
+      configurable: true,
+      writable: true,
+      value: () => ({ getPropertyValue: (name: string) => tokens[name] ?? '' }),
+    })
+    const { loadMermaid } = await import('../src/components/chat-blocks/mermaidLoader.ts')
+    const mermaid = await loadMermaid()
+    const { svg } = await mermaid.render('sanitizer-labels', 'flowchart LR\n  Cart --> Checkout --> Paid')
+    const clean = sanitizeMermaidSvg(svg)
+    assert.doesNotMatch(clean, /foreignObject/i)
+    const labels = [...clean.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)]
+      .map((m) => m[1].replace(/<[^>]+>/g, '').trim())
+      .filter(Boolean)
+    for (const word of ['Cart', 'Checkout', 'Paid']) {
+      assert.ok(labels.includes(word), `labels are ${JSON.stringify(labels)}, missing ${word}`)
+    }
+  })
+
   it('keeps sequence and class diagrams', async () => {
     const mermaid = (await import('mermaid')).default
     for (const [id, code, needle] of [

@@ -231,6 +231,49 @@ def test_fetch_blob_content_proxies_bytes_with_a_safe_media_type(tmp_path: Path)
     asyncio.run(_run())
 
 
+def test_fetch_blob_content_caps_the_bytes_it_buffers(tmp_path: Path) -> None:
+    """A blob is streamed under a byte cap: one byte past the cap is refused with a 413, never buffered."""
+    target, _pw = _target(tmp_path)
+    cap = opencode_native.MAX_ASSET_CONTENT_BYTES
+    assert cap == 40 * 1024 * 1024
+    seen: list[str] = []
+
+    class OverCapStream(httpx.AsyncByteStream):
+        """Chunked body with no length: more than the cap is offered, a bounded read must refuse it."""
+
+        async def __aiter__(self):
+            block = b"\x00" * (4 * 1024 * 1024)
+            for _ in range((cap // len(block)) + 2):
+                yield block
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        name = request.url.path.rsplit("/", 2)[1]
+        seen.append(name)
+        if name == "blob_at_cap":
+            # Exactly the cap is still one asset.
+            return httpx.Response(200, content=b"\x01" * cap, headers={"content-type": "image/png"})
+        if name == "blob_over_cap":
+            return httpx.Response(200, stream=OverCapStream(), headers={"content-type": "image/png"})
+        if name == "blob_declared_huge":
+            # A declared length past the cap is refused before a byte of the body is read.
+            return httpx.Response(200, headers={"content-type": "image/png", "content-length": str(cap + 1)})
+        raise AssertionError(f"unexpected blob {name}")
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            content, mime = await opencode_native.fetch_opencode_blob_content(client, target, "ses_media_1", "blob_at_cap")
+            assert len(content) == cap and mime == "image/png"
+            with pytest.raises(opencode_native.OpenCodeUpstreamError) as streamed:
+                await opencode_native.fetch_opencode_blob_content(client, target, "ses_media_1", "blob_over_cap")
+            assert streamed.value.status_code == 413
+            with pytest.raises(opencode_native.OpenCodeUpstreamError) as declared:
+                await opencode_native.fetch_opencode_blob_content(client, target, "ses_media_1", "blob_declared_huge")
+            assert declared.value.status_code == 413
+
+    asyncio.run(_run())
+    assert seen == ["blob_at_cap", "blob_over_cap", "blob_declared_huge"]
+
+
 # --- Route-level: the auth guard, the demo fallback and the proxied headers -------------------
 
 
@@ -259,9 +302,30 @@ def _make_media_server(*, asset_status: int) -> tuple[ThreadingHTTPServer, threa
                 return self._send(200, b'{"data": {}}', "application/json")
             if path.endswith("/asset"):
                 return self._send(asset_status, b'{"data": []}', "application/json")
+            if path.endswith("/blob_svg_1/content"):
+                return self._send(200, b"<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>", "image/svg+xml")
+            if path.endswith("/blob_huge_nolen/content"):
+                # Chunked, no Content-Length: more than the cap ever reaches the socket, so only a
+                # bounded read can end this request cheaply.
+                return self._send_chunked_over_cap()
             if path.endswith("/content"):
                 return self._send(200, b"\x89PNG\r\n\x1a\n", "image/png")
             return self._send(404, b'{"error": "not found"}', "application/json")
+
+        def _send_chunked_over_cap(self) -> None:
+            cap = opencode_native.MAX_ASSET_CONTENT_BYTES
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            block = b"\x00" * (1024 * 1024)
+            try:
+                for _ in range((cap // len(block)) + 3):
+                    self.wfile.write(f"{len(block):x}\r\n".encode("ascii") + block + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                # Expected: the proxy closes the connection as soon as it crosses the cap.
+                pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -361,7 +425,17 @@ def test_assets_route_normalizes_upstream_pages_and_blob_headers(tmp_path: Path)
             assert blob.headers["content-type"] == "image/png"
             assert blob.headers["x-content-type-options"] == "nosniff"
             assert blob.headers["cache-control"] == "private, max-age=3600"
+            # Served inline and same-origin, and a blob may be SVG: sandboxed like an artifact frame.
+            assert blob.headers["content-security-policy"] == "sandbox; default-src 'none'"
             assert recorded[-1]["path"] == "/api/experimental/blob/blob_1/content"
+            # An SVG asset (scriptable when navigated to) goes out with the same sandbox.
+            svg = client.get("/api/opencode/sessions/ses_media_1/assets/blob_svg_1/content")
+            assert svg.status_code == 200 and svg.headers["content-type"] == "image/svg+xml"
+            assert svg.headers["content-security-policy"] == "sandbox; default-src 'none'"
+            # A blob larger than the cap, streamed chunked with no length, is refused with a 413 (a
+            # clean error) rather than buffered until the process runs out of memory.
+            huge = client.get("/api/opencode/sessions/ses_media_1/assets/blob_huge_nolen/content")
+            assert huge.status_code == 413, huge.text[:200]
     finally:
         srv.shutdown()
         thread.join(timeout=3)
