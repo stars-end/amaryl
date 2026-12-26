@@ -346,12 +346,14 @@ def test_poller_maintain_resolves_absent_closed_ask_from_authoritative_record(
     poller.effectiveness = store
     seen: list[str] = []
 
-    def fake_load_issue(_cfg: BoardConfig, issue_id: str) -> dict[str, object]:
-        seen.append(issue_id)
-        return {"id": issue_id, "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=5))}
+    def fake_bd_json(_cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[dict[str, object]]:
+        if args[1] == "show":
+            seen.append(args[2])
+            return [{"id": args[2], "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=5))}]
+        return []
 
-    monkeypatch.setattr(backend, "load_issue", fake_load_issue)
-    monkeypatch.setattr(backend, "comments_for", lambda _cfg, rows: {str(r["id"]): [] for r in rows})
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    backend.clear_read_caches()
     poller._maintain_effectiveness({
         "all_issues": [{"id": "w-other", "status": "open"}],
         "lanes": [],
