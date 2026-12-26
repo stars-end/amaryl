@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 import asyncio
 import hashlib
 import json
+import time
 from typing import Any, Callable
 
 from .. import __version__, backend, rexapi
@@ -33,6 +34,9 @@ from .push import (
 
 STALE_DAYS = 30
 QUEUE_SOURCE_STATES = frozenset({"complete", "partial", "unavailable"})
+# Effectiveness scoring is periodic, not per poll: authoritative Bead and comment
+# reads are expensive and pending asks do not change between every refresh.
+EFFECTIVENESS_MAINTAIN_INTERVAL_SECONDS = 180.0
 
 
 def _is_stale(ts: Any, now: datetime | None = None) -> bool:
@@ -425,6 +429,7 @@ class BoardPoller:
         # Optional Founder Board effectiveness store; set by create_app. Never
         # constructed here so the poller stays usable on its own in tests.
         self.effectiveness: Any = None
+        self._last_effectiveness_at: float | None = None
 
     @property
     def is_closing(self) -> bool:
@@ -960,13 +965,23 @@ class BoardPoller:
                     out[iid] = item
         return out
 
-    def _maintain_effectiveness(self, board: dict[str, Any]) -> None:
+    def _maintain_effectiveness(self, board: dict[str, Any], *, force: bool = False) -> None:
         """Score pending Founder Board answers and take a missed-intervention sample.
 
-        Best effort: a store failure is swallowed, never the board refresh."""
+        Rate-limited so the authoritative Bead and comment reads run at most every
+        few minutes, not on every board refresh. Best effort: a store failure is
+        swallowed, never the board refresh."""
         store = getattr(self, "effectiveness", None)
         if store is None or not getattr(store, "is_enabled", None) or not store.is_enabled():
             return
+        now_mono = time.monotonic()
+        if (
+            not force
+            and self._last_effectiveness_at is not None
+            and (now_mono - self._last_effectiveness_at) < EFFECTIVENESS_MAINTAIN_INTERVAL_SECONDS
+        ):
+            return
+        self._last_effectiveness_at = now_mono
         issues = list(board.get("all_issues") or [])
         for lane in board.get("lanes") or []:
             for key in ("in_flight", "stuck", "shipped"):
@@ -981,6 +996,7 @@ class BoardPoller:
                 cfg=self.cfg,
                 load_issues=self._load_effectiveness_issues,
                 load_comments=lambda rows: backend.comments_for(self.cfg, rows),
+                resolve_gate_target=lambda gate: backend.gate_blocked_work(self.cfg, gate),
             )
         except Exception:
             pass

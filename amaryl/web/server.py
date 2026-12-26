@@ -30,7 +30,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..names import actor_label
-from .. import __version__, rexapi
+from .. import __version__, backend, rexapi
 from ..alert_priority import AlertPriorityService
 from ..acp_client import create_agy_manager
 from ..agy_acp import DEFAULT_SNAPSHOT_TAIL_MESSAGES, SessionBusyError
@@ -1189,6 +1189,18 @@ def create_app(
                 },
             ), new_session)
 
+        # Effectiveness needs the pre-answer snapshot of the work Bead this answer
+        # intends to move. A gate's writer returns no `issue` payload, so resolve the
+        # gate's blocked work Bead here (never record the gate itself as its target).
+        answer_issue: dict[str, Any] = {}
+        answer_target: dict[str, Any] | None = None
+        if req.mode == "a" and effectiveness_store.is_enabled():
+            try:
+                answer_issue, answer_target = await asyncio.to_thread(
+                    backend.resolve_answer_target, cfg, req.issue_id,
+                )
+            except Exception:
+                answer_issue, answer_target = {}, None
         result = await asyncio.to_thread(
             rexapi.answer,
             cfg,
@@ -1203,14 +1215,11 @@ def create_app(
             poller.mark_answered_optimistic(req.issue_id, body_clean, result.get("delivery"))
             # Effectiveness: join this answer to the transition it intends. The
             # pre-answer snapshot is the Bead it unblocks, or the ask for a label ask.
-            if effectiveness_store.is_enabled():
-                answered_issue = dict(result.get("issue") or {})
-                blocked_rows = list(answered_issue.get("_blocked_work") or [])
-                blocked = next((b for b in blocked_rows if str(b.get("id") or "") != req.issue_id), None) or answered_issue
+            if effectiveness_store.is_enabled() and answer_target is not None:
                 await asyncio.to_thread(
                     effectiveness_store.record_answer, cfg,
-                    ask_id=req.issue_id, body=body_clean, blocked=blocked, ask_kind="",
-                    ask_meta=answered_issue.get("metadata") if isinstance(answered_issue.get("metadata"), dict) else None,
+                    ask_id=req.issue_id, body=body_clean, blocked=answer_target, ask_kind="",
+                    ask_meta=answer_issue.get("metadata") if isinstance(answer_issue.get("metadata"), dict) else None,
                 )
         scopes_tracker.invalidate()
         poller.schedule_queue_refresh(force_broadcast=True)

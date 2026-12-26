@@ -47,11 +47,14 @@ _CACHE_LOCK = threading.Lock()
 # carries the monotonic time it was read and is re-read after a short TTL.
 _COMMENTS_CACHE: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 _GATE_DEPS_CACHE: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
+_ISSUE_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 _MAX_COMMENTS_CACHE = 512
 _MAX_GATE_DEPS_CACHE = 256
+_MAX_ISSUE_CACHE = 256
 _COMMENTS_TTL_SECONDS = 15.0
 _GATE_DEPS_TTL_SECONDS = 120.0
 _CLOSED_GATE_DEPS_TTL_SECONDS = 600.0
+_ISSUE_TTL_SECONDS = 60.0
 # A comments read that failed: the count is unknown (-1), never a guess and never an
 # empty thread that would read as "no reply yet". Identity-compared, so it cannot be
 # confused with a genuine empty comment list.
@@ -80,11 +83,12 @@ def _cache_scope(cfg: BoardConfig) -> str:
 
 
 def clear_read_caches(issue_id: str | None = None) -> None:
-    """Drop cached Beads comments and gate-dep reads (all or for one issue_id)."""
+    """Drop cached Beads issue, comments and gate-dep reads (all or for one issue_id)."""
     with _CACHE_LOCK:
         if not issue_id:
             _COMMENTS_CACHE.clear()
             _GATE_DEPS_CACHE.clear()
+            _ISSUE_CACHE.clear()
             _BEADS_API_DOWN_UNTIL.clear()
             _OPEN_PR_CACHE.clear()
             return
@@ -92,6 +96,8 @@ def clear_read_caches(issue_id: str | None = None) -> None:
             _COMMENTS_CACHE.pop(k, None)
         for k in [k for k in _GATE_DEPS_CACHE if k[1] == issue_id]:
             _GATE_DEPS_CACHE.pop(k, None)
+        for k in [k for k in _ISSUE_CACHE if k[1] == issue_id]:
+            _ISSUE_CACHE.pop(k, None)
 
 
 def _read_beads_api_token(cfg: BoardConfig) -> str:
@@ -389,8 +395,17 @@ def _bd_json(cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[
     return result.rows
 
 
+def _issue_cache_scope(cfg: BoardConfig) -> str:
+    return f"{_cache_scope(cfg)}|{cfg.state_dir}"
+
+
 def load_issue(cfg: BoardConfig, issue_id: str) -> dict[str, Any] | None:
-    """Authoritative single-Bead record (`show --json`), or None when unreadable."""
+    """Authoritative single-Bead record (`show --json`), or None when unreadable.
+
+    Read-through cached per source and state directory for a short TTL so one
+    maintenance pass (or an answer plus its scoring) does not re-run `bd show`
+    for the same Bead. Writes clear the cache for the written id.
+    """
     try:
         safe_id = validate_bead_id(issue_id)
     except ValueError:
@@ -400,13 +415,139 @@ def load_issue(cfg: BoardConfig, issue_id: str) -> dict[str, Any] | None:
         by_id = {str(x.get("id")): x for x in [*raw["gates"], *raw["issues"]] if x.get("id")}
         item = by_id.get(safe_id)
         return dict(item) if isinstance(item, dict) else None
+    key = (_issue_cache_scope(cfg), safe_id)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _ISSUE_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _ISSUE_TTL_SECONDS:
+            return dict(cached[1])
     try:
         shown = _bd_json(cfg, ["--readonly", "show", safe_id, "--json"], strict=False)
     except Exception:
         return None
     if not shown or not isinstance(shown[0], dict) or not shown[0].get("id"):
         return None
-    return dict(shown[0])
+    item = dict(shown[0])
+    with _CACHE_LOCK:
+        if len(_ISSUE_CACHE) >= _MAX_ISSUE_CACHE:
+            _ISSUE_CACHE.pop(next(iter(_ISSUE_CACHE)))
+        _ISSUE_CACHE[key] = (now, dict(item))
+    return item
+
+
+def is_gate_issue(item: dict[str, Any] | None) -> bool:
+    """True when an authoritative Bead record is a gate rather than the work it holds."""
+    if not isinstance(item, dict):
+        return False
+    return bool(item.get("_is_human_gate") or str(item.get("issue_type") or "").lower() == "gate")
+
+
+def _gate_dependent_candidates(gate: dict[str, Any]) -> list[tuple[str, dict[str, Any] | None]]:
+    """Deterministic (id, embedded row) candidates for the work a gate blocks."""
+    gid = str(gate.get("id") or "").strip()
+    raw_rows: list[tuple[str, dict[str, Any] | None]] = []
+    for key in ("_blocked_work", "dependents", "blocks"):
+        raw = gate.get(key)
+        if not isinstance(raw, list):
+            continue
+        for entry in raw:
+            if isinstance(entry, dict):
+                cid = str(entry.get("id") or "").strip()
+                dep_type = str(entry.get("dependency_type") or entry.get("type") or "").strip().lower()
+                if dep_type and dep_type != "blocks":
+                    continue
+                if cid:
+                    raw_rows.append((cid, dict(entry)))
+            else:
+                cid = str(entry or "").strip()
+                if cid:
+                    raw_rows.append((cid, None))
+    out: list[tuple[str, dict[str, Any] | None]] = []
+    seen: set[str] = set()
+    for cid, row in sorted(raw_rows, key=lambda pair: pair[0]):
+        if not cid or cid == gid or cid in seen:
+            continue
+        seen.add(cid)
+        out.append((cid, row))
+    return out
+
+
+def gate_blocked_work(cfg: BoardConfig, gate: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Pick the blocked work Bead for a gate, deterministically, or None.
+
+    Reads embedded `dependents`/`blocks`/`_blocked_work` first, then the cached
+    upstream dependency read. Each candidate is loaded authoritatively so the
+    caller can store its id, metadata, status, assignee and PR number.
+    """
+    if not isinstance(gate, dict) or not is_gate_issue(gate):
+        return None
+    gid = str(gate.get("id") or "").strip()
+
+    def _load_candidate(cid: str, embedded: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not cid or cid == gid:
+            return None
+        item = load_issue(cfg, cid)
+        if not isinstance(item, dict) or not item.get("id"):
+            if isinstance(embedded, dict) and any(
+                key in embedded for key in ("status", "metadata", "assignee", "updated_at", "issue_type")
+            ):
+                item = dict(embedded)
+            else:
+                return None
+        if is_gate_issue(item):
+            return None
+        return item
+
+    candidates = _gate_dependent_candidates(gate)
+    for cid, embedded in candidates:
+        target = _load_candidate(cid, embedded)
+        if target is not None:
+            return target
+    if not cfg.demo:
+        status = str(gate.get("status") or "").strip().lower()
+        ttl = _CLOSED_GATE_DEPS_TTL_SECONDS if status in {"closed", "deferred"} else _GATE_DEPS_TTL_SECONDS
+        deps_map, ok = get_cached_gate_deps(cfg, [gate], ttl_seconds=ttl)
+        if ok:
+            seen = {cid for cid, _ in candidates}
+            extra: list[tuple[str, dict[str, Any] | None]] = []
+            for row in deps_map.get(gid, []):
+                if not isinstance(row, dict) or not row.get("id"):
+                    continue
+                dep_type = str(row.get("dependency_type") or row.get("type") or "").strip().lower()
+                if dep_type and dep_type != "blocks":
+                    continue
+                cid = str(row["id"]).strip()
+                if cid and cid != gid and cid not in seen:
+                    seen.add(cid)
+                    extra.append((cid, dict(row)))
+            for cid, embedded in sorted(extra, key=lambda pair: pair[0]):
+                target = _load_candidate(cid, embedded)
+                if target is not None:
+                    return target
+    if not candidates and cfg.demo:
+        raw = load_demo_raw()
+        demo_gate = next((g for g in raw.get("gates") or [] if str(g.get("id")) == gid), None)
+        if isinstance(demo_gate, dict):
+            for cid, embedded in _gate_dependent_candidates(demo_gate):
+                target = _load_candidate(cid, embedded)
+                if target is not None:
+                    return target
+    return None
+
+
+def resolve_answer_target(cfg: BoardConfig, issue_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Pre-answer snapshot of the ask and the work Bead it should be scored against.
+
+    For a gate this is the blocked work Bead (never the gate itself); for a label
+    ask it is the ask. Returns `(ask_issue, None)` when a gate has no resolvable
+    dependent so the caller records no mis-targeted row.
+    """
+    issue = load_issue(cfg, issue_id)
+    if not isinstance(issue, dict) or not issue.get("id"):
+        return {}, None
+    if is_gate_issue(issue):
+        return issue, gate_blocked_work(cfg, issue)
+    return issue, issue
 
 
 def issue_revision(updated_at: Any, comment_count: int | None) -> str:
@@ -483,6 +624,11 @@ def comments_for(
                             _COMMENTS_CACHE.pop(next(iter(_COMMENTS_CACHE)))
                         _COMMENTS_CACHE[(scope, iid, stamp)] = (now, list(rows))
     return out
+
+
+def comments_unknown(rows: Any) -> bool:
+    """True when `comments_for` failed for this Bead (identity sentinel, not an empty list)."""
+    return rows is UNKNOWN_COMMENTS
 
 
 def comment_counts_for(cfg: BoardConfig, issues: list[dict[str, Any]], *, fresh: bool = False) -> dict[str, int]:

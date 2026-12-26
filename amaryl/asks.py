@@ -1314,6 +1314,9 @@ def _moved(
     comments: list[dict[str, Any]] | None = None,
     cfg: BoardConfig | None = None,
 ) -> bool:
+    if comments is _backend.UNKNOWN_COMMENTS:
+        # Unknown comments are not evidence of an owner reply; status/updated_at still count.
+        comments = None
     if str(item.get("status") or "").lower() in {"closed", "deferred"}:
         return True
     if answered is None:

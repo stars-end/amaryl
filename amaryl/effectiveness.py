@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import backend as _backend
 from .asks import explicit_intent, normalize_option_label, parse_feng_intents
 
 DB_FILENAME = "board-effectiveness.sqlite3"
@@ -132,7 +133,53 @@ def _progressed(before: dict[str, Any], after: dict[str, Any]) -> bool:
     return bool(a_pr) and a_pr != b_pr
 
 
-def outcome_for(intent: str, before: dict[str, Any], after: dict[str, Any], *, owner_acted: bool) -> tuple[str, str]:
+def _pr_number(item: dict[str, Any]) -> str:
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    return str(meta.get("pr_number") or "").strip()
+
+
+def _paused_before_answer(before: dict[str, Any], after: dict[str, Any], answered_at: datetime | None) -> bool:
+    """True when after's paused state already existed before the answer."""
+    if _status(after) not in {"closed", "deferred"}:
+        return False
+    if _status(before) in {"closed", "deferred"}:
+        return True
+    if answered_at is None:
+        return False
+    when = _backend.parse_time(after.get("closed_at") or after.get("updated_at"))
+    return when is not None and when <= answered_at
+
+
+def _shipped_after_answer(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    answered_at: datetime | None,
+    owner_acted: bool,
+) -> bool:
+    """A work Bead closed after the answer (or carrying a PR) is a resume met."""
+    if _status(after) != "closed":
+        return False
+    a_pr, b_pr = _pr_number(after), _pr_number(before)
+    if _status(before) == "closed":
+        # Already closed at answer time: only a newly recorded PR is forward motion.
+        return bool(a_pr) and a_pr != b_pr
+    if a_pr:
+        return True
+    if answered_at is not None:
+        when = _backend.parse_time(after.get("closed_at") or after.get("updated_at"))
+        if when is not None:
+            return when > answered_at
+    return bool(owner_acted)
+
+
+def outcome_for(
+    intent: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    owner_acted: bool,
+    answered_at: datetime | None = None,
+) -> tuple[str, str]:
     """Score the intended transition against the blocked Bead before and after.
 
     Returns ``(outcome, observed)``; ``observed`` is the content-free transition
@@ -141,21 +188,27 @@ def outcome_for(intent: str, before: dict[str, Any], after: dict[str, Any], *, o
     nothing has happened yet and the result is ``inconclusive``.
     """
     intent = intent if intent in INTENTS else "resume"
-    b, a = _status(before), _status(after)
+    b, raw_a = _status(before), _status(after)
+    # A pause that already existed before the answer is not a response to it;
+    # score it against whatever state the Bead had before.
+    a = b if _paused_before_answer(before, after, answered_at) else raw_a
     # Pausing (closed or deferred) is the target of stop/defer; resumption is
-    # forward motion: in_progress, or a PR opened on a Bead that is not paused.
+    # forward motion: in_progress, a PR opened, or the work shipping/closing after
+    # the answer.
     paused = a in {"deferred", "closed"}
-    # Resumption is motion toward completion: the status advanced, or a PR opened.
-    resumed = _progressed(before, after)
-    unchanged = a == b and not _progressed(before, after)
+    shipped = _shipped_after_answer(before, after, answered_at, owner_acted)
+    resumed = _progressed(before, after) or shipped
+    unchanged = a == b and not resumed
     if not owner_acted and unchanged:
+        return "inconclusive", "none"
+    if intent in {"investigate", "escalate"} and after.get("_owner_comments_unknown"):
         return "inconclusive", "none"
     if intent == "stop":
         if paused:
             return "met", "stop"
         return ("contradicted", "resume") if resumed else ("ignored", "none")
     if intent == "defer":
-        if a == "deferred":
+        if paused:
             return "met", "defer"
         return ("contradicted", "resume") if resumed else ("ignored", "none")
     if intent == "reroute":
@@ -381,11 +434,17 @@ class EffectivenessStore:
             finally:
                 conn.close()
 
-    def resolve_pending(self, loader: Callable[[str], dict[str, Any] | None]) -> int:
+    def resolve_pending(
+        self,
+        loader: Callable[..., dict[str, Any] | None],
+        *,
+        pass_blocked: bool = False,
+    ) -> int:
         """Re-read each pending ask intervention's Bead and score its intended transition.
 
-        ``loader(ask_id)`` returns the Bead with ``_owner_acted`` (the owner
-        changed or commented on it after the answer) set. Returns rows resolved.
+        ``loader(ask_id)`` (or ``loader(ask_id, blocked_id)`` with ``pass_blocked``)
+        returns the Bead with ``_owner_acted`` (the owner changed or commented on
+        it after the answer) set. Returns rows resolved.
         """
         if not self.is_enabled():
             return 0
@@ -395,13 +454,19 @@ class EffectivenessStore:
             try:
                 rows = conn.execute("SELECT * FROM interventions WHERE outcome = 'pending' AND kind = 'ask'").fetchall()
                 for row in rows:
-                    after = loader(str(row["ask_id"]))
+                    ask_id = str(row["ask_id"])
+                    blocked_id = str(row["blocked_id"] or "")
+                    after = loader(ask_id, blocked_id) if pass_blocked else loader(ask_id)
                     if not after:
                         continue
                     before = {"status": row["before_status"], "assignee": row["before_assignee"],
                               "metadata": {"pr_number": row["before_pr"]} if row["before_pr"] else {}}
+                    answered_at = _backend.parse_time(row["answered_at"])
                     outcome, observed = outcome_for(
-                        str(row["intent"]), before, after, owner_acted=bool(after.get("_owner_acted")))
+                        str(row["intent"]), before, after,
+                        owner_acted=bool(after.get("_owner_acted")),
+                        answered_at=answered_at,
+                    )
                     if outcome == "inconclusive":
                         continue
                     conn.execute(
@@ -618,22 +683,35 @@ class EffectivenessStore:
             finally:
                 conn.close()
 
-    def pending_ask_ids(self, *, limit: int = PENDING_LOAD_LIMIT) -> list[str]:
-        """Ask ids still awaiting a score, oldest first, capped at ``limit``."""
+    def pending_ask_targets(self, *, limit: int = PENDING_LOAD_LIMIT) -> list[tuple[str, str]]:
+        """``(ask_id, blocked_id)`` for asks still awaiting a score, oldest first."""
         if not self.db_path.exists() or limit <= 0:
             return []
         with self._lock:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT ask_id, MIN(answered_at) AS first_at FROM interventions "
-                    "WHERE outcome = 'pending' AND kind = 'ask' GROUP BY ask_id "
-                    "ORDER BY first_at, ask_id LIMIT ?",
-                    (int(limit),),
+                    "SELECT ask_id, blocked_id FROM interventions "
+                    "WHERE outcome = 'pending' AND kind = 'ask' "
+                    "ORDER BY answered_at, ask_id, intervention_id",
                 ).fetchall()
-                return [str(r["ask_id"]) for r in rows if r["ask_id"]]
             finally:
                 conn.close()
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for row in rows:
+            ask_id = str(row["ask_id"] or "")
+            if not ask_id or ask_id in seen:
+                continue
+            seen.add(ask_id)
+            out.append((ask_id, str(row["blocked_id"] or "")))
+            if len(out) >= int(limit):
+                break
+        return out
+
+    def pending_ask_ids(self, *, limit: int = PENDING_LOAD_LIMIT) -> list[str]:
+        """Ask ids still awaiting a score, oldest first, capped at ``limit``."""
+        return [ask_id for ask_id, _ in self.pending_ask_targets(limit=limit)]
 
     def answered_at(self, ask_id: str) -> datetime | None:
         if not self.db_path.exists():
@@ -683,14 +761,17 @@ def maintain(
     now: datetime | None = None,
     load_issues: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
     load_comments: Callable[[list[dict[str, Any]]], dict[str, list[dict[str, Any]]]] | None = None,
+    resolve_gate_target: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> dict[str, int]:
     """One periodic pass over current Beads: score pending answers against the
-    execution signals on the Bead they unblocked, and take a missed-intervention
+    execution signals on the work Bead they unblocked, and take a missed-intervention
     sample when one is due. Returns ``{"resolved", "sampled"}``.
 
-    When ``load_issues`` is provided, pending ask ids are read from that
-    authoritative source (bounded by ``PENDING_LOAD_LIMIT``) instead of relying
-    on the board snapshot, which omits closed asks and strips metadata.
+    When ``load_issues`` is provided, pending ask targets are read from that
+    authoritative source (bounded by ``PENDING_LOAD_LIMIT``); ids outside the
+    bounded batch fall back to the board snapshot. Existing rows that stored a
+    closed gate as their target follow the gate's ``blocks`` dependents to the
+    work Bead; if none resolves the row stays pending.
     """
     from .asks import _is_automated_comment, _moved  # noqa: PLC0415 - avoids an import cycle
 
@@ -698,54 +779,194 @@ def maintain(
         return {"resolved": 0, "sampled": 0}
     now = now or _now()
     by_id = {clean_id(i.get("id")): i for i in issues if i.get("id")}
-    comments_by_id = {clean_id(k): v for k, v in (comments_by_id or {}).items()}
+    comments: dict[str, list[dict[str, Any]]] = {}
+    comments_unknown: set[str] = set()
+    for key, rows in (comments_by_id or {}).items():
+        cid = clean_id(key)
+        if not cid:
+            continue
+        if _backend.comments_unknown(rows):
+            comments_unknown.add(cid)
+        elif isinstance(rows, list):
+            comments[cid] = rows
     answered_ids = set(store.answered_ids())
 
     try:
-        pending_ids = store.pending_ask_ids(limit=PENDING_LOAD_LIMIT) if (load_issues or load_comments) else []
+        pending_targets = (
+            store.pending_ask_targets(limit=PENDING_LOAD_LIMIT) if (load_issues or load_comments) else []
+        )
     except Exception:
-        pending_ids = []
+        pending_targets = []
+
+    base_ids: list[str] = []
+    for ask_id, blocked_id in pending_targets:
+        base_id = blocked_id if (blocked_id and blocked_id != ask_id) else ask_id
+        if base_id:
+            base_ids.append(base_id)
+    base_ids = list(dict.fromkeys(base_ids))
+
     authoritative: dict[str, dict[str, Any]] = {}
-    if load_issues is not None and pending_ids:
+
+    def _absorb(loaded: Any) -> None:
+        if not isinstance(loaded, dict):
+            return
+        for key, item in loaded.items():
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            iid = clean_id(item.get("id") or key)
+            if iid:
+                authoritative[iid] = item
+            key_id = clean_id(key)
+            if key_id and key_id != iid:
+                authoritative.setdefault(key_id, item)
+
+    if load_issues is not None and base_ids:
         try:
-            loaded = load_issues(list(pending_ids))
+            _absorb(load_issues(list(base_ids)))
         except Exception:
-            loaded = {}
-        if isinstance(loaded, dict):
-            for key, item in loaded.items():
-                if isinstance(item, dict) and item.get("id"):
-                    iid = clean_id(item.get("id") or key)
-                    if iid:
-                        authoritative[iid] = item
+            pass
+
+    def _gate_candidates(gate: dict[str, Any]) -> list[tuple[str, dict[str, Any] | None]]:
+        gid = clean_id(gate.get("id"))
+        raw_rows: list[tuple[str, dict[str, Any] | None]] = []
+        for field in ("_blocked_work", "dependents", "blocks"):
+            raw = gate.get(field)
+            if not isinstance(raw, list):
+                continue
+            for entry in raw:
+                if isinstance(entry, dict):
+                    cid = clean_id(entry.get("id"))
+                    dep_type = str(entry.get("dependency_type") or entry.get("type") or "").strip().lower()
+                    if dep_type and dep_type != "blocks":
+                        continue
+                    if cid:
+                        raw_rows.append((cid, dict(entry)))
+                else:
+                    cid = clean_id(entry)
+                    if cid:
+                        raw_rows.append((cid, None))
+        out: list[tuple[str, dict[str, Any] | None]] = []
+        seen: set[str] = set()
+        for cid, row in sorted(raw_rows, key=lambda pair: pair[0]):
+            if not cid or cid == gid or cid in seen:
+                continue
+            seen.add(cid)
+            out.append((cid, row))
+        return out
+
+    def _resolve_gate(gate: dict[str, Any]) -> dict[str, Any] | None:
+        if resolve_gate_target is not None:
+            try:
+                item = resolve_gate_target(gate)
+            except Exception:
+                item = None
+            if isinstance(item, dict) and item.get("id") and not _backend.is_gate_issue(item):
+                return item
+        elif cfg is not None:
+            try:
+                item = _backend.gate_blocked_work(cfg, gate)
+            except Exception:
+                item = None
+            if isinstance(item, dict) and item.get("id") and not _backend.is_gate_issue(item):
+                return item
+        candidates = _gate_candidates(gate)
+        if not candidates:
+            return None
+        missing = [cid for cid, _ in candidates if cid not in authoritative and cid not in by_id]
+        if missing and load_issues is not None:
+            try:
+                _absorb(load_issues(missing))
+            except Exception:
+                pass
+        for cid, embedded in candidates:
+            item = authoritative.get(cid) or by_id.get(cid)
+            if item is None and isinstance(embedded, dict) and any(
+                key in embedded for key in ("status", "metadata", "assignee", "updated_at", "issue_type")
+            ):
+                item = embedded
+            if isinstance(item, dict) and item.get("id") and not _backend.is_gate_issue(item):
+                return item
+        return None
+
+    target_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+
+    def _target_item(ask_id: str, blocked_id: str) -> dict[str, Any] | None:
+        key = (ask_id, blocked_id)
+        if key in target_cache:
+            return target_cache[key]
+        base_id = blocked_id if (blocked_id and blocked_id != ask_id) else ask_id
+        item = authoritative.get(base_id) or by_id.get(base_id)
+        if item is None:
+            target_cache[key] = None
+            return None
+        if _backend.is_gate_issue(item):
+            resolved = _resolve_gate(item)
+            if resolved is None:
+                target_cache[key] = None
+                return None
+            item = resolved
+        target_cache[key] = item
+        return item
+
+    comments_requested: set[str] = set()
+    comments_loader_used = load_comments is not None
     if load_comments is not None:
         targets: list[dict[str, Any]] = []
-        for iid in pending_ids:
-            item = authoritative.get(iid)
-            if item is None and load_issues is None:
-                item = by_id.get(iid)
-            if isinstance(item, dict) and item.get("id"):
-                targets.append(item)
+        seen_targets: set[str] = set()
+        for ask_id, blocked_id in pending_targets:
+            item = _target_item(ask_id, blocked_id)
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            tid = clean_id(item.get("id"))
+            if not tid or tid in seen_targets:
+                continue
+            seen_targets.add(tid)
+            targets.append(item)
+        comments_requested = set(seen_targets)
+        loaded_comments: Any = None
         if targets:
             try:
                 loaded_comments = load_comments(targets)
             except Exception:
-                loaded_comments = {}
-            if isinstance(loaded_comments, dict):
-                for key, rows in loaded_comments.items():
-                    if isinstance(rows, list):
-                        comments_by_id[clean_id(key)] = rows
+                loaded_comments = None
+        if isinstance(loaded_comments, dict):
+            for key, rows in loaded_comments.items():
+                cid = clean_id(key)
+                if not cid:
+                    continue
+                if _backend.comments_unknown(rows):
+                    comments_unknown.add(cid)
+                elif isinstance(rows, list):
+                    comments[cid] = rows
+        if not isinstance(loaded_comments, dict):
+            comments_unknown.update(comments_requested)
+        for cid in comments_requested:
+            if cid not in comments and cid not in comments_unknown:
+                comments_unknown.add(cid)
 
-    def _loader(ask_id: str) -> dict[str, Any] | None:
-        item = authoritative.get(ask_id) if load_issues is not None else by_id.get(ask_id)
+    def _loader(ask_id: str, blocked_id: str = "") -> dict[str, Any] | None:
+        item = _target_item(ask_id, blocked_id)
         if item is None:
             return None
+        target_id = clean_id(item.get("id") or "")
         answered = store.answered_at(ask_id)
-        rows = comments_by_id.get(ask_id)
+        unknown = target_id in comments_unknown or ask_id in comments_unknown
+        if comments_loader_used and target_id not in comments_requested:
+            unknown = True
+        rows = None if unknown else comments.get(target_id)
+        if rows is not None and _backend.comments_unknown(rows):
+            unknown = True
+            rows = None
         acted = answered is not None and _moved(item, answered, timedelta(0), comments=rows, cfg=cfg)
-        owner_comments = sum(1 for c in rows or [] if not _is_automated_comment(c, cfg))
-        return {**item, "_owner_comments": owner_comments, "_owner_acted": acted}
+        owner_comments = sum(1 for c in (rows or []) if not _is_automated_comment(c, cfg))
+        return {
+            **item,
+            "_owner_comments": owner_comments,
+            "_owner_acted": acted,
+            "_owner_comments_unknown": unknown,
+        }
 
-    resolved = store.resolve_pending(_loader)
+    resolved = store.resolve_pending(_loader, pass_blocked=True)
 
     sampled = 0
     if store.missed_sample_due(now=now):

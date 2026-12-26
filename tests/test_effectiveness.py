@@ -270,8 +270,8 @@ def test_maintain_resolves_a_stop_and_samples_uninterrupted_work(tmp_path: Path)
     store = _store(tmp_path)
     store.record_answer(None, ask_id="g-7", body="Stop", blocked={"id": "w-7", "status": "in_progress"}, answered_at=NOW)
     issues = [
-        # The owner complied with stop.
-        {"id": "g-7", "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=2))},
+        # The owner complied with stop: the work Bead it blocked closed.
+        {"id": "w-7", "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=2))},
         # Never interrupted, but consequential: a missed intervention.
         {"id": "w-8", "status": "in_progress", "metadata": {"red_zone": "spend"}},
     ]
@@ -324,7 +324,7 @@ def test_maintain_resolves_closed_pending_ask_absent_from_board_snapshot(tmp_pat
 
     out = maintain(store, issues=[{"id": "w-other", "status": "open"}], cfg=None,
                    now=NOW + timedelta(hours=1), load_issues=load_issues)
-    assert asked == [["g-absent"]]
+    assert asked == [["w-1"]]
     assert out["resolved"] == 1
     s = store.summary(now=NOW + timedelta(hours=1))
     assert s["interventions"]["stop"]["met"] == 1
@@ -358,7 +358,7 @@ def test_poller_maintain_resolves_absent_closed_ask_from_authoritative_record(
         "all_issues": [{"id": "w-other", "status": "open"}],
         "lanes": [],
     })
-    assert seen == ["g-absent"]
+    assert seen == ["w-1"]
     s = store.summary(now=NOW + timedelta(hours=1))
     assert s["interventions"]["stop"]["met"] == 1
     assert s["interventions"]["stop"]["pending"] == 0
@@ -497,11 +497,441 @@ def test_maintain_bounds_authoritative_pending_ask_loads(
         return {iid: {"id": iid, "status": "closed"} for iid in ids}
 
     out = maintain(store, issues=[], cfg=None, now=NOW + timedelta(hours=1), load_issues=load_issues)
-    assert asked == [["g-0", "g-1"]]
+    assert asked == [["w-0", "w-1"]]
     assert out["resolved"] == 2
     s = store.summary(now=NOW + timedelta(hours=1))
     assert s["interventions"]["stop"]["met"] == 2
     assert s["interventions"]["stop"]["pending"] == 1
+
+# --- Blockers: gate/work targets, UNKNOWN_COMMENTS, bounded loads ---------------
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        {"id": "w-1", "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=2))},
+        {"id": "w-1", "status": "closed", "metadata": {"pr_number": 12}},
+    ],
+)
+def test_resume_of_closed_or_shipped_work_bead_is_met_not_ignored(after) -> None:
+    before = _bead("open")
+    assert outcome_for("resume", before, after, owner_acted=True, answered_at=NOW) == ("met", "resume")
+
+
+def test_resume_closed_before_answer_is_not_credited() -> None:
+    before = _bead("open")
+    after = _bead("closed", updated_at=_iso(NOW - timedelta(minutes=5)))
+    assert outcome_for("resume", before, after, owner_acted=True, answered_at=NOW) == ("ignored", "none")
+
+
+def test_stop_closed_before_answer_uses_before_state() -> None:
+    before = _bead("in_progress")
+    after = _bead("closed", updated_at=_iso(NOW - timedelta(minutes=5)))
+    assert outcome_for("stop", before, after, owner_acted=True, answered_at=NOW) == ("ignored", "none")
+
+
+def test_defer_closed_after_answer_is_met() -> None:
+    before = _bead("open")
+    after = _bead("closed", updated_at=_iso(NOW + timedelta(minutes=2)))
+    assert outcome_for("defer", before, after, owner_acted=True, answered_at=NOW) == ("met", "defer")
+
+
+def test_resume_already_closed_with_same_pr_is_not_credited() -> None:
+    before = _bead("closed", metadata={"pr_number": 12})
+    after = _bead("closed", metadata={"pr_number": 12})
+    assert outcome_for("resume", before, after, owner_acted=True, answered_at=NOW) == ("ignored", "none")
+
+
+def test_maintain_resume_work_bead_closed_after_answer_scores_met(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-resume", body="Yes", blocked={"id": "w-resume", "status": "open"}, answered_at=NOW,
+    )
+    after = {
+        "id": "w-resume",
+        "status": "closed",
+        "closed_at": _iso(NOW + timedelta(minutes=5)),
+        "updated_at": _iso(NOW + timedelta(minutes=5)),
+    }
+    out = maintain(
+        store, issues=[], cfg=None, now=NOW + timedelta(hours=1),
+        load_issues=lambda ids: {iid: dict(after) for iid in ids},
+    )
+    assert out["resolved"] == 1
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["resume"]["met"] == 1
+    assert s["interventions"]["resume"]["ignored"] == 0
+    assert s["interventions"]["resume"]["pending"] == 0
+
+
+def test_maintain_stop_scores_work_bead_not_closed_gate(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-stop", body="Stop", blocked={"id": "w-stop", "status": "in_progress"}, answered_at=NOW,
+    )
+    # The gate is closed but the work Bead is still in progress: stop was ignored.
+    after = {"id": "w-stop", "status": "in_progress", "updated_at": _iso(NOW + timedelta(minutes=2))}
+    out = maintain(
+        store, issues=[], cfg=None, now=NOW + timedelta(hours=1),
+        load_issues=lambda ids: {iid: dict(after) for iid in ids},
+    )
+    assert out["resolved"] == 1
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["stop"]["met"] == 0
+    assert s["interventions"]["stop"]["ignored"] == 1
+
+
+def test_maintain_existing_gate_row_follows_dependents_to_work_bead(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    # Old row: blocked_id == ask_id pointing at a closed gate.
+    store.record_answer(
+        None, ask_id="g-old", body="Yes", blocked={"id": "g-old", "status": "open"}, answered_at=NOW,
+    )
+    asked: list[list[str]] = []
+
+    def load_issues(ids: list[str]) -> dict[str, dict[str, object]]:
+        asked.append(list(ids))
+        out: dict[str, dict[str, object]] = {}
+        for iid in ids:
+            if iid == "g-old":
+                out[iid] = {
+                    "id": "g-old", "status": "closed", "issue_type": "gate",
+                    "dependents": [{"id": "g-old"}, {"id": "w-work"}],
+                }
+            elif iid == "w-work":
+                out[iid] = {
+                    "id": "w-work", "status": "closed",
+                    "closed_at": _iso(NOW + timedelta(minutes=5)),
+                    "updated_at": _iso(NOW + timedelta(minutes=5)),
+                }
+        return out
+
+    out = maintain(store, issues=[], cfg=None, now=NOW + timedelta(hours=1), load_issues=load_issues)
+    assert asked == [["g-old"], ["w-work"]]
+    assert out["resolved"] == 1
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["resume"]["met"] == 1
+    assert s["interventions"]["resume"]["ignored"] == 0
+
+
+def test_maintain_existing_gate_row_without_dependent_stays_pending(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-lonely", body="Yes", blocked={"id": "g-lonely", "status": "open"}, answered_at=NOW,
+    )
+    gate = {"id": "g-lonely", "status": "closed", "issue_type": "gate", "dependents": []}
+    out = maintain(
+        store, issues=[], cfg=None, now=NOW + timedelta(hours=1),
+        load_issues=lambda ids: {iid: dict(gate) for iid in ids},
+    )
+    assert out["resolved"] == 0
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["resume"]["pending"] == 1
+
+
+@pytest.mark.parametrize(
+    "body,intent",
+    [
+        ("Investigate the flaky test", "investigate"),
+        ("Escalate to the founder", "escalate"),
+    ],
+)
+def test_unknown_comments_keep_investigate_and_escalate_inconclusive(
+    tmp_path: Path, body: str, intent: str,
+) -> None:
+    import amaryl.backend as backend
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-comment", body=body, blocked={"id": "w-comment", "status": "in_progress"}, answered_at=NOW,
+    )
+    after = {"id": "w-comment", "status": "in_progress", "updated_at": _iso(NOW + timedelta(minutes=1))}
+    out = maintain(
+        store,
+        issues=[],
+        cfg=None,
+        now=NOW + timedelta(hours=1),
+        load_issues=lambda ids: {iid: dict(after) for iid in ids},
+        load_comments=lambda rows: {str(r["id"]): backend.UNKNOWN_COMMENTS for r in rows},
+    )
+    assert out["resolved"] == 0
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"][intent]["pending"] == 1
+    assert s["interventions"][intent]["ignored"] == 0
+
+
+def test_unknown_comments_loader_failure_keeps_comment_intent_pending(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-comment-fail", body="Investigate", blocked={"id": "w-comment-fail", "status": "in_progress"},
+        answered_at=NOW,
+    )
+    after = {"id": "w-comment-fail", "status": "in_progress", "updated_at": _iso(NOW + timedelta(minutes=1))}
+
+    def fail_comments(_rows):
+        raise RuntimeError("comments read failed")
+
+    out = maintain(
+        store, issues=[], cfg=None, now=NOW + timedelta(hours=1),
+        load_issues=lambda ids: {iid: dict(after) for iid in ids},
+        load_comments=fail_comments,
+    )
+    assert out["resolved"] == 0
+    assert store.summary(now=NOW + timedelta(hours=1))["interventions"]["investigate"]["pending"] == 1
+
+
+def test_moved_ignores_unknown_comments_sentinel() -> None:
+    import amaryl.backend as backend
+    from amaryl.asks import _moved
+
+    item = {"id": "w-1", "status": "open", "updated_at": _iso(NOW - timedelta(minutes=1))}
+    assert _moved(item, NOW, comments=backend.UNKNOWN_COMMENTS) is False
+
+
+def test_load_issue_ttl_cache_and_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.backend as backend
+
+    calls: list[list[str]] = []
+
+    def fake_bd_json(_cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[dict[str, object]]:
+        calls.append(list(args))
+        return [{"id": args[2], "status": "open"}]
+
+    monkeypatch.setattr(backend, "_bd_json", fake_bd_json)
+    backend.clear_read_caches()
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state", cwd=tmp_path)
+    assert backend.load_issue(cfg, "w-ttl")["id"] == "w-ttl"
+    assert backend.load_issue(cfg, "w-ttl")["id"] == "w-ttl"
+    assert len(calls) == 1
+    monkeypatch.setattr(backend, "_ISSUE_TTL_SECONDS", 0.0)
+    assert backend.load_issue(cfg, "w-ttl")["id"] == "w-ttl"
+    assert len(calls) == 2
+    backend.clear_read_caches("w-ttl")
+    assert backend.load_issue(cfg, "w-ttl")["id"] == "w-ttl"
+    assert len(calls) == 3
+
+
+def test_gate_blocked_work_resolves_deterministically_and_skips_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.backend as backend
+
+    backend.clear_read_caches()
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state", cwd=tmp_path)
+    gate = {
+        "id": "g-gate", "status": "closed", "issue_type": "gate",
+        "dependents": [
+            {"id": "g-gate"},
+            {"id": "w-b"},
+            {"id": "w-a", "dependency_type": "blocks"},
+            {"id": "m-1", "dependency_type": "parent"},
+        ],
+    }
+
+    def fake_load(_cfg: BoardConfig, iid: str) -> dict[str, object] | None:
+        if iid == "w-a":
+            return {"id": "w-a", "status": "in_progress", "assignee": "alice", "metadata": {"pr_number": 3}}
+        if iid == "w-b":
+            return {"id": "w-b", "status": "open"}
+        return None
+
+    monkeypatch.setattr(backend, "load_issue", fake_load)
+    monkeypatch.setattr(backend, "get_cached_gate_deps", lambda *_a, **_k: ({}, True))
+    target = backend.gate_blocked_work(cfg, gate)
+    assert target and target["id"] == "w-a"
+    assert target["metadata"] == {"pr_number": 3}
+    assert backend.gate_blocked_work(cfg, {"id": "g-empty", "issue_type": "gate"}) is None
+
+
+def test_gate_blocked_work_uses_cached_dep_list_when_edges_not_embedded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.backend as backend
+
+    backend.clear_read_caches()
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state", cwd=tmp_path)
+    gate = {"id": "g-dep", "status": "closed", "issue_type": "gate", "updated_at": _iso(NOW)}
+    reads: list[tuple[str, ...]] = []
+
+    def fake_result(_cfg: BoardConfig, args: list[str]) -> backend._BdJsonResult:
+        reads.append(tuple(args))
+        if args[1:3] == ["dep", "list"]:
+            return backend._BdJsonResult([{"id": "w-dep", "title": "Work"}], True)
+        return backend._BdJsonResult([], True)
+
+    monkeypatch.setattr(backend, "_bd_json_result", fake_result)
+    monkeypatch.setattr(
+        backend, "load_issue",
+        lambda _cfg, iid: {"id": iid, "status": "in_progress", "metadata": {"pr_number": 8}} if iid == "w-dep" else None,
+    )
+    target = backend.gate_blocked_work(cfg, gate)
+    assert target and target["id"] == "w-dep"
+    assert reads and reads[0][:3] == ("--readonly", "dep", "list")
+    assert backend.gate_blocked_work(cfg, gate)["id"] == "w-dep"
+    assert len(reads) == 1
+
+
+def test_gate_blocked_work_falls_back_to_cached_deps_when_embedded_unresolvable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.backend as backend
+
+    backend.clear_read_caches()
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state", cwd=tmp_path)
+    gate = {
+        "id": "g-stale", "status": "closed", "issue_type": "gate", "updated_at": _iso(NOW),
+        "dependents": [{"id": "w-gone", "dependency_type": "blocks"}],
+    }
+
+    def fake_result(_cfg: BoardConfig, args: list[str]) -> backend._BdJsonResult:
+        if args[1:3] == ["dep", "list"]:
+            return backend._BdJsonResult([{"id": "w-live", "title": "Work"}], True)
+        return backend._BdJsonResult([], True)
+
+    monkeypatch.setattr(backend, "_bd_json_result", fake_result)
+    monkeypatch.setattr(
+        backend, "load_issue",
+        lambda _cfg, iid: {"id": "w-live", "status": "in_progress"} if iid == "w-live" else None,
+    )
+    target = backend.gate_blocked_work(cfg, gate)
+    assert target and target["id"] == "w-live"
+
+
+def test_poller_maintenance_is_rate_limited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.web.poller as poller_mod
+    from amaryl.web.poller import BoardPoller
+
+    store = _store(tmp_path)
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state")
+    poller = BoardPoller(cfg)
+    poller.effectiveness = store
+    calls: list[int] = []
+    monkeypatch.setattr(
+        poller_mod, "maintain",
+        lambda *_a, **_k: calls.append(1) or {"resolved": 0, "sampled": 0},
+    )
+    board = {"all_issues": [], "lanes": []}
+    poller._maintain_effectiveness(board)
+    poller._maintain_effectiveness(board)
+    assert len(calls) == 1
+    poller._last_effectiveness_at -= 10_000.0
+    poller._maintain_effectiveness(board)
+    assert len(calls) == 2
+
+
+def test_maintain_falls_back_to_board_snapshot_for_ids_outside_bounded_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.effectiveness as eff
+    from amaryl.effectiveness import maintain
+
+    monkeypatch.setattr(eff, "PENDING_LOAD_LIMIT", 1)
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-old", body="Stop", blocked={"id": "w-old", "status": "in_progress"}, answered_at=NOW,
+    )
+    store.record_answer(
+        None, ask_id="g-new", body="Stop", blocked={"id": "w-new", "status": "in_progress"},
+        answered_at=NOW + timedelta(minutes=1),
+    )
+    asked: list[list[str]] = []
+
+    def load_issues(ids: list[str]) -> dict[str, dict[str, object]]:
+        asked.append(list(ids))
+        return {
+            iid: {"id": iid, "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=5))}
+            for iid in ids
+        }
+
+    issues = [{"id": "w-new", "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=5))}]
+    out = maintain(store, issues=issues, cfg=None, now=NOW + timedelta(hours=1), load_issues=load_issues)
+    assert asked == [["w-old"]]
+    assert out["resolved"] == 2
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["stop"]["met"] == 2
+    assert s["interventions"]["stop"]["pending"] == 0
+
+
+def test_answer_route_records_blocked_work_bead_not_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    import amaryl.backend as backend
+    import amaryl.rexapi as rexapi
+    from amaryl.web.security import payload_sha256
+
+    token_file = tmp_path / "local-token"
+    token_file.write_text("test-local-token\n")
+    token_file.chmod(0o600)
+    cfg = BoardConfig(
+        state_dir=tmp_path / "state", web_local_only=True,
+        web_local_token_file=token_file, web_local_token="test-local-token", cwd=tmp_path,
+    )
+    issues = {
+        "g-answer": {
+            "id": "g-answer", "status": "open", "issue_type": "gate", "await_type": "human",
+            "updated_at": _iso(NOW), "metadata": {"ask": "Ship it?"},
+            "dependents": [{"id": "w-answer"}],
+        },
+        "w-answer": {
+            "id": "w-answer", "status": "in_progress", "assignee": "alice",
+            "metadata": {"pr_number": 7},
+        },
+        "g-empty": {
+            "id": "g-empty", "status": "open", "issue_type": "gate", "await_type": "human",
+            "updated_at": _iso(NOW), "metadata": {"ask": "Anything?"}, "dependents": [],
+        },
+    }
+    monkeypatch.setattr(backend, "load_issue", lambda _cfg, iid: dict(issues[iid]) if iid in issues else None)
+    monkeypatch.setattr(backend, "get_cached_gate_deps", lambda *_a, **_k: ({}, True))
+    monkeypatch.setattr(
+        rexapi, "answer",
+        lambda _cfg, issue_id, *_a, **_k: {
+            "ok": True, "id": issue_id, "already_answered": False, "duplicate": False,
+            "message": "saved", "delivery": {"target": issue_id, "status": "started"},
+        },
+    )
+    with TestClient(create_app(cfg, start_poller=False)) as client:
+        client.headers["Authorization"] = "Bearer test-local-token"
+        store = client.app.state.effectiveness
+        for issue_id in ("g-answer", "g-empty"):
+            body = "Yes"
+            digest = payload_sha256({"body": body, "mode": "a", "lead": ""})
+            challenge = client.post(
+                "/api/auth/challenge",
+                json={"action": "answer", "issue_id": issue_id, "payload_sha256": digest},
+            ).json()["challenge_id"]
+            res = client.post(
+                "/api/answer",
+                json={"issue_id": issue_id, "body": body, "mode": "a", "lead": "", "challenge_id": challenge},
+            )
+            assert res.status_code == 200, res.text
+        conn = sqlite3.connect(store.db_path)
+        row = conn.execute(
+            "SELECT blocked_id, before_status, before_assignee, before_pr FROM interventions WHERE ask_id = ?",
+            ("g-answer",),
+        ).fetchone()
+        assert row == ("w-answer", "in_progress", "alice", "7")
+        assert conn.execute(
+            "SELECT 1 FROM interventions WHERE ask_id = ?", ("g-empty",),
+        ).fetchone() is None
+        conn.close()
 
 # --- Contract v1.1 explicit intents --------------------------------------------
 
