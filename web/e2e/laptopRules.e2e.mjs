@@ -153,7 +153,7 @@ const noHorizontalOverflow = (page) =>
     fail('overlay-1440: rail missing after Cmd+I')
   } else {
     log('overlay-1440: Cmd+I opens the rail')
-    // The rail's header is the Inbox | Feed strip with its Artifacts link. Selecting a row is
+    // The rail's header is the Inbox | Stage | Feed strip with its Artifacts link. Selecting a row is
     // overlay state and must not touch the pinned preference or reveal the docked unpin control.
     const rail = page.locator(RAIL)
     await assertRailTabs(rail, 'overlay-1440', fail, log)

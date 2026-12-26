@@ -1,8 +1,8 @@
 /**
- * Sessions chrome for the auto-follow column: the toolbar carries the Always on
- * toggle while the Artifact pane is closed, the narrow toolbar sheds the layout
- * switcher and needs-you words so its cells never overlap, and singlePane hides
- * the other panel instead of unmounting it.
+ * Sessions chrome after the auto-follow pivot: the Always on follow toggle is gone from
+ * the toolbar (the Right Rail Stage follows the focused pane on its own), the narrow
+ * toolbar still compacts whenever singlePane is on, and singlePane hides the other panel
+ * instead of unmounting it.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,31 +11,34 @@ import { fileURLToPath } from 'node:url'
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(`../src/${rel}`, import.meta.url)), 'utf-8')
 
-describe('Sessions toolbar follow toggle', () => {
+describe('Sessions toolbar has no auto-follow toggle', () => {
   const canvas = read('sessions/SessionCanvas.tsx')
   const app = read('App.tsx')
 
-  it('carries a persistent toggle while the pane is closed, pressed while following', () => {
-    assert.match(canvas, /followToggle\?: \{ on: boolean; onChange: \(on: boolean\) => void \} \| null/)
-    const button = canvas.slice(canvas.indexOf('data-testid="session-follow-toggle"') - 600, canvas.indexOf('data-testid="session-follow-toggle"') + 900)
-    assert.match(button, /aria-pressed=\{followToggle\.on \? 'true' : 'false'\}/)
-    assert.match(button, /onClick=\{\(\) => followToggle\.onChange\(!followToggle\.on\)\}/)
-    assert.match(button, /followToggle\.on \? 'Following' : 'Always on'/)
-    assert.match(button, /PinOff|Pin/)
+  it('never carries the old Always on toggle or follow state', () => {
+    assert.doesNotMatch(canvas, /session-follow-toggle/)
+    assert.doesNotMatch(canvas, /followToggle/)
+    assert.doesNotMatch(canvas, /Always on/)
+    assert.doesNotMatch(app, /showSessionFollowToggle/)
+    assert.doesNotMatch(app, /artifactFollow/)
+    assert.doesNotMatch(app, /setArtifactFollow/)
   })
 
-  it('App shows it only while the pane is closed beside a desktop session', () => {
-    assert.match(app, /const showSessionFollowToggle = sessionFollowToggleVisible\(\{/)
-    assert.match(app, /paneOpen: Boolean\(sidePaneContent\)/)
-    assert.match(app, /followToggle=\{showSessionFollowToggle \? \{ on: artifactFollow, onChange: setArtifactFollow \} : null\}/)
+  it('threads widget chip presentation and the Stage opener instead of a side-pane message id', () => {
+    assert.match(app, /const stageChipMode = railOpen && !isPhone/)
+    assert.match(app, /widgetsPresentation=\{stageChipMode \? 'chip' : 'inline'\}/)
+    assert.match(app, /onOpenStageWidgets=\{openStageWidgets\}/)
+    assert.doesNotMatch(app, /widgetsShownAsideId/)
+    assert.doesNotMatch(canvas, /widgetsShownAsideId/)
   })
 })
 
 describe('narrow Sessions toolbar layout', () => {
   const canvas = read('sessions/SessionCanvas.tsx')
 
-  it('compacts when singlePane or the canvas is narrow, hiding the layout switcher and needs words', () => {
-    assert.match(canvas, /const compactToolbar = single \|\| \(canvasWidth > 0 && canvasWidth < TOOLBAR_COMPACT_PX\)/)
+  it('compacts whenever singlePane is on, hiding the layout switcher and needs words', () => {
+    assert.match(canvas, /const compactToolbar = single\n/)
+    assert.doesNotMatch(canvas, /TOOLBAR_COMPACT_PX/)
     assert.match(canvas, /\{!compactToolbar && <LayoutSwitcher value=\{layoutChoice\} onChange=\{panes\.setLayoutChoice\} \/>\}/)
     assert.match(canvas, /\{!compactToolbar && <span className="max-lg:hidden">\{needsCount\} needs you<\/span>\}/)
     assert.match(canvas, /className="oc-topbar__right flex min-w-0 items-center justify-end gap-1\.5"/)

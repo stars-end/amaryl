@@ -1,12 +1,12 @@
 // Holding a value still while a pointer press is in progress.
 //
 // Pressing into a pane activates it on pointerdown (sessions/SessionCanvas.tsx), and
-// the Artifact pane beside Sessions follows the focused session. If the follow column
-// opened, closed or switched content between the pointer going down and its click
-// landing, the grid would reflow under the held pointer and the click would miss the
-// control it was aimed at. So the followed session is held still for the duration of
-// the press and adopted right after the click that ends it; keyboard focus has no
-// press around it and is adopted at once.
+// the Right Rail's Stage tab follows the focused pane. If the Stage switched content
+// between the pointer going down and its click landing, the rail (or a layout that
+// mirrors it) could reflow under the held pointer and the click would miss the control
+// it was aimed at. So the followed target is held still for the duration of the press
+// and adopted right after the click that ends it; keyboard focus has no press around it
+// and is adopted at once.
 //
 // Most presses change nothing (the click lands in the pane that was already focused):
 // those render nothing at all, so the hook costs a click only two listener calls.

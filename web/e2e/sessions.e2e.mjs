@@ -10,8 +10,8 @@
  *   1. every repo hue on screen (the sidebar's worker dots) is distinct;
  *   2. with slot 3 active, streaming + auto-scroll in slot 1 leaves slot 3
  *      active and slots 3-4 mounted exactly once;
- *   3. swapping agy <-> OpenCode through the pane overflow menu reflows no column
- *      (beyond the Artifact follow column opening for the focused OpenCode lead);
+ *   3. swapping agy <-> OpenCode through the pane overflow menu keeps every column
+ *      width within 2px;
  *   4. clicking an already-open worker in Active Workers changes no slot.
  *
  * The sidebar itself (no leads tree, Active Workers rows, stats, right-edge
@@ -23,7 +23,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { openSeededSessions, settleTier, slotsDoc, followColumnWidth, gridShareDrift } from './seedLayout.mjs'
+import { openSeededSessions, settleTier, slotsDoc } from './seedLayout.mjs'
 import { READ_SLOTS_EXPR, expandWorkers, hasSlot } from './slotsDocument.mjs'
 
 /** The four fixture sessions, one per column, so no gate depends on rank order. */
@@ -180,15 +180,10 @@ async function moveToSlot(page, from, to) {
   if (after.slots[2] !== before.slots[2] || after.slots[3] !== '') fail(`swap: slots 3/4 changed (${after.slots.join(',')})`)
   if (after.visible !== 4) fail(`swap: layout left the four-slot preset (visible=${after.visible})`)
   if (after.visible === 4 && after.widths.length === 4) {
-    // The swap itself must not reflow the grid. The last "Move to slot" click lands in the pane
-    // it moved, so the OpenCode lead is focused at the end, and on an ultrawide the Artifact pane
-    // follows it: the seeded gallery's newest artifact ("Pricing spec") is its own, so the follow
-    // column opens and narrows every track alike. Shares of the grid, then: any track moving
-    // against the others is a reflow bug.
-    const drift = gridShareDrift(before.widths, after.widths)
-    const paneW = await followColumnWidth(page)
-    if (drift) fail(`swap: a column moved against the others (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
-    else log(`every column held its share of the grid across the swap (${paneW > 0 ? `the follow column is open at ${paneW.toFixed(0)}px` : 'no follow column'}; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
+    let worst = 0
+    for (let i = 0; i < 4; i += 1) worst = Math.max(worst, Math.abs(after.widths[i] - before.widths[i]))
+    if (worst >= 2) fail(`swap: a column moved ${worst.toFixed(2)}px (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
+    else log(`every column width held within 2px across the swap (worst ${worst.toFixed(2)}px; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
   }
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'sessions-4x1-3440x1440.png') })
   await ctx.close()

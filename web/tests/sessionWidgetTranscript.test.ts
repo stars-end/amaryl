@@ -66,17 +66,36 @@ describe('a chat turn with a valid widget block', () => {
     assert.match(html, /data-session-widgets="2"/)
   })
 
-  it('shows the widgets once, not twice, when the side pane beside the session already has them', () => {
-    const html = render({ text, widgets: [{ index: 0, widget: CHOICES }] }, { widgetsShownAsideId: 'm1' })
+  it('collapses to a one-line chip that opens the Stage while the rail is open on a desktop', () => {
+    const html = render({ text, widgets: [{ index: 0, widget: CHOICES }] }, { widgetsPresentation: 'chip', onOpenStageWidgets: () => {} })
     assert.doesNotMatch(html, /amaryl-widget/)
     assert.doesNotMatch(html, /data-testid="session-inline-widgets"/)
     assert.match(html, /Here is the choice\./)
+    assert.match(html, /Anything else\?/)
+    const chip = /<button[^>]*data-testid="session-widget-chip"[^>]*>/.exec(html)
+    assert.ok(chip, 'the turn renders the chip button')
+    assert.match(chip[0], /data-message-id="m1"/)
+    assert.match(chip[0], /data-widget-count="1"/)
+    assert.match(html, /Cut over\?/, 'the chip names the widget by its own title')
+    assert.match(html, /Open in Stage/)
+    assert.doesNotMatch(html, /data-testid="widget-choices"/, 'the widget itself is only on the Stage, never twice')
   })
 
-  it('keeps an older widget turn inline while the side pane shows only the latest message', () => {
-    const html = render({ text, widgets: [{ index: 0, widget: CHOICES }] }, { widgetsShownAsideId: 'm-latest' })
+  it('shows the widget count on the chip when a turn carries more than one', () => {
+    const two = `Intro\n\n${block(CHOICES)}\n\n${block(KPI)}`
+    const html = render({ text: two, widgets: [{ index: 0, widget: CHOICES }, { index: 1, widget: KPI }] }, { widgetsPresentation: 'chip' })
+    const chip = /<button[^>]*data-testid="session-widget-chip"[^>]*>/.exec(html)
+    assert.ok(chip)
+    assert.match(chip[0], /data-widget-count="2"/)
+    assert.match(html, /\+1/)
+    assert.doesNotMatch(html, /data-testid="session-inline-widgets"/)
+  })
+
+  it('keeps widgets inline when the rail is closed or on a phone (presentation inline)', () => {
+    const html = render({ text, widgets: [{ index: 0, widget: CHOICES }] }, { widgetsPresentation: 'inline' })
     assert.match(html, /data-testid="session-inline-widgets"/)
     assert.match(html, /data-testid="widget-choices"/)
+    assert.doesNotMatch(html, /data-testid="session-widget-chip"/)
     assert.doesNotMatch(html, /amaryl-widget/)
   })
 

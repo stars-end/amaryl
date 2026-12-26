@@ -2,9 +2,10 @@
  * Binding behavioural gate for the artifact gallery (#/artifacts) and its entry from the
  * right rail's header.
  *
- *   - the rail's header is the Inbox | Feed tab strip with an Artifacts link beside it.
- *     The link goes to #/artifacts and is marked current there; it owns no panel, so on
- *     that route the rail still shows its Inbox or Feed pane and the tabs still switch
+ *   - the rail's header is the Inbox | Stage | Feed tab strip with an Artifacts link
+ *     beside it. The link goes to #/artifacts and is marked current there; it owns no
+ *     panel, so on that route the rail still shows its Inbox, Stage or Feed pane and the
+ *     tabs still switch
  *     (gated at 3440x1440, where the rail docks);
  *   - below 1600px the rail is an overlay, and the Artifacts link closes it on its way to
  *     the gallery, which needs the whole width (gated at 1440x900);
@@ -282,7 +283,7 @@ const frameFacts = (page) =>
   await ctx.close()
 }
 
-// ---- 4. 3440x1440: the rail stays a working Inbox | Feed rail on #/artifacts ----------------
+// ---- 4. 3440x1440: the rail stays a working Inbox | Stage | Feed rail on #/artifacts ---------
 // At this width the rail docks as a column beside the main view. The gallery is the main
 // view, so the rail beside it is the ordinary one: the route is marked on the Artifacts
 // link, and takes nothing away from the panes.

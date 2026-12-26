@@ -1,7 +1,10 @@
 /**
- * The right rail's header: the Inbox | Feed tab strip, with an Artifacts link beside it.
+ * The right rail's header: the Inbox | Stage | Feed tab strip, with an Artifacts link
+ * beside it.
  *
  * - Inbox is the unified inbox already stacked in the rail (unchanged).
+ * - Stage is the focused session's newest published artifact, or its latest widget turn,
+ *   following the focused pane on its own; a live dot marks it while there is content.
  * - Feed re-mounts the existing `FeedDrawer` embedded in the rail.
  * - Artifacts is a route, not a third pane in a 440-480px rail: it is a LINK to
  *   `#/artifacts`, where the gallery has room for a list and a viewer. A link, not a tab:
@@ -18,8 +21,8 @@ const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 const rail = readFileSync(new URL('../src/shell/InboxRail.tsx', import.meta.url), 'utf8')
 const dock = readFileSync(new URL('../src/lib/feedDock.ts', import.meta.url), 'utf8')
 
-const TABS = ['inbox', 'feed'] as const
-const LABEL = { inbox: 'Inbox', feed: 'Feed' } as const
+const TABS = ['inbox', 'stage', 'feed'] as const
+const LABEL = { inbox: 'Inbox', stage: 'Stage', feed: 'Feed' } as const
 
 const tagOf = (tab: string): string => {
   const m = new RegExp(`<button\\b[^>]*data-testid="inbox-rail-tab-${tab}"[^>]*>`).exec(rail)
@@ -28,7 +31,7 @@ const tagOf = (tab: string): string => {
 }
 
 describe('right rail tabs', () => {
-  it('is one tablist of exactly Inbox, Feed, in that order', () => {
+  it('is one tablist of exactly Inbox, Stage, Feed, in that order', () => {
     assert.equal((rail.match(/role="tablist"/g) || []).length, 1, 'exactly one tablist')
     const order = [...rail.matchAll(/data-testid="inbox-rail-tab-([a-z]+)"/g)].map((m) => m[1])
     assert.deepEqual(order, TABS)
@@ -62,12 +65,22 @@ describe('right rail tabs', () => {
     assert.match(rail, /<UnifiedInboxView[\s\S]*?layout="stacked"/)
   })
 
-  it('renders a Feed panel, labelled by its tab, that shows the feed only while that tab is selected', () => {
-    // `App` builds the FeedDrawer element and hands it to the rail as one node, so every
-    // Feed prop stays wired in one place; the rail only owns which tab is showing. The body
-    // is Inbox's panel or Feed's, never both and never neither.
-    const body = /\{tab === 'inbox' \? \([\s\S]*?\) : \([\s\S]*?\{feed\}[\s\S]*?\)\}/.exec(rail)
-    assert.ok(body, "the rail's body switches on the tab between the Inbox and Feed panels")
+  it('renders Stage and Feed panels, labelled by their tabs, showing one panel at a time', () => {
+    // `App` builds the Stage and FeedDrawer elements and hands them to the rail as nodes,
+    // so every prop stays wired in one place; the rail only owns which tab is showing. The
+    // body is Inbox's panel, Stage's, or Feed's, never two and never none.
+    const body = /\{tab === 'inbox' \? \([\s\S]*?\) : tab === 'stage' \? \([\s\S]*?\{stage\}[\s\S]*?\) : \([\s\S]*?\{feed\}[\s\S]*?\)\}/.exec(rail)
+    assert.ok(body, "the rail's body switches on the tab between the Inbox, Stage and Feed panels")
+  })
+
+  it('marks the Stage tab with a subtle live dot while the focused session has content', () => {
+    const stageTab = tagOf('stage')
+    assert.match(stageTab, /id="inbox-rail-tab-stage"/)
+    const stageButton = rail.slice(rail.indexOf('data-testid="inbox-rail-tab-stage"') - 300, rail.indexOf('data-testid="inbox-rail-tab-stage"') + 900)
+    assert.match(stageButton, /\{stageLive && \(/)
+    assert.match(stageButton, /data-testid="inbox-rail-stage-live"/)
+    assert.match(stageButton, /bg-\[var\(--color-live\)\]/)
+    assert.match(stageButton, /aria-hidden/)
   })
 
   it('mounts the existing FeedDrawer embedded, never as its own overlay or sheet', () => {
@@ -97,9 +110,9 @@ describe('right rail tabs', () => {
     assert.doesNotMatch(rail, /inbox-rail-tab-artifacts/)
   })
 
-  it('keeps the link out of the tablist, so it is not read as a third tab', () => {
-    // The design doc's rail is tabbed Inbox | Feed (decision-inbox.md 5.2). Artifacts is a
-    // sibling beside that list: inside it, a link would be announced as one of its tabs.
+  it('keeps the link out of the tablist, so it is not read as another tab', () => {
+    // The rail is tabbed Inbox | Stage | Feed. Artifacts is a sibling beside that list:
+    // inside it, a link would be announced as one of its tabs.
     const header = /<header\b[^>]*>([\s\S]*?)<\/header>/.exec(rail)
     assert.ok(header, 'the rail has a header')
     const list = /<div role="tablist"[^>]*>([\s\S]*?)<\/div>/.exec(rail)
@@ -127,11 +140,11 @@ describe('right rail tabs', () => {
   })
 
   it('remembers the chosen pane, and only a pane', () => {
-    assert.match(dock, /export type RailTab = 'inbox' \| 'feed'/)
+    assert.match(dock, /export type RailTab = 'inbox' \| 'stage' \| 'feed'/)
     assert.doesNotMatch(dock, /'artifacts'/, 'a route is never a value of the pane state')
     assert.match(dock, /export function loadRailTab\(/)
     assert.match(dock, /export function saveRailTab\(/)
-    assert.match(dock, /const RAIL_TABS: readonly RailTab\[\] = \['inbox', 'feed'\]/)
+    assert.match(dock, /const RAIL_TABS: readonly RailTab\[\] = \['inbox', 'stage', 'feed'\]/)
   })
 
   it('never pins the pane to the route, so the rail is never blank on #/artifacts', () => {

@@ -47,7 +47,7 @@ These hold for every version and every agent platform.
 | Work view per owner: in flight, stuck, shipped (read-only) | Shipped (0.8) |
 | Founder intents: create one `founder-intent` item with `requested_by` metadata, nothing else | Approved, not built |
 | Artifact gallery: `#/artifacts` with per-repo filter, viewer, carousel, Pick, and annotations (image, text, HTML) | Shipped |
-| Right rail: Inbox and Feed tabs with an Artifacts route link | Shipped |
+| Right rail: Inbox, Stage and Feed tabs with an Artifacts route link | Shipped |
 | Two-key decisions: an ordinary ask whose evidence lists the batch | Covered by asks |
 | Widgets: strict `amaryl-widget` blocks in session replies (choices, compare, table, diagram, gallery, kpi_strip, chart, diff, checklist) | Protocol v1 defined; parser shipped; web transcript draws them |
 | Screen layer: Textual now; a thin OpenTUI or small web frontend later | Textual shipped; web PWA spec in [WEB_SPEC.md](WEB_SPEC.md) |
@@ -59,7 +59,7 @@ These hold for every version and every agent platform.
 | Decisions | Shows open asks; records answers; parks or defers | Decides; edits a recorded answer |
 | Work | Shows work per owner, read-only; creates a founder intent | Assigns, claims, prioritizes, schedules or starts work |
 | Agents | Knows owners by Beads actor | Chats with agents; knows sessions, tabs, models or platforms |
-| Sessions | Shows a session's transcript, including validated widgets | Treats a session reply as a decision; renders a widget that failed validation |
+| Sessions | Shows a session's transcript, including validated widgets, and a Right Rail Stage for the focused session's latest widgets or newest artifact | Treats a session reply as a decision; renders a widget that failed validation |
 
 ## Session widgets (protocol v1)
 
@@ -110,7 +110,11 @@ unaffected. The message carries `widgets[]` (validated, in document order) and
 `widget_rejections[]` (block index and a reason code, never the block's
 content), so the board can leave a validated block's raw JSON out of the
 transcript (it draws the widget in its place) and keep a rejected one as the
-ordinary code block it is, and an agent can see why its widget did not render.
+ordinary code block it is, and an agent can see why its widget did not render. The
+Right Rail's Stage tab follows the focused session, showing its newest published
+artifact or else the widgets of its latest reply; with the rail open on a desktop the
+focused transcript may collapse those widgets to a one-line chip that selects that reply
+on the Stage, while with the rail closed or on a phone they stay inline.
 
 Limits live in the schema file and the constants at the top of
 `amaryl/widgets.py`; the tests check the two against each other.

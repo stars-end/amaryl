@@ -38,7 +38,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { followColumnDrift, followColumnWidth, gridShareDrift, openSeededSessions, slotsDoc } from './seedLayout.mjs'
+import { openSeededSessions, slotsDoc } from './seedLayout.mjs'
 import { READ_SLOTS_EXPR, hasSlot, waitForSessionModel } from './slotsDocument.mjs'
 
 const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
@@ -203,13 +203,11 @@ await gate('2. Picking a session open in column M swaps the two columns', async 
   else log('four distinct sessions stay on screen (no duplicate, no blank column)')
   if (after.visible !== 4) fail(`swap: layout left the four-slot preset (visible=${after.visible})`)
   if (after.active !== 0) fail(`swap: the picking column should stay active (active=${after.active + 1})`)
-  // Widths as shares of the grid: the follow column may open or close for the focused session,
-  // narrowing or widening every track alike; no track may move against the others.
   if (after.widths.length === 4 && before.widths.length === 4) {
-    const drift = gridShareDrift(before.widths, after.widths)
-    const paneW = await followColumnWidth(page)
-    if (drift) fail(`swap: a column moved against the others (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
-    else log(`every column held its share of the grid across the swap (${paneW > 0 ? `follow column ${paneW.toFixed(0)}px open` : 'no follow column'}; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
+    let worst = 0
+    for (let i = 0; i < 4; i += 1) worst = Math.max(worst, Math.abs(after.widths[i] - before.widths[i]))
+    if (worst >= 2) fail(`swap: a column moved ${worst.toFixed(2)}px (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
+    else log(`every column width held within 2px across the swap (worst ${worst.toFixed(2)}px)`)
   }
   // A swap is a trade, not a replace: nothing is pushed on the back stack.
   await page.keyboard.press('Control+Shift+[')
@@ -253,11 +251,11 @@ await gate('3. Picking an unopened session replaces only that column; Cmd+[ rest
   const restored = await state(page)
   if (JSON.stringify(restored.slots) !== JSON.stringify(before.slots)) fail(`undo: slots are ${restored.slots.join(',')}, expected ${before.slots.join(',')}`)
   else log('Cmd+[ restored the displaced session into column 2')
-  if (restored.widths.length === 4 && before.widths.length === 4) {
-    const drift = gridShareDrift(before.widths, restored.widths)
-    const paneW = await followColumnWidth(page)
-    if (drift) fail(`undo: a column moved against the others (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${restored.widths.map((w) => w.toFixed(1)).join('/')})`)
-    else log(`every column held its share of the grid across replace + undo (${paneW > 0 ? `follow column ${paneW.toFixed(0)}px open` : 'no follow column'}; ${restored.widths.map((w) => w.toFixed(0)).join(' / ')})`)
+  if (restored.widths.length === 4) {
+    let worst = 0
+    for (let i = 0; i < 4; i += 1) worst = Math.max(worst, Math.abs(restored.widths[i] - before.widths[i]))
+    if (worst >= 2) fail(`undo: a column moved ${worst.toFixed(2)}px`)
+    else log(`every column width held within 2px across replace + undo (worst ${worst.toFixed(2)}px)`)
   }
   await ctx.close()
 })
@@ -704,10 +702,11 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
     const sameMounts = (a, b) =>
       Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v)
     const assertStable = (label, snap) => {
-      // Boxes may differ only by the Artifact follow column opening or closing for the focused
-      // session (a uniform narrowing or widening of the grid); anything else is a move.
-      const boxProblem = followColumnDrift(baseline, snap)
-      if (boxProblem) fail(`${c.name} ${label}: ${boxProblem}`)
+      const badBoxes = (want, got, what) =>
+        JSON.stringify(want) !== JSON.stringify(got) &&
+        `${label}: ${what} boxes moved ${JSON.stringify(want)} -> ${JSON.stringify(got)}`
+      const boxProblem = badBoxes(baseline.containers, snap.containers, 'column') || badBoxes(baseline.frames, snap.frames, 'pane-frame')
+      if (boxProblem) fail(`${c.name} ${boxProblem}`)
       if (snap.sameContainers.some((x) => !x) || snap.sameFrames.some((x) => !x)) {
         fail(`${c.name}: ${label}: an outer cell or pane frame was replaced (containers ${JSON.stringify(snap.sameContainers)}, frames ${JSON.stringify(snap.sameFrames)})`)
       }
@@ -862,9 +861,8 @@ await gate('9. In-slot switch keeps sibling boxes, DOM nodes and outer frames mo
     const { samples } = sampled
     const badSample = samples.find(
       (s) =>
-        // The follow column may open or close mid-sample when the focused session changes;
-        // every other box change is a move.
-        followColumnDrift(baseline, s) !== null ||
+        JSON.stringify(s.containers) !== JSON.stringify(baseline.containers) ||
+        JSON.stringify(s.frames) !== JSON.stringify(baseline.frames) ||
         !sameMounts(baseline.mounts, s.mounts) ||
         (s.toastLayer && !['absolute', 'fixed'].includes(s.toastLayer.position)),
     )

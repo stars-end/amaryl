@@ -1,10 +1,10 @@
 /**
- * The Artifact pane's follow column is held still while a pointer press is in progress
- * (lib/pointerHold.ts). Pressing into a pane activates it on pointerdown, and the follow
- * column opening, closing or switching content between the pointer going down and its
- * click landing would reflow the grid under the pointer, so the click would miss the
- * control it was aimed at. The followed session is adopted right after the press ends;
- * keyboard focus (no press around it) is adopted at once.
+ * The Right Rail Stage's followed target is held still while a pointer press is in
+ * progress (lib/pointerHold.ts). Pressing into a pane activates it on pointerdown, and
+ * the Stage switching content between the pointer going down and its click landing could
+ * reflow the rail or canvas under the pointer, so the click would miss the control it was
+ * aimed at. The followed session is adopted right after the press ends; keyboard focus
+ * (no press around it) is adopted at once.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'

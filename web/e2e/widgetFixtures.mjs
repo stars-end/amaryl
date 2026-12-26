@@ -331,8 +331,8 @@ export const HOSTILE_TAIL = {
 
 
 /**
- * The raw-fence transcript fixture for the chat panes and the side pane's
- * auto-follow: what a real server hands back when an agent writes widget
+ * The raw-fence transcript fixture for the chat panes and the Right Rail
+ * Stage: what a real server hands back when an agent writes widget
  * blocks into its reply. The `text` keeps the raw fences (the server never
  * rewrites a message); it attaches `widgets[]` for exactly the fences that
  * validated and `widget_rejections[]` for the ones that did not.

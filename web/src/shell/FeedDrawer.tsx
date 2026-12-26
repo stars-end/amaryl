@@ -51,7 +51,7 @@ interface Props {
   pinned: boolean
   /** At wide and above the pinned Feed docks as a flex column in the App shell (no fixed overlay). */
   docked?: boolean
-  /** Rendered inside the ultrawide Inbox | Feed rail instead of its own aside/sheet. */
+  /** Rendered inside the ultrawide Inbox | Stage | Feed rail instead of its own aside/sheet. */
   embedded?: boolean
   passkey: boolean
   needs: QueueItem[]

@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import {
   hasSessionWidgets,
   latestSessionWidgets,
+  sessionWidgetTurns,
   splitSessionWidgets,
   widgetFenceSpans,
 } from '../src/lib/sessionWidgets.ts'
@@ -135,5 +136,30 @@ describe('hasSessionWidgets and latestSessionWidgets', () => {
   it('is null when no assistant message carries widgets, and ignores a user message that claims some', () => {
     assert.equal(latestSessionWidgets([]), null)
     assert.equal(latestSessionWidgets([{ id: 'u', role: 'user', text: block(CHOICES), widgets: [entry(0)] }]), null)
+  })
+
+  it('lists every assistant widget turn oldest first, with prose stripped of promoted fences', () => {
+    const turns = sessionWidgetTurns(messages)
+    assert.deepEqual(turns.map((t) => t.messageId), ['m2', 'm3'])
+    assert.equal(turns[0]?.text, 'Older')
+    assert.equal(turns[1]?.text, 'Newer')
+    assert.equal(turns[1]?.widgets[0]?.widget, CHOICES)
+    // A user message that claims widgets is never a turn.
+    assert.deepEqual(
+      sessionWidgetTurns([
+        { id: 'u', role: 'user', text: block(CHOICES), widgets: [entry(0)] },
+        { id: 'a', role: 'assistant', text: block(TABLE), widgets: [entry(0, TABLE)] },
+      ]).map((t) => t.messageId),
+      ['a'],
+    )
+  })
+
+  it('keeps a rejected fence in a turn\'s prose and drops turns with no promoted widgets', () => {
+    const text = ['A', '', block(CHOICES), '', block({ kind: 'nope' })].join('\n')
+    const turns = sessionWidgetTurns([{ id: 'm', role: 'assistant', text, widgets: [entry(0)] }])
+    assert.equal(turns.length, 1)
+    assert.match(turns[0]!.text, /nope/)
+    assert.doesNotMatch(turns[0]!.text, /Ship it\?/)
+    assert.deepEqual(sessionWidgetTurns([{ id: 'm', role: 'assistant', text: 'plain', widgets: [] }]), [])
   })
 })

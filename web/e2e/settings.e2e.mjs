@@ -768,7 +768,7 @@ for (const vp of VIEWPORTS) {
     await page.waitForLoadState('networkidle')
     await page.waitForTimeout(300)
 
-    // The rail's header is the Inbox | Feed strip with its Artifacts link, and the rail still
+    // The rail's header is the Inbox | Stage | Feed strip with its Artifacts link, and the rail still
     // never carries the persistent Push alerts card.
     await page.keyboard.press('Control+i')
     const rail = page.locator('[data-testid="inbox-rail"]')

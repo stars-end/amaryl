@@ -244,8 +244,11 @@ Widget validation and the protocol are in [SPEC.md](SPEC.md#session-widgets-prot
   whole-message payload, never from client-side parsing. The client renders a
   `widgets[]` entry by `kind` and never renders a rejected block as rich.
 - In a session transcript, the fences listed in `widgets[]` are left out of the
-  markdown and each widget is drawn in their place (or once in the Artifact
-  side pane when it follows the session); every other fence stays markdown.
+  markdown and each widget is drawn in their place. With the right rail open on a
+  desktop the focused pane instead draws a one-line chip for that reply (kind icon,
+  title, widget count, **Open in Stage**) that selects the reply on the Stage tab;
+  with the rail closed or on a phone the widgets stay inline. Every other fence stays
+  markdown.
 - A rejected block stays as the plain markdown code block the client already
   shows; `widget_rejections[].reason` may be shown as a quiet tooltip.
 
@@ -434,20 +437,34 @@ The bare `#/review` route still reads `/api/review`.
 
 ### Right rail strip
 
-The App shell has one right rail. Its header is a tablist of two tabs,
-**Inbox** and **Feed**, with an **Artifacts** link beside the tablist (Inbox |
-Feed, then Artifacts):
+The App shell has one right rail. Its header is a tablist of three tabs,
+**Inbox**, **Stage** and **Feed**, with an **Artifacts** link beside the tablist
+(Inbox | Stage | Feed, then Artifacts):
 
 - **Inbox** (default, remembered under `amaryl.inbox.rail.tab.v1`) shows the
   unified inbox stacked: the same four sections, list above reading pane, same
   answer writer as Home.
+- **Stage** follows the focused pane on its own and shows that session's newest
+  published artifact, or failing that the widgets of its latest reply. Its compact
+  header carries the pane and session label, a quick switcher when the session has
+  an artifact and a widget turn (or several recent widget turns), the rail's expand
+  toggle at ultrawide, and a jump to the artifact's full viewer. A live dot marks
+  the tab while the focused session has something to show. An empty Stage offers
+  quick jumps to the other open panes that have widgets or an owned artifact. The
+  Stage follows pointer focus only after the click that focused the pane lands
+  (`useHeldWhilePointer`), and keyboard focus immediately.
 - **Feed** shows the existing `FeedDrawer` embedded in the rail, never as a
   second rail, overlay or sheet.
 - **Artifacts** is a route link (`<a href="#/artifacts">`), not a tab and not a
   pane: it owns no panel, is marked `aria-current="page"` while `#/artifacts`
-  is showing, and leaves the Inbox/Feed pane untouched so the rail still works
-  on that route. Below `1600px` the rail is a dismissible overlay and the link
-  closes it on the way to the gallery; a docked rail stays open.
+  is showing, and leaves the Inbox/Stage/Feed pane untouched so the rail still
+  works on that route. Below `1600px` the rail is a dismissible overlay and the
+  link closes it on the way to the gallery; a docked rail stays open.
+
+A published artifact opened by hand from the Inbox (or an artifact arrival toast)
+still opens in the separate Artifact side pane beside the owning session, with its
+1/3, 1/2 and Full width choices and its phone sheet; that pane never follows focus
+on its own.
 
 The rail is a docked `440–480px` column at `1600px` and wider when open, and a
 dismissible overlay below `1600px`. Its width persists under

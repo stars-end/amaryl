@@ -1,14 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import type { ArtifactManifest } from '../src/lib/artifactsGallery.ts'
 import {
-  ARTIFACT_FOLLOW_PINNED_KEY,
-  artifactFollowsByDefault,
-  loadArtifactFollowPin,
-  saveArtifactFollowPin,
-  resolveSidePaneContent,
-  sessionFollowToggleVisible,
   FEED_CLOSED_KEY,
   FEED_PINNED_KEY,
   initialFeedState,
@@ -198,7 +191,7 @@ describe('right rail width prefs', () => {
     assert.doesNotMatch(app, /if \(!railOverlay\) saveFeedClosed/)
     assert.doesNotMatch(app, /if \(railOverlay\) return/)
     // The rail renders the unified inbox stacked: list above pane. Its header carries the
-    // Inbox | Feed tab strip and the Artifacts link beside it (railTabs.test.ts); the resizable
+    // Inbox | Stage | Feed tab strip and the Artifacts link beside it (railTabs.test.ts); the resizable
     // two-panel split it once had is gone for good.
     assert.match(rail, /INBOX_RAIL_KEY/)
     assert.match(rail, /<UnifiedInboxView[\s\S]*?layout="stacked"/)
@@ -255,8 +248,8 @@ describe('right rail width prefs', () => {
 })
 
 describe('right rail pane prefs', () => {
-  // The pane is Inbox or Feed and nothing else. Artifacts is a route: the rail's link to it
-  // is marked while #/artifacts shows, and the pane stays whatever the founder chose.
+  // The pane is Inbox, Stage or Feed and nothing else. Artifacts is a route: the rail's link
+  // to it is marked while #/artifacts shows, and the pane stays whatever the founder chose.
   const store = new Map<string, string>()
   const fakeStorage = {
     getItem: (key: string) => store.get(key) ?? null,
@@ -277,6 +270,9 @@ describe('right rail pane prefs', () => {
     saveRailTab('feed', fakeStorage)
     assert.equal(store.get(RAIL_TAB_KEY), 'feed')
     assert.equal(loadRailTab(fakeStorage), 'feed')
+    saveRailTab('stage', fakeStorage)
+    assert.equal(store.get(RAIL_TAB_KEY), 'stage')
+    assert.equal(loadRailTab(fakeStorage), 'stage')
     saveRailTab('inbox', fakeStorage)
     assert.equal(loadRailTab(fakeStorage), 'inbox')
     store.clear()
@@ -287,6 +283,8 @@ describe('right rail pane prefs', () => {
     // pane: left standing it would name a panel the rail does not render.
     assert.equal(normalizeRailTab('artifacts'), 'inbox')
     assert.equal(loadRailTab(of('artifacts')), 'inbox')
+    assert.equal(normalizeRailTab('stage'), 'stage')
+    assert.equal(loadRailTab(of('stage')), 'stage')
     for (const junk of ['', 'nope', 'INBOX', 'feed ', 'null', '[object Object]']) assert.equal(loadRailTab(of(junk)), 'inbox', JSON.stringify(junk))
     assert.equal(loadRailTab(of(null)), 'inbox')
     assert.equal(loadRailTab(null), 'inbox', 'no storage at all')
@@ -294,150 +292,5 @@ describe('right rail pane prefs', () => {
     assert.equal(loadRailTab(broken), 'inbox', 'unreadable storage reads as Inbox')
     assert.doesNotThrow(() => saveRailTab('inbox', null))
     assert.doesNotThrow(() => saveRailTab('feed', broken))
-  })
-})
-
-describe('Artifact pane auto-follow pin', () => {
-  const store = new Map<string, string>()
-  const fakeStorage = {
-    getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      store.set(key, value)
-    },
-  }
-
-  it('keeps its own storage key and remembers the choice across a reload', () => {
-    store.clear()
-    assert.equal(ARTIFACT_FOLLOW_PINNED_KEY, 'amaryl.artifact.follow.v1')
-    assert.equal(loadArtifactFollowPin(fakeStorage), null, 'untouched reads as null')
-    saveArtifactFollowPin(true, fakeStorage)
-    assert.equal(store.get(ARTIFACT_FOLLOW_PINNED_KEY), '1')
-    assert.equal(loadArtifactFollowPin(fakeStorage), true)
-    saveArtifactFollowPin(false, fakeStorage)
-    assert.equal(loadArtifactFollowPin(fakeStorage), false)
-    store.clear()
-  })
-
-  it('reads junk, a missing key and unreadable storage as untouched, and saving never throws', () => {
-    const of = (raw: string | null) => ({ getItem: (k: string) => (k === ARTIFACT_FOLLOW_PINNED_KEY ? raw : null) })
-    for (const junk of ['', 'yes', 'TRUE ', '0 ', '[object Object]']) assert.equal(loadArtifactFollowPin(of(junk)), null, JSON.stringify(junk))
-    assert.equal(loadArtifactFollowPin(of(null)), null)
-    assert.equal(loadArtifactFollowPin(null), null, 'no storage at all')
-    const broken = { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('denied') } }
-    assert.equal(loadArtifactFollowPin(broken), null)
-    assert.doesNotThrow(() => saveArtifactFollowPin(true, broken))
-  })
-
-  it('follows by default on an ultrawide only, and the stored choice always wins', () => {
-    assert.equal(artifactFollowsByDefault(null, 3440), true, 'untouched on a 3440 ultrawide: on')
-    assert.equal(artifactFollowsByDefault(null, ULTRA_PX), true, 'the first ultrawide pixel')
-    assert.equal(artifactFollowsByDefault(null, ULTRA_PX - 1), false, 'just below it: off')
-    assert.equal(artifactFollowsByDefault(null, 1440), false, 'untouched on a laptop: off')
-    assert.equal(artifactFollowsByDefault(null, 390), false, 'untouched on a phone: off')
-    assert.equal(artifactFollowsByDefault(true, 390), true, 'pinned on stays on wherever there is room')
-    assert.equal(artifactFollowsByDefault(false, 3440), false, 'pinned off stays off')
-  })
-
-  it('offers the toolbar follow toggle only while the pane is closed beside a desktop session', () => {
-    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 1440 }), true, 'laptop, pane closed')
-    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 3440 }), true, 'ultrawide, pane closed')
-    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: true, workspaceWidth: 1440 }), false, 'the pane header owns the pin while it is open')
-    assert.equal(sessionFollowToggleVisible({ onSessionRoute: false, paneOpen: false, workspaceWidth: 1440 }), false, 'not on another route')
-    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 390 }), false, 'the phone sheet never follows')
-    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 0 }), false, 'not measured yet')
-  })
-})
-
-describe('what the Artifact pane shows (resolveSidePaneContent)', () => {
-  const hex = (n: number) => n.toString(16).padStart(64, '0')
-  const artifact = (n: number, over: Record<string, unknown> = {}): ArtifactManifest => ({
-    id: hex(n),
-    repo: 'repo-one',
-    ownerTarget: 'repo-one:oc',
-    ownerHarness: 'opencode',
-    title: `Artifact ${n}`,
-    createdAt: `2026-06-0${n}T12:00:00Z`,
-    status: 'ready',
-    files: [],
-    widgets: [],
-    ...over,
-  }) as ArtifactManifest
-  const targets = [
-    { target_name: 'repo-one:oc', app: 'opencode', session_id: 'ses-1' },
-    { target_name: 'repo-two:agy', app: 'antigravity' },
-  ]
-  const widgetMessage = { messageId: 'm9', widgets: [{ index: 0, widget: { kind: 'choices' } }] }
-
-  it('shows the artifact opened by hand, ahead of anything followed', () => {
-    const out = resolveSidePaneContent({
-      openedId: hex(1),
-      artifacts: [artifact(1), artifact(2)],
-      targets,
-      focusedTarget: 'repo-one:oc',
-      follow: true,
-      widgetMessage,
-    })
-    assert.equal(out?.kind, 'artifact')
-    assert.equal(out?.source, 'opened')
-    assert.equal(out?.kind === 'artifact' && out.manifest.id, hex(1))
-  })
-
-  it('an opened artifact that left the listing no longer holds the pane', () => {
-    const out = resolveSidePaneContent({
-      openedId: hex(404),
-      artifacts: [artifact(1)],
-      targets,
-      focusedTarget: 'repo-one:oc',
-      follow: false,
-      widgetMessage,
-    })
-    assert.equal(out, null)
-  })
-
-  it('following shows the focused session\'s newest published artifact', () => {
-    const out = resolveSidePaneContent({
-      openedId: null,
-      artifacts: [artifact(1), artifact(3), artifact(2)],
-      targets,
-      focusedTarget: 'repo-one:oc',
-      follow: true,
-      widgetMessage,
-    })
-    assert.equal(out?.kind, 'artifact')
-    assert.equal(out?.source, 'follow')
-    assert.equal(out?.kind === 'artifact' && out.manifest.id, hex(3))
-  })
-
-  it('following falls back to the session\'s latest widgets when it owns no artifact', () => {
-    const out = resolveSidePaneContent({
-      openedId: null,
-      artifacts: [artifact(1)],
-      targets,
-      focusedTarget: 'repo-two:agy',
-      follow: true,
-      widgetMessage,
-    })
-    assert.deepEqual(out, { kind: 'widgets', source: 'follow', messageId: 'm9' })
-  })
-
-  it('a draft or failed artifact is not followed, and another session\'s artifact never is', () => {
-    const drafts = [artifact(1, { status: 'draft' }), artifact(2, { status: 'failed' }), artifact(3, { ownerTarget: 'repo-two:agy', repo: 'repo-two' })]
-    const out = resolveSidePaneContent({
-      openedId: null,
-      artifacts: drafts,
-      targets,
-      focusedTarget: 'repo-one:oc',
-      follow: true,
-      widgetMessage: null,
-    })
-    assert.equal(out, null)
-  })
-
-  it('shows nothing when not following, off the session, with no widgets, or with nothing to show', () => {
-    const base = { openedId: null, artifacts: [], targets, widgetMessage }
-    assert.equal(resolveSidePaneContent({ ...base, focusedTarget: 'repo-one:oc', follow: false }), null)
-    assert.equal(resolveSidePaneContent({ ...base, focusedTarget: null, follow: true }), null)
-    assert.equal(resolveSidePaneContent({ ...base, focusedTarget: 'repo-one:oc', follow: true, widgetMessage: null }), null)
-    assert.equal(resolveSidePaneContent({ ...base, focusedTarget: 'repo-one:oc', follow: true, widgetMessage: { messageId: 'x', widgets: [] } }), null)
   })
 })

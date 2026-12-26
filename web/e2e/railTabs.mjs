@@ -1,20 +1,20 @@
 /**
- * The right rail's header: the Inbox | Feed tab strip and the Artifacts link beside it.
+ * The right rail's header: the Inbox | Stage | Feed tab strip and the Artifacts link beside it.
  *
  * One assertion, shared by every e2e spec that opens the rail, so the contract lives in
  * one place.
  *
- * - one tablist of two tabs, Inbox then Feed, each a `role="tab"` button with an accessible
- *   name, exactly one of them selected, and exactly one panel showing: the selected tab's own,
- *   named by that tab;
+ * - one tablist of three tabs, Inbox then Stage then Feed, each a `role="tab"` button with
+ *   an accessible name, exactly one of them selected, and exactly one panel showing: the
+ *   selected tab's own, named by that tab;
  * - after it, the Artifacts link. It is a route, not a pane: a 440-480px rail has no room for
  *   a gallery and its viewer, so it goes to #/artifacts and owns no panel. It is marked
  *   current while that route is showing.
  *
  * The strip is the same on every route, #/artifacts included: the rail there still shows
- * its Inbox or Feed pane, and both tabs still switch (the gallery's spec gates that).
+ * its Inbox, Stage or Feed pane, and every tab still switches (the gallery's spec gates that).
  */
-export const RAIL_TAB_ORDER = ['inbox', 'feed']
+export const RAIL_TAB_ORDER = ['inbox', 'stage', 'feed']
 
 /**
  * @param {import('playwright').Locator} rail the `[data-testid="inbox-rail"]` element
@@ -47,7 +47,11 @@ export async function assertRailTabs(rail, tag, fail, log = () => {}) {
     return false
   }
   // One panel is showing: the selected tab's own, and its tab is the one naming it.
-  const panelFor = { 'inbox-rail-tab-inbox': 'inbox-rail-panel-inbox', 'inbox-rail-tab-feed': 'inbox-rail-panel-feed' }
+  const panelFor = {
+    'inbox-rail-tab-inbox': 'inbox-rail-panel-inbox',
+    'inbox-rail-tab-stage': 'inbox-rail-panel-stage',
+    'inbox-rail-tab-feed': 'inbox-rail-panel-feed',
+  }
   const panels = await rail.locator('[role="tabpanel"]').evaluateAll((els) => els.map((el) => el.id))
   const wantPanel = panelFor[selected[0]]
   if (panels.join(',') !== wantPanel) {
@@ -60,7 +64,7 @@ export async function assertRailTabs(rail, tag, fail, log = () => {}) {
     fail(`${tag}: the ${wantPanel} panel is labelled by "${labelledBy}", and the tabs have ids ${tabIds.join(', ') || '(none)'}; each tab's id should be its testid`)
     return false
   }
-  log(`${tag}: rail tabs are Inbox | Feed, one selected, its panel showing and labelled by it`)
+  log(`${tag}: rail tabs are Inbox | Stage | Feed, one selected, its panel showing and labelled by it`)
   return true
 }
 

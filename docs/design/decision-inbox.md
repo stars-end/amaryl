@@ -54,7 +54,7 @@ four things:
 | Discuss | `App.tsx` `discussDecisionAgy` → open the repo's agy session with the decision attached | Card action. |
 | Not needed | `POST /api/effectiveness/label`, `lib/notNeededModel.ts` | Card action. Also the label the optional PR 2 is judged on. |
 | Defer / Park | `rexapi.defer()`, `rexapi.park()` | Card keeps Defer; Park stays on the row menu. |
-| Feed rail | `lib/feedDock.ts` (`WIDE_PX = 1800`, `ULTRA_PX = 2200`, `RAIL_DOCK_MIN_PX = 1600`), `shell/FeedDrawer.tsx`, `shell/feedModel.ts`, `shell/InboxRail.tsx` | The Feed tab of the one right rail, with the Inbox tab and the Artifacts route link. |
+| Feed rail | `lib/feedDock.ts` (`WIDE_PX = 1800`, `ULTRA_PX = 2200`, `RAIL_DOCK_MIN_PX = 1600`), `shell/FeedDrawer.tsx`, `shell/feedModel.ts`, `shell/InboxRail.tsx` | The Feed tab of the one right rail, with the Inbox and Stage tabs and the Artifacts route link. |
 | Sessions | `sessions/paneSlots.ts` (1, 2 or 4 visible slots), `sessions/attentionRanking.ts` | Untouched. The rail sits outside the session panel group. |
 | Phone shell | `App.tsx` `isPhone` (`max-width: 767px`), `NeedsView` `showList`/`showAsk`, `shell/TabBar.tsx`, `#/needs/<id>` | List then detail, already there. |
 
@@ -163,7 +163,7 @@ rail (§5.2) is a dismissible overlay below `1600px` and a docked column at
 - Keyboard unchanged: `j`/`k` move through Priority then Everything else,
   `1`–`4` pick, `Enter` confirms, `p`/`z` park/defer.
 
-### 5.2 Right rail: Inbox | Feed tabs with an Artifacts link
+### 5.2 Right rail: Inbox | Stage | Feed tabs with an Artifacts link
 
 The App shell has one right rail, `440–480px` wide beside the Sessions canvas
 (`shell/InboxRail.tsx`). At `1600px` and wider it docks as a column when open;
@@ -171,14 +171,15 @@ below `1600px` it is a dismissible overlay over the main view. It starts
 closed below the ultrawide tier (`≥ 2200px`); at ultrawide it starts docked
 open unless the stored prefs closed or unpinned it. `⌘I` toggles it.
 
-The header strip is a tablist of two tabs, **Inbox** and **Feed**, with an
-**Artifacts** link beside it:
+The header strip is a tablist of three tabs, **Inbox**, **Stage** and **Feed**,
+with an **Artifacts** link beside it:
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ [ Inbox (6) ] [ Feed ]   Artifacts        [expand] [close]   │
+│ [ Inbox (6) ] [ Stage ] [ Feed ]   Artifacts [expand] [close]│
 ├──────────────────────────────────────────────────────────────┤
 │ Inbox tab: unified inbox stacked (list above reading pane)   │
+│ Stage tab: focused session's newest artifact or latest widgets│
 │ Feed tab:  FeedDrawer embedded                              │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -186,6 +187,10 @@ The header strip is a tablist of two tabs, **Inbox** and **Feed**, with an
 - **Inbox** (default, remembered under `amaryl.inbox.rail.tab.v1`) renders the
   same unified inbox as Home in its stacked layout: the same four sections,
   list above reading pane, same answer writer.
+- **Stage** follows the focused pane on its own: newest published artifact, else
+  the widgets of the latest reply, with a quick switcher, expand toggle and full
+  viewer jump in its compact header; a live dot marks it while the session has
+  content, and an empty Stage jumps to other open panes with content.
 - **Feed** renders the existing `FeedDrawer` embedded in the rail, never as a
   second rail, overlay or sheet.
 - **Artifacts** is an `<a href="#/artifacts">` route link, not a tab and not a
@@ -244,13 +249,13 @@ Display preferences (rail tab, rail width) live in localStorage.
 **PR 1 — The inbox.**
 Add `wait_since` to `GET /api/queue`; bucket and order in `NeedsView`; the
 short card in `AskView` (preselect `rec_index`, four actions); the one right
-rail with its remembered Inbox | Feed tab and width, plus the Artifacts route
-link; phone row.
+rail with its remembered Inbox | Stage | Feed tab and width, plus the Artifacts
+route link; phone row.
 *Check:* `tests/test_rexapi.py` — a queue with a Red Zone ask, a
 `blocking_active` ask and a plain ask lands in Priority / Priority /
 Everything else, each bucket sorted by `wait_since`, and an owner comment on
 an ask does not change its `wait_since`; `web/tests/feedDock.test.ts` —
-exactly one rail renders with its remembered Inbox | Feed tab, the Artifacts
+exactly one rail renders with its remembered Inbox | Stage | Feed tab, the Artifacts
 link beside it, and a phone overlay below `1600px`; smoke at `1440×900`,
 `2560×1440` and `390×844` shows one rail, four session slots at ultra, and
 zero horizontal overflow on list and detail.
