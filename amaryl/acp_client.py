@@ -371,6 +371,8 @@ class RemoteAgyAcpClient:
         max_runs: int | None = None,
         expires_at: Any = None,
         created_by: str = "",
+        allow_short_agy_poll: bool = False,
+        reason: str = "",
     ) -> dict[str, Any]:
         chosen_target = target if target is not None else target_name
         payload: dict[str, Any] = {
@@ -386,7 +388,13 @@ class RemoteAgyAcpClient:
             payload["max_runs"] = max_runs
         if expires_at is not None:
             payload["expires_at"] = expires_at
+        if allow_short_agy_poll:
+            payload["allow_short_agy_poll"] = True
+            payload["reason"] = reason
         return await self._request_json("POST", "/schedules", json_body=payload)
+
+    async def prune_agy_polls(self) -> dict[str, Any]:
+        return await self._request_json("POST", "/schedules/prune-agy-polls", json_body={})
 
     async def cancel_schedule(self, schedule_id: int) -> dict[str, Any]:
         return await self._request_json("DELETE", f"/schedules/{int(schedule_id)}")
