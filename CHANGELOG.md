@@ -8,6 +8,18 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ### Added
 
+- **Session widgets in the transcript, and an always-on Artifact pane.** A widget an agent
+  puts in a reply (a choice list, a comparison, a KPI strip, a chart, a diff...) is drawn
+  as that widget in the session transcript, and its raw JSON never shows there; a block the
+  server rejected stays the ordinary code block it was. The Artifact pane beside Sessions has
+  an **Always on** pin, kept on your device: on it follows the focused session on its own,
+  showing that session's newest published artifact or, failing that, the widgets of its
+  latest reply, and leaves them out of the transcript beside it. On an ultrawide it is on by
+  default, on a laptop it waits to be pinned, and on a phone it never opens on its own. A
+  session with nothing to show has no column. Closing the column, or unpinning, turns the follow
+  off until you pin it again, and the first click into an inactive pane always lands, though
+  the column beside it changes.
+
 - **Mechanical guard against <2h `*:agy` operational poll chains.** Creating a
   short-interval operational-poll or self-rearming schedule on a `*:agy` chair is
   rejected at `POST /schedules` and the CLI with a redirect to OpenCode `:4096` lead

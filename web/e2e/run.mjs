@@ -127,6 +127,7 @@ const SPECS = [
   'transcriptActions.e2e.mjs',
   // Appended last so every earlier spec keeps its CI shard (the shards take every n-th spec).
   'sessionMediaGallery.e2e.mjs',
+  'sessionWidgets.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

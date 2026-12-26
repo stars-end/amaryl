@@ -290,6 +290,31 @@ export function SessionCanvas({
   // and phone rules are layered on top here. Beside the Artifact pane on a laptop,
   // only the focused slot is on screen (the grid itself is left untouched).
   const single = singlePane && !isPhone
+  // True from a pointerdown anywhere to its pointerup (a press, a drag, a text selection).
+  // A press gives the control it lands on the focus, and focusing a pane can change the
+  // workspace around it (the Artifact pane follows the focused session): that must not
+  // happen between the pointer going down and coming up, or the click lands wherever the
+  // control moved to. So focus that arrives mid-press does not activate a pane; the click
+  // that ends the gesture does. Keyboard focus has no press around it and activates at once.
+  const pointerHeldRef = useRef(false)
+  useEffect(() => {
+    const hold = () => {
+      pointerHeldRef.current = true
+    }
+    const release = () => {
+      pointerHeldRef.current = false
+    }
+    window.addEventListener('pointerdown', hold, true)
+    window.addEventListener('pointerup', release, true)
+    window.addEventListener('pointercancel', release, true)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('pointerdown', hold, true)
+      window.removeEventListener('pointerup', release, true)
+      window.removeEventListener('pointercancel', release, true)
+      window.removeEventListener('blur', release)
+    }
+  }, [])
   const onScreen = (side: PaneSide | number) => {
     const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
     if (single) return visible && index === activeIndex
@@ -520,8 +545,10 @@ export function SessionCanvas({
         style={{ '--repo-h': Math.round(d.identity.repoHue) } as CSSProperties}
         data-active={panes.layout.visible > 1 && activeIndex === index}
         data-flash={panes.flashSlot === index || undefined}
-        onFocusCapture={() => panes.setActiveIndex(index)}
-        onPointerDownCapture={() => panes.setActiveIndex(index)}
+        onFocusCapture={() => {
+          if (!pointerHeldRef.current) panes.setActiveIndex(index)
+        }}
+        onClickCapture={() => panes.setActiveIndex(index)}
       >
         <MountProbe slot={index} />
         {!mergedAcp && !isPhone && (

@@ -3433,10 +3433,12 @@ export function App() {
     setSidePaneArtifactId(null)
     setDraftQueuedForArtifactId(null)
     sidePaneRouteRef.current = null
-    // Closing a pane that was following the session turns the follow off: otherwise the
-    // column would fill again with the very thing X was pressed on. The stored choice goes
-    // with it, so it stays off across reloads until the founder pins it again.
-    if (!sidePaneArtifactId && sidePaneContent?.source === 'follow') setArtifactFollow(false)
+    // Closing the column the follow fills turns the follow off, whatever the column was
+    // showing: left on, it would fill again at once, with the very artifact X was pressed
+    // on or with the session's newest one. The stored choice goes with it, so the follow
+    // stays off across reloads until the founder pins it again. Where the follow never
+    // fills anything (the phone sheet, a pane off the Sessions route) the choice stays.
+    if (sidePaneFollows && sidePaneContent) setArtifactFollow(false)
   }
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')

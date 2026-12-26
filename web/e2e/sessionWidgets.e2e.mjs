@@ -32,7 +32,14 @@
  *      inline), pinning it on a laptop persists across a reload and follows the
  *      same branch, and unpinning or pressing X turns the follow off for good;
  *   5. zero horizontal overflow, and review PNGs in SHOTS_DIR:
- *      session-widgets-<pane>-<width>x<height>.png.
+ *      session-widgets-<pane>-<width>x<height>.png;
+ *   6. (ultrawide) the column belongs to the focused pane, so the first click into
+ *      an inactive pane changes what is beside the grid: the pane is activated
+ *      by the click that ends the gesture, never mid-press, so a slow press on
+ *      one of its header toggles still lands, even when the press itself opens
+ *      the column and narrows every grid column under the pointer; keyboard
+ *      focus activates at once; and X on an artifact opened by hand from the
+ *      rail closes the column and turns the follow off rather than refilling it.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -271,6 +278,100 @@ for (const vp of VIEWPORTS) {
   }
 }
 
+// ---- 6: a click that focuses a pane lands, though the follow column opens for that pane ----
+// Beside a grid the followed column belongs to the focused session, so the first click into
+// a pane can open the column (or change what it shows) and move the grid under the pointer.
+// The pane is activated by the click that ends the gesture, never mid-press: a slow press
+// on a header toggle must both activate its pane and toggle. (Ultrawide, where the follow is
+// on by default; slot 0 is the agy session, whose column shows widgets, slot 1 the OpenCode
+// session, whose column shows its artifact.)
+{
+  const vp = VIEWPORTS[0]
+  const label = `${vp.tag}/focus-click`
+  const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1 })
+  const page = await ctx.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`console: ${m.text()}`)
+  })
+  try {
+    await fetch(`${BASE}/__fixture/reset`)
+    await fetch(`${BASE}/__fixture/session-insights?widgets=1&xray=1`)
+    const AGY = (repo) => ({ targetName: `${repo}:agy`, url: `agy-acp://${repo}%3Aagy`, kind: 'agy' })
+    const OC = (repo) => ({ targetName: `${repo}:oc`, url: `/session/ses_${repo.replace(/-/g, '_')}`, kind: 'opencode' })
+    const quad = slotsDoc({ visible: 4, preset: 'row', slots: [AGY('lumen-park'), OC('lumen-park'), AGY('quill-ferry'), AGY('orchid-bay')] })
+    await openSeededSessions(page, `${BASE}/#/s`, quad)
+    const slot = (i) => page.locator(`[data-pane-slot="${i}"]`)
+    const sidePane = page.locator(SIDE_PANE)
+    // Slot 0 (agy) is active: its column follows with the session's widgets.
+    await sidePane.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: the side pane did not follow the active pane`))
+    let content = (await sidePane.count()) ? await sidePane.getAttribute('data-content') : null
+    if (content !== 'widgets') fail(`${label}: the column shows ${JSON.stringify(content)} for the agy pane, expected "widgets"`)
+    // A slow press on slot 1's header toggle: held long enough for any deferred reflow to land
+    // before the release, as a person's click would.
+    const toggle = slot(1).locator('[data-testid="context-xray-toggle"]')
+    await toggle.waitFor({ state: 'visible', timeout: 10000 })
+    const box = await toggle.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.waitForTimeout(400)
+    if ((await toggle.getAttribute('aria-expanded')) !== 'false') fail(`${label}: the toggle reacted before the pointer was released`)
+    await page.mouse.up()
+    await slot(1).locator('[data-testid="context-xray-drawer"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: the click that focused the pane was lost (its toggle did not open)`))
+    await page.waitForFunction(() => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === '1', null, { timeout: 5000 }).catch(() => fail(`${label}: the clicked pane did not become active`))
+    content = (await sidePane.count()) ? await sidePane.getAttribute('data-content') : null
+    if (content !== 'artifact') fail(`${label}: the column shows ${JSON.stringify(content)} for the OpenCode pane, expected "artifact"`)
+    else log(`${label}: a slow press on an inactive pane's toggle activates the pane, opens the toggle, and the column follows`)
+    // Keyboard focus (no press around it) activates at once: slot 2's session owns nothing and
+    // has no widgets, so its column is simply not there.
+    await page.evaluate(() => document.querySelector('[data-pane-slot="2"] button')?.focus())
+    await page.waitForFunction(() => document.querySelector('[data-pane-slot][data-active="true"]')?.getAttribute('data-pane-slot') === '2', null, { timeout: 5000 }).catch(() => fail(`${label}: keyboard focus did not activate the pane`))
+    await sidePane.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: the column stayed for a session with nothing to show`))
+    log(`${label}: keyboard focus activates at once, and a session with nothing to show has no column`)
+    // The reflow case: slot 2 has no column, slot 0 does. A slow press on slot 0's toggle opens
+    // the column as the pane activates, which narrows every grid column under the held pointer.
+    // Activated mid-press, the release lands wherever the toggle moved to and no click fires;
+    // activated by the click itself, the press both activates the pane and opens the toggle.
+    const gridBefore = await page.evaluate(() => document.querySelector('[data-pane-slot="0"]')?.getBoundingClientRect().width ?? 0)
+    const toggle0 = slot(0).locator('[data-testid="context-xray-toggle"]')
+    await toggle0.waitFor({ state: 'visible', timeout: 10000 })
+    const box0 = await toggle0.boundingBox()
+    await page.mouse.move(box0.x + box0.width / 2, box0.y + box0.height / 2)
+    await page.mouse.down()
+    await page.waitForTimeout(400)
+    if ((await toggle0.getAttribute('aria-expanded')) !== 'false') fail(`${label}: slot 0's toggle reacted before the pointer was released`)
+    await page.mouse.up()
+    await slot(0).locator('[data-testid="context-xray-drawer"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${label}: the click was lost when the column opened under the pointer (slot 0's toggle did not open)`))
+    content = (await sidePane.count()) ? await sidePane.getAttribute('data-content') : null
+    if (content !== 'widgets') fail(`${label}: the column did not come back for the agy pane, shows ${JSON.stringify(content)}`)
+    const gridAfter = await page.evaluate(() => document.querySelector('[data-pane-slot="0"]')?.getBoundingClientRect().width ?? 0)
+    if (!(gridAfter < gridBefore - 100)) fail(`${label}: the grid did not narrow when the column opened (${Math.round(gridBefore)} -> ${Math.round(gridAfter)})`)
+    else log(`${label}: a slow press that opens the column under the pointer still lands (slot width ${Math.round(gridBefore)} -> ${Math.round(gridAfter)}px)`)
+    // A published artifact opened by hand from the rail while the follow is on: X closes the
+    // column and turns the follow off rather than refilling it with the session's own content.
+    const railRow = page.locator('#inbox-rail-panel-inbox [data-testid="inbox-published-artifact-row"]', { hasText: 'Order confirmation screen' }).first()
+    await railRow.waitFor({ state: 'visible', timeout: 10000 }).catch(() => fail(`${label}: the rail has no published artifact row to open by hand`))
+    if (await railRow.count()) {
+      await railRow.click()
+      await page.waitForFunction(() => {
+        const p = document.querySelector('[data-testid="artifact-side-pane"]')
+        return p?.getAttribute('data-content') === 'artifact' && (p.querySelector('[data-testid="artifact-pane-title"]')?.textContent || '').includes('Order confirmation screen')
+      }, null, { timeout: 8000 }).catch(() => fail(`${label}: clicking the rail's published row did not open its artifact in the side pane`))
+      const openedTitle = await sidePane.locator('[data-testid="artifact-pane-title"]').innerText().catch(() => '')
+      if ((await page.locator(PIN).getAttribute('aria-pressed')) !== 'true') fail(`${label}: the follow pin dropped while an artifact was open by hand`)
+      await page.locator('[data-testid="artifact-pane-close"]').click()
+      await sidePane.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: X on a hand-opened artifact refilled the column (the follow stayed on)`))
+      const storedAfterClose = await page.evaluate((k) => window.localStorage.getItem(k), PIN_KEY)
+      if (storedAfterClose !== '0') fail(`${label}: X on a hand-opened artifact stored ${JSON.stringify(storedAfterClose)}, expected "0"`)
+      else log(`${label}: X on a hand-opened artifact (${openedTitle.trim()}) closes the column and turns the follow off`)
+    }  } catch (e) {
+    fail(`${label}: ${String(e.message).split('\n')[0]}`)
+  } finally {
+    for (const e of errors) fail(`${label}: ${e}`)
+    await ctx.close()
+  }
+}
 await fetch(`${BASE}/__fixture/reset`).catch(() => {})
 await browser.close()
 

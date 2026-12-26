@@ -49,7 +49,7 @@ These hold for every version and every agent platform.
 | Artifact gallery: `#/artifacts` with per-repo filter, viewer, carousel, Pick, and annotations (image, text, HTML) | Shipped |
 | Right rail: Inbox and Feed tabs with an Artifacts route link | Shipped |
 | Two-key decisions: an ordinary ask whose evidence lists the batch | Covered by asks |
-| Widgets: strict `amaryl-widget` blocks in session replies (choices, compare, table, diagram, gallery, kpi_strip, chart, diff, checklist) | Protocol v1 defined; parser shipped; UI pending |
+| Widgets: strict `amaryl-widget` blocks in session replies (choices, compare, table, diagram, gallery, kpi_strip, chart, diff, checklist) | Protocol v1 defined; parser shipped; web transcript draws them |
 | Screen layer: Textual now; a thin OpenTUI or small web frontend later | Textual shipped; web PWA spec in [WEB_SPEC.md](WEB_SPEC.md) |
 
 ## Boundaries
@@ -108,8 +108,9 @@ message is read (agy ACP and OpenCode alike):
 markdown and the rest of the message, including its other widgets, is
 unaffected. The message carries `widgets[]` (validated, in document order) and
 `widget_rejections[]` (block index and a reason code, never the block's
-content), so the board can show the raw block quietly and an agent can see why
-its widget did not render.
+content), so the board can leave a validated block's raw JSON out of the
+transcript (it draws the widget in its place) and keep a rejected one as the
+ordinary code block it is, and an agent can see why its widget did not render.
 
 Limits live in the schema file and the constants at the top of
 `amaryl/widgets.py`; the tests check the two against each other.
