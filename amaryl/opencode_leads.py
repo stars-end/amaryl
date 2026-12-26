@@ -93,7 +93,7 @@ def _lead_password_file(cfg: BoardConfig) -> Path | None:
 class OpenCodeLeadDeliverer:
     """Deliver a scheduled prompt straight into a lead's OpenCode synthetic queue.
 
-    `delivery="queue"`` is OpenCode's own queue: the prompt is accepted while the
+    `delivery="queue"` is OpenCode's own queue: the prompt is accepted while the
     lead is mid-turn and consumed when the turn ends, so a firing never interrupts
     the lead and never needs a busy retry.
     """
@@ -124,6 +124,8 @@ class OpenCodeLeadDeliverer:
             password_file=_lead_password_file(self._cfg),
             server_key="local",
         )
+        # send_opencode_prompt raises on any failure, so reaching here means the
+        # server accepted the prompt; report the delivery it actually confirmed.
         res = await send_opencode_prompt(
             self.client(),
             target_info,
@@ -137,5 +139,5 @@ class OpenCodeLeadDeliverer:
             "method": "opencode-queue",
             "target": target,
             "session_id": session_id,
-            "delivery": LEAD_DELIVERY,
+            "delivery": str(res.get("delivery") or LEAD_DELIVERY),
         }
