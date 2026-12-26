@@ -472,6 +472,35 @@ def test_maintain_isolates_authoritative_loader_failures(tmp_path: Path) -> None
     assert s["interventions"]["resume"]["pending"] == 1
     assert s["missed_samples"]["pending"] == 1
 
+def test_maintain_bounds_authoritative_pending_ask_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.effectiveness as eff
+    from amaryl.effectiveness import maintain
+
+    monkeypatch.setattr(eff, "PENDING_LOAD_LIMIT", 2)
+    store = _store(tmp_path)
+    for index in range(3):
+        store.record_answer(
+            None,
+            ask_id=f"g-{index}",
+            body="Stop",
+            blocked={"id": f"w-{index}", "status": "in_progress"},
+            answered_at=NOW + timedelta(minutes=index),
+        )
+    asked: list[list[str]] = []
+
+    def load_issues(ids: list[str]) -> dict[str, dict[str, object]]:
+        asked.append(list(ids))
+        return {iid: {"id": iid, "status": "closed"} for iid in ids}
+
+    out = maintain(store, issues=[], cfg=None, now=NOW + timedelta(hours=1), load_issues=load_issues)
+    assert asked == [["g-0", "g-1"]]
+    assert out["resolved"] == 2
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["stop"]["met"] == 2
+    assert s["interventions"]["stop"]["pending"] == 1
+
 # --- Contract v1.1 explicit intents --------------------------------------------
 
 
