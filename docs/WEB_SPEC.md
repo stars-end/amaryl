@@ -243,6 +243,9 @@ Widget validation and the protocol are in [SPEC.md](SPEC.md#session-widgets-prot
   text deltas are unchanged (raw text); a widget renders from the next
   whole-message payload, never from client-side parsing. The client renders a
   `widgets[]` entry by `kind` and never renders a rejected block as rich.
+- In a session transcript, the fences listed in `widgets[]` are left out of the
+  markdown and each widget is drawn in their place (or once in the Artifact
+  side pane when it follows the session); every other fence stays markdown.
 - A rejected block stays as the plain markdown code block the client already
   shows; `widget_rejections[].reason` may be shown as a quiet tooltip.
 

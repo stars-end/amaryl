@@ -67,10 +67,17 @@ describe('a chat turn with a valid widget block', () => {
   })
 
   it('shows the widgets once, not twice, when the side pane beside the session already has them', () => {
-    const html = render({ text, widgets: [{ index: 0, widget: CHOICES }] }, { widgetsShownAside: true })
+    const html = render({ text, widgets: [{ index: 0, widget: CHOICES }] }, { widgetsShownAsideId: 'm1' })
     assert.doesNotMatch(html, /amaryl-widget/)
     assert.doesNotMatch(html, /data-testid="session-inline-widgets"/)
     assert.match(html, /Here is the choice\./)
+  })
+
+  it('keeps an older widget turn inline while the side pane shows only the latest message', () => {
+    const html = render({ text, widgets: [{ index: 0, widget: CHOICES }] }, { widgetsShownAsideId: 'm-latest' })
+    assert.match(html, /data-testid="session-inline-widgets"/)
+    assert.match(html, /data-testid="widget-choices"/)
+    assert.doesNotMatch(html, /amaryl-widget/)
   })
 
   it('renders a widgets-only turn as just the widgets, with no empty prose card', () => {

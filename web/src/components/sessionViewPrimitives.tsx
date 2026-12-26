@@ -714,7 +714,7 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   diffHandlers,
   onSelectDecision,
   onWidgetChoice,
-  widgetsShownAside = false,
+  widgetsShownAsideId = null,
 }: {
   msg: SessionMessageShape
   label: string
@@ -733,11 +733,11 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   /** A pick in a choices widget composes an ordinary message to the owning session. */
   onWidgetChoice?: WidgetChoiceHandler
   /**
-   * True when this message's widgets are already on screen beside the session
-   * (the Artifact pane following this session): the transcript then shows only
-   * the prose, never the same widgets twice.
+   * The id of the message whose widgets are already on screen beside the session
+   * (the Artifact pane following this session): that turn shows only the prose,
+   * never the same widgets twice; other widget turns keep theirs inline.
    */
-  widgetsShownAside?: boolean
+  widgetsShownAsideId?: string | null
 }) {
   const [revealHidden, setRevealHidden] = useState(false)
 
@@ -858,7 +858,7 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   // The server validated each widget against the published schema before attaching it; the
   // client renderer (WidgetView) checks shape again before it draws anything.
   const inlineWidgets: WidgetV1[] =
-    shown.widgets.length > 0 && !widgetsShownAside ? (shown.widgets.map((w) => w.widget) as WidgetV1[]) : []
+    shown.widgets.length > 0 && msg.id !== widgetsShownAsideId ? (shown.widgets.map((w) => w.widget) as WidgetV1[]) : []
   const body = shown.text
 
   return (

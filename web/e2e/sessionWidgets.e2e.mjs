@@ -32,7 +32,10 @@
  *      inline), pinning it on a laptop persists across a reload and follows the
  *      same branch, and unpinning or pressing X turns the follow off for good;
  *   5. zero horizontal overflow, and review PNGs in SHOTS_DIR:
- *      session-widgets-<pane>-<width>x<height>.png;
+ *      session-widgets-<pane>-<width>x<height>.png (the transcript after the
+ *      pane closes) and session-widgets-<pane>-<width>x<height>-follow.png
+ *      (the auto-follow column beside the session, on ultrawide and pinned
+ *      laptop);
  *   6. (ultrawide) the column belongs to the focused pane, so the first click into
  *      an inactive pane changes what is beside the grid: the pane activates on
  *      pointerdown, and the follow column is held still until the click has landed,
@@ -223,6 +226,10 @@ for (const vp of VIEWPORTS) {
           await checkFollowedPane(page, label, pane, vp)
           const box = await sidePane.boundingBox()
           log(`${label}: side pane follows by default at ${Math.round(box?.width ?? 0)}px (${pane.follow}), pin pressed, widgets drawn once`)
+          if (SHOTS) {
+            await settle(page)
+            await page.screenshot({ path: path.join(SHOTS, `session-widgets-${pane.name}-${vp.tag}-follow.png`) })
+          }
           // Unpin: the pane leaves, the transcript gets the widgets back inline, and it stays off.
           await page.locator(PIN).click()
           await sidePane.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: unpinning did not close the side pane`))
@@ -257,6 +264,10 @@ for (const vp of VIEWPORTS) {
               fail(`${label}: the transcript lost its inline widgets while the pane shows the artifact`)
             }
             log(`${label}: pin on persists across a reload; the side pane follows the session (${pane.follow})`)
+            if (SHOTS) {
+              await settle(page)
+              await page.screenshot({ path: path.join(SHOTS, `session-widgets-${pane.name}-${vp.tag}-follow.png`) })
+            }
             // Close (X) on a followed pane turns the follow off rather than refilling the column.
             await page.locator('[data-testid="artifact-pane-close"]').click()
             await sidePane.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: X did not close the followed pane`))

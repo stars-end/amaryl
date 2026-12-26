@@ -146,10 +146,11 @@ interface Props {
    */
   singlePane?: boolean
   /**
-   * The Artifact pane beside the canvas shows the focused session's widgets
-   * (its auto-follow): that one pane leaves them out of its transcript.
+   * The id of the focused session's message whose widgets the Artifact pane
+   * beside the canvas is showing (its auto-follow): that one turn leaves them
+   * out of its transcript rather than show them twice.
    */
-  widgetsShownAside?: boolean
+  widgetsShownAsideId?: string | null
   onHome: () => void
   returnOrigin?: { label: string } | null
   onReturnBack?: () => void
@@ -201,7 +202,7 @@ export function SessionCanvas({
   visible,
   isPhone,
   singlePane = false,
-  widgetsShownAside = false,
+  widgetsShownAsideId = null,
   onHome,
   returnOrigin = null,
   onReturnBack,
@@ -584,7 +585,7 @@ export function SessionCanvas({
                 active={onThisScreen && !problem && Boolean(url)}
                 onSelect={slotSelectHandlers[index]}
                 registerRefresher={registerRefresher}
-                widgetsShownAside={widgetsShownAside && index === activeIndex}
+                widgetsShownAsideId={index === activeIndex ? widgetsShownAsideId : null}
               />
             </PaneMetaContext.Provider>
           </PaneChromeContext.Provider>

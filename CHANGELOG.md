@@ -14,7 +14,7 @@ Notable, user-facing changes to Amaryl. The format follows
   server rejected stays the ordinary code block it was. The Artifact pane beside Sessions has
   an **Always on** pin, kept on your device: on it follows the focused session on its own,
   showing that session's newest published artifact or, failing that, the widgets of its
-  latest reply, and leaves them out of the transcript beside it. On an ultrawide it is on by
+  latest reply, and leaves that turn out of the transcript beside it. On an ultrawide it is on by
   default, on a laptop it waits to be pinned, and on a phone it never opens on its own. A
   session with nothing to show has no column. Closing the column, or unpinning, turns the follow
   off until you pin it again, and the first click into an inactive pane always lands, though

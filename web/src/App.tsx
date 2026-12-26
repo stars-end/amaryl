@@ -1215,9 +1215,12 @@ export function App() {
     [sidePaneArtifactId, artifacts, targets, followedTarget, sidePaneFollows, followedWidgetMessage],
   )
   const sidePaneManifest = sidePaneContent?.kind === 'artifact' ? sidePaneContent.manifest : null
-  // True while the pane shows the focused session's widgets: its transcript then leaves them out.
-  const sidePaneShowsWidgets =
-    sidePaneContent?.kind === 'widgets' && Boolean(followedWidgetMessage) && sidePaneContent.messageId === followedWidgetMessage?.messageId
+  // The message whose widgets the pane beside the session is showing: that one turn leaves them
+  // out of the transcript rather than show them twice; other widget turns keep theirs inline.
+  const sidePaneWidgetsMessageId =
+    sidePaneContent?.kind === 'widgets' && followedWidgetMessage && sidePaneContent.messageId === followedWidgetMessage.messageId
+      ? sidePaneContent.messageId
+      : null
   // The session label for a widgets pane, as the Inbox names it (the pane's own header does this
   // for an artifact from its manifest).
   const focusedLabel = onSessionRoute
@@ -3697,7 +3700,7 @@ export function App() {
               visible={route.name === 'session'}
               isPhone={isPhone}
               singlePane={sidePaneSingleSession}
-              widgetsShownAside={sidePaneShowsWidgets}
+              widgetsShownAsideId={sidePaneWidgetsMessageId}
               onHome={() => navigate({ name: 'home' })}
               returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
               onReturnBack={returnFromSession}

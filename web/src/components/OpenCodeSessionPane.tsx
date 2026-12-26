@@ -101,10 +101,11 @@ interface Props {
   active?: boolean
   registerRefresher?: (fn: () => Promise<void>) => () => void
   /**
-   * The Artifact pane beside this one is showing this session's widgets (its
-   * auto-follow): the transcript then leaves them out rather than show them twice.
+   * The id of this session's message whose widgets the Artifact pane beside
+   * this one is showing (its auto-follow): that turn leaves them out rather
+   * than show them twice.
    */
-  widgetsShownAside?: boolean
+  widgetsShownAsideId?: string | null
 }
 
 export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
@@ -115,7 +116,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   reloadKey = 0,
   active = true,
   registerRefresher,
-  widgetsShownAside = false,
+  widgetsShownAsideId = null,
 }: Props) {
   const {
     snap,
@@ -1102,7 +1103,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
                             diffHandlers={msgHasDiffs ? diffHandlers : undefined}
                             footnote={msgFoot}
                             onSelectDecision={onSelectDecision}
-                            widgetsShownAside={widgetsShownAside}
+                            widgetsShownAsideId={widgetsShownAsideId}
                             onWidgetChoice={(selection) => void dispatchNow(composeWidgetChoiceMessage(selection.option, selection.note), 'steer')}
                           />
                         </div>
