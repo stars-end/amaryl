@@ -73,8 +73,12 @@ FAKE_ACP_SCRIPT = textwrap.dedent(
 )
 
 
-def _install_fake_gh_shim(home: Path) -> Path:
-    shim_dir = home / ".local" / "share" / "opencode-server" / "agy-bin"
+CONTRACT_SHIM_RELATIVE = Path(".local/share/opencode-server/agy-bin")
+APP_SHIM_RELATIVE = Path(".local/share/opencode-server/app/agy-bin")
+
+
+def _install_fake_gh_shim(home: Path, relative: Path = CONTRACT_SHIM_RELATIVE) -> Path:
+    shim_dir = home / relative
     shim_dir.mkdir(parents=True, exist_ok=True)
     gh = shim_dir / "gh"
     gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -114,6 +118,82 @@ def test_acp_launch_env_prepends_gh_shim_only_when_gh_is_executable(
     assert env["PATH"] == f"{shim_dir}{os.pathsep}{base_env['PATH']}"
     assert cfg.agent_env()["PATH"] == base_env["PATH"]
     assert "AMARYL_AGY_ACP" not in cfg.agent_env()
+
+
+def test_acp_launch_env_does_not_prepend_when_neither_shim_location_has_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    cfg = BoardConfig(state_dir=tmp_path / "state")
+
+    base_env = cfg.agent_env()
+    assert agy_gh_shim_dir(home) == home / CONTRACT_SHIM_RELATIVE
+    assert acp_launch_env(cfg)["PATH"] == base_env["PATH"]
+
+
+def test_acp_launch_env_prepends_app_agy_bin_gh_shim_when_contract_path_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    # A non-executable file at the contract path does not shadow a live app shim.
+    contract_dir = home / CONTRACT_SHIM_RELATIVE
+    contract_dir.mkdir(parents=True)
+    contract_gh = contract_dir / "gh"
+    contract_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    contract_gh.chmod(0o644)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    cfg = BoardConfig(state_dir=tmp_path / "state")
+    base_env = cfg.agent_env()
+    assert acp_launch_env(cfg)["PATH"] == base_env["PATH"]
+
+    app_shim_dir = _install_fake_gh_shim(home, APP_SHIM_RELATIVE)
+    assert agy_gh_shim_dir(home) == app_shim_dir
+    env = acp_launch_env(cfg)
+    assert env["PATH"] == f"{app_shim_dir}{os.pathsep}{base_env['PATH']}"
+    assert env["AMARYL_AGY_ACP"] == "1"
+    assert cfg.agent_env()["PATH"] == base_env["PATH"]
+
+
+def test_acp_launch_env_prefers_contract_gh_shim_over_app_agy_bin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    app_shim_dir = _install_fake_gh_shim(home, APP_SHIM_RELATIVE)
+    contract_shim_dir = _install_fake_gh_shim(home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    cfg = BoardConfig(state_dir=tmp_path / "state")
+
+    base_env = cfg.agent_env()
+    assert agy_gh_shim_dir(home) == contract_shim_dir
+    env = acp_launch_env(cfg)
+    assert env["PATH"] == f"{contract_shim_dir}{os.pathsep}{base_env['PATH']}"
+    assert app_shim_dir != contract_shim_dir
+
+
+def test_acp_launch_env_ignores_non_executable_app_agy_bin_gh_shim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    app_shim_dir = home / APP_SHIM_RELATIVE
+    app_shim_dir.mkdir(parents=True)
+    gh = app_shim_dir / "gh"
+    gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gh.chmod(0o644)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    cfg = BoardConfig(state_dir=tmp_path / "state")
+
+    base_env = cfg.agent_env()
+    assert agy_gh_shim_dir(home) == home / CONTRACT_SHIM_RELATIVE
+    assert acp_launch_env(cfg)["PATH"] == base_env["PATH"]
 
 
 def test_agy_chair_map_path_defaults_to_home_state_and_honors_override(

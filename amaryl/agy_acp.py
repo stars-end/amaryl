@@ -126,10 +126,13 @@ _TELEMETRY_SOURCES = frozenset({"web", "nudge", "nudge-batch", "control", "other
 _TELEMETRY_ERROR_KINDS = frozenset({"none", "cancelling", "rpc", "other"})
 PROMPT_CANCEL_RETRY_DELAYS = (0.15, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
 
-# Paired AGY `gh` merge-guard shim (installed under
-# ~/.local/share/opencode-server/agy-bin) and the 0600 canonical-cwd -> chair map
+# Paired AGY `gh` merge-guard shim (installed under the shim contract path
+# ~/.local/share/opencode-server/agy-bin or the server/install app location
+# ~/.local/share/opencode-server/app/agy-bin) and the 0600 canonical-cwd -> chair map
 # Amaryl keeps current for its ACP sessions so the shim can tell which chair is running.
 AGY_GH_SHIM_RELATIVE = Path(".local/share/opencode-server/agy-bin")
+AGY_GH_SHIM_APP_RELATIVE = Path(".local/share/opencode-server/app/agy-bin")
+AGY_GH_SHIM_RELATIVES = (AGY_GH_SHIM_RELATIVE, AGY_GH_SHIM_APP_RELATIVE)
 AGY_CHAIR_MAP_FILENAME = "agy-chair-map.json"
 AMARYL_AGY_ACP_ENV = "AMARYL_AGY_ACP"
 AMARYL_AGY_CHAIR_MAP_ENV = "AMARYL_AGY_CHAIR_MAP"
@@ -168,9 +171,23 @@ _IDLE_SESSION_UPDATES = frozenset({
 })
 
 
+def _is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 def agy_gh_shim_dir(home: Path | None = None) -> Path:
-    """Directory holding the installed AGY `gh` merge-guard shim."""
+    """Directory holding the installed AGY `gh` merge-guard shim.
+
+    Checks the shim contract path first, then the server/install app
+    location (`app=$HOME/.local/share/opencode-server/app`), and returns the first
+    directory whose `gh` is an executable file. Falls back to the contract path
+    when neither location has an executable shim.
+    """
     base = Path(home) if home is not None else Path.home()
+    for relative in AGY_GH_SHIM_RELATIVES:
+        candidate = base / relative
+        if _is_executable_file(candidate / "gh"):
+            return candidate
     return base / AGY_GH_SHIM_RELATIVE
 
 
@@ -223,8 +240,7 @@ def acp_launch_env(cfg: BoardConfig) -> dict[str, str]:
     """
     env = cfg.agent_env()
     shim_dir = agy_gh_shim_dir()
-    gh_shim = shim_dir / "gh"
-    if gh_shim.is_file() and os.access(gh_shim, os.X_OK):
+    if _is_executable_file(shim_dir / "gh"):
         path = env.get("PATH", "")
         env["PATH"] = f"{shim_dir}{os.pathsep}{path}" if path else str(shim_dir)
     env[AMARYL_AGY_ACP_ENV] = "1"

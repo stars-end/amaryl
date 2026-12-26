@@ -25,11 +25,14 @@ splits those lifecycles cleanly:
   canonical-cwd -> chair map (`<state_dir>/agy-chair-map.json`, or the fully
   resolved `AMARYL_AGY_CHAIR_MAP` override; written at daemon startup and refreshed
   at launch and on session create/load/remove/account switch, so a fresh boot never
-  has a missing-map window). When
-  `~/.local/share/opencode-server/agy-bin/gh` is installed and executable, that
-  directory is prepended to `PATH` so the AGY `gh` merge-ownership guard knows
-  which chair is running. Worker and lead environments keep the plain
-  `BoardConfig.agent_env()`.
+  has a missing-map window). The AGY `gh` merge-guard shim is detected in both
+  the shim contract path (`~/.local/share/opencode-server/agy-bin/gh`) and
+  the server/install app location
+  (`~/.local/share/opencode-server/app/agy-bin/gh`, where
+  `app=$HOME/.local/share/opencode-server/app`); when either `gh` is installed and
+  executable, that directory is prepended to `PATH` so the merge-ownership guard
+  knows which chair is running. The contract path is preferred when both exist.
+  Worker and lead environments keep the plain `BoardConfig.agent_env()`.
 
 ## Modes (`[agy].mode` / `AMARYL_AGY_MODE`)
 
