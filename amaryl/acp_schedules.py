@@ -454,45 +454,139 @@ def matches_operational_or_self_rearm(name: str, prompt: str) -> bool:
     return bool(_SELF_REARM_RE.search(text) or _OPERATIONAL_POLL_RE.search(text))
 
 
-def is_short_agy_poll_schedule(schedule: Any, now: int) -> bool:
-    """True for an active-style <2h *:agy operational poll / self-rearm schedule.
+def _self_rearming_schedule_text(name: str, prompt: str) -> bool:
+    return bool(_SELF_REARM_RE.search(f"{name or ''}\n{prompt or ''}"))
 
-    A bounded emergency override (`max_runs == 1`) is deliberately exempt: it
-    can fire once and then completes, so it can never perpetuate a chain.
+
+def _guard_reference_ts(schedule: Any, now: int) -> int:
+    """Reference timestamp for measuring a persisted schedule's interval.
+
+    `once at <ts>` schedules store an absolute firing time, so their lead
+    time must be measured from when the schedule was created. Measuring from
+    the current time would shrink a 48h readback to zero right when it fires
+    and falsely flag it as a <2h poll. Rows without `created_at` fall back to
+    `now`.
     """
-    if not is_agy_chair_target(str(getattr(schedule, "target", "") or "")):
-        return False
-    max_runs = getattr(schedule, "max_runs", None)
-    if max_runs == 1:
-        return False
-    interval = schedule_interval_seconds(
+    created_at = int(getattr(schedule, "created_at", 0) or 0)
+    return created_at if created_at > 0 else int(now)
+
+
+def _schedule_guard_interval_seconds(schedule: Any, now: int) -> int | None:
+    return schedule_interval_seconds(
         str(getattr(schedule, "kind", "") or ""),
         str(getattr(schedule, "spec", "") or ""),
         str(getattr(schedule, "tz", "UTC") or "UTC"),
-        now,
+        _guard_reference_ts(schedule, now),
     )
-    if interval is None or interval >= SHORT_AGY_POLL_MAX_SECONDS:
+
+
+def _has_validated_short_agy_override(schedule: Any) -> bool:
+    """True only for a create-time validated emergency one-shot override.
+
+    A bare `max_runs == 1` (or a SQLite-seeded row) is not an override: the
+    marker must have been persisted by `validate_schedule_fields` together
+    with a non-empty reason and exactly one run.
+    """
+    if not bool(getattr(schedule, "allow_short_agy_poll", False)):
         return False
+    if getattr(schedule, "max_runs", None) != 1:
+        return False
+    return bool(str(getattr(schedule, "reason", "") or "").strip())
+
+
+def _is_short_agy_interval_schedule(schedule: Any, now: int) -> bool:
+    if not is_agy_chair_target(str(getattr(schedule, "target", "") or "")):
+        return False
+    interval = _schedule_guard_interval_seconds(schedule, now)
+    return interval is not None and interval < SHORT_AGY_POLL_MAX_SECONDS
+
+
+def _is_short_agy_poll_candidate(schedule: Any, now: int) -> bool:
+    """True for a <2h *:agy schedule that counts as a poll/override chain link."""
+    if not _is_short_agy_interval_schedule(schedule, now):
+        return False
+    if _has_validated_short_agy_override(schedule):
+        return True
     return matches_operational_or_self_rearm(
         str(getattr(schedule, "name", "") or ""),
         str(getattr(schedule, "prompt", "") or ""),
     )
 
 
+def is_short_agy_poll_schedule(schedule: Any, now: int) -> bool:
+    """True for an active-style <2h *:agy operational poll / self-rearm schedule.
+
+    A validated emergency override (persisted `allow_short_agy_poll` marker +
+    reason + `max_runs == 1`) is exempt from the delivery/prune block only
+    when its prompt does not ask to re-arm itself. Self-rearming prompts are
+    never exempt, and bare `max_runs == 1` rows remain guarded.
+    """
+    if not _is_short_agy_poll_candidate(schedule, now):
+        return False
+    name = str(getattr(schedule, "name", "") or "")
+    prompt = str(getattr(schedule, "prompt", "") or "")
+    if _self_rearming_schedule_text(name, prompt):
+        return True
+    return not _has_validated_short_agy_override(schedule)
+
+
+def _schedule_recent_activity_ts(schedule: Any) -> int:
+    created_at = int(getattr(schedule, "created_at", 0) or 0)
+    last_run_at = int(getattr(schedule, "last_run_at", 0) or 0)
+    return max(created_at, last_run_at)
+
+
 def _find_active_short_agy_poll(
-    target: str, active_schedules: Any, now: int
+    target: str, schedules: Any, now: int
 ) -> Any | None:
-    if not active_schedules:
+    if not schedules:
         return None
     clean_target = str(target or "").strip().lower()
-    for row in active_schedules:
+    for row in schedules:
         status = str(getattr(row, "status", "active") or "active")
         if status != "active":
             continue
         row_target = str(getattr(row, "target", "") or "").strip().lower()
         if row_target != clean_target:
             continue
-        if is_short_agy_poll_schedule(row, now):
+        if _is_short_agy_poll_candidate(row, now):
+            return row
+    return None
+
+
+def _find_recent_short_agy_poll(
+    target: str, schedules: Any, now: int
+) -> Any | None:
+    """Find a recent active/completed <2h *:agy chain link for the target.
+
+    Completed one-shots count too (any short interval, even without poll
+    keywords): once a once schedule fires it becomes `completed`, and a woken
+    chair creating the next short one-shot within the 2h rolling window must
+    still be rejected. Active rows only count when they are operational-poll,
+    self-rearm, or validated-override links so benign concurrent one-shots stay
+    allowed. Cancelled rows are ignored.
+    """
+    if not schedules:
+        return None
+    clean_target = str(target or "").strip().lower()
+    now_i = int(now)
+    cutoff = now_i - SHORT_AGY_POLL_MAX_SECONDS
+    for row in schedules:
+        status = str(getattr(row, "status", "active") or "active")
+        row_target = str(getattr(row, "target", "") or "").strip().lower()
+        if row_target != clean_target:
+            continue
+        if status == "active":
+            if not _is_short_agy_poll_candidate(row, now_i):
+                continue
+        elif status == "completed":
+            # Any completed <2h *:agy schedule (even one without poll keywords)
+            # proves a short one-shot just ran, so the next link is a chain.
+            if not _is_short_agy_interval_schedule(row, now_i):
+                continue
+        else:
+            continue
+        if _schedule_recent_activity_ts(row) >= cutoff:
             return row
     return None
 
@@ -575,14 +669,34 @@ def validate_schedule_fields(
             raise ValueError(
                 "--allow-short-agy-poll requires --max-runs 1 (one firing, never re-chainable)"
             )
-    if is_agy_chair_target(clean_target) and not allow_short_agy_poll:
+    validated_override = bool(allow_short_agy_poll)
+    if is_agy_chair_target(clean_target):
         interval = schedule_interval_seconds(clean_kind, clean_spec, clean_tz, now_i)
         if interval is not None and interval < SHORT_AGY_POLL_MAX_SECONDS:
-            existing = _find_active_short_agy_poll(clean_target, active_schedules, now_i)
-            if matches_operational_or_self_rearm(clean_name, prompt) or existing is not None:
+            self_rearm = _self_rearming_schedule_text(clean_name, prompt)
+            operational = matches_operational_or_self_rearm(clean_name, prompt)
+            recent = _find_recent_short_agy_poll(clean_target, active_schedules, now_i)
+            active = _find_active_short_agy_poll(clean_target, active_schedules, now_i)
+            existing = recent or active
+            if validated_override:
+                if self_rearm:
+                    raise ValueError(
+                        "Self-rearming schedules cannot use --allow-short-agy-poll. "
+                        f"{SHORT_AGY_POLL_REDIRECT}"
+                    )
+                if existing is not None:
+                    suffix = (
+                        f" (schedule {getattr(existing, 'id', '?')} already used the "
+                        "short-interval window for this target within 2h)"
+                    )
+                    raise ValueError(f"{SHORT_AGY_POLL_REDIRECT}{suffix}")
+            elif operational or existing is not None:
                 suffix = ""
                 if existing is not None:
-                    suffix = f" (active schedule {getattr(existing, 'id', '?')} is already armed for this target)"
+                    suffix = (
+                        f" (schedule {getattr(existing, 'id', '?')} is already armed or "
+                        "ran for this target within 2h)"
+                    )
                 raise ValueError(f"{SHORT_AGY_POLL_REDIRECT}{suffix}")
     return {
         "target": clean_target,
@@ -593,6 +707,8 @@ def validate_schedule_fields(
         "max_runs": clean_max_runs,
         "expires_at": clean_expires,
         "next_run_at": plan["next_run_at"],
+        "allow_short_agy_poll": validated_override,
+        "reason": clean_reason if validated_override else "",
     }
 
 

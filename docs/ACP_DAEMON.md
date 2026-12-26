@@ -127,14 +127,19 @@ user prompts cannot cancel, reset, stall, or duplicate them.
     (`404` if unknown). Cancelling stops future firings only.
 - **`*:agy` short-poll guard**: creating a `<2h` operational-poll or
   self-rearming schedule (short `every`/`once` delay or sub-2h cron cadence, or
-  a second `<2h` chain on the same target) for a `*:agy` chair is rejected with
-  `400` / non-zero CLI exit. Redirect execution checks to OpenCode `:4096` lead
-  targets (`lead-<x>`, `cos`, or a configured lead), `bd gate`, or
+  a second `<2h` poll/override chain on the same target within the rolling 2h
+  window) for a `*:agy` chair is rejected with `400` / non-zero CLI exit. The
+  rolling window counts recent active and completed chain links (not cancelled
+  ones), so a woken chair cannot bypass it by waiting for the previous one-shot
+  to complete. Redirect execution checks to OpenCode `:4096` lead targets
+  (`lead-<x>`, `cos`, or a configured lead), `bd gate`, or
   `delivery_reconcile`. `>=2h` readbacks/watchdogs (with `max_runs` where
   bounded), lead targets, and `--allow-short-agy-poll --reason <why> --max-runs 1`
-  emergency one-shots remain allowed. The daemon startup audit and
-  `amaryl schedule prune-agy-polls` retire stale chains carrying embedded
-  re-arm prompts; the delivery loop blocks any that were seeded outside create.
+  emergency one-shots remain allowed; overrides are persisted on the schedule,
+  cannot contain self-rearming prompts, and stay inside the same rolling window.
+  The daemon startup audit and `amaryl schedule prune-agy-polls` retire stale
+  chains carrying embedded re-arm prompts; the delivery loop blocks any that were
+  seeded outside create, and only validated persisted overrides are exempt.
 - **CLI**:
   ```bash
   amaryl schedule create --target repo:agy --name nightly \

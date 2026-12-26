@@ -22,6 +22,7 @@ from amaryl.acp_daemon import _make_acp_uvicorn_server, create_acp_app
 from amaryl.acp_queue import AcpQueueStore
 from amaryl.acp_schedules import (
     MIN_SCHEDULE_INTERVAL_SECONDS,
+    is_short_agy_poll_schedule,
     next_cron_tick,
     parse_cron,
     parse_duration,
@@ -2124,13 +2125,14 @@ def test_long_readbacks_lead_targets_and_bounded_override_still_work(tmp_path: P
                 },
             )
             assert daily.status_code == 201, daily.text
-            # Explicit emergency override with reason + max_runs=1 is allowed.
+            # Explicit emergency override with reason + max_runs=1 is allowed for a
+            # bounded one-shot that does not ask to re-arm itself.
             override = client.post(
                 "/schedules",
                 json={
                     "target": "aff-chair:agy",
                     "name": "emergency-wave",
-                    "prompt": "Wave 1 check and schedule the next 15m check",
+                    "prompt": "Emergency capacity check",
                     "kind": "every",
                     "spec": "15m",
                     "max_runs": 1,
@@ -2139,6 +2141,8 @@ def test_long_readbacks_lead_targets_and_bounded_override_still_work(tmp_path: P
                 },
             )
             assert override.status_code == 201, override.text
+            assert override.json()["allow_short_agy_poll"] is True
+            assert override.json()["reason"] == "founder-approved time-sensitive recovery"
             # Override requires a reason and exactly one run.
             for bad in (
                 {"allow_short_agy_poll": True, "max_runs": 1, "reason": ""},
@@ -2372,3 +2376,351 @@ def test_cli_rejects_short_agy_poll_and_prune_command_cancels_stale_chain(tmp_pa
         assert [row["id"] for row in payload["pruned"]] == [stale.id]
     finally:
         daemon.stop()
+
+
+def test_long_once_at_readback_is_not_flagged_or_blocked_at_fire_time(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _chair_cfg(tmp_path, repo)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    with TestClient(app) as client:
+        created_at = int(clock())
+        at_ts = created_at + 3 * 3600
+        resp = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "post-deploy-metric-readback",
+                "prompt": "Post-deploy metric readback",
+                "kind": "once",
+                "spec": f"at {at_ts}",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        schedule_id = resp.json()["id"]
+
+        # Restart audit inside the last 2h before firing must not prune the readback.
+        clock.set(float(at_ts - 1800))
+        early_prune = client.post("/schedules/prune-agy-polls", json={})
+        assert early_prune.status_code == 200 and early_prune.json()["count"] == 0
+        row = app.state.agy_manager._queue.get_schedule(schedule_id)
+        assert is_short_agy_poll_schedule(row, int(clock())) is False
+
+        # At fire time the persisted once at <ts> lead time is still 3h, not 0.
+        clock.set(float(at_ts))
+        row = app.state.agy_manager._queue.get_schedule(schedule_id)
+        assert is_short_agy_poll_schedule(row, int(clock())) is False
+        prune = client.post("/schedules/prune-agy-polls", json={})
+        assert prune.status_code == 200 and prune.json()["count"] == 0
+
+        app.state.schedule_scheduler.wake()
+        _wait_until(
+            lambda: app.state.agy_manager._queue.get_schedule(schedule_id).last_status == "fired",
+            timeout=8.0,
+        )
+        final = app.state.agy_manager._queue.get_schedule(schedule_id)
+        assert final.status == "completed"
+        firings = app.state.agy_manager._queue.list_schedule_firings(schedule_id)
+        assert firings and firings[-1]["status"] == "fired"
+        assert not any("blocked" in str(row.get("detail") or "") for row in firings)
+
+
+def test_short_agy_override_rejects_self_rearm_and_rechain_within_window(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _chair_cfg(tmp_path, repo)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    override_body = {
+        "target": "aff-chair:agy",
+        "name": "emergency-wave",
+        "prompt": "Emergency capacity check",
+        "kind": "every",
+        "spec": "15m",
+        "max_runs": 1,
+        "allow_short_agy_poll": True,
+        "reason": "founder-approved time-sensitive recovery",
+    }
+    with TestClient(app) as client:
+        # Self-rearming prompts cannot be smuggled through the override.
+        rearm = client.post(
+            "/schedules",
+            json={**override_body, "prompt": "Emergency check and schedule the next 15m check"},
+        )
+        assert rearm.status_code == 400
+        assert "OpenCode" in rearm.json()["detail"]
+        assert "self-rearming" in rearm.json()["detail"].lower()
+
+        first = client.post("/schedules", json=override_body)
+        assert first.status_code == 201, first.text
+        first_data = first.json()
+        assert first_data["allow_short_agy_poll"] is True
+        assert first_data["reason"] == "founder-approved time-sensitive recovery"
+        assert first_data["max_runs"] == 1
+
+        # A second short override while the first is active is rejected.
+        again = client.post("/schedules", json=override_body)
+        assert again.status_code == 400
+        assert "OpenCode" in again.json()["detail"]
+
+        # Even after the one-shot fires and completes, the 2h window blocks a new link.
+        clock.advance(15 * 60 + 1)
+        app.state.schedule_scheduler.wake()
+        _wait_until(
+            lambda: app.state.agy_manager._queue.get_schedule(first_data["id"]).last_status
+            == "fired",
+            timeout=8.0,
+        )
+        assert app.state.agy_manager._queue.get_schedule(first_data["id"]).status == "completed"
+        firings = app.state.agy_manager._queue.list_schedule_firings(first_data["id"])
+        assert firings and firings[-1]["status"] == "fired"
+        chained = client.post("/schedules", json=override_body)
+        assert chained.status_code == 400
+        assert "OpenCode" in chained.json()["detail"]
+
+        # Once the rolling window has passed, a new bounded override is allowed.
+        clock.advance(2 * 3600 + 1)
+        fresh = client.post("/schedules", json=override_body)
+        assert fresh.status_code == 201, fresh.text
+
+
+def test_seeded_max_runs_one_agy_row_is_not_exempt_from_guard(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _chair_cfg(tmp_path, repo)
+    store = AcpQueueStore(cfg.agy_queue_db)
+    try:
+        seeded = store.create_schedule(
+            target="aff-chair:agy",
+            name="seeded-once-poll",
+            prompt="Check PR capacity and schedule the next 15m check.",
+            kind="every",
+            spec="15m",
+            tz="UTC",
+            max_runs=1,
+            next_run_at=int(clock()) + 900,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+    finally:
+        store.close()
+
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    with TestClient(app) as client:
+        # A bare max_runs=1 row has no persisted override marker, so startup prunes it.
+        row = app.state.agy_manager._queue.get_schedule(seeded.id)
+        assert row.status == "cancelled"
+        assert [r["id"] for r in app.state.startup_pruned_schedules] == [seeded.id]
+
+        # A bare max_runs=1 row seeded after startup still counts in the active guard.
+        late = app.state.agy_manager._queue.create_schedule(
+            target="prime-chair:agy",
+            name="late-once-poll",
+            prompt="Check PR capacity",
+            kind="every",
+            spec="15m",
+            tz="UTC",
+            max_runs=1,
+            next_run_at=int(clock()) + 900,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+        blocked_create = client.post(
+            "/schedules",
+            json={
+                "target": "prime-chair:agy",
+                "prompt": "say hello",
+                "kind": "once",
+                "spec": "in 15m",
+            },
+        )
+        assert blocked_create.status_code == 400
+        assert "OpenCode" in blocked_create.json()["detail"]
+
+        # At fire time it is blocked rather than delivered.
+        clock.advance(901)
+        results = asyncio.run(app.state.schedule_scheduler.run_once(clock()))
+        blocked = [r for r in results if r["schedule_id"] == late.id]
+        assert blocked and blocked[0]["ok"] is False
+        assert "blocked" in blocked[0]["detail"]
+        firings = app.state.agy_manager._queue.list_schedule_firings(late.id)
+        assert firings and firings[-1]["status"] == "blocked"
+        assert app.state.agy_manager._queue.get_schedule(late.id).status in (
+            "cancelled",
+            "completed",
+        )
+
+
+def test_sequential_short_once_chain_rejected_after_previous_link_completed(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _chair_cfg(tmp_path, repo)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    with TestClient(app) as client:
+        store = app.state.agy_manager._queue
+        legacy = store.create_schedule(
+            target="aff-chair:agy",
+            name="wave-1",
+            prompt="Wave 1 check",
+            kind="once",
+            spec="in 15m",
+            tz="UTC",
+            next_run_at=int(clock()) + 900,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+        clock.advance(901)
+        # Simulate a pre-fix chain link firing and completing (claim only, no guard).
+        claimed = store.claim_due_schedules(int(clock()))
+        assert [f.schedule.id for f in claimed] == [legacy.id]
+        assert store.get_schedule(legacy.id).status == "completed"
+
+        # The woken chair creates the next short once link without self-rearm keywords;
+        # the recent completed link still blocks it inside the 2h rolling window.
+        nxt = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "next-link",
+                "prompt": "say hello",
+                "kind": "once",
+                "spec": "in 15m",
+            },
+        )
+        assert nxt.status_code == 400
+        assert "OpenCode" in nxt.json()["detail"]
+        assert "within 2h" in nxt.json()["detail"]
+
+        # A >=2h readback on the same target remains allowed.
+        readback = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "post-deploy-readback",
+                "prompt": "Post-deploy metric readback",
+                "kind": "once",
+                "spec": "in 3h",
+            },
+        )
+        assert readback.status_code == 201, readback.text
+
+        # Once the completed link falls outside the 2h window, a new short once is allowed.
+        clock.advance(2 * 3600 + 1)
+        fresh = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "fresh-reminder",
+                "prompt": "say hello",
+                "kind": "once",
+                "spec": "in 15m",
+            },
+        )
+        assert fresh.status_code == 201, fresh.text
+
+
+def test_schedule_store_migrates_override_marker_columns(tmp_path: Path) -> None:
+    db_path = tmp_path / "acp-queue.sqlite"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE schedules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                prompt TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                spec TEXT NOT NULL,
+                tz TEXT NOT NULL DEFAULT 'UTC',
+                max_runs INTEGER,
+                runs_completed INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER,
+                next_run_at INTEGER,
+                last_run_at INTEGER,
+                last_status TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at INTEGER NOT NULL,
+                created_by TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO schedules
+                (target, name, prompt, kind, spec, tz, max_runs, runs_completed,
+                 expires_at, next_run_at, last_run_at, last_status, status,
+                 created_at, created_by)
+            VALUES ('repo:agy', 'legacy', 'hello', 'every', '15m', 'UTC', 1, 0,
+                    NULL, 1700000900, NULL, '', 'active', 1700000000, 'legacy');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    store = AcpQueueStore(db_path)
+    try:
+        row = store.list_schedules("repo:agy")[0]
+        assert row.allow_short_agy_poll is False
+        assert row.reason == ""
+        assert row.max_runs == 1
+    finally:
+        store.close()
+
+
+def test_sequential_benign_once_chain_rejected_after_completed_link(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _chair_cfg(tmp_path, repo)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    with TestClient(app) as client:
+        first = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "reminder-1",
+                "prompt": "say hello",
+                "kind": "once",
+                "spec": "in 15m",
+            },
+        )
+        assert first.status_code == 201, first.text
+        first_id = first.json()["id"]
+        clock.advance(15 * 60 + 1)
+        app.state.schedule_scheduler.wake()
+        _wait_until(
+            lambda: app.state.agy_manager._queue.get_schedule(first_id).last_status == "fired",
+            timeout=8.0,
+        )
+        assert app.state.agy_manager._queue.get_schedule(first_id).status == "completed"
+
+        # The next short one-shot has no poll/self-rearm keywords, but the recently
+        # completed <2h link still blocks it inside the rolling 2h window.
+        second = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "reminder-2",
+                "prompt": "say hello again",
+                "kind": "once",
+                "spec": "in 15m",
+            },
+        )
+        assert second.status_code == 400
+        assert "OpenCode" in second.json()["detail"]
+        assert "within 2h" in second.json()["detail"]

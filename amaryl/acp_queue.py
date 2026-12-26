@@ -69,6 +69,8 @@ class Schedule:
     status: str
     created_at: int
     created_by: str
+    allow_short_agy_poll: bool = False
+    reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -88,6 +90,8 @@ class Schedule:
             "status": self.status,
             "created_at": self.created_at,
             "created_by": self.created_by,
+            "allow_short_agy_poll": self.allow_short_agy_poll,
+            "reason": self.reason,
         }
 
 
@@ -195,7 +199,9 @@ class AcpQueueStore:
                     last_status TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'active',
                     created_at INTEGER NOT NULL,
-                    created_by TEXT NOT NULL DEFAULT ''
+                    created_by TEXT NOT NULL DEFAULT '',
+                    allow_short_agy_poll INTEGER NOT NULL DEFAULT 0,
+                    reason TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS schedule_firings (
@@ -246,6 +252,8 @@ class AcpQueueStore:
             "status": "TEXT NOT NULL DEFAULT 'active'",
             "created_at": "INTEGER NOT NULL DEFAULT 0",
             "created_by": "TEXT NOT NULL DEFAULT ''",
+            "allow_short_agy_poll": "INTEGER NOT NULL DEFAULT 0",
+            "reason": "TEXT NOT NULL DEFAULT ''",
         }
         for name, ddl in columns.items():
             if name not in existing:
@@ -616,6 +624,8 @@ class AcpQueueStore:
             status=str(row["status"] or "active"),
             created_at=int(row["created_at"] or 0),
             created_by=str(row["created_by"] or ""),
+            allow_short_agy_poll=bool(int(row["allow_short_agy_poll"] or 0)),
+            reason=str(row["reason"] or ""),
         )
 
     def create_schedule(
@@ -632,6 +642,8 @@ class AcpQueueStore:
         expires_at: int | None = None,
         created_at: int | None = None,
         created_by: str = "",
+        allow_short_agy_poll: bool = False,
+        reason: str = "",
     ) -> Schedule:
         ts = int(time.time()) if created_at is None else int(created_at)
         with self._lock, self._conn:
@@ -640,8 +652,8 @@ class AcpQueueStore:
                 INSERT INTO schedules
                     (target, name, prompt, kind, spec, tz, max_runs, runs_completed,
                      expires_at, next_run_at, last_run_at, last_status, status,
-                     created_at, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, '', 'active', ?, ?)
+                     created_at, created_by, allow_short_agy_poll, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, '', 'active', ?, ?, ?, ?)
                 """,
                 (
                     target,
@@ -655,6 +667,8 @@ class AcpQueueStore:
                     int(next_run_at),
                     ts,
                     created_by,
+                    1 if allow_short_agy_poll else 0,
+                    reason,
                 ),
             )
             schedule_id = int(cur.lastrowid or 0)
@@ -810,6 +824,8 @@ class AcpQueueStore:
                             status=new_status,
                             created_at=schedule.created_at,
                             created_by=schedule.created_by,
+                            allow_short_agy_poll=schedule.allow_short_agy_poll,
+                            reason=schedule.reason,
                         ),
                         scheduled_ts=scheduled_ts,
                         idempotency_key=idempotency_key,

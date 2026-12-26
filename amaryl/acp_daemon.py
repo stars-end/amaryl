@@ -160,9 +160,7 @@ def create_acp_app(
             pruned = prune_short_agy_poll_schedules(schedule_store, int(effective_clock()))
         except Exception:  # noqa: BLE001 - audit must never prevent daemon startup
             pruned = []
-        rows = [row.to_dict() for row in pruned]
-        existing = list(getattr(app.state, "startup_pruned_schedules", []) or [])
-        app.state.startup_pruned_schedules = existing + rows
+        app.state.startup_pruned_schedules = [row.to_dict() for row in pruned]
         return pruned
 
     @asynccontextmanager
@@ -182,7 +180,6 @@ def create_acp_app(
     app.state.schedule_scheduler = scheduler
     app.state.lead_deliverer = lead_deliverer
     app.state.startup_pruned_schedules = []
-    _audit_agy_polls()
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -448,11 +445,9 @@ def create_acp_app(
                 raise ValueError(f"created_by exceeds {MAX_CREATED_BY_CHARS} characters")
             tz = str(req.tz or "").strip() or cfg.timezone or "UTC"
             now_i = int(effective_clock())
-            active_schedules = [
-                row
-                for row in schedule_store.list_schedules(target=target)
-                if str(row.status or "") == "active"
-            ]
+            # Include completed rows so a sequential once chain (fire -> completed ->
+            # create next link) is still inside the 2h rolling window.
+            target_schedules = schedule_store.list_schedules(target=target)
             fields = validate_schedule_fields(
                 target=target,
                 prompt=req.prompt,
@@ -465,7 +460,7 @@ def create_acp_app(
                 name=name,
                 allow_short_agy_poll=bool(req.allow_short_agy_poll),
                 reason=req.reason,
-                active_schedules=active_schedules,
+                active_schedules=target_schedules,
             )
             schedule = schedule_store.create_schedule(
                 target=fields["target"],
@@ -479,6 +474,8 @@ def create_acp_app(
                 next_run_at=fields["next_run_at"],
                 created_at=now_i,
                 created_by=created_by,
+                allow_short_agy_poll=bool(fields.get("allow_short_agy_poll", False)),
+                reason=str(fields.get("reason", "")),
             )
             scheduler.wake()
             payload = schedule.to_dict()

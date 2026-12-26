@@ -13,8 +13,11 @@ Notable, user-facing changes to Amaryl. The format follows
   rejected at `POST /schedules` and the CLI with a redirect to OpenCode `:4096` lead
   targets, `bd gate`, or `delivery_reconcile`. `>=2h` readbacks, lead targets, and
   an explicit `--allow-short-agy-poll --reason ... --max-runs 1` emergency one-shot
-  remain available. A startup audit and `amaryl schedule prune-agy-polls` cancel
-  stale active chains, and the delivery loop blocks any seeded outside create.
+  remain available; overrides are persisted on the schedule, cannot contain
+  self-rearming prompts, and stay inside the same 2h rolling window (which also
+  counts recent completed chain links). A startup audit and
+  `amaryl schedule prune-agy-polls` cancel stale active chains, and the delivery
+  loop blocks any seeded outside create.
 - **Schedules can target an OpenCode lead directly.** `amaryl schedule create --target <lead>`
   accepts an OpenCode lead next to the usual `name:agy` targets, by pin name
   (`[web].session_pins_file`), by a `lead-<x>` shorthand derived from that pin
