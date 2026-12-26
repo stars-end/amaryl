@@ -9,14 +9,18 @@ Notable, user-facing changes to Amaryl. The format follows
 ### Added
 
 - **Schedules can target an OpenCode lead directly.** `amaryl schedule create --target <lead>`
-  accepts a pinned lead name (`[web].session_pins_file`, or any `[web.leads.<slug>]`
-  name of a pinned lead) next to the usual `name:agy` targets. A lead-targeted firing is
-  queued straight into that lead's own OpenCode session on `:4096` and never wakes an
-  `:agy` chair, so a lead no longer has to borrow a high-cost companion session as a
-  cron alarm. Listing, cancellation, restart durability and the web schedule routes are
-  unchanged; the lead is resolved to a session when the schedule fires, so re-pinning a
-  lead redirects its pending schedules, and an unreachable OpenCode server is recorded as
-  an error firing rather than falling back to ACP.
+  accepts an OpenCode lead next to the usual `name:agy` targets, by pin name
+  (`[web].session_pins_file`), by a `lead-<x>` shorthand derived from that pin
+  (`lead-<name>`, or `lead-<token>` for a hyphen word no other pin shares), or by any
+  `[web.leads.<slug>]` name; a configured lead without a pin is found on the OpenCode
+  server when the schedule fires. A lead-targeted firing is queued straight into that
+  lead's own OpenCode session on `:4096` and never wakes an `:agy` chair, so a lead no
+  longer has to borrow a high-cost companion session as a cron alarm. Names are
+  case-insensitive and a lead schedule is stored under one canonical name, so every
+  alias lists the same rows in the CLI and the web session pane. The lead is resolved to
+  a session when the schedule fires, so re-pinning a lead redirects its pending
+  schedules, and a lead that no longer resolves or an unreachable OpenCode server is
+  recorded as an error firing rather than falling back to ACP.
 - The Cmd+K Quick Search has scope tabs (All, Sessions, Artifacts, Issues, Commands) and ranks titles first on every keystroke: a title that starts with the query comes before one that merely contains it or matches only its id, status or repo, and every row can be found by the id it opens with. Tab cycles the scopes while the query stays in the input, an empty scope says so in words, and a source that fails simply leaves its rows out. On desktop, hovering a worker row in the sidebar shows a calm preview card (repo and folder, status and age, the open gate or blocker, the last message) that switches at once between rows, dismisses with Escape, and never fetches; it is off on touch and phone layouts.
 - Sessions open instantly from a bounded offline cache of recently viewed conversations on a phone or flaky connection, showing a subtle *Reconnecting...* indicator until the live stream resumes and merges in place; catalog reads and the event stream now negotiate gzip and conditional requests to stay light on cellular.
 - Sessions now include a **Context X-Ray** drawer that breaks context-window use down by source, counts compactions and charts per-turn token growth; Compact view shows calm single-line thinking headlines instead of hidden reasoning walls; and an ACP quota-exhausted error (`-32003` or `provider.quota`) shows an inline banner with *Switch account* and *Open Quotas* actions.

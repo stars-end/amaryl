@@ -1216,20 +1216,27 @@ def test_cron_every_once_firings_use_flags_idempotency_and_never_cancel(tmp_path
 
 
 class FakeOpenCodeServer:
-    """Minimal loopback stand-in for the OpenCode server that records prompt posts."""
+    """Minimal loopback stand-in for the OpenCode server that records prompt posts.
+
+    ``sessions`` is what ``GET /api/session`` returns (set it per test); ``session_status``
+    makes that route fail with a non-200 status instead.
+    """
 
     def __init__(self) -> None:
         import threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
 
         self.hits: list[dict[str, Any]] = []
+        self.sessions: list[dict[str, Any]] = []
+        self.session_status = 200
         hits = self.hits
+        server = self
 
         class _Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args: Any) -> None:
                 pass
 
-            def _reply(self, status: int, payload: dict[str, Any]) -> None:
+            def _reply(self, status: int, payload: Any) -> None:
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
@@ -1237,10 +1244,18 @@ class FakeOpenCodeServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def do_GET(self) -> None:  # noqa: N802 - http.server API
+                path, _, query = self.path.partition("?")
+                hits.append({"path": path, "query": query, "method": "GET"})
+                if path == "/api/session":
+                    self._reply(server.session_status, {"data": list(server.sessions)})
+                    return
+                self._reply(404, {"error": "not found"})
+
             def do_POST(self) -> None:  # noqa: N802 - http.server API
                 length = int(self.headers.get("content-length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
-                hits.append({"path": self.path, "body": body})
+                hits.append({"path": self.path, "body": body, "method": "POST"})
                 self._reply(200, {"parts": [{"type": "text", "text": "ack"}], "id": "ses_msg_ack"})
 
         self._server = HTTPServer(("127.0.0.1", 0), _Handler)
@@ -1253,7 +1268,10 @@ class FakeOpenCodeServer:
         return f"http://127.0.0.1:{self.port}"
 
     def prompt_posts(self) -> list[dict[str, Any]]:
-        return [h for h in self.hits if h["path"].endswith("/prompt")]
+        return [h for h in self.hits if h.get("method", "POST") == "POST" and h["path"].endswith("/prompt")]
+
+    def session_gets(self) -> list[dict[str, Any]]:
+        return [h for h in self.hits if h["path"] == "/api/session"]
 
     def stop(self) -> None:
         self._server.shutdown()
@@ -1273,7 +1291,7 @@ def _write_pins(pins: Path, *entries: str) -> None:
 
 def test_lead_names_resolve_pins_and_web_leads_aliases(tmp_path: Path) -> None:
     from amaryl.config import LeadMetaConfig
-    from amaryl.opencode_leads import is_lead_target, lead_names, resolve_lead_session
+    from amaryl.opencode_leads import is_lead_target, lead_names, resolve_lead
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1293,22 +1311,343 @@ def test_lead_names_resolve_pins_and_web_leads_aliases(tmp_path: Path) -> None:
         assert names["gamma-lead"] == "gamma"
         assert names["gamma-repo"] == "gamma"
         assert names["g"] == "gamma"
-        # Invalid pin lines and unpinned configured leads are not addressable.
+        # Invalid pin lines are not addressable.
         assert "lead-broken" not in names
-        assert "orphan" not in names
         assert is_lead_target(cfg, "gamma") is True
         assert is_lead_target(cfg, "LEAD-Alpha") is True
         assert is_lead_target(cfg, "repo:agy") is False
-        assert is_lead_target(cfg, "orphan") is False
-        assert resolve_lead_session(cfg, "gamma-repo") == "ses_gamma0001"
+        # A configured lead with no pin is still a lead target under its own slug; it
+        # has no session until the deliverer looks one up on the OpenCode server.
+        assert names["orphan"] == "orphan"
+        assert names["nobody"] == "orphan"
+        assert is_lead_target(cfg, "ORPHAN") is True
+        assert resolve_lead(cfg, "gamma-repo") == ("gamma", "ses_gamma0001")
+        assert resolve_lead(cfg, "orphan") == ("orphan", None)
         with pytest.raises(KeyError):
-            resolve_lead_session(cfg, "orphan")
+            resolve_lead(cfg, "never-configured")
         # A pin added after the lookup table was built is honoured on the next resolve.
         _write_pins(pins, "lead-alpha=ses_alpha0002")
-        assert resolve_lead_session(cfg, "LEAD-Alpha") == "ses_alpha0002"
+        assert resolve_lead(cfg, "LEAD-Alpha") == ("lead-alpha", "ses_alpha0002")
     finally:
         oc.stop()
 
+
+def _oc_session(sid: str, agent: str, *, updated: int, parent: str = "", archived: bool = False) -> dict[str, Any]:
+    """One ``GET /api/session`` row as the OpenCode server shapes it."""
+    return {
+        "id": sid,
+        "sessionID": sid,
+        "parentID": parent,
+        "agent": agent,
+        "title": "synthetic",
+        "time": {"created": updated, "updated": updated, "archived": archived},
+    }
+
+
+def test_lead_shorthands_derive_from_pins_and_explicit_config_wins(tmp_path: Path) -> None:
+    """``lead-<pin>`` and unambiguous ``lead-<token>`` shorthands are derived from pins.
+
+    Live pin files name leads by bare repo slug, so the shorthand a person types
+    (``lead-<token>``) must be derived: the full pin name always, each hyphen token
+    when no other pin shares it, never a version suffix, and never doubling a pin
+    that already reads ``lead-<x>``. Explicit ``[web.leads]`` names win over all of it.
+    """
+    from amaryl.config import LeadMetaConfig
+    from amaryl.opencode_leads import canonical_lead_name, is_lead_target, lead_names
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    oc = FakeOpenCodeServer()
+    pins = tmp_path / "tab-sessions"
+    try:
+        _write_pins(
+            pins,
+            "nova-radiant-ai=ses_nova000001",
+            "quill-kit=ses_quill0001",
+            "orbit-v2=ses_orbit0001",
+            "lead-alpha=ses_alpha0001",
+            "core-v3=ses_core00001",
+        )
+        cfg = _lead_cfg(tmp_path, repo, oc, pins)
+        cfg.web_leads = {
+            # Pinned under its slug; its explicit alias claims a name a pin would otherwise
+            # have derived for a different lead (`lead-core` <- pin `core-v3`).
+            "quill-kit": LeadMetaConfig(slug="quill-kit", lead="lead-quill", aliases=["lead-core"]),
+        }
+        names = lead_names(cfg)
+
+        # Full pin name and the unambiguous hyphen tokens, each mapped to the pin name.
+        assert names["lead-nova-radiant-ai"] == "nova-radiant-ai"
+        assert names["lead-nova"] == "nova-radiant-ai"
+        assert names["lead-orbit-v2"] == "orbit-v2"
+        assert names["lead-orbit"] == "orbit-v2"
+        assert names["lead-core-v3"] == "core-v3"
+        # Version suffixes never become a shorthand of their own.
+        assert "lead-v2" not in names
+        assert "lead-v3" not in names
+        # A pin already written `lead-<x>` is not doubled.
+        assert names["lead-alpha"] == "lead-alpha"
+        assert "lead-lead" not in names
+        assert "lead-lead-alpha" not in names
+
+        # Explicit configuration wins over derivation, and a pinned lead's configured
+        # names resolve to its pin name.
+        assert names["lead-quill"] == "quill-kit"
+        assert names["lead-core"] == "quill-kit"  # explicit alias, not the `core-v3` pin
+        assert canonical_lead_name(cfg, "Lead-Quill") == "quill-kit"
+        assert is_lead_target(cfg, "LEAD-ORBIT") is True
+        assert is_lead_target(cfg, "lead-v2") is False
+        assert is_lead_target(cfg, "repo:agy") is False
+    finally:
+        oc.stop()
+
+
+def test_ambiguous_shorthand_token_is_derived_for_no_pin(tmp_path: Path) -> None:
+    """A token shared by two or more pins would be ambiguous, so it names nobody."""
+    from amaryl.opencode_leads import is_lead_target, lead_names
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    oc = FakeOpenCodeServer()
+    pins = tmp_path / "tab-sessions"
+    try:
+        _write_pins(pins, "atlas-core=ses_atlascore1", "atlas-helm=ses_atlashelm1", "solo=ses_solo00001")
+        cfg = _lead_cfg(tmp_path, repo, oc, pins)
+        names = lead_names(cfg)
+        # Each pin keeps its full name and its own unique second token.
+        assert names["lead-atlas-core"] == "atlas-core"
+        assert names["lead-atlas-helm"] == "atlas-helm"
+        assert names["lead-helm"] == "atlas-helm"
+        assert names["lead-solo"] == "solo"
+        # `lead-atlas` is claimed by both pins, so it is not a target at all.
+        assert "lead-atlas" not in names
+        assert is_lead_target(cfg, "lead-atlas") is False
+    finally:
+        oc.stop()
+
+
+def test_unpinned_configured_lead_resolves_to_newest_matching_root_session(tmp_path: Path) -> None:
+    """A configured lead with no pin is delivered to its newest matching agent root session.
+
+    Mirrors a lead configured in ``[web.leads]`` but never pinned: at fire time the
+    deliverer lists the server's unarchived root sessions and picks the most recently
+    updated one whose ``agent`` is the configured lead name.
+    """
+    from amaryl.config import LeadMetaConfig
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    oc = FakeOpenCodeServer()
+    oc.sessions = [
+        _oc_session("ses_old000001", "lead-zeta", updated=1_000),
+        _oc_session("ses_newest01", "lead-zeta", updated=5_000),  # the newest matching root
+        _oc_session("ses_mid000001", "lead-zeta", updated=3_000),
+        _oc_session("ses_worker01", "lead-zeta", updated=9_000, parent="ses_mid000001"),  # a worker
+        _oc_session("ses_archived1", "lead-zeta", updated=9_500, archived=True),  # archived
+        _oc_session("ses_other001", "lead-eta", updated=9_900),  # a different lead
+    ]
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins)
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    cfg.web_leads = {"zeta": LeadMetaConfig(slug="zeta", lead="lead-zeta", aliases=["z"])}
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    log_path = tmp_path / "acp-methods.jsonl"
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        with TestClient(app) as client:
+            # Accepted by slug, lead name or alias; stored under the canonical slug.
+            created = client.post(
+                "/schedules",
+                json={"target": "lead-zeta", "prompt": "unpinned check", "kind": "once", "spec": "in 1m"},
+            )
+            assert created.status_code == 201, created.text
+            sched = created.json()["schedule"]
+            assert sched["target"] == "zeta"
+            assert client.get("/schedules", params={"target": "z"}).json()["schedules"][0]["id"] == sched["id"]
+
+            clock.advance(61)
+            app.state.schedule_scheduler.wake()
+            store = app.state.agy_manager._queue
+            _wait_until(lambda: [f["status"] for f in store.list_schedule_firings(sched["id"])] == ["fired"])
+
+            # Exactly one root-session listing, filtered server-side, then one prompt to the
+            # newest matching root session.
+            gets = oc.session_gets()
+            assert len(gets) == 1
+            assert "parentID=null" in gets[0]["query"] and "archived=false" in gets[0]["query"]
+            posts = oc.prompt_posts()
+            assert [p["path"] for p in posts] == ["/api/session/ses_newest01/prompt"]
+            assert posts[0]["body"]["delivery"] == "queue"
+            assert _read_methods(log_path) == []
+            assert store.list_pending() == []
+    finally:
+        oc.stop()
+
+
+@pytest.mark.parametrize(
+    ("sessions", "status", "needle"),
+    [
+        ([], 200, "No live OpenCode root session"),
+        ([_oc_session("ses_eta0000001", "lead-eta", updated=1)], 200, "No live OpenCode root session"),
+        ([_oc_session("ses_worker01", "lead-zeta", updated=9, parent="ses_mid000001")], 200, "No live"),
+        ([_oc_session("ses_archived1", "lead-zeta", updated=9, archived=True)], 200, "No live"),
+        ([_oc_session("ses_zeta000001", "lead-zeta", updated=9)], 500, "HTTP 500"),
+        ([_oc_session("ses_zeta000001", "lead-zeta", updated=9)], 401, "authentication"),
+    ],
+)
+def test_unpinned_lead_fails_closed_when_no_session_matches(
+    tmp_path: Path, sessions: list[dict[str, Any]], status: int, needle: str
+) -> None:
+    """No matching root session or a failed lookup is an error firing; never a prompt, never ACP."""
+    from amaryl.config import LeadMetaConfig
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    oc = FakeOpenCodeServer()
+    oc.sessions = sessions
+    oc.session_status = status
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins)
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    cfg.web_leads = {"zeta": LeadMetaConfig(slug="zeta", lead="lead-zeta")}
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    log_path = tmp_path / "acp-methods.jsonl"
+    clock = FakeClock(1_700_000_000.0)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/schedules",
+                json={"target": "zeta", "prompt": "will not land", "kind": "once", "spec": "in 1m"},
+            )
+            assert created.status_code == 201, created.text
+            sid = created.json()["id"]
+            clock.advance(61)
+            results = asyncio.run(app.state.schedule_scheduler.run_once(clock()))
+            assert len(results) == 1
+            assert results[0]["ok"] is False
+            assert needle in results[0]["detail"]
+            row = client.get("/schedules").json()["schedules"][0]
+            assert row["last_status"] == "error"
+            assert app.state.agy_manager._queue.list_schedule_firings(sid)[0]["status"] == "error"
+            # Fail closed: nothing was prompted anywhere and no session title leaked into the detail.
+            assert oc.prompt_posts() == []
+            assert _read_methods(log_path) == []
+            assert "synthetic" not in results[0]["detail"]
+    finally:
+        oc.stop()
+
+
+def test_lead_schedule_whose_pin_vanished_never_falls_through_to_acc(tmp_path: Path) -> None:
+    """A lead whose pin disappears before firing errors out; it is never routed to ACP."""
+    from amaryl.opencode_leads import is_lead_target
+
+    oc = FakeOpenCodeServer()
+    oc.sessions = []  # the lead is not configured in [web.leads] either, so nothing resolves
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    log_path = tmp_path / "acp-methods.jsonl"
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins, "lead-alpha=ses_alpha0001")
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    clock = FakeClock(1_700_000_000.0)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/schedules",
+                json={"target": "lead-alpha", "prompt": "orphaned", "kind": "once", "spec": "in 1m"},
+            )
+            assert created.status_code == 201, created.text
+            sid = created.json()["id"]
+
+            # The pin is rewritten away before the firing; the lead is no longer a target.
+            _write_pins(pins, "lead-beta=ses_beta00001")
+            assert is_lead_target(cfg, "lead-alpha") is False
+
+            sent: list[str] = []
+            original_send = app.state.agy_manager.send_prompt
+
+            async def _spy_send(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                sent.append(str(args[0] if args else kwargs.get("target_name")))
+                return await original_send(*args, **kwargs)
+
+            app.state.agy_manager.send_prompt = _spy_send  # type: ignore[method-assign]
+            clock.advance(61)
+            results = asyncio.run(app.state.schedule_scheduler.run_once(clock()))
+            app.state.agy_manager.send_prompt = original_send  # type: ignore[method-assign]
+
+            assert len(results) == 1
+            assert results[0]["ok"] is False
+            # The ACP manager was never asked to send anything, and nothing was queued.
+            assert sent == []
+            assert _read_methods(log_path) == []
+            assert app.state.agy_manager._queue.list_pending() == []
+            assert oc.prompt_posts() == []
+            assert client.get("/schedules").json()["schedules"][0]["last_status"] == "error"
+            assert app.state.agy_manager._queue.list_schedule_firings(sid)[0]["status"] == "error"
+    finally:
+        oc.stop()
+
+
+def test_lead_schedule_created_via_alias_lists_under_canonical_target(tmp_path: Path) -> None:
+    """A schedule created with a shorthand or uppercase target is stored and listed canonically."""
+    oc = FakeOpenCodeServer()
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins, "nova-radiant-ai=ses_nova000001", "repo:agy=ses_notalead01")
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/schedules",
+                json={"target": "LEAD-Nova", "prompt": "alias create", "kind": "once", "spec": "in 1m"},
+            )
+            assert created.status_code == 201, created.text
+            sched = created.json()["schedule"]
+            assert sched["target"] == "nova-radiant-ai"
+
+            # The stored row is canonical: visible by canonical name, by the alias, and by
+            # uppercase; the session-scoped web view uses the same canonical filter.
+            for target in ("nova-radiant-ai", "lead-nova", "LEAD-Nova", "Lead-Nova-Radiant-AI"):
+                rows = client.get("/schedules", params={"target": target}).json()["schedules"]
+                assert [r["id"] for r in rows] == [sched["id"]], target
+            assert client.get("/schedules", params={"target": "lead-nova-radiant-ai"}).json()["schedules"][0][
+                "target"
+            ] == "nova-radiant-ai"
+
+            # An ACP target is stored and filtered verbatim: its case and name are exact.
+            agy = client.post(
+                "/schedules",
+                json={"target": "repo:agy", "prompt": "agy exact", "kind": "once", "spec": "in 1m"},
+            )
+            assert agy.status_code == 201, agy.text
+            assert agy.json()["schedule"]["target"] == "repo:agy"
+            assert [r["id"] for r in client.get("/schedules", params={"target": "repo:agy"}).json()["schedules"]] == [
+                agy.json()["schedule"]["id"]
+            ]
+            assert client.get("/schedules", params={"target": "REPO:AGY"}).json()["schedules"] == []
+
+            # An unknown name is still refused.
+            refused = client.post(
+                "/schedules",
+                json={"target": "lead-nobody", "prompt": "x", "kind": "once", "spec": "in 1m"},
+            )
+            assert refused.status_code == 400
+            assert "Unknown ACP target" in refused.json()["detail"]
+    finally:
+        oc.stop()
 
 def test_schedule_create_accepts_lead_target_and_fires_only_to_opencode(tmp_path: Path) -> None:
     """The Bead's acceptance case: a once schedule for a lead fires straight to :4096."""

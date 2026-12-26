@@ -254,3 +254,100 @@ def test_schedules_proxy_passes_opencode_lead_targets_through_unchanged(tmp_path
     assert cancelled.json()["cancelled"] is True
     assert cancelled.json()["schedule"]["target"] == "lead-alpha"
     assert calls[-1] == ("cancel", 21)
+
+
+def test_web_route_sees_alias_created_lead_schedule_under_canonical_target(tmp_path: Path) -> None:
+    """End to end through the real daemon: an alias/uppercase create is visible canonically.
+
+    The web layer forwards the target string verbatim; the daemon owns the name, so a
+    schedule created as ``LEAD-<token>`` must be stored under the pinned lead's name and
+    be listed by ``/api/sessions/<canonical>/schedules`` — the view the Web UI opens.
+    """
+    import asyncio
+    import socket as socket_mod
+    import sys
+    import textwrap
+    import threading
+    import time
+
+    from amaryl.acp_client import RemoteAgyAcpClient, probe_acp_daemon
+    from amaryl.acp_daemon import _make_acp_uvicorn_server, create_acp_app
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sock = tmp_path / "agy-acp.sock"
+    pins = tmp_path / "tab-sessions"
+    # Pin named by its bare slug, the way live pin files are written.
+    pins.write_text("nova-radiant-ai=ses_nova000001\n", encoding="utf-8")
+    oc_origin = "http://127.0.0.1:4096"  # only validated as a loopback origin; nothing is sent
+    cfg = _demo_cfg(tmp_path)
+    cfg.agy_enabled = True
+    cfg.agy_mode = "daemon"
+    cfg.agy_control_socket = sock
+    cfg.agy_sessions_file = tmp_path / "agy-sessions.json"
+    cfg.agy_queue_db = tmp_path / "acp-queue.sqlite"
+    cfg.agy_targets = {"repo:agy": repo}
+    cfg.web_session_server = oc_origin
+    cfg.web_session_pins_file = pins
+
+    # The daemon needs no real ACP subprocess for a lead-only schedule: a stub script that
+    # only answers the handshake keeps the manager idle.
+    fake_acp = tmp_path / "fake_acp.py"
+    fake_acp.write_text(textwrap.dedent("""\
+        import json, sys
+        for raw in sys.stdin:
+            msg = json.loads(raw.strip() or "{}")
+            if msg.get("method") == "initialize":
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "protocolVersion": 1, "agentInfo": {"name": "stub", "version": "0"},
+                    "agentCapabilities": {"loadSession": True}}}) + "\\n")
+                sys.stdout.flush()
+        """), encoding="utf-8")
+
+    listener = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
+    listener.bind(str(sock))
+    listener.listen()
+    daemon_app = create_acp_app(cfg, command=[sys.executable, str(fake_acp)])
+    server = _make_acp_uvicorn_server(daemon_app, log_level="error", timeout_graceful_shutdown=1)
+    thread = threading.Thread(target=lambda: asyncio.run(server.serve(sockets=[listener])), daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and not probe_acp_daemon(sock, timeout=0.25):
+            time.sleep(0.05)
+        assert probe_acp_daemon(sock, timeout=0.5), "daemon did not start"
+
+        app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+        # The routes close over the app's own manager object, so route the real daemon
+        # client through that object's schedule methods, exactly as amaryl-web would.
+        remote = RemoteAgyAcpClient(cfg, socket_path=sock)
+        app.state.agy_manager.list_schedules = remote.list_schedules
+        app.state.agy_manager.create_schedule = remote.create_schedule
+        client = TestClient(app)
+
+        # Created over the socket through an uppercase shorthand alias.
+        created = asyncio.run(
+            remote.create_schedule(target="LEAD-Nova", prompt="alias via web", kind="once", spec="in 1m")
+        )
+        assert created["schedule"]["target"] == "nova-radiant-ai"
+        schedule_id = int(created["schedule"]["id"])
+
+        # The canonical session view is what the Web UI opens; the alias and uppercase
+        # filters reach the same row through the daemon's canonicalized list filter.
+        canonical = client.get("/api/sessions/nova-radiant-ai/schedules")
+        assert canonical.status_code == 200
+        assert [r["id"] for r in canonical.json()["schedules"]] == [schedule_id]
+        assert canonical.json()["schedules"][0]["target"] == "nova-radiant-ai"
+        for alias in ("lead-nova", "LEAD-Nova", "Lead-Nova-Radiant-AI"):
+            listed = client.get(f"/api/sessions/{alias}/schedules")
+            assert listed.status_code == 200, alias
+            assert [r["id"] for r in listed.json()["schedules"]] == [schedule_id], alias
+
+        # A different lead never sees it.
+        assert client.get("/api/sessions/other-lead/schedules").json() == {"ok": True, "schedules": []}
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+        listener.close()
+        if sock.exists():
+            sock.unlink()

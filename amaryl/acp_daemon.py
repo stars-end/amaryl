@@ -38,7 +38,7 @@ from .agy_acp import (
 )
 from .backend import stamp_now
 from .config import BoardConfig
-from .opencode_leads import OpenCodeLeadDeliverer, is_lead_target
+from .opencode_leads import OpenCodeLeadDeliverer, canonical_lead_name, is_lead_target
 
 SD_LISTEN_FDS_START = 3
 
@@ -121,22 +121,29 @@ def create_acp_app(
 
     lead_deliverer = OpenCodeLeadDeliverer(cfg)
 
+    def _canonical_target(target: str) -> str:
+        """ACP targets are stored verbatim; a lead target is stored under its canonical name."""
+        if mgr.has_target(target) or not is_lead_target(cfg, target):
+            return target
+        return str(canonical_lead_name(cfg, target) or target)
+
     async def _deliver_schedule(schedule: Any, scheduled_ts: int, idempotency_key: str) -> dict[str, Any]:
-        # A lead target goes straight to that lead's OpenCode session queue and never
-        # touches the ACP manager, so no *:agy chair is loaded, queued into, or woken.
-        # Lead names are a static registry, so this never depends on which ACP
-        # sessions happen to be loaded yet.
-        if is_lead_target(cfg, schedule.target):
-            return await lead_deliverer.deliver(schedule.target, schedule.prompt)
-        return await mgr.send_prompt(
-            schedule.target,
-            schedule.prompt,
-            source="schedule",
-            allow_steer=False,
-            queue_if_busy=True,
-            idempotency_key=idempotency_key,
-            kind="schedule",
-        )
+        # Only a target in the static ACP registry ever reaches the ACP manager. Everything
+        # else is a lead target and goes straight to that lead's OpenCode session queue, so
+        # no *:agy chair is loaded, queued into, or woken. Deciding on the registry alone
+        # (not on whether the lead is still resolvable) means a lead whose pin went away
+        # before the firing errors out instead of falling through to an :agy chair.
+        if mgr.has_target(schedule.target):
+            return await mgr.send_prompt(
+                schedule.target,
+                schedule.prompt,
+                source="schedule",
+                allow_steer=False,
+                queue_if_busy=True,
+                idempotency_key=idempotency_key,
+                kind="schedule",
+            )
+        return await lead_deliverer.deliver(schedule.target, schedule.prompt)
 
     scheduler = ScheduleScheduler(schedule_store, _deliver_schedule, clock=effective_clock)
     # A native schedule the manager rescues arrives through the store, not this route: the
@@ -396,7 +403,10 @@ def create_acp_app(
 
     @app.get("/schedules")
     async def list_schedules(target: str | None = None) -> dict[str, Any]:
-        rows = schedule_store.list_schedules(target=target)
+        clean = str(target or "").strip()
+        # Lead schedules are stored under the canonical lead name, so an alias or
+        # uppercase filter must be canonicalized to see them.
+        rows = schedule_store.list_schedules(target=_canonical_target(clean) if clean else None)
         return {"ok": True, "schedules": [row.to_dict() for row in rows]}
 
     @app.post("/schedules")
@@ -407,8 +417,11 @@ def create_acp_app(
                 raise ValueError("target is required")
             # Lead targets are resolved to a session when they fire (a lead may be
             # re-pinned after the schedule is created), so only the name is checked here.
+            # A lead is then stored under its canonical name so an alias or uppercase
+            # create lists under the canonical target like every other schedule.
             if not mgr.has_target(target) and not is_lead_target(cfg, target):
                 raise ValueError(f"Unknown ACP target: {target}")
+            target = _canonical_target(target)
             name = str(req.name or "").strip()
             if len(name) > MAX_SCHEDULE_NAME_CHARS:
                 raise ValueError(f"name exceeds {MAX_SCHEDULE_NAME_CHARS} characters")

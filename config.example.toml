@@ -116,9 +116,12 @@ default_lead = ""
 # Optional command template shown when a lead has no pinned conversation ({lead} is substituted).
 pin_lead_command = ""
 # Optional file of `lead=ses_...` pins binding each lead to its OpenCode conversation.
-# A pinned lead is also a valid `amaryl schedule create --target <lead>` target: the firing
-# is queued straight into that lead's OpenCode session and never wakes an :agy chair.
-# session_pins_file = "~/.config/amaryl/tab-sessions"
+# A pinned lead is also a valid `amaryl schedule create --target <lead>` target, by its pin
+# name or by a `lead-<x>` shorthand derived from it: the firing is queued straight into that
+# lead's OpenCode session and never wakes an :agy chair. A [web.leads.<slug>] entry without
+# a pin is accepted too and is matched to its live session when the schedule fires.
+# Empty = `tab-sessions` beside session_password_file, i.e. ~/.config/opencode-server/tab-sessions.
+# session_pins_file = "~/.config/opencode-server/tab-sessions"
 # Optional path to remote worker-pool hosts.json registry (defaults to ~/.local/state/worker-pool/hosts.json; no-ops when absent).
 # Env override: AMARYL_WORKER_POOL_STATE.
 # worker_pool_state = "~/.local/state/worker-pool/hosts.json"

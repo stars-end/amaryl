@@ -130,11 +130,24 @@ user prompts cannot cancel, reset, stall, or duplicate them.
 ### OpenCode lead targets (no `:agy` wake)
 
 `--target` also accepts a registered **OpenCode lead** name instead of an ACP
-`name:agy` target. A lead is registered by its pin in `[web].session_pins_file`
-(`lead=ses_...`), or by any `[web.leads.<slug>]` name (slug, `lead`, `repo`,
-`aliases`) of a lead that has a pin. This keeps a lead from borrowing a
-high-cost `:agy` companion chair as a cron alarm: the firing goes straight to the
-lead's own session.
+`name:agy` target. This keeps a lead from borrowing a high-cost `:agy` companion
+chair as a cron alarm: the firing goes straight to the lead's own session. A lead
+is addressed by:
+
+- its pin name in `[web].session_pins_file` (`<name>=ses_...`),
+- a `lead-<x>` shorthand derived from that pin: `lead-<name>`, plus `lead-<token>`
+  for each hyphen-separated word of the name that no other pin shares (a pin
+  `nova-radiant-ai` also answers to `lead-nova`; a version suffix such as `-v2`
+  is never a token of its own),
+- any `[web.leads.<slug>]` name (slug, `lead`, `repo`, `aliases`). These are
+  explicit and win over a derived shorthand. A configured lead **without** a pin
+  is addressable too: when the schedule fires, its session is found on the
+  OpenCode server as the most recently updated root session whose `agent` is the
+  configured `lead` (or `slug`); none found is an `error` firing.
+
+Names are case-insensitive. A lead schedule is stored under the lead's canonical
+name (the pin name, or the slug for an unpinned lead), so listing by any alias
+and the web route `/api/sessions/<canonical>/schedules` all see the same rows.
 
 - A lead-targeted firing is delivered directly to that lead's OpenCode session on
   the local server (`[web].session_server`, `:4096`) with `delivery: "queue"`, so
@@ -142,8 +155,9 @@ lead's own session.
   ACP manager is never called: no `:agy` chair is loaded, prompted, or queued into.
 - The lead name is resolved to a session **when the schedule fires**, not when it
   is created, so re-pinning a lead redirects pending schedules. An unregistered
-  name is refused at create time (`400`); a lead with no reachable OpenCode server
-  at fire time is recorded as an `error` firing and never falls back to ACP.
+  name is refused at create time (`400`); a lead that no longer resolves, or with
+  no reachable OpenCode server, at fire time is recorded as an `error` firing and
+  never falls back to ACP.
 - Listing, cancellation, durability across `amaryl-acp.service` restarts, and the
   web schedule proxy routes are identical to ACP schedules.
 
