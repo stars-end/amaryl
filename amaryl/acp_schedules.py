@@ -80,7 +80,6 @@ _OPERATIONAL_POLL_RE = re.compile(
     r"|\bregular(?:ly)?\s+(?:check|poll)\b"
     r"|\bwait(?:ing)?\s+for\b[^\n]{0,40}\b(?:capacity|prs?|leads?|gate|deploy|merge|waves?|queue)\b"
     r"|\bdelivery\s+(?:check|status|reconcile)\b"
-    r"|\bstatus\b(?!\s+update\b)"
     r")",
     re.IGNORECASE,
 )
