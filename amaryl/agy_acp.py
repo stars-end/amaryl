@@ -175,10 +175,14 @@ def agy_gh_shim_dir(home: Path | None = None) -> Path:
 
 
 def agy_chair_map_path(cfg: BoardConfig) -> Path:
-    """0600 JSON map shared with the AGY `gh` shim: canonical cwd -> chair target_name."""
+    """0600 JSON map shared with the AGY `gh` shim: canonical cwd -> chair target_name.
+
+    An explicit `AMARYL_AGY_CHAIR_MAP` override is fully resolved (symlinks included) so
+    Amaryl and the shim always address the same file, the way the map's keys resolve cwds.
+    """
     override = (os.environ.get(AMARYL_AGY_CHAIR_MAP_ENV) or "").strip()
     if override:
-        return Path(override).expanduser()
+        return Path(override).expanduser().resolve()
     return cfg.state_dir / AGY_CHAIR_MAP_FILENAME
 
 
@@ -1398,6 +1402,12 @@ class AgyAcpManager:
                 rec = self._sessions.get(tname)
                 if rec is not None:
                     self._schedule_startup_drain(rec)
+        # Startup owns the chair map: write it now, before any session load or launch can
+        # need it, so a fresh daemon boot never has a missing-map window for the gh shim.
+        # (`_refresh_chair_map` is a no-op in demo mode.) A daemon with ACP disabled owns no
+        # chairs and must not overwrite the map of an enabled process sharing the path.
+        if self.cfg.agy_enabled:
+            self._refresh_chair_map()
 
     def _wake_all_subscribers_shutdown(self) -> None:
         for queues in list(self._subscribers.values()):

@@ -22,8 +22,10 @@ splits those lifecycles cleanly:
   with zero changes.
 - **ACP launch environment:** every `agy acp` subprocess starts with
   `AMARYL_AGY_ACP=1` and `AMARYL_AGY_CHAIR_MAP` pointing at the `0600`
-  canonical-cwd -> chair map (`<state_dir>/agy-chair-map.json`, refreshed at
-  launch and on session create/load/remove/account switch). When
+  canonical-cwd -> chair map (`<state_dir>/agy-chair-map.json`, or the fully
+  resolved `AMARYL_AGY_CHAIR_MAP` override; written at daemon startup and refreshed
+  at launch and on session create/load/remove/account switch, so a fresh boot never
+  has a missing-map window). When
   `~/.local/share/opencode-server/agy-bin/gh` is installed and executable, that
   directory is prepended to `PATH` so the AGY `gh` merge-ownership guard knows
   which chair is running. Worker and lead environments keep the plain

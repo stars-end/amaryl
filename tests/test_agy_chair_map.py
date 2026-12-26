@@ -128,10 +128,65 @@ def test_agy_chair_map_path_defaults_to_home_state_and_honors_override(
     assert agy_chair_map_path(cfg) == default_path
     assert acp_launch_env(cfg)["AMARYL_AGY_CHAIR_MAP"] == str(default_path)
 
-    custom = tmp_path / "custom" / "chairs.json"
-    monkeypatch.setenv("AMARYL_AGY_CHAIR_MAP", str(custom))
+    # The override wins; it is returned resolved (see the dedicated test below).
+    custom = (tmp_path / "custom" / "chairs.json").resolve()
+    monkeypatch.setenv("AMARYL_AGY_CHAIR_MAP", str(tmp_path / "custom" / "chairs.json"))
     assert agy_chair_map_path(cfg) == custom
     assert acp_launch_env(cfg)["AMARYL_AGY_CHAIR_MAP"] == str(custom)
+
+
+def test_agy_chair_map_path_resolves_explicit_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit override is addressed exactly like the cwds in the map: fully resolved.
+
+    The gh shim reads the path from the environment and looks a canonical cwd up in the
+    file, so a path left behind a symlinked directory would name the same file two ways.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    real_dir = tmp_path / "real" / "chairs"
+    real_dir.mkdir(parents=True)
+    link_dir = tmp_path / "linked"
+    link_dir.symlink_to(tmp_path / "real")
+    override = link_dir / "chairs" / "map.json"
+    monkeypatch.setenv("AMARYL_AGY_CHAIR_MAP", f"  {override}  ")  # trimmed like before
+    resolved = real_dir / "map.json"
+
+    cfg = BoardConfig(state_dir=tmp_path / "state")
+    assert agy_chair_map_path(cfg) == resolved
+    assert acp_launch_env(cfg)["AMARYL_AGY_CHAIR_MAP"] == str(resolved)
+
+    # The written map and the launch env address one file: no second copy behind the link.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    live = BoardConfig(
+        demo=False,
+        state_dir=tmp_path / "state",
+        credential_file=tmp_path / "board-token",
+        agy_enabled=True,
+        agy_sessions_file=tmp_path / "agy-sessions.json",
+        agy_queue_db=tmp_path / "acp-queue.sqlite",
+        agy_default_model="",
+        agy_default_thought_level="",
+        agy_targets={"alpha:agy": repo},
+    )
+
+    async def _run() -> None:
+        mgr = AgyAcpManager(
+            live, command=[sys.executable, "-c", "pass"], enable_control_socket=False
+        )
+        try:
+            await mgr.start()
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+    assert resolved.exists()
+    assert stat.S_IMODE(resolved.stat().st_mode) == 0o600
+    assert json.loads(resolved.read_text(encoding="utf-8")) == {
+        str(repo.resolve()): "alpha:agy"
+    }
+    assert list(real_dir.glob(".*.tmp")) == []  # the atomic write cleaned up after itself
 
 
 def test_fetch_latest_conversations_uses_acp_launch_env(
@@ -284,6 +339,145 @@ def test_demo_manager_does_not_write_chair_map(
         await mgr.start()
         try:
             await mgr.create_session(str(tmp_path), label="Demo")
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+    assert not (tmp_path / "state" / "agy-chair-map.json").exists()
+
+
+def _live_config(tmp_path: Path, repo: Path, **overrides: object) -> BoardConfig:
+    fields: dict[str, object] = {
+        "demo": False,
+        "state_dir": tmp_path / "state",
+        "credential_file": tmp_path / "board-token",
+        "agy_enabled": True,
+        "agy_sessions_file": tmp_path / "agy-sessions.json",
+        "agy_queue_db": tmp_path / "acp-queue.sqlite",
+        "agy_default_model": "",
+        "agy_default_thought_level": "",
+        "agy_targets": {"alpha:agy": repo},
+    }
+    fields.update(overrides)
+    return BoardConfig(**fields)  # type: ignore[arg-type]
+
+
+def test_manager_start_eagerly_writes_chair_map_before_any_session_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Startup owns the chair map: it is on disk the moment the daemon has started.
+
+    Nothing has been loaded or launched yet, which is exactly the window the lazy write
+    used to leave open: the map first appeared only when a session was loaded or the ACP
+    process started, so a fresh boot could run an `agy acp` child with no map to read.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    _install_fake_gh_shim(home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    env_dump = tmp_path / "acp-env.json"
+    monkeypatch.setenv("FAKE_ACP_ENV_DUMP", str(env_dump))
+
+    repo = tmp_path / "repos" / "alpha"
+    repo.mkdir(parents=True)
+    script = tmp_path / "fake_acp.py"
+    script.write_text(FAKE_ACP_SCRIPT, encoding="utf-8")
+    cfg = _live_config(tmp_path, repo)
+    map_path = tmp_path / "state" / "agy-chair-map.json"
+    expected = {str(repo.resolve()): "alpha:agy"}
+
+    async def _start_and_stop(mgr: AgyAcpManager) -> None:
+        try:
+            await mgr.start()
+        finally:
+            await mgr.stop()
+
+    # Fresh boot: the map is written by start() alone, with no ACP process launched.
+    asyncio.run(_start_and_stop(AgyAcpManager(cfg, command=[sys.executable, str(script)])))
+    assert map_path.exists()
+    assert stat.S_IMODE(map_path.stat().st_mode) == 0o600
+    assert json.loads(map_path.read_text(encoding="utf-8")) == expected
+    assert not env_dump.exists()  # no session load or launch happened
+    assert list(map_path.parent.glob(".*.tmp")) == []
+
+    # A deleted or stale map is repaired by the next startup, not by the first session load.
+    map_path.unlink()
+    map_path.write_text(json.dumps({str(tmp_path): "stale:agy"}), encoding="utf-8")
+    map_path.chmod(0o644)
+    assert json.loads(map_path.read_text(encoding="utf-8")) != expected
+    asyncio.run(_start_and_stop(AgyAcpManager(cfg, command=[sys.executable, str(script)])))
+    assert json.loads(map_path.read_text(encoding="utf-8")) == expected
+    assert stat.S_IMODE(map_path.stat().st_mode) == 0o600
+    assert not env_dump.exists()
+
+
+def test_manager_start_refreshes_chair_map_even_without_a_usable_acp_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The startup write does not depend on `agy` being installed.
+
+    A daemon that boots before the CLI is available still publishes the chair map, so
+    the shim has it once the first session launches later.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    repo = tmp_path / "repos" / "alpha"
+    repo.mkdir(parents=True)
+    cfg = _live_config(tmp_path, repo, agy_bin=str(tmp_path / "missing" / "agy"))
+    map_path = tmp_path / "state" / "agy-chair-map.json"
+
+    async def _run() -> None:
+        mgr = AgyAcpManager(cfg, enable_control_socket=False)
+        assert not mgr.available
+        try:
+            await mgr.start()
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+    assert json.loads(map_path.read_text(encoding="utf-8")) == {str(repo.resolve()): "alpha:agy"}
+
+
+def test_disabled_manager_start_leaves_existing_chair_map_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon with ACP off owns no chairs and must not blank another process's map."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    repo = tmp_path / "repos" / "alpha"
+    repo.mkdir(parents=True)
+    cfg = _live_config(tmp_path, repo, agy_enabled=False)
+    map_path = tmp_path / "state" / "agy-chair-map.json"
+    map_path.parent.mkdir(parents=True)
+    map_path.write_text(json.dumps({str(repo.resolve()): "other:agy"}), encoding="utf-8")
+
+    async def _run() -> None:
+        mgr = AgyAcpManager(cfg, enable_control_socket=False)
+        try:
+            await mgr.start()
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+    assert json.loads(map_path.read_text(encoding="utf-8")) == {str(repo.resolve()): "other:agy"}
+
+
+def test_demo_manager_start_does_not_write_chair_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+    cfg = BoardConfig(demo=True, state_dir=tmp_path / "state")
+
+    async def _run() -> None:
+        mgr = AgyAcpManager(cfg, enable_control_socket=False)
+        try:
+            await mgr.start()
         finally:
             await mgr.stop()
 

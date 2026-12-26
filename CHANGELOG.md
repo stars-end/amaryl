@@ -65,6 +65,10 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ### Fixed
 
+- The `amaryl-acp` daemon now writes its `gh` merge-guard chair map (`0600`) at
+  startup instead of on the first session load or launch, so a fresh daemon boot never
+  has a window in which the map is missing; an explicit `AMARYL_AGY_CHAIR_MAP` override
+  is resolved to its real path, so Amaryl and the `gh` shim always address one file.
 - A schedule set with `agy`'s Run schedule tool is no longer lost when another prompt
   arrives before it fires: it is moved into Amaryl's durable schedules, keeping the time
   it had left, and shows in *Active schedules*. Cancelling it from the session cancels
