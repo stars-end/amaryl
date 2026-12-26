@@ -126,6 +126,14 @@ _TELEMETRY_SOURCES = frozenset({"web", "nudge", "nudge-batch", "control", "other
 _TELEMETRY_ERROR_KINDS = frozenset({"none", "cancelling", "rpc", "other"})
 PROMPT_CANCEL_RETRY_DELAYS = (0.15, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
 
+# Paired AGY `gh` merge-guard shim (installed under
+# ~/.local/share/opencode-server/agy-bin) and the 0600 canonical-cwd -> chair map
+# Amaryl keeps current for its ACP sessions so the shim can tell which chair is running.
+AGY_GH_SHIM_RELATIVE = Path(".local/share/opencode-server/agy-bin")
+AGY_CHAIR_MAP_FILENAME = "agy-chair-map.json"
+AMARYL_AGY_ACP_ENV = "AMARYL_AGY_ACP"
+AMARYL_AGY_CHAIR_MAP_ENV = "AMARYL_AGY_CHAIR_MAP"
+
 _ACTIVE_TOOL_STATUSES = frozenset({"in_progress", "pending", "running", "streaming", "started", "queued"})
 _TERMINAL_TOOL_STATUSES = frozenset({
     "completed",
@@ -158,6 +166,66 @@ _IDLE_SESSION_UPDATES = frozenset({
     "response_done",
     "idle",
 })
+
+
+def agy_gh_shim_dir(home: Path | None = None) -> Path:
+    """Directory holding the installed AGY `gh` merge-guard shim."""
+    base = Path(home) if home is not None else Path.home()
+    return base / AGY_GH_SHIM_RELATIVE
+
+
+def agy_chair_map_path(cfg: BoardConfig) -> Path:
+    """0600 JSON map shared with the AGY `gh` shim: canonical cwd -> chair target_name."""
+    override = (os.environ.get(AMARYL_AGY_CHAIR_MAP_ENV) or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return cfg.state_dir / AGY_CHAIR_MAP_FILENAME
+
+
+def _canonical_chair_cwd(cwd: str) -> str:
+    raw = str(cwd or "").strip()
+    if not raw:
+        return ""
+    return os.path.realpath(os.path.expanduser(raw))
+
+
+def _atomic_write_json_0600(path: Path, payload: Any) -> None:
+    """Write JSON atomically with 0600 permissions (unique tmp file + os.replace)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def acp_launch_env(cfg: BoardConfig) -> dict[str, str]:
+    """Environment for an `agy acp` process: worker env plus the AGY gh guard shim.
+
+    BoardConfig.agent_env() stays untouched for workers/leads; only ACP session
+    processes get the shim PATH prepend (when its `gh` is installed and executable)
+    and the chair-identity map path.
+    """
+    env = cfg.agent_env()
+    shim_dir = agy_gh_shim_dir()
+    gh_shim = shim_dir / "gh"
+    if gh_shim.is_file() and os.access(gh_shim, os.X_OK):
+        path = env.get("PATH", "")
+        env["PATH"] = f"{shim_dir}{os.pathsep}{path}" if path else str(shim_dir)
+    env[AMARYL_AGY_ACP_ENV] = "1"
+    env[AMARYL_AGY_CHAIR_MAP_ENV] = str(agy_chair_map_path(cfg))
+    return env
 
 
 class SessionBusyError(RuntimeError):
@@ -1027,23 +1095,26 @@ class AgyAcpManager:
 
     @staticmethod
     def _write_persisted_sync(path: Path, payload: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
-        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
-        except Exception:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-        os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        _atomic_write_json_0600(path, payload)
+
+    def _chair_map_payload(self) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        # Configured (non-ad-hoc) chairs win when two sessions share one cwd.
+        ordered = sorted(self._sessions.values(), key=lambda rec: (bool(rec.adhoc), rec.target_name))
+        for rec in ordered:
+            cwd = _canonical_chair_cwd(rec.cwd)
+            if cwd:
+                mapping.setdefault(cwd, rec.target_name)
+        return mapping
+
+    def _refresh_chair_map(self) -> None:
+        """Atomically refresh the 0600 canonical-cwd -> chair map read by the AGY gh shim."""
+        if self.cfg.demo:
+            return
+        _atomic_write_json_0600(agy_chair_map_path(self.cfg), self._chair_map_payload())
+
+    def _acp_env(self) -> dict[str, str]:
+        return acp_launch_env(self.cfg)
 
     def _save_persisted(self) -> None:
         if self.cfg.demo:
@@ -1928,6 +1999,7 @@ class AgyAcpManager:
                 adhoc=False,
             )
         self._sessions = next_sessions
+        self._refresh_chair_map()
 
     async def _hydrate_target_before_switch(self, rec: AgySessionRecord, *, timeout: float = 5.0) -> None:
         """Best-effort short-timeout replay for unloaded sessions before recycling the old ACP process."""
@@ -2137,6 +2209,7 @@ class AgyAcpManager:
                 "skipped_targets": sorted(self._sessions.keys()),
             }
 
+        self._refresh_chair_map()
         seeded = await fetch_latest_conversations_for_account(
             self.cfg,
             from_account_id=clean_from,
@@ -2167,6 +2240,7 @@ class AgyAcpManager:
             if self._proc is not None and self._proc.returncode is None and self._initialized:
                 return
             await self._stop_process()
+            self._refresh_chair_map()
             cmd = self._build_acp_command()
             self._proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -2174,7 +2248,7 @@ class AgyAcpManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=16 * 1024 * 1024,
-                env=self.cfg.agent_env(),
+                env=self._acp_env(),
             )
             self._reader_task = asyncio.create_task(self._reader_loop())
             self._stderr_task = asyncio.create_task(self._stderr_loop())
@@ -3050,6 +3124,7 @@ class AgyAcpManager:
             rec.loading = False
             return
         async with self._session_lock(rec.target_name):
+            self._refresh_chair_map()
             if rec.loaded and self._initialized and rec.session_id:
                 rec.loading = False
                 return
@@ -3240,10 +3315,15 @@ class AgyAcpManager:
             rec.loaded = True
             rec.loading = False
             rec.updated_at = stamp_now()
+            self._refresh_chair_map()
             await self._save_persisted_async()
             return rec.to_snapshot()
         except Exception:
             self._sessions.pop(tname, None)
+            try:
+                self._refresh_chair_map()
+            except Exception:
+                pass
             raise
 
     async def list_saved_conversations(self, target_name: str) -> list[dict[str, Any]]:
@@ -3440,6 +3520,7 @@ class AgyAcpManager:
             raise ValueError("Cannot delete a configured lead companion; use switch to start a fresh thread.")
         sid = rec.session_id
         self._sessions.pop(target_name, None)
+        self._refresh_chair_map()
         if sid:
             self._by_sid.pop(sid, None)
             if not self.cfg.demo and self._initialized:
@@ -4574,7 +4655,7 @@ async def fetch_latest_conversations_for_account(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         limit=16 * 1024 * 1024,
-        env=cfg.agent_env(),
+        env=acp_launch_env(cfg),
     )
     next_id = 1
     results: dict[str, dict[str, Any]] = {}

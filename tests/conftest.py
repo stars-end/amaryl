@@ -99,6 +99,7 @@ def _hermetic_host(tmp_path_factory, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AMARYL_CREDENTIAL_FILE", str(root / "board-token"))
     monkeypatch.setenv("AMARYL_DELIVERY_COMMAND", "amaryl-test-no-delivery-command")
     monkeypatch.setenv("AMARYL_WORKER_POOL_STATE", str(root / "no-worker-pool" / "hosts.json"))
+    monkeypatch.setenv("AMARYL_AGY_CHAIR_MAP", str(root / "agy-chair-map.json"))
     assert not missing.exists() and not (root / "board-token").exists()
     assert not (root / "no-worker-pool").exists()
 
