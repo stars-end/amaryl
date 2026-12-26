@@ -24,6 +24,7 @@ from .agy_accounts import (
     write_active_account_state,
     write_carryover_store,
 )
+from .acp_schedules import validate_schedule_fields
 from .backend import load_state
 from .config import DEFAULT_TIMEZONE, BoardConfig, load_config
 from . import rexapi
@@ -407,6 +408,12 @@ def _run_schedule_subcommand(argv: list[str]) -> int:
     p_create.add_argument("--cron", default="", help="Shorthand for --kind cron --spec <expr>")
     p_create.add_argument("--every", default="", help="Shorthand for --kind every --spec <duration>")
     p_create.add_argument("--once", default="", help="Shorthand for --kind once --spec <in ...|at ...>")
+    p_create.add_argument(
+        "--allow-short-agy-poll",
+        action="store_true",
+        help="Emergency override for a <2h *:agy operational poll (requires --reason and --max-runs 1)",
+    )
+    p_create.add_argument("--reason", default="", help="Reason for --allow-short-agy-poll")
     p_create.set_defaults(subcommand="create")
 
     p_list = sub.add_parser("list", parents=[sub_common], help="List schedules")
@@ -418,6 +425,13 @@ def _run_schedule_subcommand(argv: list[str]) -> int:
     p_cancel.add_argument("schedule_id", nargs="?", default="", help="Schedule id")
     p_cancel.add_argument("--id", dest="id_opt", default="", help="Schedule id")
     p_cancel.set_defaults(subcommand="cancel")
+
+    p_prune = sub.add_parser(
+        "prune-agy-polls",
+        parents=[sub_common],
+        help="Cancel active <2h *:agy operational-poll / self-rearm chains",
+    )
+    p_prune.set_defaults(subcommand="prune-agy-polls")
 
     args = parser.parse_args(argv)
     action = args.subcommand or "list"
@@ -460,18 +474,42 @@ def _run_schedule_subcommand(argv: list[str]) -> int:
             return _schedule_error(args, "kind is required (--kind cron|every|once)")
         if not spec:
             return _schedule_error(args, "spec is required (--spec)")
+        name = str(getattr(args, "name", "") or "")
+        tz = str(getattr(args, "tz", "") or "") or cfg.timezone or "UTC"
+        allow_short_agy_poll = bool(getattr(args, "allow_short_agy_poll", False))
+        reason = str(getattr(args, "reason", "") or "")
+        expires_at = str(getattr(args, "expires_at", "") or "").strip()
+        # Validate locally too so the CLI rejects blocked short *:agy polls even
+        # before the daemon is reached; the daemon re-validates with store state.
+        try:
+            validate_schedule_fields(
+                target=target,
+                prompt=prompt_text,
+                kind=kind,
+                spec=spec,
+                tz=tz,
+                now=int(datetime.now(timezone.utc).timestamp()),
+                max_runs=getattr(args, "max_runs", None),
+                expires_at=expires_at or None,
+                name=name,
+                allow_short_agy_poll=allow_short_agy_poll,
+                reason=reason,
+            )
+        except ValueError as exc:
+            return _schedule_error(args, str(exc))
         body: dict[str, Any] = {
             "target": target,
             "prompt": prompt_text,
             "kind": kind,
             "spec": spec,
-            "name": str(getattr(args, "name", "") or ""),
-            "tz": str(getattr(args, "tz", "") or ""),
+            "name": name,
+            "tz": tz,
             "created_by": "cli",
+            "allow_short_agy_poll": allow_short_agy_poll,
+            "reason": reason,
         }
         if getattr(args, "max_runs", None) is not None:
             body["max_runs"] = args.max_runs
-        expires_at = str(getattr(args, "expires_at", "") or "").strip()
         if expires_at:
             body["expires_at"] = expires_at
         sock_res = _acp_socket_request(sock_path, "POST", "/schedules", body)
@@ -541,6 +579,24 @@ def _run_schedule_subcommand(argv: list[str]) -> int:
             print(f"Cancelled schedule {schedule_id} (status={sched.get('status')})")
         else:
             print(f"Schedule {schedule_id} is already {sched.get('status')}")
+        return 0
+
+    if action == "prune-agy-polls":
+        sock_res = _acp_socket_request(sock_path, "POST", "/schedules/prune-agy-polls", {})
+        if sock_res is None:
+            return _schedule_error(args, f"amaryl-acp daemon not reachable at {sock_path}")
+        status_code, data = sock_res
+        if status_code >= 400:
+            detail = str(data.get("detail") or f"ACP daemon returned HTTP {status_code}")
+            return _schedule_error(args, detail)
+        if args.json:
+            print(json.dumps({**data, "daemon_connected": True}, indent=2, sort_keys=True))
+            return 0
+        count = int(data.get("count") or len(data.get("pruned") or []))
+        if count:
+            print(f"Pruned {count} short-interval *:agy poll schedule(s).")
+        else:
+            print("No short-interval *:agy poll schedules to prune.")
         return 0
 
     return 1

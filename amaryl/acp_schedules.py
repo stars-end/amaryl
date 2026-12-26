@@ -25,6 +25,65 @@ SCHEDULE_STATUSES = ("active", "completed", "expired", "cancelled")
 MAX_SCHEDULE_NAME_CHARS = 200
 MAX_CREATED_BY_CHARS = 120
 
+# Mechanical guard against <2h operational polling / self-rearming schedules on
+# *:agy companion chairs. Prose rules cannot stop an already-firing prompt from
+# re-arming itself; create-time validation, the delivery loop, and the startup
+# audit enforce this in code instead.
+SHORT_AGY_POLL_MAX_SECONDS = 2 * 60 * 60
+AGY_CHAIR_SUFFIX = ":agy"
+SHORT_AGY_POLL_REDIRECT = (
+    "Short-interval (<2h) operational polling or self-rearming schedules are blocked "
+    "for *:agy chair targets. Send execution checks to OpenCode :4096 lead targets "
+    "(lead-<x>, cos, or a configured lead name) or watch OpenCode events instead, "
+    "or use `bd gate` / delivery_reconcile. For a bounded time-sensitive recovery, "
+    "pass --allow-short-agy-poll --reason <why> with --max-runs 1 (one firing, never re-chainable)."
+)
+
+_SELF_REARM_RE = re.compile(
+    r"(?:"
+    r"\bre-?arm(?:ed|ing|s)?\b"
+    r"|\bre-?schedul\w*"
+    r"|\bschedul\w*\b[^\n]{0,60}?\b(?:next|another|new|follow[- ]?up|again|itself|its\s+own)\b"
+    r"|\b(?:next|another|new|follow[- ]?up|again)\b[^\n]{0,60}?\bschedul\w*\b"
+    r"|\bnext\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b"
+    r"|\bschedul\w*\b[^\n]{0,40}\b\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b"
+    r"|\b(?:set|create|add|start|arm)\s+(?:a\s+|another\s+|the\s+next\s+|new\s+)?(?:timer|schedule|check|poll)\b"
+    r"|\bkeep\s+(?:checking|polling|watching|running|re-?arming)\b"
+    r"|\bself[- ]?(?:chain\w*|rearm\w*|schedul\w*)\b"
+    r"|\b(?:every|each)\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b"
+    r"|\b(?:wait|sleep)\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b[^\n]{0,60}?\b(?:then|and)\b[^\n]{0,60}?\b(?:check|poll|schedul\w*|run)\b"
+    r"|\bchain\s+(?:the\s+)?next\b"
+    r"|\bcheck\s+(?:back|again)\b"
+    r"|\b(?:back|again)\s+in\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b"
+    r"|\bnext\s+(?:check|poll|run|wave)\b"
+    r")",
+    re.IGNORECASE,
+)
+_OPERATIONAL_POLL_RE = re.compile(
+    r"(?:"
+    r"\bpoll(?:ing|s|ed)?\b"
+    r"|\bcapacity\b"
+    r"|\bpull\s+requests?\b"
+    r"|\bprs?\b"
+    r"|\bleads?\b"
+    r"|\bwave\s*\d*\b"
+    r"|\bbd\s+gate\b"
+    r"|\bdelivery_reconcile\b"
+    r"|\breconcile\w*\b"
+    r"|\bstatus\s+(?:check|probe|poll|readback|refresh)\b"
+    r"|\bcheck\s+(?:status|prs?|pull\s+requests?|leads?|capacity|waves?|queue|backlog|pipeline|deploy|ci|build)\b"
+    r"|\b(?:health|deploy|metric|capacity|pr|lead|wave|queue|backlog|status)\s+(?:check|readback|probe|poll)\b"
+    r"|\bwatchdog\b"
+    r"|\bmonitor(?:ing)?\b"
+    r"|\bperiodic(?:ally)?\b"
+    r"|\broutine\b"
+    r"|\bregular(?:ly)?\s+(?:check|poll)\b"
+    r"|\bwait(?:ing)?\s+for\b[^\n]{0,40}\b(?:capacity|prs?|leads?|gate|deploy|merge|waves?|queue)\b"
+    r"|\bdelivery\s+(?:check|status|reconcile)\b"
+    r")",
+    re.IGNORECASE,
+)
+
 _MONTH_NAMES = {
     "JAN": 1,
     "FEB": 2,
@@ -351,6 +410,111 @@ def plan_schedule(*, kind: str, spec: str, tz: str, now: int) -> dict[str, Any]:
     }
 
 
+def is_agy_chair_target(target: str) -> bool:
+    """True for a companion chair target (anything ending in `:agy`)."""
+    return str(target or "").strip().lower().endswith(AGY_CHAIR_SUFFIX)
+
+
+def schedule_interval_seconds(kind: str, spec: str, tz: str, now: int) -> int | None:
+    """Effective repeat/delay in seconds for a schedule spec, or None if unknown.
+
+    For `every` this is the duration. For `once` it is the delay until the
+    single firing. For `cron` it is the gap between the next two ticks, so a
+    daily cron whose first tick happens soon is still a long-interval schedule.
+    """
+    clean_kind = str(kind or "").strip().lower()
+    clean_spec = str(spec or "").strip()
+    now_i = int(now)
+    try:
+        if clean_kind == "every":
+            return int(parse_duration(clean_spec))
+        if clean_kind == "once":
+            low = clean_spec.lower()
+            if low.startswith("in "):
+                return int(parse_duration(clean_spec[3:].strip()))
+            if low.startswith("at "):
+                at_ts = parse_timestamp(
+                    clean_spec[3:].strip(), tz_name=validate_timezone(tz), field="once at time"
+                )
+                return max(0, int(at_ts) - now_i)
+            return None
+        if clean_kind == "cron":
+            expr = parse_cron(clean_spec)
+            first = next_cron_tick(expr, now_i, validate_timezone(tz))
+            second = next_cron_tick(expr, first, validate_timezone(tz))
+            return int(second) - int(first)
+    except (ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
+def matches_operational_or_self_rearm(name: str, prompt: str) -> bool:
+    """True when a schedule name/prompt asks for operational polling or re-arming."""
+    text = f"{name or ''}\n{prompt or ''}"
+    return bool(_SELF_REARM_RE.search(text) or _OPERATIONAL_POLL_RE.search(text))
+
+
+def is_short_agy_poll_schedule(schedule: Any, now: int) -> bool:
+    """True for an active-style <2h *:agy operational poll / self-rearm schedule.
+
+    A bounded emergency override (`max_runs == 1`) is deliberately exempt: it
+    can fire once and then completes, so it can never perpetuate a chain.
+    """
+    if not is_agy_chair_target(str(getattr(schedule, "target", "") or "")):
+        return False
+    max_runs = getattr(schedule, "max_runs", None)
+    if max_runs == 1:
+        return False
+    interval = schedule_interval_seconds(
+        str(getattr(schedule, "kind", "") or ""),
+        str(getattr(schedule, "spec", "") or ""),
+        str(getattr(schedule, "tz", "UTC") or "UTC"),
+        now,
+    )
+    if interval is None or interval >= SHORT_AGY_POLL_MAX_SECONDS:
+        return False
+    return matches_operational_or_self_rearm(
+        str(getattr(schedule, "name", "") or ""),
+        str(getattr(schedule, "prompt", "") or ""),
+    )
+
+
+def _find_active_short_agy_poll(
+    target: str, active_schedules: Any, now: int
+) -> Any | None:
+    if not active_schedules:
+        return None
+    clean_target = str(target or "").strip().lower()
+    for row in active_schedules:
+        status = str(getattr(row, "status", "active") or "active")
+        if status != "active":
+            continue
+        row_target = str(getattr(row, "target", "") or "").strip().lower()
+        if row_target != clean_target:
+            continue
+        if is_short_agy_poll_schedule(row, now):
+            return row
+    return None
+
+
+def prune_short_agy_poll_schedules(store: Any, now: int) -> list[Any]:
+    """Cancel active <2h *:agy operational-poll / self-rearm schedules.
+
+    Used by the daemon startup audit and `amaryl schedule prune-agy-polls` so
+    stale chains carrying embedded re-arm prompts cannot survive a restart.
+    """
+    pruned: list[Any] = []
+    for row in store.list_schedules():
+        if str(getattr(row, "status", "") or "") != "active":
+            continue
+        if not is_short_agy_poll_schedule(row, now):
+            continue
+        updated = store.cancel_schedule(int(row.id))
+        if updated is not None:
+            pruned.append(updated)
+    return pruned
+
+
 def validate_schedule_fields(
     *,
     target: str,
@@ -361,8 +525,12 @@ def validate_schedule_fields(
     now: int,
     max_runs: Any = None,
     expires_at: Any = None,
+    name: str = "",
+    allow_short_agy_poll: bool = False,
+    reason: str = "",
+    active_schedules: Any = None,
 ) -> dict[str, Any]:
-    """Strict validation shared by the HTTP route and scheduler tests."""
+    """Strict validation shared by the HTTP route, CLI, and scheduler tests."""
     clean_target = str(target or "").strip()
     if not clean_target:
         raise ValueError("target is required")
@@ -395,6 +563,27 @@ def validate_schedule_fields(
         if clean_expires <= now_i:
             raise ValueError("expires_at must be in the future")
     plan = plan_schedule(kind=clean_kind, spec=clean_spec, tz=clean_tz, now=now_i)
+    clean_name = str(name or "").strip()
+    clean_reason = str(reason or "").strip()
+    if allow_short_agy_poll:
+        if not clean_reason:
+            raise ValueError(
+                "--allow-short-agy-poll requires a non-empty --reason explaining the "
+                "time-sensitive recovery"
+            )
+        if clean_max_runs != 1:
+            raise ValueError(
+                "--allow-short-agy-poll requires --max-runs 1 (one firing, never re-chainable)"
+            )
+    if is_agy_chair_target(clean_target) and not allow_short_agy_poll:
+        interval = schedule_interval_seconds(clean_kind, clean_spec, clean_tz, now_i)
+        if interval is not None and interval < SHORT_AGY_POLL_MAX_SECONDS:
+            existing = _find_active_short_agy_poll(clean_target, active_schedules, now_i)
+            if matches_operational_or_self_rearm(clean_name, prompt) or existing is not None:
+                suffix = ""
+                if existing is not None:
+                    suffix = f" (active schedule {getattr(existing, 'id', '?')} is already armed for this target)"
+                raise ValueError(f"{SHORT_AGY_POLL_REDIRECT}{suffix}")
     return {
         "target": clean_target,
         "prompt": prompt,
@@ -495,6 +684,31 @@ class ScheduleScheduler:
             schedule = firing.schedule
             scheduled_ts = int(firing.scheduled_ts)
             idempotency_key = str(firing.idempotency_key)
+            if is_short_agy_poll_schedule(schedule, now_i):
+                # Defense in depth: a stale chain seeded outside create validation
+                # must not deliver its embedded re-arm prompt. Cancel it and record
+                # the blocked firing instead of waking the :agy chair.
+                detail = "blocked: " + SHORT_AGY_POLL_REDIRECT
+                try:
+                    self._store.cancel_schedule(schedule.id)
+                except Exception:  # noqa: BLE001 - never let cleanup stop the loop
+                    pass
+                self._store.record_schedule_firing(
+                    schedule.id,
+                    scheduled_ts,
+                    status="blocked",
+                    detail=detail,
+                    last_status="blocked",
+                )
+                results.append(
+                    {
+                        "schedule_id": schedule.id,
+                        "scheduled_ts": scheduled_ts,
+                        "ok": False,
+                        "detail": detail,
+                    }
+                )
+                continue
             try:
                 res = await self._deliver(schedule, scheduled_ts, idempotency_key)
                 if isinstance(res, dict):

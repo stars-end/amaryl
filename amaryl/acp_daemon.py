@@ -28,6 +28,7 @@ from .acp_schedules import (
     MAX_CREATED_BY_CHARS,
     MAX_SCHEDULE_NAME_CHARS,
     ScheduleScheduler,
+    prune_short_agy_poll_schedules,
     validate_schedule_fields,
 )
 from .agy_acp import (
@@ -96,6 +97,8 @@ class AcpScheduleBody(BaseModel):
     max_runs: Any = None
     expires_at: Any = None
     created_by: str = ""
+    allow_short_agy_poll: bool = False
+    reason: str = ""
 
 
 def create_acp_app(
@@ -150,9 +153,22 @@ def create_acp_app(
     # loop must recompute its next wake or it would sleep past the new schedule.
     mgr._on_schedules_changed = scheduler.wake
 
+    def _audit_agy_polls() -> list[Any]:
+        # Startup audit: retire stale <2h *:agy operational-poll / self-rearm
+        # chains before the scheduler can deliver their embedded re-arm prompts.
+        try:
+            pruned = prune_short_agy_poll_schedules(schedule_store, int(effective_clock()))
+        except Exception:  # noqa: BLE001 - audit must never prevent daemon startup
+            pruned = []
+        rows = [row.to_dict() for row in pruned]
+        existing = list(getattr(app.state, "startup_pruned_schedules", []) or [])
+        app.state.startup_pruned_schedules = existing + rows
+        return pruned
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await mgr.start()
+        _audit_agy_polls()
         await scheduler.start()
         try:
             yield
@@ -165,6 +181,8 @@ def create_acp_app(
     app.state.agy_manager = mgr
     app.state.schedule_scheduler = scheduler
     app.state.lead_deliverer = lead_deliverer
+    app.state.startup_pruned_schedules = []
+    _audit_agy_polls()
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -430,6 +448,11 @@ def create_acp_app(
                 raise ValueError(f"created_by exceeds {MAX_CREATED_BY_CHARS} characters")
             tz = str(req.tz or "").strip() or cfg.timezone or "UTC"
             now_i = int(effective_clock())
+            active_schedules = [
+                row
+                for row in schedule_store.list_schedules(target=target)
+                if str(row.status or "") == "active"
+            ]
             fields = validate_schedule_fields(
                 target=target,
                 prompt=req.prompt,
@@ -439,6 +462,10 @@ def create_acp_app(
                 now=now_i,
                 max_runs=req.max_runs,
                 expires_at=req.expires_at,
+                name=name,
+                allow_short_agy_poll=bool(req.allow_short_agy_poll),
+                reason=req.reason,
+                active_schedules=active_schedules,
             )
             schedule = schedule_store.create_schedule(
                 target=fields["target"],
@@ -458,6 +485,18 @@ def create_acp_app(
             return JSONResponse(status_code=201, content={"ok": True, **payload, "schedule": payload})
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"ok": False, "detail": str(exc)})
+
+    @app.post("/schedules/prune-agy-polls")
+    async def prune_agy_polls() -> dict[str, Any]:
+        pruned = prune_short_agy_poll_schedules(schedule_store, int(effective_clock()))
+        scheduler.wake()
+        rows = [row.to_dict() for row in pruned]
+        return {
+            "ok": True,
+            "count": len(rows),
+            "cancelled": len(rows),
+            "pruned": rows,
+        }
 
     @app.delete("/schedules/{schedule_id}")
     async def cancel_schedule(schedule_id: int) -> JSONResponse:

@@ -25,6 +25,7 @@ from amaryl.acp_schedules import (
     next_cron_tick,
     parse_cron,
     parse_duration,
+    validate_schedule_fields,
 )
 from amaryl.cli import main as cli_main
 from amaryl.config import BoardConfig
@@ -1974,3 +1975,400 @@ def test_schedule_store_migrates_existing_database_without_losing_old_rows(tmp_p
         assert store.get_schedule(created.id).name == "after migration"
     finally:
         store.close()
+
+
+# --- Mechanical <2h *:agy poll guard -------------------------------------------
+
+
+def _chair_cfg(tmp_path: Path, repo: Path) -> BoardConfig:
+    cfg = _make_cfg(tmp_path, repo)
+    cfg.agy_targets = {
+        "repo:agy": repo,
+        "aff-chair:agy": repo,
+        "prime-chair:agy": repo,
+    }
+    return cfg
+
+
+def test_short_agy_operational_poll_schedules_rejected_with_actionable_redirect(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _chair_cfg(tmp_path, repo)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    with TestClient(app) as client:
+        cases = [
+            {
+                "target": "aff-chair:agy",
+                "name": "wave-1",
+                "prompt": "Wave 1 check: poll capacity and PR status, then schedule the next 15m check.",
+                "kind": "every",
+                "spec": "15m",
+            },
+            {
+                "target": "prime-chair:agy",
+                "name": "lead-poll",
+                "prompt": "Check the lead queue and PRs.",
+                "kind": "cron",
+                "spec": "*/15 * * * *",
+            },
+            {
+                "target": "aff-chair:agy",
+                "name": "rearm-once",
+                "prompt": "Re-arm the next check in 15m.",
+                "kind": "once",
+                "spec": "in 15m",
+            },
+            {
+                "target": "aff-chair:agy",
+                "name": "capacity-watch",
+                "prompt": "Keep checking capacity.",
+                "kind": "every",
+                "spec": "1h",
+            },
+        ]
+        for body in cases:
+            resp = client.post("/schedules", json=body)
+            assert resp.status_code == 400, f"expected 400 for {body!r}, got {resp.status_code}: {resp.text}"
+            data = resp.json()
+            assert data["ok"] is False
+            detail = data["detail"]
+            for needle in (
+                "OpenCode",
+                ":4096",
+                "lead targets",
+                "bd gate",
+                "delivery_reconcile",
+                "--allow-short-agy-poll",
+                "--max-runs 1",
+            ):
+                assert needle in detail, f"missing {needle!r} in {detail!r}"
+        # Name alone can identify an operational poll.
+        by_name = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "wave1-poll",
+                "prompt": "continue",
+                "kind": "every",
+                "spec": "15m",
+            },
+        )
+        assert by_name.status_code == 400
+        assert "OpenCode" in by_name.json()["detail"]
+        # Direct validation (shared by CLI/rescue paths) enforces the same guard.
+        with pytest.raises(ValueError) as excinfo:
+            validate_schedule_fields(
+                target="prime-chair:agy",
+                prompt="Check capacity and schedule the next 15m check",
+                kind="every",
+                spec="15m",
+                tz="UTC",
+                now=int(clock()),
+            )
+        assert "OpenCode" in str(excinfo.value)
+
+
+def test_long_readbacks_lead_targets_and_bounded_override_still_work(tmp_path: Path) -> None:
+    oc = FakeOpenCodeServer()
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins, "lead-alpha=ses_alpha0001")
+    cfg = _chair_cfg(tmp_path, repo)
+    cfg.web_session_server = oc.origin
+    cfg.web_session_pins_file = pins
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        with TestClient(app) as client:
+            # OpenCode :4096 lead targets stay allowed even for a short poll prompt.
+            lead = client.post(
+                "/schedules",
+                json={
+                    "target": "lead-alpha",
+                    "prompt": "Poll PR capacity and lead queue",
+                    "kind": "every",
+                    "spec": "15m",
+                },
+            )
+            assert lead.status_code == 201, lead.text
+            # >=2h bounded readbacks/watchdogs on a *:agy chair remain allowed.
+            readback = client.post(
+                "/schedules",
+                json={
+                    "target": "aff-chair:agy",
+                    "name": "post-deploy-readback",
+                    "prompt": "Check capacity and PR status readback",
+                    "kind": "every",
+                    "spec": "2h",
+                    "max_runs": 12,
+                },
+            )
+            assert readback.status_code == 201, readback.text
+            daily = client.post(
+                "/schedules",
+                json={
+                    "target": "prime-chair:agy",
+                    "name": "daily-lead-watchdog",
+                    "prompt": "Poll lead status and PR queue",
+                    "kind": "cron",
+                    "spec": "0 9 * * *",
+                    "max_runs": 30,
+                },
+            )
+            assert daily.status_code == 201, daily.text
+            # Explicit emergency override with reason + max_runs=1 is allowed.
+            override = client.post(
+                "/schedules",
+                json={
+                    "target": "aff-chair:agy",
+                    "name": "emergency-wave",
+                    "prompt": "Wave 1 check and schedule the next 15m check",
+                    "kind": "every",
+                    "spec": "15m",
+                    "max_runs": 1,
+                    "allow_short_agy_poll": True,
+                    "reason": "founder-approved time-sensitive recovery",
+                },
+            )
+            assert override.status_code == 201, override.text
+            # Override requires a reason and exactly one run.
+            for bad in (
+                {"allow_short_agy_poll": True, "max_runs": 1, "reason": ""},
+                {"allow_short_agy_poll": True, "max_runs": 2, "reason": "why"},
+                {"allow_short_agy_poll": True, "reason": "why"},
+            ):
+                resp = client.post(
+                    "/schedules",
+                    json={
+                        "target": "prime-chair:agy",
+                        "prompt": "Poll PRs",
+                        "kind": "every",
+                        "spec": "15m",
+                        **bad,
+                    },
+                )
+                assert resp.status_code == 400, resp.text
+    finally:
+        oc.stop()
+
+
+def test_stale_agy_rearm_chain_pruned_on_startup_and_delivery_blocked(tmp_path: Path) -> None:
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    cfg = _chair_cfg(tmp_path, repo)
+    store = AcpQueueStore(cfg.agy_queue_db)
+    try:
+        chain = store.create_schedule(
+            target="aff-chair:agy",
+            name="wave-1",
+            prompt="Wave 1 check; schedule the next 15m check.",
+            kind="every",
+            spec="15m",
+            tz="UTC",
+            next_run_at=int(clock()) + 900,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+        readback = store.create_schedule(
+            target="aff-chair:agy",
+            name="readback",
+            prompt="Post-deploy metric readback",
+            kind="every",
+            spec="2h",
+            tz="UTC",
+            next_run_at=int(clock()) + 7200,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+    finally:
+        store.close()
+
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    with TestClient(app) as client:
+        rows = {row["name"]: row for row in client.get("/schedules").json()["schedules"]}
+        assert rows["wave-1"]["status"] == "cancelled"
+        assert rows["wave-1"]["next_run_at"] is None
+        assert rows["readback"]["status"] == "active"
+        assert [row["id"] for row in app.state.startup_pruned_schedules] == [chain.id]
+        assert readback.id != chain.id
+
+        # A chain seeded after startup (bypassing create validation) is blocked at
+        # delivery: its embedded re-arm prompt is never delivered to the chair.
+        late = app.state.agy_manager._queue.create_schedule(
+            target="aff-chair:agy",
+            name="late-wave",
+            prompt="Check PR capacity and schedule the next 15m check.",
+            kind="every",
+            spec="15m",
+            tz="UTC",
+            next_run_at=int(clock()) + 900,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+        clock.advance(901)
+        results = asyncio.run(app.state.schedule_scheduler.run_once(clock()))
+        blocked = [r for r in results if r["schedule_id"] == late.id]
+        assert blocked and blocked[0]["ok"] is False
+        assert "blocked" in blocked[0]["detail"]
+        assert "OpenCode" in blocked[0]["detail"]
+        late_row = app.state.agy_manager._queue.get_schedule(late.id)
+        assert late_row.status == "cancelled" and late_row.next_run_at is None
+        firings = app.state.agy_manager._queue.list_schedule_firings(late.id)
+        assert firings and firings[-1]["status"] == "blocked"
+        assert not any("schedule the next" in json.dumps(m) for m in _read_methods(log_path))
+
+        # Creating the next link of the chain through the API is rejected.
+        nxt = client.post(
+            "/schedules",
+            json={
+                "target": "aff-chair:agy",
+                "name": "wave-2",
+                "prompt": "Wave 2 check and schedule the next 15m check",
+                "kind": "every",
+                "spec": "15m",
+            },
+        )
+        assert nxt.status_code == 400
+        assert "OpenCode" in nxt.json()["detail"]
+
+        # The explicit prune route cancels active chains and leaves long readbacks.
+        extra = app.state.agy_manager._queue.create_schedule(
+            target="prime-chair:agy",
+            name="stale-chain",
+            prompt="Poll PR queue and re-arm in 15m",
+            kind="every",
+            spec="15m",
+            tz="UTC",
+            next_run_at=int(clock()) + 900,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+        pruned = client.post("/schedules/prune-agy-polls", json={})
+        assert pruned.status_code == 200, pruned.text
+        payload = pruned.json()
+        assert payload["ok"] is True and payload["count"] == 1
+        assert [row["id"] for row in payload["pruned"]] == [extra.id]
+        rows = {row["id"]: row for row in client.get("/schedules").json()["schedules"]}
+        assert rows[extra.id]["status"] == "cancelled"
+        assert rows[readback.id]["status"] == "active"
+
+
+def test_cli_rejects_short_agy_poll_and_prune_command_cancels_stale_chain(tmp_path: Path) -> None:
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sock = tmp_path / "agy-acp.sock"
+    log_path = tmp_path / "acp-methods.jsonl"
+    clock = FakeClock(1_700_000_000.0)
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        textwrap.dedent(
+            f"""\
+            [agy]
+            enabled = true
+            mode = "daemon"
+            sessions_file = "{(tmp_path / 'agy-sessions.json').as_posix()}"
+            queue_db = "{(tmp_path / 'acp-queue.sqlite').as_posix()}"
+            control_socket = "{sock.as_posix()}"
+
+            [agy.targets]
+            "aff-chair:agy" = "{repo.as_posix()}"
+            """
+        ),
+        encoding="utf-8",
+    )
+    cfg = _make_cfg(tmp_path, repo)
+    cfg.agy_targets = {"aff-chair:agy": repo}
+    daemon = RunningScheduleDaemon(cfg, sock, [sys.executable, str(fake_script), str(log_path)], clock=clock)
+    daemon.start()
+
+    def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli_main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    try:
+        code, out, err = _run_cli(
+            [
+                "schedule",
+                "create",
+                "--config",
+                str(cfg_path),
+                "--target",
+                "aff-chair:agy",
+                "--every",
+                "15m",
+                "--prompt",
+                "Check PRs and schedule the next 15m check",
+                "--json",
+            ]
+        )
+        assert code == 1
+        assert "OpenCode" in out and ":4096" in out
+        assert "daemon not reachable" not in out
+
+        # Emergency override through the CLI works with reason + max-runs 1.
+        code, out, err = _run_cli(
+            [
+                "schedule",
+                "create",
+                "--config",
+                str(cfg_path),
+                "--target",
+                "aff-chair:agy",
+                "--every",
+                "15m",
+                "--prompt",
+                "Emergency capacity check",
+                "--allow-short-agy-poll",
+                "--reason",
+                "founder-approved recovery",
+                "--max-runs",
+                "1",
+                "--json",
+            ]
+        )
+        assert code == 0, err
+        assert json.loads(out)["max_runs"] == 1
+
+        # Seed a stale chain behind the create route, then prune it via CLI.
+        app = daemon.app
+        assert app is not None
+        stale = app.state.agy_manager._queue.create_schedule(
+            target="aff-chair:agy",
+            name="legacy-wave",
+            prompt="Wave check and schedule the next 15m check",
+            kind="every",
+            spec="15m",
+            tz="UTC",
+            next_run_at=int(clock()) + 900,
+            created_at=int(clock()),
+            created_by="legacy",
+        )
+        code, out, err = _run_cli(
+            ["schedule", "prune-agy-polls", "--config", str(cfg_path), "--json"]
+        )
+        assert code == 0, err
+        payload = json.loads(out)
+        assert payload["ok"] is True and payload["count"] == 1
+        assert [row["id"] for row in payload["pruned"]] == [stale.id]
+    finally:
+        daemon.stop()

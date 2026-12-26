@@ -121,14 +121,28 @@ user prompts cannot cancel, reset, stall, or duplicate them.
     → `201` with flattened schedule fields plus `schedule`. Validation is strict
     (`400`): target must be registered, prompt at most 16 KB, interval at least
     1 minute, valid timezone/spec, future `expires_at`.
+  - `POST /schedules/prune-agy-polls` → cancels active `<2h` `*:agy`
+    operational-poll / self-rearm chains and returns `count` + `pruned`.
   - `DELETE /schedules/{id}` → `200` with `cancelled` and the updated schedule
     (`404` if unknown). Cancelling stops future firings only.
+- **`*:agy` short-poll guard**: creating a `<2h` operational-poll or
+  self-rearming schedule (short `every`/`once` delay or sub-2h cron cadence, or
+  a second `<2h` chain on the same target) for a `*:agy` chair is rejected with
+  `400` / non-zero CLI exit. Redirect execution checks to OpenCode `:4096` lead
+  targets (`lead-<x>`, `cos`, or a configured lead), `bd gate`, or
+  `delivery_reconcile`. `>=2h` readbacks/watchdogs (with `max_runs` where
+  bounded), lead targets, and `--allow-short-agy-poll --reason <why> --max-runs 1`
+  emergency one-shots remain allowed. The daemon startup audit and
+  `amaryl schedule prune-agy-polls` retire stale chains carrying embedded
+  re-arm prompts; the delivery loop blocks any that were seeded outside create.
 - **CLI**:
   ```bash
   amaryl schedule create --target repo:agy --name nightly \
     --cron "0 9 * * 1-5" --tz America/New_York --prompt "Review open work"
-  amaryl schedule create --target repo:agy --every 15m --prompt-file prompt.txt
+  amaryl schedule create --target repo:agy --every 2h --max-runs 12 --prompt-file prompt.txt
   amaryl schedule create --target repo:agy --once "in 1h" --prompt "One-off check"
+  amaryl schedule create --target lead-<x> --every 15m --prompt "Check PR queue"
+  amaryl schedule prune-agy-polls [--json]
   amaryl schedule list [--target repo:agy] [--json]
   amaryl schedule cancel <id> [--json]
   ```

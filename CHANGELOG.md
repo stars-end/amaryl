@@ -8,6 +8,13 @@ Notable, user-facing changes to Amaryl. The format follows
 
 ### Added
 
+- **Mechanical guard against <2h `*:agy` operational poll chains.** Creating a
+  short-interval operational-poll or self-rearming schedule on a `*:agy` chair is
+  rejected at `POST /schedules` and the CLI with a redirect to OpenCode `:4096` lead
+  targets, `bd gate`, or `delivery_reconcile`. `>=2h` readbacks, lead targets, and
+  an explicit `--allow-short-agy-poll --reason ... --max-runs 1` emergency one-shot
+  remain available. A startup audit and `amaryl schedule prune-agy-polls` cancel
+  stale active chains, and the delivery loop blocks any seeded outside create.
 - **Schedules can target an OpenCode lead directly.** `amaryl schedule create --target <lead>`
   accepts an OpenCode lead next to the usual `name:agy` targets, by pin name
   (`[web].session_pins_file`), by a `lead-<x>` shorthand derived from that pin
