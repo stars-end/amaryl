@@ -407,8 +407,18 @@ for (const [name, option, outcome, expect] of [
     if (writes.length !== 1) fail(`${name}: expected exactly one write, got ${writes.length}`)
     if (writes[0]?.issue_id !== GATE) fail(`${name}: the write was for ${JSON.stringify(writes[0]?.issue_id)}`)
     // The toast says what became of the work, and the board has moved to the next card.
+    // The same element first carries the in-flight "Saving decision…" and only reads the
+    // outcome once the answer lands, so visibility alone is not the signal: wait for the
+    // text the case expects, then still assert it exactly.
     const toast = page.locator('[data-testid="app-toast"]')
     await toast.waitFor({ state: 'visible', timeout: 5000 }).catch(() => fail(`${name}: no answer toast`))
+    await page
+      .waitForFunction(
+        (expected) => (document.querySelector('[data-testid="app-toast"]')?.textContent || '').trim() === expected,
+        expect.toast,
+        { timeout: 8000 },
+      )
+      .catch(() => fail(`${name}: the toast never reached ${JSON.stringify(expect.toast)}`))
     if (await toast.count()) {
       const toastText = ((await toast.textContent()) || '').trim()
       if (toastText !== expect.toast) fail(`${name}: the toast says ${JSON.stringify(toastText)}, expected ${JSON.stringify(expect.toast)}`)

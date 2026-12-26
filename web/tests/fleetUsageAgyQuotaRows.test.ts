@@ -347,8 +347,22 @@ describe('FleetUsageView: Provider Quotas per Antigravity provider/account combo
     assert.match(text('agy:primary:gemini'), /69% left/)
     assert.match(text('agy:primary:gemini'), /8% left/)
     // The reset countdown reaches each window: the 5h one in hours, the 7d one in days.
-    assert.match(text('agy:primary:gemini'), /resets \d+(h( \d+m)?|d|m)/)
-    assert.match(text('agy:primary:gemini'), /resets \d+d/)
+    // The fixture's reset times are fixed, but the countdown is measured against the wall
+    // clock: rendered on a later day the 7d window would read in hours and the assertion
+    // would rot. The clock is pinned to the fixture's NOW for the render, then restored.
+    const realNow = Date.now
+    Date.now = () => NOW
+    try {
+      const pinnedColumn = quotasColumn(render(usageWith(twoAccounts())))
+      const pinnedText = (key: string) => rowOf(pinnedColumn, key)
+      assert.match(pinnedText('agy:primary:gemini'), /resets \d+(h( \d+m)?|d|m)/)
+      assert.match(pinnedText('agy:primary:gemini'), /resets \d+d/)
+      assert.match(pinnedText('agy:primary:gemini'), /resets 3h( 12m)?/)
+      assert.match(pinnedText('agy:primary:gemini'), /resets 5d/)
+    } finally {
+      Date.now = realNow
+    }
+    assert.equal(Date.now, realNow)
     assert.match(text('agy:secondary:gemini'), /94% left/)
     assert.match(text('agy:secondary:gemini'), /86% left/)
     assert.match(text('agy:secondary:3p'), /100% left/)
