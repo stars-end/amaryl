@@ -30,8 +30,10 @@ type Props = {
   active?: boolean
   onSelect: (name: string, url: string | null) => void
   registerRefresher?: (fn: () => Promise<void>) => () => void
-  /** The message id whose widgets the Artifact pane beside this deck shows; that turn leaves them out. */
-  widgetsShownAsideId?: string | null
+  /** How validated widgets render: inline, or a chip that opens the Right Rail Stage. */
+  widgetsPresentation?: 'inline' | 'chip'
+  /** Opens the Stage on a message's widgets, for the session this deck shows. */
+  onOpenStageWidgets?: (targetName: string, messageId: string) => void
 }
 
 // Each native panel stays mounted across tab switches inside hidden .deck-panel wrappers so drafts,
@@ -46,7 +48,8 @@ export function ConversationDeck({
   active = true,
   onSelect,
   registerRefresher,
-  widgetsShownAsideId = null,
+  widgetsPresentation = 'inline',
+  onOpenStageWidgets,
 }: Props) {
   const [visited, setVisited] = useState<Tab[]>([])
   const [reloadState, setReloadState] = useState(() => createReloadTrackerState(reloadKey))
@@ -232,7 +235,8 @@ export function ConversationDeck({
                   reloadKey={tabReloadKey}
                   active={active && tab.url === url}
                   registerRefresher={registerRefresher}
-                  widgetsShownAsideId={widgetsShownAsideId}
+                  widgetsPresentation={widgetsPresentation}
+                  onOpenStageWidgets={onOpenStageWidgets ? (messageId) => onOpenStageWidgets(name, messageId) : undefined}
                 />
               ) : tab.url.startsWith(REX_TERMINAL_PREFIX) ? (
                 <RexTerminalPane
@@ -250,7 +254,8 @@ export function ConversationDeck({
                   reloadKey={tabReloadKey}
                   active={active && tab.url === url}
                   registerRefresher={registerRefresher}
-                  widgetsShownAsideId={widgetsShownAsideId}
+                  widgetsPresentation={widgetsPresentation}
+                  onOpenStageWidgets={onOpenStageWidgets ? (messageId) => onOpenStageWidgets(name, messageId) : undefined}
                 />
               ) : (
                 <div className="absolute inset-0 grid place-content-center gap-1.5 p-5 text-center text-xs text-muted-foreground">

@@ -11,13 +11,11 @@
 // where artifact HTML reaches the page (the sandboxed frame inside it), never
 // a third renderer. Widths and tiers live in lib/feedDock.ts.
 //
-// With no artifact to show, the same column can follow the focused session
-// instead: its latest assistant message's session widgets (protocol v1),
-// rendered by the inbox's own WidgetList. That is the auto-follow mode, pinned
-// from the header (lib/feedDock.ts owns the stored choice); when the session
-// has neither an artifact nor widgets the column simply is not there.
+// This pane is only for an artifact the founder opened by hand (an Inbox
+// published row, an arrival toast, the gallery). Automatic following of the
+// focused session lives in the Right Rail's Stage tab.
 import { useMemo, type CSSProperties } from 'react'
-import { ArrowLeft, Check, Pin, PinOff, X } from 'lucide-react'
+import { ArrowLeft, Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { artifactPaneTier, artifactPaneWidth, ARTIFACT_PANE_CHOICES, type ArtifactPaneChoice } from '@/lib/feedDock'
@@ -25,14 +23,10 @@ import { primaryArtifactFile } from '@/lib/artifactsGallery'
 import type { ArtifactManifest } from '@/lib/artifactsGallery'
 import type { ArtifactDraft, ArtifactError } from '@/lib/artifactMessages'
 import type { DiagramJson } from '@/lib/diagramJson'
-import type { WidgetEntry } from '@/types'
-import { WidgetList, type WidgetChoiceHandler } from '@/inbox/WidgetView'
 import { useArtifactText, ViewerBody } from '@/views/ArtifactsView'
 
-/** What the column shows: a published artifact, or a session's widgets when it follows one. */
-export type SidePaneContent =
-  | { kind: 'artifact'; manifest: ArtifactManifest }
-  | { kind: 'widgets'; title: string; sessionLabel: string; widgets: WidgetEntry[] }
+/** What the column shows: one published artifact, opened by hand. */
+export type SidePaneContent = { kind: 'artifact'; manifest: ArtifactManifest }
 
 export interface ArtifactSidePaneProps {
   content: SidePaneContent
@@ -49,13 +43,6 @@ export interface ArtifactSidePaneProps {
   /** Close (X) on a laptop or ultrawide; Back on a phone. */
   onClose: () => void
   /**
-   * The auto-follow pin, shown in the header: on when the column follows the
-   * focused session by itself. Omitted (no handler) when the pane was opened
-   * by hand for one artifact and has no session to follow.
-   */
-  follow?: boolean
-  onFollow?: (on: boolean) => void
-  /**
    * A draft was queued from this artifact into its owning session. On a phone
    * that is the only sign of it: the banner with Open session. Elsewhere the
    * composer is already on screen and nothing is shown.
@@ -68,8 +55,6 @@ export interface ArtifactSidePaneProps {
   /** A runtime error, console.error, rejection or CSP violation raised inside the frame. */
   onArtifactError?: (error: ArtifactError) => void
   onSendDiagramDraft?: (manifest: ArtifactManifest, diagram: DiagramJson) => boolean
-  /** A pick in a choices widget composes an ordinary message to the owning session. */
-  onWidgetChoice?: WidgetChoiceHandler
 }
 
 /** The compact width choices, as they read on the toggle. Full is a word; the rest are fractions. */
@@ -88,19 +73,15 @@ export function ArtifactSidePane({
   choice = 'half',
   onChoice,
   onClose,
-  follow,
-  onFollow,
   draftQueued = false,
   onOpenSession,
   onDone,
   onArtifactDraft,
   onArtifactError,
   onSendDiagramDraft,
-  onWidgetChoice,
 }: ArtifactSidePaneProps) {
-  const manifest = content.kind === 'artifact' ? content.manifest : null
-  // The artifact hooks only read; for widgets they get a manifest with no file and resolve nothing.
-  const file = useMemo(() => (manifest ? primaryArtifactFile(manifest) : null), [manifest])
+  const manifest = content.manifest
+  const file = useMemo(() => primaryArtifactFile(manifest), [manifest])
   const { text, loading: textLoading, error: textError } = useArtifactText(manifest, file)
   // Not measured yet: no tier can be chosen, so nothing is shown for that one frame. This
   // sits after the hooks on purpose: they run on every render, whatever the width.
@@ -111,14 +92,10 @@ export function ArtifactSidePane({
   const choices = CHOICES_FOR_TIER[tier]
   // A draft the frame hands over is the owning session's to queue; it also marks the
   // artifact reviewed (App does both), so nothing is decided here.
-  const draft = manifest && onArtifactDraft ? (payload: ArtifactDraft) => onArtifactDraft(payload) : undefined
+  const draft = onArtifactDraft ? (payload: ArtifactDraft) => onArtifactDraft(payload) : undefined
   // The session that owns the artifact, as the Inbox names it: `<repo>:<harness>`.
-  const widgetsContent = content.kind === 'widgets' ? content : null
-  const sessionLabel = manifest
-    ? manifest.ownerTarget.includes(':') ? manifest.ownerTarget : manifest.repo
-    : widgetsContent?.sessionLabel ?? ''
-  const heading = manifest ? manifest.title : (widgetsContent?.title ?? '')
-  const label = manifest ? heading : `${heading} · widgets`
+  const sessionLabel = manifest.ownerTarget.includes(':') ? manifest.ownerTarget : manifest.repo
+  const heading = manifest.title
 
   return (
     <aside
@@ -126,13 +103,12 @@ export function ArtifactSidePane({
       // says so; beside a session it is a plain complementary landmark, not a modal.
       role={phone ? 'dialog' : undefined}
       aria-modal={phone ? 'true' : undefined}
-      aria-label={label}
+      aria-label={heading}
       data-testid="artifact-side-pane"
       data-content={content.kind}
-      data-artifact-id={manifest?.id}
+      data-artifact-id={manifest.id}
       data-tier={tier}
       data-choice={choice}
-      data-follow={follow === undefined ? undefined : follow ? 'on' : 'off'}
       style={{ width } as CSSProperties}
       className={cn(
         'am-artifact-pane flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-border bg-background',
@@ -159,7 +135,7 @@ export function ArtifactSidePane({
           <span className="min-w-0 flex-1 truncate text-center text-[13px] font-medium text-foreground" data-testid="artifact-pane-title">
             {heading}
           </span>
-          {onDone && manifest ? (
+          {onDone ? (
             <Button
               type="button"
               variant="ghost"
@@ -185,24 +161,6 @@ export function ArtifactSidePane({
           <span className="min-w-0 max-w-[40%] truncate font-mono text-[11px] text-muted-foreground" data-testid="artifact-pane-session" title={sessionLabel}>
             {sessionLabel}
           </span>
-          {follow !== undefined && (
-            // The auto-follow pin: one toggle, pressed while the column follows the focused
-            // session by itself. Shown off as well as on, so turning it off is one click too.
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground data-[on=true]:text-foreground"
-              data-testid="artifact-pane-follow"
-              data-on={follow ? 'true' : 'false'}
-              aria-pressed={follow ? 'true' : 'false'}
-              title={follow ? 'Always on: this pane follows the focused session. Click to turn off.' : 'Always on: follow the focused session here'}
-              onClick={() => onFollow?.(!follow)}
-            >
-              {follow ? <PinOff size={11} aria-hidden /> : <Pin size={11} aria-hidden />}
-              <span>{follow ? 'Following' : 'Always on'}</span>
-            </Button>
-          )}
           {choices.length > 1 && onChoice && (
             <div className="flex h-6 shrink-0 items-center rounded-full border border-border bg-muted p-0.5" role="group" aria-label="Artifact pane width" data-testid="artifact-pane-choices">
               {choices.map((c) => (
@@ -222,7 +180,7 @@ export function ArtifactSidePane({
               ))}
             </div>
           )}
-          {onDone && manifest && (
+          {onDone && (
             <Button
               type="button"
               variant="ghost"
@@ -251,7 +209,7 @@ export function ArtifactSidePane({
         </div>
       )}
 
-      {phone && draftQueued && onOpenSession && manifest && (
+      {phone && draftQueued && onOpenSession && (
         // Calm on purpose: a status, neutral colours, one action. The draft is waiting in the
         // composer and nothing is sent; the founder chooses when to go to it.
         <div
@@ -274,33 +232,21 @@ export function ArtifactSidePane({
       )}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {manifest ? (
-          file ? (
-            <ViewerBody
-              key={`${manifest.id}/${file.name}`}
-              manifest={manifest}
-              file={file}
-              text={text}
-              textLoading={textLoading}
-              textError={textError}
-              onSendDiagramDraft={onSendDiagramDraft}
-              onArtifactError={onArtifactError}
-              onArtifactDraft={draft}
-            />
-          ) : (
-            <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-side-pane-nothing">
-              This artifact has no file the viewer can show.
-            </div>
-          )
-        ) : widgetsContent && widgetsContent.widgets.length > 0 ? (
-          // The session's widgets, by the one renderer the Inbox already uses (it brings its
-          // own lightbox host). The column scrolls as a whole so a long list stays reachable.
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3" data-testid="artifact-side-pane-widgets">
-            <WidgetList widgets={widgetsContent.widgets.map((w) => w.widget)} onWidgetChoice={onWidgetChoice} />
-          </div>
+        {file ? (
+          <ViewerBody
+            key={`${manifest.id}/${file.name}`}
+            manifest={manifest}
+            file={file}
+            text={text}
+            textLoading={textLoading}
+            textError={textError}
+            onSendDiagramDraft={onSendDiagramDraft}
+            onArtifactError={onArtifactError}
+            onArtifactDraft={draft}
+          />
         ) : (
           <div className="flex flex-1 items-center justify-center px-6 text-[12.5px] text-muted-foreground" data-testid="artifact-side-pane-nothing">
-            Nothing from this session to show here yet.
+            This artifact has no file the viewer can show.
           </div>
         )}
       </div>

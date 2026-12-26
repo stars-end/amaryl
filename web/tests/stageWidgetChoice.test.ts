@@ -1,15 +1,14 @@
 /**
- * The side-by-side Artifact pane's choices-widget pick routing
- * (lib/sidePaneWidgetChoice.ts): the message goes to the session the column is
- * displaying (`followedTarget`) and that session's own slot, never to the slot
- * a pointer press just activated, and an OpenCode session never falls back to
- * the agy send path.
+ * The Right Rail Stage's choices-widget pick routing (lib/stageWidgetChoice.ts):
+ * the message goes to the session the Stage is displaying (`followedTarget`) and
+ * that session's own slot, never to the slot a pointer press just activated, and
+ * an OpenCode session never falls back to the agy send path.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { resolveSidePaneWidgetChoice } from '../src/lib/sidePaneWidgetChoice.ts'
+import { resolveStageWidgetChoice } from '../src/lib/stageWidgetChoice.ts'
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(`../src/${rel}`, import.meta.url)), 'utf-8')
 
@@ -24,10 +23,10 @@ const OC_TARGET = {
 }
 const AGY_TARGET = { target_name: 'repo-one:agy', app: 'agy', delivery_mode: 'agy-acp' }
 
-describe('side-pane widget choice destination', () => {
+describe('stage widget choice destination', () => {
   it('sends an agy session pick by target name', () => {
     assert.deepEqual(
-      resolveSidePaneWidgetChoice({
+      resolveStageWidgetChoice({
         followedTarget: 'repo-one:agy',
         slots: [AGY_SLOT, null, null, null],
         activeSlot: 0,
@@ -38,7 +37,7 @@ describe('side-pane widget choice destination', () => {
   })
 
   it('sends an OpenCode pick by the slot URL session id and server, not a stale target id', () => {
-    const dest = resolveSidePaneWidgetChoice({
+    const dest = resolveStageWidgetChoice({
       followedTarget: 'repo-one:oc',
       slots: [OC_SLOT, null, null, null],
       activeSlot: 0,
@@ -49,7 +48,7 @@ describe('side-pane widget choice destination', () => {
 
   it('binds to followedTarget and its slot even when the active slot moved on', () => {
     // A pointer press moved activeSlot to slot 1 while the column still shows slot 0.
-    const dest = resolveSidePaneWidgetChoice({
+    const dest = resolveStageWidgetChoice({
       followedTarget: 'repo-one:oc',
       slots: [OC_SLOT, AGY_SLOT, null, null],
       activeSlot: 1,
@@ -59,7 +58,7 @@ describe('side-pane widget choice destination', () => {
   })
 
   it('reads a worker OpenCode session id from its /session/<id> URL', () => {
-    const dest = resolveSidePaneWidgetChoice({
+    const dest = resolveStageWidgetChoice({
       followedTarget: 'worker:w_1',
       slots: [{ kind: 'opencode', targetName: 'worker:w_1', url: '/session/w_1' }],
       activeSlot: 0,
@@ -69,7 +68,7 @@ describe('side-pane widget choice destination', () => {
   })
 
   it('resolves an OpenCode target with no slot URL from the target session id', () => {
-    const dest = resolveSidePaneWidgetChoice({
+    const dest = resolveStageWidgetChoice({
       followedTarget: 'repo-one:oc',
       slots: [{ kind: 'opencode', targetName: 'repo-one:oc', url: null }],
       activeSlot: 0,
@@ -79,7 +78,7 @@ describe('side-pane widget choice destination', () => {
   })
 
   it('returns null instead of falling back to agy when an OpenCode session has no session id', () => {
-    const dest = resolveSidePaneWidgetChoice({
+    const dest = resolveStageWidgetChoice({
       followedTarget: 'repo-one:oc',
       slots: [{ kind: 'opencode', targetName: 'repo-one:oc', url: null }],
       activeSlot: 0,
@@ -89,19 +88,19 @@ describe('side-pane widget choice destination', () => {
   })
 
   it('returns null without a displayed target', () => {
-    assert.equal(resolveSidePaneWidgetChoice({ followedTarget: null, slots: [OC_SLOT], activeSlot: 0, targets: [OC_TARGET] }), null)
+    assert.equal(resolveStageWidgetChoice({ followedTarget: null, slots: [OC_SLOT], activeSlot: 0, targets: [OC_TARGET] }), null)
   })
 })
 
-describe('App side-pane widget choice wiring', () => {
+describe('App Stage widget choice wiring', () => {
   const app = read('App.tsx')
-  const start = app.indexOf('const handleSidePaneWidgetChoice')
-  const end = app.indexOf('const runBeadAction', start)
+  const start = app.indexOf('const handleStageWidgetChoice')
+  const end = app.indexOf('const openStageWidgets', start)
   const handler = app.slice(start, end)
 
   it('binds to followedTarget and the slot resolver, never focusedTarget', () => {
-    assert.ok(start >= 0 && end > start, 'App owns the side-pane widget-choice handler')
-    assert.match(handler, /resolveSidePaneWidgetChoice\(\{/)
+    assert.ok(start >= 0 && end > start, 'App owns the Stage widget-choice handler')
+    assert.match(handler, /resolveStageWidgetChoice\(\{/)
     assert.match(handler, /followedTarget,/)
     assert.match(handler, /slots: panes\.slots/)
     assert.match(handler, /activeSlot: panes\.activeSlot/)

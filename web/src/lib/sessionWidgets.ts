@@ -117,20 +117,41 @@ export function hasSessionWidgets(
 }
 
 
+/** One assistant turn that carries server-validated widgets, as the Stage shows it. */
+export interface SessionWidgetTurn {
+  messageId: string
+  /** The prose left once the promoted fences are hidden. */
+  text: string
+  /** The promoted widgets, in document order. */
+  widgets: WidgetEntry[]
+}
+
 /**
- * The latest assistant message of a transcript that carries server-validated
- * widgets, as the side pane shows it: the widgets in document order and the
- * prose left once their fences are hidden. Null when no message has any.
+ * Every assistant turn of a transcript that carries server-validated widgets,
+ * oldest first: the widgets in document order and the prose left once their
+ * fences are hidden. A user message is never included, whatever it claims.
  */
-export function latestSessionWidgets(
+export function sessionWidgetTurns(
   messages: ReadonlyArray<AgyMessage | OpenCodeMessage>,
-): { messageId: string; text: string; widgets: WidgetEntry[] } | null {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i]
+): SessionWidgetTurn[] {
+  const turns: SessionWidgetTurn[] = []
+  for (const m of messages) {
     if (!m || m.role !== 'assistant' || !Array.isArray(m.widgets) || m.widgets.length === 0) continue
     const shown = splitSessionWidgets(m.text, m.widgets, m.role)
     if (shown.widgets.length === 0) continue
-    return { messageId: m.id, text: shown.text.trim(), widgets: shown.widgets as WidgetEntry[] }
+    turns.push({ messageId: m.id, text: shown.text.trim(), widgets: shown.widgets as WidgetEntry[] })
   }
-  return null
+  return turns
+}
+
+/**
+ * The latest assistant message of a transcript that carries server-validated
+ * widgets: the widgets in document order and the prose left once their fences
+ * are hidden. Null when no message has any.
+ */
+export function latestSessionWidgets(
+  messages: ReadonlyArray<AgyMessage | OpenCodeMessage>,
+): SessionWidgetTurn | null {
+  const turns = sessionWidgetTurns(messages)
+  return turns.length > 0 ? turns[turns.length - 1] : null
 }

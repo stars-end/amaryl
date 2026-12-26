@@ -102,12 +102,10 @@ interface Props {
   reloadKey?: number
   active?: boolean
   registerRefresher?: (fn: () => Promise<void>) => () => void
-  /**
-   * The id of this session's message whose widgets the Artifact pane beside
-   * this one is showing (its auto-follow): that turn leaves them out rather
-   * than show them twice.
-   */
-  widgetsShownAsideId?: string | null
+  /** How validated widgets render in the transcript: inline, or a chip that opens the Stage. */
+  widgetsPresentation?: 'inline' | 'chip'
+  /** Opens this session's Stage on a message's widgets. */
+  onOpenStageWidgets?: (messageId: string) => void
 }
 
 export const AgySessionPane = memo(function AgySessionPane({
@@ -115,7 +113,8 @@ export const AgySessionPane = memo(function AgySessionPane({
   reloadKey = 0,
   active = true,
   registerRefresher,
-  widgetsShownAsideId = null,
+  widgetsPresentation = 'inline',
+  onOpenStageWidgets,
 }: Props) {
   const {
     snap,
@@ -1440,7 +1439,8 @@ export const AgySessionPane = memo(function AgySessionPane({
                                 diffHandlers={msgHasDiffs ? diffHandlers : undefined}
                                 footnote={m.id === lastAssistant && !isWorking && !lastIsUser ? footnote : undefined}
                                 onSelectDecision={onSelectDecision}
-                                widgetsShownAsideId={widgetsShownAsideId}
+                                widgetsPresentation={widgetsPresentation}
+                                onOpenStageWidgets={onOpenStageWidgets}
                                 onWidgetChoice={(selection) => void dispatchNow(composeWidgetChoiceMessage(selection.option, selection.note), [])}
                               />
                             </div>

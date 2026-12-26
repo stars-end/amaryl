@@ -20,8 +20,12 @@ import type { ReviewLinkIndex } from '../lib/reviewLinks'
 interface Props {
   /** Under 1600px the rail is a dismissible overlay rather than a docked column. */
   overlay?: boolean
-  /** The pane showing: Inbox or Feed. A pane always shows, whatever the route. */
+  /** The pane showing: Inbox, Stage or Feed. A pane always shows, whatever the route. */
   tab: RailTab
+  /** The Stage tab's content, built by App from the focused session. */
+  stage?: ReactNode
+  /** A subtle live dot on the Stage tab while the focused session has content. */
+  stageLive?: boolean
   /** The feed the Feed tab shows; every prop below it belongs to that tab alone. */
   feed: ReactNode
   /** Goes to #/artifacts. An overlay closes on its way there: the gallery needs the whole width. */
@@ -79,17 +83,19 @@ const tabActiveClass = 'bg-accent text-foreground'
 const tabIdleClass = 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
 
 /**
- * The one right rail. Its header is the Inbox | Feed tab strip, with an Artifacts link
- * between the two tabs:
+ * The one right rail. Its header is the Inbox | Stage | Feed tab strip, with an Artifacts
+ * link beside the tabs:
  * - Inbox: the unified inbox, list above its reading pane, 440-480px wide, or ~720px while
  *   the header's expand toggle holds it open for the session.
+ * - Stage: the focused session's newest published artifact, or its latest widget turn,
+ *   following the focused pane on its own. A live dot marks it while the session has content.
  * - Feed: the `FeedDrawer` `App` builds, mounted embedded while this tab is selected.
  * - Artifacts: a link to `#/artifacts`, which owns the gallery and its viewer. A rail this
  *   wide has no room for either, so it is a route and never a pane here. It is a link and
  *   not a tab on purpose: a tab that owns no panel cannot be selected or left, and marking
  *   it "selected" is what once left this rail blank on that route, with dead tabs beside
  *   it. The route is marked on the link (`aria-current`) alone; the panes are untouched by
- *   it, so on #/artifacts the rail is still the working Inbox | Feed rail.
+ *   it, so on #/artifacts the rail is still the working Inbox | Stage | Feed rail.
  *
  * Width lives under `amaryl.inbox.rail.v1` and the tab under
  * `amaryl.inbox.rail.tab.v1`, each separate from the Sessions slots key. Docked at
@@ -102,6 +108,8 @@ const tabIdleClass = 'text-muted-foreground hover:bg-accent/50 hover:text-foregr
 export function InboxRail({
   overlay = false,
   tab,
+  stage = null,
+  stageLive = false,
   feed,
   onOpenArtifacts,
   artifactsCurrent = false,
@@ -222,7 +230,7 @@ export function InboxRail({
         onPointerCancel={endResize}
       />
 
-      {/* The strip: the Inbox | Feed tablist, then the Artifacts link beside it. The link is a
+      {/* The strip: the Inbox | Stage | Feed tablist, then the Artifacts link beside it. The link is a
           sibling of the tablist, never a child: a link inside a tablist is announced as one
           of its tabs, and it owns no panel. */}
       <header className="flex h-9 shrink-0 items-center gap-1 border-b border-border pl-2 pr-2.5">
@@ -243,6 +251,26 @@ export function InboxRail({
               <Badge variant="risk" className="px-1 py-0 text-[10px]" aria-hidden>
                 {needsCount}
               </Badge>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="inbox-rail-tab-stage"
+            aria-label="Stage"
+            aria-selected={tab === 'stage'}
+            aria-controls="inbox-rail-panel-stage"
+            data-testid="inbox-rail-tab-stage"
+            onClick={() => onSelectTab('stage')}
+            className={cn(tabClass, tab === 'stage' ? tabActiveClass : tabIdleClass)}
+          >
+            <span>Stage</span>
+            {stageLive && (
+              <span
+                data-testid="inbox-rail-stage-live"
+                className="size-1.5 shrink-0 rounded-full bg-[var(--color-live)]"
+                aria-hidden
+              />
             )}
           </button>
           <button
@@ -324,10 +352,10 @@ export function InboxRail({
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {/* Exactly one pane shows, the chosen tab's own, and it is always one of the two: the
-            tab type admits no other value, so there is no tab without a pane to fall through
-            to. (A third "tab" that owned no panel once fell through to Feed with nothing to
-            show, and left this body blank.) */}
+        {/* Exactly one pane shows, the chosen tab's own, and it is always one of the three:
+            the tab type admits no other value, so there is no tab without a pane to fall
+            through to. (A "tab" that owned no panel once fell through to Feed with nothing
+            to show, and left this body blank.) */}
         {tab === 'inbox' ? (
           <div role="tabpanel" id="inbox-rail-panel-inbox" aria-labelledby="inbox-rail-tab-inbox" className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <UnifiedInboxView
@@ -353,6 +381,10 @@ export function InboxRail({
               onOpenReview={onOpenReview}
               onDoneArtifact={onDoneArtifact}
             />
+          </div>
+        ) : tab === 'stage' ? (
+          <div role="tabpanel" id="inbox-rail-panel-stage" aria-labelledby="inbox-rail-tab-stage" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {stage}
           </div>
         ) : (
           <div role="tabpanel" id="inbox-rail-panel-feed" aria-labelledby="inbox-rail-tab-feed" className="flex min-h-0 flex-1 flex-col overflow-hidden">

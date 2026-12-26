@@ -114,20 +114,29 @@ import { ArtifactsView } from './views/ArtifactsView'
 import { ArtifactSidePane } from './components/artifacts/ArtifactSidePane'
 import {
   ARTIFACT_PANE_DEFAULT_CHOICE,
-  artifactFollowsByDefault,
   artifactPaneTier,
-  loadArtifactFollowPin,
   loadReviewedArtifacts,
   phoneSheetClosesOnRouteChange,
-  resolveSidePaneContent,
-  saveArtifactFollowPin,
   saveReviewedArtifacts,
-  sessionFollowToggleVisible,
   type ArtifactPaneChoice,
 } from './lib/feedDock'
 import { useHeldWhilePointer } from './lib/pointerHold'
-import { resolveSidePaneWidgetChoice } from './lib/sidePaneWidgetChoice'
-import { sessionWidgetStore, useSessionWidgetMessage } from './sessions/sessionWidgetStore'
+import { resolveStageWidgetChoice } from './lib/stageWidgetChoice'
+import {
+  resolveStageModel,
+  stageJumps,
+  stageOptions,
+  stageTargetLabel,
+  type StageJump,
+  type StageOption,
+  type StageSelection,
+} from './lib/stage'
+import { StagePanel } from './shell/StagePanel'
+import {
+  sessionWidgetStore,
+  useSessionsWithWidgets,
+  useSessionWidgetTurns,
+} from './sessions/sessionWidgetStore'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
@@ -1132,28 +1141,12 @@ export function App() {
       saveReviewedArtifacts(next)
       return next
     })
-  }, [])  // The artifact open beside its owning session (components/artifacts/ArtifactSidePane).
+  }, [])  // The artifact opened by hand beside its owning session (components/artifacts/ArtifactSidePane).
   // It is held by id and resolved against the listing, so a refreshed listing is what the
   // pane shows and an artifact that leaves the listing closes the pane rather than leaving
-  // a stale frame on screen. This is the artifact the founder opened by hand; what the pane
-  // shows when nobody opened one (the auto-follow) is resolved below, in one place.
+  // a stale frame on screen. Automatic following lives in the Right Rail's Stage tab.
   const [sidePaneArtifactId, setSidePaneArtifactId] = useState<string | null>(null)
   const [sidePaneChoice, setSidePaneChoice] = useState<ArtifactPaneChoice>(ARTIFACT_PANE_DEFAULT_CHOICE)
-  // The auto-follow pin (lib/feedDock.ts): null until the founder touches it, then on or
-  // off across reloads. Untouched, the pane follows only where there is room: an ultrawide.
-  const [artifactFollowPin, setArtifactFollowPin] = useState<boolean | null>(() => loadArtifactFollowPin())
-  const [viewportWidth, setViewportWidth] = useState(0)
-  useEffect(() => {
-    const measure = () => setViewportWidth(window.innerWidth)
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [])
-  const artifactFollow = artifactFollowsByDefault(artifactFollowPin, viewportWidth)
-  const setArtifactFollow = useCallback((on: boolean) => {
-    saveArtifactFollowPin(on)
-    setArtifactFollowPin(on)
-  }, [])
   // The artifact whose pane queued a draft into its owning session: a phone sheet covers
   // the composer, so it needs a durable mark to announce the draft. It cannot be read from
   // `pendingDraftByTarget`, which the composer claims (and so empties) at once. Set when a
@@ -1178,72 +1171,51 @@ export function App() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-  // The focused session, as its chat pane reports to the Artifact pane: the slot the founder
-  // is in, on the Sessions route only. Its latest widget message is read from the store the
-  // panes report to (sessions/sessionWidgetStore.ts), so the pane follows a live turn as it
-  // arrives without the Inbox re-reading anything.
+  // The focused session: the slot the founder is in, on the Sessions route only. Its widget
+  // turns are read from the store the chat panes report to (sessions/sessionWidgetStore.ts),
+  // so the Right Rail's Stage follows a live turn as it arrives without the Inbox re-reading
+  // anything.
   const focusedTarget = route.name === 'session' ? panes.slots[panes.activeSlot]?.targetName ?? null : null
-  // The session the Artifact pane follows: the focused one, held still while a pointer press is
-  // in progress (lib/pointerHold.ts). A press activates its pane on pointerdown; the follow
-  // column opening, closing or switching before the click landed would reflow the grid under
-  // the pointer and the click would miss its control. It follows right after the click.
+  // The session the Stage follows: the focused one, held still while a pointer press is in
+  // progress (lib/pointerHold.ts). A press activates its pane on pointerdown; the Stage
+  // switching before the click landed would reflow the rail under the pointer and the click
+  // would miss its control. It follows right after the click.
   const followedTarget = useHeldWhilePointer(focusedTarget)
-  const followedWidgetMessage = useSessionWidgetMessage(followedTarget)
+  const followedWidgetTurns = useSessionWidgetTurns(followedTarget)
+  // One turn the founder explicitly picked in the Stage (a chip click or the quick switcher).
+  // It applies only to its own target and only while the item is still present; anything else
+  // falls back to the default (owned artifact, else latest widget turn) without a clearing
+  // effect, so following another pane and coming back never races a render.
+  const [stageSelection, setStageSelection] = useState<StageSelection | null>(null)
   // A session that leaves the open slots stops being followed: its widget report goes with
   // it, so reopening that session starts from its fresh transcript, not an old turn. (A
   // layout change remounts the pane but keeps the slot, so the report survives that.)
   const openSlotTargets = panes.slots.map((s) => s?.targetName ?? '').filter(Boolean).join('\n')
+  const openTargets = useMemo(() => (openSlotTargets ? openSlotTargets.split('\n') : []), [openSlotTargets])
   useEffect(() => {
-    sessionWidgetStore.retain(openSlotTargets ? openSlotTargets.split('\n') : [])
-  }, [openSlotTargets])
-  // Auto-follow only where the pane is a column beside the session. On the phone tier it is the
-  // whole screen, so following there would bury the transcript under every widget that
-  // arrives: the pin waits, and the transcript keeps showing the widgets inline.
-  const onSessionRoute = route.name === 'session'
-  const sidePaneFollows = artifactFollow && onSessionRoute && workspaceWidth > 0 && artifactPaneTier(workspaceWidth) !== 'phone'
-  // What the pane shows, resolved in one place (lib/feedDock.ts): the artifact opened by hand,
-  // else the focused session's newest published artifact or its latest widgets when following.
-  const sidePaneContent = useMemo(
-    () =>
-      resolveSidePaneContent({
-        openedId: sidePaneArtifactId,
-        artifacts,
-        targets,
-        focusedTarget: followedTarget,
-        follow: sidePaneFollows,
-        widgetMessage: followedWidgetMessage,
-      }),
-    [sidePaneArtifactId, artifacts, targets, followedTarget, sidePaneFollows, followedWidgetMessage],
+    sessionWidgetStore.retain(openTargets)
+  }, [openTargets])
+  const sessionsWithWidgets = useSessionsWithWidgets(openTargets)
+  // The artifact opened by hand beside its owning session (ArtifactSidePane): held by id and
+  // resolved against the listing, so a refreshed listing is what the pane shows and an
+  // artifact that leaves the listing closes the pane rather than leaving a stale frame on
+  // screen.
+  const sidePaneManifest = useMemo(
+    () => (sidePaneArtifactId ? artifacts.find((a) => a.id === sidePaneArtifactId) ?? null : null),
+    [sidePaneArtifactId, artifacts],
   )
-  const sidePaneManifest = sidePaneContent?.kind === 'artifact' ? sidePaneContent.manifest : null
-  // The message whose widgets the pane beside the session is showing: that one turn leaves them
-  // out of the transcript rather than show them twice; other widget turns keep theirs inline.
-  const sidePaneWidgetsMessageId =
-    sidePaneContent?.kind === 'widgets' && followedWidgetMessage && sidePaneContent.messageId === followedWidgetMessage.messageId
-      ? sidePaneContent.messageId
-      : null
-  // The session label for a widgets pane, as the Inbox names it (the pane's own header does this
-  // for an artifact from its manifest).
-  const focusedLabel = onSessionRoute
-    ? (() => {
-        const t = targets?.find((x) => x.target_name === followedTarget)
-        return t?.window_label || t?.session_title || followedTarget?.replace(/:(oc|agy)$/, '') || ''
-      })()
-    : ''
-  // True while the open pane is the whole screen (the phone tier): the workspace's measured
-  // width is the same number the pane tiers on (lib/feedDock.ts), so the two cannot disagree.
-  const sidePaneTier = sidePaneContent ? artifactPaneTier(workspaceWidth) : null
+  const onSessionRoute = route.name === 'session'
+  // The focused session's label, as the Inbox names it.
+  const activeSlot = panes.slots[panes.activeSlot] ?? null
+  const focusedLabel = onSessionRoute ? stageTargetLabel(followedTarget, targets, activeSlot?.label) : ''
+  // True while the manual Artifact pane is the whole screen (the phone tier): the workspace's
+  // measured width is the same number the pane tiers on (lib/feedDock.ts), so the two cannot
+  // disagree. Not measured yet (0) is not a tier: never flash the phone sheet for a frame.
+  const sidePaneTier = sidePaneManifest && workspaceWidth > 0 ? artifactPaneTier(workspaceWidth) : null
   const sidePaneTakesOver = sidePaneTier === 'phone'
-  // On a laptop the pane takes over half the workspace, so the session beside it is the
-  // single focused pane rather than a squeezed grid; the grid returns when the pane closes.
+  // On a laptop the manual Artifact pane takes over half the workspace, so the session beside
+  // it is the single focused pane rather than a squeezed grid; the grid returns when it closes.
   const sidePaneSingleSession = sidePaneTier === 'laptop'
-  // With the pane closed its own header pin is not mounted, so the Sessions toolbar
-  // carries the Always on toggle instead (desktop workspace, session route only).
-  const showSessionFollowToggle = sessionFollowToggleVisible({
-    onSessionRoute,
-    paneOpen: Boolean(sidePaneContent),
-    workspaceWidth,
-  })
   // Leaving the session closes a pane that is the whole screen: on a phone the sheet covers
   // everything, so a navigation (the tab bar, a deep link) that is not allowed to dismiss it
   // would land on a route the founder cannot see. Beside a session it stays: it is a column
@@ -1284,6 +1256,41 @@ export function App() {
   const railDocked = !isRailOverlayWidth && feedOpen
   const railOverlay = isRailOverlayWidth && feedOpen
   const railOpen = railDocked || railOverlay
+  // Widgets render as a one-line chip in the focused transcript while the rail is open on a
+  // desktop: the Stage holds the widgets so they are never duplicated. While the rail is
+  // closed, or on a phone (where the rail would cover the transcript), they stay inline.
+  const stageChipMode = railOpen && !isPhone
+  // What the focused session puts on the Right Rail's Stage: its newest owned published
+  // artifact, else the widgets of its latest assistant turn, or the turn/artifact the founder
+  // picked (lib/stage.ts resolves all of it in one place).
+  const stageModel = useMemo(
+    () =>
+      resolveStageModel({
+        target: followedTarget,
+        artifacts,
+        targets,
+        turns: followedWidgetTurns,
+        selection: stageSelection,
+      }),
+    [followedTarget, artifacts, targets, followedWidgetTurns, stageSelection],
+  )
+  const stageOptionList = useMemo(
+    () => stageOptions({ target: followedTarget, artifacts, targets, turns: followedWidgetTurns }),
+    [followedTarget, artifacts, targets, followedWidgetTurns],
+  )
+  const stageJumpList = useMemo(
+    () =>
+      stageJumps({
+        slots: panes.slots,
+        focusedTarget: followedTarget,
+        artifacts,
+        targets,
+        sessionsWithWidgets,
+      }),
+    [panes.slots, followedTarget, artifacts, targets, sessionsWithWidgets],
+  )
+  // A subtle live dot on the Stage tab while the focused session has something to show.
+  const stageLive = Boolean(followedTarget && stageModel)
   // The FeedDrawer opens itself only while its tab is the one showing.
   const tabShowsFeed = railOpen && railPane === 'feed'
   // The toggle is offered in the ultrawide tier alone, where the main view keeps room
@@ -2656,13 +2663,13 @@ export function App() {
     }
   }, [])
 
-  // The same pick from the Artifact pane beside the displayed session: bind to
-  // followedTarget and the slot holding it (not the focused slot a press may have just
-  // moved to). An OpenCode session takes its own slot's session id and server; when the
-  // id cannot be resolved the pick sends nothing rather than falling back to agy.
-  const handleSidePaneWidgetChoice = useCallback<WidgetChoiceHandler>(
+  // The same pick from the Right Rail Stage: bind to followedTarget and the slot holding it
+  // (not the focused slot a press may have just moved to). An OpenCode session takes its own
+  // slot's session id and server; when the id cannot be resolved the pick sends nothing
+  // rather than falling back to agy.
+  const handleStageWidgetChoice = useCallback<WidgetChoiceHandler>(
     async (selection) => {
-      const dest = resolveSidePaneWidgetChoice({
+      const dest = resolveStageWidgetChoice({
         followedTarget,
         slots: panes.slots,
         activeSlot: panes.activeSlot,
@@ -2677,6 +2684,50 @@ export function App() {
       }
     },
     [followedTarget, panes.slots, panes.activeSlot, targets],
+  )
+
+  // A chip in the focused transcript names one message's widgets: put that turn on the Stage
+  // and bring the rail up on its tab (opening the rail if it was closed).
+  const openStageWidgets = useCallback(
+    (targetName: string, messageId: string) => {
+      if (!targetName || !messageId) return
+      setStageSelection({ target: targetName, kind: 'widgets', messageId })
+      updateRailPane('stage')
+      setFeedOpen(true)
+    },
+    [updateRailPane],
+  )
+
+  // A pick in the Stage's quick switcher (or a chip) pins one item for the target; the model
+  // falls back to the default when the target changes or the item disappears.
+  const selectStageOption = useCallback((option: StageOption) => {
+    if (option.kind === 'artifact') {
+      setStageSelection({ target: option.target, kind: 'artifact', artifactId: option.artifactId })
+    } else {
+      setStageSelection({ target: option.target, kind: 'widgets', messageId: option.messageId })
+    }
+  }, [])
+
+  // A jump from the Stage's empty state focuses that open pane (and lands on the Sessions
+  // route if the rail was opened over another view).
+  const jumpToStage = useCallback(
+    (jump: StageJump) => {
+      if (!panes.slots[jump.slot]?.targetName) return
+      panes.setActiveIndex(jump.slot)
+      if (route.name !== 'session') navigate({ name: 'session' })
+    },
+    [panes, route.name, navigate],
+  )
+
+  // The Stage artifact's jump to the full-screen viewer: reading it marks it seen, and an
+  // overlay rail is dismissed so the viewer is not covered.
+  const openStageArtifactFull = useCallback(
+    (manifest: ArtifactManifest) => {
+      markArtifactSeen(manifest.id)
+      if (railOverlay) closeFeed()
+      navigate({ name: 'artifacts', artifactId: manifest.id })
+    },
+    [markArtifactSeen, railOverlay, closeFeed, navigate],
   )
 
   const runBeadAction = useCallback(
@@ -3457,12 +3508,6 @@ export function App() {
     setSidePaneArtifactId(null)
     setDraftQueuedForArtifactId(null)
     sidePaneRouteRef.current = null
-    // Closing the column the follow fills turns the follow off, whatever the column was
-    // showing: left on, it would fill again at once, with the very artifact X was pressed
-    // on or with the session's newest one. The stored choice goes with it, so the follow
-    // stays off across reloads until the founder pins it again. Where the follow never
-    // fills anything (the phone sheet, a pane off the Sessions route) the choice stays.
-    if (sidePaneFollows && sidePaneContent) setArtifactFollow(false)
   }
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
@@ -3693,7 +3738,7 @@ export function App() {
         ) : null}
 
         {/* The stage: whichever of the view or the session canvas is showing, and the
-            side-by-side Artifact pane beside it when one is open. A row, so the pane is a
+            manually opened Artifact pane beside it when one is open. A row, so the pane is a
             column of the workspace and the session beside it stays live. Its own width is
             what the pane is tiered and sized on (lib/feedDock.ts): the sidebar and the Inbox
             rail sit outside it. e2e gates reach Home's inbox through exactly this shape
@@ -3715,8 +3760,8 @@ export function App() {
               visible={route.name === 'session'}
               isPhone={isPhone}
               singlePane={sidePaneSingleSession}
-              followToggle={showSessionFollowToggle ? { on: artifactFollow, onChange: setArtifactFollow } : null}
-              widgetsShownAsideId={sidePaneWidgetsMessageId}
+              widgetsPresentation={stageChipMode ? 'chip' : 'inline'}
+              onOpenStageWidgets={openStageWidgets}
               onHome={() => navigate({ name: 'home' })}
               returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
               onReturnBack={returnFromSession}
@@ -3753,67 +3798,38 @@ export function App() {
           </ComposerContext.Provider>
         </div>
 
-        {sidePaneContent && (
+        {sidePaneManifest && (
           <ArtifactSidePane
-            key={sidePaneContent.kind === 'artifact' ? sidePaneContent.manifest.id : `widgets:${sidePaneContent.messageId}`}
-            content={
-              sidePaneContent.kind === 'artifact'
-                ? { kind: 'artifact', manifest: sidePaneContent.manifest }
-                : {
-                    kind: 'widgets',
-                    title: focusedLabel,
-                    sessionLabel: followedTarget ?? '',
-                    widgets: followedWidgetMessage?.widgets ?? [],
-                  }
-            }
+            key={sidePaneManifest.id}
+            content={{ kind: 'artifact', manifest: sidePaneManifest }}
             viewportWidth={workspaceWidth}
             choice={sidePaneChoice}
             onChoice={setSidePaneChoice}
             onClose={closeSidePane}
-            // The pin is offered wherever the pane can follow a session: beside Sessions.
-            follow={onSessionRoute ? artifactFollow : undefined}
-            onFollow={setArtifactFollow}
-            onWidgetChoice={handleSidePaneWidgetChoice}
-            onDone={
-              sidePaneManifest
-                ? () => {
-                    markArtifactReviewed(sidePaneManifest.id)
-                    closeSidePane()
-                  }
-                : undefined
-            }
+            onDone={() => {
+              markArtifactReviewed(sidePaneManifest.id)
+              closeSidePane()
+            }}
             // On a phone the composer is off screen, so a queued draft is announced. Durable,
             // not read from the pending queue: the composer claims that at once.
-            draftQueued={sidePaneManifest ? draftQueuedForArtifactId === sidePaneManifest.id : false}
-            onOpenSession={
-              sidePaneManifest
-                ? () => {
-                    const targetName = pickDraftTarget(sidePaneManifest, targets)
-                    // Dismiss the full-screen sheet first: on a phone the pane covers the composer
-                    // Open session is taking the founder to.
-                    if (targetName) {
-                      closeSidePane()
-                      openInboxSession(targetName)
-                    }
-                  }
-                : undefined
-            }
+            draftQueued={draftQueuedForArtifactId === sidePaneManifest.id}
+            onOpenSession={() => {
+              const targetName = pickDraftTarget(sidePaneManifest, targets)
+              // Dismiss the full-screen sheet first: on a phone the pane covers the composer
+              // Open session is taking the founder to.
+              if (targetName) {
+                closeSidePane()
+                openInboxSession(targetName)
+              }
+            }}
             // A frame's draft and runtime errors go where the gallery's go: into the owning
             // session's composer as an unsent draft, through App's own validators.
-            onArtifactDraft={
-              sidePaneManifest
-                ? (draft) => onSendArtifactDraft(sidePaneManifest, primaryArtifactFile(sidePaneManifest)?.name ?? '', draft)
-                : undefined
-            }
-            onArtifactError={
-              sidePaneManifest
-                ? (error) => {
-                    const fileName = primaryArtifactFile(sidePaneManifest)?.name
-                    if (fileName) onSendArtifactErrors(sidePaneManifest, fileName, [error])
-                  }
-                : undefined
-            }
-            onSendDiagramDraft={sidePaneManifest ? onSendDiagramDraft : undefined}
+            onArtifactDraft={(draft) => onSendArtifactDraft(sidePaneManifest, primaryArtifactFile(sidePaneManifest)?.name ?? '', draft)}
+            onArtifactError={(error) => {
+              const fileName = primaryArtifactFile(sidePaneManifest)?.name
+              if (fileName) onSendArtifactErrors(sidePaneManifest, fileName, [error])
+            }}
+            onSendDiagramDraft={onSendDiagramDraft}
           />
         )}
         </div>
@@ -3846,6 +3862,23 @@ export function App() {
           overlay={railOverlay}
           tab={railPane}
           onTabChange={updateRailPane}
+          stage={
+            <StagePanel
+              model={stageModel}
+              paneLabel={`Slot ${panes.activeSlot + 1}`}
+              sessionLabel={focusedLabel}
+              options={stageOptionList}
+              onSelectOption={selectStageOption}
+              jumps={stageJumpList}
+              onJump={jumpToStage}
+              onWidgetChoice={handleStageWidgetChoice}
+              onOpenArtifactFull={openStageArtifactFull}
+              expanded={railIsExpanded}
+              canExpand={canExpandRailHere}
+              onToggleExpanded={toggleRailExpanded}
+            />
+          }
+          stageLive={stageLive}
           onOpenArtifacts={() => navigate({ name: 'artifacts' })}
           artifactsCurrent={onArtifactsRoute}
           needsCount={needs.length}

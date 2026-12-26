@@ -35,6 +35,7 @@ import { ThinkingHeadlinePill } from './ThinkingHeadlinePill'
 import { resolveThinkingHeadline, resolveThinkingTooltip } from '../lib/thinkingHeadlines'
 import { splitSessionWidgets, type WidgetFenceEntry } from '../lib/sessionWidgets'
 import { WidgetList, type WidgetChoiceHandler } from '../inbox/WidgetView'
+import { WidgetKindIcon, widgetTitle } from '../inbox/widgetKind'
 import type { WidgetV1 } from '../types'
 import {
   groupToolsForDisplay,
@@ -714,7 +715,8 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   diffHandlers,
   onSelectDecision,
   onWidgetChoice,
-  widgetsShownAsideId = null,
+  widgetsPresentation = 'inline',
+  onOpenStageWidgets,
 }: {
   msg: SessionMessageShape
   label: string
@@ -733,11 +735,14 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   /** A pick in a choices widget composes an ordinary message to the owning session. */
   onWidgetChoice?: WidgetChoiceHandler
   /**
-   * The id of the message whose widgets are already on screen beside the session
-   * (the Artifact pane following this session): that turn shows only the prose,
-   * never the same widgets twice; other widget turns keep theirs inline.
+   * How a turn's validated widgets are drawn in the transcript. `inline` (the
+   * default, and the only mode while the Right Rail is closed or on a phone)
+   * renders them in place. `chip` collapses them to a one-line chip that opens
+   * that turn in the Right Rail's Stage, so the transcript is never duplicated.
    */
-  widgetsShownAsideId?: string | null
+  widgetsPresentation?: 'inline' | 'chip'
+  /** Opens the Stage on this message's widgets (chip mode). */
+  onOpenStageWidgets?: (messageId: string) => void
 }) {
   const [revealHidden, setRevealHidden] = useState(false)
 
@@ -857,8 +862,9 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   const shown = useMemo(() => splitSessionWidgets(msg.text, msg.widgets, msg.role), [msg.text, msg.widgets, msg.role])
   // The server validated each widget against the published schema before attaching it; the
   // client renderer (WidgetView) checks shape again before it draws anything.
-  const inlineWidgets: WidgetV1[] =
-    shown.widgets.length > 0 && msg.id !== widgetsShownAsideId ? (shown.widgets.map((w) => w.widget) as WidgetV1[]) : []
+  const widgets: WidgetV1[] = shown.widgets.map((w) => w.widget) as WidgetV1[]
+  const chipMode = widgets.length > 0 && widgetsPresentation === 'chip'
+  const inlineWidgets: WidgetV1[] = widgets.length > 0 && !chipMode ? widgets : []
   const body = shown.text
 
   return (
@@ -904,7 +910,7 @@ export const SessionMessageItem = memo(function SessionMessageItem({
           </span>
         </button>
       )}
-      {(body.trim() || inlineWidgets.length > 0) && (
+      {(body.trim() || inlineWidgets.length > 0 || chipMode) && (
         <article
           className="agy-msg flex items-start gap-2.5"
           data-session-widgets={shown.widgets.length > 0 ? shown.widgets.length : undefined}
@@ -939,6 +945,26 @@ export const SessionMessageItem = memo(function SessionMessageItem({
                 </div>
               )
             ) : null}
+            {chipMode && (
+              <button
+                type="button"
+                data-testid="session-widget-chip"
+                data-message-id={msg.id}
+                data-widget-count={widgets.length}
+                onClick={() => onOpenStageWidgets?.(msg.id)}
+                title="Open in Stage"
+                className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-left text-[11px] transition-colors hover:bg-accent"
+              >
+                <WidgetKindIcon kind={widgets[0]?.kind} className="size-3.5 shrink-0 text-[var(--color-accent-ink)]" />
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">{widgetTitle(widgets[0])}</span>
+                {widgets.length > 1 && (
+                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                    +{widgets.length - 1}
+                  </span>
+                )}
+                <span className="shrink-0 text-[10px] text-muted-foreground">Open in Stage</span>
+              </button>
+            )}
             {inlineWidgets.length > 0 && (
               <div className="agy-session-widgets" data-testid="session-inline-widgets">
                 <WidgetList widgets={inlineWidgets} onWidgetChoice={onWidgetChoice} />

@@ -11,8 +11,6 @@ import {
   Settings,
   Terminal,
   PanelLeftOpen,
-  Pin,
-  PinOff,
   X,
 } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
@@ -148,18 +146,14 @@ interface Props {
    */
   singlePane?: boolean
   /**
-   * The auto-follow pin carried by the Sessions toolbar while the Artifact pane is
-   * closed: the pane's own header toggle is not mounted then, so this is the
-   * persistent way to turn Always on back on. Null when the pane (or the route)
-   * has no follow to offer.
+   * How validated widgets render in the focused pane's transcript: inline, or a
+   * one-line chip that opens that turn in the Right Rail Stage. App picks chip
+   * only while the rail is open on a desktop; the other panes keep theirs inline
+   * because the Stage shows the focused session alone.
    */
-  followToggle?: { on: boolean; onChange: (on: boolean) => void } | null
-  /**
-   * The id of the focused session's message whose widgets the Artifact pane
-   * beside the canvas is showing (its auto-follow): that one turn leaves them
-   * out of its transcript rather than show them twice.
-   */
-  widgetsShownAsideId?: string | null
+  widgetsPresentation?: 'inline' | 'chip'
+  /** Opens the Stage on one session's message widgets (chip click). */
+  onOpenStageWidgets?: (targetName: string, messageId: string) => void
   onHome: () => void
   returnOrigin?: { label: string } | null
   onReturnBack?: () => void
@@ -201,10 +195,6 @@ interface Props {
 const OPENCODE_MIN_PX = 780
 // Narrower than this, a second pane cannot sit beside OpenCode, so it slides over the right edge instead.
 const AGY_MIN_PX = 380
-// Narrower than this the desktop toolbar sheds the layout switcher and the needs-you
-// words so the three grid cells never spill into each other.
-const TOOLBAR_COMPACT_PX = 760
-
 export function SessionCanvas({
   model,
   panes,
@@ -214,8 +204,8 @@ export function SessionCanvas({
   visible,
   isPhone,
   singlePane = false,
-  followToggle = null,
-  widgetsShownAsideId = null,
+  widgetsPresentation = 'inline',
+  onOpenStageWidgets,
   onHome,
   returnOrigin = null,
   onReturnBack,
@@ -307,7 +297,7 @@ export function SessionCanvas({
   // The toolbar's three cells share the canvas width. Beside the Artifact pane on a
   // laptop (singlePane) or in any narrow canvas the centered layout switcher and the
   // needs-you words give way so the right cluster never spills over the middle cell.
-  const compactToolbar = single || (canvasWidth > 0 && canvasWidth < TOOLBAR_COMPACT_PX)
+  const compactToolbar = single
   const onScreen = (side: PaneSide | number) => {
     const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
     if (single) return visible && index === activeIndex
@@ -602,7 +592,8 @@ export function SessionCanvas({
                 active={onThisScreen && !problem && Boolean(url)}
                 onSelect={slotSelectHandlers[index]}
                 registerRefresher={registerRefresher}
-                widgetsShownAsideId={index === activeIndex ? widgetsShownAsideId : null}
+                widgetsPresentation={index === activeIndex ? widgetsPresentation : 'inline'}
+                onOpenStageWidgets={onOpenStageWidgets}
               />
             </PaneMetaContext.Provider>
           </PaneChromeContext.Provider>
@@ -676,26 +667,6 @@ export function SessionCanvas({
               >
                 <ChevronLeft size={12} />
                 <span>{returnOrigin.label}</span>
-              </Button>
-            )}
-            {followToggle && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground data-[on=true]:text-foreground"
-                data-testid="session-follow-toggle"
-                data-on={followToggle.on ? 'true' : 'false'}
-                aria-pressed={followToggle.on ? 'true' : 'false'}
-                title={
-                  followToggle.on
-                    ? 'Always on: the Artifact pane follows the focused session. Click to turn off.'
-                    : 'Always on: follow the focused session in the Artifact pane'
-                }
-                onClick={() => followToggle.onChange(!followToggle.on)}
-              >
-                {followToggle.on ? <PinOff size={11} /> : <Pin size={11} />}
-                <span>{followToggle.on ? 'Following' : 'Always on'}</span>
               </Button>
             )}
           </div>

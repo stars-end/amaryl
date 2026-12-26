@@ -1,8 +1,8 @@
-// Which session a choices-widget pick from the side-by-side Artifact pane goes
-// to: the session the column is displaying (`followedTarget`, held still while
-// a pointer press is in progress) and the slot that holds it. OpenCode sends by
-// session id + server, read from that slot's URL first; an OpenCode session whose
-// id cannot be resolved sends nothing rather than falling back to an agy target.
+// Which session a choices-widget pick from the Right Rail Stage goes to: the
+// session the Stage is displaying (`followedTarget`, held still while a pointer
+// press is in progress) and the slot that holds it. OpenCode sends by session id
+// + server, read from that slot's URL first; an OpenCode session whose id cannot
+// be resolved sends nothing rather than falling back to an agy target.
 import { parseOpenCodeSessionUrl } from '../components/conversationDeckState.ts'
 
 export interface WidgetChoiceTargetLike {
@@ -19,7 +19,7 @@ export interface WidgetChoiceSlotLike {
   url?: string | null
 }
 
-export type SidePaneWidgetChoiceDestination =
+export type StageWidgetChoiceDestination =
   | { harness: 'opencode'; targetName: string; sessionId: string; server: string }
   | { harness: 'agy'; targetName: string }
 
@@ -59,18 +59,18 @@ function workerSessionId(targetName: string): string {
   return targetName.startsWith('worker:') ? targetName.slice('worker:'.length) : ''
 }
 
-export function resolveSidePaneWidgetChoice(args: {
+export function resolveStageWidgetChoice(args: {
   followedTarget: string | null
   slots: readonly (WidgetChoiceSlotLike | null | undefined)[]
   activeSlot: number
   targets?: readonly WidgetChoiceTargetLike[] | null
-}): SidePaneWidgetChoiceDestination | null {
+}): StageWidgetChoiceDestination | null {
   const { followedTarget, slots, activeSlot, targets } = args
   if (!followedTarget) return null
   const target = targets?.find((t) => t.target_name === followedTarget) ?? null
-  // The column displays followedTarget: prefer the active slot only while it holds
+  // The Stage displays followedTarget: prefer the active slot only while it holds
   // that session, else the slot that does (a pointer hold can leave the active slot
-  // one press ahead of what the column is showing).
+  // one press ahead of what the Stage is showing).
   const active = slots[activeSlot]
   const slot = active && active.targetName === followedTarget
     ? active

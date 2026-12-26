@@ -1,5 +1,5 @@
-// Shared width breakpoints, the persisted Feed pin choice, and the Artifact
-// pane's side-by-side widths and auto-follow.
+// Shared width breakpoints, the persisted Feed pin choice, the right rail's
+// width/tabs, and the manual Artifact pane's side-by-side widths.
 //
 // The pixel values below are the single source for JS (media queries). The
 // Tailwind theme in styles.css mirrors them as `min-wide:` / `min-ultra:`
@@ -12,7 +12,7 @@ export const ULTRA_PX = 2200
 export const WIDE_QUERY = `(min-width: ${WIDE_PX}px)`
 export const ULTRA_QUERY = `(min-width: ${ULTRA_PX}px)`
 
-// Below this width the right rail (Inbox | Feed, with an Artifacts link) is a dismissible overlay
+// Below this width the right rail (Inbox | Stage | Feed, with an Artifacts link) is a dismissible overlay
 // instead of a docked column beside the shell. At and above it the rail docks as a column
 // whenever open (closed by default below ultra; open by default at ultra).
 export const RAIL_DOCK_MIN_PX = 1600
@@ -150,7 +150,7 @@ export function loadRailPrefs(storage: ReadableStorage | null = defaultStorage()
     try {
       parsed = JSON.parse(raw)
     } catch {
-      if (raw === 'inbox' || raw === 'feed') parsed = {}
+      if (raw === 'inbox' || raw === 'stage' || raw === 'feed') parsed = {}
     }
     if (typeof parsed === 'number') return { width: clampRailWidth(parsed) }
     const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
@@ -169,13 +169,13 @@ export function saveRailPrefs(prefs: RailPrefs, storage: WritableStorage | null 
 }
 
 // ---- Right rail tab ----
-// The rail's header is the Inbox | Feed tab strip, with an Artifacts link beside it.
+// The rail's header is the Inbox | Stage | Feed tab strip, with an Artifacts link beside it.
 // The chosen pane lives under its own key so the width pref above stays width-only. Only a
 // pane can be the tab: Artifacts is a route (#/artifacts), so it is never stored here and
 // never a value of this type, and the rail keeps showing its pane on that route.
 export const RAIL_TAB_KEY = 'amaryl.inbox.rail.tab.v1'
-export type RailTab = 'inbox' | 'feed'
-const RAIL_TABS: readonly RailTab[] = ['inbox', 'feed']
+export type RailTab = 'inbox' | 'stage' | 'feed'
+const RAIL_TABS: readonly RailTab[] = ['inbox', 'stage', 'feed']
 
 export function normalizeRailTab(raw: unknown): RailTab {
   return RAIL_TABS.includes(raw as RailTab) ? (raw as RailTab) : 'inbox'
@@ -280,60 +280,6 @@ export function artifactPaneWidth(viewportWidth: number, choice: ArtifactPaneCho
 }
 
 
-// ---- Artifact pane auto-follow (always-on) ----
-// Beside Sessions the Artifact pane can follow the focused session on its own:
-// the newest published artifact that session owns, or else the widgets of its
-// latest assistant message, shown as they arrive rather than left in the Inbox
-// rail. The pin is the founder's, stored: `null` until touched, then on or off
-// across reloads. Untouched, it follows the room there is: on an ultrawide
-// (>= ULTRA_PX) the session keeps 1/3 · 1/2 of a very wide screen, so it is on
-// by default; below that the pane waits to be asked for, so a laptop or a phone
-// never loses its transcript to a pane nobody opened.
-export const ARTIFACT_FOLLOW_PINNED_KEY = 'amaryl.artifact.follow.v1'
-
-/** The stored pin: `true` / `false` once chosen, `null` when never touched. */
-export function loadArtifactFollowPin(storage: ReadableStorage | null = defaultStorage()): boolean | null {
-  try {
-    const raw = storage?.getItem(ARTIFACT_FOLLOW_PINNED_KEY)
-    return raw === '1' ? true : raw === '0' ? false : null
-  } catch {
-    return null
-  }
-}
-
-export function saveArtifactFollowPin(pinned: boolean, storage: WritableStorage | null = defaultStorage()): void {
-  try {
-    storage?.setItem(ARTIFACT_FOLLOW_PINNED_KEY, pinned ? '1' : '0')
-  } catch {
-    /* ignore */
-  }
-}
-
-/**
- * Whether the pane follows on a fresh load at a viewport width: the stored
- * choice when there is one, else on at and above the ultrawide tier only.
- */
-export function artifactFollowsByDefault(pin: boolean | null, viewportWidth: number): boolean {
-  if (pin !== null) return pin
-  return viewportWidth >= ULTRA_PX
-}
-
-/**
- * Whether the Sessions toolbar carries the auto-follow pin because the Artifact
- * pane is closed: with no column on screen the pane's own header toggle is gone,
- * so the toolbar is the one persistent way to turn Always on back on. Only
- * beside a session, on a desktop workspace (the phone sheet is never a follow
- * target), and only while the pane is closed.
- */
-export function sessionFollowToggleVisible(args: {
-  onSessionRoute: boolean
-  paneOpen: boolean
-  workspaceWidth: number
-}): boolean {
-  if (!args.onSessionRoute || args.paneOpen) return false
-  return artifactPaneTier(args.workspaceWidth) !== 'phone'
-}
-
 /**
  * Whether the full-screen phone Artifact sheet closes because the route changed
  * after it opened. `openRoute` is where opening the pane landed (the owning
@@ -377,41 +323,3 @@ export function latestOwnedArtifact(
   }
   return newest
 }
-
-/**
- * What the side pane shows for the focused session, in one place:
- *
- *   1. the artifact the founder opened by hand (`openedId`), while it is still listed;
- *   2. else, when the pane follows on its own, the session's newest published
- *      artifact, or else the widgets of its latest assistant message that carries any;
- *   3. else nothing: the column is not there.
- *
- * Order is the product's: a published artifact is a finished thing, a widget
- * is the live turn, and neither outranks a pane the founder opened themselves.
- */
-export function resolveSidePaneContent(args: {
-  openedId: string | null
-  artifacts: readonly ArtifactManifest[]
-  targets: readonly PickTargetLike[] | null | undefined
-  focusedTarget: string | null
-  follow: boolean
-  widgetMessage: { widgets: readonly unknown[]; messageId: string } | null
-}): SidePaneContentResolution {
-  const { openedId, artifacts, targets, focusedTarget, follow, widgetMessage } = args
-  if (openedId) {
-    const manifest = artifacts.find((a) => a.id === openedId)
-    if (manifest) return { kind: 'artifact', manifest, source: 'opened' }
-  }
-  if (!follow || !focusedTarget) return null
-  const owned = latestOwnedArtifact(focusedTarget, { artifacts, targets })
-  if (owned) return { kind: 'artifact', manifest: owned, source: 'follow' }
-  if (widgetMessage && widgetMessage.widgets.length > 0) {
-    return { kind: 'widgets', source: 'follow', messageId: widgetMessage.messageId }
-  }
-  return null
-}
-
-export type SidePaneContentResolution =
-  | { kind: 'artifact'; manifest: ArtifactManifest; source: 'opened' | 'follow' }
-  | { kind: 'widgets'; source: 'follow'; messageId: string }
-  | null
