@@ -1472,7 +1472,8 @@ const reportErrors = (label, errors) => {
         const keep = guard.getByRole('button', { name: /Keep editing/ })
         if ((await keep.count()) !== 1) fail('rail-card-note-guard: the guard has no "Keep editing" button')
         else await keep.click()
-        await page.waitForTimeout(400)
+        // The guard is a dialog with a short exit animation: wait for it to leave, never a fixed pause.
+        await guard.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
         if ((await guard.count()) !== 0) fail('rail-card-note-guard: "Keep editing" left the guard open')
         if ((await noteBox.count()) !== 1) fail('rail-card-note-guard: "Keep editing" lost the note composer')
         else if ((await noteBox.inputValue()) !== NOTE) fail(`rail-card-note-guard: "Keep editing" lost the note (${JSON.stringify(await noteBox.inputValue())})`)

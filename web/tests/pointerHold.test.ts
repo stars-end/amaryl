@@ -122,6 +122,31 @@ describe('useHeldWhilePointer', () => {
     await h.close()
   })
 
+  it('a press that changes nothing renders nothing (most clicks land in the pane already focused)', async () => {
+    let renders = 0
+    function Probe({ value }: { value: string }) {
+      renders += 1
+      const shown = mod.useHeldWhilePointer(value)
+      return createElement('div', { 'data-shown': shown })
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const render = (v: string) => act(async () => { root.render(createElement(Probe as never, { value: v } as never)) })
+    await render('a')
+    const base = renders
+    fire('pointerdown')
+    fire('pointerup')
+    fire('click')
+    await settle()
+    assert.equal(renders, base, 'a press whose value did not change must not re-render')
+    // A re-render from elsewhere (a parent update) with the same value is not doubled either.
+    await render('a')
+    assert.equal(renders, base + 1)
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
   it('ignores release events that end no press', async () => {
     const h = await mount('a')
     await act(async () => { fire('pointerup'); fire('pointercancel'); fire('blur') })

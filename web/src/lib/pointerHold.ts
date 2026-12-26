@@ -7,6 +7,9 @@
 // control it was aimed at. So the followed session is held still for the duration of
 // the press and adopted right after the click that ends it; keyboard focus has no
 // press around it and is adopted at once.
+//
+// Most presses change nothing (the click lands in the pane that was already focused):
+// those render nothing at all, so the hook costs a click only two listener calls.
 import { useEffect, useRef, useState } from 'react'
 
 const PRESS_START = 'pointerdown'
@@ -19,8 +22,16 @@ const PRESS_END = ['pointerup', 'pointercancel'] as const
 export function useHeldWhilePointer<T>(value: T): T {
   const [shown, setShown] = useState(value)
   const heldRef = useRef(false)
+  // The latest `value`, read by the release timer without re-subscribing it.
   const valueRef = useRef(value)
   valueRef.current = value
+  // The value last rendered, so a release that changes nothing renders nothing.
+  const shownRef = useRef(value)
+  const adopt = (next: T) => {
+    if (Object.is(shownRef.current, next)) return
+    shownRef.current = next
+    setShown(next)
+  }
 
   useEffect(() => {
     const hold = () => {
@@ -33,7 +44,7 @@ export function useHeldWhilePointer<T>(value: T): T {
       // gesture right after pointerup, and a reflow before it would move the control the
       // click is aimed at. The timer runs after the click has landed.
       window.setTimeout(() => {
-        if (!heldRef.current) setShown(valueRef.current)
+        if (!heldRef.current) adopt(valueRef.current)
       }, 0)
     }
     window.addEventListener(PRESS_START, hold, true)
@@ -47,7 +58,7 @@ export function useHeldWhilePointer<T>(value: T): T {
   }, [])
 
   useEffect(() => {
-    if (!heldRef.current) setShown(value)
+    if (!heldRef.current) adopt(value)
   }, [value])
 
   return shown
