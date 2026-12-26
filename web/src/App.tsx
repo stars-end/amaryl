@@ -45,7 +45,6 @@ import { FleetView } from './views/FleetView'
 import type { SpeedWindow } from './views/fleetSpeedModel'
 import { UnifiedInboxView, type InboxWidgetChoiceHandler } from './inbox/UnifiedInboxView'
 import { composeWidgetChoiceMessage, type WidgetChoiceHandler } from './inbox/WidgetView'
-import { tailHarness } from './inbox/inboxTailsModel'
 import {
   askKey,
   buildHomeInboxData,
@@ -123,9 +122,11 @@ import {
   resolveSidePaneContent,
   saveArtifactFollowPin,
   saveReviewedArtifacts,
+  sessionFollowToggleVisible,
   type ArtifactPaneChoice,
 } from './lib/feedDock'
 import { useHeldWhilePointer } from './lib/pointerHold'
+import { resolveSidePaneWidgetChoice } from './lib/sidePaneWidgetChoice'
 import { sessionWidgetStore, useSessionWidgetMessage } from './sessions/sessionWidgetStore'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
@@ -1236,6 +1237,13 @@ export function App() {
   // On a laptop the pane takes over half the workspace, so the session beside it is the
   // single focused pane rather than a squeezed grid; the grid returns when the pane closes.
   const sidePaneSingleSession = sidePaneTier === 'laptop'
+  // With the pane closed its own header pin is not mounted, so the Sessions toolbar
+  // carries the Always on toggle instead (desktop workspace, session route only).
+  const showSessionFollowToggle = sessionFollowToggleVisible({
+    onSessionRoute,
+    paneOpen: Boolean(sidePaneContent),
+    workspaceWidth,
+  })
   // Leaving the session closes a pane that is the whole screen: on a phone the sheet covers
   // everything, so a navigation (the tab bar, a deep link) that is not allowed to dismiss it
   // would land on a route the founder cannot see. Beside a session it stays: it is a column
@@ -2648,20 +2656,27 @@ export function App() {
     }
   }, [])
 
-  // The same pick from the Artifact pane beside the focused session: the pane knows the
-  // session by target name alone, so its harness is read the way the Inbox reads a tail's.
+  // The same pick from the Artifact pane beside the displayed session: bind to
+  // followedTarget and the slot holding it (not the focused slot a press may have just
+  // moved to). An OpenCode session takes its own slot's session id and server; when the
+  // id cannot be resolved the pick sends nothing rather than falling back to agy.
   const handleSidePaneWidgetChoice = useCallback<WidgetChoiceHandler>(
     async (selection) => {
-      if (!focusedTarget) return
-      const target = targets?.find((t) => t.target_name === focusedTarget) ?? null
+      const dest = resolveSidePaneWidgetChoice({
+        followedTarget,
+        slots: panes.slots,
+        activeSlot: panes.activeSlot,
+        targets,
+      })
+      if (!dest) return
       const text = composeWidgetChoiceMessage(selection.option, selection.note)
-      if (target && tailHarness(target) === 'opencode' && target.session_id) {
-        await sendOpenCodePrompt(target.session_id as string, text)
+      if (dest.harness === 'opencode') {
+        await sendOpenCodePrompt(dest.sessionId, text, dest.server ? { server: dest.server } : undefined)
       } else {
-        await sendAgyPrompt(focusedTarget, text)
+        await sendAgyPrompt(dest.targetName, text)
       }
     },
-    [focusedTarget, targets],
+    [followedTarget, panes.slots, panes.activeSlot, targets],
   )
 
   const runBeadAction = useCallback(
@@ -3700,6 +3715,7 @@ export function App() {
               visible={route.name === 'session'}
               isPhone={isPhone}
               singlePane={sidePaneSingleSession}
+              followToggle={showSessionFollowToggle ? { on: artifactFollow, onChange: setArtifactFollow } : null}
               widgetsShownAsideId={sidePaneWidgetsMessageId}
               onHome={() => navigate({ name: 'home' })}
               returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}

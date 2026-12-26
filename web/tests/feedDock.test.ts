@@ -8,6 +8,7 @@ import {
   loadArtifactFollowPin,
   saveArtifactFollowPin,
   resolveSidePaneContent,
+  sessionFollowToggleVisible,
   FEED_CLOSED_KEY,
   FEED_PINNED_KEY,
   initialFeedState,
@@ -335,6 +336,15 @@ describe('Artifact pane auto-follow pin', () => {
     assert.equal(artifactFollowsByDefault(null, 390), false, 'untouched on a phone: off')
     assert.equal(artifactFollowsByDefault(true, 390), true, 'pinned on stays on wherever there is room')
     assert.equal(artifactFollowsByDefault(false, 3440), false, 'pinned off stays off')
+  })
+
+  it('offers the toolbar follow toggle only while the pane is closed beside a desktop session', () => {
+    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 1440 }), true, 'laptop, pane closed')
+    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 3440 }), true, 'ultrawide, pane closed')
+    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: true, workspaceWidth: 1440 }), false, 'the pane header owns the pin while it is open')
+    assert.equal(sessionFollowToggleVisible({ onSessionRoute: false, paneOpen: false, workspaceWidth: 1440 }), false, 'not on another route')
+    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 390 }), false, 'the phone sheet never follows')
+    assert.equal(sessionFollowToggleVisible({ onSessionRoute: true, paneOpen: false, workspaceWidth: 0 }), false, 'not measured yet')
   })
 })
 

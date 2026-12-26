@@ -261,17 +261,25 @@ describe('Artifact side pane auto-follow', () => {
     assert.match(html, /data-testid="widget-choices"/)
     assert.match(html, /data-testid="artifact-pane-title"[^>]*>repo-one</)
     assert.match(html, /data-testid="artifact-pane-session"[^>]*>repo-one:oc</)
-    // No artifact chrome: no frame, no file viewer, no width toggle (there is nothing to size).
+    // No artifact chrome (no frame, no file viewer, no Done, no artifact id), but the
+    // column keeps its width toggle: wide tables and long widget lists benefit from Full.
     assert.doesNotMatch(html, /sandboxed-artifact-frame/)
-    assert.doesNotMatch(html, /data-testid="artifact-pane-choices"/)
     assert.doesNotMatch(html, /data-testid="artifact-pane-done"/)
     assert.doesNotMatch(html, /data-artifact-id=/)
+    assert.match(html, /data-testid="artifact-pane-choices"/)
+    assert.match(html, /data-testid="artifact-pane-choice-half"/)
+    assert.match(html, /data-testid="artifact-pane-choice-full"/)
+    assert.doesNotMatch(html, /data-testid="artifact-pane-choice-third"/)
   })
 
   it('is still the same column, at the same tiers, when it shows widgets', () => {
     assert.match(rootTag(render({ content: widgetsContent, viewportWidth: 1440 })), /data-tier="laptop"/)
     assert.match(rootTag(render({ content: widgetsContent, viewportWidth: 1440 })), /style="width:792px"/)
     assert.match(rootTag(render({ content: widgetsContent, viewportWidth: 3440, choice: 'third' })), /style="width:1147px"/)
+    const ultra = render({ content: widgetsContent, viewportWidth: 3440 })
+    assert.match(ultra, /data-testid="artifact-pane-choice-third"/)
+    assert.match(ultra, /data-testid="artifact-pane-choice-half"/)
+    assert.match(ultra, /data-testid="artifact-pane-choice-full"/)
   })
 
   it('names the widgets column for assistive tech as the session and its widgets', () => {

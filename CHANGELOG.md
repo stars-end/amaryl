@@ -17,8 +17,10 @@ Notable, user-facing changes to Amaryl. The format follows
   latest reply, and leaves that turn out of the transcript beside it. On an ultrawide it is on by
   default, on a laptop it waits to be pinned, and on a phone it never opens on its own. A
   session with nothing to show has no column. Closing the column, or unpinning, turns the follow
-  off until you pin it again, and the first click into an inactive pane always lands, though
-  the column beside it changes.
+  off until you pin it again; while the column is closed the Sessions toolbar carries the same
+  **Always on** toggle, and the column offers its 1/3, 1/2 and Full width choice for widgets as
+  well as artifacts. The first click into an inactive pane always lands, though the column beside
+  it changes.
 
 - **Mechanical guard against <2h `*:agy` operational poll chains.** Creating a
   short-interval operational-poll or self-rearming schedule on a `*:agy` chair is

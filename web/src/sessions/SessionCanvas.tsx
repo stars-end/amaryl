@@ -11,6 +11,8 @@ import {
   Settings,
   Terminal,
   PanelLeftOpen,
+  Pin,
+  PinOff,
   X,
 } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
@@ -146,6 +148,13 @@ interface Props {
    */
   singlePane?: boolean
   /**
+   * The auto-follow pin carried by the Sessions toolbar while the Artifact pane is
+   * closed: the pane's own header toggle is not mounted then, so this is the
+   * persistent way to turn Always on back on. Null when the pane (or the route)
+   * has no follow to offer.
+   */
+  followToggle?: { on: boolean; onChange: (on: boolean) => void } | null
+  /**
    * The id of the focused session's message whose widgets the Artifact pane
    * beside the canvas is showing (its auto-follow): that one turn leaves them
    * out of its transcript rather than show them twice.
@@ -192,6 +201,9 @@ interface Props {
 const OPENCODE_MIN_PX = 780
 // Narrower than this, a second pane cannot sit beside OpenCode, so it slides over the right edge instead.
 const AGY_MIN_PX = 380
+// Narrower than this the desktop toolbar sheds the layout switcher and the needs-you
+// words so the three grid cells never spill into each other.
+const TOOLBAR_COMPACT_PX = 760
 
 export function SessionCanvas({
   model,
@@ -202,6 +214,7 @@ export function SessionCanvas({
   visible,
   isPhone,
   singlePane = false,
+  followToggle = null,
   widgetsShownAsideId = null,
   onHome,
   returnOrigin = null,
@@ -291,6 +304,10 @@ export function SessionCanvas({
   // and phone rules are layered on top here. Beside the Artifact pane on a laptop,
   // only the focused slot is on screen (the grid itself is left untouched).
   const single = singlePane && !isPhone
+  // The toolbar's three cells share the canvas width. Beside the Artifact pane on a
+  // laptop (singlePane) or in any narrow canvas the centered layout switcher and the
+  // needs-you words give way so the right cluster never spills over the middle cell.
+  const compactToolbar = single || (canvasWidth > 0 && canvasWidth < TOOLBAR_COMPACT_PX)
   const onScreen = (side: PaneSide | number) => {
     const index = typeof side === 'number' ? side : side === 'left' ? 0 : 1
     if (single) return visible && index === activeIndex
@@ -661,11 +678,31 @@ export function SessionCanvas({
                 <span>{returnOrigin.label}</span>
               </Button>
             )}
+            {followToggle && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground data-[on=true]:text-foreground"
+                data-testid="session-follow-toggle"
+                data-on={followToggle.on ? 'true' : 'false'}
+                aria-pressed={followToggle.on ? 'true' : 'false'}
+                title={
+                  followToggle.on
+                    ? 'Always on: the Artifact pane follows the focused session. Click to turn off.'
+                    : 'Always on: follow the focused session in the Artifact pane'
+                }
+                onClick={() => followToggle.onChange(!followToggle.on)}
+              >
+                {followToggle.on ? <PinOff size={11} /> : <Pin size={11} />}
+                <span>{followToggle.on ? 'Following' : 'Always on'}</span>
+              </Button>
+            )}
           </div>
 
           {/* Only the layout switcher and the Cmd+K search live in the middle; everything else moved to pane menus. */}
           <div className="flex items-center gap-1.5">
-            <LayoutSwitcher value={layoutChoice} onChange={panes.setLayoutChoice} />
+            {!compactToolbar && <LayoutSwitcher value={layoutChoice} onChange={panes.setLayoutChoice} />}
             {onSearch && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -686,7 +723,7 @@ export function SessionCanvas({
             )}
           </div>
 
-          <div className="oc-topbar__right flex items-center justify-end gap-1.5">
+          <div className="oc-topbar__right flex min-w-0 items-center justify-end gap-1.5">
             {onSettings && (
               <Button
                 type="button"
@@ -761,7 +798,7 @@ export function SessionCanvas({
                   <span className="sb-dot sb-dot--risk" aria-hidden />
                   {/* Under the laptop threshold the pill only shows the dot and alert count so
                       the right cluster never spills into the centered pane layout switcher. */}
-                  <span className="max-lg:hidden">{needsCount} needs you</span>
+                  {!compactToolbar && <span className="max-lg:hidden">{needsCount} needs you</span>}
                   {alertsCount > 0 && (
                     <span
                       className="inline-flex items-center gap-1 border-l border-[var(--risk-border)] pl-1.5 font-mono text-[10px] text-[var(--color-attn)] tabular-nums"
@@ -870,18 +907,16 @@ export function SessionCanvas({
             </div>
           )}
 
-          {single ? (
-            /* Beside the laptop Artifact pane: only the focused session, full height. The
-               grid state below stays intact and the split returns when the pane closes. */
-            <div className="oc-phone-stage flex min-h-0 min-w-0 flex-1 flex-col" data-solo-stage>
-              {renderPane(activeIndex)}
-            </div>
-          ) : quad ? (
+          {quad ? (
             <div
               className="am-quad-grid min-h-0 flex-1"
               data-testid="quad-grid"
               data-arrangement={quad.arrangement}
-              style={{ gridTemplateColumns: quad.columns }}
+              data-solo-stage={single || undefined}
+              // Beside the Artifact pane on a narrow workspace only the focused cell
+              // shows; the other cells stay mounted (hidden) so their sessions keep
+              // their live state when the pane closes.
+              style={{ gridTemplateColumns: single ? 'minmax(0,1fr)' : quad.columns }}
             >
               {quad.visible.map((i) => (
                 // Keyed by the stable slot index: a session switch swaps only the inner
@@ -889,6 +924,7 @@ export function SessionCanvas({
                 <div
                   key={`slot-${i}`}
                   className="am-quad-cell min-h-0 min-w-0"
+                  style={single && i !== activeIndex ? { display: 'none' } : undefined}
                   data-slot-group={i < 2 ? 'lead' : 'watch'}
                   data-quad-slot={i}
                 >
@@ -896,8 +932,7 @@ export function SessionCanvas({
                 </div>
               ))}
             </div>
-          ) : (
-          isPhone ? (
+          ) : isPhone ? (
             /* Phone: one session, full-screen. No panel group, no resize handle, no second frame. */
             <div className="oc-phone-stage flex min-h-0 min-w-0 flex-1 flex-col" data-phone-stage>
               {renderPane(activeIndex)}
@@ -918,10 +953,14 @@ export function SessionCanvas({
               order={1}
               minSize={paneCount === 2 && !isPhone ? leftMin : 30}
               defaultSize={defaultSizes[0]}
+              // Beside the laptop Artifact pane only the focused session fills the
+              // canvas. The other panel stays mounted (hidden) so toggling singlePane
+              // never unmounts a live session; the split returns when the pane closes.
+              style={single ? (activeIndex === 0 ? { flexGrow: 1 } : { display: 'none' }) : undefined}
             >
               {renderPane('left')}
             </Panel>
-            <PanelResizeHandle className="oc-divider w-px bg-border transition-colors hover:bg-input data-[resize-handle-active]:bg-input" />
+            <PanelResizeHandle className={cn('oc-divider w-px bg-border transition-colors hover:bg-input data-[resize-handle-active]:bg-input', single && 'hidden')} />
             <Panel
               className="oc-panel oc-panel--right min-h-0 min-w-0"
               id="oc-right"
@@ -931,11 +970,11 @@ export function SessionCanvas({
               collapsedSize={0}
               minSize={rightMin}
               defaultSize={defaultSizes[1]}
+              style={single ? (activeIndex === 1 ? { flexGrow: 1 } : { display: 'none' }) : undefined}
             >
               {renderPane('right')}
             </Panel>
           </PanelGroup>
-          )
           )}
         </div>
         {isPhone && (

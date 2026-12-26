@@ -203,7 +203,7 @@ export function ArtifactSidePane({
               <span>{follow ? 'Following' : 'Always on'}</span>
             </Button>
           )}
-          {manifest && choices.length > 1 && onChoice && (
+          {choices.length > 1 && onChoice && (
             <div className="flex h-6 shrink-0 items-center rounded-full border border-border bg-muted p-0.5" role="group" aria-label="Artifact pane width" data-testid="artifact-pane-choices">
               {choices.map((c) => (
                 <button

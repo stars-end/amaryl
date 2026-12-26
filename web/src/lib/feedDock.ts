@@ -319,6 +319,22 @@ export function artifactFollowsByDefault(pin: boolean | null, viewportWidth: num
 }
 
 /**
+ * Whether the Sessions toolbar carries the auto-follow pin because the Artifact
+ * pane is closed: with no column on screen the pane's own header toggle is gone,
+ * so the toolbar is the one persistent way to turn Always on back on. Only
+ * beside a session, on a desktop workspace (the phone sheet is never a follow
+ * target), and only while the pane is closed.
+ */
+export function sessionFollowToggleVisible(args: {
+  onSessionRoute: boolean
+  paneOpen: boolean
+  workspaceWidth: number
+}): boolean {
+  if (!args.onSessionRoute || args.paneOpen) return false
+  return artifactPaneTier(args.workspaceWidth) !== 'phone'
+}
+
+/**
  * Whether the full-screen phone Artifact sheet closes because the route changed
  * after it opened. `openRoute` is where opening the pane landed (the owning
  * session when one exists, else the route the founder was reading); it closes
