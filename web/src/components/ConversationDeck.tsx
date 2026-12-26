@@ -30,6 +30,8 @@ type Props = {
   active?: boolean
   onSelect: (name: string, url: string | null) => void
   registerRefresher?: (fn: () => Promise<void>) => () => void
+  /** The Artifact pane beside this deck shows this session's widgets; the transcript leaves them out. */
+  widgetsShownAside?: boolean
 }
 
 // Each native panel stays mounted across tab switches inside hidden .deck-panel wrappers so drafts,
@@ -44,6 +46,7 @@ export function ConversationDeck({
   active = true,
   onSelect,
   registerRefresher,
+  widgetsShownAside = false,
 }: Props) {
   const [visited, setVisited] = useState<Tab[]>([])
   const [reloadState, setReloadState] = useState(() => createReloadTrackerState(reloadKey))
@@ -229,6 +232,7 @@ export function ConversationDeck({
                   reloadKey={tabReloadKey}
                   active={active && tab.url === url}
                   registerRefresher={registerRefresher}
+                  widgetsShownAside={widgetsShownAside}
                 />
               ) : tab.url.startsWith(REX_TERMINAL_PREFIX) ? (
                 <RexTerminalPane
@@ -246,6 +250,7 @@ export function ConversationDeck({
                   reloadKey={tabReloadKey}
                   active={active && tab.url === url}
                   registerRefresher={registerRefresher}
+                  widgetsShownAside={widgetsShownAside}
                 />
               ) : (
                 <div className="absolute inset-0 grid place-content-center gap-1.5 p-5 text-center text-xs text-muted-foreground">

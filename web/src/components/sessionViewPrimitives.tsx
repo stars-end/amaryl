@@ -33,6 +33,9 @@ import { useLightbox } from '@/components/lightboxContext'
 import { MermaidBlock } from './chat-blocks/MermaidBlock'
 import { ThinkingHeadlinePill } from './ThinkingHeadlinePill'
 import { resolveThinkingHeadline, resolveThinkingTooltip } from '../lib/thinkingHeadlines'
+import { splitSessionWidgets, type WidgetFenceEntry } from '../lib/sessionWidgets'
+import { WidgetList, type WidgetChoiceHandler } from '../inbox/WidgetView'
+import type { WidgetV1 } from '../types'
 import {
   groupToolsForDisplay,
   isToolErrorStatus,
@@ -245,13 +248,24 @@ function parseMarkdownBlocks(
 export const SimpleMarkdown = memo(function SimpleMarkdown({
   text,
   onSelectDecision,
+  widgets,
+  role,
 }: {
   text: string
   onSelectDecision?: (replyText: string) => void
+  /**
+   * The server's `widgets[]` for an assistant message. Exactly the fences it
+   * promoted are left out of the markdown (they render as widgets elsewhere);
+   * a block the server rejected is not in it and stays ordinary markdown.
+   */
+  widgets?: readonly WidgetFenceEntry[]
+  role?: string
 }) {
+  // Only an assistant message has its widget fences hidden; a user message is never promoted.
+  const shown = useMemo(() => splitSessionWidgets(text, widgets, role), [text, widgets, role])
   const blocks = useMemo(
-    () => parseMarkdownBlocks(text, onSelectDecision),
-    [text, onSelectDecision],
+    () => parseMarkdownBlocks(shown.text, onSelectDecision),
+    [shown.text, onSelectDecision],
   )
   return <div className="agy-md">{blocks}</div>
 })
@@ -680,6 +694,8 @@ export interface SessionMessageShape {
   created_at?: string
   carried_over_from?: string
   carried_over_turns?: number
+  /** Server-validated session widgets (protocol v1), attached to assistant messages only. */
+  widgets?: WidgetFenceEntry[]
 }
 
 export const SessionMessageItem = memo(function SessionMessageItem({
@@ -697,6 +713,8 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   sessionState,
   diffHandlers,
   onSelectDecision,
+  onWidgetChoice,
+  widgetsShownAside = false,
 }: {
   msg: SessionMessageShape
   label: string
@@ -712,6 +730,14 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   sessionState?: string
   diffHandlers?: DiffNoteHandlers
   onSelectDecision?: (replyText: string) => void
+  /** A pick in a choices widget composes an ordinary message to the owning session. */
+  onWidgetChoice?: WidgetChoiceHandler
+  /**
+   * True when this message's widgets are already on screen beside the session
+   * (the Artifact pane following this session): the transcript then shows only
+   * the prose, never the same widgets twice.
+   */
+  widgetsShownAside?: boolean
 }) {
   const [revealHidden, setRevealHidden] = useState(false)
 
@@ -825,6 +851,16 @@ export const SessionMessageItem = memo(function SessionMessageItem({
 
   const effectiveDiffHandlers = hasDiffs ? diffHandlers : undefined
 
+  // The server-validated widgets of this message, and the prose that is left once their
+  // fences are hidden (lib/sessionWidgets.ts). A rejected block is not in `widgets[]`
+  // and so stays in the prose as an ordinary code block.
+  const shown = useMemo(() => splitSessionWidgets(msg.text, msg.widgets, msg.role), [msg.text, msg.widgets, msg.role])
+  // The server validated each widget against the published schema before attaching it; the
+  // client renderer (WidgetView) checks shape again before it draws anything.
+  const inlineWidgets: WidgetV1[] =
+    shown.widgets.length > 0 && !widgetsShownAside ? (shown.widgets.map((w) => w.widget) as WidgetV1[]) : []
+  const body = shown.text
+
   return (
     <div className="agy-turn flex flex-col gap-2" data-recent={isTailRecent ? 'true' : undefined}>
       {thinkingHeadline && (
@@ -868,8 +904,11 @@ export const SessionMessageItem = memo(function SessionMessageItem({
           </span>
         </button>
       )}
-      {msg.text && (
-        <article className="agy-msg flex items-start gap-2.5">
+      {(body.trim() || inlineWidgets.length > 0) && (
+        <article
+          className="agy-msg flex items-start gap-2.5"
+          data-session-widgets={shown.widgets.length > 0 ? shown.widgets.length : undefined}
+        >
           <span
             className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-card text-[var(--color-accent-ink)]"
             aria-hidden
@@ -889,13 +928,20 @@ export const SessionMessageItem = memo(function SessionMessageItem({
                 </span>
               )}
             </div>
-            {isStructured(msg.text) ? (
-              <div className="rounded-lg border border-border bg-card px-3.5 py-3">
-                <SimpleMarkdown text={msg.text} onSelectDecision={onSelectDecision} />
-              </div>
-            ) : (
-              <div className="agy-text text-[length:var(--transcript-font-size)] leading-[var(--transcript-line-height)] text-[var(--transcript-ink)]">
-                <SimpleMarkdown text={msg.text} onSelectDecision={onSelectDecision} />
+            {body.trim() ? (
+              isStructured(body) ? (
+                <div className="rounded-lg border border-border bg-card px-3.5 py-3">
+                  <SimpleMarkdown text={body} onSelectDecision={onSelectDecision} />
+                </div>
+              ) : (
+                <div className="agy-text text-[length:var(--transcript-font-size)] leading-[var(--transcript-line-height)] text-[var(--transcript-ink)]">
+                  <SimpleMarkdown text={body} onSelectDecision={onSelectDecision} />
+                </div>
+              )
+            ) : null}
+            {inlineWidgets.length > 0 && (
+              <div className="agy-session-widgets" data-testid="session-inline-widgets">
+                <WidgetList widgets={inlineWidgets} onWidgetChoice={onWidgetChoice} />
               </div>
             )}
             {(footnote || timeLabel) && (

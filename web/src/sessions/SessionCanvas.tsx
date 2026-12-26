@@ -145,6 +145,11 @@ interface Props {
    * width. The grid state is untouched and returns when the pane closes.
    */
   singlePane?: boolean
+  /**
+   * The Artifact pane beside the canvas shows the focused session's widgets
+   * (its auto-follow): that one pane leaves them out of its transcript.
+   */
+  widgetsShownAside?: boolean
   onHome: () => void
   returnOrigin?: { label: string } | null
   onReturnBack?: () => void
@@ -196,6 +201,7 @@ export function SessionCanvas({
   visible,
   isPhone,
   singlePane = false,
+  widgetsShownAside = false,
   onHome,
   returnOrigin = null,
   onReturnBack,
@@ -578,6 +584,7 @@ export function SessionCanvas({
                 active={onThisScreen && !problem && Boolean(url)}
                 onSelect={slotSelectHandlers[index]}
                 registerRefresher={registerRefresher}
+                widgetsShownAside={widgetsShownAside && index === activeIndex}
               />
             </PaneMetaContext.Provider>
           </PaneChromeContext.Provider>

@@ -44,7 +44,8 @@ import './shell/shell.css'
 import { FleetView } from './views/FleetView'
 import type { SpeedWindow } from './views/fleetSpeedModel'
 import { UnifiedInboxView, type InboxWidgetChoiceHandler } from './inbox/UnifiedInboxView'
-import { composeWidgetChoiceMessage } from './inbox/WidgetView'
+import { composeWidgetChoiceMessage, type WidgetChoiceHandler } from './inbox/WidgetView'
+import { tailHarness } from './inbox/inboxTailsModel'
 import {
   askKey,
   buildHomeInboxData,
@@ -112,7 +113,19 @@ import {
 import { InboxRail } from './shell/InboxRail'
 import { ArtifactsView } from './views/ArtifactsView'
 import { ArtifactSidePane } from './components/artifacts/ArtifactSidePane'
-import { ARTIFACT_PANE_DEFAULT_CHOICE, artifactPaneTier, loadReviewedArtifacts, phoneSheetClosesOnRouteChange, saveReviewedArtifacts, type ArtifactPaneChoice } from './lib/feedDock'
+import {
+  ARTIFACT_PANE_DEFAULT_CHOICE,
+  artifactFollowsByDefault,
+  artifactPaneTier,
+  loadArtifactFollowPin,
+  loadReviewedArtifacts,
+  phoneSheetClosesOnRouteChange,
+  resolveSidePaneContent,
+  saveArtifactFollowPin,
+  saveReviewedArtifacts,
+  type ArtifactPaneChoice,
+} from './lib/feedDock'
+import { useSessionWidgetMessage } from './sessions/sessionWidgetStore'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
@@ -1120,9 +1133,25 @@ export function App() {
   }, [])  // The artifact open beside its owning session (components/artifacts/ArtifactSidePane).
   // It is held by id and resolved against the listing, so a refreshed listing is what the
   // pane shows and an artifact that leaves the listing closes the pane rather than leaving
-  // a stale frame on screen.
+  // a stale frame on screen. This is the artifact the founder opened by hand; what the pane
+  // shows when nobody opened one (the auto-follow) is resolved below, in one place.
   const [sidePaneArtifactId, setSidePaneArtifactId] = useState<string | null>(null)
   const [sidePaneChoice, setSidePaneChoice] = useState<ArtifactPaneChoice>(ARTIFACT_PANE_DEFAULT_CHOICE)
+  // The auto-follow pin (lib/feedDock.ts): null until the founder touches it, then on or
+  // off across reloads. Untouched, the pane follows only where there is room: an ultrawide.
+  const [artifactFollowPin, setArtifactFollowPin] = useState<boolean | null>(() => loadArtifactFollowPin())
+  const [viewportWidth, setViewportWidth] = useState(0)
+  useEffect(() => {
+    const measure = () => setViewportWidth(window.innerWidth)
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [])
+  const artifactFollow = artifactFollowsByDefault(artifactFollowPin, viewportWidth)
+  const setArtifactFollow = useCallback((on: boolean) => {
+    saveArtifactFollowPin(on)
+    setArtifactFollowPin(on)
+  }, [])
   // The artifact whose pane queued a draft into its owning session: a phone sheet covers
   // the composer, so it needs a durable mark to announce the draft. It cannot be read from
   // `pendingDraftByTarget`, which the composer claims (and so empties) at once. Set when a
@@ -1133,10 +1162,6 @@ export function App() {
   // closes only when a later navigation actually changes the route after opening.
   const sidePaneRouteRef = useRef<string | null>(null)
   const previousRouteNameRef = useRef(route.name)
-  const sidePaneManifest = useMemo(
-    () => (sidePaneArtifactId ? artifacts.find((a) => a.id === sidePaneArtifactId) ?? null : null),
-    [artifacts, sidePaneArtifactId],
-  )
   // The workspace's own width (the main column, without the sidebar): the pane's tier and
   // width are taken from the room it actually shares with the session, not the window.
   const [workspaceWidth, setWorkspaceWidth] = useState(0)
@@ -1151,9 +1176,46 @@ export function App() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+  // The focused session, as its chat pane reports to the Artifact pane: the slot the founder
+  // is in, on the Sessions route only. Its latest widget message is read from the store the
+  // panes report to (sessions/sessionWidgetStore.ts), so the pane follows a live turn as it
+  // arrives without the Inbox re-reading anything.
+  const focusedTarget = route.name === 'session' ? panes.slots[panes.activeSlot]?.targetName ?? null : null
+  const focusedWidgetMessage = useSessionWidgetMessage(focusedTarget)
+  // Auto-follow only where the pane is a column beside the session. On the phone tier it is the
+  // whole screen, so following there would bury the transcript under every widget that
+  // arrives: the pin waits, and the transcript keeps showing the widgets inline.
+  const onSessionRoute = route.name === 'session'
+  const sidePaneFollows = artifactFollow && onSessionRoute && workspaceWidth > 0 && artifactPaneTier(workspaceWidth) !== 'phone'
+  // What the pane shows, resolved in one place (lib/feedDock.ts): the artifact opened by hand,
+  // else the focused session's newest published artifact or its latest widgets when following.
+  const sidePaneContent = useMemo(
+    () =>
+      resolveSidePaneContent({
+        openedId: sidePaneArtifactId,
+        artifacts,
+        targets,
+        focusedTarget,
+        follow: sidePaneFollows,
+        widgetMessage: focusedWidgetMessage,
+      }),
+    [sidePaneArtifactId, artifacts, targets, focusedTarget, sidePaneFollows, focusedWidgetMessage],
+  )
+  const sidePaneManifest = sidePaneContent?.kind === 'artifact' ? sidePaneContent.manifest : null
+  // True while the pane shows the focused session's widgets: its transcript then leaves them out.
+  const sidePaneShowsWidgets =
+    sidePaneContent?.kind === 'widgets' && Boolean(focusedWidgetMessage) && sidePaneContent.messageId === focusedWidgetMessage?.messageId
+  // The session label for a widgets pane, as the Inbox names it (the pane's own header does this
+  // for an artifact from its manifest).
+  const focusedLabel = onSessionRoute
+    ? (() => {
+        const t = targets?.find((x) => x.target_name === focusedTarget)
+        return t?.window_label || t?.session_title || focusedTarget?.replace(/:(oc|agy)$/, '') || ''
+      })()
+    : ''
   // True while the open pane is the whole screen (the phone tier): the workspace's measured
   // width is the same number the pane tiers on (lib/feedDock.ts), so the two cannot disagree.
-  const sidePaneTier = sidePaneManifest ? artifactPaneTier(workspaceWidth) : null
+  const sidePaneTier = sidePaneContent ? artifactPaneTier(workspaceWidth) : null
   const sidePaneTakesOver = sidePaneTier === 'phone'
   // On a laptop the pane takes over half the workspace, so the session beside it is the
   // single focused pane rather than a squeezed grid; the grid returns when the pane closes.
@@ -2570,6 +2632,22 @@ export function App() {
     }
   }, [])
 
+  // The same pick from the Artifact pane beside the focused session: the pane knows the
+  // session by target name alone, so its harness is read the way the Inbox reads a tail's.
+  const handleSidePaneWidgetChoice = useCallback<WidgetChoiceHandler>(
+    async (selection) => {
+      if (!focusedTarget) return
+      const target = targets?.find((t) => t.target_name === focusedTarget) ?? null
+      const text = composeWidgetChoiceMessage(selection.option, selection.note)
+      if (target && tailHarness(target) === 'opencode' && target.session_id) {
+        await sendOpenCodePrompt(target.session_id as string, text)
+      } else {
+        await sendAgyPrompt(focusedTarget, text)
+      }
+    },
+    [focusedTarget, targets],
+  )
+
   const runBeadAction = useCallback(
     async (issueId: string, params: BeadActionParams): Promise<boolean> => {
       try {
@@ -3348,6 +3426,10 @@ export function App() {
     setSidePaneArtifactId(null)
     setDraftQueuedForArtifactId(null)
     sidePaneRouteRef.current = null
+    // Closing a pane that was following the session turns the follow off: otherwise the
+    // column would fill again with the very thing X was pressed on. The stored choice goes
+    // with it, so it stays off across reloads until the founder pins it again.
+    if (!sidePaneArtifactId && sidePaneContent?.source === 'follow') setArtifactFollow(false)
   }
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
@@ -3600,6 +3682,7 @@ export function App() {
               visible={route.name === 'session'}
               isPhone={isPhone}
               singlePane={sidePaneSingleSession}
+              widgetsShownAside={sidePaneShowsWidgets}
               onHome={() => navigate({ name: 'home' })}
               returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
               onReturnBack={returnFromSession}
@@ -3636,38 +3719,67 @@ export function App() {
           </ComposerContext.Provider>
         </div>
 
-        {sidePaneManifest && (
+        {sidePaneContent && (
           <ArtifactSidePane
-            key={sidePaneManifest.id}
-            manifest={sidePaneManifest}
+            key={sidePaneContent.kind === 'artifact' ? sidePaneContent.manifest.id : `widgets:${sidePaneContent.messageId}`}
+            content={
+              sidePaneContent.kind === 'artifact'
+                ? { kind: 'artifact', manifest: sidePaneContent.manifest }
+                : {
+                    kind: 'widgets',
+                    title: focusedLabel,
+                    sessionLabel: focusedTarget ?? '',
+                    widgets: focusedWidgetMessage?.widgets ?? [],
+                  }
+            }
             viewportWidth={workspaceWidth}
             choice={sidePaneChoice}
             onChoice={setSidePaneChoice}
             onClose={closeSidePane}
-            onDone={() => {
-              markArtifactReviewed(sidePaneManifest.id)
-              closeSidePane()
-            }}
+            // The pin is offered wherever the pane can follow a session: beside Sessions.
+            follow={onSessionRoute ? artifactFollow : undefined}
+            onFollow={setArtifactFollow}
+            onWidgetChoice={handleSidePaneWidgetChoice}
+            onDone={
+              sidePaneManifest
+                ? () => {
+                    markArtifactReviewed(sidePaneManifest.id)
+                    closeSidePane()
+                  }
+                : undefined
+            }
             // On a phone the composer is off screen, so a queued draft is announced. Durable,
             // not read from the pending queue: the composer claims that at once.
-            draftQueued={draftQueuedForArtifactId === sidePaneManifest.id}
-            onOpenSession={() => {
-              const targetName = pickDraftTarget(sidePaneManifest, targets)
-              // Dismiss the full-screen sheet first: on a phone the pane covers the composer
-              // Open session is taking the founder to.
-              if (targetName) {
-                closeSidePane()
-                openInboxSession(targetName)
-              }
-            }}
+            draftQueued={sidePaneManifest ? draftQueuedForArtifactId === sidePaneManifest.id : false}
+            onOpenSession={
+              sidePaneManifest
+                ? () => {
+                    const targetName = pickDraftTarget(sidePaneManifest, targets)
+                    // Dismiss the full-screen sheet first: on a phone the pane covers the composer
+                    // Open session is taking the founder to.
+                    if (targetName) {
+                      closeSidePane()
+                      openInboxSession(targetName)
+                    }
+                  }
+                : undefined
+            }
             // A frame's draft and runtime errors go where the gallery's go: into the owning
             // session's composer as an unsent draft, through App's own validators.
-            onArtifactDraft={(draft) => onSendArtifactDraft(sidePaneManifest, primaryArtifactFile(sidePaneManifest)?.name ?? '', draft)}
-            onArtifactError={(error) => {
-              const fileName = primaryArtifactFile(sidePaneManifest)?.name
-              if (fileName) onSendArtifactErrors(sidePaneManifest, fileName, [error])
-            }}
-            onSendDiagramDraft={onSendDiagramDraft}
+            onArtifactDraft={
+              sidePaneManifest
+                ? (draft) => onSendArtifactDraft(sidePaneManifest, primaryArtifactFile(sidePaneManifest)?.name ?? '', draft)
+                : undefined
+            }
+            onArtifactError={
+              sidePaneManifest
+                ? (error) => {
+                    const fileName = primaryArtifactFile(sidePaneManifest)?.name
+                    if (fileName) onSendArtifactErrors(sidePaneManifest, fileName, [error])
+                  }
+                : undefined
+            }
+            onSendDiagramDraft={sidePaneManifest ? onSendDiagramDraft : undefined}
           />
         )}
         </div>

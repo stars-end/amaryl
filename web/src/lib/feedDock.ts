@@ -1,8 +1,12 @@
-// Shared width breakpoints and the persisted Feed pin choice.
+// Shared width breakpoints, the persisted Feed pin choice, and the Artifact
+// pane's side-by-side widths and auto-follow.
 //
 // The pixel values below are the single source for JS (media queries). The
 // Tailwind theme in styles.css mirrors them as `min-wide:` / `min-ultra:`
 // variants; tests/feedDock.test.ts keeps both in sync.
+import { pickDraftTarget } from './artifactCarousel.ts'
+import type { ArtifactManifest } from './artifactsGallery.ts'
+
 export const WIDE_PX = 1800
 export const ULTRA_PX = 2200
 export const WIDE_QUERY = `(min-width: ${WIDE_PX}px)`
@@ -275,6 +279,45 @@ export function artifactPaneWidth(viewportWidth: number, choice: ArtifactPaneCho
   return Math.max(1, Math.round(viewportWidth * ARTIFACT_PANE_SHARE[choice][tier]))
 }
 
+
+// ---- Artifact pane auto-follow (always-on) ----
+// Beside Sessions the Artifact pane can follow the focused session on its own:
+// the newest published artifact that session owns, or else the widgets of its
+// latest assistant message, shown as they arrive rather than left in the Inbox
+// rail. The pin is the founder's, stored: `null` until touched, then on or off
+// across reloads. Untouched, it follows the room there is: on an ultrawide
+// (>= ULTRA_PX) the session keeps 1/3 · 1/2 of a very wide screen, so it is on
+// by default; below that the pane waits to be asked for, so a laptop or a phone
+// never loses its transcript to a pane nobody opened.
+export const ARTIFACT_FOLLOW_PINNED_KEY = 'amaryl.artifact.follow.v1'
+
+/** The stored pin: `true` / `false` once chosen, `null` when never touched. */
+export function loadArtifactFollowPin(storage: ReadableStorage | null = defaultStorage()): boolean | null {
+  try {
+    const raw = storage?.getItem(ARTIFACT_FOLLOW_PINNED_KEY)
+    return raw === '1' ? true : raw === '0' ? false : null
+  } catch {
+    return null
+  }
+}
+
+export function saveArtifactFollowPin(pinned: boolean, storage: WritableStorage | null = defaultStorage()): void {
+  try {
+    storage?.setItem(ARTIFACT_FOLLOW_PINNED_KEY, pinned ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Whether the pane follows on a fresh load at a viewport width: the stored
+ * choice when there is one, else on at and above the ultrawide tier only.
+ */
+export function artifactFollowsByDefault(pin: boolean | null, viewportWidth: number): boolean {
+  if (pin !== null) return pin
+  return viewportWidth >= ULTRA_PX
+}
+
 /**
  * Whether the full-screen phone Artifact sheet closes because the route changed
  * after it opened. `openRoute` is where opening the pane landed (the owning
@@ -289,3 +332,70 @@ export function phoneSheetClosesOnRouteChange(
 ): boolean {
   return currentRoute !== previousRoute && currentRoute !== openRoute
 }
+
+
+/** The session fields a manifest's owner is matched by (lib/artifactCarousel.ts reads the same ones). */
+export type PickTargetLike = { target_name: string; app?: string; delivery_mode?: string }
+
+export interface ArtifactFollowSource {
+  /** The published artifacts, newest first, as the listing returns them. */
+  artifacts: readonly ArtifactManifest[]
+  /** Live sessions, by target name. */
+  targets: readonly PickTargetLike[] | null | undefined
+}
+
+/**
+ * The published artifact the pane follows a session with: the newest one the
+ * session owns (`pickDraftTarget` names its owner the same way a draft would),
+ * or null when the session owns none. Newest first by `createdAt`, ties by id.
+ */
+export function latestOwnedArtifact(
+  targetName: string,
+  { artifacts, targets }: ArtifactFollowSource,
+): ArtifactManifest | null {
+  let newest: ArtifactManifest | null = null
+  for (const manifest of artifacts) {
+    if (!manifest || manifest.status !== 'ready') continue
+    if (pickDraftTarget(manifest, targets) !== targetName) continue
+    if (!newest || (manifest.createdAt || '') > (newest.createdAt || '')) newest = manifest
+  }
+  return newest
+}
+
+/**
+ * What the side pane shows for the focused session, in one place:
+ *
+ *   1. the artifact the founder opened by hand (`openedId`), while it is still listed;
+ *   2. else, when the pane follows on its own, the session's newest published
+ *      artifact, or else the widgets of its latest assistant message that carries any;
+ *   3. else nothing: the column is not there.
+ *
+ * Order is the product's: a published artifact is a finished thing, a widget
+ * is the live turn, and neither outranks a pane the founder opened themselves.
+ */
+export function resolveSidePaneContent(args: {
+  openedId: string | null
+  artifacts: readonly ArtifactManifest[]
+  targets: readonly PickTargetLike[] | null | undefined
+  focusedTarget: string | null
+  follow: boolean
+  widgetMessage: { widgets: readonly unknown[]; messageId: string } | null
+}): SidePaneContentResolution {
+  const { openedId, artifacts, targets, focusedTarget, follow, widgetMessage } = args
+  if (openedId) {
+    const manifest = artifacts.find((a) => a.id === openedId)
+    if (manifest) return { kind: 'artifact', manifest, source: 'opened' }
+  }
+  if (!follow || !focusedTarget) return null
+  const owned = latestOwnedArtifact(focusedTarget, { artifacts, targets })
+  if (owned) return { kind: 'artifact', manifest: owned, source: 'follow' }
+  if (widgetMessage && widgetMessage.widgets.length > 0) {
+    return { kind: 'widgets', source: 'follow', messageId: widgetMessage.messageId }
+  }
+  return null
+}
+
+export type SidePaneContentResolution =
+  | { kind: 'artifact'; manifest: ArtifactManifest; source: 'opened' | 'follow' }
+  | { kind: 'widgets'; source: 'follow'; messageId: string }
+  | null

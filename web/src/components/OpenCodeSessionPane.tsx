@@ -41,6 +41,8 @@ import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
 import { PaneSessionSwitcher } from '../sessions/PaneSessionSwitcher'
 import { PaneOverflowMenu } from '../sessions/PaneChromeBits'
 import { sessionStore } from '../sessions/sessionStore'
+import { useReportSessionWidgets } from '../sessions/sessionWidgetStore'
+import { composeWidgetChoiceMessage } from '../inbox/WidgetView'
 import { useOpenCodeSessionStream } from '../hooks/useOpenCodeSessionStream'
 import { evaluateOpenCodePermission, resolveSteppedPermissionIndex } from '../hooks/permissionGuard'
 import { useTranscriptSize } from '../hooks/transcriptSize'
@@ -98,6 +100,11 @@ interface Props {
   reloadKey?: number
   active?: boolean
   registerRefresher?: (fn: () => Promise<void>) => () => void
+  /**
+   * The Artifact pane beside this one is showing this session's widgets (its
+   * auto-follow): the transcript then leaves them out rather than show them twice.
+   */
+  widgetsShownAside?: boolean
 }
 
 export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
@@ -108,6 +115,7 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   reloadKey = 0,
   active = true,
   registerRefresher,
+  widgetsShownAside = false,
 }: Props) {
   const {
     snap,
@@ -186,6 +194,9 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
   const [loadingEarlier, setLoadingEarlier] = useState(false)
 
   const messages = snap?.messages || []
+  // The Artifact pane's auto-follow reads this pane's latest widget message from here, by
+  // the target name the Inbox and the side pane know the session by.
+  useReportSessionWidgets(targetName || '', messages, active && Boolean(targetName))
   const xrayStats = useMemo(
     () =>
       normalizeContextXray(snap?.context_stats, {
@@ -1090,6 +1101,8 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
                             diffHandlers={msgHasDiffs ? diffHandlers : undefined}
                             footnote={msgFoot}
                             onSelectDecision={onSelectDecision}
+                            widgetsShownAside={widgetsShownAside}
+                            onWidgetChoice={(selection) => void dispatchNow(composeWidgetChoiceMessage(selection.option, selection.note), 'steer')}
                           />
                         </div>
                       )

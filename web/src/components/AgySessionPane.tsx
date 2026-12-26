@@ -33,6 +33,8 @@ import { PaneChromeContext, useReportPaneMeta } from '../sessions/paneMeta'
 import { PaneSessionSwitcher } from '../sessions/PaneSessionSwitcher'
 import { PaneOverflowMenu } from '../sessions/PaneChromeBits'
 import { sessionStore } from '../sessions/sessionStore'
+import { useReportSessionWidgets } from '../sessions/sessionWidgetStore'
+import { composeWidgetChoiceMessage } from '../inbox/WidgetView'
 import {
   formatAgyWaitingBanner,
   resolveAgySessionStatus,
@@ -100,6 +102,11 @@ interface Props {
   reloadKey?: number
   active?: boolean
   registerRefresher?: (fn: () => Promise<void>) => () => void
+  /**
+   * The Artifact pane beside this one is showing this session's widgets (its
+   * auto-follow): the transcript then leaves them out rather than show them twice.
+   */
+  widgetsShownAside?: boolean
 }
 
 export const AgySessionPane = memo(function AgySessionPane({
@@ -107,6 +114,7 @@ export const AgySessionPane = memo(function AgySessionPane({
   reloadKey = 0,
   active = true,
   registerRefresher,
+  widgetsShownAside = false,
 }: Props) {
   const {
     snap,
@@ -182,6 +190,8 @@ export const AgySessionPane = memo(function AgySessionPane({
   sendingRef.current = sending
 
   const messages = snap?.messages || []
+  // The Artifact pane's auto-follow reads this pane's latest widget message from here.
+  useReportSessionWidgets(target, messages, active)
   const xrayStats = useMemo(
     () =>
       normalizeContextXray(undefined, {
@@ -1428,6 +1438,8 @@ export const AgySessionPane = memo(function AgySessionPane({
                                 diffHandlers={msgHasDiffs ? diffHandlers : undefined}
                                 footnote={m.id === lastAssistant && !isWorking && !lastIsUser ? footnote : undefined}
                                 onSelectDecision={onSelectDecision}
+                                widgetsShownAside={widgetsShownAside}
+                                onWidgetChoice={(selection) => void dispatchNow(composeWidgetChoiceMessage(selection.option, selection.note), [])}
                               />
                             </div>
                           )

@@ -14,6 +14,10 @@
  * This gates the chrome and the layout contract. The artifact body itself is
  * the gallery viewer's own `ViewerBody`, never a third renderer: HTML still
  * reaches the page only inside `SandboxedArtifactFrame`.
+ *
+ * The same column follows the focused session with no artifact open (the
+ * auto-follow pin, lib/feedDock.ts): then it shows the session's latest
+ * widgets through the inbox's own `WidgetList`, and nothing else.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -65,7 +69,7 @@ const buttonTag = (html: string, marker: string): string => {
 const render = (props: Record<string, unknown>) =>
   renderToStaticMarkup(
     createElement(ArtifactSidePane as never, {
-      manifest: htmlArtifact(),
+      content: { kind: 'artifact', manifest: (props.manifest as ArtifactManifest | undefined) ?? htmlArtifact() },
       viewportWidth: 1440,
       choice: 'half',
       onChoice: () => {},
@@ -73,7 +77,7 @@ const render = (props: Record<string, unknown>) =>
       onDone: () => {},
       onOpenSession: () => {},
       onArtifactDraft: () => true,
-      ...props,
+      ...Object.fromEntries(Object.entries(props).filter(([k]) => k !== 'manifest')),
     } as never),
   )
 
@@ -225,5 +229,52 @@ describe('Artifact side pane body', () => {
     const html = render({ manifest: htmlArtifact({ title: '<img src=x onerror=alert(1)>' }) })
     assert.doesNotMatch(html, /<img src=x/)
     assert.match(html, /&lt;img src=x/)
+  })
+})
+
+describe('Artifact side pane auto-follow', () => {
+  const CHOICES = { kind: 'choices', title: 'Cut over?', prompt: 'Pick one', options: [{ label: 'Ship' }, { label: 'Hold' }] }
+  const widgetsContent = { kind: 'widgets', title: 'repo-one', sessionLabel: 'repo-one:oc', widgets: [{ index: 0, widget: CHOICES }] }
+
+  it('offers the pin in the header only where the pane can follow a session', () => {
+    assert.doesNotMatch(render({}), /data-testid="artifact-pane-follow"/, 'an artifact opened by hand, no session to follow: no toggle')
+    const html = render({ follow: true, onFollow: () => {} })
+    assert.match(html, /data-testid="artifact-pane-follow"/)
+    assert.match(html, /aria-pressed="true"/)
+    assert.match(html, />Following</)
+    assert.equal(rootTag(html).match(/data-follow="(\w+)"/)?.[1], 'on')
+    const off = render({ follow: false, onFollow: () => {} })
+    assert.match(off, /aria-pressed="false"/)
+    assert.match(off, />Always on</)
+    assert.equal(rootTag(off).match(/data-follow="(\w+)"/)?.[1], 'off')
+  })
+
+  it('has no pin on the phone sheet: the whole-screen pane is never a follow target', () => {
+    assert.doesNotMatch(render({ viewportWidth: 390, follow: true, onFollow: () => {} }), /data-testid="artifact-pane-follow"/)
+  })
+
+  it('with no artifact, shows the session widgets by the inbox renderer and nothing of an artifact', () => {
+    const html = render({ content: widgetsContent, follow: true, onFollow: () => {}, onDone: null })
+    assert.match(html, /data-content="widgets"/)
+    assert.match(html, /data-testid="artifact-side-pane-widgets"/)
+    assert.match(html, /data-testid="widget-list"/)
+    assert.match(html, /data-testid="widget-choices"/)
+    assert.match(html, /data-testid="artifact-pane-title"[^>]*>repo-one</)
+    assert.match(html, /data-testid="artifact-pane-session"[^>]*>repo-one:oc</)
+    // No artifact chrome: no frame, no file viewer, no width toggle (there is nothing to size).
+    assert.doesNotMatch(html, /sandboxed-artifact-frame/)
+    assert.doesNotMatch(html, /data-testid="artifact-pane-choices"/)
+    assert.doesNotMatch(html, /data-testid="artifact-pane-done"/)
+    assert.doesNotMatch(html, /data-artifact-id=/)
+  })
+
+  it('is still the same column, at the same tiers, when it shows widgets', () => {
+    assert.match(rootTag(render({ content: widgetsContent, viewportWidth: 1440 })), /data-tier="laptop"/)
+    assert.match(rootTag(render({ content: widgetsContent, viewportWidth: 1440 })), /style="width:792px"/)
+    assert.match(rootTag(render({ content: widgetsContent, viewportWidth: 3440, choice: 'third' })), /style="width:1147px"/)
+  })
+
+  it('names the widgets column for assistive tech as the session and its widgets', () => {
+    assert.match(rootTag(render({ content: widgetsContent })), /aria-label="repo-one · widgets"/)
   })
 })
