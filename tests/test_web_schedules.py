@@ -180,3 +180,77 @@ def test_list_and_cancel_schedule_proxy_happy_path(tmp_path: Path) -> None:
     denied = client.request("DELETE", "/api/schedules/12", json={})
     assert denied.status_code == 403
     assert calls == [("list", "repo-a:agy"), ("cancel", 12)]
+
+
+def test_schedules_proxy_passes_opencode_lead_targets_through_unchanged(tmp_path: Path) -> None:
+    """A lead-targeted schedule is listed and cancelled through the same web proxy routes.
+
+    The daemon owns routing; the web layer only forwards the target string, so a
+    lead name never needs an ACP session to exist for its schedules to be managed.
+    """
+    cfg = _demo_cfg(tmp_path)
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    client = TestClient(app)
+
+    lead_rows = [
+        {
+            "id": 21,
+            "target": "lead-alpha",
+            "name": "PR-merge check",
+            "prompt": "status check",
+            "kind": "once",
+            "spec": "in 1m",
+            "tz": "UTC",
+            "max_runs": None,
+            "runs_completed": 0,
+            "next_run_at": 1700000060,
+            "last_run_at": None,
+            "last_status": "",
+            "status": "active",
+        }
+    ]
+    calls: list[tuple[str, object]] = []
+
+    async def fake_list(target: str) -> list[dict]:
+        calls.append(("list", target))
+        return lead_rows if target == "lead-alpha" else []
+
+    async def fake_cancel(schedule_id: int) -> dict:
+        calls.append(("cancel", schedule_id))
+        return {
+            "ok": True,
+            "cancelled": True,
+            "id": schedule_id,
+            "status": "cancelled",
+            "schedule": {**lead_rows[0], "id": schedule_id, "status": "cancelled", "next_run_at": None},
+        }
+
+    app.state.agy_manager.list_schedules = fake_list
+    app.state.agy_manager.cancel_schedule = fake_cancel
+
+    # Listing by the lead name is forwarded verbatim and returns the lead schedule.
+    listed = client.get("/api/sessions/lead-alpha/schedules")
+    assert listed.status_code == 200
+    assert listed.json() == {"ok": True, "schedules": lead_rows}
+    assert calls == [("list", "lead-alpha")]
+
+    # A different target never leaks the lead's schedule.
+    other = client.get("/api/sessions/other-lead/schedules")
+    assert other.status_code == 200
+    assert other.json() == {"ok": True, "schedules": []}
+
+    # Cancelling a lead schedule uses the same passkey-bound route as any other.
+    digest = payload_sha256({"schedule_id": 21})
+    challenge = client.post(
+        "/api/auth/challenge",
+        json={"action": "schedule_cancel", "issue_id": "21", "payload_sha256": digest},
+    ).json()
+    cancelled = client.request(
+        "DELETE",
+        "/api/schedules/21",
+        json={"challenge_id": challenge["challenge_id"], "webauthn": None},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["cancelled"] is True
+    assert cancelled.json()["schedule"]["target"] == "lead-alpha"
+    assert calls[-1] == ("cancel", 21)

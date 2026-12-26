@@ -38,6 +38,7 @@ from .agy_acp import (
 )
 from .backend import stamp_now
 from .config import BoardConfig
+from .opencode_leads import OpenCodeLeadDeliverer, is_lead_target
 
 SD_LISTEN_FDS_START = 3
 
@@ -118,7 +119,15 @@ def create_acp_app(
     if schedule_store is None:
         schedule_store = AcpQueueStore(None)
 
+    lead_deliverer = OpenCodeLeadDeliverer(cfg)
+
     async def _deliver_schedule(schedule: Any, scheduled_ts: int, idempotency_key: str) -> dict[str, Any]:
+        # A lead target goes straight to that lead's OpenCode session queue and never
+        # touches the ACP manager, so no *:agy chair is loaded, queued into, or woken.
+        # Lead names are a static registry, so this never depends on which ACP
+        # sessions happen to be loaded yet.
+        if is_lead_target(cfg, schedule.target):
+            return await lead_deliverer.deliver(schedule.target, schedule.prompt)
         return await mgr.send_prompt(
             schedule.target,
             schedule.prompt,
@@ -142,11 +151,13 @@ def create_acp_app(
             yield
         finally:
             await scheduler.stop()
+            await lead_deliverer.aclose()
             await mgr.stop()
 
     app = FastAPI(title="amaryl-acp", version=__version__, lifespan=lifespan)
     app.state.agy_manager = mgr
     app.state.schedule_scheduler = scheduler
+    app.state.lead_deliverer = lead_deliverer
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -394,7 +405,9 @@ def create_acp_app(
             target = str(req.target or "").strip()
             if not target:
                 raise ValueError("target is required")
-            if not mgr.has_target(target):
+            # Lead targets are resolved to a session when they fire (a lead may be
+            # re-pinned after the schedule is created), so only the name is checked here.
+            if not mgr.has_target(target) and not is_lead_target(cfg, target):
                 raise ValueError(f"Unknown ACP target: {target}")
             name = str(req.name or "").strip()
             if len(name) > MAX_SCHEDULE_NAME_CHARS:

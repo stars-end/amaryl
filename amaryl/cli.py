@@ -389,13 +389,13 @@ def _run_schedule_subcommand(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="amaryl schedule",
         parents=[common],
-        description="Create, list, and cancel durable ACP session schedules",
+        description="Create, list, and cancel durable schedules for ACP sessions or OpenCode leads",
     )
     sub = parser.add_subparsers(dest="subcommand")
 
     p_create = sub.add_parser("create", parents=[sub_common], help="Create a durable schedule")
-    p_create.add_argument("target", nargs="?", default="", help="Registered ACP target name")
-    p_create.add_argument("--target", dest="target_opt", default="", help="Registered ACP target name")
+    p_create.add_argument("target", nargs="?", default="", help="Registered ACP target (name:agy) or pinned OpenCode lead name")
+    p_create.add_argument("--target", dest="target_opt", default="", help="Registered ACP target (name:agy) or pinned OpenCode lead name")
     p_create.add_argument("--name", default="", help="Optional human-readable schedule name")
     p_create.add_argument("--kind", choices=["cron", "every", "once"], default="", help="Schedule kind")
     p_create.add_argument("--spec", default="", help="cron expression, duration (15m/1h), or once spec (in 15m / at ISO)")
@@ -410,8 +410,8 @@ def _run_schedule_subcommand(argv: list[str]) -> int:
     p_create.set_defaults(subcommand="create")
 
     p_list = sub.add_parser("list", parents=[sub_common], help="List schedules")
-    p_list.add_argument("target", nargs="?", default="", help="Optional ACP target filter")
-    p_list.add_argument("--target", dest="target_opt", default="", help="Optional ACP target filter")
+    p_list.add_argument("target", nargs="?", default="", help="Optional target filter (ACP target or OpenCode lead name)")
+    p_list.add_argument("--target", dest="target_opt", default="", help="Optional target filter (ACP target or OpenCode lead name)")
     p_list.set_defaults(subcommand="list")
 
     p_cancel = sub.add_parser("cancel", parents=[sub_common], help="Cancel a schedule")

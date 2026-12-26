@@ -127,6 +127,30 @@ user prompts cannot cancel, reset, stall, or duplicate them.
   `--cron`, `--every`, and `--once` are shorthands for `--kind`/`--spec`; JSON
   output includes `daemon_connected`. JSON timestamps are integer epoch seconds;
   human CLI output formats them as UTC ISO times.
+### OpenCode lead targets (no `:agy` wake)
+
+`--target` also accepts a registered **OpenCode lead** name instead of an ACP
+`name:agy` target. A lead is registered by its pin in `[web].session_pins_file`
+(`lead=ses_...`), or by any `[web.leads.<slug>]` name (slug, `lead`, `repo`,
+`aliases`) of a lead that has a pin. This keeps a lead from borrowing a
+high-cost `:agy` companion chair as a cron alarm: the firing goes straight to the
+lead's own session.
+
+- A lead-targeted firing is delivered directly to that lead's OpenCode session on
+  the local server (`[web].session_server`, `:4096`) with `delivery: "queue"`, so
+  it is accepted while the lead is mid-turn and consumed when the turn ends. The
+  ACP manager is never called: no `:agy` chair is loaded, prompted, or queued into.
+- The lead name is resolved to a session **when the schedule fires**, not when it
+  is created, so re-pinning a lead redirects pending schedules. An unregistered
+  name is refused at create time (`400`); a lead with no reachable OpenCode server
+  at fire time is recorded as an `error` firing and never falls back to ACP.
+- Listing, cancellation, durability across `amaryl-acp.service` restarts, and the
+  web schedule proxy routes are identical to ACP schedules.
+
+  ```bash
+  amaryl schedule create --target <lead> --once "in 1m" --prompt "Check the deploy"
+  amaryl schedule list --target <lead>
+  ```
 
 ### Rescued native schedules
 

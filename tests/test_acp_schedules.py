@@ -1210,6 +1210,359 @@ def test_cron_every_once_firings_use_flags_idempotency_and_never_cancel(tmp_path
     assert "session/cancel" not in methods
 
 
+# --- OpenCode lead targets -------------------------------------------------------
+# A lead target names a pinned OpenCode lead session (web.session_pins_file), never
+# an ACP chair. Names here are synthetic; real lead slugs never appear in this tree.
+
+
+class FakeOpenCodeServer:
+    """Minimal loopback stand-in for the OpenCode server that records prompt posts."""
+
+    def __init__(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        self.hits: list[dict[str, Any]] = []
+        hits = self.hits
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+            def _reply(self, status: int, payload: dict[str, Any]) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self) -> None:  # noqa: N802 - http.server API
+                length = int(self.headers.get("content-length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                hits.append({"path": self.path, "body": body})
+                self._reply(200, {"parts": [{"type": "text", "text": "ack"}], "id": "ses_msg_ack"})
+
+        self._server = HTTPServer(("127.0.0.1", 0), _Handler)
+        self.port = int(self._server.server_address[1])
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def origin(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def prompt_posts(self) -> list[dict[str, Any]]:
+        return [h for h in self.hits if h["path"].endswith("/prompt")]
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _lead_cfg(tmp_path: Path, repo: Path, oc: FakeOpenCodeServer, pins: Path) -> BoardConfig:
+    cfg = _make_cfg(tmp_path, repo)
+    cfg.web_session_server = oc.origin
+    cfg.web_session_pins_file = pins
+    return cfg
+
+
+def _write_pins(pins: Path, *entries: str) -> None:
+    pins.write_text("# lead pins\n" + "\n".join(entries) + "\n", encoding="utf-8")
+
+
+def test_lead_names_resolve_pins_and_web_leads_aliases(tmp_path: Path) -> None:
+    from amaryl.config import LeadMetaConfig
+    from amaryl.opencode_leads import is_lead_target, lead_names, resolve_lead_session
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    oc = FakeOpenCodeServer()
+    pins = tmp_path / "tab-sessions"
+    try:
+        _write_pins(pins, "lead-alpha=ses_alpha0001", "not a pin", "lead-broken=nope", "gamma=ses_gamma0001")
+        cfg = _lead_cfg(tmp_path, repo, oc, pins)
+        cfg.web_leads = {
+            "gamma": LeadMetaConfig(slug="gamma", lead="gamma-lead", repo="gamma-repo", aliases=["g"]),
+            "orphan": LeadMetaConfig(slug="orphan", lead="nobody"),  # configured but never pinned
+        }
+        names = lead_names(cfg)
+        # Pinned names plus every configured alias of a pinned lead, case-insensitive.
+        assert names["lead-alpha"] == "lead-alpha"
+        assert names["gamma"] == "gamma"
+        assert names["gamma-lead"] == "gamma"
+        assert names["gamma-repo"] == "gamma"
+        assert names["g"] == "gamma"
+        # Invalid pin lines and unpinned configured leads are not addressable.
+        assert "lead-broken" not in names
+        assert "orphan" not in names
+        assert is_lead_target(cfg, "gamma") is True
+        assert is_lead_target(cfg, "LEAD-Alpha") is True
+        assert is_lead_target(cfg, "repo:agy") is False
+        assert is_lead_target(cfg, "orphan") is False
+        assert resolve_lead_session(cfg, "gamma-repo") == "ses_gamma0001"
+        with pytest.raises(KeyError):
+            resolve_lead_session(cfg, "orphan")
+        # A pin added after the lookup table was built is honoured on the next resolve.
+        _write_pins(pins, "lead-alpha=ses_alpha0002")
+        assert resolve_lead_session(cfg, "LEAD-Alpha") == "ses_alpha0002"
+    finally:
+        oc.stop()
+
+
+def test_schedule_create_accepts_lead_target_and_fires_only_to_opencode(tmp_path: Path) -> None:
+    """The Bead's acceptance case: a once schedule for a lead fires straight to :4096."""
+    oc = FakeOpenCodeServer()
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins, "lead-alpha=ses_alpha0001")
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    t0 = int(clock())
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/schedules",
+                json={"target": "lead-alpha", "prompt": "PR-merge status check", "kind": "once", "spec": "in 1m"},
+            )
+            assert created.status_code == 201, created.text
+            sched = created.json()["schedule"]
+            assert sched["target"] == "lead-alpha"
+            assert sched["status"] == "active"
+            assert sched["next_run_at"] == t0 + 60
+
+            # Listed like any schedule, filterable by the lead name.
+            rows = client.get("/schedules", params={"target": "lead-alpha"}).json()["schedules"]
+            assert [r["id"] for r in rows] == [sched["id"]]
+            assert client.get("/schedules", params={"target": "repo:agy"}).json()["schedules"] == []
+
+            # Not yet due: nothing has been sent anywhere.
+            assert oc.prompt_posts() == []
+            assert _read_methods(log_path) == []
+
+            # Fire it through the real scheduler loop on the daemon's own clock.
+            clock.advance(61)
+            app.state.schedule_scheduler.wake()
+            # The firing row is the completion signal: the schedule is marked completed
+            # when it is claimed, before delivery finishes.
+            store = app.state.agy_manager._queue
+            _wait_until(lambda: [f["status"] for f in store.list_schedule_firings(sched["id"])] == ["fired"])
+
+            posts = oc.prompt_posts()
+            assert len(posts) == 1
+            assert posts[0]["path"] == "/api/session/ses_alpha0001/prompt"
+            assert posts[0]["body"] == {"text": "PR-merge status check", "delivery": "queue", "resume": True}
+
+            final = client.get("/schedules").json()["schedules"][0]
+            assert final["status"] == "completed"
+            assert final["runs_completed"] == 1
+            assert final["last_status"] == "fired"
+            firings = app.state.agy_manager._queue.list_schedule_firings(sched["id"])
+            assert [f["status"] for f in firings] == ["fired"]
+            assert firings[0]["detail"] == "queued"
+
+            # Zero *:agy traffic: the ACP subprocess was never asked to do anything,
+            # and no nudge was queued into the ACP FIFO store.
+            assert _read_methods(log_path) == []
+            assert app.state.agy_manager._queue.list_pending() == []
+    finally:
+        oc.stop()
+
+
+def test_lead_schedule_persists_in_sqlite_across_daemon_restart(tmp_path: Path) -> None:
+    """A pending lead-targeted schedule survives an amaryl-acp restart and still fires."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sock = tmp_path / "agy-acp.sock"
+    log_path = tmp_path / "acp-methods.jsonl"
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins, "lead-alpha=ses_alpha0001")
+    clock = FakeClock(1_700_000_000.0)
+    oc = FakeOpenCodeServer()
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        textwrap.dedent(
+            f"""\
+            [agy]
+            enabled = true
+            mode = "daemon"
+            sessions_file = "{(tmp_path / 'agy-sessions.json').as_posix()}"
+            queue_db = "{(tmp_path / 'acp-queue.sqlite').as_posix()}"
+            control_socket = "{sock.as_posix()}"
+
+            [agy.targets]
+            "repo:agy" = "{repo.as_posix()}"
+
+            [web]
+            session_server = "{oc.origin}"
+            session_pins_file = "{pins.as_posix()}"
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli_main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    daemon = RunningScheduleDaemon(cfg, sock, [sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        daemon.start()
+        # `amaryl schedule create --target <lead> --once "in 1m" --prompt "..."` over the socket.
+        code, out, err = _run_cli(
+            [
+                "schedule", "create", "--config", str(cfg_path), "--target", "lead-alpha",
+                "--once", "in 1m", "--prompt", "check the deploy", "--json",
+            ]
+        )
+        assert code == 0, err
+        created = json.loads(out)
+        assert created["ok"] is True and created["daemon_connected"] is True
+        assert created["target"] == "lead-alpha" and created["kind"] == "once"
+        schedule_id = int(created["id"])
+
+        # An unregistered name is still refused with a helpful error.
+        code, out, err = _run_cli(
+            ["schedule", "create", "--config", str(cfg_path), "--target", "not-registered",
+             "--once", "in 1m", "--prompt", "x", "--json"]
+        )
+        assert code == 1
+        assert "Unknown ACP target" in json.loads(out)["detail"]
+
+        # It is durably stored in acp-queue.sqlite before anything fires.
+        with sqlite3.connect(tmp_path / "acp-queue.sqlite") as db:
+            row = db.execute(
+                "SELECT target, prompt, kind, spec, status FROM schedules WHERE id = ?", (schedule_id,)
+            ).fetchone()
+        assert row == ("lead-alpha", "check the deploy", "once", "in 1m", "active")
+        assert oc.prompt_posts() == []
+
+        # Restart the daemon: the pending schedule is still listed and fires on time.
+        daemon.stop()
+        daemon = RunningScheduleDaemon(cfg, sock, [sys.executable, str(fake_script), str(log_path)], clock=clock)
+        daemon.start()
+        listed = _run_cli(["schedule", "list", "--config", str(cfg_path), "--target", "lead-alpha", "--json"])
+        assert listed[0] == 0, listed[2]
+        rows = json.loads(listed[1])["schedules"]
+        assert [r["id"] for r in rows] == [schedule_id]
+        assert rows[0]["status"] == "active"
+
+        clock.advance(61)
+        daemon.wake()
+        _wait_until(lambda: len(oc.prompt_posts()) == 1)
+        posts = oc.prompt_posts()
+        assert posts[0]["path"] == "/api/session/ses_alpha0001/prompt"
+        assert posts[0]["body"]["delivery"] == "queue"
+
+        # Cancel is idempotent for the already-completed schedule; still listed.
+        code, out, err = _run_cli(["schedule", "cancel", str(schedule_id), "--config", str(cfg_path), "--json"])
+        assert code == 0, err
+        assert json.loads(out)["status"] == "completed"
+
+        # No ACP session was ever loaded or prompted for the lead schedule.
+        acp_methods = [m["method"] for m in _read_methods(log_path)]
+        assert "session/prompt" not in acp_methods
+        assert "session/load" not in acp_methods
+    finally:
+        daemon.stop()
+        oc.stop()
+
+
+def test_lead_schedule_records_error_when_opencode_is_down_without_touching_acp(tmp_path: Path) -> None:
+    """A dead :4096 never redirects a lead firing onto an :agy chair; it is recorded as an error."""
+    oc = FakeOpenCodeServer()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins, "lead-alpha=ses_alpha0001")
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    clock = FakeClock(1_700_000_000.0)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/schedules",
+                json={"target": "lead-alpha", "prompt": "x", "kind": "every", "spec": "1m"},
+            )
+            assert created.status_code == 201
+            sid = created.json()["id"]
+            # Kill OpenCode, then fire: the scheduler loop survives and records the failure.
+            oc.stop()
+            clock.advance(61)
+            results = asyncio.run(app.state.schedule_scheduler.run_once(clock()))
+            assert len(results) == 1
+            assert results[0]["ok"] is False
+            assert "OpenCode" in results[0]["detail"]
+            row = client.get("/schedules").json()["schedules"][0]
+            assert row["status"] == "active"  # every-schedule keeps its next tick
+            assert row["last_status"] == "error"
+            firings = app.state.agy_manager._queue.list_schedule_firings(sid)
+            assert firings[0]["status"] == "error"
+            assert _read_methods(log_path) == []
+    finally:
+        try:
+            oc.stop()
+        except Exception:
+            pass
+
+
+def test_lead_and_agy_schedules_coexist_and_route_independently(tmp_path: Path) -> None:
+    """ACP schedules keep their exact delivery path while a lead schedule fires beside them."""
+    oc = FakeOpenCodeServer()
+    clock = FakeClock(1_700_000_000.0)
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_SCHEDULE_ACP_SCRIPT, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    log_path = tmp_path / "acp-methods.jsonl"
+    pins = tmp_path / "tab-sessions"
+    _write_pins(pins, "lead-alpha=ses_alpha0001")
+    cfg = _lead_cfg(tmp_path, repo, oc, pins)
+    app = create_acp_app(cfg, command=[sys.executable, str(fake_script), str(log_path)], clock=clock)
+    try:
+        with TestClient(app) as client:
+            agy = client.post(
+                "/schedules",
+                json={"target": "repo:agy", "prompt": "AGY_ONLY_PROMPT", "kind": "once", "spec": "in 1m"},
+            )
+            lead = client.post(
+                "/schedules",
+                json={"target": "lead-alpha", "prompt": "LEAD_ONLY_PROMPT", "kind": "once", "spec": "in 1m"},
+            )
+            assert agy.status_code == 201 and lead.status_code == 201
+            clock.advance(61)
+            app.state.schedule_scheduler.wake()
+            # Wait for both deliveries to land, not merely for the rows to be claimed.
+            _wait_until(
+                lambda: len(oc.prompt_posts()) == 1
+                and sum(1 for m in _read_methods(log_path) if m["method"] == "session/prompt") == 1
+            )
+            assert all(r["status"] == "completed" for r in client.get("/schedules").json()["schedules"])
+            # The lead prompt went to OpenCode only; the agy prompt went to ACP only.
+            assert [h["body"]["text"] for h in oc.prompt_posts()] == ["LEAD_ONLY_PROMPT"]
+            methods = _read_methods(log_path)
+            assert sum(1 for m in methods if "AGY_ONLY_PROMPT" in json.dumps(m.get("params"))) == 1
+            assert not any("LEAD_ONLY_PROMPT" in json.dumps(m) for m in methods)
+    finally:
+        oc.stop()
+
+
 def test_schedule_store_migrates_existing_database_without_losing_old_rows(tmp_path: Path) -> None:
     db_path = tmp_path / "acp-queue.sqlite"
     conn = sqlite3.connect(str(db_path))

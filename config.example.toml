@@ -114,8 +114,12 @@ optional_link_template = ""
 # Optional default lead target slug to focus when Sessions opens with no saved pane state.
 default_lead = ""
 # Optional command template shown when a lead has no pinned conversation ({lead} is substituted).
+# Optional command template shown when a lead has no pinned conversation ({lead} is substituted).
 pin_lead_command = ""
-# Optional path to remote worker-pool hosts.json registry (defaults to ~/.local/state/worker-pool/hosts.json; no-ops when absent).
+# Optional file of `lead=ses_...` pins binding each lead to its OpenCode conversation.
+# A pinned lead is also a valid `amaryl schedule create --target <lead>` target: the firing
+# is queued straight into that lead's OpenCode session and never wakes an :agy chair.
+# session_pins_file = "~/.config/amaryl/tab-sessions"# Optional path to remote worker-pool hosts.json registry (defaults to ~/.local/state/worker-pool/hosts.json; no-ops when absent).
 # Env override: AMARYL_WORKER_POOL_STATE.
 # worker_pool_state = "~/.local/state/worker-pool/hosts.json"
 
