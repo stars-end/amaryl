@@ -389,6 +389,26 @@ def _bd_json(cfg: BoardConfig, args: list[str], *, strict: bool = True) -> list[
     return result.rows
 
 
+def load_issue(cfg: BoardConfig, issue_id: str) -> dict[str, Any] | None:
+    """Authoritative single-Bead record (`show --json`), or None when unreadable."""
+    try:
+        safe_id = validate_bead_id(issue_id)
+    except ValueError:
+        return None
+    if cfg.demo:
+        raw = load_demo_raw()
+        by_id = {str(x.get("id")): x for x in [*raw["gates"], *raw["issues"]] if x.get("id")}
+        item = by_id.get(safe_id)
+        return dict(item) if isinstance(item, dict) else None
+    try:
+        shown = _bd_json(cfg, ["--readonly", "show", safe_id, "--json"], strict=False)
+    except Exception:
+        return None
+    if not shown or not isinstance(shown[0], dict) or not shown[0].get("id"):
+        return None
+    return dict(shown[0])
+
+
 def issue_revision(updated_at: Any, comment_count: int | None) -> str:
     """Card revision: `bd comments add` does not bump `updated_at`, so a comment
     count is its second half (`<updated_at>#<count>`); unknown count = bare stamp."""

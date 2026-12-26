@@ -8,13 +8,14 @@ to all connected browsers.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import asyncio
 import hashlib
 import json
 from typing import Any, Callable
 
-from .. import __version__, rexapi
+from .. import __version__, backend, rexapi
 from ..alert_priority import AlertPriorityService
 from ..backend import age_text, human_status, load_state, local_time, parse_time, stamp_now, utc_now
 from ..config import BoardConfig
@@ -941,6 +942,24 @@ class BoardPoller:
             await asyncio.to_thread(self._maintain_effectiveness, board)
             return work
 
+    def _load_effectiveness_issues(self, issue_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Authoritative Bead records for pending asks, bounded and fail-open per id."""
+        ids = [str(i) for i in dict.fromkeys(issue_ids) if str(i or "").strip()]
+        if not ids:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=min(4, len(ids))) as pool:
+            futs = {pool.submit(backend.load_issue, self.cfg, iid): iid for iid in ids}
+            for fut in as_completed(futs):
+                iid = futs[fut]
+                try:
+                    item = fut.result()
+                except Exception:
+                    item = None
+                if isinstance(item, dict) and item.get("id"):
+                    out[iid] = item
+        return out
+
     def _maintain_effectiveness(self, board: dict[str, Any]) -> None:
         """Score pending Founder Board answers and take a missed-intervention sample.
 
@@ -956,7 +975,13 @@ class BoardPoller:
                     if isinstance(issue, dict) and issue.get("id"):
                         issues.append(issue)
         try:
-            maintain(store, issues=issues, cfg=self.cfg)
+            maintain(
+                store,
+                issues=issues,
+                cfg=self.cfg,
+                load_issues=self._load_effectiveness_issues,
+                load_comments=lambda rows: backend.comments_for(self.cfg, rows),
+            )
         except Exception:
             pass
 

@@ -36,6 +36,9 @@ KILL_SWITCH_ENV = "AMARYL_EFFECTIVENESS"
 RETENTION_DAYS = 180
 MISSED_SAMPLE_INTERVAL = timedelta(hours=6)
 MISSED_SAMPLE_LIMIT = 8
+# Cap authoritative Bead reads per maintenance pass so a large backlog cannot
+# stall the board refresh; older pending asks are resolved first over later passes.
+PENDING_LOAD_LIMIT = 100
 
 INTENTS = ("resume", "stop", "defer", "reroute", "investigate", "escalate")
 OUTCOMES = ("pending", "met", "ignored", "contradicted", "inconclusive")
@@ -124,7 +127,9 @@ def _progressed(before: dict[str, Any], after: dict[str, Any]) -> bool:
         return True
     b_meta = before.get("metadata") if isinstance(before.get("metadata"), dict) else {}
     a_meta = after.get("metadata") if isinstance(after.get("metadata"), dict) else {}
-    return bool(a_meta.get("pr_number")) and a_meta.get("pr_number") != b_meta.get("pr_number")
+    a_pr = str(a_meta.get("pr_number") or "")
+    b_pr = str(b_meta.get("pr_number") or "")
+    return bool(a_pr) and a_pr != b_pr
 
 
 def outcome_for(intent: str, before: dict[str, Any], after: dict[str, Any], *, owner_acted: bool) -> tuple[str, str]:
@@ -613,6 +618,23 @@ class EffectivenessStore:
             finally:
                 conn.close()
 
+    def pending_ask_ids(self, *, limit: int = PENDING_LOAD_LIMIT) -> list[str]:
+        """Ask ids still awaiting a score, oldest first, capped at ``limit``."""
+        if not self.db_path.exists() or limit <= 0:
+            return []
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT ask_id, MIN(answered_at) AS first_at FROM interventions "
+                    "WHERE outcome = 'pending' AND kind = 'ask' GROUP BY ask_id "
+                    "ORDER BY first_at, ask_id LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+                return [str(r["ask_id"]) for r in rows if r["ask_id"]]
+            finally:
+                conn.close()
+
     def answered_at(self, ask_id: str) -> datetime | None:
         if not self.db_path.exists():
             return None
@@ -659,10 +681,16 @@ def maintain(
     comments_by_id: dict[str, list[dict[str, Any]]] | None = None,
     cfg: Any = None,
     now: datetime | None = None,
+    load_issues: Callable[[list[str]], dict[str, dict[str, Any]]] | None = None,
+    load_comments: Callable[[list[dict[str, Any]]], dict[str, list[dict[str, Any]]]] | None = None,
 ) -> dict[str, int]:
     """One periodic pass over current Beads: score pending answers against the
     execution signals on the Bead they unblocked, and take a missed-intervention
     sample when one is due. Returns ``{"resolved", "sampled"}``.
+
+    When ``load_issues`` is provided, pending ask ids are read from that
+    authoritative source (bounded by ``PENDING_LOAD_LIMIT``) instead of relying
+    on the board snapshot, which omits closed asks and strips metadata.
     """
     from .asks import _is_automated_comment, _moved  # noqa: PLC0415 - avoids an import cycle
 
@@ -673,13 +701,48 @@ def maintain(
     comments_by_id = {clean_id(k): v for k, v in (comments_by_id or {}).items()}
     answered_ids = set(store.answered_ids())
 
+    try:
+        pending_ids = store.pending_ask_ids(limit=PENDING_LOAD_LIMIT) if (load_issues or load_comments) else []
+    except Exception:
+        pending_ids = []
+    authoritative: dict[str, dict[str, Any]] = {}
+    if load_issues is not None and pending_ids:
+        try:
+            loaded = load_issues(list(pending_ids))
+        except Exception:
+            loaded = {}
+        if isinstance(loaded, dict):
+            for key, item in loaded.items():
+                if isinstance(item, dict) and item.get("id"):
+                    iid = clean_id(item.get("id") or key)
+                    if iid:
+                        authoritative[iid] = item
+    if load_comments is not None:
+        targets: list[dict[str, Any]] = []
+        for iid in pending_ids:
+            item = authoritative.get(iid)
+            if item is None and load_issues is None:
+                item = by_id.get(iid)
+            if isinstance(item, dict) and item.get("id"):
+                targets.append(item)
+        if targets:
+            try:
+                loaded_comments = load_comments(targets)
+            except Exception:
+                loaded_comments = {}
+            if isinstance(loaded_comments, dict):
+                for key, rows in loaded_comments.items():
+                    if isinstance(rows, list):
+                        comments_by_id[clean_id(key)] = rows
+
     def _loader(ask_id: str) -> dict[str, Any] | None:
-        item = by_id.get(ask_id)
+        item = authoritative.get(ask_id) if load_issues is not None else by_id.get(ask_id)
         if item is None:
             return None
         answered = store.answered_at(ask_id)
-        acted = answered is not None and _moved(item, answered, timedelta(0), comments=comments_by_id.get(ask_id), cfg=cfg)
-        owner_comments = sum(1 for c in comments_by_id.get(ask_id) or [] if not _is_automated_comment(c, cfg))
+        rows = comments_by_id.get(ask_id)
+        acted = answered is not None and _moved(item, answered, timedelta(0), comments=rows, cfg=cfg)
+        owner_comments = sum(1 for c in rows or [] if not _is_automated_comment(c, cfg))
         return {**item, "_owner_comments": owner_comments, "_owner_acted": acted}
 
     resolved = store.resolve_pending(_loader)

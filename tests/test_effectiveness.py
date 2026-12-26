@@ -304,6 +304,174 @@ def test_maintain_finds_a_disappeared_blocker_on_the_next_sample(tmp_path: Path)
     assert [s["kind"] for s in store.samples()] == ["disappeared_blocker"]
 
 
+def test_maintain_resolves_closed_pending_ask_absent_from_board_snapshot(tmp_path: Path) -> None:
+    """A closed ask missing from the board's all_issues still scores via the
+    authoritative Bead record instead of staying pending forever."""
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-absent", body="Stop", blocked={"id": "w-1", "status": "in_progress"}, answered_at=NOW,
+    )
+    asked: list[list[str]] = []
+
+    def load_issues(ids: list[str]) -> dict[str, dict[str, object]]:
+        asked.append(list(ids))
+        return {
+            iid: {"id": iid, "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=2))}
+            for iid in ids
+        }
+
+    out = maintain(store, issues=[{"id": "w-other", "status": "open"}], cfg=None,
+                   now=NOW + timedelta(hours=1), load_issues=load_issues)
+    assert asked == [["g-absent"]]
+    assert out["resolved"] == 1
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["stop"]["met"] == 1
+    assert s["interventions"]["stop"]["pending"] == 0
+
+
+def test_poller_maintain_resolves_absent_closed_ask_from_authoritative_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import amaryl.backend as backend
+    from amaryl.web.poller import BoardPoller
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-absent", body="Stop", blocked={"id": "w-1", "status": "in_progress"}, answered_at=NOW,
+    )
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state")
+    poller = BoardPoller(cfg)
+    poller.effectiveness = store
+    seen: list[str] = []
+
+    def fake_load_issue(_cfg: BoardConfig, issue_id: str) -> dict[str, object]:
+        seen.append(issue_id)
+        return {"id": issue_id, "status": "closed", "updated_at": _iso(NOW + timedelta(minutes=5))}
+
+    monkeypatch.setattr(backend, "load_issue", fake_load_issue)
+    monkeypatch.setattr(backend, "comments_for", lambda _cfg, rows: {str(r["id"]): [] for r in rows})
+    poller._maintain_effectiveness({
+        "all_issues": [{"id": "w-other", "status": "open"}],
+        "lanes": [],
+    })
+    assert seen == ["g-absent"]
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["stop"]["met"] == 1
+    assert s["interventions"]["stop"]["pending"] == 0
+
+
+def test_maintain_detects_pr_number_progress_from_authoritative_metadata(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-pr", body="Yes", blocked={"id": "w-pr", "status": "open"}, answered_at=NOW,
+    )
+    after = {
+        "id": "g-pr",
+        "status": "open",
+        "updated_at": _iso(NOW + timedelta(minutes=3)),
+        "metadata": {"pr_number": 42},
+    }
+    out = maintain(store, issues=[], cfg=None, now=NOW + timedelta(hours=1),
+                   load_issues=lambda ids: {iid: dict(after) for iid in ids})
+    assert out["resolved"] == 1
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"]["resume"]["met"] == 1
+    assert s["interventions"]["resume"]["pending"] == 0
+
+
+@pytest.mark.parametrize(
+    "body,intent",
+    [
+        ("Investigate the flaky test", "investigate"),
+        ("Escalate to the founder", "escalate"),
+    ],
+)
+def test_maintain_uses_owner_comments_for_investigate_and_escalate(
+    tmp_path: Path, body: str, intent: str,
+) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-comment", body=body, blocked={"id": "w-comment", "status": "in_progress"}, answered_at=NOW,
+    )
+    after = {"id": "g-comment", "status": "in_progress", "updated_at": _iso(NOW + timedelta(minutes=1))}
+    comment = {
+        "id": "c-1",
+        "author": "owner",
+        "created_at": _iso(NOW + timedelta(minutes=2)),
+        "text": "Checked and reported back",
+    }
+    out = maintain(
+        store,
+        issues=[],
+        cfg=None,
+        now=NOW + timedelta(hours=1),
+        load_issues=lambda ids: {iid: dict(after) for iid in ids},
+        load_comments=lambda rows: {str(r["id"]): [comment] for r in rows},
+    )
+    assert out["resolved"] == 1
+    s = store.summary(now=NOW + timedelta(hours=1))
+    assert s["interventions"][intent]["met"] == 1
+
+
+def test_maintain_authoritative_resolution_keeps_sampling_and_summary_shape(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-ask", body="Yes", blocked={"id": "w-ask", "status": "open"}, answered_at=NOW,
+    )
+    issues = [{"id": "w-missed", "status": "in_progress", "metadata": {"red_zone": "spend"}}]
+    out = maintain(
+        store,
+        issues=issues,
+        cfg=None,
+        now=NOW + timedelta(hours=7),
+        load_issues=lambda ids: {
+            iid: {
+                "id": iid,
+                "status": "in_progress",
+                "updated_at": _iso(NOW + timedelta(minutes=1)),
+                "metadata": {"pr_number": 9},
+            }
+            for iid in ids
+        },
+    )
+    assert out == {"resolved": 1, "sampled": 1}
+    s = store.summary(now=NOW + timedelta(hours=8))
+    assert s["interventions"]["resume"]["met"] == 1
+    assert s["missed_samples"]["pending"] == 1
+    assert store.samples()[0]["kind"] == "unauthorized_consequential_decision"
+
+
+def test_maintain_isolates_authoritative_loader_failures(tmp_path: Path) -> None:
+    from amaryl.effectiveness import maintain
+
+    store = _store(tmp_path)
+    store.record_answer(
+        None, ask_id="g-fail", body="Yes", blocked={"id": "w-fail", "status": "open"}, answered_at=NOW,
+    )
+
+    def boom(_ids: list[str]) -> dict[str, dict[str, object]]:
+        raise RuntimeError("bead read failed")
+
+    out = maintain(
+        store,
+        issues=[{"id": "w-missed", "status": "in_progress", "metadata": {"red_zone": "spend"}}],
+        cfg=None,
+        now=NOW + timedelta(hours=7),
+        load_issues=boom,
+    )
+    assert out == {"resolved": 0, "sampled": 1}
+    s = store.summary(now=NOW + timedelta(hours=8))
+    assert s["interventions"]["resume"]["pending"] == 1
+    assert s["missed_samples"]["pending"] == 1
+
 # --- Contract v1.1 explicit intents --------------------------------------------
 
 
