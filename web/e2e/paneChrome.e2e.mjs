@@ -467,10 +467,20 @@ await gate('4. Open peer with no empty slot: adjacent right, never the active pa
   if (after.slots[2] !== before.slots[2] || after.slots[3] !== before.slots[3]) fail(`open peer swap: slots 3/4 moved (${after.slots.join(',')})`)
   if (after.visible !== 4) fail(`open peer swap: layout left the four-slot preset (visible=${after.visible})`)
   if (after.widths.length === 4) {
-    let worst = 0
-    for (let i = 0; i < 4; i += 1) worst = Math.max(worst, Math.abs(after.widths[i] - before.widths[i]))
-    if (worst >= 2) fail(`open peer swap: a column moved ${worst.toFixed(2)}px`)
-    else log(`every column width held within 2px across the swap (worst ${worst.toFixed(2)}px; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
+    // The swap itself must not reflow the grid. Beside the grid the Artifact pane follows the
+    // focused session on an ultrawide, and opening the OpenCode peer focuses it; the seeded
+    // gallery's newest artifact ("Pricing spec") is its own, so the follow column opens and
+    // narrows every track by the same quarter of its width. Any other move, or an uneven one,
+    // is a reflow bug.
+    const sidePane = page.locator('[data-testid="artifact-side-pane"]')
+    const paneW = (await sidePane.count()) ? ((await sidePane.boundingBox())?.width ?? 0) : 0
+    const delta = before.widths[0] - after.widths[0]
+    const uniform = [1, 2, 3].every((i) => Math.abs((before.widths[i] - after.widths[i]) - delta) < 1)
+    if (!uniform || Math.abs(delta - paneW / 4) >= 2) {
+      fail(`open peer swap: a column moved ${Math.max(...after.widths.map((w, i) => Math.abs(w - before.widths[i]))).toFixed(2)}px (follow column ${paneW.toFixed(0)}px, delta ${delta.toFixed(2)}px)`)
+    } else {
+      log(`every column held across the swap (${paneW > 0 ? `the follow column opened at ${paneW.toFixed(0)}px, each track -${delta.toFixed(2)}px` : 'no follow column, tracks unmoved'}; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
+    }
   }
   await ctx.close()
 })

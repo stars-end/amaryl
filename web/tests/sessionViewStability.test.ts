@@ -30,23 +30,9 @@ describe('SessionCanvas: active slot only changes on pointer/focus/shortcut', ()
   it('has no scroll-capture handler that sets the active slot', () => {
     assert.equal(canvas.includes('onScrollCapture'), false)
   })
-  it('sets the active slot on the click and on focus inside a pane, never mid-press', () => {
-    // A press can move the focus into a pane, and the active pane changes the workspace around
-    // it (the Artifact pane follows the focused session). That must not happen between the
-    // pointer going down and coming up, or the click lands wherever the control moved to: the
-    // click that ends the gesture activates, and so does a focus with no pointer held.
-    assert.equal(canvas.includes('onPointerDownCapture={() => panes.setActiveIndex(index)}'), false)
-    assert.match(canvas, /onClickCapture=\{\(\) => panes\.setActiveIndex\(index\)\}/)
-    const focus = canvas.indexOf('onFocusCapture={() => {')
-    assert.ok(focus >= 0, 'no focus capture handler on a pane')
-    const body = canvas.slice(focus, canvas.indexOf('}}', focus))
-    assert.match(body, /if \(!pointerHeldRef\.current\) panes\.setActiveIndex\(index\)/)
-    // The pointer-held flag tracks the whole press, window-wide, and is released on every way
-    // a press can end (up, cancel, the window losing focus).
-    for (const event of ['pointerdown', 'pointerup', 'pointercancel']) {
-      assert.ok(canvas.includes(`window.addEventListener('${event}',`), `no window ${event} listener`)
-    }
-    assert.ok(canvas.includes("window.addEventListener('blur', release)"), 'the held flag is not released on blur')
+  it('sets the active slot on pointerdown and focus inside a pane', () => {
+    assert.match(canvas, /onFocusCapture=\{\(\) => panes\.setActiveIndex\(index\)\}/)
+    assert.match(canvas, /onPointerDownCapture=\{\(\) => panes\.setActiveIndex\(index\)\}/)
   })
   it('App maps Cmd+1..4 on the session route to setActiveIndex (no Shift: Shift+digits place)', () => {
     const i = app.indexOf("if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session')")

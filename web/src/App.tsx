@@ -125,6 +125,7 @@ import {
   saveReviewedArtifacts,
   type ArtifactPaneChoice,
 } from './lib/feedDock'
+import { useHeldWhilePointer } from './lib/pointerHold'
 import { sessionWidgetStore, useSessionWidgetMessage } from './sessions/sessionWidgetStore'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
@@ -1181,7 +1182,12 @@ export function App() {
   // panes report to (sessions/sessionWidgetStore.ts), so the pane follows a live turn as it
   // arrives without the Inbox re-reading anything.
   const focusedTarget = route.name === 'session' ? panes.slots[panes.activeSlot]?.targetName ?? null : null
-  const focusedWidgetMessage = useSessionWidgetMessage(focusedTarget)
+  // The session the Artifact pane follows: the focused one, held still while a pointer press is
+  // in progress (lib/pointerHold.ts). A press activates its pane on pointerdown; the follow
+  // column opening, closing or switching before the click landed would reflow the grid under
+  // the pointer and the click would miss its control. It follows right after the click.
+  const followedTarget = useHeldWhilePointer(focusedTarget)
+  const followedWidgetMessage = useSessionWidgetMessage(followedTarget)
   // A session that leaves the open slots stops being followed: its widget report goes with
   // it, so reopening that session starts from its fresh transcript, not an old turn. (A
   // layout change remounts the pane but keeps the slot, so the report survives that.)
@@ -1202,22 +1208,22 @@ export function App() {
         openedId: sidePaneArtifactId,
         artifacts,
         targets,
-        focusedTarget,
+        focusedTarget: followedTarget,
         follow: sidePaneFollows,
-        widgetMessage: focusedWidgetMessage,
+        widgetMessage: followedWidgetMessage,
       }),
-    [sidePaneArtifactId, artifacts, targets, focusedTarget, sidePaneFollows, focusedWidgetMessage],
+    [sidePaneArtifactId, artifacts, targets, followedTarget, sidePaneFollows, followedWidgetMessage],
   )
   const sidePaneManifest = sidePaneContent?.kind === 'artifact' ? sidePaneContent.manifest : null
   // True while the pane shows the focused session's widgets: its transcript then leaves them out.
   const sidePaneShowsWidgets =
-    sidePaneContent?.kind === 'widgets' && Boolean(focusedWidgetMessage) && sidePaneContent.messageId === focusedWidgetMessage?.messageId
+    sidePaneContent?.kind === 'widgets' && Boolean(followedWidgetMessage) && sidePaneContent.messageId === followedWidgetMessage?.messageId
   // The session label for a widgets pane, as the Inbox names it (the pane's own header does this
   // for an artifact from its manifest).
   const focusedLabel = onSessionRoute
     ? (() => {
-        const t = targets?.find((x) => x.target_name === focusedTarget)
-        return t?.window_label || t?.session_title || focusedTarget?.replace(/:(oc|agy)$/, '') || ''
+        const t = targets?.find((x) => x.target_name === followedTarget)
+        return t?.window_label || t?.session_title || followedTarget?.replace(/:(oc|agy)$/, '') || ''
       })()
     : ''
   // True while the open pane is the whole screen (the phone tier): the workspace's measured
@@ -3737,8 +3743,8 @@ export function App() {
                 : {
                     kind: 'widgets',
                     title: focusedLabel,
-                    sessionLabel: focusedTarget ?? '',
-                    widgets: focusedWidgetMessage?.widgets ?? [],
+                    sessionLabel: followedTarget ?? '',
+                    widgets: followedWidgetMessage?.widgets ?? [],
                   }
             }
             viewportWidth={workspaceWidth}
