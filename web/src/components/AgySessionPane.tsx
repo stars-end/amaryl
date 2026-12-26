@@ -191,7 +191,8 @@ export const AgySessionPane = memo(function AgySessionPane({
 
   const messages = snap?.messages || []
   // The Artifact pane's auto-follow reads this pane's latest widget message from here.
-  useReportSessionWidgets(target, messages, active)
+  // `null` until the snapshot has loaded: a remount must not withdraw the session's report.
+  useReportSessionWidgets(target, snap ? messages : null, active)
   const xrayStats = useMemo(
     () =>
       normalizeContextXray(undefined, {

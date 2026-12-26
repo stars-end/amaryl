@@ -43,7 +43,7 @@
  *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen; `/api/pane-input` then records each send and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), or a 400 with `fail=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
  *   POST /__fixture/transcript[&off=1]        give the OpenCode lead `ses_orchid_bay` a five-prompt transcript (off through `/__fixture/reset`), so prompt navigation and Quote-to-Reply have several turns to act on
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
- *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, and an ACP -32003 quota error (off through `/__fixture/reset`)
+ *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1&widgets=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, an ACP -32003 quota error, and a raw-fence widget turn (off through `/__fixture/reset`)
  *   POST /__fixture/session-media[&mode=<paged|404|503>&kinds=<all|image>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`; `kinds=image` is an images-only index): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
  */
 import { createHash } from 'node:crypto'
@@ -55,6 +55,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureBundle } from '../ensure-bundle.mjs'
 import { accountFixture, activeGroups } from './agyAccountFixture.mjs'
+import { RAW_FENCE_MESSAGE, RAW_FENCE_USER } from './widgetFixtures.mjs'
 import {
   ARTIFACT_ANNOTATE_FIXTURE_PATH,
   ARTIFACT_ANNOTATE_PNG,
@@ -847,7 +848,7 @@ const streams = new Map() // target -> { messages, chunks, clients:Set<res> }
  *   quota     an ACP -32003 / provider.quota error on the lumen-park agy session
  * Only the synthetic lumen-park lead/buddy is decorated, so every other spec keeps its fixture.
  */
-const sessionInsights = { xray: false, thinking: false, quota: false }
+const sessionInsights = { xray: false, thinking: false, quota: false, widgets: false }
 const INSIGHT_TARGET_AGY = 'lumen-park:agy'
 const INSIGHT_SESSION_OC = 'ses_lumen_park'
 const INSIGHT_THINKING_TITLE = 'Tracing the fixture session route'
@@ -918,11 +919,25 @@ function agyInsightMessages(messages) {
   return out
 }
 
+/**
+ * Append the raw-fence widget turn (widgetFixtures.mjs) to a transcript: an assistant
+ * reply whose text still carries its `amaryl-widget` fences, with the validated ones in
+ * `widgets[]` and the rejected one only in `widget_rejections[]`, exactly as the server
+ * attaches them. The id is prefixed per session so two fixtures never share a message id.
+ */
+function withRawWidgetFences(messages, prefix) {
+  const out = messages.map((m) => ({ ...m }))
+  out.push({ ...RAW_FENCE_USER, id: `${prefix}-${RAW_FENCE_USER.id}`, at: agoMin(12) })
+  out.push({ ...RAW_FENCE_MESSAGE, id: `${prefix}-${RAW_FENCE_MESSAGE.id}`, at: agoMin(10) })
+  return out
+}
+
 function decorateAgySnapshot(snap) {
-  if (!sessionInsights.xray && !sessionInsights.thinking && !sessionInsights.quota) return snap
+  if (!sessionInsights.xray && !sessionInsights.thinking && !sessionInsights.quota && !sessionInsights.widgets) return snap
   if (snap.target_name !== INSIGHT_TARGET_AGY) return snap
   const out = { ...snap }
   let messages = snap.messages
+  if (sessionInsights.widgets) messages = withRawWidgetFences(messages, 'agy')
   if (sessionInsights.xray) {
     out.usage = { used: 82000, size: 128000 }
     messages = agyInsightMessages(messages)
@@ -944,9 +959,10 @@ function decorateAgySnapshot(snap) {
 }
 
 function decorateOpenCodeSnapshot(snap) {
-  if (!sessionInsights.xray && !sessionInsights.thinking && !sessionInsights.quota) return snap
+  if (!sessionInsights.xray && !sessionInsights.thinking && !sessionInsights.quota && !sessionInsights.widgets) return snap
   if (snap.session_id !== INSIGHT_SESSION_OC) return snap
   const out = { ...snap }
+  if (sessionInsights.widgets) out.messages = withRawWidgetFences(snap.messages, 'oc')
   if (sessionInsights.xray) {
     out.model = 'fixture-model'
     out.cost = 0.42
@@ -3013,9 +3029,9 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/session-insights') {
       if (url.searchParams.get('off') === '1') {
-        Object.assign(sessionInsights, { xray: false, thinking: false, quota: false })
+        Object.assign(sessionInsights, { xray: false, thinking: false, quota: false, widgets: false })
       } else {
-        for (const key of ['xray', 'thinking', 'quota']) {
+        for (const key of ['xray', 'thinking', 'quota', 'widgets']) {
           if (!url.searchParams.has(key)) continue
           const raw = url.searchParams.get(key)
           sessionInsights[key] = raw !== '0' && raw !== 'false'
@@ -3041,7 +3057,7 @@ const server = createServer(async (req, res) => {
       holdGateAnswer = null
       reviewFixture = 'valid'
       Object.assign(agyAccounts, { on: false, active: 'primary', spare: false, fail: false })
-      Object.assign(sessionInsights, { xray: false, thinking: false, quota: false })
+      Object.assign(sessionInsights, { xray: false, thinking: false, quota: false, widgets: false })
       leadDisplayNames.on = false
       capacityFixture.on = false
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, target: '', sends: [] })

@@ -195,8 +195,9 @@ export const OpenCodeSessionPane = memo(function OpenCodeSessionPane({
 
   const messages = snap?.messages || []
   // The Artifact pane's auto-follow reads this pane's latest widget message from here, by
-  // the target name the Inbox and the side pane know the session by.
-  useReportSessionWidgets(targetName || '', messages, active && Boolean(targetName))
+  // the target name the Inbox and the side pane know the session by. `null` until the
+  // snapshot has loaded: a remount must not withdraw the session's report.
+  useReportSessionWidgets(targetName || '', snap ? messages : null, active && Boolean(targetName))
   const xrayStats = useMemo(
     () =>
       normalizeContextXray(snap?.context_stats, {

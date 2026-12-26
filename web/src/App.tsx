@@ -125,7 +125,7 @@ import {
   saveReviewedArtifacts,
   type ArtifactPaneChoice,
 } from './lib/feedDock'
-import { useSessionWidgetMessage } from './sessions/sessionWidgetStore'
+import { sessionWidgetStore, useSessionWidgetMessage } from './sessions/sessionWidgetStore'
 import { ReviewView } from './views/ReviewView'
 import type { GateResolution, VerdictDraft } from './lib/reviewVerdict'
 import { listArtifacts } from './api'
@@ -1182,6 +1182,13 @@ export function App() {
   // arrives without the Inbox re-reading anything.
   const focusedTarget = route.name === 'session' ? panes.slots[panes.activeSlot]?.targetName ?? null : null
   const focusedWidgetMessage = useSessionWidgetMessage(focusedTarget)
+  // A session that leaves the open slots stops being followed: its widget report goes with
+  // it, so reopening that session starts from its fresh transcript, not an old turn. (A
+  // layout change remounts the pane but keeps the slot, so the report survives that.)
+  const openSlotTargets = panes.slots.map((s) => s?.targetName ?? '').filter(Boolean).join('\n')
+  useEffect(() => {
+    sessionWidgetStore.retain(openSlotTargets ? openSlotTargets.split('\n') : [])
+  }, [openSlotTargets])
   // Auto-follow only where the pane is a column beside the session. On the phone tier it is the
   // whole screen, so following there would bury the transcript under every widget that
   // arrives: the pin waits, and the transcript keeps showing the widgets inline.

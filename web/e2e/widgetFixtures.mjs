@@ -328,3 +328,69 @@ export const HOSTILE_TAIL = {
     },
   ],
 }
+
+
+/**
+ * The raw-fence transcript fixture for the chat panes and the side pane's
+ * auto-follow: what a real server hands back when an agent writes widget
+ * blocks into its reply. The `text` keeps the raw fences (the server never
+ * rewrites a message); it attaches `widgets[]` for exactly the fences that
+ * validated and `widget_rejections[]` for the ones that did not.
+ *
+ * Fence 0 (choices) and fence 1 (kpi_strip) validate; fence 2 is rejected by
+ * the server (`extra_field`) and so is absent from `widgets[]`.
+ */
+export const RAW_FENCE_SESSION = 'ses_lumen_park'
+export const RAW_FENCE_TARGET_AGY = 'lumen-park:agy'
+
+export const RAW_FENCE_CHOICES = {
+  kind: 'choices',
+  title: 'Cut over the read replica?',
+  prompt: 'Pick one; your reply goes to the session as a normal message.',
+  options: [
+    { label: 'Cut over to the replica', detail: 'Unblocks both fixture workers' },
+    { label: 'Wait for primary', detail: 'Zero risk, fixture lag stays' },
+  ],
+}
+export const RAW_FENCE_KPI = {
+  kind: 'kpi_strip',
+  title: 'Cut-over pulse',
+  items: [
+    { label: 'Deploy cost', value: 1234.5, unit: 'usd', delta: '-8.1% vs last', tone: 'live' },
+    { label: 'Error rate', value: 0.7, unit: 'percent', delta: '+0.2 pt', tone: 'attn' },
+    { label: 'Smoke runs', value: 128, unit: 'count', delta: 'steady', tone: 'neutral' },
+  ],
+}
+/** A block the server rejects: `extra` is not a field of any kind. */
+const RAW_FENCE_REJECTED = { kind: 'choices', prompt: 'This one has a field no kind declares', options: [{ label: 'Nope' }], extra: true }
+
+const fence = (obj) => '```amaryl-widget\n' + JSON.stringify(obj) + '\n```'
+
+/** The assistant message as the server returns it: raw fences in `text`, survivors in `widgets[]`. */
+export const RAW_FENCE_MESSAGE = {
+  id: 'raw-fence-m1',
+  role: 'assistant',
+  text: [
+    'Here is the cut-over decision and its pulse. The third block below was rejected by the server and stays as written.',
+    '',
+    fence(RAW_FENCE_CHOICES),
+    '',
+    fence(RAW_FENCE_KPI),
+    '',
+    fence(RAW_FENCE_REJECTED),
+    '',
+    'Tell me if you want a different cut-over date.',
+  ].join('\n'),
+  widgets: [
+    { index: 0, widget: RAW_FENCE_CHOICES },
+    { index: 1, widget: RAW_FENCE_KPI },
+  ],
+  widget_rejections: [{ index: 2, reason: 'extra_field' }],
+}
+
+/** The user turn before it, so the reply has something to answer. */
+export const RAW_FENCE_USER = {
+  id: 'raw-fence-m0',
+  role: 'user',
+  text: 'Compare the read paths before the cutover and show me the options.',
+}

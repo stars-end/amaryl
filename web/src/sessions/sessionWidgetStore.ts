@@ -7,8 +7,10 @@
 // thing the side pane needs: the latest widget message, or null.
 //
 // External store, in the shape of sessions/sessionStore.ts: a streaming tick
-// re-renders only the pane that follows a session, never the chat panes, and
-// a pane reports nothing while it is off screen (its stream is paused).
+// re-renders only the pane that follows a session, never the chat panes. A
+// report outlives the pane that made it (a layout change remounts the focused
+// pane when the Artifact pane opens beside it), and App drops it when the
+// session leaves the open slots.
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { AgyMessage, OpenCodeMessage } from '../types.ts'
 import { latestSessionWidgets } from '../lib/sessionWidgets.ts'
@@ -21,6 +23,8 @@ type Listener = () => void
 interface SessionWidgetStore {
   /** Report a session's latest widget message (null: it has none). No wake when unchanged. */
   report(sessionKey: string, message: SessionWidgetMessage | null): void
+  /** Drop every session not in `sessionKeys` (its slot closed or switched away). */
+  retain(sessionKeys: readonly string[]): void
   get(sessionKey: string): SessionWidgetMessage | null
   subscribe(sessionKeys: readonly string[], listener: Listener): () => void
   /** Number of sessions retained (test/diagnostic aid). */
@@ -52,6 +56,15 @@ export function createSessionWidgetStore(): SessionWidgetStore {
       if (sameMessage(latest.get(sessionKey) ?? null, message)) return
       latest.set(sessionKey, message)
       wake(sessionKey)
+    },
+    retain(sessionKeys) {
+      const keep = new Set(sessionKeys)
+      for (const key of [...latest.keys()]) {
+        if (keep.has(key)) continue
+        const had = latest.get(key) !== null
+        latest.delete(key)
+        if (had) wake(key)
+      }
     },
     get: (sessionKey) => latest.get(sessionKey) ?? null,
     subscribe(sessionKeys, listener) {
@@ -86,8 +99,14 @@ export function useSessionWidgetMessage(sessionKey: string | null): SessionWidge
 /**
  * A chat pane calls this with its transcript: it reports the session's latest
  * widget message to the store while the pane is on screen, and withdraws it
- * when the pane goes off screen or unmounts (an off-screen pane's stream is
- * paused, so what it last saw is no longer the latest).
+ * when the pane goes off screen (its stream is paused, so what it last saw is
+ * no longer the latest).
+ *
+ * `messages` is null until the pane has loaded a transcript, and the report is
+ * not withdrawn on unmount: opening the Artifact pane beside a laptop session
+ * remounts the focused pane, and if that remount cleared the report the side
+ * pane would close, un-solo the canvas and remount the pane again — a loop.
+ * The entry outlives the pane; App drops it when the session leaves the slots.
  */
 export function useReportSessionWidgets(
   sessionKey: string,
@@ -95,12 +114,17 @@ export function useReportSessionWidgets(
   active: boolean,
 ): void {
   const latest = useMemo(
-    () => (active && messages ? latestSessionWidgets(messages) : null),
+    () => (active && messages ? latestSessionWidgets(messages) : undefined),
     [active, messages],
   )
   useEffect(() => {
+    if (!sessionKey) return
+    if (!active) {
+      sessionWidgetStore.report(sessionKey, null)
+      return
+    }
+    if (latest === undefined) return
     sessionWidgetStore.report(sessionKey, latest)
-    return () => sessionWidgetStore.report(sessionKey, null)
     // `latest` is the derived value; the report is the side effect.
-  }, [sessionKey, latest])
+  }, [sessionKey, active, latest])
 }

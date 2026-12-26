@@ -1,0 +1,281 @@
+/**
+ * Raw `amaryl-widget` JSON never clutters a chat transcript, and the Artifact
+ * pane beside Sessions can follow the focused session on its own.
+ *
+ *   node e2e/sessionWidgets.e2e.mjs     (env: FIXTURE_URL, SHOTS_DIR)
+ *
+ * Against the synthetic fixture backend (e2e/fixture-server.mjs) with the
+ * lumen-park sessions decorated through `/__fixture/session-insights?widgets=1`
+ * (widgetFixtures.mjs): an assistant reply whose text still carries three raw
+ * widget fences, two validated (`widgets[]`) and one the server rejected
+ * (`widget_rejections[]`). Made-up repos, payloads and hosts only.
+ *
+ * Gates, for both chat panes (the agy pane for `lumen-park:agy` and the
+ * OpenCode pane for `lumen-park:oc`), at 3440x1440, 1440x900 and 390x844:
+ *   1. the transcript never renders the JSON of a validated block: no fence
+ *      language, no `"kind"`/`"prompt"` keys, the prose above and below the
+ *      blocks intact, and the two widgets drawn as widgets after the prose;
+ *   2. the block the server rejected stays an ordinary code block, exactly as
+ *      written (SPEC.md: "On rejection, nothing breaks");
+ *   3. a user message is never promoted (a raw fence on the user turn stays a
+ *      code block) — covered by the unit gate; here the user turn has none;
+ *   4. the side pane's auto-follow (lib/feedDock.ts) shows the focused
+ *      session's newest published artifact, or else its latest widgets:
+ *        - the agy session owns no artifact, so on an ultrawide (the pin is on
+ *          by default there) the pane opens by itself `data-content="widgets"`,
+ *          drawing the session's widgets, and the transcript then shows them
+ *          once (not inline as well);
+ *        - the OpenCode session owns the gallery's newest ready artifact
+ *          ("Pricing spec"), so its followed pane is `data-content="artifact"`
+ *          showing that artifact, and the transcript keeps the widgets inline;
+ *      on a laptop and a phone the pane is off by default (no pane, widgets
+ *      inline), pinning it on a laptop persists across a reload and follows the
+ *      same branch, and unpinning or pressing X turns the follow off for good;
+ *   5. zero horizontal overflow, and review PNGs in SHOTS_DIR:
+ *      session-widgets-<pane>-<width>x<height>.png.
+ */
+import { chromium } from 'playwright'
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { RAW_FENCE_KPI, RAW_FENCE_SESSION } from './widgetFixtures.mjs'
+import { openSeededSessions, seedSlots, slotsDoc } from './seedLayout.mjs'
+
+const BASE = process.env.FIXTURE_URL || 'http://127.0.0.1:8799'
+const SHOTS = process.env.SHOTS_DIR || ''
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.error(`FAIL ${msg}`)
+}
+const log = (msg) => console.log(`  ok ${msg}`)
+
+const VIEWPORTS = [
+  { tag: '3440x1440', width: 3440, height: 1440, tier: 'ultra' },
+  { tag: '1440x900', width: 1440, height: 900, tier: 'laptop' },
+  { tag: '390x844', width: 390, height: 844, tier: 'phone' },
+]
+
+// `follow`: what the pane's auto-follow resolves to for that session — its newest
+// ready owned artifact ("Pricing spec" from the seeded gallery), or its widgets.
+const PANES = [
+  { name: 'agy', target: 'lumen-park:agy', url: 'agy-acp://lumen-park%3Aagy', kind: 'agy', paneTestid: 'agy-native-pane', follow: 'widgets' },
+  {
+    name: 'opencode',
+    target: 'lumen-park:oc',
+    url: `/session/${RAW_FENCE_SESSION}`,
+    kind: 'opencode',
+    paneTestid: 'opencode-native-pane',
+    follow: 'artifact',
+    followTitle: 'Pricing spec',
+  },
+]
+
+const PIN_KEY = 'amaryl.artifact.follow.v1'
+const SIDE_PANE = '[data-testid="artifact-side-pane"]'
+const PIN = '[data-testid="artifact-pane-follow"]'
+const TEXT = 'Here is the cut-over decision and its pulse.'
+
+const settle = async (page) => {
+  await page.evaluate(async () => {
+    if (document.fonts?.ready) await document.fonts.ready
+    const animations = document.getAnimations().filter((a) => {
+      const timing = a.effect?.getComputedTiming?.()
+      return timing && Number.isFinite(timing.endTime)
+    })
+    await Promise.all(animations.map((a) => a.finished.catch(() => {})))
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  await page.waitForTimeout(150)
+}
+
+const overflow = (page) =>
+  page.evaluate(() => {
+    const root = document.documentElement
+    return root.scrollWidth > window.innerWidth + 1 ? `document scrollWidth ${root.scrollWidth} > ${window.innerWidth}` : ''
+  })
+
+/** What the visible chat pane shows for the raw-fence turn. */
+const transcriptFacts = (page, paneSelector) =>
+  page.evaluate(
+    ({ paneSelector }) => {
+      const pane = [...document.querySelectorAll(paneSelector)].find((el) => el.getClientRects().length > 0)
+      if (!pane) return null
+      const text = pane.textContent || ''
+      const codes = [...pane.querySelectorAll('pre code')].map((c) => (c.textContent || '').trim())
+      return {
+        hasFenceLang: text.includes('amaryl-widget'),
+        rawKeys: (text.match(/"(kind|prompt|options|items|unit)"\s*:/g) || []).length,
+        proseAbove: text.includes('Here is the cut-over decision and its pulse.'),
+        proseBelow: text.includes('Tell me if you want a different cut-over date.'),
+        inlineWidgets: pane.querySelectorAll('[data-testid="session-inline-widgets"] [data-testid="widget-list"]').length,
+        inlineChoices: pane.querySelectorAll('[data-testid="session-inline-widgets"] [data-testid="widget-choices"]').length,
+        inlineKpi: pane.querySelectorAll('[data-testid="session-inline-widgets"] [data-testid="widget-kpi-strip"]').length,
+        // Exactly one code block: the rejected one, verbatim.
+        codes,
+        rejectedKept: codes.some((c) => c.includes('"extra":true') && c.includes('This one has a field no kind declares')),
+      }
+    },
+    { paneSelector },
+  )
+
+const waitForTurn = (page, selector) =>
+  page.waitForFunction(
+    ({ selector, text }) => (document.querySelector(selector)?.textContent || '').includes(text),
+    { selector, text: TEXT },
+    { timeout: 15000 },
+  )
+
+/** The side pane's followed content, checked against the pane's expected branch. */
+async function checkFollowedPane(page, label, pane, vp) {
+  const sidePane = page.locator(SIDE_PANE)
+  const content = await sidePane.getAttribute('data-content')
+  if (content !== pane.follow) fail(`${label}: the side pane shows ${JSON.stringify(content)}, expected ${pane.follow}`)
+  const pinPressed = await page.locator(PIN).getAttribute('aria-pressed')
+  if (pinPressed !== 'true') fail(`${label}: the pin reads ${JSON.stringify(pinPressed)} while following`)
+  const session = (await sidePane.locator('[data-testid="artifact-pane-session"]').innerText()).trim()
+  if (session !== pane.target) fail(`${label}: the side pane names session ${JSON.stringify(session)}, expected ${pane.target}`)
+  if (pane.follow === 'widgets') {
+    const sideWidgets = await sidePane.locator('[data-testid="artifact-side-pane-widgets"] [data-testid="widget-list"]').count()
+    const sideKpi = await sidePane.locator(`[data-testid="widget-kpi-strip"]:has-text("${RAW_FENCE_KPI.title}")`).count()
+    if (sideWidgets !== 1 || sideKpi !== 1) fail(`${label}: the side pane draws ${sideWidgets} widget list(s), ${sideKpi} kpi strip(s)`)
+  } else {
+    const title = (await sidePane.locator('[data-testid="artifact-pane-title"]').innerText()).trim()
+    if (title !== pane.followTitle) fail(`${label}: the followed artifact is ${JSON.stringify(title)}, expected ${JSON.stringify(pane.followTitle)}`)
+  }
+  if (vp.tier !== 'phone') {
+    const box = await sidePane.boundingBox()
+    if (!box || box.width < 600 || box.width > vp.width * 0.6) fail(`${label}: the side pane is ${box?.width}px wide on ${vp.width}`)
+  }
+}
+
+const browser = await chromium.launch()
+
+for (const vp of VIEWPORTS) {
+  for (const pane of PANES) {
+    const label = `${vp.tag}/${pane.name}`
+    const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1 })
+    const page = await ctx.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(`console: ${m.text()}`)
+    })
+    try {
+      // A clean fixture per context: the seeded gallery (so the OpenCode session owns
+      // "Pricing spec" and nothing newer), plus the raw-fence widget turn.
+      await fetch(`${BASE}/__fixture/reset`)
+      const reset = await fetch(`${BASE}/__fixture/session-insights?widgets=1`)
+      if (!reset.ok) fail(`${label}: the fixture refused the widgets decoration`)
+      const DOC = slotsDoc({ visible: 1, preset: 'row', slots: [{ targetName: pane.target, url: pane.url, kind: pane.kind }] })
+      if (vp.tier === 'phone') {
+        await seedSlots(page, DOC)
+        await page.goto(`${BASE}/#/s`)
+      } else {
+        await openSeededSessions(page, `${BASE}/#/s`, DOC, { headerSelector: 'header[aria-label="Session"]', phoneSelector: '.am-nav' })
+      }
+      const selector = `[data-testid="${pane.paneTestid}"]`
+      await page.locator(`${selector}:visible`).first().waitFor({ state: 'visible', timeout: 15000 })
+      await waitForTurn(page, selector)
+      await settle(page)
+
+      // 1 + 2: the validated blocks are hidden and drawn as widgets; the rejected one stays.
+      const facts = await transcriptFacts(page, selector)
+      if (!facts) {
+        fail(`${label}: the ${pane.name} transcript pane did not render`)
+      } else {
+        const sidePaneCount = await page.locator(SIDE_PANE).count()
+        const sideContent = sidePaneCount ? await page.locator(SIDE_PANE).getAttribute('data-content') : null
+        const widgetsAside = sideContent === 'widgets'
+        if (facts.hasFenceLang && !facts.rejectedKept) fail(`${label}: the fence language reached the transcript`)
+        if (facts.rawKeys > 0 && !facts.rejectedKept) fail(`${label}: raw widget JSON reached the transcript (${facts.rawKeys} key(s))`)
+        if (!facts.proseAbove || !facts.proseBelow) fail(`${label}: the prose around the blocks did not survive (${JSON.stringify(facts)})`)
+        if (!facts.rejectedKept || facts.codes.length !== 1) {
+          fail(`${label}: the rejected block should stay as the one ordinary code block, got ${JSON.stringify(facts.codes)}`)
+        }
+        if (widgetsAside) {
+          // The side pane has the widgets, so the transcript must not repeat them.
+          if (facts.inlineWidgets !== 0) fail(`${label}: widgets shown inline while the side pane has them`)
+          else log(`${label}: validated blocks hidden, rejected block kept, widgets shown in the side pane only`)
+        } else {
+          if (facts.inlineChoices !== 1 || facts.inlineKpi !== 1) {
+            fail(`${label}: expected the choices and kpi_strip widgets inline, got choices=${facts.inlineChoices} kpi=${facts.inlineKpi}`)
+          } else {
+            log(`${label}: validated blocks hidden, rejected block kept, widgets drawn inline`)
+          }
+        }
+      }
+
+      // 4: auto-follow defaults per tier, and the pin persists.
+      const sidePane = page.locator(SIDE_PANE)
+      if (vp.tier === 'ultra') {
+        await sidePane.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: the side pane did not follow on an ultrawide by default`))
+        if (await sidePane.count()) {
+          await checkFollowedPane(page, label, pane, vp)
+          const box = await sidePane.boundingBox()
+          log(`${label}: side pane follows by default at ${Math.round(box?.width ?? 0)}px (${pane.follow}), pin pressed, widgets drawn once`)
+          // Unpin: the pane leaves, the transcript gets the widgets back inline, and it stays off.
+          await page.locator(PIN).click()
+          await sidePane.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: unpinning did not close the side pane`))
+          await page.waitForFunction(
+            ({ selector }) => document.querySelectorAll(`${selector} [data-testid="session-inline-widgets"] [data-testid="widget-choices"]`).length === 1,
+            { selector },
+            { timeout: 5000 },
+          ).catch(() => fail(`${label}: the transcript did not show the widgets inline after unpinning`))
+          const stored = await page.evaluate((k) => window.localStorage.getItem(k), PIN_KEY)
+          if (stored !== '0') fail(`${label}: unpinning stored ${JSON.stringify(stored)}, expected "0"`)
+          await page.reload()
+          await waitForTurn(page, selector)
+          if (await page.locator(SIDE_PANE).count()) fail(`${label}: the side pane came back after a reload with the pin off`)
+          else log(`${label}: unpin closes the pane, the transcript shows the widgets inline, and the pin stays off across a reload`)
+        }
+      } else {
+        if (await sidePane.count()) fail(`${label}: the side pane followed on a ${vp.tier} by default`)
+        else log(`${label}: no side pane by default on a ${vp.tier}; the transcript shows the widgets inline`)
+        if (vp.tier === 'laptop') {
+          // Pin it on: the pane follows the focused session, and the pin survives a reload.
+          await page.evaluate(() => window.localStorage.setItem('amaryl.artifact.follow.v1', '1'))
+          await page.reload()
+          await waitForTurn(page, selector)
+          await sidePane.waitFor({ state: 'visible', timeout: 8000 }).catch(() => fail(`${label}: a pinned-on laptop did not show the side pane after a reload`))
+          if (await sidePane.count()) {
+            await checkFollowedPane(page, label, pane, vp)
+            const facts2 = await transcriptFacts(page, selector)
+            if (!facts2) fail(`${label}: the ${pane.name} transcript pane vanished after pinning on`)
+            else if (pane.follow === 'widgets') {
+              if (facts2.inlineWidgets !== 0) fail(`${label}: widgets shown inline while the pinned side pane has them`)
+            } else if (facts2.inlineChoices !== 1 || facts2.inlineKpi !== 1) {
+              fail(`${label}: the transcript lost its inline widgets while the pane shows the artifact`)
+            }
+            log(`${label}: pin on persists across a reload; the side pane follows the session (${pane.follow})`)
+            // Close (X) on a followed pane turns the follow off rather than refilling the column.
+            await page.locator('[data-testid="artifact-pane-close"]').click()
+            await sidePane.waitFor({ state: 'detached', timeout: 5000 }).catch(() => fail(`${label}: X did not close the followed pane`))
+            const stored = await page.evaluate((k) => window.localStorage.getItem(k), PIN_KEY)
+            if (stored !== '0') fail(`${label}: X on a followed pane stored ${JSON.stringify(stored)}, expected "0"`)
+            else log(`${label}: X on a followed pane turns the follow off`)
+          }
+        }
+      }
+
+      const of = await overflow(page)
+      if (of) fail(`${label}: horizontal overflow (${of})`)
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `session-widgets-${pane.name}-${vp.tag}.png`) })
+    } catch (e) {
+      fail(`${label}: ${String(e.message).split('\n')[0]}`)
+    } finally {
+      for (const e of errors) fail(`${label}: ${e}`)
+      await ctx.close()
+    }
+  }
+}
+
+await fetch(`${BASE}/__fixture/reset`).catch(() => {})
+await browser.close()
+
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s)`)
+  process.exit(1)
+}
+console.log('session widgets e2e: all gates green')
