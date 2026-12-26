@@ -111,8 +111,12 @@ describe('useHeldWhilePointer', () => {
     const h = await mount('a')
     await act(async () => { fire('pointerdown') })
     await h.render('b')
-    await act(async () => { fire('pointerup') })
-    await act(async () => { fire('pointerdown') })
+    // Both events in one tick: the new press arrives before the 0ms release timer can run,
+    // whatever the event loop does between two awaited acts on a busy CI runner.
+    await act(async () => {
+      fire('pointerup')
+      fire('pointerdown')
+    })
     await settle()
     assert.equal(h.shown(), 'a', 'the pending release does not apply while another press is held')
     await h.render('c')
