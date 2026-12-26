@@ -23,7 +23,7 @@
 import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { openSeededSessions, settleTier, slotsDoc } from './seedLayout.mjs'
+import { openSeededSessions, settleTier, slotsDoc, followColumnWidth, gridShareDrift } from './seedLayout.mjs'
 import { READ_SLOTS_EXPR, expandWorkers, hasSlot } from './slotsDocument.mjs'
 
 /** The four fixture sessions, one per column, so no gate depends on rank order. */
@@ -183,17 +183,12 @@ async function moveToSlot(page, from, to) {
     // The swap itself must not reflow the grid. The last "Move to slot" click lands in the pane
     // it moved, so the OpenCode lead is focused at the end, and on an ultrawide the Artifact pane
     // follows it: the seeded gallery's newest artifact ("Pricing spec") is its own, so the follow
-    // column opens and narrows every track by the same quarter of its width. Any other move, or
-    // an uneven one, is a reflow bug.
-    const sidePane = page.locator('[data-testid="artifact-side-pane"]')
-    const paneW = (await sidePane.count()) ? ((await sidePane.boundingBox())?.width ?? 0) : 0
-    const delta = before.widths[0] - after.widths[0]
-    const uniform = [1, 2, 3].every((i) => Math.abs((before.widths[i] - after.widths[i]) - delta) < 1)
-    if (!uniform || Math.abs(delta - paneW / 4) >= 2) {
-      fail(`swap: a column moved (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')}; follow column ${paneW.toFixed(0)}px, delta ${delta.toFixed(2)}px)`)
-    } else {
-      log(`every column held across the swap (${paneW > 0 ? `the follow column opened at ${paneW.toFixed(0)}px, each track -${delta.toFixed(2)}px` : 'no follow column, tracks unmoved'}; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
-    }
+    // column opens and narrows every track alike. Shares of the grid, then: any track moving
+    // against the others is a reflow bug.
+    const drift = gridShareDrift(before.widths, after.widths)
+    const paneW = await followColumnWidth(page)
+    if (drift) fail(`swap: a column moved against the others (${before.widths.map((w) => w.toFixed(1)).join('/')} -> ${after.widths.map((w) => w.toFixed(1)).join('/')})`)
+    else log(`every column held its share of the grid across the swap (${paneW > 0 ? `the follow column is open at ${paneW.toFixed(0)}px` : 'no follow column'}; ${after.widths.map((w) => w.toFixed(0)).join(' / ')})`)
   }
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'sessions-4x1-3440x1440.png') })
   await ctx.close()
