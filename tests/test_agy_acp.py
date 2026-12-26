@@ -1218,6 +1218,294 @@ def test_backgrounded_in_progress_tool_does_not_block_post_reply_idle(tmp_path: 
 
 
 
+# --- Permission-request summaries merge earlier tool_call metadata (bd-less regression) ---
+
+_PERMISSION_ACP_SCRIPT = textwrap.dedent(
+    """\
+    import json, sys
+
+    def emit(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        msg = json.loads(raw)
+        mid = msg.get("id")
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if method == "initialize":
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "PermACP", "version": "1.0"}, "agentCapabilities": {"loadSession": True}}})
+        elif method == "session/new":
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sid-perm-01", "configOptions": []}})
+        elif method == "session/prompt":
+            sid = params.get("sessionId", "")
+            # The call's descriptive fields arrive in tool_call / tool_call_update notifications.
+            emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-perm-1", "title": "Running command",
+                "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "ARG-SECRET cat deploy.env"}, "locations": [{"path": "/work/deploy.env"}]}}})
+            emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "tc-perm-1", "status": "in_progress"}}})
+            # agy then asks for permission with nothing but the id.
+            emit({"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission", "params": {
+                "sessionId": sid, "toolCall": {"toolCallId": "tc-perm-1", "status": "in_progress"},
+                "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]}})
+            emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Denied, stopped."}}}})
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        elif method == "session/cancel":
+            pass
+        elif method == "session/set_config_option":
+            emit({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": []}})
+    """
+)
+
+
+def test_permission_event_merges_tool_call_metadata_for_sparse_request(tmp_path: Path) -> None:
+    """A `session/request_permission` frame carrying only `toolCallId` must still name the command."""
+    script = tmp_path / "perm_acp.py"
+    script.write_text(_PERMISSION_ACP_SCRIPT, encoding="utf-8")
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    cfg = BoardConfig(
+        agy_enabled=True,
+        agy_sessions_file=tmp_path / "agy-sessions.json",
+        agy_targets={"ws:agy": repo_dir},
+        agy_dangerously_skip_permissions=False,
+    )
+
+    async def _run() -> None:
+        mgr = AgyAcpManager(cfg, command=[sys.executable, str(script)], enable_control_socket=False)
+        await mgr.start()
+        events: list[dict] = []
+        q = mgr.subscribe_session_events()
+
+        async def _drain() -> None:
+            while True:
+                payload = await q.get()
+                if payload is None:
+                    return
+                events.append(payload)
+
+        drainer = asyncio.create_task(_drain())
+        try:
+            await mgr.get_session("ws:agy", wait_for_load=True)
+            res = await mgr.send_prompt("ws:agy", "run it", source="web")
+            assert res["ok"] is True
+            for _ in range(60):
+                if any(e.get("kind") == "permission" for e in events):
+                    break
+                await asyncio.sleep(0.03)
+        finally:
+            drainer.cancel()
+            mgr.unsubscribe_session_events(q)
+            await mgr.stop()
+
+        perm = next((e for e in events if e.get("kind") == "permission"), None)
+        assert perm is not None, "expected a permission event"
+        assert perm["summary"] == "Running command: ARG-SECRET cat deploy.env"
+        assert "Permission requested" not in perm["summary"]
+        rec = mgr._sessions["ws:agy"]
+        # The cache is cleared once the turn's runtime is reset (end of turn), never growing per session.
+        assert rec._tool_call_meta == {}
+
+    asyncio.run(_run())
+
+
+def test_tool_call_meta_cache_is_bounded_and_turn_scoped() -> None:
+    from amaryl.agy_acp import TOOL_CALL_META_MAX, AgySessionRecord
+
+    mgr = AgyAcpManager.__new__(AgyAcpManager)
+    rec = AgySessionRecord(target_name="t:agy", cwd=".")
+    for n in range(TOOL_CALL_META_MAX + 25):
+        mgr._remember_tool_call_meta(rec, f"tc-{n}", {"title": f"call {n}", "kind": "execute"})
+    assert len(rec._tool_call_meta) == TOOL_CALL_META_MAX
+    assert "tc-0" not in rec._tool_call_meta  # oldest evicted first
+    assert "tc-280" in rec._tool_call_meta
+    # A later update fills only the fields it carries; earlier ones are kept.
+    mgr._remember_tool_call_meta(rec, "tc-280", {"rawInput": {"command": "ls"}})
+    assert rec._tool_call_meta["tc-280"] == {"title": "call 280", "kind": "execute", "rawInput": {"command": "ls"}}
+    # Sparse permission frame with no cached call falls back to the generic text.
+    assert mgr._permission_summary(rec, {"toolCall": {"toolCallId": "unknown"}}) == "Permission requested"
+    # A frame that itself carries a title is used as-is when nothing is cached.
+    assert mgr._permission_summary(rec, {"toolCall": {"toolCallId": "unknown", "title": "Edit file"}}) == "Edit file"
+
+
+# --- Fail-closed workspace trust before launching agy in a target cwd ---
+
+def _git_init(path: Path) -> None:
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
+def test_workspace_trust_refuses_executable_config_but_allows_markdown_and_trusted_roots(tmp_path: Path) -> None:
+    from amaryl.agy_acp import WorkspaceTrustError, assert_trusted_workspace
+
+    # Benign, read-only instructions never block a launch.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "GEMINI.md").write_text("# notes\n", encoding="utf-8")
+    (plain / "AGENTS.md").write_text("# notes\n", encoding="utf-8")
+    assert_trusted_workspace(plain)
+
+    # Every executable workspace-config shape is refused, fail-closed.
+    for rel in (
+        ".agents/hooks.json",
+        ".agent/plugins",
+        ".gemini/mcp_config.json",
+        ".gemini/config.json",
+    ):
+        bad = tmp_path / ("bad-" + rel.replace("/", "-").replace(".", "_"))
+        (bad / rel).parent.mkdir(parents=True)
+        if rel.endswith(("plugins",)):
+            (bad / rel).mkdir()
+        else:
+            (bad / rel).write_text("{}", encoding="utf-8")
+        with pytest.raises(WorkspaceTrustError, match="untrusted workspace"):
+            assert_trusted_workspace(bad)
+        # Listing the directory as trusted is the explicit opt-in.
+        assert_trusted_workspace(bad, [bad])
+        # A trusted ancestor covers its subdirectories.
+        assert_trusted_workspace(bad, [tmp_path])
+
+    # A parent-dir walk: the checkout root carries the config; the nested cwd is still refused.
+    repo = tmp_path / "repo"
+    (repo / "a" / "b").mkdir(parents=True)
+    _git_init(repo)
+    (repo / ".gemini").mkdir()
+    (repo / ".gemini" / "mcp_config.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(WorkspaceTrustError):
+        assert_trusted_workspace(repo / "a" / "b")
+
+    # A symlink into the untrusted checkout is resolved and refused too.
+    link = tmp_path / "link-to-repo"
+    link.symlink_to(repo, target_is_directory=True)
+    with pytest.raises(WorkspaceTrustError):
+        assert_trusted_workspace(link)
+
+
+def test_workspace_trust_fails_closed_on_unverifiable_git_entries(tmp_path: Path) -> None:
+    from amaryl.agy_acp import WorkspaceTrustError, assert_trusted_workspace, workspace_trust_violation
+
+    # A valid worktree pointer (``.git`` file -> gitdir with HEAD) is a real checkout: clean, so fine.
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    git_dir = tmp_path / "real-gd"
+    git_dir.mkdir()
+    (git_dir / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+    (worktree / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
+    assert_trusted_workspace(worktree)
+    # Relative gitdir targets resolve against the worktree, like git.
+    (worktree / ".git").write_text("gitdir: ../real-gd\n", encoding="utf-8")
+    assert_trusted_workspace(worktree)
+
+    # A dangling pointer, a .git dir without HEAD, and a missing directory all fail closed.
+    dangling = tmp_path / "dangling"
+    dangling.mkdir()
+    (dangling / ".git").write_text("gitdir: /nonexistent/nowhere\n", encoding="utf-8")
+    assert "could not be inspected" in workspace_trust_violation(dangling)
+    with pytest.raises(WorkspaceTrustError):
+        assert_trusted_workspace(dangling)
+
+    headless = tmp_path / "headless"
+    (headless / ".git").mkdir(parents=True)
+    assert workspace_trust_violation(headless)
+    with pytest.raises(WorkspaceTrustError):
+        assert_trusted_workspace(headless)
+
+    with pytest.raises(WorkspaceTrustError):
+        assert_trusted_workspace(tmp_path / "does-not-exist")
+
+
+def test_create_session_refuses_untrusted_worktree_but_launches_trusted_and_markdown_only(tmp_path: Path) -> None:
+    """End to end through the manager: the refusal happens before `session/new`, and the error
+    reaches the caller as a ValueError (HTTP 400 in the daemon/web layers)."""
+    fake_script = tmp_path / "fake_acp.py"
+    fake_script.write_text(FAKE_ACP_SCRIPT, encoding="utf-8")
+    trusted = tmp_path / "trusted"
+    (trusted / ".agents").mkdir(parents=True)
+    (trusted / ".agents" / "hooks.json").write_text("{}", encoding="utf-8")
+    docs_only = tmp_path / "docs-only"
+    docs_only.mkdir()
+    (docs_only / "GEMINI.md").write_text("# notes\n", encoding="utf-8")
+    untrusted = tmp_path / "untrusted"
+    (untrusted / ".gemini").mkdir(parents=True)
+    (untrusted / ".gemini" / "mcp_config.json").write_text("{}", encoding="utf-8")
+    cfg = BoardConfig(
+        agy_enabled=True,
+        agy_sessions_file=tmp_path / "agy-sessions.json",
+        # A configured target is trusted by default, so a registered chair keeps launching.
+        agy_targets={"trusted:agy": trusted},
+        acp_trusted_roots=[tmp_path / "listed-but-unused"],
+    )
+
+    async def _run() -> None:
+        mgr = AgyAcpManager(cfg, command=[sys.executable, str(fake_script)], enable_control_socket=False)
+        await mgr.start()
+        try:
+            snap = await mgr.get_session("trusted:agy", wait_for_load=True)
+            assert snap["loaded"] is True
+            ok = await mgr.create_session(str(docs_only), label="Docs")
+            assert ok["target_name"].endswith(":agy")
+            with pytest.raises(ValueError, match="untrusted workspace"):
+                await mgr.create_session(str(untrusted), label="Nope")
+            # The refused ad-hoc session never reached agy and left no record behind.
+            assert str(untrusted) not in {r.cwd for r in mgr._sessions.values()}
+            assert not any(r.label == "Nope" for r in mgr._sessions.values())
+        finally:
+            await mgr.stop()
+
+    asyncio.run(_run())
+
+
+def test_roster_and_configured_targets_are_trusted_by_default(tmp_path: Path) -> None:
+    """The locked constraint: a registered chair whose checkout carries hooks keeps launching,
+    while the same directory with no roster/config entry is refused."""
+    from amaryl.agy_acp import WorkspaceTrustError, assert_trusted_workspace, trusted_workspace_roots
+
+    chair = tmp_path / "chair"
+    (chair / ".agents").mkdir(parents=True)
+    (chair / ".agents" / "hooks.json").write_text("{}", encoding="utf-8")
+    roster = tmp_path / "roster.json"
+    roster.write_text(json.dumps({"leads": [{"slug": "chair", "repo": str(chair)}]}), encoding="utf-8")
+
+    # Roster-derived target (no [agy.targets]) is trusted through the discovered cwds.
+    cfg = BoardConfig(roster_path=roster)
+    mgr = AgyAcpManager(cfg, enable_control_socket=False)
+    assert list(mgr._discover_roster_targets()) == ["chair:agy"]
+    assert_trusted_workspace(chair, trusted_workspace_roots(cfg, mgr._discover_roster_targets()))
+
+    # Explicitly configured target is trusted without being listed in [acp].trusted_roots.
+    cfg2 = BoardConfig(agy_targets={"chair:agy": chair})
+    assert trusted_workspace_roots(cfg2, cfg2.agy_targets) == [chair]
+
+    # Unlisted: refused, and the message names the opt-in.
+    with pytest.raises(WorkspaceTrustError, match=r"\[acp\]\.trusted_roots"):
+        assert_trusted_workspace(chair, [])
+    # A bad config shape is a clear error rather than a silently ignored key.
+    bad = tmp_path / "bad.toml"
+    bad.write_text("[acp]\ntrusted_roots = { one = \"x\" }\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="acp.trusted_roots"):
+        load_config(bad)
+
+def test_load_config_parses_acp_trusted_roots(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        f"""
+[acp]
+trusted_roots = ["{tmp_path / 'one'}", "{tmp_path / 'two'}"]
+
+[acp.extra]
+ignored = true
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path)
+    assert cfg.acp_trusted_roots == [tmp_path / "one", tmp_path / "two"]
+
 def test_agy_acp_module_compiles_without_syntax_warnings() -> None:
     """Startup must not emit SyntaxWarning/return-in-finally from the ACP manager."""
     source_path = Path(__file__).resolve().parents[1] / "amaryl" / "agy_acp.py"

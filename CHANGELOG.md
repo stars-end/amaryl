@@ -63,6 +63,31 @@ Notable, user-facing changes to Amaryl. The format follows
   sits below the pane header, and is only offered for text on screen.
 - Sessions now have a **Media** gallery: a drawer that pages through every image, screenshot, plot, video and document produced in an OpenCode session, loading each page as you scroll and showing a plain notice when the session has no media index; clicking a Mermaid diagram or an inline image in a reply, briefing or decision card opens it in the lightbox with zoom and pan, and `Esc` closes it.
 
+### Security
+
+- **ACP sessions refuse workspaces that carry executable agent config.** Before `agy acp`
+  is started in a working directory, Amaryl walks up to the checkout's `.git` root and
+  refuses (HTTP 400, before any `session/new` or `session/load`) a directory that holds
+  `.agents/`, `.agent/`, or `.gemini/` hooks, plugins, custom agents, or `mcp_config.json`
+  that Amaryl was not told to trust, because `agy` runs that code unattended and with no CLI
+  switch to disable it. Read-only instructions such as `GEMINI.md` never block a launch.
+  Configured and roster `*:agy` target directories are trusted by default, so existing
+  chairs keep launching; list further directories in the new `[acp].trusted_roots`
+  (or `AMARYL_ACP_TRUSTED_ROOTS`) to opt in. A `.git` entry or directory that cannot be
+  inspected (a dangling `gitdir:` pointer, a missing `HEAD`, an unreadable path) is refused
+  rather than guessed at.
+- **A permission prompt now names the real command.** `agy` sends a tool call's title,
+  kind, input and paths in `tool_call`/`tool_call_update` updates but often repeats only
+  the `toolCallId` in the `session/request_permission` frame that follows; Amaryl now
+  merges the earlier fields in, so the session event reads
+  `Running command: <command>` instead of `Permission requested`. The merge cache is
+  bounded per session and cleared when the turn ends.
+- **`agy usage --json` replies that spent a model turn are rejected.** A reply whose
+  `command.name` is not `usage`, or that reports `num_turns > 0` or
+  `usage.total_tokens > 0`, is a model answer rather than the local quota read, and is
+  shown as an error instead of being stored as quota data. CLIs that omit those fields,
+  and the existing epoch-zero reset filtering, are unaffected.
+
 ### Fixed
 
 - The `amaryl-acp` daemon now writes its `gh` merge-guard chair map (`0600`) at

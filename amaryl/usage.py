@@ -786,10 +786,32 @@ def read_gateway_usage(
     }
 
 
+def _assert_agy_usage_zero_turn(data: Any, cmd: Any) -> None:
+    """Reject an `agy usage --json` payload that ran a model turn instead of the local command."""
+    if not isinstance(data, dict):
+        return
+    command_name = cmd.get("name") if isinstance(cmd, dict) else None
+    if command_name is not None and str(command_name).strip().lower() != "usage":
+        raise ValueError(f"Unexpected agy usage --json command: {str(command_name)[:40]}")
+    usage = data.get("usage")
+    spent_fields = (
+        ("num_turns", data.get("num_turns")),
+        ("usage.total_tokens", usage.get("total_tokens") if isinstance(usage, dict) else None),
+    )
+    for label, value in spent_fields:
+        # Only a real number can spend a turn; an absent, null, or non-numeric field is not one.
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            raise ValueError(f"agy usage --json ran a model turn ({label} > 0); usage was not read")
+
+
 def parse_agy_usage_json(stdout: str) -> dict[str, Any]:
     """Parse `agy usage --json` output into normalized % left groups."""
     data = json.loads(stdout)
     cmd = data.get("command") if isinstance(data, dict) else None
+    # SAFETY: `agy usage --json` is a local read. When the CLI echoes its turn accounting, a
+    # reply that spent a turn or tokens (or is not the `usage` command) is a model answer, and
+    # must never be stored as quota data. Older CLIs omit these fields; that stays accepted.
+    _assert_agy_usage_zero_turn(data, cmd)
     payload = cmd.get("data") if isinstance(cmd, dict) else None
     raw_groups = payload.get("groups") if isinstance(payload, dict) else None
     if not isinstance(raw_groups, list):

@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from amaryl.config import BoardConfig, load_config
@@ -121,6 +122,46 @@ def test_parse_agy_usage_json_normalizes_remaining_and_drops_epoch_zero():
     third_party = parsed["groups"][1]
     assert third_party["windows"][0]["left_pct"] == 100
     assert third_party["windows"][0]["resets_at"] == ""
+
+
+def _agy_usage_payload(**extra) -> dict:
+    """A well-formed `agy usage --json` reply, with the optional turn-accounting fields added."""
+    return {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {"groups": [{"name": "Gemini Models", "buckets": [
+                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-12-04T21:35:15Z"},
+            ]}]},
+        },
+        **extra,
+    }
+
+
+def test_parse_agy_usage_json_rejects_reply_that_is_not_the_usage_command():
+    # A misbehaving CLI update answers with a different (model) command; never store it as quota.
+    payload = _agy_usage_payload()
+    payload["command"]["name"] = "chat"
+    with pytest.raises(ValueError, match="command"):
+        parse_agy_usage_json(json.dumps(payload))
+
+
+def test_parse_agy_usage_json_rejects_reply_that_spent_a_turn():
+    for extra in ({"num_turns": 1}, {"usage": {"total_tokens": 42}}, {"num_turns": 3, "usage": {"total_tokens": 900}}):
+        with pytest.raises(ValueError, match="model turn"):
+            parse_agy_usage_json(json.dumps(_agy_usage_payload(**extra)))
+
+
+def test_parse_agy_usage_json_accepts_zero_turn_and_omitted_accounting():
+    # A local `/usage` answers with zero accounting; older CLIs omit the fields entirely.
+    for extra in ({}, {"num_turns": 0}, {"usage": {"total_tokens": 0}}, {"num_turns": 0, "usage": {"total_tokens": 0}}):
+        parsed = parse_agy_usage_json(json.dumps(_agy_usage_payload(**extra)))
+        assert parsed["available"] is True
+        assert parsed["groups"][0]["windows"][0]["left_pct"] == 50
+    # No `command.name` at all is the documented minimal-fixture shape and stays accepted.
+    unnamed = _agy_usage_payload()
+    del unnamed["command"]["name"]
+    assert parse_agy_usage_json(json.dumps(unnamed))["available"] is True
 
 
 def test_load_config_usage_section(tmp_path: Path):

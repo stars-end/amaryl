@@ -251,6 +251,10 @@ class BoardConfig:
     agy_background_stall_seconds: float = 120.0
     agy_accounts: dict[str, AgyAccountConfig] = field(default_factory=dict)
     agy_targets: dict[str, Path] = field(default_factory=dict)
+    # [acp] in config.toml: extra directories Amaryl may start an ACP agent in even though they
+    # carry executable workspace config (hooks, plugins, MCP servers). Roster/configured target
+    # cwds are trusted without being listed here.
+    acp_trusted_roots: list[Path] = field(default_factory=list)
 
     # Sidebar usage summary & compute/quota telemetry ([usage] in config.toml).
     usage_gateway_dir: Path | None = None
@@ -797,6 +801,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     artifacts = data.get("artifacts") or {}
     agy = data.get("agy") or {}
     usage = data.get("usage") or {}
+    acp = data.get("acp") or {}
     cf_harness = data.get("cf_harness") or {}
     automations = data.get("automations") or {}
     push = data.get("push") or {}
@@ -1005,6 +1010,10 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
             if key and p.is_absolute() and ".." not in p.parts:
                 parsed_agy_targets[key] = p
         cfg.agy_targets = parsed_agy_targets
+    if "trusted_roots" in acp:
+        if not isinstance(acp["trusted_roots"], (list, str)):
+            raise ValueError("acp.trusted_roots: must be a list of directories")
+        cfg.acp_trusted_roots = [_expand(p) for p in _parse_list(acp["trusted_roots"])]
 
     if "gateway_enabled" in usage:
         cfg.usage_gateway_enabled = bool(usage["gateway_enabled"])
@@ -1430,6 +1439,8 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.workers_colab_endpoint_url = os.environ["AMARYL_WORKERS_COLAB_ENDPOINT"].strip()
     if os.environ.get("AMARYL_WORKERS_COLAB_TOKEN_FILE"):
         cfg.workers_colab_token_file = _expand(os.environ["AMARYL_WORKERS_COLAB_TOKEN_FILE"])
+    if os.environ.get("AMARYL_ACP_TRUSTED_ROOTS"):
+        cfg.acp_trusted_roots = [_expand(p) for p in _parse_list(os.environ["AMARYL_ACP_TRUSTED_ROOTS"])]
     return cfg
 
 

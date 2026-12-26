@@ -209,6 +209,14 @@ max_bytes = 1000000
 backups = 3
 ttl_seconds = 1209600
 
+[acp]
+# Amaryl refuses to start `agy acp` in a directory that carries executable agent config
+# (.agents/, .agent/, or .gemini/ hooks, plugins, custom agents, or mcp_config.json) unless that
+# directory is trusted, because agy runs such code unattended. Directories listed in
+# [agy.targets] (and roster targets) are trusted by default; list any others here to opt in.
+# Read-only instruction files such as GEMINI.md never block a launch.
+trusted_roots = []
+
 [usage]
 # Optional local quota gateway directory containing quotas.json and optional gateway.json.
 gateway_enabled = true

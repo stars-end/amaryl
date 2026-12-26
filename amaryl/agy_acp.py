@@ -125,6 +125,9 @@ _PLAN_UPDATE_KINDS = frozenset({"plan_update", "update_plan", "plan"})
 _TELEMETRY_SOURCES = frozenset({"web", "nudge", "nudge-batch", "control", "other"})
 _TELEMETRY_ERROR_KINDS = frozenset({"none", "cancelling", "rpc", "other"})
 PROMPT_CANCEL_RETRY_DELAYS = (0.15, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
+# Tool calls remembered per session for permission-request summaries (bounded so a long turn
+# cannot grow the record without limit).
+TOOL_CALL_META_MAX = 256
 
 # Paired AGY `gh` merge-guard shim (installed under the shim contract path
 # ~/.local/share/opencode-server/agy-bin or the server/install app location
@@ -169,6 +172,143 @@ _IDLE_SESSION_UPDATES = frozenset({
     "response_done",
     "idle",
 })
+
+
+# --- Workspace trust: refuse to start agy where unvetted project code would execute ---
+#
+# agy acp executes workspace hooks, plugins, custom agents and MCP servers it finds in the
+# working directory and every ancestor up to the checkout's ``.git`` root (or, outside git, the
+# working directory alone), with no CLI switch to disable them. Amaryl starts with
+# ``--dangerously-skip-permissions`` by default, so such code would run unattended and unprompted.
+# Only executable config counts; read-only markdown instructions (GEMINI.md, AGENTS.md) do not.
+_WORKSPACE_CONFIG_DIRS = (".agents", ".agent", ".gemini", "_agents", "_agent")
+_WORKSPACE_CONFIG_FILES = (
+    "hooks.json",
+    "mcp_config.json",
+    "plugins",
+    "plugins.json",
+    "agents",
+    "agents.json",
+    "settings.json",
+    "config.json",
+)
+# A ``.git`` file (a worktree or submodule pointer) is at most a few hundred bytes; anything
+# larger is not read.
+_GITDIR_POINTER_MAX_BYTES = 64 * 1024
+_WORKSPACE_WALK_MAX_DEPTH = 128
+
+
+class WorkspaceTrustError(ValueError):
+    """The working directory carries agy workspace config Amaryl was not told to trust."""
+
+
+def _lexists(path: Path) -> bool:
+    """``lstat`` presence that only forgives a missing path component.
+
+    Like git, a dangling symlink still counts. Any other error (permission denied, a link loop)
+    propagates so the caller fails closed rather than skipping what it could not inspect.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _checkout_root(cwd: Path) -> Path:
+    """The directory holding the innermost ``.git`` at or above ``cwd`` (``cwd`` if outside git).
+
+    Like git, follows ``.git`` and ``gitdir:`` pointers. Raises ``OSError`` when a ``.git`` entry
+    exists but its checkout cannot be validated, so the caller fails closed instead of guessing.
+    """
+    current = cwd
+    for _ in range(_WORKSPACE_WALK_MAX_DEPTH):
+        dot_git = current / ".git"
+        if _lexists(dot_git):
+            git_dir = dot_git if dot_git.is_dir() else _gitdir_pointer_target(current, dot_git)
+            if git_dir is None or not (git_dir / "HEAD").is_file():
+                raise OSError(f"cannot verify checkout: {dot_git}")
+            return current
+        if current.parent == current:
+            return cwd
+        current = current.parent
+    raise OSError(f"too many ancestors above {cwd}")
+
+
+def _gitdir_pointer_target(directory: Path, dot_git: Path) -> Path | None:
+    """Target of a worktree's ``.git`` file (``gitdir: <path>``), relative to its directory."""
+    try:
+        if dot_git.stat().st_size > _GITDIR_POINTER_MAX_BYTES:
+            return None
+        text = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    match = re.match(r"^gitdir:\s*(.+)$", text)
+    if match is None:
+        return None
+    target = Path(match.group(1).strip()).expanduser()
+    return target if target.is_absolute() else directory / target
+
+
+def workspace_trust_violation(cwd: Path) -> str:
+    """Why ``cwd`` (already resolved) must not start agy unsupervised, or ``""`` when it may.
+
+    Reports the first executable agy workspace config found at ``cwd`` or any ancestor up to the
+    checkout root. Fails closed: a ``.git`` entry whose checkout cannot be verified, or any
+    unreadable path, is reported as a violation too.
+    """
+    try:
+        root = _checkout_root(cwd)
+        for layer in (cwd, *cwd.parents):
+            for config_dir in _WORKSPACE_CONFIG_DIRS:
+                for name in _WORKSPACE_CONFIG_FILES:
+                    candidate = layer / config_dir / name
+                    if _lexists(candidate):
+                        return f"{candidate} would run unattended"
+            if layer == root or layer.parent == layer:
+                return ""
+    except OSError as exc:
+        return f"workspace could not be inspected ({exc})"
+    return ""
+
+
+def trusted_workspace_roots(cfg: BoardConfig, targets: dict[str, Path] | None = None) -> list[Path]:
+    """Directories Amaryl may start agy in: the target cwds plus ``[acp].trusted_roots``.
+
+    Targets are trusted by default so a registered chair keeps working; only a worktree that was
+    never listed is refused.
+    """
+    roots = [Path(p).expanduser() for p in (targets or {}).values()]
+    roots.extend(Path(p).expanduser() for p in cfg.acp_trusted_roots)
+    return roots
+
+
+def assert_trusted_workspace(cwd: str | Path, trusted_roots: list[Path] | tuple[Path, ...] = ()) -> None:
+    """Refuse (``WorkspaceTrustError``) to start agy in ``cwd`` when it is both untrusted and
+    carries executable workspace config. A directory without such config always passes; one that
+    is, or lives under, a trusted root passes because its owner chose to run agy there.
+    """
+    try:
+        real = Path(cwd).expanduser().resolve()
+        if not real.is_dir():
+            raise OSError("not a directory")
+    except OSError as exc:
+        raise WorkspaceTrustError(f"Working directory cannot be inspected: {exc}") from exc
+    violation = workspace_trust_violation(real)
+    if not violation:
+        return
+    for root in trusted_roots:
+        try:
+            resolved_root = Path(root).expanduser().resolve()
+        except OSError:
+            continue
+        if real == resolved_root or resolved_root in real.parents:
+            return
+    raise WorkspaceTrustError(
+        f"Refusing to start agy in untrusted workspace {real}: {violation}. "
+        "Add its directory to [acp].trusted_roots to allow it."
+    )
+
 
 
 def _is_executable_file(path: Path) -> bool:
@@ -737,6 +877,11 @@ class AgySessionRecord:
     # reports a terminal tool_call_update, unless the user chooses Send now.
     held_prompt: dict[str, Any] | None = None
     _stalled: bool = False
+    # Metadata of this turn's tool calls by ACP ``toolCallId``, newest last. agy sends the title,
+    # kind and input in ``tool_call``/``tool_call_update`` notifications, but a later
+    # ``session/request_permission`` frame often repeats only the id; the cached fields fill it
+    # in so the permission event names the real command instead of "Permission requested".
+    _tool_call_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def active_turns(self) -> int:
@@ -1061,6 +1206,10 @@ class AgyAcpManager:
             if candidate.is_dir():
                 out[f"{slug}:agy"] = candidate
         return out
+
+    def _trusted_roots(self) -> list[Path]:
+        """Directories agy may start in: the configured targets (or the roster's) plus any listed."""
+        return trusted_workspace_roots(self.cfg, self.cfg.agy_targets or self._discover_roster_targets())
 
     def _active_account(self) -> AgyAccountConfig | None:
         override = self._active_account_id if self.cfg.demo else ""
@@ -2036,6 +2185,7 @@ class AgyAcpManager:
                 async with self._session_lock(rec.target_name):
                     if rec.messages or not rec.session_id:
                         return
+                    assert_trusted_workspace(rec.cwd, self._trusted_roots())
                     await self._ensure_process()
                     self._by_sid[rec.session_id] = rec.target_name
                     rec._replaying = True
@@ -2437,13 +2587,7 @@ class AgyAcpManager:
                 tname = self._by_sid.get(sid)
                 rec = self._sessions.get(tname) if tname else None
                 if rec is not None:
-                    tc = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
-                    perm_summary = str(
-                        tc.get("title")
-                        or params.get("title")
-                        or params.get("reason")
-                        or "Permission requested"
-                    )
+                    perm_summary = self._permission_summary(rec, params)
                     self._emit_session_event(
                         rec,
                         kind="permission",
@@ -2539,10 +2683,47 @@ class AgyAcpManager:
         if timer is not None:
             timer.cancel()
 
+    @staticmethod
+    def _remember_tool_call_meta(rec: AgySessionRecord, tool_id: str, upd: dict[str, Any]) -> None:
+        """Keep a call's descriptive fields so a sparse permission request can name it."""
+        known = rec._tool_call_meta.setdefault(tool_id, {})
+        for key in ("title", "kind", "rawInput", "locations"):
+            value = upd.get(key)
+            if value is not None:
+                known[key] = value
+        # Re-insert so the newest call sits last, then drop the oldest past the cap.
+        rec._tool_call_meta.pop(tool_id, None)
+        rec._tool_call_meta[tool_id] = known
+        while len(rec._tool_call_meta) > TOOL_CALL_META_MAX:
+            rec._tool_call_meta.pop(next(iter(rec._tool_call_meta)))
+
+    def _permission_summary(self, rec: AgySessionRecord, params: dict[str, Any]) -> str:
+        """One-line description of the tool a permission request is about.
+
+        Merges the fields agy sent with this call's earlier ``tool_call`` notifications: ACP
+        updates carry only what changed, so the request frame itself may hold nothing but the id.
+        """
+        tc = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+        known = rec._tool_call_meta.get(str(tc.get("toolCallId") or "")) or {}
+        # The request frame wins, but only where it actually carries something.
+        merged = {**known, **{k: v for k, v in tc.items() if v}}
+        raw_input = merged.get("rawInput") if isinstance(merged.get("rawInput"), dict) else {}
+        command = str(raw_input.get("command") or "").strip()
+        path = str(raw_input.get("path") or raw_input.get("file_path") or "").strip()
+        locations = [str(loc["path"]) for loc in (merged.get("locations") or []) if isinstance(loc, dict) and loc.get("path")]
+        target = command or path or (locations[0] if locations else "")
+        title = str(merged.get("title") or "").strip()
+        if target and target not in title:
+            return _truncate_text(f"{title}: {target}" if title else target, TOOL_TITLE_MAX_CHARS)
+        return title or str(
+            params.get("title") or params.get("reason") or merged.get("kind") or "Permission requested"
+        )
+
     def _reset_turn_runtime(self, rec: AgySessionRecord) -> None:
         self._cancel_quiet_timer(rec.target_name)
         self._cancel_grace_timer(rec.target_name)
         rec._active_turn_tool_ids.clear()
+        rec._tool_call_meta.clear()
         rec._turn_reply_ready = False
         rec._turn_thinking_active = False
         rec._turn_seq_map.clear()
@@ -2951,6 +3132,8 @@ class AgyAcpManager:
                     )
         elif kind in ("tool_call", "tool_call_update"):
             tool_id = str(upd.get("toolCallId") or f"tool-{secrets.token_hex(4)}")
+            if upd.get("toolCallId") and not rec._replaying:
+                self._remember_tool_call_meta(rec, tool_id, upd)
             am = self._ensure_assistant_message(rec, at=msg_at)
             tools: list[dict[str, Any]] = am.setdefault("tools", [])
             existing = next((t for t in tools if t.get("id") == tool_id), None)
@@ -3154,6 +3337,7 @@ class AgyAcpManager:
             if rec.loaded and self._initialized and rec.session_id:
                 rec.loading = False
                 return
+            assert_trusted_workspace(rec.cwd, self._trusted_roots())
             await self._ensure_process()
             _clear_session_error(rec)
             if rec.session_id and self._has_pending_carryover_for(rec.target_name) and not rec.messages:
@@ -3290,6 +3474,7 @@ class AgyAcpManager:
         if not self.cfg.demo:
             if not p.is_absolute() or ".." in p.parts or not p.is_dir():
                 raise ValueError(f"Working directory must be an existing absolute path: {raw_cwd}")
+            assert_trusted_workspace(p, self._trusted_roots())
         resolved_cwd = str(p)
 
         if target_name:
@@ -4765,8 +4950,12 @@ async def fetch_latest_conversations_for_account(
         )
         now_stamp = stamp_now()
         from_label = acct.label or acct.id
+        trusted_roots = trusted_workspace_roots(cfg, discover_agy_targets(cfg))
         for tname, cwd in target_cwds.items():
             try:
+                # session/load replays a thread inside this workspace, so agy executes its project
+                # config here just as it would for a live session.
+                assert_trusted_workspace(cwd, trusted_roots)
                 listed, _ = await _rpc("session/list", {"cwd": cwd}, timeout=per_target_timeout)
             except Exception:
                 continue
