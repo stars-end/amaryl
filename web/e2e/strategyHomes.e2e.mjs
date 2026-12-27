@@ -385,10 +385,100 @@ const sameMap = (a, b) => {
       .waitForFunction(() => !document.querySelector('[data-issue-id="fx-201"]'), null, { timeout: 5000 })
       .then(() => true)
       .catch(() => false)
-    if (!nonStrategyHidden) fail('strategy filter: non-strategy issue fx-201 is still listed')
-    else if ((await page.locator('[data-issue-id="fx-strategy-topic-alpha-open"]').count()) !== 1)
-      fail('strategy filter: strategy rows disappeared from the list')
-    else log('strategy filter: non-strategy rows are hidden while strategy rows stay listed')
+    let filterListed = true
+    if (!nonStrategyHidden) {
+      fail('strategy filter: non-strategy issue fx-201 is still listed')
+      filterListed = false
+    }
+    const openRowCount = await page.locator('[data-issue-id="fx-strategy-topic-alpha-open"]').count()
+    if (openRowCount !== 1) {
+      fail(`strategy filter: open strategy row appears ${openRowCount} times, expected once`)
+      filterListed = false
+    }
+    const durableClosedIds = ['fx-strategy-home-alpha', 'fx-strategy-topic-alpha-closed']
+    for (const id of durableClosedIds) {
+      const rowCount = await page.locator(`[data-issue-id="${id}"]`).count()
+      if (rowCount !== 1) {
+        fail(`strategy filter: durable closed strategy row ${id} appears ${rowCount} times, expected once`)
+        filterListed = false
+      }
+    }
+    const closedRowCheckboxes = await page.evaluate((ids) => {
+      const out = {}
+      for (const id of ids) {
+        const row = document.querySelector(`[data-issue-id="${id}"]`)
+        out[id] = row
+          ? row.querySelectorAll('[role="checkbox"], [data-slot="checkbox"], input[type="checkbox"]').length
+          : -1
+      }
+      return out
+    }, durableClosedIds)
+    for (const id of durableClosedIds) {
+      if (closedRowCheckboxes[id] !== 0) {
+        fail(`strategy filter: durable-only row ${id} exposes ${closedRowCheckboxes[id]} checkbox(es), expected none`)
+        filterListed = false
+      }
+    }
+    const liveCheckbox = page.locator(
+      '[data-issue-id="fx-strategy-topic-alpha-open"] [role="checkbox"], [data-issue-id="fx-strategy-topic-alpha-open"] [data-slot="checkbox"]',
+    )
+    if ((await liveCheckbox.count()) === 0) {
+      fail('strategy filter: live all_issues strategy row lost its selection checkbox')
+      filterListed = false
+    } else {
+      await liveCheckbox.first().click()
+      const batchShown = await page
+        .locator('[data-testid="issues-batch-bar"]')
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .then(() => true)
+        .catch(() => false)
+      if (!batchShown) {
+        fail('strategy filter: selecting the live strategy row did not open the batch bar')
+        filterListed = false
+      } else {
+        const batchText = ((await page.locator('[data-testid="issues-batch-bar"]').innerText()) || '').replace(/\s+/g, ' ')
+        if (!/1 selected/.test(batchText)) {
+          fail(`strategy filter: batch bar reads "${batchText}" after selecting one live row`)
+          filterListed = false
+        }
+        if (/Select all/.test(batchText)) {
+          fail(`strategy filter: durable-only rows are counted for batch selection (${batchText})`)
+          filterListed = false
+        }
+        await page.locator('[data-testid="issues-batch-bar"]').getByRole('button', { name: 'Clear' }).click()
+        const batchCleared = await page
+          .locator('[data-testid="issues-batch-bar"]')
+          .waitFor({ state: 'hidden', timeout: 5000 })
+          .then(() => true)
+          .catch(() => false)
+        if (!batchCleared) {
+          fail('strategy filter: batch selection did not clear')
+          filterListed = false
+        }
+      }
+    }
+    if (filterListed) log('strategy filter: non-strategy rows are hidden while live and durable strategy rows stay listed once')
+
+    const closedRowTrigger = page.locator('[data-issue-id="fx-strategy-topic-alpha-closed"] button').first()
+    if ((await closedRowTrigger.count()) === 0) {
+      fail('strategy filter: closed strategy row is not listed, so its detail cannot be opened')
+    } else {
+      const openedClosedRow = await openDetail(
+        page,
+        closedRowTrigger,
+        'Closed retained topic — domain alpha',
+        'closed-row-detail',
+      )
+      if (openedClosedRow) await closeDetail(page, 'closed-row-detail')
+      const stillFiltered = await page.evaluate(() => ({
+        pressed: document.querySelector('[data-testid="strategy-filter-toggle"]')?.getAttribute('aria-pressed'),
+        nonStrategyListed: Boolean(document.querySelector('[data-issue-id="fx-201"]')),
+        closedRowListed: Boolean(document.querySelector('[data-issue-id="fx-strategy-topic-alpha-closed"]')),
+      }))
+      if (stillFiltered.pressed !== 'true' || stillFiltered.nonStrategyListed || !stillFiltered.closedRowListed)
+        fail(`strategy filter: filter did not stay active after closing a closed row detail (${JSON.stringify(stillFiltered)})`)
+      else log('strategy filter: closed strategy row opens existing detail and the filter stays active after close')
+    }
 
     // ---- 5a. Empty state: strategy-only filter keeps the section, then honest absence ----
     await strategy('?mode=empty')
@@ -415,6 +505,13 @@ const sameMap = (a, b) => {
       .catch(() => false)
     if (!listEmpty) fail('empty: the strategy-only list does not name its empty state')
     else log('empty: the strategy-only list names its empty state')
+    const emptyStrategyRows = await page.evaluate(() => ({
+      strategyRows: document.querySelectorAll('[data-issue-id^="fx-strategy-"]').length,
+      issueRows: document.querySelectorAll('[data-issue-row]').length,
+    }))
+    if (emptyStrategyRows.strategyRows !== 0 || emptyStrategyRows.issueRows !== 0)
+      fail(`empty: strategy rows are still listed in the strategy-only view (${JSON.stringify(emptyStrategyRows)})`)
+    else log('empty: the strategy-only list shows no strategy rows')
 
     await page.reload()
     await page.locator('[data-issue-id="fx-201"]').waitFor({ state: 'visible', timeout: 15000 })

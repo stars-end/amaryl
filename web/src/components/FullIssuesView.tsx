@@ -72,9 +72,29 @@ export function FullIssuesView({
     () => allIssues.filter((issue) => issue.status.toLowerCase() !== 'tombstone' && (!issueIds || issueIds.has(issue.id))),
     [allIssues, issueIds],
   )
+  const scopedIssueIds = useMemo(() => new Set(scopedIssues.map((issue) => issue.id)), [scopedIssues])
+  const strategyRows = useMemo(() => {
+    const byId = new Map<string, CompactIssue>()
+    const inScope = (id: string) => !issueIds || issueIds.has(id)
+    for (const row of strategy) {
+      if (row.status.toLowerCase() === 'tombstone' || !inScope(row.id)) continue
+      byId.set(row.id, row)
+    }
+    for (const row of scopedIssues) {
+      if (!isStrategyIssue(row)) continue
+      const durable = byId.get(row.id)
+      if (!durable) {
+        byId.set(row.id, row)
+        continue
+      }
+      const labels = Array.from(new Set([...(durable.labels ?? []), ...(row.labels ?? [])]))
+      byId.set(row.id, { ...row, labels })
+    }
+    return Array.from(byId.values())
+  }, [strategy, scopedIssues, issueIds])
   const issues = useMemo(
-    () => (strategyOnly ? scopedIssues.filter(isStrategyIssue) : scopedIssues),
-    [scopedIssues, strategyOnly],
+    () => (strategyOnly ? strategyRows : scopedIssues),
+    [strategyRows, scopedIssues, strategyOnly],
   )
   const [query, setQuery] = useState(initialQuery)
   const [statusFilter, setStatusFilter] = useState<string>('all')
@@ -128,24 +148,28 @@ export function FullIssuesView({
   }, [ordered, query, statusFilter])
 
   const filteredIds = useMemo(() => filtered.map((i) => i.id), [filtered])
+  const selectableIds = useMemo(
+    () => filtered.filter((issue) => scopedIssueIds.has(issue.id)).map((issue) => issue.id),
+    [filtered, scopedIssueIds],
+  )
 
   useEffect(() => {
     setSelected(-1)
   }, [query, statusFilter])
 
   useEffect(() => {
-    setCheckedIds((prev) => pruneSelection(prev, filteredIds))
-  }, [filteredIds])
+    setCheckedIds((prev) => pruneSelection(prev, selectableIds))
+  }, [selectableIds])
 
   const handleToggleCheck = useCallback(
     (id: string, shiftKey: boolean) => {
       setCheckedIds((prev) => {
-        const res = toggleSelectionWithRange(prev, filteredIds, id, checkAnchor, shiftKey)
+        const res = toggleSelectionWithRange(prev, selectableIds, id, checkAnchor, shiftKey)
         setCheckAnchor(res.nextAnchor)
         return res.nextSelected
       })
     },
-    [filteredIds, checkAnchor],
+    [selectableIds, checkAnchor],
   )
 
   const handleApplyBatch = useCallback(
@@ -289,8 +313,8 @@ export function FullIssuesView({
       {onBeadAction && (
         <BatchActionBar
           selectedIds={[...checkedIds]}
-          totalVisible={filteredIds.length}
-          onSelectAll={() => setCheckedIds(new Set(filteredIds))}
+          totalVisible={selectableIds.length}
+          onSelectAll={() => setCheckedIds(new Set(selectableIds))}
           onClear={() => {
             setCheckedIds(new Set())
             setCheckAnchor(null)
@@ -317,7 +341,7 @@ export function FullIssuesView({
             title={
               query.trim()
                 ? `No issues match “${query.trim()}”`
-                : strategyOnly && scopedIssues.length > 0
+                : strategyOnly
                   ? 'No strategy issues in this view'
                   : issueIds
                     ? 'No issues in this track'
@@ -370,7 +394,11 @@ export function FullIssuesView({
                 tone={signal.tone}
                 selected={selected === index}
                 checked={checkedIds.has(issue.id)}
-                onToggleCheck={onBeadAction ? (shift) => handleToggleCheck(issue.id, shift) : undefined}
+                onToggleCheck={
+                  onBeadAction && scopedIssueIds.has(issue.id)
+                    ? (shift) => handleToggleCheck(issue.id, shift)
+                    : undefined
+                }
                 onOpen={() => onOpenDetail(issue.id, filteredIds)}
               />
             )
