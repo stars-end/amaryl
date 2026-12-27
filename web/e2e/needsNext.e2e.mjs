@@ -80,6 +80,12 @@ const cssStub = {
   setup(b) {
     b.onResolve({ filter: /\.css$/ }, (args) => ({ path: args.path, namespace: 'css-stub' }))
     b.onLoad({ filter: /.*/, namespace: 'css-stub' }, () => ({ contents: '', loader: 'js' }))
+    // The triage view does not render diagrams; keep the mermaid chunk out of the harness bundle.
+    b.onResolve({ filter: /^mermaid$/ }, () => ({ path: 'mermaid', namespace: 'mermaid-stub' }))
+    b.onLoad({ filter: /.*/, namespace: 'mermaid-stub' }, () => ({
+      contents: 'export default { initialize() {}, render: async () => ({ svg: "" }) }',
+      loader: 'js',
+    }))
   },
 }
 
@@ -130,7 +136,11 @@ async function openHarness(width, height) {
   await ctx.route('**/__e2e/needs-harness', (route) => route.fulfill({ contentType: 'text/html', body: html }))
   await page.goto(BASE + '/__e2e/needs-harness')
   await page.addScriptTag({ content: bundle })
-  await page.locator('[data-testid="needs-next-up-preview"]').first().waitFor({ timeout: 10000 }).catch(() => {})
+  if (width >= 768) {
+    await page.locator('[data-testid="needs-next-up-preview"]').first().waitFor({ timeout: 10000 }).catch(() => {})
+  } else {
+    await page.locator('[data-testid="inbox-row"]').first().waitFor({ timeout: 10000 }).catch(() => {})
+  }
   await settle(page)
   return { ctx, page, errors }
 }
@@ -147,7 +157,19 @@ const selectedId = (page) => page.evaluate(() => {
   try {
     const first = (await previewText(page) || '').trim()
     if (first !== 'Next up: Review the fixture checklist?') fail('preview: expected "Next up: Review the fixture checklist?", got ' + JSON.stringify(first))
-    else log('preview: shows "Next up: <title>" for the next actionable ask')
+    else {
+      log('preview: shows "Next up: <title>" for the next actionable ask')
+      log('1440x900: Next up preview visible')
+    }
+
+    // Review screenshot at 1440x900 in the initial selected state.
+    const overflow1440 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (overflow1440) fail('1440x900: horizontal overflow')
+    else log('1440x900: no horizontal overflow')
+    if (SHOTS) {
+      await settle(page)
+      await page.screenshot({ path: path.join(SHOTS, 'needs-next-up-1440x900.png') })
+    }
 
     // j moves forward, k moves back.
     await page.keyboard.press('j')
@@ -195,10 +217,9 @@ const selectedId = (page) => page.evaluate(() => {
   }
 }
 
-// ---- Screenshots at all three viewports
+// ---- Screenshots at the remaining viewports (1440x900 was captured above)
 const VIEWPORTS = [
   { tag: '3440x1440', width: 3440, height: 1440 },
-  { tag: '1440x900', width: 1440, height: 900 },
   { tag: '390x844', width: 390, height: 844 },
 ]
 for (const vp of VIEWPORTS) {

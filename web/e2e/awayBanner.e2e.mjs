@@ -91,7 +91,6 @@ async function sidebarCount(page) {
 /** Open Home and make the Sidebar visible (on a phone, open the Sessions sheet). */
 async function openAppWithSidebar(page, width) {
   await page.goto(`${BASE}/#/home`)
-  await page.locator('.am-sidebar[data-variant="side"]').waitFor({ timeout: 15000 }).catch(() => {})
   if (width < 768) {
     const sessions = page.locator('nav[aria-label="Primary"] button', { hasText: 'Sessions' }).first()
     await sessions.waitFor({ timeout: 15000 })
