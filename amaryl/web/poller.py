@@ -286,6 +286,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "title": str(issue.get("title") or ""),
             "priority": issue.get("priority"),
             "closed_at": issue.get("closed_at"),
+            "labels": [str(x) for x in (issue.get("labels") or []) if str(x).strip()],
             "age": age_text(issue.get("closed_at"), ref_now),
         })
 
@@ -313,6 +314,22 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "priority": issue.get("priority"),
             "assignee": str(issue.get("assignee") or ""),
             "updated_at": issue.get("updated_at"),
+            "labels": [str(x) for x in (issue.get("labels") or []) if str(x).strip()],
+            "closed_at": issue.get("closed_at"),
+        })
+
+    deferred = []
+    for issue in st.get("deferred") or []:
+        deferred.append({
+            "id": str(issue.get("id") or ""),
+            "title": str(issue.get("title") or ""),
+            "status": str(issue.get("status") or ""),
+            "human_status": human_status(issue.get("status")),
+            "priority": issue.get("priority"),
+            "assignee": str(issue.get("assignee") or ""),
+            "updated_at": issue.get("updated_at"),
+            "labels": [str(x) for x in (issue.get("labels") or []) if str(x).strip()],
+            "closed_at": issue.get("closed_at"),
         })
 
     return {
@@ -329,6 +346,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
         "closed": closed,
         "activity": activity,
         "all_issues": all_issues,
+        "deferred": deferred,
         "lanes": st.get("work_view") or [],
         "internals": {
             "version": __version__,

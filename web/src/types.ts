@@ -402,6 +402,8 @@ export interface CompactIssue {
   priority?: number | null
   assignee: string
   updated_at?: string | null
+  labels?: string[]
+  closed_at?: string | null
 }
 
 export interface InternalsInfo {
@@ -429,6 +431,7 @@ export interface BoardResponse {
   closed: ClosedItem[]
   activity: ActivityEvent[]
   all_issues: CompactIssue[]
+  deferred?: CompactIssue[]
   lanes: WorkLane[]
   internals: InternalsInfo
   as_of: string | null

@@ -1778,6 +1778,7 @@ def _assemble_state(
         "ask_details": ask_details,
         "peer_reviews_by_id": peer_reviews_by_id,
         "all_issues": union_by_id(needs, focus_now, wip, triage_recent, triage_old, closed_clean, all_open),
+        "deferred": deferred,
         "roster_source": roster_source,
         "roster_error": roster_error,
         "lead_status_error": lead_status_error,

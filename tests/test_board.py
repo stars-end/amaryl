@@ -19,7 +19,37 @@ from amaryl.backend import (
     triage_repo_label,
     write_confirmed_answer,
 )
-from amaryl.config import load_config
+from amaryl.config import BoardConfig, load_config
+from amaryl.web.poller import serialize_board_state
+
+
+def test_board_snapshot_preserves_strategy_labels_and_deferred(tmp_path: Path) -> None:
+    """Closed, all_issues, and deferred board rows carry labels (and closed_at) so strategy discovery can read them."""
+    cfg = BoardConfig(demo=False, state_dir=tmp_path / "state")
+    state = {
+        "closed": [
+            {"id": "s-closed", "title": "Closed home", "priority": 1, "closed_at": "2026-01-02T03:04:05Z", "labels": ["strategy-home", " domain-alpha ", ""]},
+        ],
+        "all_issues": [
+            {"id": "s-open", "title": "Open topic", "status": "open", "assignee": "lead", "updated_at": "2026-01-03T00:00:00Z", "labels": ["strategy-topic", "domain-alpha"], "closed_at": None},
+        ],
+        "deferred": [
+            {"id": "s-deferred", "title": "Deferred topic", "status": "deferred", "priority": 2, "assignee": "lead", "updated_at": "2026-01-04T00:00:00Z", "labels": ["strategy-topic", "domain-beta"], "closed_at": None},
+        ],
+    }
+    board = serialize_board_state(cfg, state)
+    closed = board["closed"][0]
+    assert closed["labels"] == ["strategy-home", " domain-alpha "]
+    assert closed["closed_at"] == "2026-01-02T03:04:05Z"
+    open_row = board["all_issues"][0]
+    assert open_row["labels"] == ["strategy-topic", "domain-alpha"]
+    assert open_row["closed_at"] is None
+    deferred = board["deferred"][0]
+    assert deferred["id"] == "s-deferred"
+    assert deferred["status"] == "deferred"
+    assert deferred["human_status"]
+    assert deferred["labels"] == ["strategy-topic", "domain-beta"]
+    assert deferred["closed_at"] is None
 
 
 def test_p0_priority_sorts_before_p1_and_unset() -> None:
