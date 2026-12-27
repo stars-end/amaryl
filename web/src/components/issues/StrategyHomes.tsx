@@ -307,6 +307,47 @@ export function StrategyHomes({
             )
           })}
 
+          {board.unclassifiedHomes.length > 0 && (
+            <article
+              data-testid="strategy-unclassified-homes"
+              className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
+            >
+              <header>
+                <h3 className="text-[13px] font-semibold text-foreground">Unclassified strategy homes</h3>
+                <p className="text-[11px] leading-4 text-muted-foreground">
+                  Homes with no single domain label stay separate; no domain is guessed for them.
+                </p>
+              </header>
+              <ul className="flex flex-col gap-1.5" data-testid="strategy-unclassified-home-list">
+                {board.unclassifiedHomes.map((home) => (
+                  <li
+                    key={home.id}
+                    data-testid="strategy-unclassified-home"
+                    data-home-id={home.id}
+                    data-home-state={home.state}
+                    className="rounded-md border border-border bg-background/40 px-2.5 py-1.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="strategy-home-open"
+                      data-home-id={home.id}
+                      onClick={() => onOpenDetail(home.id, board.unclassifiedHomes.map((h) => h.id))}
+                      className="flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={home.title}>
+                        {home.title || 'Untitled strategy home'}
+                      </span>
+                      <Badge variant={homeBadgeVariant(home.state)} data-testid="strategy-home-state">
+                        {homeStateLabel(home.state)}
+                      </Badge>
+                    </button>
+                    <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{home.stateDetail}</p>
+                  </li>
+                ))}
+              </ul>
+            </article>
+          )}
+
           {board.unboundTopics.length > 0 && (
             <article
               data-testid="strategy-unbound-topics"

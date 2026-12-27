@@ -186,14 +186,6 @@ export function FullIssuesView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
-      <StrategyHomes
-        issues={allIssues}
-        closed={closed}
-        deferred={deferred}
-        filterActive={strategyOnly}
-        onToggleFilter={() => setStrategyOnly((prev) => !prev)}
-        onOpenDetail={onOpenDetail}
-      />
       <div
         className={cn(
           'flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border px-5 py-2 max-sm:px-3',
@@ -305,6 +297,14 @@ export function FullIssuesView({
       )}
 
       <div className="flex-1 overflow-y-auto">
+        <StrategyHomes
+          issues={allIssues}
+          closed={closed}
+          deferred={deferred}
+          filterActive={strategyOnly}
+          onToggleFilter={() => setStrategyOnly((prev) => !prev)}
+          onOpenDetail={onOpenDetail}
+        />
         {filtered.length === 0 && loading ? (
           <ListSkeleton />
         ) : filtered.length === 0 ? (

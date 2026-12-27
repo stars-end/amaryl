@@ -30,7 +30,10 @@
  * refused send keeps the draft, and the pane has no horizontal overflow at 3440x1440,
  * 1440x900 and 390x844), then the Session Media gallery (lazy pages of a session's images,
  * screenshots, plots, video and documents, its clean fallback when the server has no media
- * index, and click-to-lightbox Mermaid diagrams and inline images in a reply), against the built
+ * index, and click-to-lightbox Mermaid diagrams and inline images in a reply), then read-only
+ * strategy homes in Issues (three domain cards with honest desktop resume guidance, retained
+ * closed/deferred topics, linked decisions via the existing detail, the Strategy only filter,
+ * refresh discovery, and empty/duplicate/ambiguous/unavailable states), against the built
  * `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -133,6 +136,7 @@ const SPECS = [
   'rexDraft.e2e.mjs',
   'needsNext.e2e.mjs',
   'awayBanner.e2e.mjs',
+  'strategyHomes.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

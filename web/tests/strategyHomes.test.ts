@@ -174,6 +174,28 @@ describe('retained topics: closed, deferred and ad-hoc states stay distinct', ()
     assert.equal(board.hasAny, true)
     assert.equal(buildStrategyBoard({ issues: [] }).hasAny, false)
   })
+
+  it('keeps homes without a single domain label out of domain groups', () => {
+    const board = buildStrategyBoard(
+      {
+        issues: [
+          issue('h-ambiguous', 'Ambiguous home', [STRATEGY_HOME_LABEL, 'domain-a', 'domain-b']),
+          issue('h-unknown', 'Unknown home', [STRATEGY_HOME_LABEL]),
+          issue('h-alpha', 'Home alpha', [STRATEGY_HOME_LABEL, 'domain-alpha']),
+          issue('t-orphan', 'Orphan topic', [STRATEGY_TOPIC_LABEL, 'domain-orphan']),
+        ],
+      },
+      NOW,
+    )
+    assert.deepEqual(board.domains.map((d) => d.domain), ['domain-alpha', 'domain-orphan'])
+    assert.equal(board.domains[0].state, 'ready')
+    assert.equal(board.domains[1].state, 'none')
+    assert.deepEqual(board.unclassifiedHomes.map((h) => h.id), ['h-ambiguous', 'h-unknown'])
+    assert.equal(board.unclassifiedHomes.every((h) => h.domain === ''), true)
+    assert.equal(board.unclassifiedHomes[0].state, 'ambiguous')
+    assert.equal(board.unclassifiedHomes[1].state, 'unknown')
+    assert.equal(board.hasAny, true)
+  })
 })
 
 describe('linked decisions come only from existing detail reads', () => {

@@ -47,6 +47,7 @@
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1&widgets=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, an ACP -32003 quota error, and a raw-fence widget turn (off through `/__fixture/reset`)
  *   POST /__fixture/session-media[&mode=<paged|404|503>&kinds=<all|image>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`; `kinds=image` is an images-only index): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
+ *   POST /__fixture/strategy[&mode=<default|empty|ambiguous|unavailable>][&new=1|&off=1]  switch the synthetic strategy fixture on (off through `/__fixture/reset`): /api/board carries three synthetic strategy homes, retained topics (including closed and deferred records), and related decision links are served from /api/detail; `new=1` adds a new deferred contribution for the refresh gate, and the other modes cover empty, duplicate/ambiguous and unavailable states
  */
 import { createHash } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
@@ -2138,6 +2139,13 @@ const leadDisplayNames = { on: false }
  */
 const capacityFixture = { on: false }
 /**
+ * Synthetic strategy discovery fixture, off until `/__fixture/strategy` switches it on and
+ * cleared by `/__fixture/reset`. All ids, titles and domains are made up.
+ */
+const strategyFixture = { on: false, mode: 'default', newContribution: false }
+const STRATEGY_DECISION_CLOSED = { id: 'fx-strategy-decision-closed', title: 'Decision — domain alpha rollout', status: 'closed' }
+const STRATEGY_DECISION_OPEN = { id: 'fx-strategy-decision-open', title: 'Decision — domain alpha budget', status: 'open' }
+/**
  * Rex terminal pane fixture, off until `/__fixture/rex-terminal` switches it on and cleared by
  * `/__fixture/reset`. While on, the first repo's `:agy` target drops its `agy-acp` route so the
  * Sessions deck mounts the live terminal pane for it, `/api/pane-screen/<target>` serves a synthetic
@@ -2166,19 +2174,145 @@ const CAPACITY_TOTALS = {
   free: 5,
 }
 
+const strategyIssueRow = (id, title, status, labels, extra = {}) => ({
+  id,
+  title,
+  status,
+  human_status: status === 'open' ? 'Open' : status === 'deferred' ? 'Deferred' : status === 'closed' ? 'Closed' : status,
+  priority: 2,
+  assignee: 'fixture',
+  updated_at: now(),
+  closed_at: null,
+  labels,
+  ...extra,
+})
+
+const strategyClosedRow = (id, title, labels, extra = {}) => ({
+  id,
+  title,
+  priority: 2,
+  closed_at: agoMin(90),
+  labels,
+  age: '90m',
+  ...extra,
+})
+
+/** Synthetic strategy records for the current mode, in the board's real array shapes. */
+const strategyBoardExtra = () => {
+  const mode = strategyFixture.mode
+  if (mode === 'empty') return { allIssues: [], closed: [], deferred: [] }
+  if (mode === 'ambiguous') {
+    return {
+      allIssues: [
+        strategyIssueRow('fx-strategy-home-alpha-one', 'Strategy home — domain alpha (one)', 'open', ['strategy-home', 'domain-alpha']),
+        strategyIssueRow('fx-strategy-home-alpha-two', 'Strategy home — domain alpha (two)', 'open', ['strategy-home', 'domain-alpha']),
+        strategyIssueRow('fx-strategy-home-ambiguous', 'Strategy home — ambiguous labels', 'open', ['strategy-home', 'domain-a', 'domain-b']),
+        strategyIssueRow('fx-strategy-home-unknown', 'Strategy home — no domain', 'open', ['strategy-home']),
+        strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
+      ],
+      closed: [],
+      deferred: [],
+    }
+  }
+  if (mode === 'unavailable') {
+    return {
+      allIssues: [
+        strategyIssueRow('fx-strategy-home-alpha', 'Strategy home — domain alpha', 'open', ['strategy-home', 'strategy-unavailable', 'domain-alpha']),
+        strategyIssueRow('fx-strategy-home-beta', 'Strategy home — domain beta', 'deferred', ['strategy-home', 'domain-beta']),
+        strategyIssueRow('fx-strategy-home-gamma', 'Strategy home — domain gamma', 'open', ['strategy-home', 'domain-gamma']),
+        strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
+      ],
+      closed: [],
+      deferred: [
+        strategyIssueRow('fx-strategy-topic-beta-deferred', 'Deferred retained topic — domain beta', 'deferred', ['strategy-topic', 'domain-beta']),
+      ],
+    }
+  }
+  const allIssues = [
+    strategyIssueRow('fx-strategy-home-alpha', 'Strategy home — domain alpha', 'open', ['strategy-home', 'domain-alpha']),
+    strategyIssueRow('fx-strategy-home-beta', 'Strategy home — domain beta', 'open', ['strategy-home', 'domain-beta']),
+    strategyIssueRow('fx-strategy-home-gamma', 'Strategy home — domain gamma', 'open', ['strategy-home', 'domain-gamma']),
+    strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
+    strategyIssueRow('fx-strategy-topic-gamma-open', 'Retained topic — domain gamma', 'open', ['strategy-topic', 'domain-gamma']),
+    strategyIssueRow('fx-strategy-topic-beta-opted', 'Opted-out topic — domain beta', 'open', ['strategy-topic', 'strategy-opted-out', 'domain-beta']),
+    strategyIssueRow('fx-strategy-topic-unbound', 'Unbound retained topic', 'open', ['strategy-topic']),
+  ]
+  const closed = [
+    strategyClosedRow('fx-strategy-topic-alpha-closed', 'Closed retained topic — domain alpha', ['strategy-topic', 'domain-alpha']),
+    strategyClosedRow('fx-strategy-topic-gamma-archived', 'Archived retained topic — domain gamma', ['strategy-topic', 'strategy-archived', 'domain-gamma']),
+  ]
+  const deferred = [
+    strategyIssueRow('fx-strategy-topic-beta-deferred', 'Deferred retained topic — domain beta', 'deferred', ['strategy-topic', 'domain-beta']),
+  ]
+  if (strategyFixture.newContribution) {
+    deferred.push(
+      strategyIssueRow('fx-strategy-topic-alpha-new', 'New retained topic — domain alpha', 'deferred', ['strategy-topic', 'domain-alpha']),
+    )
+  }
+  return { allIssues, closed, deferred }
+}
+
+const withStrategyFixture = (board) => {
+  if (!strategyFixture.on) return board
+  const extra = strategyBoardExtra()
+  return {
+    ...board,
+    all_issues: [...(board.all_issues || []), ...extra.allIssues],
+    closed: [...(board.closed || []), ...extra.closed],
+    deferred: [...(board.deferred || []), ...extra.deferred],
+  }
+}
+
+/** Detail payloads for synthetic strategy records: related decisions come from blocks/blocked_by. */
+const strategyDetailFor = (id) => {
+  if (!strategyFixture.on || strategyFixture.mode === 'empty') return null
+  if (strategyFixture.mode === 'unavailable' && id.startsWith('fx-strategy-')) return { unavailable: true }
+  const extra = strategyBoardExtra()
+  const rows = [...extra.allIssues, ...extra.closed, ...extra.deferred]
+  let row = rows.find((r) => r.id === id)
+  if (!row && id === STRATEGY_DECISION_CLOSED.id) row = STRATEGY_DECISION_CLOSED
+  if (!row && id === STRATEGY_DECISION_OPEN.id) row = STRATEGY_DECISION_OPEN
+  if (!row) return null
+  const related = {
+    'fx-strategy-topic-alpha-open': {
+      blocks: [
+        { ...STRATEGY_DECISION_CLOSED, dependency_type: 'relates-to' },
+        { ...STRATEGY_DECISION_OPEN, dependency_type: 'related' },
+        { id: 'fx-201', title: ISSUE_TITLES['fx-201'], status: 'in_progress', dependency_type: 'blocks' },
+      ],
+      blocked_by: [],
+    },
+    'fx-strategy-topic-alpha-closed': {
+      blocks: [{ ...STRATEGY_DECISION_CLOSED, dependency_type: 'relates-to' }],
+      blocked_by: [],
+    },
+    'fx-strategy-topic-beta-deferred': {
+      blocks: [],
+      blocked_by: [{ ...STRATEGY_DECISION_OPEN, dependency_type: 'related' }],
+    },
+  }[id] || { blocks: [], blocked_by: [] }
+  return {
+    issue: { id: row.id, title: row.title, status: row.status, updated_at: row.updated_at || now() },
+    comments: [],
+    peer_reviews: [],
+    blocked_by: related.blocked_by,
+    blocks: related.blocks,
+  }
+}
+
 /** The board as served right now: the base board with any switched-on fixture applied. */
 const boardNow = () => {
-  if (!capacityFixture.on) return leadDisplayNames.on ? boardWithLeadDisplayNames() : emptyBoard
+  if (!capacityFixture.on) return withStrategyFixture(leadDisplayNames.on ? boardWithLeadDisplayNames() : emptyBoard)
   // The real serializer's shape: the three counts, `active_workers` as coding + PR waits, and
   // `paused` on every row. The display-name fixture composes on top of this.
   const base = leadDisplayNames.on ? boardWithLeadDisplayNames() : emptyBoard
-  return {
+  return withStrategyFixture({
     ...base,
     leads: base.leads.map((row) => {
       const counts = CAPACITY_LEADS[row.slug]
       return counts ? { ...row, ...counts, active_workers: counts.coding_workers + counts.pr_pending, paused: false } : { ...row, paused: false }
     }),
-  }
+  })
 }
 
 /** `/api/usage` with the capacity fixture's pool swapped in, when it is on. */
@@ -2634,6 +2768,9 @@ const server = createServer(async (req, res) => {
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
     if (detailMatch) {
       const id = decodeURIComponent(detailMatch[1])
+      const strategyDetail = strategyDetailFor(id)
+      if (strategyDetail?.unavailable) return json(res, { detail: 'Fixture: issue detail unavailable' }, 404)
+      if (strategyDetail) return json(res, strategyDetail)
       const item = gateWithComments(id)
       // Only the detail endpoint carries the Bead description, so a card that shows it is
       // proof its own detail was fetched (a list row has none). fx-gate-other is never the
@@ -3098,6 +3235,17 @@ const server = createServer(async (req, res) => {
       capacityFixture.on = url.searchParams.get('off') !== '1'
       return json(res, { ok: true, on: capacityFixture.on, totals: CAPACITY_TOTALS })
     }
+    if (p === '/__fixture/strategy') {
+      if (url.searchParams.get('off') === '1') {
+        Object.assign(strategyFixture, { on: false, mode: 'default', newContribution: false })
+      } else {
+        strategyFixture.on = true
+        const requested = url.searchParams.get('mode') || 'default'
+        strategyFixture.mode = ['default', 'empty', 'ambiguous', 'unavailable'].includes(requested) ? requested : 'default'
+        strategyFixture.newContribution = url.searchParams.get('new') === '1'
+      }
+      return json(res, { ok: true, ...strategyFixture })
+    }
     if (p === '/__fixture/rex-terminal') {
       if (req.method === 'GET') {
         return json(res, {
@@ -3204,6 +3352,7 @@ const server = createServer(async (req, res) => {
       Object.assign(sessionInsights, { xray: false, thinking: false, quota: false, widgets: false })
       leadDisplayNames.on = false
       capacityFixture.on = false
+      Object.assign(strategyFixture, { on: false, mode: 'default', newContribution: false })
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()

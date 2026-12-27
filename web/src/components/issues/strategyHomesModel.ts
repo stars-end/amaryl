@@ -107,6 +107,8 @@ export interface StrategyBoard {
   homes: StrategyHome[]
   topics: StrategyTopic[]
   domains: StrategyDomainGroup[]
+  /** Homes that carry no single domain label: kept separate and never guessed into a domain group. */
+  unclassifiedHomes: StrategyHome[]
   /** Topics that carry no single domain label: kept separate and never attached to a guessed home. */
   unboundTopics: StrategyTopic[]
   hasAny: boolean
@@ -350,8 +352,10 @@ export function buildStrategyBoard(input: StrategyInput, nowMs = Date.now()): St
     }
     return entry
   }
+  const unclassifiedHomes: StrategyHome[] = []
   for (const home of homes) {
     if (home.domain) ensure(home.domain).homes.push(home)
+    else unclassifiedHomes.push(home)
   }
   const unboundTopics: StrategyTopic[] = []
   for (const topic of topics) {
@@ -378,6 +382,7 @@ export function buildStrategyBoard(input: StrategyInput, nowMs = Date.now()): St
     homes,
     topics,
     domains: groups,
+    unclassifiedHomes,
     unboundTopics,
     hasAny: homes.length > 0 || topics.length > 0,
   }
