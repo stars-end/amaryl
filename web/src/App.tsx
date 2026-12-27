@@ -57,6 +57,7 @@ import { useInboxTails } from './hooks/useInboxTails'
 import { cardRevision } from './lib/decisionCardModel'
 import { outcomeToast, parseAnswerOutcome, type AnswerOutcome } from './lib/answerOutcome'
 import { partitionInbox } from './lib/inboxModel'
+import { actionableNeeds, nextIdAfterAnswer, nextNeedsItem, nextNeedsPreview } from './lib/needsNext'
 import { IssuesView } from './views/IssuesView'
 import {
   decisionToContextChip,
@@ -2452,10 +2453,15 @@ export function App() {
       setSending(true)
       setResult(null)
       // Optimistically remove from Needs you immediately for snappy feedback; rollback on error.
+      // Selection advances to the next actionable ask in the order the list had before the
+      // write, and only because the answered ask left the live list. A rejected write restores
+      // it and returns to the card (see the 409 / error branches below).
+      const previousOrder = actionableNeeds(needs).map((i) => i.id)
       const remaining = needs.filter((i) => i.id !== id)
+      const nextId = nextIdAfterAnswer(previousOrder, remaining, id)
       setPendingAnswered((prev) => ({ ...prev, [id]: { body: cleanBody, at: new Date().toISOString() } }))
       if (wasOnAskRoute) {
-        if (remaining.length > 0) navigate({ name: 'needs', id: remaining[0].id })
+        if (nextId) navigate({ name: 'needs', id: nextId })
         else navigate({ name: 'needs' })
       }
       showToast('Saving decision…')
@@ -2482,6 +2488,14 @@ export function App() {
             onFailure?.(msg)
             return false
           }
+          // First-answer-wins rejection keeps the ask live for this founder: restore the row
+          // and stay on its card, the same as a stale-revision conflict.
+          setPendingAnswered((prev) => {
+            const next = { ...prev }
+            delete next[id]
+            return next
+          })
+          if (wasOnAskRoute) navigate({ name: 'needs', id })
           setResult({
             kind: 'conflict',
             conflictKind: 'already_answered',
@@ -2496,6 +2510,7 @@ export function App() {
             delete next[id]
             return next
           })
+          if (wasOnAskRoute) navigate({ name: 'needs', id })
           const msg = String(data.detail || data.message || `Write failed (${status})`)
           setResult({ kind: 'error', text: msg })
           showToast(msg)
@@ -2534,6 +2549,7 @@ export function App() {
           delete next[id]
           return next
         })
+        if (wasOnAskRoute) navigate({ name: 'needs', id })
         const msg = err instanceof Error ? err.message : String(err)
         setResult({ kind: 'error', text: msg })
         showToast(msg)
@@ -2869,7 +2885,8 @@ export function App() {
         return
       }
       if (mod && !e.shiftKey && key === 'j') {
-        // Cmd+J: next session that needs you or has unread, wrapping. Checked before the bare `j` list key.
+        // Cmd+J: next session that needs you or has unread, wrapping. The live inbox's bare `j`
+        // skip/next handler ignores modified keys, so this chord never moves the Needs selection.
         e.preventDefault()
         jumpNextAttention()
         return
@@ -3009,10 +3026,7 @@ export function App() {
           openSession(pick.defaultOpenTarget, 'left', pick.label)
         }
       } else if (route.name === 'needs' && selectedItem) {
-        const idx = askList.findIndex((i) => i.id === selectedItem.id)
-        if (e.key === 'j' || e.key === 'ArrowDown') go({ name: 'needs', id: askList[(idx + 1) % askList.length].id })
-        else if (e.key === 'k' || e.key === 'ArrowUp') go({ name: 'needs', id: askList[(idx - 1 + askList.length) % askList.length].id })
-        else if (e.key === 'c') {
+        if (e.key === 'c') {
           e.preventDefault()
           copyId(selectedItem.id)
         } else if (['1', '2', '3', '4'].includes(e.key) && selectedItem.needs_you) {
@@ -3028,7 +3042,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [panes, rail.primaryLeads, route.name, selectedItem, askList, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, railDocked, restoreRailWidth, openSettings])
+  }, [panes, rail.primaryLeads, route.name, selectedItem, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, railDocked, restoreRailWidth, openSettings])
 
   // ---- palette ----
   const paletteItems = useMemo<PaletteItem[]>(() => {
@@ -3387,11 +3401,15 @@ export function App() {
   const renderAsk = (item: QueueItem | null, surface: 'main' | 'rail') => {
     const rail = surface === 'rail'
     const discussLabel = discussRepoLabelFor(item)
+    const nextUpItem = item ? nextNeedsItem(needs, item.id) : null
+    const nextUpPreview = item ? nextNeedsPreview(needs, item.id) : ''
     return (
       <AskView
         item={item}
         detail={rail ? railDetail : detail}
         askListIds={askListIds}
+        nextUp={nextUpItem && nextUpPreview ? { id: nextUpItem.id, preview: nextUpPreview } : null}
+        onSelectNext={rail ? (id) => setRailSelectedKey(askKey(id)) : (id) => openAsk(id)}
         authMode={queue?.auth_mode || 'webauthn'}
         optionalLinkTemplate={queue?.optional_link_template}
         discussRepoLabel={discussLabel}

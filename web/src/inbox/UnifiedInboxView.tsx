@@ -1,9 +1,10 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import type { LeadRow, SoftAlert } from '../types'
 import type { WebPushHandle } from '../hooks/useWebPush'
 import { formatTodayLabel, getDisplayTimeZone } from '../utils/time'
-import type { HomeInboxData, HomeInboxSelection } from './inboxUnifiedModel'
+import { askKey, type HomeInboxData, type HomeInboxSelection } from './inboxUnifiedModel'
+import { stepNeedsSelection } from '../lib/needsNext'
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { UnifiedInboxList } from './UnifiedInboxList'
 import { UnifiedInboxPane, type InboxWidgetChoiceHandler } from './UnifiedInboxPane'
@@ -116,6 +117,30 @@ export function UnifiedInboxView({
   const showList = !isNarrow || !hasSelection
   const showDetail = !isNarrow || hasSelection
   const stacked = layout === 'stacked'
+  const selectedGateId = selected.kind === 'gate' ? selected.item.id : null
+
+  // Keyboard skip/next over the live Needs Decision list: j / ArrowDown / ] move forward,
+  // k / ArrowUp / [ move back. Typing in a note or an open dialog never hijacks the key.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return
+      if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return
+      const key = event.key.toLowerCase()
+      const direction =
+        key === 'j' || key === 'arrowdown' || key === ']' ? 1 : key === 'k' || key === 'arrowup' || key === '[' ? -1 : 0
+      if (!direction) return
+      const nextId = stepNeedsSelection(data.priority, selectedGateId, direction as 1 | -1)
+      if (!nextId || nextId === selectedGateId) return
+      event.preventDefault()
+      onSelect(askKey(nextId))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [data.priority, selectedGateId, onSelect])
 
   return (
     <div

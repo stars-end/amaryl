@@ -374,11 +374,22 @@ describe('Cmd+J attention navigation', () => {
     assert.equal(nextAttentionStop(g, 'elsewhere')?.targetName, 'a:oc')
     assert.equal(nextAttentionStop(groups({ web: [oc('a')], agy: [], unread: [] }), 'a:oc'), null)
   })
-  it('is bound to mod+J ahead of the bare j list key and reuses the sidebar repo groups', () => {
+  it('is bound to mod+J while the live inbox owns bare j, and reuses the sidebar repo groups', () => {
     const src = read('../src/App.tsx')
+    const inbox = read('../src/inbox/UnifiedInboxView.tsx')
     const mod = src.indexOf("if (mod && !e.shiftKey && key === 'j')")
-    const bare = src.indexOf("if (e.key === 'j' || e.key === 'ArrowDown')")
-    assert.ok(mod > 0 && mod < bare)
+    assert.ok(mod > 0, 'the shell keydown binds mod+J')
+    assert.match(src, /if \(mod && !e\.shiftKey && key === 'j'\) \{\n[\s\S]*?jumpNextAttention\(\)/)
+    assert.ok(
+      !src.includes("e.key === 'j' || e.key === 'ArrowDown'"),
+      'the shell keydown no longer steps the Needs list itself',
+    )
+    // The live Needs Decision list owns bare j/k; it yields to mod/ctrl/alt so mod+J stays attention nav.
+    assert.match(inbox, /event\.defaultPrevented \|\| event\.metaKey \|\| event\.ctrlKey \|\| event\.altKey/)
+    assert.ok(
+      inbox.indexOf("key === 'j' || key === 'arrowdown' || key === ']'") > 0,
+      'the live inbox binds bare j as skip/next',
+    )
     assert.match(src, /const stop = nextAttentionStop\(repoGroups, current\)/)
     assert.match(src, /buildRepoGroups\(\{\s*web: model\.web,[\s\S]*?unreadTargets: notifications\.unreadTargets,/)
   })

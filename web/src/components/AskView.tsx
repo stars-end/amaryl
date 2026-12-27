@@ -123,6 +123,10 @@ interface AskViewProps {
   item: QueueItem | null
   detail: DetailResponse | null
   askListIds?: string[]
+  /** Compact "Next up: <title>" preview for the next actionable ask in the live queue. */
+  nextUp?: { id: string; preview: string } | null
+  /** Skip to the next actionable ask (the Next up preview row). */
+  onSelectNext?: (issueId: string) => void
   authMode: 'demo' | 'webauthn'
   optionalLinkTemplate?: string
   discussRepoLabel?: string
@@ -506,6 +510,8 @@ export function AskView({
   item,
   detail,
   askListIds = [],
+  nextUp,
+  onSelectNext,
   authMode,
   optionalLinkTemplate,
   discussRepoLabel,
@@ -1851,6 +1857,26 @@ export function AskView({
                       </Button>
                     )}
                   </div>
+                  {nextUp && nextUp.preview && onSelectNext && (
+                    <div
+                      className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground"
+                      data-testid="needs-next-up"
+                    >
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center border-0 bg-transparent p-0 text-left text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        title="Skip to the next ask (j)"
+                        aria-label={nextUp.preview}
+                        data-testid="needs-next-up-preview"
+                        onClick={() => runGuardedRef.current(() => onSelectNext(nextUp.id), 'switch_ask')}
+                      >
+                        <span className="min-w-0 truncate">{nextUp.preview}</span>
+                      </button>
+                      <kbd className="shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
+                        j
+                      </kbd>
+                    </div>
+                  )}
                   <p className="min-w-0 text-xs leading-snug text-muted-foreground">
                     {ask.ask_source === 'none'
                       ? 'No question was written, so only Discuss, Not needed or Defer are offered.'
