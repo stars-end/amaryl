@@ -556,6 +556,7 @@ def test_review_targets_gates_blind_probe_warnings_with_patience_and_keeps_last_
     ok = rexapi.review_targets(cfg, now=t0)
     assert ok["targets"][0]["target_name"] == "session-a:agy"
     assert ok["targets"][0]["pid"] == 4242
+    assert ok["targets"][0]["identity"] == "b1:4242"
     assert ok["rex_source"]["state"] == "ok"
     assert ok["rex_source"]["last_seen_at"] == "2026-12-01T12:00:00Z"
 

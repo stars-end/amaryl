@@ -618,7 +618,15 @@ def test_pane_input_key_path_is_unchanged_and_allowlisted(monkeypatch) -> None:
         ["rex", "--autostart=false", "send-key", "-s", "founder", "-b", "demo-agy", "Enter"],
     ]
 
-def _guarded_pane_input(monkeypatch, fake: _FakeRex, live_targets: list[dict]):
+
+def _guarded_pane_input(
+    monkeypatch,
+    fake: _FakeRex,
+    live_targets: list[dict],
+    *,
+    live_session: str = "founder",
+    inventory: dict | None = None,
+):
     from amaryl import config as _config
 
     monkeypatch.setattr(rexapi, "_REX_SUBMIT_CAPABLE", None)
@@ -626,10 +634,11 @@ def _guarded_pane_input(monkeypatch, fake: _FakeRex, live_targets: list[dict]):
     monkeypatch.setattr(
         rexapi,
         "review_targets",
-        lambda _cfg: {"available": True, "session": "founder", "targets": live_targets},
+        lambda _cfg: {"available": True, "session": live_session, "targets": live_targets},
     )
+    cached = inventory if inventory is not None else _live_inventory()
     return lambda **kw: rexapi.pane_input(
-        _config.BoardConfig(demo=False), "session-a:agy", inventory=_live_inventory(), **kw
+        _config.BoardConfig(demo=False), "session-a:agy", inventory=cached, **kw
     )
 
 
@@ -769,3 +778,75 @@ def test_pane_input_guard_refuses_when_live_probe_is_unreadable(monkeypatch) -> 
     assert result["conflict"] is True
     assert result["conflict_type"] == "pane_unreadable"
     assert _pane_calls(fake) == []
+
+
+def test_pane_input_guard_pastes_using_the_fresh_live_session_and_block(monkeypatch) -> None:
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
+    live = [{
+        "target_name": "session-a:agy",
+        "app": "antigravity",
+        "block_id": "fresh-block",
+        "state": "idle",
+        "pid": 4242,
+    }]
+    send = _guarded_pane_input(monkeypatch, fake, live, live_session="fresh-session")
+
+    ok = send(text="fresh hello", expected_state="idle", expected_pid=4242)
+    assert ok["ok"] is True
+    (pane_argv,) = _pane_calls(fake)
+    assert pane_argv == [
+        "rex", "--autostart=false", "send", "--submit",
+        "-s", "fresh-session", "-b", "fresh-block", "--", "fresh hello",
+    ]
+    assert "founder" not in pane_argv and "demo-agy" not in pane_argv
+
+
+def test_pane_input_guard_reports_exited_pane_even_when_cached_inventory_is_stale(monkeypatch) -> None:
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
+    cached = {"available": True, "session": "founder", "targets": []}
+    send = _guarded_pane_input(monkeypatch, fake, [], inventory=cached)
+
+    exited = send(text="draft to keep", expected_state="idle", expected_pid=4242)
+    assert exited["ok"] is False
+    assert exited["conflict"] is True
+    assert exited["status"] == 409
+    assert exited["draft_preserved"] is True
+    assert exited["conflict_type"] == "pane_exited"
+    assert _pane_calls(fake) == []
+
+
+def test_pane_input_api_returns_409_when_guarded_pane_exited(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from amaryl.web.server import create_app
+
+    monkeypatch.setattr(rexapi, "_REX_SUBMIT_CAPABLE", None)
+    monkeypatch.setattr(
+        rexapi,
+        "review_targets",
+        lambda _cfg: {"available": True, "session": "founder", "targets": []},
+    )
+    cfg = config.BoardConfig(
+        demo=False,
+        state_dir=tmp_path / "state",
+        alerts_dir=tmp_path / "alerts",
+        web_webauthn_file=tmp_path / "webauthn.json",
+        web_rp_id="board.example.com",
+        web_origin="https://board.example.com",
+        web_allowed_node_keys=["nodekey:founder-a"],
+        web_local_only=True,
+        web_local_token="local-tok",
+        web_worker_pool_state=tmp_path / "no-worker-pool" / "hosts.json",
+        web_session_pins_file=tmp_path / "no-pins",
+        agy_enabled=False,
+    )
+    app = create_app(cfg, unsafe_demo_auth=False, start_poller=False)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/pane-input/session-a:agy",
+            headers={"Authorization": "Bearer local-tok"},
+            json={"text": "draft to keep", "expected_state": "idle", "expected_pid": 4242},
+        )
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["conflict"] is True and body["draft_preserved"] is True
+    assert body["conflict_type"] == "pane_exited"

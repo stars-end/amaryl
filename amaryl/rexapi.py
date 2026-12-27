@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -1643,6 +1644,7 @@ def _pool_state_for_cfg(cfg: BoardConfig) -> Path | None:
 
 
 _REX_LAST_SEEN_LIMIT = 32
+_REX_STATE_LOCK = threading.Lock()
 _REX_SOURCE_TRACKERS: dict[str, DegradedSourceTracker] = {}
 _REX_LAST_SEEN: dict[str, dict[str, Any]] = {}
 _BLOCKED_PANE_STATES = frozenset({
@@ -1679,13 +1681,14 @@ def _rex_source_key(cfg: BoardConfig) -> str:
 
 def _rex_source_tracker(cfg: BoardConfig) -> DegradedSourceTracker:
     key = _rex_source_key(cfg)
-    tracker = _REX_SOURCE_TRACKERS.get(key)
-    if tracker is None:
-        tracker = DegradedSourceTracker()
-        _REX_SOURCE_TRACKERS[key] = tracker
-        if len(_REX_SOURCE_TRACKERS) > _REX_LAST_SEEN_LIMIT:
-            _REX_SOURCE_TRACKERS.pop(next(iter(_REX_SOURCE_TRACKERS)))
-    return tracker
+    with _REX_STATE_LOCK:
+        tracker = _REX_SOURCE_TRACKERS.get(key)
+        if tracker is None:
+            tracker = DegradedSourceTracker()
+            _REX_SOURCE_TRACKERS[key] = tracker
+            if len(_REX_SOURCE_TRACKERS) > _REX_LAST_SEEN_LIMIT:
+                _REX_SOURCE_TRACKERS.pop(next(iter(_REX_SOURCE_TRACKERS)))
+        return tracker
 
 
 def _pane_pid(match: dict[str, Any]) -> int | str | None:
@@ -1720,7 +1723,7 @@ def _pane_target_fields(raw: dict[str, Any]) -> dict[str, Any]:
     pid = _pane_pid(raw)
     if pid is not None:
         fields["pid"] = pid
-    identity = str(raw.get("identity") or raw.get("pane_identity") or raw.get("pane_id") or "").strip()
+    identity = _pane_identity(raw)
     if identity:
         fields["identity"] = identity
     return fields
@@ -1858,24 +1861,36 @@ def review_targets(cfg: BoardConfig, *, now: datetime | None = None) -> dict[str
     raw_targets: list[Any] = list(probe.get("targets") or [])
     source_key = _rex_source_key(cfg)
     stale_last_seen_at = ""
+    tracker = _rex_source_tracker(cfg)
     if rex_available:
-        source_state = _rex_source_tracker(cfg).observe("rex", ok=True, now=now_dt)
-        _REX_LAST_SEEN[source_key] = {"at": now_iso, "session": rex_session, "targets": list(raw_targets)}
-        if len(_REX_LAST_SEEN) > _REX_LAST_SEEN_LIMIT:
-            _REX_LAST_SEEN.pop(next(iter(_REX_LAST_SEEN)))
+        source_state = tracker.observe("rex", ok=True, now=now_dt)
+        with _REX_STATE_LOCK:
+            _REX_LAST_SEEN[source_key] = {
+                "at": now_iso,
+                "session": rex_session,
+                "targets": list(raw_targets),
+            }
+            if len(_REX_LAST_SEEN) > _REX_LAST_SEEN_LIMIT:
+                _REX_LAST_SEEN.pop(next(iter(_REX_LAST_SEEN)))
     else:
-        source_state = _rex_source_tracker(cfg).observe(
+        source_state = tracker.observe(
             "rex",
             ok=False,
             reason=str(probe.get("reason") or "unreadable"),
             detail=rex_error,
             now=now_dt,
         )
-        seen = _REX_LAST_SEEN.get(source_key)
-        if seen and isinstance(seen.get("targets"), list):
-            raw_targets = list(seen["targets"])
-            stale_last_seen_at = str(seen.get("at") or "")
-            rex_session = rex_session or str(seen.get("session") or "")
+        seen_targets: list[Any] | None = None
+        seen_session = ""
+        with _REX_STATE_LOCK:
+            seen = _REX_LAST_SEEN.get(source_key)
+            if isinstance(seen, dict) and isinstance(seen.get("targets"), list):
+                seen_targets = list(seen["targets"])
+                stale_last_seen_at = str(seen.get("at") or "")
+                seen_session = str(seen.get("session") or "")
+        if seen_targets is not None:
+            raw_targets = seen_targets
+            rex_session = rex_session or seen_session
         source_state["stale"] = bool(stale_last_seen_at)
         if stale_last_seen_at:
             source_state["last_seen_at"] = stale_last_seen_at
@@ -2416,13 +2431,18 @@ def _check_pane_guard(
     expected_state: str = "",
     expected_pid: Any = None,
     expected_identity: str = "",
-) -> dict[str, Any] | None:
-    """Re-probe the live pane right before input; refuse when identity/state shifted."""
+) -> tuple[dict[str, Any] | None, tuple[str, dict[str, Any]] | None]:
+    """Re-probe the live pane right before input; refuse when identity/state shifted.
+
+    Returns `(conflict, None)` when the guard refuses, or `(None, (session, live))`
+    with the fresh live target when the guard passes. When no guard field is set,
+    returns `(None, None)` so callers can keep the legacy cached-inventory path.
+    """
     exp_state = str(expected_state or "").strip().lower()
     exp_pid = _coerce_pid(expected_pid)
     exp_identity = str(expected_identity or "").strip()
     if not exp_state and exp_pid is None and not exp_identity:
-        return None
+        return None, None
     live_inv = review_targets(cfg)
     source_state = live_inv.get("rex_source") if isinstance(live_inv.get("rex_source"), dict) else {}
     if source_state and str(source_state.get("state") or "") != "ok":
@@ -2433,7 +2453,7 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
+        ), None
     matches = [
         t
         for t in (live_inv.get("targets") or [])
@@ -2450,7 +2470,7 @@ def _check_pane_guard(
                 expected_state=exp_state,
                 expected_pid=exp_pid,
                 expected_identity=exp_identity,
-            )
+            ), None
         return _pane_conflict_payload(
             target,
             conflict_type="pane_exited",
@@ -2458,7 +2478,7 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
+        ), None
     live = matches[0]
     if live.get("stale"):
         return _pane_conflict_payload(
@@ -2468,7 +2488,7 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
+        ), None
     live_state = _normalized_pane_state(live)
     live_pid = _pane_pid(live)
     live_identity = _pane_identity(live)
@@ -2483,7 +2503,7 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
+        ), None
     if live_state in _BLOCKED_PANE_STATES:
         return _pane_conflict_payload(
             target,
@@ -2495,7 +2515,7 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
+        ), None
     if exp_pid is not None and (live_pid is None or str(live_pid) != str(exp_pid)):
         return _pane_conflict_payload(
             target,
@@ -2507,7 +2527,7 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
+        ), None
     if exp_identity and live_identity != exp_identity:
         return _pane_conflict_payload(
             target,
@@ -2519,7 +2539,7 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
+        ), None
     if exp_state and live_state != exp_state:
         return _pane_conflict_payload(
             target,
@@ -2531,8 +2551,8 @@ def _check_pane_guard(
             expected_state=exp_state,
             expected_pid=exp_pid,
             expected_identity=exp_identity,
-        )
-    return None
+        ), None
+    return None, (str(live_inv.get("session") or ""), live)
 
 
 def pane_input(
@@ -2556,17 +2576,10 @@ def pane_input(
     behaviour.
     """
     global _REX_SUBMIT_CAPABLE
-    resolved = _resolve_agy_target(cfg, target, inventory=inventory)
-    if not resolved:
-        return {"ok": False, "detail": "Live agy pane not found."}
-    session, match = resolved
-    if cfg.demo:
-        return {"ok": True, "target": target, "detail": "Sent to demo pane."}
-    block = match["block_id"]
-    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}", s) for s in (block, session)):
-        return {"ok": False, "detail": "Invalid Rex target identity."}
+    session = ""
+    match: dict[str, Any] | None = None
     if not key:
-        conflict = _check_pane_guard(
+        conflict, live_resolved = _check_pane_guard(
             cfg,
             target,
             expected_state=expected_state,
@@ -2575,6 +2588,18 @@ def pane_input(
         )
         if conflict is not None:
             return conflict
+        if live_resolved is not None:
+            session, match = live_resolved
+    if match is None:
+        resolved = _resolve_agy_target(cfg, target, inventory=inventory)
+        if not resolved:
+            return {"ok": False, "detail": "Live agy pane not found."}
+        session, match = resolved
+    if cfg.demo:
+        return {"ok": True, "target": target, "detail": "Sent to demo pane."}
+    block = match["block_id"]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}", s) for s in (block, session)):
+        return {"ok": False, "detail": "Invalid Rex target identity."}
     try:
         if key:
             clean_key = key.strip()

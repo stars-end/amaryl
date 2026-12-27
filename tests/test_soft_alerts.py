@@ -674,3 +674,106 @@ def test_degraded_source_tracker_emits_and_resolves_soft_alert(tmp_path: Path) -
     recovered = tracker.observe("rex", ok=True, now=t0 + timedelta(seconds=30))
     assert sync_degraded_source_alert(store, recovered, now=t0 + timedelta(seconds=30)) is None
     assert store.list_active(now=t0 + timedelta(seconds=30)) == []
+
+
+def test_server_review_targets_syncs_degraded_rex_alert_and_resolves_on_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amaryl import rexapi
+    import amaryl.web.server as server_mod
+
+    cfg = _live_cfg(tmp_path)
+    cfg.web_local_only = True
+    cfg.web_local_token = "local-tok"
+    responses: list[dict[str, Any]] = [
+        {
+            "available": False,
+            "session": "",
+            "targets": [],
+            "rex_source": {
+                "source": "rex",
+                "state": "degraded",
+                "degraded": True,
+                "reason": "timeout",
+                "detail": "Rex probe timed out",
+                "last_seen_at": "2026-12-01T12:00:00Z",
+            },
+        },
+        {
+            "available": True,
+            "session": "founder",
+            "targets": [],
+            "rex_source": {
+                "source": "rex",
+                "state": "ok",
+                "degraded": False,
+                "reason": "",
+                "detail": "",
+                "last_seen_at": "2026-12-01T12:00:20Z",
+            },
+        },
+    ]
+    monkeypatch.setattr(rexapi, "review_targets", lambda _cfg: responses.pop(0))
+
+    clock = [0.0]
+    real_time = server_mod.time
+
+    class _Clock:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_time, name)
+
+        def monotonic(self) -> float:
+            return clock[0]
+
+    monkeypatch.setattr(server_mod, "time", _Clock())
+    app = create_app(cfg, unsafe_demo_auth=False, start_poller=False)
+    hdr = {"Authorization": "Bearer local-tok"}
+    with TestClient(app) as client:
+        first = client.get("/api/review-targets", headers=hdr)
+        assert first.status_code == 200
+        active = app.state.alert_store.list_active()
+        assert [a["key"] for a in active] == ["degraded-source:rex"]
+        assert "timeout" in active[0]["summary"]
+
+        clock[0] = 20.0
+        second = client.get("/api/review-targets", headers=hdr)
+        assert second.status_code == 200
+        assert app.state.alert_store.list_active() == []
+        alert_path = cfg.resolved_alerts_dir / f"{safe_alert_key('degraded-source:rex')}.json"
+        raw = json.loads(alert_path.read_text(encoding="utf-8"))
+        assert raw["status"] == "resolved" and raw["resolved_at"] is not None
+
+
+def test_server_review_targets_skips_missing_command_alert_without_last_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amaryl import rexapi
+
+    cfg = _live_cfg(tmp_path)
+    cfg.web_local_only = True
+    cfg.web_local_token = "local-tok"
+    monkeypatch.setattr(
+        rexapi,
+        "review_targets",
+        lambda _cfg: {
+            "available": False,
+            "session": "",
+            "targets": [],
+            "rex_source": {
+                "source": "rex",
+                "state": "degraded",
+                "degraded": True,
+                "reason": "command_not_found",
+                "detail": "review-ping not found",
+                "last_seen_at": None,
+            },
+        },
+    )
+    app = create_app(cfg, unsafe_demo_auth=False, start_poller=False)
+    hdr = {"Authorization": "Bearer local-tok"}
+    with TestClient(app) as client:
+        resp = client.get("/api/review-targets", headers=hdr)
+        assert resp.status_code == 200
+    assert app.state.alert_store.list_active() == []
+    alert_path = cfg.resolved_alerts_dir / f"{safe_alert_key('degraded-source:rex')}.json"
+    assert not alert_path.exists()

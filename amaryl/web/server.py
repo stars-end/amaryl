@@ -106,7 +106,7 @@ from ..opencode_native import (
 )
 from ..usage import UsageTracker
 from ..async_utils import await_or_shutdown
-from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key
+from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_degraded_source_alert
 from .poller import BoardPoller
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
@@ -1653,8 +1653,20 @@ def create_app(
         nonlocal target_at, target_snapshot
         async with target_lock:
             if force or not target_snapshot or time.monotonic() - target_at >= 15:
-                target_snapshot = await asyncio.to_thread(rexapi.review_targets, cfg)
+                fresh = await asyncio.to_thread(rexapi.review_targets, cfg)
+                target_snapshot = fresh
                 target_at = time.monotonic()
+                if not cfg.demo:
+                    rex_source = fresh.get("rex_source") if isinstance(fresh, dict) else None
+                    if isinstance(rex_source, dict) and rex_source:
+                        skip_missing_command = (
+                            str(rex_source.get("reason") or "") == "command_not_found"
+                            and rex_source.get("last_seen_at") is None
+                        )
+                        if not skip_missing_command:
+                            await asyncio.to_thread(
+                                sync_degraded_source_alert, alert_store, rex_source
+                            )
         return _merge_cf_harness_targets(_merge_agy_targets(target_snapshot))
 
     @app.get("/api/review")
