@@ -36,6 +36,10 @@ def test_board_snapshot_preserves_strategy_labels_and_deferred(tmp_path: Path) -
         "deferred": [
             {"id": "s-deferred", "title": "Deferred topic", "status": "deferred", "priority": 2, "assignee": "lead", "updated_at": "2026-01-04T00:00:00Z", "labels": ["strategy-topic", "domain-beta"], "closed_at": None},
         ],
+        "strategy": [
+            {"id": "s-home", "title": "Closed strategy home", "status": "closed", "priority": 4, "assignee": "", "updated_at": "2026-01-01T00:00:00Z", "closed_at": "2026-01-02T03:04:05Z", "labels": ["strategy-home", "domain-alpha"]},
+            {"id": "s-topic-closed", "title": "Closed retained topic", "status": "closed", "priority": 2, "assignee": "lead", "updated_at": "2026-01-01T00:00:00Z", "closed_at": "2026-01-03T00:00:00Z", "labels": ["strategy-topic", "domain-alpha"]},
+        ],
     }
     board = serialize_board_state(cfg, state)
     closed = board["closed"][0]
@@ -50,6 +54,19 @@ def test_board_snapshot_preserves_strategy_labels_and_deferred(tmp_path: Path) -
     assert deferred["human_status"]
     assert deferred["labels"] == ["strategy-topic", "domain-beta"]
     assert deferred["closed_at"] is None
+    strategy = board["strategy"]
+    assert [row["id"] for row in strategy] == ["s-home", "s-topic-closed"]
+    home_row = strategy[0]
+    assert home_row["status"] == "closed"
+    assert home_row["human_status"]
+    assert home_row["priority"] == 4
+    assert home_row["labels"] == ["strategy-home", "domain-alpha"]
+    assert home_row["updated_at"] == "2026-01-01T00:00:00Z"
+    assert home_row["closed_at"] == "2026-01-02T03:04:05Z"
+    topic_row = strategy[1]
+    assert topic_row["status"] == "closed"
+    assert topic_row["labels"] == ["strategy-topic", "domain-alpha"]
+    assert topic_row["closed_at"] == "2026-01-03T00:00:00Z"
 
 
 def test_p0_priority_sorts_before_p1_and_unset() -> None:
@@ -92,6 +109,9 @@ def test_demo_state_semantics_and_triage_split() -> None:
     assert "demo-105" in recent_ids and "demo-106" in recent_ids
     assert "demo-107" in old_ids and "demo-107" not in recent_ids
     assert "demo-102" not in recent_ids
+    assert isinstance(state.get("strategy"), list)
+    board = serialize_board_state(cfg, state)
+    assert isinstance(board.get("strategy"), list)
 
 
 def test_triage_rows_carry_kind_and_repo_group() -> None:

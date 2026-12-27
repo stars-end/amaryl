@@ -29,6 +29,8 @@ interface FullIssuesViewProps {
   closed?: ClosedItem[]
   /** Deferred rows for the read-only strategy section. */
   deferred?: CompactIssue[]
+  /** Durable all-status strategy rows for the read-only strategy section. */
+  strategy?: CompactIssue[]
   autoFocusSearch?: boolean
   initialQuery?: string
   /** Scope the list to these issue ids (a track's own issues); null is every issue. */
@@ -49,6 +51,7 @@ export function FullIssuesView({
   issues: allIssues,
   closed = [],
   deferred = [],
+  strategy = [],
   autoFocusSearch = false,
   initialQuery = '',
   issueIds = null,
@@ -301,6 +304,7 @@ export function FullIssuesView({
           issues={allIssues}
           closed={closed}
           deferred={deferred}
+          strategy={strategy}
           filterActive={strategyOnly}
           onToggleFilter={() => setStrategyOnly((prev) => !prev)}
           onOpenDetail={onOpenDetail}

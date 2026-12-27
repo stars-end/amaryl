@@ -27,6 +27,7 @@ interface StrategyHomesProps {
   issues: CompactIssue[]
   closed?: ClosedItem[]
   deferred?: CompactIssue[]
+  strategy?: CompactIssue[]
   /** True when the Issues strategy-only filter is active, so the section stays visible while empty. */
   filterActive?: boolean
   onToggleFilter?: () => void
@@ -69,13 +70,14 @@ export function StrategyHomes({
   issues,
   closed = [],
   deferred = [],
+  strategy = [],
   filterActive = false,
   onToggleFilter,
   onOpenDetail,
 }: StrategyHomesProps) {
   const board = useMemo(
-    () => buildStrategyBoard({ issues, closed, deferred }),
-    [issues, closed, deferred],
+    () => buildStrategyBoard({ issues, closed, deferred, strategy }),
+    [issues, closed, deferred, strategy],
   )
   const topicIds = useMemo(
     () => board.topics.slice(0, MAX_DETAIL_FETCHES).map((topic) => topic.id),

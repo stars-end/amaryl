@@ -240,6 +240,7 @@ const sameMap = (a, b) => {
       }
       if (facts.domain !== domain) fail(`default: card domain reads "${facts.domain}", expected ${domain}`)
       if (facts.state !== want.state) fail(`default: ${domain} state reads "${facts.state}", expected ${want.state}`)
+      if (facts.state === 'archived') fail(`default: ${domain} closed strategy home was misclassified as archived`)
       if (facts.stateLabel !== want.stateLabel)
         fail(`default: ${domain} state label reads "${facts.stateLabel}", expected ${want.stateLabel}`)
       if (facts.openCount !== want.openCount)
@@ -385,7 +386,7 @@ const sameMap = (a, b) => {
       .then(() => true)
       .catch(() => false)
     if (!nonStrategyHidden) fail('strategy filter: non-strategy issue fx-201 is still listed')
-    else if ((await page.locator('[data-issue-id="fx-strategy-home-alpha"]').count()) !== 1)
+    else if ((await page.locator('[data-issue-id="fx-strategy-topic-alpha-open"]').count()) !== 1)
       fail('strategy filter: strategy rows disappeared from the list')
     else log('strategy filter: non-strategy rows are hidden while strategy rows stay listed')
 

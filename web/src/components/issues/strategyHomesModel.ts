@@ -36,7 +36,7 @@ export const STRATEGY_STALE_DAYS = 14
 /** Bound the per-topic detail reads so a large board cannot fan out unbounded requests. */
 export const MAX_DETAIL_FETCHES = 24
 
-export type StrategyRecordSource = 'all_issues' | 'closed' | 'deferred'
+export type StrategyRecordSource = 'strategy' | 'all_issues' | 'closed' | 'deferred'
 
 export interface StrategyRecord {
   id: string
@@ -52,6 +52,8 @@ export interface StrategyInput {
   issues?: readonly CompactIssue[]
   closed?: ReadonlyArray<ClosedItem & { labels?: string[] }>
   deferred?: readonly CompactIssue[]
+  /** Durable all-status strategy rows; authoritative over the other arrays. */
+  strategy?: readonly CompactIssue[]
 }
 
 export type HomeState = 'ready' | 'unknown' | 'ambiguous' | 'duplicate' | 'archived' | 'unavailable' | 'stale'
@@ -196,6 +198,7 @@ export function collectStrategyRecords(input: StrategyInput): StrategyRecord[] {
     if (!existing.updated_at && updated) existing.updated_at = updated
     if (!existing.closed_at && closedAt) existing.closed_at = closedAt
   }
+  for (const item of input.strategy || []) add(item, 'strategy')
   for (const issue of input.issues || []) add(issue, 'all_issues')
   for (const item of input.closed || []) add({ ...item, status: 'closed' }, 'closed', 'closed')
   for (const item of input.deferred || []) add(item, 'deferred')
@@ -211,7 +214,7 @@ function homeStateDetail(state: HomeState, domain: string, candidates: string[])
     case 'duplicate':
       return `More than one strategy home is labeled for ${domain}; none is chosen automatically.`
     case 'archived':
-      return `The strategy home for ${domain} is closed or archived.`
+      return `The strategy home for ${domain} is archived.`
     case 'unavailable':
       return `The strategy home for ${domain} is deferred or marked unavailable.`
     case 'stale':
@@ -240,15 +243,14 @@ export function buildStrategyHomes(records: readonly StrategyRecord[], nowMs = D
     const status = record.status.toLowerCase()
     let state: HomeState = 'ready'
     if (record.labels.includes(STRATEGY_UNAVAILABLE_LABEL)) state = 'unavailable'
-    else if (record.labels.includes(STRATEGY_ARCHIVED_LABEL)) state = 'archived'
+    else if (record.labels.includes(STRATEGY_ARCHIVED_LABEL) || status === 'tombstone') state = 'archived'
     else if (candidates.length === 0) state = 'unknown'
     else if (candidates.length > 1) state = 'ambiguous'
     else if ((domainCounts.get(domain) || 0) > 1) state = 'duplicate'
-    else if (['closed', 'done', 'tombstone', 'archived'].includes(status)) state = 'archived'
     else if (['deferred', 'unavailable'].includes(status)) state = 'unavailable'
-    else {
-      const effectiveTs = record.updated_at || record.closed_at
-      const ms = parseMs(effectiveTs)
+    else if (!['closed', 'done', 'archived'].includes(status)) {
+      // Only a non-closed home can be stale; a closed strategy-home is the stable anchor.
+      const ms = parseMs(record.updated_at)
       if (ms === null || nowMs - ms > STRATEGY_STALE_DAYS * 86_400_000) state = 'stale'
     }
     homes.push({
@@ -486,7 +488,7 @@ export function resumeGuidance(domain: string, state: HomeState | 'none' = 'read
       caveat = `The home for ${name} has no domain label; no home is selected. `
       break
     case 'archived':
-      caveat = `The home for ${name} is closed or archived. `
+      caveat = `The home for ${name} is archived. `
       break
     case 'unavailable':
       caveat = `The home for ${name} is deferred or marked unavailable. `

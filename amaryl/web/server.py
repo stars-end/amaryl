@@ -548,6 +548,7 @@ def create_app(
         triage_old = [r for x in (board.get("triage_old") or []) if (r := _patch_row(x)) is not None]
         all_issues = [_apply_demo_issue_patch(x) for x in (board.get("all_issues") or [])]
         deferred = [r for x in (board.get("deferred") or []) if (r := _patch_row(x)) is not None]
+        strategy = [r for x in (board.get("strategy") or []) if (r := _patch_row(x)) is not None]
 
         extra_closed: list[dict[str, Any]] = []
         closed_ids = {str(c.get("id") or "") for c in (board.get("closed") or [])}
@@ -591,6 +592,7 @@ def create_app(
             "closed": closed,
             "all_issues": all_issues,
             "deferred": deferred,
+            "strategy": strategy,
             "lanes": lanes,
         }
 

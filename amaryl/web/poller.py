@@ -332,6 +332,20 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "closed_at": issue.get("closed_at"),
         })
 
+    strategy = []
+    for issue in st.get("strategy") or []:
+        strategy.append({
+            "id": str(issue.get("id") or ""),
+            "title": str(issue.get("title") or ""),
+            "status": str(issue.get("status") or ""),
+            "human_status": human_status(issue.get("status")),
+            "priority": issue.get("priority"),
+            "assignee": str(issue.get("assignee") or ""),
+            "updated_at": issue.get("updated_at"),
+            "labels": [str(x) for x in (issue.get("labels") or []) if str(x).strip()],
+            "closed_at": issue.get("closed_at"),
+        })
+
     return {
         "focus_title": str(st.get("focus_title") or "IN PROGRESS"),
         "focus_mode": str(st.get("focus_mode") or ""),
@@ -347,6 +361,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
         "activity": activity,
         "all_issues": all_issues,
         "deferred": deferred,
+        "strategy": strategy,
         "lanes": st.get("work_view") or [],
         "internals": {
             "version": __version__,
@@ -419,6 +434,8 @@ class BoardPoller:
             "closed": [],
             "activity": [],
             "all_issues": [],
+            "deferred": [],
+            "strategy": [],
             "lanes": [],
             "internals": {"version": __version__, "demo": bool(cfg.demo)},
             "as_of": None,

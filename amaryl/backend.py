@@ -1470,8 +1470,11 @@ def _assemble_state(
     gated_ids: set[str] | None = None,
     gate_links: dict[str, list[dict[str, Any]]] | None = None,
     deferred: list[dict[str, Any]] | None = None,
+    strategy: list[dict[str, Any]] | None = None,
     open_prs: Any = None,
 ) -> dict[str, Any]:
+    # Strategy discovery rows are durable across status/age; keep them verbatim (not noise-filtered).
+    strategy = dedupe_by_id(strategy or [])
     # Deferred Beads sit outside every active list; the leads only count them as holds.
     deferred = [
         d for d in dedupe_by_id(deferred or [])
@@ -1779,6 +1782,7 @@ def _assemble_state(
         "peer_reviews_by_id": peer_reviews_by_id,
         "all_issues": union_by_id(needs, focus_now, wip, triage_recent, triage_old, closed_clean, all_open),
         "deferred": deferred,
+        "strategy": strategy,
         "roster_source": roster_source,
         "roster_error": roster_error,
         "lead_status_error": lead_status_error,
@@ -1813,6 +1817,10 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
             blocked=[],
             closed=closed,
             deferred=[i for i in issues if i.get("status") == "deferred"],
+            strategy=[
+                i for i in issues
+                if {"strategy-home", "strategy-topic"} & {str(l).lower() for l in (i.get("labels") or [])}
+            ],
             roster=raw["roster"],
             roster_source={"configured": True, "demo": True, "rows": len(raw["roster"])},
             roster_error=None,
@@ -1839,12 +1847,15 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
         "closed": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "closed", "--closed-after", cutoff_utc], strict=False),
         # Deferred Beads: counted per lead as holds, never as slots.
         "deferred": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "deferred"], strict=False),
+        # Strategy records are durable across status and age: closed homes/topics must not age out.
+        "strategy_homes": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", "strategy-home", "--status", "all"], strict=False),
+        "strategy_topics": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", "strategy-topic", "--status", "all"], strict=False),
         "recent": lambda: _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--all", "--sort", "updated", "--limit", "80",
                                          "--updated-after", activity_cutoff], strict=False),
         "specs": lambda: run_spec_proof_plugin(cfg),
     }
     vals: dict[str, Any] = {}
-    with ThreadPoolExecutor(max_workers=7) as pool:
+    with ThreadPoolExecutor(max_workers=9) as pool:
         futs = {pool.submit(fn): name for name, fn in jobs.items()}
         for fut in as_completed(futs):
             vals[futs[fut]] = fut.result()
@@ -1894,6 +1905,7 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
     )
     candidates = union_by_id(vals["human_gates"], vals["human_labeled"], vals["extra_needs"], vals["focus_labeled"], recent_wip[:12])[:18]
     comments_by_id = comments_for(cfg, [c for c in candidates if c.get("id")])
+    strategy_records = union_by_id(vals["strategy_homes"], vals["strategy_topics"])
 
     return _assemble_state(
         cfg,
@@ -1909,6 +1921,7 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
         blocked=vals["blocked"],
         closed=vals["closed"],
         deferred=vals["deferred"],
+        strategy=strategy_records,
         roster=roster,
         roster_source=roster_source,
         roster_error=roster_error,

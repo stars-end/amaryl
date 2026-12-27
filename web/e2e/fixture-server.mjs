@@ -2190,66 +2190,73 @@ const strategyIssueRow = (id, title, status, labels, extra = {}) => ({
 const strategyClosedRow = (id, title, labels, extra = {}) => ({
   id,
   title,
+  status: 'closed',
+  human_status: 'Closed',
   priority: 2,
-  closed_at: agoMin(90),
+  assignee: '',
+  updated_at: agoMin(60 * 24 * 30),
+  closed_at: agoMin(60 * 24 * 30),
   labels,
-  age: '90m',
   ...extra,
 })
 
 /** Synthetic strategy records for the current mode, in the board's real array shapes. */
 const strategyBoardExtra = () => {
   const mode = strategyFixture.mode
-  if (mode === 'empty') return { allIssues: [], closed: [], deferred: [] }
+  if (mode === 'empty') return { allIssues: [], closed: [], deferred: [], strategy: [] }
   if (mode === 'ambiguous') {
     return {
-      allIssues: [
+      allIssues: [],
+      closed: [],
+      deferred: [],
+      strategy: [
         strategyIssueRow('fx-strategy-home-alpha-one', 'Strategy home — domain alpha (one)', 'open', ['strategy-home', 'domain-alpha']),
         strategyIssueRow('fx-strategy-home-alpha-two', 'Strategy home — domain alpha (two)', 'open', ['strategy-home', 'domain-alpha']),
         strategyIssueRow('fx-strategy-home-ambiguous', 'Strategy home — ambiguous labels', 'open', ['strategy-home', 'domain-a', 'domain-b']),
         strategyIssueRow('fx-strategy-home-unknown', 'Strategy home — no domain', 'open', ['strategy-home']),
         strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
       ],
-      closed: [],
-      deferred: [],
     }
   }
   if (mode === 'unavailable') {
     return {
-      allIssues: [
+      allIssues: [],
+      closed: [],
+      deferred: [],
+      strategy: [
         strategyIssueRow('fx-strategy-home-alpha', 'Strategy home — domain alpha', 'open', ['strategy-home', 'strategy-unavailable', 'domain-alpha']),
         strategyIssueRow('fx-strategy-home-beta', 'Strategy home — domain beta', 'deferred', ['strategy-home', 'domain-beta']),
         strategyIssueRow('fx-strategy-home-gamma', 'Strategy home — domain gamma', 'open', ['strategy-home', 'domain-gamma']),
         strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
-      ],
-      closed: [],
-      deferred: [
         strategyIssueRow('fx-strategy-topic-beta-deferred', 'Deferred retained topic — domain beta', 'deferred', ['strategy-topic', 'domain-beta']),
       ],
     }
   }
-  const allIssues = [
-    strategyIssueRow('fx-strategy-home-alpha', 'Strategy home — domain alpha', 'open', ['strategy-home', 'domain-alpha']),
-    strategyIssueRow('fx-strategy-home-beta', 'Strategy home — domain beta', 'open', ['strategy-home', 'domain-beta']),
-    strategyIssueRow('fx-strategy-home-gamma', 'Strategy home — domain gamma', 'open', ['strategy-home', 'domain-gamma']),
+  // Closed strategy homes and closed/deferred retained topics are served only from the
+  // durable all-status `strategy` array, proving discovery does not depend on the
+  // 24h closed window, all_issues or the deferred list.
+  const strategy = [
+    strategyClosedRow('fx-strategy-home-alpha', 'Strategy home — domain alpha', ['strategy-home', 'domain-alpha'], { priority: 4 }),
+    strategyClosedRow('fx-strategy-home-beta', 'Strategy home — domain beta', ['strategy-home', 'domain-beta'], { priority: 4 }),
+    strategyClosedRow('fx-strategy-home-gamma', 'Strategy home — domain gamma', ['strategy-home', 'domain-gamma'], { priority: 4 }),
     strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
     strategyIssueRow('fx-strategy-topic-gamma-open', 'Retained topic — domain gamma', 'open', ['strategy-topic', 'domain-gamma']),
     strategyIssueRow('fx-strategy-topic-beta-opted', 'Opted-out topic — domain beta', 'open', ['strategy-topic', 'strategy-opted-out', 'domain-beta']),
     strategyIssueRow('fx-strategy-topic-unbound', 'Unbound retained topic', 'open', ['strategy-topic']),
-  ]
-  const closed = [
     strategyClosedRow('fx-strategy-topic-alpha-closed', 'Closed retained topic — domain alpha', ['strategy-topic', 'domain-alpha']),
     strategyClosedRow('fx-strategy-topic-gamma-archived', 'Archived retained topic — domain gamma', ['strategy-topic', 'strategy-archived', 'domain-gamma']),
-  ]
-  const deferred = [
     strategyIssueRow('fx-strategy-topic-beta-deferred', 'Deferred retained topic — domain beta', 'deferred', ['strategy-topic', 'domain-beta']),
   ]
   if (strategyFixture.newContribution) {
-    deferred.push(
+    strategy.push(
       strategyIssueRow('fx-strategy-topic-alpha-new', 'New retained topic — domain alpha', 'deferred', ['strategy-topic', 'domain-alpha']),
     )
   }
-  return { allIssues, closed, deferred }
+  // One open strategy-labelled row stays in all_issues so the list's Strategy only filter is exercised.
+  const allIssues = [
+    strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
+  ]
+  return { allIssues, closed: [], deferred: [], strategy }
 }
 
 const withStrategyFixture = (board) => {
@@ -2260,6 +2267,7 @@ const withStrategyFixture = (board) => {
     all_issues: [...(board.all_issues || []), ...extra.allIssues],
     closed: [...(board.closed || []), ...extra.closed],
     deferred: [...(board.deferred || []), ...extra.deferred],
+    strategy: [...(board.strategy || []), ...extra.strategy],
   }
 }
 
@@ -2268,7 +2276,7 @@ const strategyDetailFor = (id) => {
   if (!strategyFixture.on || strategyFixture.mode === 'empty') return null
   if (strategyFixture.mode === 'unavailable' && id.startsWith('fx-strategy-')) return { unavailable: true }
   const extra = strategyBoardExtra()
-  const rows = [...extra.allIssues, ...extra.closed, ...extra.deferred]
+  const rows = [...extra.allIssues, ...extra.closed, ...extra.deferred, ...extra.strategy]
   let row = rows.find((r) => r.id === id)
   if (!row && id === STRATEGY_DECISION_CLOSED.id) row = STRATEGY_DECISION_CLOSED
   if (!row && id === STRATEGY_DECISION_OPEN.id) row = STRATEGY_DECISION_OPEN

@@ -68,7 +68,56 @@ describe('strategy homes: classification is truthful and never guesses', () => {
     assert.equal(beta?.state, 'ready')
     const delta = homes.find((h) => h.id === 'h-delta')
     assert.equal(delta?.domain, 'domain-delta')
-    assert.equal(delta?.state, 'archived')
+    assert.equal(delta?.state, 'ready')
+    assert.equal(delta?.status, 'closed')
+  })
+
+  it('collects durable strategy rows absent from all_issues/closed/deferred and merges labels across sources', () => {
+    const old = new Date(NOW - (STRATEGY_STALE_DAYS + 5) * 86_400_000).toISOString()
+    const records = collectStrategyRecords({
+      strategy: [
+        issue('h-alpha', 'Closed home alpha', [STRATEGY_HOME_LABEL, 'domain-alpha'], {
+          status: 'closed',
+          updated_at: old,
+          closed_at: old,
+        }),
+        issue('t-alpha-closed', 'Closed topic alpha', [STRATEGY_TOPIC_LABEL, 'domain-alpha'], {
+          status: 'closed',
+          closed_at: old,
+        }),
+      ],
+      issues: [issue('h-alpha', 'Closed home alpha', [STRATEGY_HOME_LABEL, 'domain-alpha', 'extra-label'], { status: 'closed' })],
+      closed: [],
+      deferred: [],
+    })
+    assert.equal(records.length, 2)
+    const homeRecord = records.find((r) => r.id === 'h-alpha')
+    assert.equal(homeRecord?.source, 'strategy')
+    assert.deepEqual(homeRecord?.labels, [STRATEGY_HOME_LABEL, 'domain-alpha', 'extra-label'])
+    const board = buildStrategyBoard({
+      strategy: [
+        issue('h-alpha', 'Closed home alpha', [STRATEGY_HOME_LABEL, 'domain-alpha'], {
+          status: 'closed',
+          updated_at: old,
+          closed_at: old,
+        }),
+        issue('t-alpha-closed', 'Closed topic alpha', [STRATEGY_TOPIC_LABEL, 'domain-alpha'], {
+          status: 'closed',
+          closed_at: old,
+        }),
+        issue('t-alpha-deferred', 'Deferred topic alpha', [STRATEGY_TOPIC_LABEL, 'domain-alpha'], {
+          status: 'deferred',
+        }),
+      ],
+    }, NOW)
+    const alpha = board.domains.find((d) => d.domain === 'domain-alpha')
+    assert.equal(alpha?.state, 'ready')
+    assert.equal(alpha?.homes[0]?.state, 'ready')
+    assert.equal(alpha?.homes[0]?.stale, false)
+    assert.deepEqual(alpha?.topics.map((t) => [t.id, t.state]), [
+      ['t-alpha-closed', 'closed'],
+      ['t-alpha-deferred', 'deferred'],
+    ])
   })
 
   it('distinguishes unknown, ambiguous, duplicate, archived, unavailable and stale homes', () => {
@@ -80,11 +129,16 @@ describe('strategy homes: classification is truthful and never guesses', () => {
           issue('h-ambiguous', 'Two domains', [STRATEGY_HOME_LABEL, 'domain-a', 'domain-b']),
           issue('h-dup-1', 'Dup one', [STRATEGY_HOME_LABEL, 'domain-dup']),
           issue('h-dup-2', 'Dup two', [STRATEGY_HOME_LABEL, 'domain-dup']),
-          issue('h-closed', 'Closed', [STRATEGY_HOME_LABEL, 'domain-closed'], { status: 'closed' }),
+          issue('h-closed', 'Closed', [STRATEGY_HOME_LABEL, 'domain-closed'], {
+            status: 'closed',
+            updated_at: old,
+            closed_at: old,
+          }),
           issue('h-deferred', 'Deferred', [STRATEGY_HOME_LABEL, 'domain-deferred'], { status: 'deferred' }),
           issue('h-stale', 'Stale', [STRATEGY_HOME_LABEL, 'domain-stale'], { updated_at: old }),
           issue('h-missing-ts', 'No timestamp', [STRATEGY_HOME_LABEL, 'domain-untimed'], { updated_at: null }),
           issue('h-archived', 'Archived label', [STRATEGY_HOME_LABEL, STRATEGY_ARCHIVED_LABEL, 'domain-arch']),
+          issue('h-closed-archived', 'Closed archived', [STRATEGY_HOME_LABEL, STRATEGY_ARCHIVED_LABEL, 'domain-closed-arch'], { status: 'closed' }),
           issue('h-unavailable', 'Unavailable label', [STRATEGY_HOME_LABEL, STRATEGY_UNAVAILABLE_LABEL, 'domain-unavail']),
         ],
       }),
@@ -98,11 +152,14 @@ describe('strategy homes: classification is truthful and never guesses', () => {
     assert.equal(byId['h-dup-1'].state, 'duplicate')
     assert.equal(byId['h-dup-2'].state, 'duplicate')
     assert.equal(byId['h-dup-1'].domain, 'domain-dup')
-    assert.equal(byId['h-closed'].state, 'archived')
+    assert.equal(byId['h-closed'].state, 'ready')
+    assert.equal(byId['h-closed'].stale, false)
     assert.equal(byId['h-deferred'].state, 'unavailable')
     assert.equal(byId['h-stale'].state, 'stale')
     assert.equal(byId['h-missing-ts'].state, 'stale')
     assert.equal(byId['h-archived'].state, 'archived')
+    assert.equal(byId['h-archived'].stateDetail, 'The strategy home for domain-arch is archived.')
+    assert.equal(byId['h-closed-archived'].state, 'archived')
     assert.equal(byId['h-unavailable'].state, 'unavailable')
     assert.equal(homeStateLabel('duplicate'), 'Duplicate homes')
     assert.equal(homeStateLabel('unknown'), 'Unknown domain')
@@ -243,7 +300,7 @@ describe('resume guidance is by name only and honest about desktop resume', () =
     assert.match(resumeGuidance('domain-alpha', 'duplicate'), /Multiple strategy homes/)
     assert.match(resumeGuidance('domain-alpha', 'ambiguous'), /more than one candidate domain label/)
     assert.match(resumeGuidance('domain-alpha', 'unknown'), /has no domain label/)
-    assert.match(resumeGuidance('domain-alpha', 'archived'), /closed or archived/)
+    assert.match(resumeGuidance('domain-alpha', 'archived'), /is archived/)
     assert.match(resumeGuidance('domain-alpha', 'unavailable'), /deferred or marked unavailable/)
     assert.match(resumeGuidance('domain-alpha', 'stale'), /no recent update/)
     assert.match(resumeGuidance('domain-alpha', 'none'), /No strategy home is configured/)

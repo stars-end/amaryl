@@ -227,6 +227,7 @@ export function IssuesView({
             issues={allIssues}
             closed={board?.closed || []}
             deferred={board?.deferred || []}
+            strategy={board?.strategy || []}
             initialQuery={allInitialQuery}
             autoFocusSearch={autoFocusSearch}
             issueIds={trackScope?.issueIds ?? null}

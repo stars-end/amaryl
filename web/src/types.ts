@@ -433,6 +433,8 @@ export interface BoardResponse {
   activity: ActivityEvent[]
   all_issues: CompactIssue[]
   deferred?: CompactIssue[]
+  /** Durable all-status strategy homes and retained topics (never age out with the 24h closed window). */
+  strategy?: CompactIssue[]
   lanes: WorkLane[]
   internals: InternalsInfo
   as_of: string | null
