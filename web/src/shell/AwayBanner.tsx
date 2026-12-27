@@ -124,7 +124,7 @@ export function AwayBanner({ snapshot, alerts, ttlMs = AWAY_BANNER_TTL_MS, now, 
   if (!banner && degraded.length === 0) return null
 
   return (
-    <div className={cn('flex flex-col gap-1.5', className)} data-testid="away-banner-host">
+    <div className={cn('flex flex-col gap-1.5 pt-2', className)} data-testid="away-banner-host">
       {banner && (
         <div
           role="status"

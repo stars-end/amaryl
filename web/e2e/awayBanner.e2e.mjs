@@ -7,12 +7,17 @@
  * Gates:
  *   1. a short absence (<5m) with a queue delta shows no banner;
  *   2. an absence of at least five minutes with a new Needs-you ask shows the
- *      deterministic "While you were away" banner in the real Sidebar, and
- *      Dismiss hides it;
- *   3. active fixture soft alerts describing an unavailable source render the
- *      degraded-source warning strip through the real App -> Sidebar -> AwayBanner
- *      wiring;
- *   4. no horizontal overflow and review PNGs at 3440x1440, 1440x900 and
+ *      deterministic "While you were away" banner in the expanded desktop Sidebar,
+ *      exactly once (never duplicated by the shell), and Dismiss hides it;
+ *   3. with the desktop Sidebar collapsed, the banner and degraded-source strip
+ *      move into the app shell (visible, exactly once), and the away-banner host
+ *      carries the pt-2 top padding;
+ *   4. on a phone (390x844) the banner and degraded-source strip are visible in
+ *      the app shell without opening the Sessions sheet, and desktop expanded
+ *      keeps a single banner/host in the sidebar;
+ *   5. active fixture soft alerts describing an unavailable source render the
+ *      degraded-source warning strip through the real App -> AwayBanner wiring;
+ *   6. no horizontal overflow and review PNGs at 3440x1440, 1440x900 and
  *      390x844 in SHOTS_DIR (away-banner-<WxH>.png, degraded-source-<WxH>.png).
  */
 import { chromium } from 'playwright'
@@ -68,41 +73,77 @@ async function installAwayClock(page) {
 const setHidden = (page, hidden) => page.evaluate((h) => window.__e2eAway.setHidden(h), hidden)
 const advanceAway = (page, ms) => page.evaluate((n) => { window.__e2eAway.offsetMs += n }, ms)
 
-/** Wait until the live queue has been pushed and the Sidebar's needs badge changed. */
-async function waitForSidebarCount(page, previous) {
-  await page.waitForFunction(
-    ({ prev }) => {
-      const el = document.querySelector('.am-sidebar [data-testid="inbox-count"]')
-      const text = el ? (el.textContent || '').trim() : ''
-      return text !== prev && text !== ''
+/** A per-viewport indicator that the live queue absorbed the away-gate push. */
+async function needsIndicator(page, { phone, collapsed = false }) {
+  return page.evaluate(
+    ({ isPhone, isCollapsed }) => {
+      if (isPhone) {
+        const el = document.querySelector('.am-tabbar > button:first-of-type span.absolute')
+        return 'badge:' + (el ? (el.textContent || '').trim() : '')
+      }
+      if (!isCollapsed) {
+        const el = document.querySelector('.am-sidebar [data-testid="inbox-count"]')
+        if (el) return 'badge:' + (el.textContent || '').trim()
+      }
+      return 'rows:' + document.querySelectorAll('[data-testid="inbox-row"]').length
     },
-    { prev: previous },
+    { isPhone: phone, isCollapsed: collapsed },
+  )
+}
+
+async function waitForNeedsDelta(page, opts, previous) {
+  await page.waitForFunction(
+    ({ prev, isPhone, isCollapsed }) => {
+      let now
+      if (isPhone) {
+        const el = document.querySelector('.am-tabbar > button:first-of-type span.absolute')
+        now = 'badge:' + (el ? (el.textContent || '').trim() : '')
+      } else if (!isCollapsed) {
+        const el = document.querySelector('.am-sidebar [data-testid="inbox-count"]')
+        if (el) now = 'badge:' + (el.textContent || '').trim()
+      }
+      if (now === undefined) now = 'rows:' + document.querySelectorAll('[data-testid="inbox-row"]').length
+      return now !== prev && !now.endsWith(':') && now !== 'rows:0'
+    },
+    { prev: previous, isPhone: opts.phone, isCollapsed: opts.collapsed },
     { timeout: 10000 },
   )
 }
 
-async function sidebarCount(page) {
+async function bannerCounts(page) {
+  return page.evaluate(() => ({
+    banners: document.querySelectorAll('[data-testid="away-banner"]').length,
+    hosts: document.querySelectorAll('[data-testid="away-banner-host"]').length,
+    warnings: document.querySelectorAll('[data-testid="degraded-source-warning"]').length,
+  }))
+}
+
+async function hostPaddingTop(page) {
   return page.evaluate(() => {
-    const el = document.querySelector('.am-sidebar [data-testid="inbox-count"]')
-    return el ? (el.textContent || '').trim() : ''
+    const host = document.querySelector('[data-testid="away-banner-host"]')
+    if (!host) return null
+    const rootSize = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    return {
+      hasPt2: host.classList.contains('pt-2'),
+      padding: getComputedStyle(host).paddingTop,
+      expected: `${rootSize * 0.5}px`,
+    }
   })
 }
 
-/** Open Home and make the Sidebar visible (on a phone, open the Sessions sheet). */
-async function openAppWithSidebar(page, width) {
+/** Open Home. Phones stay in the shell (the Sessions sheet stays closed); desktop expands or collapses. */
+async function openApp(page, width, { collapsed = false } = {}) {
   await page.goto(`${BASE}/#/home`)
+  await page.locator('[data-testid="unified-inbox"]').first().waitFor({ state: 'visible', timeout: 15000 })
   if (width < 768) {
-    const sessions = page.locator('nav[aria-label="Primary"] button', { hasText: 'Sessions' }).first()
-    await sessions.waitFor({ timeout: 15000 })
-    await sessions.click()
-    const sheet = page.locator('.am-sidebar[data-variant="sheet"]')
-    if (!(await sheet.isVisible().catch(() => false))) {
-      await page.waitForTimeout(250)
-      await sessions.click()
-    }
-    await sheet.waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('.am-tabbar').waitFor({ state: 'visible', timeout: 15000 })
+    if ((await page.locator('.am-sheet').count()) !== 0) fail('phone: the Sessions sheet opened by itself')
   } else {
     await page.locator('.am-sidebar[data-variant="side"]').waitFor({ state: 'visible', timeout: 15000 })
+    if (collapsed) {
+      await page.locator('.am-sidebar button[aria-label="Collapse sidebar"]').click()
+      await page.locator('.am-sidebar[data-open="false"]').waitFor({ state: 'visible', timeout: 10000 })
+    }
   }
   await settle(page)
 }
@@ -126,15 +167,16 @@ const browser = await chromium.launch()
   await reset()
   const { ctx, page, errors } = await newPage(browser, 1440, 900)
   try {
-    await openAppWithSidebar(page, 1440)
-    const before = await sidebarCount(page)
+    await openApp(page, 1440)
+    const before = await needsIndicator(page, { phone: false })
     await setHidden(page, true)
     await fixturePost('/__fixture/away-gate?on=1')
-    await waitForSidebarCount(page, before)
+    await waitForNeedsDelta(page, { phone: false, collapsed: false }, before)
     await advanceAway(page, 30_000)
     await setHidden(page, false)
     await page.waitForTimeout(300)
-    if (await page.locator('[data-testid="away-banner"]').count()) {
+    const counts = await bannerCounts(page)
+    if (counts.banners !== 0) {
       fail('short-absence: a <5m absence still showed the away banner')
     } else {
       log('short-absence: a <5m absence with a queue delta shows no banner')
@@ -146,19 +188,19 @@ const browser = await chromium.launch()
   }
 }
 
-// ---- 2. Long absence shows the deterministic delta banner and Dismiss hides it
+// ---- 2. Long absence shows the deterministic delta banner in the expanded sidebar, once
 {
   await reset()
   const { ctx, page, errors } = await newPage(browser, 1440, 900)
   try {
-    await openAppWithSidebar(page, 1440)
-    const before = await sidebarCount(page)
+    await openApp(page, 1440)
+    const before = await needsIndicator(page, { phone: false })
     await setHidden(page, true)
     await fixturePost('/__fixture/away-gate?on=1')
-    await waitForSidebarCount(page, before)
+    await waitForNeedsDelta(page, { phone: false, collapsed: false }, before)
     await advanceAway(page, 6 * 60_000)
     await setHidden(page, false)
-    const banner = page.locator('.am-sidebar [data-testid="away-banner"]')
+    const banner = page.locator('.am-sidebar[data-variant="side"] [data-testid="away-banner"]')
     await banner.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
     const text = ((await banner.textContent().catch(() => '')) || '').trim()
     if (!/While you were away: 1 need you/.test(text)) {
@@ -166,9 +208,24 @@ const browser = await chromium.launch()
     } else {
       log(`long-absence: banner shows the deterministic delta ("${text}")`)
     }
+    const counts = await bannerCounts(page)
+    if (counts.banners !== 1 || counts.hosts !== 1) {
+      fail(`long-absence: expected one banner and host, got ${JSON.stringify(counts)}`)
+    } else {
+      log('long-absence: the expanded sidebar renders one banner and host (no shell duplicate)')
+    }
+    if ((await page.locator('main.am-main [data-testid="away-banner"]').count()) !== 0) {
+      fail('long-absence: the shell duplicated the banner while the desktop sidebar was open')
+    }
+    const pad = await hostPaddingTop(page)
+    if (!pad || !pad.hasPt2 || pad.padding !== pad.expected) {
+      fail(`long-absence: away-banner-host is missing pt-2 top padding (${JSON.stringify(pad)})`)
+    } else {
+      log('long-absence: away-banner-host carries pt-2 top padding')
+    }
     await page.locator('.am-sidebar [data-testid="away-banner-dismiss"]').click().catch(() => {})
     await page.waitForTimeout(200)
-    if (await banner.count()) fail('long-absence: Dismiss did not hide the banner')
+    if ((await page.locator('[data-testid="away-banner"]').count()) !== 0) fail('long-absence: Dismiss did not hide the banner')
     else log('long-absence: Dismiss hides the banner')
     for (const e of errors) fail(`long-absence: ${e}`)
   } finally {
@@ -177,7 +234,80 @@ const browser = await chromium.launch()
   }
 }
 
-// ---- 3 + 4. Per-viewport live wiring: degraded-source strip and away banner screenshots
+// ---- 3. Desktop collapsed sidebar: shell hosts the degraded strip and the away banner once
+{
+  await reset()
+  const { ctx, page, errors } = await newPage(browser, 1440, 900)
+  try {
+    await openApp(page, 1440, { collapsed: true })
+    if ((await page.locator('.am-sidebar[data-variant="side"]').count()) !== 0) {
+      fail('collapsed: the expanded desktop sidebar is still mounted')
+    } else {
+      log('collapsed: desktop sidebar is collapsed to its strip')
+    }
+
+    await fixturePost('/__fixture/soft-alerts?degraded=1')
+    const warning = page.locator('main.am-main [data-testid="degraded-source-warning"]')
+    await warning.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+    const warnText = ((await warning.textContent().catch(() => '')) || '').trim()
+    if (!/Source degraded/.test(warnText) || !/fixture-sync: Fixture source unavailable/.test(warnText)) {
+      fail(`collapsed: degraded-source strip missing from the shell (got ${JSON.stringify(warnText)})`)
+    } else {
+      log('collapsed: degraded-source strip renders in the shell')
+    }
+    const warnCounts = await bannerCounts(page)
+    if (warnCounts.warnings !== 1 || warnCounts.hosts !== 1) {
+      fail(`collapsed: expected one degraded warning and host, got ${JSON.stringify(warnCounts)}`)
+    }
+    const collapsedPad = await hostPaddingTop(page)
+    if (!collapsedPad || !collapsedPad.hasPt2 || collapsedPad.padding !== collapsedPad.expected) {
+      fail(`collapsed: away-banner-host is missing pt-2 (${JSON.stringify(collapsedPad)})`)
+    } else {
+      log('collapsed: away-banner-host carries pt-2 top padding')
+    }
+    await fixturePost('/__fixture/soft-alerts?degraded=0')
+    await page
+      .waitForFunction(() => !document.querySelector('[data-testid="degraded-source-warning"]'), null, { timeout: 5000 })
+      .catch(() => {})
+
+    const before = await needsIndicator(page, { phone: false, collapsed: true })
+    await setHidden(page, true)
+    await fixturePost('/__fixture/away-gate?on=1')
+    await waitForNeedsDelta(page, { phone: false, collapsed: true }, before)
+    await advanceAway(page, 6 * 60_000)
+    await setHidden(page, false)
+    const banner = page.locator('main.am-main [data-testid="away-banner"]')
+    await banner.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+    const text = ((await banner.textContent().catch(() => '')) || '').trim()
+    if (!/While you were away: 1 need you/.test(text)) {
+      fail(`collapsed: away banner missing from the shell after 6m (got ${JSON.stringify(text)})`)
+    } else {
+      log('collapsed: away banner renders in the shell after a 6m absence with a new ask')
+    }
+    const counts = await bannerCounts(page)
+    if (counts.banners !== 1 || counts.hosts !== 1) {
+      fail(`collapsed: expected one banner and host, got ${JSON.stringify(counts)}`)
+    } else {
+      log('collapsed: exactly one away banner and host render')
+    }
+    if ((await page.locator('.am-sidebar [data-testid="away-banner"]').count()) !== 0) {
+      fail('collapsed: the collapsed sidebar rendered a duplicate away banner')
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+    if (overflow) fail('collapsed: horizontal overflow with away banner')
+    else log('collapsed: no horizontal overflow with away banner')
+    await page.locator('main.am-main [data-testid="away-banner-dismiss"]').click().catch(() => {})
+    await page.waitForTimeout(200)
+    if ((await page.locator('[data-testid="away-banner"]').count()) !== 0) fail('collapsed: Dismiss did not hide the banner')
+    else log('collapsed: Dismiss hides the banner')
+    for (const e of errors) fail(`collapsed: ${e}`)
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
+
+// ---- 4 + 5. Per-viewport live wiring: degraded-source strip and away banner screenshots
 const VIEWPORTS = [
   { tag: '3440x1440', width: 3440, height: 1440 },
   { tag: '1440x900', width: 1440, height: 900 },
@@ -187,18 +317,38 @@ const VIEWPORTS = [
 for (const vp of VIEWPORTS) {
   await reset()
   const { ctx, page, errors } = await newPage(browser, vp.width, vp.height)
+  const phone = vp.width < 768
   try {
-    await openAppWithSidebar(page, vp.width)
+    await openApp(page, vp.width)
+    const scope = phone ? 'main.am-main' : '.am-sidebar[data-variant="side"]'
 
-    // Degraded-source warning strip through the real App/Sidebar wiring.
+    // Degraded-source warning strip through the real App -> AwayBanner wiring.
     await fixturePost('/__fixture/soft-alerts?degraded=1')
-    const warning = page.locator('.am-sidebar [data-testid="degraded-source-warning"]')
+    const warning = page.locator(`${scope} [data-testid="degraded-source-warning"]`)
     await warning.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
     const warnText = ((await warning.textContent().catch(() => '')) || '').trim()
     if (!/Source degraded/.test(warnText) || !/fixture-sync: Fixture source unavailable/.test(warnText)) {
       fail(`${vp.tag}: degraded-source warning strip missing (got ${JSON.stringify(warnText)})`)
     } else {
       log(`${vp.tag}: degraded-source warning strip renders from active fixture soft alerts`)
+    }
+    const warnCounts = await bannerCounts(page)
+    if (warnCounts.warnings !== 1 || warnCounts.hosts !== 1) {
+      fail(`${vp.tag}: expected one degraded warning and host, got ${JSON.stringify(warnCounts)}`)
+    } else {
+      log(`${vp.tag}: exactly one degraded-source warning and banner host render`)
+    }
+    if (!phone && (await page.locator('main.am-main [data-testid="degraded-source-warning"]').count()) !== 0) {
+      fail(`${vp.tag}: the shell duplicated the degraded warning while the desktop sidebar was open`)
+    }
+    if (phone && (await page.locator('.am-sheet').count()) !== 0) {
+      fail(`${vp.tag}: the Sessions sheet opened on phone`)
+    }
+    const pad1 = await hostPaddingTop(page)
+    if (!pad1 || !pad1.hasPt2 || pad1.padding !== pad1.expected) {
+      fail(`${vp.tag}: away-banner-host is missing pt-2 top padding (${JSON.stringify(pad1)})`)
+    } else {
+      log(`${vp.tag}: away-banner-host carries pt-2 top padding`)
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
     if (overflow) fail(`${vp.tag}: horizontal overflow with degraded warning`)
@@ -210,20 +360,34 @@ for (const vp of VIEWPORTS) {
 
     // Away banner after a >=5m absence with a queue delta.
     await fixturePost('/__fixture/soft-alerts?degraded=0')
-    await warning.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
-    const before = await sidebarCount(page)
+    await page
+      .waitForFunction(() => !document.querySelector('[data-testid="degraded-source-warning"]'), null, { timeout: 5000 })
+      .catch(() => {})
+    const before = await needsIndicator(page, { phone, collapsed: false })
     await setHidden(page, true)
     await fixturePost('/__fixture/away-gate?on=1')
-    await waitForSidebarCount(page, before)
+    await waitForNeedsDelta(page, { phone, collapsed: false }, before)
     await advanceAway(page, 6 * 60_000)
     await setHidden(page, false)
-    const banner = page.locator('.am-sidebar [data-testid="away-banner"]')
+    const banner = page.locator(`${scope} [data-testid="away-banner"]`)
     await banner.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
     const text = ((await banner.textContent().catch(() => '')) || '').trim()
     if (!/While you were away: 1 need you/.test(text)) {
       fail(`${vp.tag}: away banner missing after 6m (got ${JSON.stringify(text)})`)
     } else {
       log(`${vp.tag}: away banner renders after a 6m absence with a new ask`)
+    }
+    const counts = await bannerCounts(page)
+    if (counts.banners !== 1 || counts.hosts !== 1) {
+      fail(`${vp.tag}: expected one away banner and host, got ${JSON.stringify(counts)}`)
+    } else {
+      log(`${vp.tag}: exactly one away banner and banner host render`)
+    }
+    if (!phone && (await page.locator('main.am-main [data-testid="away-banner"]').count()) !== 0) {
+      fail(`${vp.tag}: the shell duplicated the away banner while the desktop sidebar was open`)
+    }
+    if (phone && (await page.locator('.am-sheet').count()) !== 0) {
+      fail(`${vp.tag}: the Sessions sheet opened on phone`)
     }
     const overflow2 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
     if (overflow2) fail(`${vp.tag}: horizontal overflow with away banner`)
@@ -244,4 +408,4 @@ if (failures.length) {
   console.error(`away-banner: ${failures.length} failure(s)`)
   process.exit(1)
 }
-console.log('away-banner: short absence suppressed, long absence banner, and degraded-source warning wired live')
+console.log('away-banner: short absence suppressed, long absence banner (sidebar, collapsed shell, phone), and degraded-source warning wired live')

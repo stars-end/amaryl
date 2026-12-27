@@ -36,6 +36,7 @@ import { RefreshButton } from './shell/RefreshButton'
 import { buildSignalFeed } from './shell/feedModel'
 import { FeedDrawer } from './shell/FeedDrawer'
 import { Sidebar } from './shell/Sidebar'
+import { AwayBanner } from './shell/AwayBanner'
 import { SettingsDialog } from './shell/SettingsDialog'
 import { buildSidebarRailModel, normalizeSidebarConfig } from './shell/sidebarRailModel'
 import { nextAttentionStop, buildRepoGroups } from './shell/sidebarRepoModel'
@@ -57,6 +58,7 @@ import { useInboxTails } from './hooks/useInboxTails'
 import { cardRevision } from './lib/decisionCardModel'
 import { outcomeToast, parseAnswerOutcome, type AnswerOutcome } from './lib/answerOutcome'
 import { partitionInbox } from './lib/inboxModel'
+import { buildAwaySnapshot } from './lib/awayDigest'
 import { actionableNeeds, nextIdAfterAnswer, nextNeedsItem, nextNeedsPreview } from './lib/needsNext'
 import { IssuesView } from './views/IssuesView'
 import {
@@ -1043,6 +1045,13 @@ export function App() {
   // through a ref, so nothing feeds back into the notifications hook (that would loop).
   const unreadForPanesRef = useRef<ReadonlySet<string>>(new Set())
   const panes = usePanes(model, available, { isUltra, isWide, unreadTargets: unreadForPanesRef.current })
+  // The shell renders the away banner whenever the desktop sidebar is collapsed or the
+  // viewport is a phone (the sidebar is not mounted there); the expanded desktop sidebar
+  // renders its own from the same snapshot, so the banner never appears twice.
+  const awaySnapshot = useMemo(
+    () => buildAwaySnapshot({ gates: needs, targets: model.all, closed: board?.closed, alerts }),
+    [needs, model.all, board?.closed, alerts],
+  )
 
   // The pin choice persists (localStorage). At ultra the Feed starts docked open unless the
   // stored choice says otherwise; below ultra it starts closed exactly as before.
@@ -3755,6 +3764,7 @@ export function App() {
             {queueHealth === 'stale' ? `Asks last checked at ${asOf}. Reconnecting…` : 'Beads is unreachable. Showing the last snapshot.'}
           </div>
         ) : null}
+        {(isPhone || collapsed) && <AwayBanner snapshot={awaySnapshot} alerts={alerts} className="shrink-0" />}
 
         {/* The stage: whichever of the view or the session canvas is showing, and the
             manually opened Artifact pane beside it when one is open. A row, so the pane is a

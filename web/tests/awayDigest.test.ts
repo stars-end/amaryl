@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import {
   AWAY_MIN_MS,
   awayDigestForReturn,
+  buildAwaySnapshot,
   captureAwaySnapshot,
   computeAwayDigest,
   degradedSourceAlerts,
@@ -98,6 +99,27 @@ describe('away digest computation', () => {
   })
 })
 
+describe('live away snapshot builder', () => {
+  it('collects open gates, finished and working targets, closed work and alerts', () => {
+    const alerts = [alert({ key: 'q', summary: 'Queue source unavailable' })]
+    const snap = buildAwaySnapshot({
+      gates: [{ id: 'ask-1' }, { id: 'ask-2' }],
+      targets: [
+        { target_name: 'a:oc', updated_at: '2026-01-10T09:00:00Z', state: 'idle' },
+        { target_name: 'b:oc', updated_at: '2026-01-10T09:05:00Z', state: 'working' },
+        { target_name: 'c:oc', updated_at: '', state: 'idle' },
+      ],
+      closed: [{ id: 'bd-1', closed_at: '2026-01-10T08:00:00Z' }],
+      alerts,
+    })
+    assert.deepEqual(snap.needsYou, ['ask-1', 'ask-2'])
+    assert.deepEqual(snap.finished, ['a:oc:2026-01-10T09:00:00Z', 'closed:bd-1:2026-01-10T08:00:00Z'])
+    assert.deepEqual(snap.working, ['b:oc'])
+    assert.deepEqual(snap.alerts, alerts)
+    assert.deepEqual(buildAwaySnapshot({}), { needsYou: [], finished: [], working: [], alerts: null })
+  })
+})
+
 describe('degraded-source warning extraction', () => {
   it('recognizes active alerts about unavailable, partial or stale sources', () => {
     assert.equal(isDegradedSourceAlert(alert({ key: 'queue-unavailable', summary: 'Queue source unavailable' })), true)
@@ -139,10 +161,25 @@ describe('live wiring of active soft alerts into the sidebar banner', () => {
     assert.match(app, /const alerts = useMemo\(\s*\(\) => visibleSoftAlerts\(queue\?\.alerts, optimisticResolvedAlerts\)/)
   })
 
-  it('Sidebar forwards alerts into AwayBanner', () => {
+  it('Sidebar forwards alerts into AwayBanner through the shared snapshot builder', () => {
     const sidebar = read('../src/shell/Sidebar.tsx')
     assert.match(sidebar, /<AwayBanner snapshot=\{awaySnapshot\} alerts=\{props\.alerts\}/)
-    assert.match(sidebar, /alerts: props\.alerts \?\? null/)
+    assert.match(sidebar, /buildAwaySnapshot\(\{\s*gates: props\.gates,[\s\S]*?alerts: props\.alerts,/)
+    assert.match(sidebar, /\{variant === 'side' && \(\s*<AwayBanner/, 'the sheet variant leaves the banner to the app shell')
+  })
+
+  it('App shell renders AwayBanner on phone and collapsed desktop without duplicating the expanded sidebar', () => {
+    const app = read('../src/App.tsx')
+    assert.match(app, /buildAwaySnapshot\(\{ gates: needs, targets: model\.all, closed: board\?\.closed, alerts \}\)/)
+    assert.match(
+      app,
+      /\{\(isPhone \|\| collapsed\) && <AwayBanner snapshot=\{awaySnapshot\} alerts=\{alerts\} className="shrink-0" \/>\}/,
+    )
+  })
+
+  it('adds top padding to the away banner host', () => {
+    const banner = read('../src/shell/AwayBanner.tsx')
+    assert.match(banner, /cn\('flex flex-col gap-1\.5 pt-2', className\)/)
   })
 })
 

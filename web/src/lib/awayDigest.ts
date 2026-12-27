@@ -30,6 +30,34 @@ export interface NormalizedAwaySnapshot {
   alerts: SoftAlert[]
 }
 
+/** The live app data both the sidebar and the shell hold when they build a snapshot. */
+export interface AwaySnapshotSources {
+  gates?: readonly { id: string }[] | null
+  targets?: readonly { target_name: string; updated_at?: string | null; state?: string | null }[] | null
+  closed?: readonly { id: string; closed_at?: string | null }[] | null
+  alerts?: readonly SoftAlert[] | null
+}
+
+/**
+ * Build the live away snapshot from the app's in-memory data. The expanded desktop sidebar
+ * and the app shell (phone and collapsed desktop) share this so both compare the same asks,
+ * finished work keys, working sessions and alerts.
+ */
+export function buildAwaySnapshot({ gates, targets, closed, alerts }: AwaySnapshotSources): AwaySnapshot {
+  const all = targets ?? []
+  return {
+    needsYou: (gates ?? []).map((gate) => gate.id),
+    finished: [
+      ...all
+        .filter((target) => target.updated_at && target.state !== 'working')
+        .map((target) => `${target.target_name}:${target.updated_at}`),
+      ...(closed ?? []).map((item) => `closed:${item.id}:${item.closed_at ?? ''}`),
+    ],
+    working: all.filter((target) => target.state === 'working').map((target) => target.target_name),
+    alerts: alerts ?? null,
+  }
+}
+
 export interface AwayDigest {
   awayMs: number
   /** False when the absence was shorter than AWAY_MIN_MS. */
